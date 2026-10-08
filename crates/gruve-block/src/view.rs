@@ -52,6 +52,42 @@ pub fn look(phase: Phase) -> Look {
     }
 }
 
+pub fn tts_look(activity: crate::tts::Activity) -> (&'static str, Color) {
+    use crate::tts::Activity::*;
+    match activity {
+        Offline => ("◌", colors::FG_DIM),
+        Unknown => ("?", colors::ORANGE),
+        Idle => ("◯", colors::BLUE),
+        IdleWarned => ("◯", colors::YELLOW),
+        Queued => ("◉", colors::FG_DIM),
+        Synthesizing => ("◉", colors::AQUA),
+        Playing => ("●", colors::GREEN),
+        Busy => ("●", colors::FG_DIM),
+        Error => ("◯", colors::RED),
+    }
+}
+
+pub fn build_tts_row(state: &crate::tts::State, open: bool) -> Row<Tag> {
+    let (glyph, color) = tts_look(state.activity);
+    let mut row = Row::new(WIDE);
+    row.seg(Tag::Glyph).run(glyph, span(color));
+    row.seg(Tag::Preset).run(" ", span(colors::FG)).run(state.provider.name(), span(colors::FG));
+    if open {
+        row.seg(Tag::Method).run(" · ", span(colors::FG_DIM)).run(&state.voice, span(colors::FG));
+        if !state.notice.is_empty() {
+            let color = if state.notice == "local tts offline" {
+                colors::ORANGE
+            } else if state.activity == crate::tts::Activity::Error {
+                colors::RED
+            } else {
+                colors::FG_DIM
+            };
+            row.seg(Tag::Notice).run(" ", span(color)).run(&truncate_cells(&state.notice, 40), span(color));
+        }
+    }
+    row
+}
+
 pub fn span(color: Color) -> Span {
     Span::default().foreground(colors::hex(color))
 }

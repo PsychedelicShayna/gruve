@@ -4,6 +4,7 @@
 mod home;
 mod stt;
 mod view;
+mod tts;
 
 use std::io::{self, Write};
 use std::os::fd::RawFd;
@@ -34,6 +35,9 @@ struct Args {
     config_dir: PathBuf,
     launcher: PathBuf,
     print_paths: bool,
+    tts: bool,
+    voice_runtime: PathBuf,
+    tts_control: PathBuf,
 }
 
 struct Delivery {
@@ -135,6 +139,9 @@ fn main() -> io::Result<()> {
         println!("{}", args.config_dir.display());
         return Ok(());
     }
+    if args.tts {
+        return tts::run(&args.voice_runtime, &args.tts_control);
+    }
     let mut app = App::new(args);
     if !app.once {
         platform::set_nonblocking(libc::STDIN_FILENO)?;
@@ -172,6 +179,9 @@ fn parse_args() -> Args {
     let mut config_dir = None;
     let mut launcher = None;
     let mut print_paths = false;
+    let mut tts = false;
+    let mut voice_runtime = None;
+    let mut tts_control = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -179,6 +189,9 @@ fn parse_args() -> Args {
             "--config-dir" => config_dir = args.next().map(PathBuf::from),
             "--launcher" => launcher = args.next().map(PathBuf::from),
             "--print-paths" => print_paths = true,
+            "--tts" => tts = true,
+            "--voice-runtime" => voice_runtime = args.next().map(PathBuf::from),
+            "--tts-control" => tts_control = args.next().map(PathBuf::from),
             _ => {}
         }
     }
@@ -187,6 +200,9 @@ fn parse_args() -> Args {
         config_dir: config_dir.unwrap_or_else(default_config_dir),
         launcher: launcher.unwrap_or_else(default_launcher),
         print_paths,
+        tts,
+        voice_runtime: voice_runtime.unwrap_or_else(|| tts::runtime("bnuuy-voice")),
+        tts_control: tts_control.unwrap_or_else(|| tts::runtime("bnuuy-tts").join("sockets/control.sock")),
     }
 }
 
