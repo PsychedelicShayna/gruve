@@ -12,6 +12,11 @@ use std::time::{Duration, Instant};
 
 const SETTLE: Duration = Duration::from_millis(400);
 const FRAME_WAIT: Duration = Duration::from_secs(2);
+const IDLE: &str = "◯ Grok";
+const ACTIVE: &str = "● Grok";
+const STARTING: &str = "◉ Grok";
+const OFFLINE: &str = "◌ ?";
+const UNKNOWN: &str = "? ?";
 
 fn push_and_wait(world: &World, line: &str, pred_plain: &str) -> common::Frame {
     world.stub().wait_subscribes(1, FRAME_WAIT);
@@ -21,10 +26,11 @@ fn push_and_wait(world: &World, line: &str, pred_plain: &str) -> common::Frame {
 
 fn assert_collapsed_glyph(world: &World, frame: &common::Frame, glyph: &str, hex: &str) {
     world.assert_frame_contract(frame, false);
-    if frame.plain != glyph {
+    let expected = format!("{glyph} ?");
+    if frame.plain != expected {
         dump_fail(
             "collapsed glyph",
-            glyph,
+            &expected,
             &frame.plain,
             &world.frames(),
         );
@@ -43,24 +49,9 @@ fn assert_collapsed_glyph(world: &World, frame: &common::Frame, glyph: &str, hex
 }
 
 fn expand(world: &mut World) -> common::Frame {
-    let before = world.frames().len();
+    let before = world.frame_len();
     world.click_latest(3, 0, 100);
-    world.wait_frame(FRAME_WAIT, move |f| {
-        f.min_width.is_none() && world_expanded(f)
-    });
-    // wait_frame's closure can't capture before reliably if we move. Re-fetch.
-    let frames = world.frames();
-    frames
-        .iter()
-        .skip(before)
-        .rev()
-        .find(|f| f.min_width.is_none() && f.plain.chars().count() > 1)
-        .cloned()
-        .unwrap_or_else(|| world.latest())
-}
-
-fn world_expanded(f: &common::Frame) -> bool {
-    f.plain.contains('→') || f.plain.chars().count() > 1
+    world.wait_after(before, FRAME_WAIT, |f| f.min_width.is_none() && f.plain.contains('→'))
 }
 
 fn settle_no_request(world: &World, before: usize, what: &str) {
@@ -120,7 +111,7 @@ fn a1_glyph_table() {
         let mut world = World::start();
         world.stub().wait_subscribes(1, FRAME_WAIT);
         world.stub().push_line(case.line.unwrap());
-        let frame = world.wait_plain(case.glyph, FRAME_WAIT);
+        let frame = world.wait_plain(&format!("{} ?", case.glyph), FRAME_WAIT);
         assert_collapsed_glyph(&world, &frame, case.glyph, case.hex);
         if !frame.full_text.contains(case.hex) {
             dump_fail(case.name, case.hex, &frame.full_text, &world.frames());
@@ -149,7 +140,7 @@ fn a1_glyph_table() {
     }
 
     let mut offline = offline_world();
-    let frame = offline.wait_plain(GLYPH_OFFLINE, FRAME_WAIT);
+    let frame = offline.wait_plain(OFFLINE, FRAME_WAIT);
     assert_collapsed_glyph(&offline, &frame, GLYPH_OFFLINE, FG_DIM);
     let expanded = expand(&mut offline);
     offline.assert_frame_contract(&expanded, true);
@@ -186,8 +177,7 @@ fn offline_world() -> World {
 fn a2_wire_vocabulary() {
     let mut world = World::start();
     world.stub().set_reply(&snap("recording"));
-    let idle = push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
-    let _ = idle;
+    push_and_wait(&world, &snap("idle"), IDLE);
     world.click_latest(1, 0, 20);
     let reqs = world.stub().wait_requests(1, FRAME_WAIT);
     assert!(
@@ -197,7 +187,7 @@ fn a2_wire_vocabulary() {
     );
     // Subscription publishes recording; reply also says recording.
     world.stub().push_line(&snap("recording"));
-    world.wait_plain(GLYPH_ACTIVE, FRAME_WAIT);
+    world.wait_plain(ACTIVE, FRAME_WAIT);
     std::thread::sleep(DEBOUNCE + Duration::from_millis(30));
     world.click_latest(1, 0, 20);
     let reqs = world.stub().wait_requests(2, FRAME_WAIT);
@@ -245,7 +235,7 @@ fn a3_intent_gating() {
         world.stub().set_withhold();
         world.stub().wait_subscribes(1, FRAME_WAIT);
         world.stub().push_line(case.line.unwrap());
-        world.wait_plain(case.glyph, FRAME_WAIT);
+        world.wait_plain(&format!("{} ?", case.glyph), FRAME_WAIT);
         // Yellow vs blue idle both render ◯; color distinguishes warned, but the
         // click only cares about the glyph state. Wait until the color is right
         // so we don't click the initial offline frame (also not ◯).
@@ -268,7 +258,7 @@ fn a3_intent_gating() {
     }
 
     let mut offline = offline_world();
-    offline.wait_plain(GLYPH_OFFLINE, FRAME_WAIT);
+    offline.wait_plain(OFFLINE, FRAME_WAIT);
     offline.click_latest(1, 0, 40);
     // No stub: nothing to record. Give the block time to misbehave by connecting
     // somewhere. Our --runtime has no socket, so a start would have to open one.
@@ -280,8 +270,8 @@ fn a3_intent_gating() {
         "offline button 1 must not spawn anything"
     );
     let latest = offline.latest();
-    if latest.plain != GLYPH_OFFLINE {
-        dump_fail("offline button 1", GLYPH_OFFLINE, &latest.plain, &offline.frames());
+    if latest.plain != OFFLINE {
+        dump_fail("offline button 1", OFFLINE, &latest.plain, &offline.frames());
     }
 }
 
@@ -293,7 +283,7 @@ fn a4a_debounce_double_click() {
     // "scaled 100 ms" gap) → one request.
     let mut world = World::start();
     world.stub().set_withhold();
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
     world.click_latest(1, 0, 40);
     std::thread::sleep(Duration::from_millis(4));
     world.click_latest(1, 0, 40);
@@ -308,11 +298,11 @@ fn a4a_debounce_double_click() {
 fn a4b_withhold_start_ignores_button1_expand_ok() {
     let mut world = World::start();
     world.stub().set_withhold();
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
     world.click_latest(1, 0, 40);
     world.stub().wait_requests(1, FRAME_WAIT);
     world.stub().push_line(&snap("starting"));
-    world.wait_plain(GLYPH_STARTING, FRAME_WAIT);
+    world.wait_plain(STARTING, FRAME_WAIT);
     std::thread::sleep(DEBOUNCE + Duration::from_millis(30));
     world.click_latest(1, 0, 40);
     settle_no_request(&world, 1, "button 1 while start in flight");
@@ -327,11 +317,11 @@ fn a4b_withhold_start_ignores_button1_expand_ok() {
 fn a4c_stop_while_start_reply_withheld() {
     let mut world = World::start();
     world.stub().set_withhold();
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
     world.click_latest(1, 0, 40);
     world.stub().wait_requests(1, FRAME_WAIT);
     world.stub().push_line(&snap("recording"));
-    world.wait_plain(GLYPH_ACTIVE, FRAME_WAIT);
+    world.wait_plain(ACTIVE, FRAME_WAIT);
     std::thread::sleep(DEBOUNCE + Duration::from_millis(30));
     world.click_latest(1, 0, 40);
     let reqs = world.stub().wait_requests(2, FRAME_WAIT);
@@ -348,11 +338,11 @@ fn a4d_no_reply_deadline() {
     // Still in flight, no ORANGE notice.
     let mut world = World::start();
     world.stub().set_withhold();
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
     world.click_latest(1, 0, 40);
     world.stub().wait_requests(1, FRAME_WAIT);
     world.stub().push_line(&snap("starting"));
-    world.wait_plain(GLYPH_STARTING, FRAME_WAIT);
+    world.wait_plain(STARTING, FRAME_WAIT);
     world.click_latest(3, 0, 100);
     let expanded = world.wait_frame(FRAME_WAIT, |f| f.min_width.is_none());
     if expanded.full_text.contains(ORANGE) || expanded.plain.contains("no reply") {
@@ -387,7 +377,7 @@ fn a4d_no_reply_deadline() {
 fn a4e_close_without_reply_then_retry() {
     let mut world = World::start();
     world.stub().set_close_without_reply();
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
     world.click_latest(1, 0, 40);
     world.stub().wait_requests(1, FRAME_WAIT);
     world.click_latest(3, 0, 100);
@@ -400,7 +390,7 @@ fn a4e_close_without_reply_then_retry() {
     // Collapse, then an eligible click sends again.
     let mark = world.frame_len();
     world.click_latest(3, 0, 100);
-    world.wait_after(mark, FRAME_WAIT, |f| f.min_width.is_some() && f.plain == GLYPH_IDLE);
+    world.wait_after(mark, FRAME_WAIT, |f| f.min_width.is_some() && f.plain == IDLE);
     std::thread::sleep(DEBOUNCE + Duration::from_millis(30));
     world.click_latest(1, 0, 40);
     let reqs = world.stub().wait_requests(2, FRAME_WAIT);
@@ -412,11 +402,11 @@ fn a4e_close_without_reply_then_retry() {
 fn a4f_stop_reply_result_becomes_idle() {
     let mut world = World::start();
     // Subscription stays on recording; the stop reply carries idle.
-    world.stub().set_reply(r#"{"ok":true,"result":{"state":"idle","pipeline":"idle","error":null}}"#);
-    push_and_wait(&world, &snap("recording"), GLYPH_ACTIVE);
+    world.stub().set_reply(IDLE_REPLY);
+    push_and_wait(&world, &snap("recording"), ACTIVE);
     world.click_latest(1, 0, 40);
     world.stub().wait_requests(1, FRAME_WAIT);
-    let idle = world.wait_plain(GLYPH_IDLE, FRAME_WAIT);
+    let idle = world.wait_plain(IDLE, FRAME_WAIT);
     if !idle.full_text.contains(BLUE) {
         dump_fail("reply result idle color", BLUE, &idle.full_text, &world.frames());
     }
@@ -432,7 +422,7 @@ fn a4f_stop_reply_result_becomes_idle() {
 fn a4g_busy_rejection_is_notice_only() {
     let mut world = World::start();
     world.stub().set_reply(r#"{"ok":false,"error":"busy"}"#);
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
     world.click_latest(1, 0, 40);
     world.stub().wait_requests(1, FRAME_WAIT);
     world.click_latest(3, 0, 100);
@@ -457,10 +447,10 @@ fn a4g_busy_rejection_is_notice_only() {
 // --- A5 -------------------------------------------------------------------
 
 #[test]
-fn a5_expanded_never_commands() {
+fn a5_expanded_left_selects_and_middle_launches_picker() {
     let mut world = World::start();
     world.stub().set_withhold();
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
     world.click_latest(3, 0, 100);
     let expanded = world.wait_frame(FRAME_WAIT, |f| f.min_width.is_none() && f.plain.contains('→'));
     world.assert_frame_contract(&expanded, true);
@@ -471,16 +461,14 @@ fn a5_expanded_never_commands() {
         world.click_latest(1, rx, 150);
         std::thread::sleep(Duration::from_millis(15));
     }
-    world.click_latest(4, 0, 150);
-    world.click_latest(5, 0, 150);
     std::thread::sleep(Duration::from_millis(40));
     assert!(world.stub().requests().is_empty(), "expanded clicks must not command: {:?}", world.stub().requests());
 
     let mark = world.frame_len();
     world.click_latest(2, 0, 150);
     let collapsed = world.wait_after(mark, FRAME_WAIT, |f| f.min_width.is_some());
-    if collapsed.plain != GLYPH_IDLE {
-        dump_fail("button 2 collapses", GLYPH_IDLE, &collapsed.plain, &world.frames());
+    if collapsed.plain != IDLE {
+        dump_fail("button 2 collapses", IDLE, &collapsed.plain, &world.frames());
     }
     let records = world.wait_launcher(FRAME_WAIT);
     assert_eq!(records.len(), 1, "configurator spawned once, got {records:?}");
@@ -488,6 +476,8 @@ fn a5_expanded_never_commands() {
     assert_eq!(
         records[0],
         vec![
+            "--runtime".to_string(),
+            world.runtime.display().to_string(),
             "--config".to_string(),
             cfg.display().to_string(),
             "configure".to_string(),
@@ -502,28 +492,281 @@ fn a5_expanded_never_commands() {
     // Fresh process: expand, collapse, button 1 starts.
     let mut fresh = World::start();
     fresh.stub().set_withhold();
-    push_and_wait(&fresh, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&fresh, &snap("idle"), IDLE);
     fresh.click_latest(3, 0, 100);
     fresh.wait_frame(FRAME_WAIT, |f| f.min_width.is_none());
     let mark = fresh.frame_len();
     fresh.click_latest(3, 0, 100);
-    fresh.wait_after(mark, FRAME_WAIT, |f| f.min_width.is_some() && f.plain == GLYPH_IDLE);
+    fresh.wait_after(mark, FRAME_WAIT, |f| f.min_width.is_some() && f.plain == IDLE);
     fresh.click_latest(1, 0, 40);
     let reqs = fresh.stub().wait_requests(1, FRAME_WAIT);
     assert!(reqs[0].contains("start"), "legitimate start, got {}", reqs[0]);
     fresh.assert_wire();
 }
 
+#[test]
+fn engine_labels_and_phase_colors() {
+    let world = World::start();
+    world.stub().wait_subscribes(1, FRAME_WAIT);
+    for (name, label) in [
+        ("assemblyai", "AssemblyAI"),
+        ("soniox", "Soniox"),
+        ("openai/gpt-transcribe", "GPT Transcribe"),
+        ("openai/gpt-4o-mini-transcribe", "4o Mini STT"),
+        ("openai/gpt-4o-transcribe", "4o STT"),
+        ("openai/whisper-1", "Whisper API"),
+        ("parakeet", "Eva Ears"),
+        ("parakeet-classic", "Eva Live"),
+        ("local/nemotron-streaming-en-0.6b", "Nemotron EN"),
+        ("local/parakeet-tdt-0.6b-v3", "Parakeet v3"),
+        ("local/whisper-base", "Whisper Base"),
+        ("local/whisper-large-v3-turbo", "Whisper Turbo"),
+        ("local/whisper-small", "Whisper Small"),
+        ("xai", "Grok"),
+        ("a<&b>", "a<&b>"),
+        ("my\t\né", "my ?"),
+        ("abcdefghijklmnopqrst", "abcdefghijklmn…"),
+    ] {
+        let mark = world.frame_len();
+        world.stub().push_line(&engine_snap("idle", name));
+        let frame = world.wait_after(mark, FRAME_WAIT, |f| f.plain == format!("◯ {label}"));
+        world.assert_frame_contract(&frame, false);
+        assert!(frame.full_text.contains(BLUE));
+        assert!(!frame.full_text.contains("<&"));
+    }
+    for (state, color) in [("recording", BLUE), ("transcribing", FG_DIM)] {
+        let mark = world.frame_len();
+        world.stub().push_line(&engine_snap(state, "assemblyai"));
+        let frame = world.wait_after(mark, FRAME_WAIT, |f| f.plain == "● AssemblyAI");
+        assert!(frame.full_text.contains(color));
+        let provider = frame.full_text.rsplit_once("<span ").unwrap().1;
+        assert!(provider.contains("#ebdbb2") && provider.contains(">AssemblyAI</span>"));
+    }
+}
+
+fn cycle_request(world: &mut World, frame: &Frame, button: i32, n: usize) {
+    world.click(button, 0, 100, ClickInstance::Value(frame.instance.clone().unwrap()));
+    let requests = world.stub().wait_requests(n, FRAME_WAIT);
+    let wire: serde_json::Value = serde_json::from_str(&requests[n - 1]).unwrap();
+    let step = if button == 4 { -1 } else { 1 };
+    assert_eq!(wire, serde_json::json!({"command":"engine-cycle", "step":step}));
+}
+
+#[test]
+fn engine_wheel_both_directions_then_collapsed_capture() {
+    let mut world = World::start();
+    plant_cycle_dirs(&world.config);
+    link_rel(&world.config, "active-preset", "presets/a");
+    link_rel(&world.config, "active-input-method", "input-methods/type");
+    push_and_wait(&world, &snap("idle"), IDLE);
+    let mut current = expand(&mut world);
+    assert_eq!(current.plain, "◯ [Grok] →  a  →  T ");
+    for (n, button, name, label) in [(1, 5, "assemblyai", "AssemblyAI"), (2, 4, "xai", "Grok")] {
+        world.stub().set_withhold();
+        cycle_request(&mut world, &current, button, n);
+        let mark = world.frame_len();
+        world.click(button, 0, 100, ClickInstance::Value(current.instance.clone().unwrap()));
+        let busy = world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("provider busy"));
+        assert!(busy.plain.starts_with(&current.plain), "no optimistic switch");
+        let mark = world.frame_len();
+        world.stub().release_reply(&format!(r#"{{"ok":true,"result":{}}}"#, engine_snap("idle", name)));
+        let deadline = Instant::now() + FRAME_WAIT;
+        while world.stub().open_requests() != 0 {
+            assert!(Instant::now() < deadline, "stub did not send engine reply");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        world.stub().push_line(&engine_snap("idle", name));
+        let next = world.wait_after(mark, FRAME_WAIT, |f| f.plain == format!("◯ [{label}] →  a  →  T "));
+        assert_ne!(next.instance, current.instance);
+        current = next;
+    }
+    assert_eq!(read_link_rel(&world.config.join("active-preset")).as_deref(), Some("presets/a"));
+    assert_eq!(read_link_rel(&world.config.join("active-input-method")).as_deref(), Some("input-methods/type"));
+    let mark = world.frame_len();
+    world.click_latest(3, 0, 100);
+    world.wait_after(mark, FRAME_WAIT, |f| f.plain == IDLE);
+    world.click_latest(1, 0, 100);
+    world.stub().wait_requests(3, FRAME_WAIT);
+    world.stub().push_line(&snap("recording"));
+    world.wait_plain(ACTIVE, FRAME_WAIT);
+    std::thread::sleep(DEBOUNCE + Duration::from_millis(20));
+    world.click_latest(1, 0, 100);
+    world.stub().wait_requests(4, FRAME_WAIT);
+    assert_eq!(request_commands(&world), ["engine-cycle", "engine-cycle", "start", "stop"]);
+    world.assert_wire();
+}
+
+#[test]
+fn engine_busy_never_defers_and_notice_hits_method() {
+    let mut offline = offline_world();
+    offline.wait_plain(OFFLINE, FRAME_WAIT);
+    expand(&mut offline);
+    offline.click_latest(4, 0, 100);
+    let busy = offline.wait_plain_contains("provider busy", FRAME_WAIT);
+    assert!(busy.plain.starts_with("◌ [?] →"));
+
+    for (state, plain) in [
+        ("starting", STARTING),
+        ("recording", ACTIVE),
+        ("connected", ACTIVE),
+        ("transcribing", ACTIVE),
+        ("delivering", ACTIVE),
+        ("unknown", UNKNOWN),
+    ] {
+        let mut world = World::start();
+        let line = if state == "unknown" { "not-json".into() } else { snap(state) };
+        push_and_wait(&world, &line, plain);
+        let current = expand(&mut world);
+        let mark = world.frame_len();
+        world.click_latest(5, 0, 100);
+        let busy = world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("provider busy"));
+        // A local busy notice can replace the previous notice; only compare the
+        // glyph and focused provider, not the old row's trailing message.
+        assert_eq!(busy.plain.split_once('→').unwrap().0, current.plain.split_once('→').unwrap().0);
+        assert!(busy.full_text.contains(ORANGE));
+        let mark = world.frame_len();
+        world.click_label(&busy, "provider busy");
+        world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("→ [?]") && f.instance != busy.instance);
+        let mark = world.frame_len();
+        world.stub().push_line(&snap("idle"));
+        world.wait_after(mark, FRAME_WAIT, |f| f.plain.starts_with("◯  Grok"));
+        settle_no_request(&world, 0, state);
+    }
+}
+
+#[test]
+fn engine_reply_before_subscription_never_flashes_unconfirmed_provider() {
+    let mut world = World::start();
+    push_and_wait(&world, &snap("idle"), IDLE);
+    let current = expand(&mut world);
+    world.stub().set_reply(r#"{"ok":true,"result":{"state":"idle","pipeline":"idle","engine":"soniox"}}"#);
+    let mark = world.frame_len();
+    cycle_request(&mut world, &current, 5, 1);
+    // Let the reply arrive and the selector expire before publishing anything.
+    // A stale Grok snapshot is still allowed to arrive ahead of the change.
+    let collapsed = world.wait_after(mark, FRAME_WAIT, |f| f.min_width.is_some());
+    assert_eq!(world.stub().open_requests(), 0);
+    assert_eq!(collapsed.plain, IDLE);
+    let after_collapse = world.frame_len();
+    world.stub().push_line(&snap_error("idle", "old subscription"));
+    world.wait_after(after_collapse, FRAME_WAIT, |f| f.plain == IDLE && f.full_text.contains(YELLOW));
+    assert!(world.frames().iter().skip(mark).all(|f| !f.plain.contains("Soniox")));
+    let confirmed = world.frame_len();
+    world.stub().push_line(&engine_snap("idle", "soniox"));
+    world.wait_after(confirmed, FRAME_WAIT, |f| f.plain == "◯ Soniox");
+    assert_eq!(request_commands(&world), ["engine-cycle"]);
+    world.assert_wire();
+}
+
+#[test]
+fn engine_rejection_and_late_reply_preserve_subscription() {
+    let mut world = World::start();
+    push_and_wait(&world, &snap("idle"), IDLE);
+    let current = expand(&mut world);
+    world.stub().set_reply(r#"{"ok":false,"error":"busy"}"#);
+    let mark = world.frame_len();
+    cycle_request(&mut world, &current, 4, 1);
+    let rejected = world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("busy"));
+    assert!(rejected.plain.contains("[Grok]") && rejected.full_text.contains(ORANGE));
+
+    world.stub().set_withhold();
+    cycle_request(&mut world, &rejected, 5, 2);
+    let mark = world.frame_len();
+    world.click_latest(5, 0, 100);
+    let busy = world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("provider busy"));
+    assert!(busy.plain.contains("[Grok]"));
+    let mark = world.frame_len();
+    world.stub().push_line(&engine_snap("idle", "soniox"));
+    let confirmed = world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("[Soniox]"));
+    assert!(!confirmed.plain.contains("busy"));
+    world.stub().release_reply(IDLE_REPLY);
+    settle_no_request(&world, 2, "pending wheel must not replay");
+    assert_eq!(world.latest().plain, "◯ Soniox");
+    assert!(world.frames().iter().skip(mark).all(|f| !f.plain.contains("Grok")));
+    world.assert_wire();
+}
+
+#[test]
+fn engine_request_deadline_is_bounded_and_never_resends() {
+    let mut world = World::start();
+    world.stub().set_withhold();
+    push_and_wait(&world, &snap("idle"), IDLE);
+    let current = expand(&mut world);
+    cycle_request(&mut world, &current, 5, 1);
+    // A newer recording snapshot does not turn the pending change into a Start.
+    world.stub().push_line(&snap("recording"));
+    world.wait_plain_contains("● [Grok]", FRAME_WAIT);
+    let mark = world.frame_len();
+    world.click_latest(3, 0, 100);
+    world.wait_after(mark, FRAME_WAIT, |f| f.plain == ACTIVE);
+    world.click_latest(1, 0, 100);
+    let mark = world.frame_len();
+    world.stub().push_line(&snap("idle"));
+    world.wait_after(mark, FRAME_WAIT, |f| f.plain == IDLE);
+    // 15 seconds at the harness scale is 750 ms. No retry without another click.
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(request_commands(&world), ["engine-cycle"]);
+    let retry = expand(&mut world);
+    assert!(retry.plain.contains("[Grok]"));
+    cycle_request(&mut world, &retry, 4, 2);
+    world.assert_wire();
+}
+
+#[test]
+fn engine_warned_and_settled_error_allow_switching() {
+    for state in ["idle", "error"] {
+        let mut world = World::start();
+        world.stub().set_withhold();
+        push_and_wait(&world, &snap_error(state, "warning"), IDLE);
+        let current = expand(&mut world);
+        cycle_request(&mut world, &current, 5, 1);
+        world.assert_wire();
+    }
+}
+
+#[test]
+fn engine_and_focus_changes_invalidate_stale_clicks_even_with_identical_text() {
+    let mut world = World::start();
+    plant_cycle_dirs(&world.config);
+    let initial = push_and_wait(&world, &snap("idle"), IDLE);
+    // Custom "Grok" and xai render identically, but are distinct controller names.
+    let mark = world.frame_len();
+    world.stub().push_line(&engine_snap("idle", "Grok"));
+    let custom = world.wait_after(mark, FRAME_WAIT, |f| f.plain == IDLE);
+    assert_ne!(initial.instance, custom.instance);
+    world.click(1, 0, 100, ClickInstance::Value(initial.instance.unwrap()));
+    let old = expand(&mut world);
+    let mark = world.frame_len();
+    world.stub().push_line(&snap("idle"));
+    let engine = world.wait_after(mark, FRAME_WAIT, |f| f.plain == old.plain);
+    assert_ne!(old.instance, engine.instance);
+    world.click(5, 0, 100, ClickInstance::Value(old.instance.unwrap()));
+    let mark = world.frame_len();
+    world.click_label(&engine, "raw");
+    let preset = world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("[raw]"));
+    assert_ne!(engine.instance, preset.instance);
+    world.click(5, 0, 100, ClickInstance::Value(engine.instance.unwrap()));
+    let mark = world.frame_len();
+    world.click_label(&preset, "Grok");
+    let refocused = world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("[Grok]"));
+    assert_ne!(preset.instance, refocused.instance);
+    world.click(4, 0, 100, ClickInstance::Value(preset.instance.unwrap()));
+    settle_no_request(&world, 0, "stale provider or field");
+    assert!(fs::symlink_metadata(world.config.join("active-preset")).is_err());
+}
+
 // --- A6 -------------------------------------------------------------------
 
 #[test]
 fn a6_layout_and_side_selection() {
-    // Literal cell count: 2+1+13+4+3 = 23. Width 230 so pitch is 10.
-    const WIDTH: i32 = 230;
-    const EP: &str = "◯ [cleanup-xai] →  S ";
-    const EM: &str = "◯  cleanup-xai  → [S]";
-    assert_eq!(hand_cells(EP), 23, "hand check of the literal 23");
-    assert_eq!(hand_cells(EM), 23, "hand check of the literal 23");
+    // 2 glyph + gap + 6 engine + 4 arrow + 13 preset + 4 arrow + 3 method.
+    const WIDTH: i32 = 330;
+    const EE: &str = "◯ [Grok] →  cleanup-xai  →  S ";
+    const EP: &str = "◯  Grok  → [cleanup-xai] →  S ";
+    const EM: &str = "◯  Grok  →  cleanup-xai  → [S]";
+    for plain in [EE, EP, EM] {
+        assert_eq!(hand_cells(plain), 33);
+    }
 
     let mut world = World::start();
     fs::create_dir_all(world.config.join("presets/cleanup-xai")).unwrap();
@@ -534,22 +777,23 @@ fn a6_layout_and_side_selection() {
     link_rel(&world.config, "active-preset", "presets/cleanup-xai");
     link_rel(&world.config, "active-input-method", "input-methods/ctrl-shift-v");
 
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
-    world.click_latest(3, 0, WIDTH);
-    let ep = world.wait_plain(EP, FRAME_WAIT);
-    world.assert_frame_contract(&ep, true);
-    assert_eq!(hand_cells(&ep.plain), 23);
-
-    // relative_x = width-1 → last cell → method side.
-    // (229 * 23) / 230 = 22, the last of 23 cells.
+    push_and_wait(&world, &snap("idle"), IDLE);
+    let engine = expand(&mut world);
+    world.assert_frame_contract(&engine, true);
+    assert_eq!(engine.plain, EE);
+    let mark = world.frame_len();
+    world.click_label(&engine, "cleanup-xai");
+    let preset = world.wait_after(mark, FRAME_WAIT, |f| f.plain == EP);
+    assert_ne!(engine.instance, preset.instance);
+    let mark = world.frame_len();
     world.click_latest(1, WIDTH - 1, WIDTH);
-    let em = world.wait_plain(EM, FRAME_WAIT);
-    assert_eq!(hand_cells(&em.plain), 23, "cell counts must be equal (literal 23)");
-    assert_eq!(hand_cells(&ep.plain), hand_cells(&em.plain));
+    let method = world.wait_after(mark, FRAME_WAIT, |f| f.plain == EM);
+    assert_ne!(preset.instance, method.instance);
 
-    // Arrow cells are 16..=19. Cell 17 → relative_x 170.
-    // 170 * 23 / 230 = 17.
-    world.click_latest(1, 170, WIDTH);
+    // The arrow tags (cells 9..13 and 26..30) only refresh the hold.
+    for cell in [10, 27] {
+        world.click_latest(1, cell * 10, WIDTH);
+    }
     std::thread::sleep(Duration::from_millis(80));
     let after_arrow = world.latest();
     if after_arrow.plain != EM {
@@ -565,26 +809,29 @@ fn a6_layout_and_side_selection() {
         dump_fail("no-geometry unchanged", EM, &world.latest().plain, &world.frames());
     }
 
-    // Back to preset side, then relative_x == width selects method (last cell).
-    world.click_latest(1, 0, WIDTH);
-    world.wait_plain(EP, FRAME_WAIT);
-    world.click_latest(1, WIDTH, WIDTH);
-    let edged = world.wait_plain(EM, FRAME_WAIT);
-    assert_eq!(edged.plain, EM);
+    // Glyph, gap and provider select Engine. The live right edge hits Method.
+    for cell in [0, 2, 5] {
+        let mark = world.frame_len();
+        world.click_latest(1, cell * 10, WIDTH);
+        world.wait_after(mark, FRAME_WAIT, |f| f.plain == EE);
+        let mark = world.frame_len();
+        world.click_latest(1, WIDTH, WIDTH);
+        world.wait_after(mark, FRAME_WAIT, |f| f.plain == EM);
+    }
     assert!(world.stub().requests().is_empty(), "layout clicks must not command");
     world.assert_wire();
 }
 
 #[test]
 fn a6_nogeometry_touches_timer() {
-    const WIDTH: i32 = 230;
-    const EP: &str = "◯ [cleanup-xai] →  S ";
+    const WIDTH: i32 = 330;
+    const EP: &str = "◯ [Grok] →  cleanup-xai  →  S ";
     let mut world = World::start();
     fs::create_dir_all(world.config.join("presets/cleanup-xai")).unwrap();
     executable(&world.config.join("input-methods/ctrl-shift-v"), "#!/bin/sh\nexit 0\n");
     link_rel(&world.config, "active-preset", "presets/cleanup-xai");
     link_rel(&world.config, "active-input-method", "input-methods/ctrl-shift-v");
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
 
     let t0 = Instant::now();
     world.click_latest(3, 0, WIDTH);
@@ -607,8 +854,8 @@ fn a6_nogeometry_touches_timer() {
     let mark = world.frame_len();
     sleep_until(t0 + Duration::from_millis(750));
     let end = world.wait_after(mark, Duration::from_millis(200), |f| f.min_width.is_some());
-    if end.plain != GLYPH_IDLE {
-        dump_fail("eventual collapse", GLYPH_IDLE, &end.plain, &world.frames());
+    if end.plain != IDLE {
+        dump_fail("eventual collapse", IDLE, &end.plain, &world.frames());
     }
 }
 
@@ -637,9 +884,11 @@ fn read_link_rel(path: &std::path::Path) -> Option<String> {
 fn a7_cycling() {
     let mut world = World::start();
     plant_cycle_dirs(&world.config);
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
-    world.click_latest(3, 0, 200);
-    let expanded = world.wait_frame(FRAME_WAIT, |f| f.plain.contains("[raw]"));
+    push_and_wait(&world, &snap("idle"), IDLE);
+    let engine = expand(&mut world);
+    let mark = world.frame_len();
+    world.click_label(&engine, "raw");
+    let expanded = world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("[raw]"));
     assert!(expanded.plain.contains('?'), "missing method renders ?: {}", expanded.plain);
 
     // Scroll down: raw → a → b → raw.
@@ -705,7 +954,7 @@ fn a7_cycling() {
     let mut up = World::start();
     plant_cycle_dirs(&up.config);
     link_rel(&up.config, "active-input-method", "input-methods/type");
-    push_and_wait(&up, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&up, &snap("idle"), IDLE);
     up.click_latest(3, 0, 200);
     up.wait_frame(FRAME_WAIT, |f| f.min_width.is_none());
     up.click_latest(1, 200, 200);
@@ -722,7 +971,7 @@ fn a7_cycling() {
     for button in [4, 5] {
         let mut missing = World::start();
         plant_cycle_dirs(&missing.config);
-        push_and_wait(&missing, &snap("idle"), GLYPH_IDLE);
+        push_and_wait(&missing, &snap("idle"), IDLE);
         missing.click_latest(3, 0, 200);
         missing.wait_frame(FRAME_WAIT, |f| f.min_width.is_none());
         missing.click_latest(1, 200, 200);
@@ -733,13 +982,14 @@ fn a7_cycling() {
             read_link_rel(&missing.config.join("active-input-method")).as_deref(),
             Some("input-methods/ctrl-shift-v")
         );
+        assert!(missing.stub().requests().is_empty());
     }
 
     // Abbreviations render S C mycustom T across a walk. Start at ctrl-shift-v, scroll down.
     let mut abbr = World::start();
     plant_cycle_dirs(&abbr.config);
     link_rel(&abbr.config, "active-input-method", "input-methods/ctrl-shift-v");
-    push_and_wait(&abbr, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&abbr, &snap("idle"), IDLE);
     abbr.click_latest(3, 0, 200);
     abbr.wait_frame(FRAME_WAIT, |f| f.min_width.is_none());
     abbr.click_latest(1, 200, 200);
@@ -756,7 +1006,7 @@ fn a7_cycling() {
     plant_cycle_dirs(&collapsed.config);
     link_rel(&collapsed.config, "active-preset", "presets/a");
     link_rel(&collapsed.config, "active-input-method", "input-methods/type");
-    push_and_wait(&collapsed, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&collapsed, &snap("idle"), IDLE);
     collapsed.click_latest(4, 0, 40);
     collapsed.click_latest(5, 0, 40);
     std::thread::sleep(SETTLE);
@@ -765,7 +1015,10 @@ fn a7_cycling() {
         read_link_rel(&collapsed.config.join("active-input-method")).as_deref(),
         Some("input-methods/type")
     );
-    assert_eq!(collapsed.latest().plain, GLYPH_IDLE);
+    assert_eq!(collapsed.latest().plain, IDLE);
+    for fixture in [&world, &up, &abbr, &collapsed] {
+        assert!(fixture.stub().requests().is_empty(), "unexpected controller request");
+    }
 }
 
 #[test]
@@ -786,8 +1039,9 @@ fn a7_interleave_pause_hook() {
     });
     world.track_dir(pause_dir);
     plant_cycle_dirs(&world.config);
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
-    world.click_latest(3, 0, 200);
+    push_and_wait(&world, &snap("idle"), IDLE);
+    let engine = expand(&mut world);
+    world.click_label(&engine, "raw");
     world.wait_plain_contains("[raw]", FRAME_WAIT);
 
     world.click_latest(5, 0, 200);
@@ -835,7 +1089,7 @@ fn a7_interleave_pause_hook() {
 #[test]
 fn a8_collapse_timer() {
     let mut world = World::start();
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
     let t0 = Instant::now();
     let mark = world.frame_len();
     world.click_latest(3, 0, 100);
@@ -847,7 +1101,7 @@ fn a8_collapse_timer() {
         world.latest().plain
     );
     let collapsed = world.wait_after(mark, HOLD + Duration::from_millis(200), |f| f.min_width.is_some());
-    assert_eq!(collapsed.plain, GLYPH_IDLE);
+    assert_eq!(collapsed.plain, IDLE);
     assert!(
         t0.elapsed() + Duration::from_millis(30) >= HOLD,
         "collapsed before the scaled 6s: {:?}",
@@ -856,7 +1110,7 @@ fn a8_collapse_timer() {
 
     // A click at 5 s scaled (250 ms) extends.
     let mut ext = World::start();
-    push_and_wait(&ext, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&ext, &snap("idle"), IDLE);
     let t0 = Instant::now();
     let mark = ext.frame_len();
     ext.click_latest(3, 0, 100);
@@ -871,11 +1125,11 @@ fn a8_collapse_timer() {
     );
     sleep_until(t0 + EXTEND_AT + HOLD + Duration::from_millis(200));
     let end = ext.wait_after(mark, Duration::from_millis(200), |f| f.min_width.is_some());
-    assert_eq!(end.plain, GLYPH_IDLE);
+    assert_eq!(end.plain, IDLE);
 
     // Snapshots while expanded do not extend.
     let mut snap_world = World::start();
-    push_and_wait(&snap_world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&snap_world, &snap("idle"), IDLE);
     let t0 = Instant::now();
     snap_world.click_latest(3, 0, 100);
     snap_world.wait_frame(FRAME_WAIT, |f| f.min_width.is_none());
@@ -895,7 +1149,7 @@ fn a8_collapse_timer() {
 
     // Button 2 collapses.
     let mut mid_click = World::start();
-    push_and_wait(&mid_click, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&mid_click, &snap("idle"), IDLE);
     let mark = mid_click.frame_len();
     mid_click.click_latest(3, 0, 100);
     mid_click.wait_after(mark, FRAME_WAIT, |f| f.min_width.is_none());
@@ -912,7 +1166,7 @@ fn a8_reap_and_null_stdio() {
         extra_env: vec![("GRUVE_TEST_LAUNCHER_SLEEP".into(), "0.25".into())],
         ..WorldOpts::default()
     });
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
     world.click_latest(2, 0, 40);
     world.wait_launcher(FRAME_WAIT);
     let log = fs::read_to_string(&world.launcher_log).unwrap_or_default();
@@ -941,7 +1195,7 @@ fn a8_reap_and_null_stdio() {
         extra_env: vec![("GRUVE_TEST_LAUNCHER_NOISE".into(), "1".into())],
         ..WorldOpts::default()
     });
-    push_and_wait(&noisy, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&noisy, &snap("idle"), IDLE);
     noisy.click_latest(2, 0, 40);
     noisy.wait_launcher(FRAME_WAIT);
     // Click while the launcher's read -t 0.3 is still in flight. If stdin was
@@ -951,7 +1205,7 @@ fn a8_reap_and_null_stdio() {
     assert!(!expanded.raw_line.contains("NOISE"), "stdio leaked: {}", expanded.raw_line);
     noisy.assert_no_bad_lines();
     noisy.stub().push_line(&snap("recording"));
-    let frame = noisy.wait_plain(GLYPH_ACTIVE, FRAME_WAIT);
+    let frame = noisy.wait_plain(ACTIVE, FRAME_WAIT);
     assert!(!frame.raw_line.contains("NOISE"), "stdio leaked into the JSON stream: {}", frame.raw_line);
     noisy.assert_no_bad_lines();
 }
@@ -963,7 +1217,7 @@ fn a9_frame_generation() {
     // (a) expanded frame, click carrying the previous collapsed idle instance → dropped.
     let mut world = World::start();
     world.stub().set_withhold();
-    let collapsed = push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    let collapsed = push_and_wait(&world, &snap("idle"), IDLE);
     let old = collapsed.instance.clone().expect("instance");
     world.click_latest(3, 0, 100);
     let expanded = world.wait_frame(FRAME_WAIT, |f| f.min_width.is_none());
@@ -974,10 +1228,10 @@ fn a9_frame_generation() {
     // (b) recording shown, idle published, click carries the recording instance → dropped.
     let mut b = World::start();
     b.stub().set_withhold();
-    let rec = push_and_wait(&b, &snap("recording"), GLYPH_ACTIVE);
+    let rec = push_and_wait(&b, &snap("recording"), ACTIVE);
     let rec_inst = rec.instance.clone().unwrap();
     b.stub().push_line(&snap("idle"));
-    let idle = b.wait_plain(GLYPH_IDLE, FRAME_WAIT);
+    let idle = b.wait_plain(IDLE, FRAME_WAIT);
     assert_ne!(idle.instance.as_deref(), Some(rec_inst.as_str()), "idle must bump instance");
     b.click(1, 0, 40, ClickInstance::Value(rec_inst));
     settle_no_request(&b, 0, "stale recording instance must not start or stop");
@@ -986,7 +1240,7 @@ fn a9_frame_generation() {
     // SIGSTOP makes the coalescing deterministic.
     let mut c = World::start();
     c.stub().set_withhold();
-    let rec = push_and_wait(&c, &snap("recording"), GLYPH_ACTIVE);
+    let rec = push_and_wait(&c, &snap("recording"), ACTIVE);
     let rec_inst = rec.instance.clone().unwrap();
     std::thread::sleep(Duration::from_millis(30));
     let pid = c.pid();
@@ -1003,20 +1257,20 @@ fn a9_frame_generation() {
     // (d) no instance → dropped.
     let mut d = World::start();
     d.stub().set_withhold();
-    push_and_wait(&d, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&d, &snap("idle"), IDLE);
     d.click(1, 0, 40, ClickInstance::Omit);
     settle_no_request(&d, 0, "missing instance dropped");
 
     // (e) color-only keeps instance; idle → recording bumps; expanding bumps.
     let mut e = World::start();
-    let idle = push_and_wait(&e, &snap("idle"), GLYPH_IDLE);
+    let idle = push_and_wait(&e, &snap("idle"), IDLE);
     let kept = idle.instance.clone().unwrap();
     e.stub().push_line(&snap_error("idle", "warn"));
     let warned = e.wait_frame(FRAME_WAIT, |f| f.full_text.contains(YELLOW));
     assert_eq!(warned.instance.as_deref(), Some(kept.as_str()), "color-only must keep instance");
-    assert_eq!(warned.plain, GLYPH_IDLE);
+    assert_eq!(warned.plain, IDLE);
     e.stub().push_line(&snap("recording"));
-    let rec = e.wait_plain(GLYPH_ACTIVE, FRAME_WAIT);
+    let rec = e.wait_plain(ACTIVE, FRAME_WAIT);
     assert_ne!(rec.instance.as_deref(), Some(kept.as_str()), "idle → recording must bump instance");
     let before_expand = rec.instance.clone().unwrap();
     e.click_latest(3, 0, 100);
@@ -1033,18 +1287,18 @@ fn a9_frame_generation() {
 #[test]
 fn a10_reconnect_and_robustness() {
     let mut world = World::start();
-    let idle = push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
-    assert_eq!(idle.plain, GLYPH_IDLE);
+    let idle = push_and_wait(&world, &snap("idle"), IDLE);
+    assert_eq!(idle.plain, IDLE);
     let subs_before = world.stub().subscribe_count();
     let mark = world.frame_len();
     world.stub().close_subs();
-    world.wait_after(mark, FRAME_WAIT, |f| f.plain == GLYPH_OFFLINE);
+    world.wait_after(mark, FRAME_WAIT, |f| f.plain == OFFLINE);
     world.click_latest(1, 0, 40);
     // Outage click is nothing then and nothing after reconnect.
     world.stub().wait_subscribes(subs_before + 1, FRAME_WAIT);
     world.stub().push_line(&snap("recording"));
-    let back = world.wait_plain(GLYPH_ACTIVE, Duration::from_millis(1000));
-    assert_eq!(back.plain, GLYPH_ACTIVE);
+    let back = world.wait_plain(ACTIVE, Duration::from_millis(1000));
+    assert_eq!(back.plain, ACTIVE);
     std::thread::sleep(SETTLE);
     assert!(
         world.stub().requests().is_empty(),
@@ -1068,11 +1322,11 @@ fn a10_reconnect_and_robustness() {
     bad.stub().set_withhold();
     bad.stub().wait_subscribes(1, FRAME_WAIT);
     bad.stub().push_line("not-json");
-    bad.wait_plain(GLYPH_UNKNOWN, FRAME_WAIT);
+    bad.wait_plain(UNKNOWN, FRAME_WAIT);
     bad.click_latest(1, 0, 40);
     settle_no_request(&bad, 0, "malformed suppresses button 1");
     bad.stub().push_line(&snap("idle"));
-    bad.wait_plain(GLYPH_IDLE, FRAME_WAIT);
+    bad.wait_plain(IDLE, FRAME_WAIT);
     bad.click_latest(1, 0, 40);
     let reqs = bad.stub().wait_requests(1, FRAME_WAIT);
     assert!(reqs[0].contains("start"), "{}", reqs[0]);
@@ -1081,15 +1335,15 @@ fn a10_reconnect_and_robustness() {
     let junk = World::start();
     junk.stub().wait_subscribes(1, FRAME_WAIT);
     junk.stub().push_line(&snap("idle"));
-    junk.wait_plain(GLYPH_IDLE, FRAME_WAIT);
+    junk.wait_plain(IDLE, FRAME_WAIT);
     let n = junk.stub().subscribe_count();
     let mark = junk.frame_len();
     let blob = vec![b'x'; 1024 * 1024];
     junk.stub().push_raw(&blob);
-    junk.wait_after(mark, FRAME_WAIT, |f| f.plain == GLYPH_OFFLINE);
+    junk.wait_after(mark, FRAME_WAIT, |f| f.plain == OFFLINE);
     junk.stub().wait_subscribes(n + 1, FRAME_WAIT);
     junk.stub().push_line(&snap("recording"));
-    junk.wait_plain(GLYPH_ACTIVE, FRAME_WAIT);
+    junk.wait_plain(ACTIVE, FRAME_WAIT);
 
     // Accepts and never sends the first snapshot → offline after the scaled 2 s,
     // observable as the connection being dropped and a resubscribe.
@@ -1102,8 +1356,8 @@ fn a10_reconnect_and_robustness() {
         "resubscribe took {:?}; scaled connect+reconnect is ~175ms",
         t0.elapsed()
     );
-    let frame = silent.wait_plain(GLYPH_OFFLINE, FRAME_WAIT);
-    assert_eq!(frame.plain, GLYPH_OFFLINE);
+    let frame = silent.wait_plain(OFFLINE, FRAME_WAIT);
+    assert_eq!(frame.plain, OFFLINE);
 
     // stdin EOF → exit 0.
     let mut eof = World::start();
@@ -1118,16 +1372,16 @@ fn a10_reconnect_and_robustness() {
     split.stub().push_raw(br#"{"state":"id"#);
     std::thread::sleep(Duration::from_millis(40));
     assert!(
-        !split.frames().iter().any(|f| f.plain == GLYPH_UNKNOWN),
+        !split.frames().iter().any(|f| f.plain == UNKNOWN),
         "partial line must not render: {}",
         format_frames(&split.frames())
     );
-    split.stub().push_raw(br#"le","pipeline":"idle","error":null}"#);
+    split.stub().push_raw(br#"le","pipeline":"idle","error":null,"engine":"xai"}"#);
     split.stub().push_raw(b"\n");
-    split.wait_plain(GLYPH_IDLE, FRAME_WAIT);
-    let idles = split.frames().iter().filter(|f| f.plain == GLYPH_IDLE).count();
+    split.wait_plain(IDLE, FRAME_WAIT);
+    let idles = split.frames().iter().filter(|f| f.plain == IDLE).count();
     assert_eq!(idles, 1, "split snapshot must produce one frame: {}", format_frames(&split.frames()));
-    assert!(!split.frames().iter().any(|f| f.plain == GLYPH_UNKNOWN));
+    assert!(!split.frames().iter().any(|f| f.plain == UNKNOWN));
 }
 
 // --- A11 ------------------------------------------------------------------
@@ -1137,10 +1391,10 @@ fn a11_dedup() {
     let world = World::start();
     world.stub().wait_subscribes(1, FRAME_WAIT);
     world.stub().push_line(&snap("idle"));
-    world.wait_plain(GLYPH_IDLE, FRAME_WAIT);
+    world.wait_plain(IDLE, FRAME_WAIT);
     world.stub().push_line(&snap("idle"));
     std::thread::sleep(SETTLE);
-    let idles = world.frames().iter().filter(|f| f.plain == GLYPH_IDLE).count();
+    let idles = world.frames().iter().filter(|f| f.plain == IDLE).count();
     assert_eq!(
         idles,
         1,
@@ -1200,13 +1454,19 @@ fn a12_print_paths_and_isolation() {
         "HOME not empty at start: {:?}",
         home_entries(&world.home)
     );
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
     world.click_latest(2, 0, 40);
     let records = world.wait_launcher(FRAME_WAIT);
     let cfg = world.config.join("config.toml");
     assert_eq!(
         records[0],
-        vec!["--config".into(), cfg.display().to_string(), "configure".into()]
+        vec![
+            "--runtime".into(),
+            world.runtime.display().to_string(),
+            "--config".into(),
+            cfg.display().to_string(),
+            "configure".into(),
+        ]
     );
     assert!(
         !world.home.join(".config").exists(),
@@ -1262,7 +1522,7 @@ fn sig(pid: u32, name: &str) {
     assert!(status.success(), "kill {name} {pid} failed: {status}");
 }
 
-const IDLE_REPLY: &str = r#"{"ok":true,"result":{"state":"idle","pipeline":"idle","error":null}}"#;
+const IDLE_REPLY: &str = r#"{"ok":true,"result":{"state":"idle","pipeline":"idle","error":null,"engine":"xai"}}"#;
 
 /// Grok blocker 1: a stale stop reply must not overwrite a newer recording snapshot
 /// that became readable in the same wake.
@@ -1270,22 +1530,22 @@ const IDLE_REPLY: &str = r#"{"ok":true,"result":{"state":"idle","pipeline":"idle
 fn r_grok_b1_stale_reply_keeps_recording() {
     let mut world = World::start();
     world.stub().set_withhold();
-    push_and_wait(&world, &snap("recording"), GLYPH_ACTIVE);
+    push_and_wait(&world, &snap("recording"), ACTIVE);
     world.click_latest(1, 0, 40);
     world.stub().wait_requests(1, FRAME_WAIT);
     std::thread::sleep(Duration::from_millis(20));
     let pid = world.pid();
     sig(pid, "-STOP");
-    world.stub().push_line(r#"{"state":"recording","pipeline":"idle","error":"HOT"}"#);
+    world.stub().push_line(&snap_error("recording", "HOT"));
     world.stub().release_reply(IDLE_REPLY);
     std::thread::sleep(Duration::from_millis(30));
     sig(pid, "-CONT");
     std::thread::sleep(Duration::from_millis(200));
     let latest = world.latest();
-    if latest.plain != GLYPH_ACTIVE {
+    if latest.plain != ACTIVE {
         dump_fail(
             "stale idle reply must not replace the newer recording snapshot",
-            GLYPH_ACTIVE,
+            ACTIVE,
             &latest.plain,
             &world.frames(),
         );
@@ -1297,7 +1557,7 @@ fn r_grok_b1_stale_reply_keeps_recording() {
     }
     let mark = world.frame_len();
     world.click_latest(3, 0, 100);
-    world.wait_after(mark, FRAME_WAIT, |f| f.min_width.is_some() && f.plain == GLYPH_ACTIVE);
+    world.wait_after(mark, FRAME_WAIT, |f| f.min_width.is_some() && f.plain == ACTIVE);
     std::thread::sleep(DEBOUNCE + Duration::from_millis(20));
     world.click_latest(1, 0, 40);
     let reqs = world.stub().wait_requests(2, FRAME_WAIT);
@@ -1314,21 +1574,21 @@ fn r_grok_b1_stale_reply_keeps_recording() {
 fn r_astra_m1_offline_reply_does_not_rearm_start() {
     let mut world = World::start();
     world.stub().set_withhold();
-    push_and_wait(&world, &snap("recording"), GLYPH_ACTIVE);
+    push_and_wait(&world, &snap("recording"), ACTIVE);
     world.click_latest(1, 0, 40);
     world.stub().wait_requests(1, FRAME_WAIT);
     let mark = world.frame_len();
     world.stub().close_subs();
-    world.wait_after(mark, FRAME_WAIT, |f| f.plain == GLYPH_OFFLINE);
+    world.wait_after(mark, FRAME_WAIT, |f| f.plain == OFFLINE);
     std::thread::sleep(Duration::from_millis(30));
     world.stub().release_reply(IDLE_REPLY);
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(40) {
         let latest = world.latest();
-        if latest.plain != GLYPH_OFFLINE {
+        if latest.plain != OFFLINE {
             dump_fail(
                 "reply while offline must not restore Idle",
-                GLYPH_OFFLINE,
+                OFFLINE,
                 &latest.plain,
                 &world.frames(),
             );
@@ -1348,10 +1608,10 @@ fn r_astra_m1_offline_reply_does_not_rearm_start() {
 #[test]
 fn r_astra_m3_valid_burst_stays_recording() {
     let world = World::start();
-    push_and_wait(&world, &snap("recording"), GLYPH_ACTIVE);
+    push_and_wait(&world, &snap("recording"), ACTIVE);
     let pad = "x".repeat(9000);
     let line = format!(
-        r#"{{"state":"recording","pipeline":"idle","error":null,"usage":{{"padding":"{pad}"}}}}"#
+        r#"{{"state":"recording","pipeline":"idle","engine":"xai","error":null,"usage":{{"padding":"{pad}"}}}}"#
     );
     assert!(line.len() < 64 * 1024, "single line {} exceeds 64 KiB", line.len());
     let mut blob = Vec::new();
@@ -1366,16 +1626,16 @@ fn r_astra_m3_valid_burst_stays_recording() {
     std::thread::sleep(Duration::from_millis(40));
     let subs = world.stub().subscribe_count();
     sig(pid, "-CONT");
-    let frame = world.wait_plain(GLYPH_ACTIVE, FRAME_WAIT);
+    let frame = world.wait_plain(ACTIVE, FRAME_WAIT);
     if !frame.full_text.contains(BLUE) {
         dump_fail("recording color", BLUE, &frame.full_text, &world.frames());
     }
     std::thread::sleep(Duration::from_millis(150));
     let latest = world.latest();
-    if latest.plain != GLYPH_ACTIVE {
+    if latest.plain != ACTIVE {
         dump_fail(
             "valid burst must stay Recording",
-            GLYPH_ACTIVE,
+            ACTIVE,
             &latest.plain,
             &world.frames(),
         );
@@ -1390,8 +1650,17 @@ fn r_astra_m3_valid_burst_stays_recording() {
 /// Astra m1: once mode emits the first snapshot only.
 #[test]
 fn r_astra_m1_once_emits_one_idle_frame() {
+    assert_one_idle_frame("RUSTBLOCKS_ONCE");
+}
+
+#[test]
+fn block_once_emits_one_idle_frame() {
+    assert_one_idle_frame("BLOCK_ONCE");
+}
+
+fn assert_one_idle_frame(variable: &str) {
     let mut world = World::start_with(WorldOpts {
-        extra_env: vec![("RUSTBLOCKS_ONCE".into(), "1".into())],
+        extra_env: vec![(variable.into(), "1".into())],
         ..WorldOpts::default()
     });
     world.stub().wait_subscribes(1, FRAME_WAIT);
@@ -1410,7 +1679,7 @@ fn r_astra_m1_once_emits_one_idle_frame() {
         "once mode must emit exactly one frame: {}",
         format_frames(&frames)
     );
-    assert_eq!(frames[0].plain, GLYPH_IDLE);
+    assert_eq!(frames[0].plain, IDLE);
 }
 
 /// Astra m2: a readable stdin flood must not starve the subscription or deadlines.
@@ -1422,8 +1691,8 @@ fn r_astra_m2_stdin_flood_does_not_starve() {
     });
     world.stub().wait_subscribes(1, FRAME_WAIT);
     world.stub().push_line(&snap("recording"));
-    let frame = world.wait_plain(GLYPH_ACTIVE, Duration::from_millis(300));
-    assert_eq!(frame.plain, GLYPH_ACTIVE);
+    let frame = world.wait_plain(ACTIVE, Duration::from_millis(300));
+    assert_eq!(frame.plain, ACTIVE);
 
     let silent = World::start_with(WorldOpts {
         stdin_zero: true,
@@ -1456,7 +1725,7 @@ fn r_grok_m3_expanded_spawn_failure_notice() {
         args: vec!["--launcher".into(), launcher.clone()],
         ..WorldOpts::default()
     });
-    push_and_wait(&world, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&world, &snap("idle"), IDLE);
     world.click_latest(3, 0, 100);
     world.wait_frame(FRAME_WAIT, |f| f.min_width.is_none());
     let mark = world.frame_len();
@@ -1475,7 +1744,7 @@ fn r_grok_m3_expanded_spawn_failure_notice() {
         ..WorldOpts::default()
     });
     collapsed.track_dir(bad);
-    push_and_wait(&collapsed, &snap("idle"), GLYPH_IDLE);
+    push_and_wait(&collapsed, &snap("idle"), IDLE);
     collapsed.click_latest(2, 0, 40);
     std::thread::sleep(Duration::from_millis(40));
     collapsed.click_latest(3, 0, 100);

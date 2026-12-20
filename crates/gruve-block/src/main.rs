@@ -1,5 +1,5 @@
 //! gruve-block: persistent i3blocks voice indicator.
-//! Sends only subscribe/start/stop. Never toggle. Never touches the microphone.
+//! Sends subscribe/start/stop/engine-cycle. Never toggle. Never touches the microphone.
 
 mod home;
 mod stt;
@@ -14,6 +14,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use bnuuy_rustblocks::click::{self, Click};
+use bnuuy_rustblocks::colors;
 use bnuuy_rustblocks::i3bar::{self, MinWidth};
 use bnuuy_rustblocks::pango;
 use bnuuy_rustblocks::platform;
@@ -29,6 +30,7 @@ use crate::view::{NoticeKind, Side, Tag};
 const STDIN_CAP: usize = 4 * 1024;
 const STDIN_WAKE_BUDGET: usize = 4 * 1024;
 const SUB_CAP: usize = 64 * 1024;
+const PROVIDER_BUSY: &str = "provider busy";
 
 struct Args {
     runtime: PathBuf,
@@ -96,6 +98,8 @@ struct Req {
 
 struct Sem {
     open: bool,
+    side: Side,
+    engine: String,
     intent: stt::Intent,
     layout: Vec<(Tag, usize)>,
 }
@@ -117,7 +121,7 @@ struct App {
     sub: Sub,
     /// Bumps on every applied subscription line and on disconnect.
     sub_seq: u64,
-    start: Option<Req>,
+    primary: Option<Req>,
     stop: Option<Req>,
     last_button1: Option<Instant>,
     children: Vec<Child>,
@@ -253,10 +257,10 @@ impl App {
             config_dir: args.config_dir.clone(),
             launcher: args.launcher,
             scale,
-            once: bnuuy_rustblocks::run_once(),
+            once: bnuuy_rustblocks::run_once() || std::env::var("BLOCK_ONCE").is_ok_and(|v| v == "1"),
             home: Home::new(args.config_dir),
             expander: Expander::new(hold),
-            side: Side::Preset,
+            side: Side::Engine,
             open: false,
             phase: Phase::Offline,
             snap: None,
@@ -270,7 +274,7 @@ impl App {
                 deadline: None,
                 retry_at: None,
             },
-            start: None,
+            primary: None,
             stop: None,
             sub_seq: 0,
             last_button1: None,
@@ -333,7 +337,7 @@ impl App {
         }
         consider(self.sub.retry_at);
         consider(self.sub.deadline);
-        if let Some(req) = &self.start {
+        if let Some(req) = &self.primary {
             consider(req.deadline);
         }
         if let Some(req) = &self.stop {
@@ -368,7 +372,7 @@ impl App {
                 });
             }
         }
-        for req in [&self.start, &self.stop].into_iter().flatten() {
+        for req in [&self.primary, &self.stop].into_iter().flatten() {
             let events = match req.phase {
                 ReqPhase::Reading => libc::POLLIN,
                 ReqPhase::Connecting | ReqPhase::Writing => libc::POLLOUT,
@@ -490,7 +494,7 @@ impl App {
                     self.log_click(click, "ignore", None, None, None);
                 } else {
                     let step = if click.button == 4 { -1 } else { 1 };
-                    self.cycle(step);
+                    self.cycle(step, now);
                     self.expander.touch(now);
                     self.log_click(click, "cycle", None, None, None);
                 }
@@ -507,7 +511,8 @@ impl App {
             let cell = click::cell_at(click, cells);
             let hit = row.hit(click);
             match hit {
-                Some(Tag::Glyph | Tag::Gap | Tag::Preset) => self.side = Side::Preset,
+                Some(Tag::Glyph | Tag::Gap | Tag::Engine) => self.side = Side::Engine,
+                Some(Tag::Preset) => self.side = Side::Preset,
                 Some(Tag::Method | Tag::Notice) => self.side = Side::Method,
                 Some(Tag::Arrow) | None => {}
             }
@@ -525,7 +530,7 @@ impl App {
             stt::Intent::Start => {
                 if self.debounced(now) {
                     self.log_click(click, "debounce", None, None, None);
-                } else if !stt::allow_start(self.start.is_some(), self.stop.is_some()) {
+                } else if self.primary.is_some() || self.stop.is_some() {
                     self.log_click(click, "inflight", None, None, None);
                 } else {
                     self.begin_request(WireCommand::Start, now);
@@ -535,8 +540,10 @@ impl App {
             stt::Intent::Stop => {
                 if self.debounced(now) {
                     self.log_click(click, "debounce", None, None, None);
-                } else if !stt::allow_stop(self.start.as_ref().map(|r| r.phase), self.stop.is_some())
-                {
+                } else if !stt::allow_stop(
+                    self.primary.as_ref().map(|r| (r.kind, r.phase)),
+                    self.stop.is_some(),
+                ) {
                     self.log_click(click, "inflight", None, None, None);
                 } else {
                     self.begin_request(WireCommand::Stop, now);
@@ -552,7 +559,7 @@ impl App {
     }
 
     fn do_expand(&mut self, now: Instant) {
-        self.side = Side::Preset;
+        self.side = Side::Engine;
         self.expander.expand(now);
         self.open = true;
         self.reread_links();
@@ -562,17 +569,32 @@ impl App {
     fn do_collapse(&mut self) {
         self.expander.collapse();
         self.open = false;
-        self.side = Side::Preset;
+        self.side = Side::Engine;
         self.local_notice = None;
         self.notice_state = None;
         self.next_reread = None;
     }
 
-    fn cycle(&mut self, step: i32) {
-        let result = if self.side == Side::Preset {
-            self.home.cycle_preset(step)
-        } else {
-            self.home.cycle_input(step)
+    fn cycle(&mut self, step: i32, now: Instant) {
+        let result = match self.side {
+            Side::Engine => {
+                if self.phase.intent() != stt::Intent::Start
+                    || self.primary.is_some()
+                    || self.stop.is_some()
+                {
+                    self.set_notice(PROVIDER_BUSY);
+                } else {
+                    let kind = if step < 0 {
+                        WireCommand::EnginePrev
+                    } else {
+                        WireCommand::EngineNext
+                    };
+                    self.begin_request(kind, now);
+                }
+                return;
+            }
+            Side::Preset => self.home.cycle_preset(step),
+            Side::Method => self.home.cycle_input(step),
         };
         if result.is_err() {
             self.set_notice("symlink error");
@@ -607,9 +629,9 @@ impl App {
     }
 
     fn apply_snap(&mut self, snap: Snapshot) {
-        let state = snap.state.clone();
+        let switched = self.snap.as_ref().is_some_and(|old| old.engine != snap.engine);
         let clear = match &self.notice_state {
-            Some(prev) => *prev != state,
+            Some(prev) => *prev != snap.state || switched,
             None => self.local_notice.is_some(),
         };
         if clear {
@@ -628,7 +650,9 @@ impl App {
     fn spawn_configurator(&mut self) -> bool {
         let config = self.config_dir.join("config.toml");
         let mut cmd = Command::new(&self.launcher);
-        cmd.arg("--config")
+        cmd.arg("--runtime")
+            .arg(&self.runtime)
+            .arg("--config")
             .arg(&config)
             .arg("configure")
             .stdin(Stdio::null())
@@ -838,8 +862,7 @@ impl App {
                 return;
             }
         };
-        let seq = self.sub_seq;
-        let mut req = Req {
+        let req = Req {
             fd,
             kind,
             phase,
@@ -848,31 +871,24 @@ impl App {
             deadline: Some(now + self.connect_budget()),
             sent_seq: None,
         };
-        if phase == ReqPhase::Writing {
-            match write_some(req.fd.raw(), kind.wire(), &mut req.write_off) {
-                Ok(true) => {
-                    req.phase = ReqPhase::Reading;
-                    req.deadline = None;
-                    req.sent_seq = Some(seq);
-                }
-                Ok(false) => {}
-                Err(_) => {
-                    self.set_notice("controller unreachable");
-                    return;
-                }
-            }
+        let primary = kind != WireCommand::Stop;
+        if primary {
+            self.primary = Some(req);
+        } else {
+            self.stop = Some(req);
         }
-        self.last_button1 = Some(now);
-        match kind {
-            WireCommand::Start => self.start = Some(req),
-            WireCommand::Stop => self.stop = Some(req),
+        if phase == ReqPhase::Writing {
+            self.pump_req_write(primary, now);
+        }
+        if !kind.is_engine() && self.req_mut(primary).is_some() {
+            self.last_button1 = Some(now);
         }
     }
 
     fn on_reqs(&mut self, fds: &[libc::pollfd], now: Instant) {
-        let start_fd = self.start.as_ref().map(|r| r.fd.raw());
+        let primary_fd = self.primary.as_ref().map(|r| r.fd.raw());
         let stop_fd = self.stop.as_ref().map(|r| r.fd.raw());
-        if let Some(fd) = start_fd {
+        if let Some(fd) = primary_fd {
             if let Some(p) = fds.iter().find(|p| p.fd == fd) {
                 if p.revents != 0 {
                     self.on_req(true, p.revents, now);
@@ -888,8 +904,8 @@ impl App {
         }
     }
 
-    fn on_req(&mut self, is_start: bool, revents: i16, now: Instant) {
-        let Some(req) = (if is_start { &self.start } else { &self.stop }) else {
+    fn on_req(&mut self, primary: bool, revents: i16, now: Instant) {
+        let Some(req) = self.req_mut(primary) else {
             return;
         };
         let phase = req.phase;
@@ -900,57 +916,51 @@ impl App {
         match phase {
             ReqPhase::Connecting if out || err => {
                 if platform::so_error(fd).is_err() {
-                    self.clear_req(is_start, "controller unreachable");
+                    self.clear_req(primary, "controller unreachable");
                     return;
                 }
                 let budget = self.connect_budget();
-                if let Some(req) = self.req_mut(is_start) {
+                if let Some(req) = self.req_mut(primary) {
                     req.phase = ReqPhase::Writing;
                     req.write_off = 0;
                     req.deadline = Some(now + budget);
                 }
-                self.pump_req_write(is_start);
+                self.pump_req_write(primary, now);
             }
-            ReqPhase::Writing if out || err => self.pump_req_write(is_start),
-            ReqPhase::Reading if inn || err => self.pump_req_read(is_start),
+            ReqPhase::Writing if out || err => self.pump_req_write(primary, now),
+            ReqPhase::Reading if inn || err => self.pump_req_read(primary),
             _ => {}
         }
     }
 
-    fn req_mut(&mut self, is_start: bool) -> Option<&mut Req> {
-        if is_start {
-            self.start.as_mut()
+    fn req_mut(&mut self, primary: bool) -> Option<&mut Req> {
+        if primary {
+            self.primary.as_mut()
         } else {
             self.stop.as_mut()
         }
     }
 
-    fn pump_req_write(&mut self, is_start: bool) {
+    fn pump_req_write(&mut self, primary: bool, now: Instant) {
         let seq = self.sub_seq;
-        let (kind, fd, mut off) = {
-            let Some(req) = self.req_mut(is_start) else {
-                return;
-            };
-            (req.kind, req.fd.raw(), req.write_off)
+        let scale = self.scale;
+        let Some(req) = self.req_mut(primary) else {
+            return;
         };
-        match write_some(fd, kind.wire(), &mut off) {
-            Ok(done) => {
-                if let Some(req) = self.req_mut(is_start) {
-                    req.write_off = off;
-                    if done {
-                        req.phase = ReqPhase::Reading;
-                        req.deadline = None;
-                        req.sent_seq = Some(seq);
-                    }
-                }
+        match write_some(req.fd.raw(), req.kind.wire(), &mut req.write_off) {
+            Ok(true) => {
+                req.phase = ReqPhase::Reading;
+                req.deadline = req.kind.is_engine().then(|| now + scaled(15_000, scale));
+                req.sent_seq = Some(seq);
             }
-            Err(_) => self.clear_req(is_start, "controller unreachable"),
+            Ok(false) => {}
+            Err(_) => self.clear_req(primary, "controller unreachable"),
         }
     }
 
-    fn pump_req_read(&mut self, is_start: bool) {
+    fn pump_req_read(&mut self, primary: bool) {
         let end = {
-            let Some(req) = self.req_mut(is_start) else {
+            let Some(req) = self.req_mut(primary) else {
                 return;
             };
             let fd = req.fd.raw();
@@ -958,51 +968,45 @@ impl App {
         };
         match end {
             Ok(ReadEnd::Block) => {
-                self.take_req_lines(is_start);
+                self.take_req_lines(primary);
             }
             Ok(ReadEnd::Eof) => {
-                let had = self.take_req_lines(is_start);
+                let had = self.take_req_lines(primary);
                 if !had {
-                    self.clear_req(is_start, "no reply");
+                    self.clear_req(primary, "no reply");
                 }
             }
             Ok(ReadEnd::Oversize) | Ok(ReadEnd::Error) | Err(_) => {
-                self.clear_req(is_start, "malformed reply");
+                self.clear_req(primary, "malformed reply");
             }
         }
     }
 
-    fn take_req_lines(&mut self, is_start: bool) -> bool {
-        let parsed = {
-            let Some(req) = self.req_mut(is_start) else {
+    fn take_req_lines(&mut self, primary: bool) -> bool {
+        let (sent_seq, engine_change, reply) = {
+            let Some(req) = self.req_mut(primary) else {
                 return false;
             };
             let lines = take_lines(&mut req.read_buf);
             if lines.is_empty() {
                 return false;
             }
-            let kind = req.kind;
-            let text = String::from_utf8_lossy(&lines[0]).into_owned();
-            (kind, text)
+            (
+                req.sent_seq,
+                req.kind.is_engine(),
+                stt::parse_reply(&String::from_utf8_lossy(&lines[0])),
+            )
         };
-        self.finish_reply(is_start, parsed.0, &parsed.1);
-        true
-    }
-
-    fn finish_reply(&mut self, is_start: bool, _kind: WireCommand, line: &str) {
-        let sent_seq = if is_start {
-            self.start.as_ref().and_then(|req| req.sent_seq)
-        } else {
-            self.stop.as_ref().and_then(|req| req.sent_seq)
-        };
-        if is_start {
-            self.start = None;
+        if primary {
+            self.primary = None;
         } else {
             self.stop = None;
         }
-        match stt::parse_reply(line) {
+        match reply {
             Reply::Applied(effect) => {
-                if self.reply_result_applies(sent_seq) {
+                // Retirement can publish the old engine before the new one.
+                // A fast reply must not jump ahead of that ordered stream.
+                if !engine_change && self.reply_result_applies(sent_seq) {
                     match effect {
                         LineEffect::Known(snap) => self.apply_snap(snap),
                         LineEffect::Unknown => self.fail_closed_unknown(),
@@ -1013,6 +1017,7 @@ impl App {
             Reply::Malformed => self.set_notice("malformed reply"),
         }
         self.render();
+        true
     }
 
     fn reply_result_applies(&self, sent_seq: Option<u64>) -> bool {
@@ -1023,9 +1028,9 @@ impl App {
             && sent_seq == Some(self.sub_seq)
     }
 
-    fn clear_req(&mut self, is_start: bool, notice: &str) {
-        if is_start {
-            self.start = None;
+    fn clear_req(&mut self, primary: bool, notice: &str) {
+        if primary {
+            self.primary = None;
         } else {
             self.stop = None;
         }
@@ -1052,7 +1057,7 @@ impl App {
             self.sub_connect(now);
         }
         if self
-            .start
+            .primary
             .as_ref()
             .and_then(|req| req.deadline)
             .is_some_and(|when| now >= when)
@@ -1070,6 +1075,9 @@ impl App {
     }
 
     fn notice(&self) -> Option<NoticeKind> {
+        if self.local_notice.as_deref() == Some(PROVIDER_BUSY) {
+            return Some(NoticeKind::Local(PROVIDER_BUSY.to_owned()));
+        }
         if let Some(err) = self.snap.as_ref().and_then(|snap| snap.error.clone()) {
             return Some(NoticeKind::Error(sanitize_ascii(&err)));
         }
@@ -1084,10 +1092,15 @@ impl App {
         None
     }
 
+    fn engine(&self) -> &str {
+        self.snap.as_ref().map_or("", |snap| snap.engine.as_str())
+    }
+
     fn row(&self) -> bnuuy_rustblocks::widget::Row<Tag> {
         let notice = self.notice();
         view::build_row(
             self.phase,
+            &view::engine_label(self.engine()),
             &self.delivery.preset,
             &self.delivery.method,
             self.side,
@@ -1103,27 +1116,36 @@ impl App {
             (row.markup(), layout)
         } else {
             (
-                pango::format(look.glyph, 0, Some(&view::span(look.color))),
+                format!(
+                    "{} {}",
+                    pango::format(look.glyph, 0, Some(&view::span(look.color))),
+                    pango::format(
+                        &view::engine_label(self.engine()),
+                        0,
+                        Some(&view::span(colors::FG)),
+                    ),
+                ),
                 Vec::new(),
             )
         };
-        let sem = Sem {
-            open: self.open,
-            intent: look.intent,
-            layout,
-        };
         let changed = match &self.sem {
             None => true,
-            Some(prev) => !same_sem(prev, &sem),
+            Some(prev) => !same_sem(prev, self.open, self.side, self.engine(), look.intent, &layout),
         };
         if self.generation == 0 || changed {
             self.generation = self.generation.saturating_add(1);
-            self.sem = Some(sem);
+            self.sem = Some(Sem {
+                open: self.open,
+                side: self.side,
+                engine: self.engine().to_owned(),
+                intent: look.intent,
+                layout,
+            });
         }
         let mut block = i3bar::Block::pango(full_text);
         block.instance = Some(instance_token(self.generation));
         if !self.open {
-            block.min_width = Some(MinWidth::Text("◯".to_string()));
+            block.min_width = Some(MinWidth::Text("◯ GPT Transcribe".to_string()));
         }
         let line = block.to_json_line();
         if line != self.last_line {
@@ -1175,14 +1197,21 @@ fn instance_token(generation: u64) -> String {
     format!("g{generation}")
 }
 
-fn same_sem(prev: &Sem, next: &Sem) -> bool {
-    if prev.open != next.open {
+fn same_sem(
+    prev: &Sem,
+    open: bool,
+    side: Side,
+    engine: &str,
+    intent: stt::Intent,
+    layout: &[(Tag, usize)],
+) -> bool {
+    if prev.open != open || prev.side != side || prev.engine != engine {
         return false;
     }
-    if next.open {
-        prev.layout == next.layout
+    if open {
+        prev.layout == layout
     } else {
-        prev.intent == next.intent
+        prev.intent == intent
     }
 }
 
