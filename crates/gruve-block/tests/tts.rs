@@ -84,7 +84,12 @@ const IDLE: &str = "speaking=false\nqueue_depth=0\n";
 
 #[test]
 fn provider_voice_clicks_and_hold_are_read_only() {
-    for (choice, provider, voice) in [("xai:kepler", "xAI", "kepler"), ("local:af_aoede", "Kokoro", "af_aoede")] {
+    for (choice, provider, voice) in [
+        ("xai:kepler", "xAI", "kepler"),
+        ("local:af_aoede", "Kokoro", "af_aoede"),
+        ("local:phonon-31m", "Phonon", "31M EN"),
+        ("local:phonon-31m-alt", "Kokoro", "phonon-31m-alt"),
+    ] {
         let mut world = World::new(result(choice, Value::Null, Value::Null), Some(IDLE), false, false);
         let collapsed = world.frame();
         assert_eq!(text(&collapsed), format!("◯ {provider}"));
@@ -110,6 +115,9 @@ fn activity_glyphs_colors_and_notices() {
         (result("xai:kepler", json!("playing"), json!("old failure")), Some(IDLE), false, "●", "#98971a", "speaking"),
         (result("local:af_aoede", Value::Null, Value::Null), Some("speaking=true\nqueue_depth=2\n"), false, "●", "#98971a", "speaking"),
         (result("local:af_aoede", Value::Null, Value::Null), Some("speaking=false\nqueue_depth=2\n"), false, "◉", "#a89984", "queued"),
+        (result("local:phonon-31m", Value::Null, Value::Null), Some("speaking=true\nqueue_depth=2\n"), false, "●", "#98971a", "Phonon · 31M EN speaking"),
+        (result("local:phonon-31m", Value::Null, Value::Null), Some("speaking=false\nqueue_depth=2\n"), false, "◉", "#a89984", "Phonon · 31M EN queued"),
+        (result("local:phonon-31m", Value::Null, Value::Null), None, false, "◯", "#cc241d", "Phonon · 31M EN local tts offline"),
         (result("xai:kepler", Value::Null, json!("synthesis failed")), Some(IDLE), false, "◯", "#cc241d", "synthesis failed"),
         (result("xai:kepler", json!("invalid"), Value::Null), Some(IDLE), false, "?", "#d65d0e", ""),
         (result("xai:kepler", Value::Null, Value::Null), None, true, "◌", "#a89984", ""),

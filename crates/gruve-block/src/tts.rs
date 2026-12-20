@@ -15,9 +15,11 @@ pub fn runtime(name: &str) -> PathBuf {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Provider { Xai, Kokoro }
+pub enum Provider { Xai, Kokoro, Phonon }
 impl Provider {
-    pub fn name(self) -> &'static str { match self { Self::Xai => "xAI", Self::Kokoro => "Kokoro" } }
+    pub fn name(self) -> &'static str {
+        match self { Self::Xai => "xAI", Self::Kokoro => "Kokoro", Self::Phonon => "Phonon" }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity { Offline, Unknown, Idle, IdleWarned, Queued, Synthesizing, Playing, Busy, Error }
@@ -51,7 +53,12 @@ fn request(path: &Path, command: &str) -> io::Result<Value> {
 fn decode(value: &Value, legacy: bool, local: Option<&str>) -> State {
     let unknown = || State::unavailable(Activity::Unknown);
     let Some((prefix, voice)) = value.get("choice").and_then(Value::as_str).and_then(|s| s.split_once(':')) else { return unknown(); };
-    let provider = match prefix { "xai" => Provider::Xai, "local" => Provider::Kokoro, _ => return unknown() };
+    let (provider, voice) = match (prefix, voice) {
+        ("xai", voice) => (Provider::Xai, voice),
+        ("local", "phonon-31m") => (Provider::Phonon, "31M EN"),
+        ("local", voice) => (Provider::Kokoro, voice),
+        _ => return unknown(),
+    };
     if voice.is_empty() { return unknown(); }
     let mut state = State { provider, voice: sanitize_ascii(voice), activity: Activity::Unknown, notice: String::new() };
     let phase = match value.get("xai_phase") {
@@ -74,7 +81,7 @@ fn decode(value: &Value, legacy: bool, local: Option<&str>) -> State {
         else if queued > 0 { Activity::Queued }
         else if busy { Activity::Busy }
         else if error.is_some() { Activity::Error }
-        else if local.is_none() { if provider == Provider::Kokoro { Activity::Error } else { Activity::IdleWarned } }
+        else if local.is_none() { if provider == Provider::Xai { Activity::IdleWarned } else { Activity::Error } }
         else { Activity::Idle };
     state.notice = match state.activity {
         Activity::Playing => "speaking".into(),
