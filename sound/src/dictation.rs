@@ -66,9 +66,10 @@ impl Status {
         let (Some(why), Some(last_why)) = (&self.error, &last.error) else {
             return false;
         };
-        // An engine that failed often exits as well, which is no second failure.
-        let is_aftermath = why.starts_with("engine");
-        both_failed && why != last_why && !is_aftermath && self.is_at_rest()
+        // An engine that failed often exits as well, or the wait for it ends without a word.
+        let is_aftermath = why.is_empty() || why.starts_with("engine");
+        let text_has_moved = self.pipeline != last.pipeline;
+        both_failed && why != last_why && !is_aftermath && !text_has_moved
     }
 
     fn is_at_rest(&self) -> bool {

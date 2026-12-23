@@ -185,7 +185,7 @@ fn each_failure_is_heard_once_and_says_where_it_happened() {
 fn a_failure_is_heard_again_in_the_next_dictation() {
     let failed = Some("example failure");
     let broken_text = Some("speech: example");
-    let cases: [(&str, &[Step], &[Cue]); 7] = [
+    let cases: [(&str, &[Step], &[Cue]); 9] = [
         // The service clears the error for a new dictation, but not the pipeline.
         (
             "the engine, after a failed delivery",
@@ -248,6 +248,24 @@ fn a_failure_is_heard_again_in_the_next_dictation() {
                 ("error", "idle", Some("engine exited 1")),
             ],
             &[Cue::ErrorEngine],
+        ),
+        (
+            "an engine that exits before it connects",
+            &[
+                ("starting", "idle", None),
+                ("error", "idle", Some("engine exited 1")),
+                ("error", "idle", Some("")),
+            ],
+            &[Cue::ErrorEngine],
+        ),
+        (
+            "an engine that exits while its last text fails to arrive",
+            &[
+                ("connected", "delivering", None),
+                ("error", "delivering", Some("engine exited 1")),
+                ("error", "error", failed),
+            ],
+            &[Cue::ErrorEngine, Cue::ErrorSend],
         ),
         // The service has a start sound of its own, and that fails.
         (
