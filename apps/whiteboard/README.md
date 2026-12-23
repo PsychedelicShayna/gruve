@@ -2,8 +2,12 @@
 
 > [!IMPORTANT]
 > **Reference only.** This is a snapshot of the original whiteboard, kept so its behaviour can be studied while
-> [GRUVE Canvas](../canvas) is built from scratch. New work goes there. Do not run `install.sh` from this copy: it
-> replaces the installed launcher and skill.
+> [GRUVE Canvas](../canvas) is built from scratch. New work goes there. The instructions below and in the linked
+> documents are the original ones. If you already use the whiteboard, following them can change your installation:
+>
+> - Do not run `install.sh` from this copy: it replaces the installed launcher and skill.
+> - By default every command uses port 8770 and acts on whatever board is already running there. To try this copy,
+>   pass an unused `--port` to every command, and a separate `--data` directory to `start`.
 
 A local idea sandbox driven by compact JSON commands. The browser draws, animates and simulates shapes, text, code, links and compound props independently of the model. Its first use is TOML schema design, but it has no domain-specific data model.
 
