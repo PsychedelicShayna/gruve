@@ -7,6 +7,10 @@ SPAN = 1 + max(map(len, CUES))
 # A correction can span four boundaries. Inspect up to four more replies
 # for context, always relative to the same old and new words.
 CONTEXT = 4
+CONTINUATIONS = frozenset("""
+at in with and for to on by the please
+""".split())
+DAYPARTS = {"morning", "afternoon", "evening", "night"}
 REACH = SPAN + CONTEXT
 
 
@@ -17,15 +21,29 @@ def calendar(word):
     return DAYS if name in DAYS else MONTHS if name in MONTHS else None
 
 
+def continues(words, i, limit):
+    """A clip-final period before a lowercase continuation can be automatic."""
+    if i + 1 >= len(words):
+        return False
+    owner, word = words[i]
+    number, following = words[i + 1]
+    if number > limit or not following or word.endswith(("?", "!", ";", ":")):
+        return False
+    return not word.endswith(".") or (number != owner and following[0].islower())
+
+
 def negated(words, pos):
     owner = words[pos][0]
     following = ""
     for i in range(pos - 1, -1, -1):
         number, word = words[i]
-        if owner - number > CONTEXT or not word or word.endswith((".", "?", "!")):
+        if owner - number > CONTEXT or not word or not continues(words, i, owner):
             break
-        term = word.rstrip(",").casefold()
-        if (term in {"not", "never"} or term.endswith(("n't", "n’t"))
+        term = word.rstrip(",.").casefold()
+        if (term == "no" and not word.endswith(",") and i + 1 < pos and following not in {"make", "i"}
+                and following not in DAYS and following not in MONTHS):
+            return True
+        if (term in {"not", "never", "cannot"} or term.endswith(("n't", "n’t"))
                 or (term, following) in {("instead", "of"), ("rather", "than")}):
             return True
         following = term
@@ -36,6 +54,33 @@ def cue_word(words, i):
     owner, word = words[i]
     # A recognizer can add a period to a cue just because its clip ended.
     return word.rstrip(",." if owner != words[i + 1][0] else ",").casefold()
+
+
+def fits_sentence(words, pos, end, cue, group):
+    owner, original = words[pos]
+    first, marker = words[pos + 1]
+    number, replacement = words[end]
+    if cue[0] != "no" and first == owner and not original.endswith((",", ".")):
+        return False
+    if cue == ("i", "mean") and pos and owner - words[pos - 1][0] <= CONTEXT:
+        if words[pos - 1][1].casefold() in {"say", "says", "said", "saying"}:
+            return False
+
+    # "We work Tuesday. No Wednesday." and "Tuesday no Wednesday shifts"
+    # can both exclude Wednesday. Leave them intact.
+    bare_no = cue == ("no",) and not marker.endswith((",", "."))
+    if bare_no and original.endswith("."):
+        return False
+    limit = number + CONTEXT
+    if replacement.endswith(",") or not continues(words, end, limit):
+        return True
+    if bare_no or (original.endswith(".") and first == owner):
+        return False
+    following = words[end + 1][1].rstrip(",.").casefold()
+    if following in DAYPARTS:
+        return (words[end + 1][1].endswith(",") or not continues(words, end + 1, limit)
+                or words[end + 2][1].casefold() in {"at", "in"})
+    return following in CONTINUATIONS or (group == MONTHS and following[:1].isdigit())
 
 
 def replacement_at(words, pos):
@@ -50,24 +95,10 @@ def replacement_at(words, pos):
             continue
         if tuple(cue_word(words, i) for i in range(pos + 1, end)) != cue:
             continue
-        first, marker = words[pos + 1]
-        if cue[0] != "no" and first == owner and not original.endswith((",", ".")):
-            continue
-        number, replacement = words[end]
-        new = replacement.rstrip(",.!?;:")
-        if calendar(new) != group or new.casefold() == old.casefold():
-            continue
-        # Leave a new clause or a noun such as "Wednesday shifts" intact.
-        if (not replacement.endswith((".", "!", "?", ";", ":")) and end + 1 < len(words)
-                and words[end + 1][0] - number <= CONTEXT and words[end + 1][1]):
-            following = words[end + 1][1].rstrip(",.").casefold()
-            if original.endswith(".") or (cue == ("no",) and not marker.endswith((",", "."))):
-                continue
-            if following not in {"at", "in", "morning", "afternoon", "evening", "night", "no"}:
-                continue
-        if cue == ("no",) and original.endswith(".") and not marker.endswith((",", ".")):
-            continue
-        return end
+        new = words[end][1].rstrip(",.!?;:")
+        if (calendar(new) == group and new.casefold() != old.casefold()
+                and fits_sentence(words, pos, end, cue, group)):
+            return end
     return None
 
 

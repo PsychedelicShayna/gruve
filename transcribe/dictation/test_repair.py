@@ -120,3 +120,31 @@ class SpokenCorrections(unittest.TestCase):
         self.assertEqual(draft.parts[1], "Meet Pam.")
         draft.answer(3, "no, Wednesday.")
         self.assertEqual(draft.transcript(), "Meet Sam. Wednesday.")
+
+    def test_mid_sentence_corrections_and_dates(self):
+        for pieces, expected in [
+            (["Book for Tuesday, no, Wednesday with Sam."], "Book for Wednesday with Sam."),
+            (["Book for Tuesday, no, Wednesday, and bring lunch."], "Book for Wednesday, and bring lunch."),
+            (["The deadline is March, no, April 3rd."], "The deadline is April 3rd."),
+            (["Book for Tuesday.", "No, Wednesday at three."], "Book for Wednesday at three."),
+            (["Tuesday, no,", "Wednesday,", "I mean Thursday."], "Thursday."),
+            (["We cannot do Monday, no, Friday."], "We cannot do Monday, no, Friday."),
+        ]:
+            for order in permutations(range(len(pieces))):
+                with self.subTest(pieces=pieces, order=order):
+                    self.assertEqual(record(pieces, order, enabled=True)[0], expected)
+
+    def test_context_past_a_pause_or_time_of_day(self):
+        for pieces in [
+            ["There's no class on Tuesday. No, Wednesday."],
+            ["Let's do Tuesday, no, Wednesday morning works better."],
+            ["Let's do Tuesday, no, Wednesday morning", "works better."],
+            ["We work Tuesday,", "no, Wednesday.", "is my day off."],
+            ["The meeting is not.", "on Tuesday.", "No, Wednesday."],
+            ["When I say Tuesday, I mean Wednesday."],
+        ]:
+            for order in permutations(range(len(pieces))):
+                with self.subTest(pieces=pieces, order=order):
+                    self.assertEqual(record(pieces, order, enabled=True)[0], " ".join(pieces))
+        self.assertEqual(record(["Meet Tuesday, no, Wednesday morning at ten."], enabled=True)[0],
+                         "Meet Wednesday morning at ten.")
