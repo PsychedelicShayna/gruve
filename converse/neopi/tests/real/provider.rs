@@ -115,9 +115,12 @@ pub fn launch(folder: &Path, port: u16, transport: &str, retry: bool) -> Launch 
          \"maxTokens\": 1000}}]}}}}}}"
     );
     fs::write(settings.join("models.yml"), provider).unwrap();
-    // Auto QA is a tool of NeoPi's own. Here the person wants it, and the assistant must still not
-    // get it.
-    let wishes = format!("retry:\n  enabled: {retry}\n  maxRetries: 9\ndev:\n  autoqa: true\n");
+    // These can give an assistant tools of NeoPi's own. Here the person wants them all, and
+    // GRUVE's assistant must still not get any.
+    let wishes = format!(
+        "retry:\n  enabled: {retry}\n  maxRetries: 9\ndev:\n  autoqa: true\n\
+         memory:\n  backend: mnemopi\nautolearn:\n  enabled: true\nspeechgen:\n  enabled: true\n"
+    );
     fs::write(settings.join("config.yml"), wishes).unwrap();
 
     // The variables would lead NeoPi to the settings and folders of whoever runs the tests.

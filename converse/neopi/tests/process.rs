@@ -96,7 +96,8 @@ async fn it_has_only_our_tools_and_does_not_outlive_us() {
 async fn it_gets_settings_of_its_own() {
     assert_eq!(
         last_words(&launch("settings", None)).await,
-        "PI_AUTO_QA=0\nretry:\n  maxRetries: 2"
+        "PI_AUTO_QA=0\nretry:\n  maxRetries: 2\nmemory:\n  backend: 'off'\nautolearn:\n  \
+         enabled: false\nspeechgen:\n  enabled: false\ndev:\n  autoqa: false"
     );
 }
 

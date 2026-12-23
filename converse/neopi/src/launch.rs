@@ -7,10 +7,26 @@ use tokio::process::Command;
 
 use crate::Conversation;
 
-/// Settings for this process alone, which come before the person's own. By default NeoPi repeats a
-/// request ten times. While the connection is lost, that takes minutes in which the person hears
-/// nothing.
-pub(crate) const SETTINGS: &str = "retry:\n  maxRetries: 2\n";
+/// Settings for this process alone, which come before the person's own.
+///
+/// By default NeoPi repeats a request ten times. While the connection is lost, that takes minutes
+/// in which the person hears nothing.
+///
+/// The others can each give the assistant tools of NeoPi's own, in spite of `--no-tools`; a memory
+/// does so when it is switched on while NeoPi runs. It would also keep what the person says, add
+/// what it knows to the instructions, and can hold up the first turn.
+pub(crate) const SETTINGS: &str = "\
+retry:
+  maxRetries: 2
+memory:
+  backend: 'off'
+autolearn:
+  enabled: false
+speechgen:
+  enabled: false
+dev:
+  autoqa: false
+";
 
 #[derive(Clone, Debug)]
 pub struct Launch {
