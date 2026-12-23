@@ -61,6 +61,14 @@ pub struct Rejection {
 /// Read exactly one VPCT frame. Close the connection on any rejection, as the
 /// body may still be unread. Set a read deadline on the transport before use.
 pub fn read_request(reader: &mut impl Read, token: &Token) -> Result<Request, Rejection> {
+    read_authorized(reader, |field| token.matches(field).then_some(()))
+        .map(|(_, request, ())| request)
+}
+
+pub(crate) fn read_authorized<P>(
+    reader: &mut impl Read,
+    check: impl FnOnce(&[u8; 32]) -> Option<P>,
+) -> Result<(u8, Request, P), Rejection> {
     let mut header = [0; 44];
     reader.read_exact(&mut header).map_err(|_| Rejection {
         op: 0,
@@ -74,11 +82,12 @@ pub fn read_request(reader: &mut impl Read, token: &Token) -> Result<Request, Re
     if header[4] != 1 {
         return Err(reject(Status::Unsupported));
     }
-    if !token.matches(&header[12..]) {
-        return Err(reject(Status::Auth));
-    }
+    let field: &[u8; 32] = header[12..].try_into().expect("fixed header");
+    let permit = check(field).ok_or_else(|| reject(Status::Auth))?;
     let len = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
-    read_body(reader, op, len).map_err(reject)
+    read_body(reader, op, len)
+        .map(|request| (op, request, permit))
+        .map_err(reject)
 }
 
 // Go distinguishes oversized fixed requests (>8 bytes) from a wrong

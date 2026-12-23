@@ -42,6 +42,14 @@ pub fn read_request(
     token: &Token,
     enabled: bool,
 ) -> Result<Request, Rejection> {
+    read_authorized(reader, |field| token.matches(field), enabled)
+}
+
+pub(crate) fn read_authorized(
+    reader: &mut impl Read,
+    check: impl FnOnce(&[u8; 32]) -> bool,
+    enabled: bool,
+) -> Result<Request, Rejection> {
     use Rejection::*;
     let mut header = [0; 44];
     reader.read_exact(&mut header).map_err(|_| Malformed)?;
@@ -62,7 +70,7 @@ pub fn read_request(
     if len > MAX_TEXT {
         return Err(TooLarge);
     }
-    if !token.matches(&header[12..]) {
+    if !check(header[12..].try_into().expect("fixed header")) {
         return Err(Auth);
     }
     if !enabled {

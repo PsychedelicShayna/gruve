@@ -2,12 +2,12 @@
 
 The Go executable still serves the Android app. This Rust library can decode
 VPCT v1 control and VPCL v1 clipboard requests from an established TLS
-stream. It writes VPCR v1 frames and VPCL status bytes. It opens no
-sockets and has no desktop access. The independent
-Cargo workspace lets contributors test the port with just this directory and
-the shared fixtures.
+stream. It writes VPCR v1 frames and VPCL status bytes. Its TLS endpoint
+serves host-supplied connections without binding a listener or performing
+desktop operations. The independent Cargo workspace lets contributors
+test the port with just this directory and the shared fixtures.
 
-Run these checks from `apps/portal`.
+Run these checks on Linux from `apps/portal`.
 
 ```sh
 go test -race ./...
@@ -89,3 +89,42 @@ scopes for that phone. Restoring a file cannot revive an invalidated permit.
 The `phone_probe` Cargo example is a development fixture. Use only temporary
 registries and synthetic credentials. It reads test commands from stdin and
 prints opaque handle numbers and public IDs. It has no listening socket.
+
+## TLS host boundary on Linux
+
+The host constructs a `tls::Endpoint` with a Rustls crypto provider, the
+verified certificate chain and its matching private key. The host checks
+key permissions and certificate validity before use. The phone must pin
+the SHA-256 of the server's DER SubjectPublicKeyInfo before transmitting
+application data. Keep using the provisioned identity from Go. The Rust
+handler uses TLS 1.2 or 1.3, disables session resumption and installs no
+global provider. Only the disposable test harnesses opt into ring.
+
+The host owns listening, concurrency limits, shutdown and any worker pool.
+Dispatch each accepted connection promptly to a blocking worker. Keep
+health and issuance callbacks bounded. The absolute socket deadlines
+apply to network I/O, including fragmented TLS records. They cannot
+interrupt a blocking callback. A control connection has four seconds
+for the handshake, then two seconds for one request and reply.
+
+* `Endpoint::serve_control` authorizes health against the registry using
+  the shared audio token. Return an object from the injected callback, or
+  supply no callback to disable health. Audio grants and clipboard writes
+  remain disabled. Input requests require a different listener.
+* `Endpoint::offer` creates one 90-second invitation for all selected
+  routes. Put `Offer::code()` only in the private QR. Dispatch pairing
+  sockets to that single shared offer. Handshake and redemption share
+  four seconds. Stop admitting connections when `accepting()` is false.
+  Let any claimed exchange finish its two-second write and five-second
+  receipt window.
+* `Offer::serve` gives the issuer the accepted socket's local and peer
+  addresses, in that order. Check the input endpoint and peer allow-list
+  before issuing input credentials. Persist any new credentials before
+  returning. An issuance failure or lost receipt spends the invitation.
+  Never resend credentials on an uncertain outcome.
+
+`tls_probe` is a development fixture. It listens on two ephemeral loopback
+ports and returns a synthetic health report and a supplied test credential.
+Its listener remains open after lockout or redemption to test rejections.
+Use a private pipe and temporary identities only. This fixture does not
+write the registry or install a service.
