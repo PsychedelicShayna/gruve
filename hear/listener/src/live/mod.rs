@@ -18,7 +18,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError},
     },
     thread,
     time::{Duration, Instant},
@@ -88,7 +88,7 @@ struct Listener {
     postponed: VecDeque<Input>,
     signals: SignalsState,
     detector: SpeechDetector,
-    recogniser: Sender<Speech>,
+    recogniser: SyncSender<Speech>,
     publisher: Arc<Publisher>,
     current: CurrentRecording,
     microphone: Option<OpenMicrophone>,
@@ -104,7 +104,7 @@ impl Listener {
         open_source: OpenSource,
         signals: SignalsState,
         detector: SpeechDetector,
-        recogniser: Sender<Speech>,
+        recogniser: SyncSender<Speech>,
         publisher: Arc<Publisher>,
     ) -> Self {
         let (sender, inputs) = mpsc::channel();
@@ -359,10 +359,16 @@ impl Listener {
                     pcm,
                     ended_by: self.publisher.publish(end, Some(self.started_by))?,
                 };
-                self.recogniser
-                    .send(speech)
-                    .ok()
-                    .context("the recogniser has stopped")?;
+                match self.recogniser.try_send(speech) {
+                    Ok(()) => {}
+                    // It is too far behind. Listening goes on, and the gap is told.
+                    Err(TrySendError::Full(Speech { seg, ended_by, .. })) => {
+                        let problem = Problem::Recognition;
+                        let failed = Event::TextFailed { seg, problem };
+                        self.publisher.publish(failed, Some(ended_by))?;
+                    }
+                    Err(TrySendError::Disconnected(_)) => bail!("the recogniser has stopped"),
+                }
             }
         }
         Ok(())

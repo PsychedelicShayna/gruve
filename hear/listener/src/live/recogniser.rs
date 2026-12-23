@@ -3,7 +3,7 @@
 use std::{
     sync::{
         Arc,
-        mpsc::{self, Sender},
+        mpsc::{self, SyncSender},
     },
     thread::{self, JoinHandle},
 };
@@ -12,6 +12,9 @@ use anyhow::Result;
 use gruve_events::{Event, Problem, SegId, Witness};
 
 use super::publisher::Publisher;
+
+/// Speech that waits for its turn. It can take 5 minutes to say this much, and 10 MB to keep it.
+const MOST_WAITING: usize = 16;
 
 pub struct Speech {
     pub seg: SegId,
@@ -24,8 +27,8 @@ pub struct Speech {
 pub fn start(
     publisher: Arc<Publisher>,
     mut recognise: impl FnMut(&[i16]) -> Result<String> + Send + 'static,
-) -> Result<(Sender<Speech>, JoinHandle<()>)> {
-    let (sender, speech) = mpsc::channel::<Speech>();
+) -> Result<(SyncSender<Speech>, JoinHandle<()>)> {
+    let (sender, speech) = mpsc::sync_channel::<Speech>(MOST_WAITING);
     let thread = thread::Builder::new()
         .name("recognise-speech".into())
         .spawn(move || {

@@ -192,6 +192,42 @@ fn listening_goes_on_while_text_is_awaited() {
 }
 
 #[test]
+fn speech_that_a_stuck_recogniser_cannot_take_fails_and_listening_goes_on() {
+    let (let_go, wait) = mpsc::channel::<()>();
+    let running = listen(
+        false,
+        |_| Ok(Box::new(pieces(&known_recording().repeat(12)).into_iter())),
+        move |_| {
+            let _ = wait.recv();
+            Ok("words".into())
+        },
+    );
+    let mut events = Vec::new();
+    // It ends with the source, but still waits for the texts.
+    let is_down = |envelope: &Envelope| matches!(envelope.event, Event::MicDown { .. });
+    while !events.last().is_some_and(is_down) {
+        let next = running.events.recv_timeout(Duration::from_secs(20));
+        events.push(next.unwrap());
+    }
+    let failed: Vec<&Envelope> = events
+        .iter()
+        .filter(|envelope| matches!(envelope.event, Event::TextFailed { .. }))
+        .collect();
+    // One is with the recogniser and 16 wait.
+    let ends = ends(&events).len();
+    assert!(ends > 17, "{ends}");
+    assert_eq!(failed.len(), ends - 17);
+    for envelope in failed {
+        let is_cause = |other: &&Envelope| Some(other.seq) == envelope.cause;
+        let cause = events.iter().find(is_cause).unwrap();
+        assert!(matches!(cause.event, Event::SpeechEnd { .. }));
+    }
+    drop(let_go);
+    running.listener.join().unwrap().unwrap();
+    assert_eq!(running.events.iter().count(), 17);
+}
+
+#[test]
 fn a_silent_line_counts_as_lost_until_audio_returns() {
     let (microphone, audio) = mpsc::channel();
     let mut audio = Some(audio);

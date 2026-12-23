@@ -56,7 +56,7 @@ It prints the [shared events](../../core/events), one JSON line each, for a prog
 | `speech.level` | ten times a second until the end, also while earlier speech is being transcribed |
 | `speech.end` | after 0.75 s of silence, or after 20 s of speech. `to` is where the silence began |
 | `text.segment` | the text of that speech. It is empty if there were no words |
-| `text.failed` | the recogniser broke |
+| `text.failed` | the recogniser broke, or is so far behind that 16 pieces already wait |
 
 Positions count samples, 16,000 a second. They go on when the microphone is closed and opened again, so none is used twice. `seq` and the segment numbers begin at 1 whenever the program starts.
 
