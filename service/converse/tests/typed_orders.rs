@@ -30,7 +30,10 @@ impl Scene {
     /// Types an order and waits until nothing more happens.
     async fn order(&mut self, text: &str) -> Vec<Envelope> {
         self.world.type_in(text).await;
-        self.world.settle().await
+        let events = self.world.settle().await;
+        // This fails if NeoPi came to something that is not in its script.
+        self.read(|_| ());
+        events
     }
 
     /// Types an order and waits until NeoPi has it.
@@ -374,11 +377,18 @@ async fn a_lost_connection_is_named_as_such() {
 
 #[tokio::test(start_paused = true)]
 async fn a_lost_connection_is_named_even_if_the_next_order_comes_in_between() {
-    let answer = Reply::Turn(vec![Report("yes", "It does.")]);
-    for next in [answer, Reply::Nothing] {
-        let mut scene = play([Reply::Turn(vec![LoseConnection]), next]).await;
+    let answer = || Reply::Turn(vec![Report("yes", "It does.")]);
+    // The second one says nothing about the order, so the machine asks for a report.
+    for next in [vec![answer()], vec![Reply::Nothing, answer()]] {
+        let expected_prompts = 1 + next.len();
+        let replies = [Reply::Turn(vec![LoseConnection])].into_iter().chain(next);
+        let mut scene = play(replies).await;
         scene.begin_order("Count to a million.").await;
         let events = scene.order(ORDER).await;
+
+        assert_eq!(find_cues(&events).last(), Some(&"say.yes"));
+        assert_eq!(scene.read(|script| script.prompts.len()), expected_prompts);
+        assert_eq!(scene.read(|script| script.programs), 1);
 
         let kept = Rest::Kept(KeptWhy::NotSent(Problem::Network));
         assert_eq!(find_rests(&events), [kept, Rest::Done]);
