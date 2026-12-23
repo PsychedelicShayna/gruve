@@ -2,6 +2,7 @@
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, anyhow};
@@ -49,10 +50,16 @@ struct State {
     mood: &'static str,
 }
 
+/// What drags one thing, from the moment a pointer takes it until it is released. It is over early if someone undoes the
+/// drag or if another hand takes something. Whatever it still does then means nothing.
+#[derive(Clone, Default)]
+pub struct Hand {
+    over: Arc<AtomicBool>,
+}
+
 /// A thing that is being dragged. Until it is let go, that is no step in the history.
 struct Drag {
-    surface: String,
-    id: String,
+    hand: Hand,
     /// Each step starts from here again, so that many small ones end where a big one does.
     from: Stage,
 }
@@ -71,13 +78,20 @@ impl State {
         self.remember(before);
     }
 
-    /// Makes a drag a step in the history, if anything is different after it.
-    fn let_go(&mut self) {
-        if let Some(drag) = self.dragging.take()
-            && !drag.from.looks_like(&self.stage)
-        {
+    /// Makes a drag a step in the history, if anything is different after it. Returns whether there was one. It has not
+    /// been saved then, so the hub has to publish whatever happens next. The hand may still go on, with a new step.
+    fn let_go(&mut self) -> bool {
+        let Some(drag) = self.dragging.take() else { return false };
+        if !drag.from.looks_like(&self.stage) {
             self.remember(drag.from);
         }
+        true
+    }
+
+    /// The same, and the hand has nothing in it any more.
+    fn take_away(&mut self) -> bool {
+        self.dragging.iter().for_each(|drag| drag.hand.over.store(true, Relaxed));
+        self.let_go()
     }
 
     fn remember(&mut self, before: Stage) {
@@ -343,12 +357,16 @@ impl Hub {
     /// Puts surfaces in view. Looking around is not a change, so it leaves undo and redo alone.
     pub fn show(&self, surfaces: &[String]) -> Result<(), String> {
         let mut state = self.state();
-        state.let_go();
         let show = [json!({"op": "show", "surfaces": surfaces})];
         let drafted = state.draft.as_ref().and_then(|(_, draft)| draft.apply(&show).ok());
-        match state.stage.apply(&show) {
+        let shown = state.stage.apply(&show);
+        if let (Err(problem), None) = (&shown, &drafted) {
+            return Err(problem.clone());
+        }
+        state.let_go();
+        match shown {
             Ok(applied) => (state.stage, state.turned_to) = (applied.stage, None),
-            Err(problem) => state.turned_to = Some(drafted.ok_or(problem)?.stage.shown),
+            Err(_) => state.turned_to = drafted.map(|applied| applied.stage.shown),
         }
         state.chosen = surfaces.to_vec();
         state.turned = state.calls;
@@ -357,12 +375,15 @@ impl Hub {
     }
 
     /// Applies what a person did with a pointer. While `live`, later steps replace earlier ones in the same undo step.
-    pub fn gesture(&self, surface: &str, id: &str, gesture: Gesture, live: bool) -> Result<(), String> {
+    pub fn gesture(&self, hand: &Hand, surface: &str, id: &str, gesture: Gesture, live: bool) -> Result<(), String> {
         let mut state = self.state();
-        let goes_on = state.dragging.take_if(|drag| drag.surface == surface && drag.id == id);
+        if hand.over.load(Relaxed) {
+            return Ok(());
+        }
+        let goes_on = state.dragging.take_if(|drag| Arc::ptr_eq(&drag.hand.over, &hand.over));
         let from = goes_on.map_or_else(
             || {
-                state.let_go();
+                state.take_away();
                 state.stage.clone()
             },
             |drag| drag.from,
@@ -381,7 +402,7 @@ impl Hub {
             }
             Ok(())
         });
-        state.dragging = Some(Drag { surface: surface.to_owned(), id: id.to_owned(), from });
+        state.dragging = Some(Drag { hand: hand.clone(), from });
         if !live {
             state.let_go();
         }
@@ -391,9 +412,9 @@ impl Hub {
     }
 
     /// Ends a drag whose viewport went away before the pointer was released.
-    pub fn let_go(&self, surface: &str, id: &str) {
+    pub fn let_go(&self, hand: &Hand) {
         let mut state = self.state();
-        if state.dragging.as_ref().is_some_and(|drag| drag.surface == surface && drag.id == id) {
+        if state.dragging.as_ref().is_some_and(|drag| Arc::ptr_eq(&drag.hand.over, &hand.over)) {
             state.let_go();
             let _ = self.publish(&mut state);
         }
@@ -403,12 +424,17 @@ impl Hub {
     pub fn step(&self, back: bool) -> bool {
         let mut state = self.state();
         let state = &mut *state;
-        state.let_go();
+        let dropped = state.take_away();
         let (from, to) = if back { (&mut state.past, &mut state.future) } else { (&mut state.future, &mut state.past) };
-        let Some(stage) = from.pop() else { return false };
-        to.push(std::mem::replace(&mut state.stage, stage));
-        let _ = self.publish(state);
-        true
+        let next = from.pop();
+        let steps = next.is_some();
+        if let Some(stage) = next {
+            to.push(std::mem::replace(&mut state.stage, stage));
+        }
+        if steps || dropped {
+            let _ = self.publish(state);
+        }
+        steps
     }
 
     /// Tells the viewports and saves. The change stands even if it cannot be saved, but then everyone hears about it.
@@ -500,10 +526,11 @@ mod tests {
     fn a_whole_drag_is_one_undo_step() {
         let hub = hub();
         let start = position(&hub);
+        let hand = Hand::default();
         for x in 1..=5 {
-            hub.gesture("s", "a", Gesture::Move([x as f32 * 10.0, 0.0]), true).unwrap();
+            hub.gesture(&hand, "s", "a", Gesture::Move([x as f32 * 10.0, 0.0]), true).unwrap();
         }
-        hub.gesture("s", "a", Gesture::Move([60.0, 0.0]), false).unwrap();
+        hub.gesture(&hand, "s", "a", Gesture::Move([60.0, 0.0]), false).unwrap();
         assert_eq!(position(&hub), [60.0, 0.0]);
         assert!(hub.step(true));
         assert_eq!(position(&hub), start);
@@ -517,14 +544,15 @@ mod tests {
         let home = position(&hub);
         hub.edit(&[note("s", "b")]).unwrap();
         assert!(hub.step(true));
+        let (hand, other) = (Hand::default(), Hand::default());
         for (to, live) in [([90.0, 0.0], true), (home, true), (home, false)] {
-            hub.gesture("s", "a", Gesture::Move(to), live).unwrap();
+            hub.gesture(&hand, "s", "a", Gesture::Move(to), live).unwrap();
         }
         assert!(hub.step(false));
         assert_eq!(hub.stage().current().unwrap().things.len(), 2);
         // One that ends in a place that cannot be ends where it was last.
-        hub.gesture("s", "a", Gesture::Move([90.0, 0.0]), true).unwrap();
-        assert!(hub.gesture("s", "a", Gesture::Move([1e9, 0.0]), false).is_err());
+        hub.gesture(&other, "s", "a", Gesture::Move([90.0, 0.0]), true).unwrap();
+        assert!(hub.gesture(&other, "s", "a", Gesture::Move([1e9, 0.0]), false).is_err());
         assert_eq!(position(&hub), [90.0, 0.0]);
         assert!(hub.watch().0[0].contains(r#""live":false"#));
         assert!(hub.step(true));
@@ -535,14 +563,88 @@ mod tests {
     fn a_drag_that_never_ended_stays_apart_from_the_next_one() {
         let hub = hub();
         hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
-        hub.gesture("s", "a", Gesture::Move([500.0, 0.0]), true).unwrap();
-        hub.gesture("s", "b", Gesture::Move([900.0, 0.0]), true).unwrap();
-        hub.let_go("s", "a");
+        let (one, other) = (Hand::default(), Hand::default());
+        hub.gesture(&one, "s", "a", Gesture::Move([500.0, 0.0]), true).unwrap();
+        hub.gesture(&other, "s", "b", Gesture::Move([900.0, 0.0]), true).unwrap();
+        // The first hand has nothing in it any more.
+        hub.gesture(&one, "s", "a", Gesture::Move([700.0, 0.0]), true).unwrap();
+        hub.let_go(&one);
         assert!(hub.watch().0[0].contains("\"live\":true"), "the drag of b goes on");
-        hub.let_go("s", "b");
+        hub.let_go(&other);
         assert!(hub.watch().0[0].contains("\"live\":false"));
         hub.step(true);
         assert_eq!(position(&hub), [500.0, 0.0]);
+    }
+
+    #[test]
+    fn two_hands_never_share_a_drag() {
+        let hub = hub();
+        let home = position(&hub);
+        let (one, other) = (Hand::default(), Hand::default());
+        let to = |hand: &Hand, x: f32, live| hub.gesture(hand, "s", "a", Gesture::Move([x, 0.0]), live).unwrap();
+        to(&one, 50.0, true);
+        to(&other, 90.0, true);
+        hub.let_go(&one);
+        assert!(hub.watch().0[0].contains("\"live\":true"));
+        to(&other, 130.0, false);
+        let mut seen = vec![position(&hub)];
+        while seen.last() != Some(&home) && hub.step(true) {
+            seen.push(position(&hub));
+        }
+        assert_eq!(seen, [[130.0, 0.0], [50.0, 0.0], home]);
+    }
+
+    #[test]
+    fn what_was_undone_while_it_was_held_stays_undone() {
+        let hub = hub();
+        let home = position(&hub);
+        let hand = Hand::default();
+        hub.gesture(&hand, "s", "a", Gesture::Move([90.0, 0.0]), true).unwrap();
+        assert!(hub.step(true));
+        hub.gesture(&hand, "s", "a", Gesture::Move([90.0, 0.0]), false).unwrap();
+        assert_eq!(position(&hub), home);
+        assert!(hub.step(false));
+        assert_eq!(position(&hub), [90.0, 0.0]);
+        // What someone else changes meanwhile takes nothing out of the hand.
+        let hand = Hand::default();
+        hub.gesture(&hand, "s", "a", Gesture::Move([100.0, 0.0]), true).unwrap();
+        hub.edit(&[note("s", "b")]).unwrap();
+        hub.gesture(&hand, "s", "a", Gesture::Move([110.0, 0.0]), false).unwrap();
+        assert_eq!(position(&hub), [110.0, 0.0]);
+        assert_eq!(hub.stage().current().unwrap().things.len(), 2);
+    }
+
+    #[test]
+    fn whatever_ends_a_drag_it_is_saved() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-drag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let file = folder.join("canvas.json");
+        for ending in 0..4 {
+            let _ = std::fs::remove_file(&file);
+            let hub = Hub::open(Some(file.clone())).unwrap();
+            hub.edit(&[open("s"), json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]}), note("s", "b")])
+                .unwrap();
+            let (hand, other) = (Hand::default(), Hand::default());
+            hub.gesture(&hand, "s", "a", Gesture::Move([90.0, 0.0]), true).unwrap();
+            match ending {
+                0 => assert!(!hub.step(false)),
+                1 => {
+                    // Refused while the drag goes on, until the page is closed.
+                    hub.show(&["gone".into()]).unwrap_err();
+                    hub.let_go(&hand);
+                }
+                2 => {
+                    hub.gesture(&other, "s", "b", Gesture::Move([1e9, 0.0]), true).unwrap_err();
+                    hub.let_go(&hand);
+                    hub.let_go(&other);
+                }
+                _ => hub.show(&["s".into()]).unwrap(),
+            }
+            assert!(hub.watch().0[0].contains("\"live\":false"), "{ending}");
+            drop(hub);
+            assert_eq!(position(&Hub::open(Some(file.clone())).unwrap()), [90.0, 0.0], "{ending}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
