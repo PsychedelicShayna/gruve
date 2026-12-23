@@ -20,7 +20,7 @@ It asks `typesafe/jev-1.16` through OpenRouter, with the key that is already sto
 
 ```sh
 cargo test
-cargo run --example ask "turn off the lamp in the"
+cargo run --example ask
 ```
 
-The second command sends the sentence to the service and costs a tiny fraction of a cent.
+The second command asks the service about every line you type, for a tiny fraction of a cent each. Try `turn off the lamp in the`.
