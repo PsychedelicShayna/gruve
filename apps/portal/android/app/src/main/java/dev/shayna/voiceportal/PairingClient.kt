@@ -20,10 +20,16 @@ internal class PairingClient : Closeable {
     private val started = AtomicBoolean()
     private val finished = AtomicBoolean()
 
-    /** Cancellation wins until the profile commit starts. Run socket cleanup off the UI thread. */
-    override fun close() {
-        finished.set(true)
+    /** Safe on the UI thread. A profile commit that already started still owns the result. */
+    fun cancel(): Boolean {
+        if (!finished.compareAndSet(false, true)) return false
         ready.countDown()
+        return true
+    }
+
+    /** Socket cleanup may block. Call cancel() before scheduling this off the UI thread. */
+    override fun close() {
+        cancel()
         val active = synchronized(sockets) { sockets.toList() }
         active.forEach { runCatching { it.close() } }
     }

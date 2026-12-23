@@ -57,6 +57,43 @@ class PairingTlsTest : AndroidTestCase() {
         assertFalse(received.get(6, TimeUnit.SECONDS))
     }
 
+    fun testCancelBeforeRedeem() = withPeer { listener, pin ->
+        val client = PairingClient()
+        assertTrue(client.cancel())
+        val offer = PairOffer(listOf(loopback), listener.localPort, pin, code)
+        assertEquals(PairResult.CANCELLED, client.redeem(offer) { fail(); false })
+    }
+
+    fun testCancelAfterRequestPreventsSaveEvenBeforeSocketCleanup() = withPeer { listener, pin ->
+        val client = PairingClient()
+        val peer = FutureTask {
+            listener.accept().use { socket ->
+                socket.soTimeout = 5000
+                val input = DataInputStream(socket.getInputStream())
+                val request = ByteArray(68)
+                input.readFully(request)
+                assertEquals("VPP1" + code, String(request))
+
+                // Model a tap before the cleanup thread runs. A valid reply can still arrive.
+                assertTrue(client.cancel())
+                val body = """{"status":"ok","port":51001,"token":"fixture"}""".toByteArray()
+                DataOutputStream(socket.getOutputStream()).apply {
+                    writeBytes("VPR1")
+                    writeInt(body.size)
+                    write(body)
+                    flush()
+                }
+                input.read()
+            }
+        }
+        Thread(peer).start()
+        val offer = PairOffer(listOf(loopback), listener.localPort, pin, code)
+        var saves = 0
+        assertEquals(PairResult.INTERRUPTED, client.redeem(offer) { saves++; true })
+        assertEquals(-1, peer.get(6, TimeUnit.SECONDS))
+        assertEquals(0, saves)
+    }
+
     fun testFallbackAndConfirmationOnlyAfterSave() = withPeer { listener, pin ->
         for (save in listOf(false, true)) {
             val confirmed = FutureTask {

@@ -59,7 +59,7 @@ private class PairSession {
 
     fun cancel() {
         val connection = client ?: return
-        thread(name = "Close pairing") { connection.close() }
+        if (connection.cancel()) thread(name = "Close pairing") { connection.close() }
     }
 }
 
