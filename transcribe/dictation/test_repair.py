@@ -50,3 +50,19 @@ class SpokenCorrections(unittest.TestCase):
             ("Tuesday, no, Wednesday,", "no, Thursday.", "Thursday."),
         ]:
             self.assertEqual(record([earlier, later], enabled=True)[0], expected)
+
+    def test_a_following_sentence_does_not_undo_the_replacement(self):
+        pieces = ["Book for Tuesday,", "no Wednesday.", "Bring lunch."]
+        for order in permutations(range(3)):
+            self.assertEqual(record(pieces, order, enabled=True)[0], "Book for Wednesday. Bring lunch.")
+
+    def test_a_fully_repeated_cue_is_not_a_gap(self):
+        pieces = ["Book for Tuesday,", "no, make that", "no, make that Wednesday."]
+        for order in permutations(range(3)):
+            text = Draft(lambda e: None, resolve_corrections=True)
+            for i, start in enumerate([0, 80000, 121600]):
+                text.heard({"type": "segment", "state": "pending", "id": i + 1,
+                            "from": start, "to": start + 80000, "text": ""})
+            for i in order:
+                text.answer(i + 1, pieces[i])
+            self.assertEqual(text.transcript(), "Book for Wednesday.")

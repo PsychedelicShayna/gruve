@@ -73,7 +73,7 @@ class Draft:
 
     def original(self, index):
         if self.resolve_corrections:
-            return resolve(index, self.aligned)
+            return resolve(index, self.aligned, self.raw)
         return " ".join(self.aligned(index))
 
     def refresh(self, index):
