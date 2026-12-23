@@ -120,8 +120,9 @@ pub enum Live {
 pub struct NeoPi {
     output: Lines<Pin<Box<dyn AsyncBufRead + Send>>>,
     input: mpsc::UnboundedSender<String>,
-    /// Writes what is put in there. It ends when this is dropped, even if nobody reads any more.
-    _writer: JoinSet<()>,
+    /// Writes what is put in there. It ends when this is dropped, even if nobody reads any more, and by itself only when
+    /// it can write no more.
+    writer: JoinSet<()>,
     prompts: u64,
     /// The prompts that are not answered yet.
     open: Vec<String>,
@@ -147,7 +148,6 @@ impl NeoPi {
         writer.spawn(async move {
             let mut input = pin!(input);
             while let Some(line) = waiting.recv().await {
-                // Nobody waits here. Whoever writes next finds out that this has ended.
                 if input.write_all(line.as_bytes()).await.is_err() || input.flush().await.is_err() {
                     return;
                 }
@@ -156,7 +156,7 @@ impl NeoPi {
         Self {
             output: output.lines(),
             input: lines,
-            _writer: writer,
+            writer,
             prompts: 0,
             open: vec![],
             calls: 0,
@@ -253,7 +253,12 @@ impl NeoPi {
 
     async fn read(&mut self) -> anyhow::Result<Value> {
         loop {
-            let line = self.output.next_line().await?.ok_or_else(|| anyhow!("it ended"))?;
+            let line = tokio::select! {
+                biased;
+                line = self.output.next_line() => line?.ok_or_else(|| anyhow!("it ended"))?,
+                // Without this, words would be waiting for an answer that never comes.
+                Some(_) = self.writer.join_next() => bail!("it takes no more input"),
+            };
             // Anything that is not JSON is stray output of some library.
             if let Ok(frame) = serde_json::from_str(&line) {
                 return Ok(frame);

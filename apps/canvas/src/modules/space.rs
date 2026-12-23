@@ -192,8 +192,7 @@ fn measured(thing: &Thing) -> Result<(), String> {
     if number(thing, "top").is_some_and(|n| !(0.0..=100.0).contains(&n)) {
         return Err(format!("`top` of `{id}` goes from 0, a point, over 1, as wide as the bottom, to 100"));
     }
-    let points = thing.props.get("points").and_then(schema::points);
-    if points.is_some_and(|p| p.iter().all(|point| away(*point, p[0]) < schema::TINY)) {
+    if way(thing).is_some_and(|points| points.len() < 2) {
         return Err(format!("all `points` of `{id}` are in the same place; give at least two different ones"));
     }
     Ok(())
@@ -269,12 +268,27 @@ fn rod_width(thing: &Thing, long: f64) -> f64 {
     number(thing, "thick").unwrap_or(long * 0.018).min(long)
 }
 
+/// The points of a path. One that is given twice in a row has no direction from the one to the other, so it counts once.
+fn way(thing: &Thing) -> Option<Vec<Point>> {
+    let mut points = schema::points(thing.props.get("points")?)?;
+    points.dedup_by(|next, last| away(*next, *last) < schema::TINY);
+    if is_closed(thing, &points) && away(points[0], points[points.len() - 1]) < schema::TINY {
+        points.pop();
+    }
+    Some(points)
+}
+
+/// Whether a path leads back to its beginning. Between two points that would be the same way back.
+fn is_closed(thing: &Thing, points: &[Point]) -> bool {
+    thing.text("closed") == "yes" && points.len() > 2
+}
+
 /// The course that a path takes, and how thick it is.
 fn tube(thing: &Thing) -> Option<(Vec<Point>, f64)> {
-    let points = schema::points(thing.props.get("points")?)?;
+    let points = way(thing)?;
     let long: f64 = points.windows(2).map(|p| away(p[0], p[1])).sum();
     let thick = number(thing, "thick").unwrap_or(long * 0.012);
-    Some((smooth(&points, thing.text("closed") == "yes"), thick))
+    Some((smooth(&points, is_closed(thing, &points)), thick))
 }
 
 /// Points on the smooth course through these, as the painter draws it. In its bends it leaves the box around them.
@@ -472,10 +486,12 @@ fn painted(surface: &Surface, thing: &Thing, solids: &[(&str, Body)], space: &mu
             let (from, to) = ends(surface, thing)?;
             let long = away(from, to);
             let heads = [thing.text("arrow") == "both", matches!(thing.text("arrow"), "both" | "end")];
-            let stop = |yes: bool, field, end, other| {
-                if yes { reach(surface, thing, field, end, other).min(long * 0.45) } else { 0.0 }
-            };
-            let (start, stop) = (stop(heads[0], "from", from, to), stop(heads[1], "to", to, from));
+            let stop = |yes: bool, field, end, other| if yes { reach(surface, thing, field, end, other) } else { 0.0 };
+            let (mut start, mut stop) = (stop(heads[0], "from", from, to), stop(heads[1], "to", to, from));
+            if start + stop > long * 0.9 {
+                // Two things that overlap leave no room between them.
+                (start, stop) = (start.min(long * 0.45), stop.min(long * 0.45));
+            }
             let on = |t: f64| std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t / long);
             let points = vec![on(start), on(long - stop)];
             // An axis is named at its tip. Between two things, the name belongs to what joins them.
@@ -487,8 +503,9 @@ fn painted(surface: &Surface, thing: &Thing, solids: &[(&str, Body)], space: &mu
             let (course, thick) = tube(thing)?;
             let highest = course.into_iter().max_by(|a, b| a[1].total_cmp(&b[1]))?;
             spot = [highest[0], highest[1] + thick / 2.0, highest[2]];
-            let points = schema::points(thing.props.get("points")?)?;
-            shapes.push(Shape::Tube { points, thick, closed: thing.text("closed") == "yes", heads: [false; 2], fill });
+            let points = way(thing)?;
+            let closed = is_closed(thing, &points);
+            shapes.push(Shape::Tube { points, thick, closed, heads: [false; 2], fill });
         }
         "text" => {}
         kind => {
@@ -747,5 +764,35 @@ mod tests {
         InSpace.paint(stage.current().unwrap());
         assert_eq!(at(&stage, "b899"), [0.0, 899.0, 0.0]);
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_point_that_is_given_twice_counts_once() {
+        let path = |closed: &str, points: Value| {
+            space(json!([{"kind": "path", "id": "p", "points": points, "closed": closed, "thick": 0.3}]))
+        };
+        let stage = path("no", json!([[0, 0, 0], [0, 0, 0], [0, 0, 0], [4, 0, 0], [4, 0, 0]])).unwrap();
+        assert_eq!(tube(&stage, "p"), [[0.0; 3], [4.0, 0.0, 0.0]]);
+        let stage = path("yes", json!([[0, 0, 0], [4, 0, 0], [0, 4, 0], [0, 0, 0]])).unwrap();
+        assert_eq!(tube(&stage, "p").len(), 3);
+        // There and back is no ring.
+        let stage = path("yes", json!([[0, 0, 0], [4, 0, 0], [0, 0, 0]])).unwrap();
+        assert_eq!(tube(&stage, "p").len(), 2);
+        assert!(path("yes", json!([[1, 1, 1], [1, 1, 1], [1, 1, 1]])).unwrap_err().contains("in the same place"));
+    }
+
+    #[test]
+    fn an_arrow_from_close_by_shows_its_head() {
+        let tip = |from: Value, arrow: &str| {
+            let block = json!({"kind": "box", "id": "block", "size": 2, "at": [0, 0, 0]});
+            let stage =
+                space(json!([block, {"kind": "line", "id": "tip", "from": from, "to": "block", "arrow": arrow}]));
+            tube(&stage.unwrap(), "tip")
+        };
+        assert_eq!(tip(json!([-1.5, 0, 0]), "end")[1], [-1.0, 0.0, 0.0]);
+        assert_eq!(tip(json!([-1.5, 0, 0]), "both"), [[-1.5, 0.0, 0.0], [-1.0, 0.0, 0.0]]);
+        // From inside it cannot stop outside, but it still points the right way.
+        let [from, to] = tip(json!([-0.5, 0, 0]), "end")[..] else { panic!() };
+        assert!(from[0] < to[0] && to[0] < 0.0);
     }
 }

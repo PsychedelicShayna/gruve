@@ -99,13 +99,18 @@ function find(text, things, whole, owners) {
   const meant = (name, at) => {
     const end = at + name.length, said_ = said.slice(at, end), next = said[end]?.word;
     if (name.length === 1 && DAYS.has(name[0].word)) {
-      return capital(said_[0].as) && !(['may', 'mar'].includes(name[0].word) && starts(at) && PEOPLE.has(next));
+      return capital(said_[0].as) && !(['may', 'mar'].includes(name[0].word) && starts(at) && PEOPLE.has(next) && CLOSE.test(said[end].gap));
     }
     if (!name.every(vague)) return true;
     if (quoted(at, end)) return true;
     if (said[at - 1]?.word === 'the' && PLACES.has(next)) return true;
     return !starts(at) && !name.every(({ word }) => word === 'i' || amount(word)) && name.some(({ as }) => capital(as)) && name.every(({ as }, k) => as === said_[k].as);
   };
+
+  /** A name began that the text can still complete. Until that is clear, a shorter one inside it means nothing. */
+  let coming = false;
+  /** "May" at the start is a month only if nobody asks for something with it. */
+  const asks = (name, at) => name.length === 1 && ['may', 'mar'].includes(name[0].word) && starts(at) && (at + 1 === partial || (at + 1 === said.length && CLOSE.test(text.slice(said[at].to))));
 
   for (let at = 0; at < said.length;) {
     const number = numbered(said, at, text, partial);
@@ -114,7 +119,7 @@ function find(text, things, whole, owners) {
       const all = things.flatMap((thing, i) => (thing.n === number.n ? [i] : []));
       const surfaces = [...new Set(all.map(i => things[i].surface))], latest = found.at(-1)?.surface;
       const surface = surfaces.includes(latest) ? latest : surfaces[0];
-      add(all.filter(i => things[i].surface === surface), at, number.end, number.open);
+      add(all.filter(i => things[i].surface === surface), at, number.end, number.open || coming);
       at = number.end;
       continue;
     }
@@ -128,13 +133,14 @@ function find(text, things, whole, owners) {
       return rest.length <= name.length && (rest.length < name.length || last >= 0) &&
         rest.every(({ word, as }, k) => (word === name[k].word || (k === last && becomes(as, name[k]))) && joined(name, k));
     });
+    coming ||= longer;
     if (fits) {
-      add(fits.things, at, at + fits.name.length, longer);
+      add(fits.things, at, at + fits.name.length, coming || asks(fits.name, at));
       at += fits.name.length;
       continue;
     }
     const only = owners.get(said[at].word);
-    if (only?.size === 1 && !said[at].short) add([...only], at, at + 1, longer);
+    if (only?.size === 1 && !said[at].short) add([...only], at, at + 1, coming);
     at++;
   }
   return found.map(({ surface, key, from, to, open }) => ({ surface, key, from, to, open }));
@@ -142,7 +148,9 @@ function find(text, things, whole, owners) {
 
 const LARGE = ['hundred', 'thousand', 'million'];
 /** Between the words of one number, and between a number and what makes it a larger one, there is only this. */
-const CLOSE = /^[\s\u2010-\u2013-]*$/;
+const CLOSE = /^(?:[^\S\n]|[\u2010-\u2013-])*$/;
+/** At the end of a text, digits can follow this: "1.5", "1,200". */
+const GOES_ON = /^(?:\.|,\d{0,2})?$/;
 
 /**
  * The number of a thing, if one is said here: "#3", "number 3", "number twenty-one", or one more after "numbers 3 and".
@@ -150,7 +158,7 @@ const CLOSE = /^[\s\u2010-\u2013-]*$/;
  */
 function numbered(said, at, text, partial) {
   const { word } = said[at];
-  if (/^#\d+$/.test(word)) return { n: Number(word.slice(1)), end: at + 1 };
+  if (/^#\d+$/.test(word)) return { n: Number(word.slice(1)), end: at + 1, open: GOES_ON.test(text.slice(said[at].to)) };
   const stops = i => /[.!?…\n]/.test(said[i].gap);
   if (at === 0 || stops(at)) return null;
   let before = at - 1;
@@ -165,7 +173,7 @@ function numbered(said, at, text, partial) {
   if ((next && CLOSE.test(next.gap) && LARGE.includes(next.word)) || (list ? /^\.\d/ : /^[-.,]\d/).test(after)) return null;
   const more = found.tens ? [...NUMBERS.slice(1, 10), ...LARGE] : LARGE;
   const grows = next && found.end === partial && CLOSE.test(next.gap) && more.some(name => name.startsWith(bared(next.as)));
-  return { ...found, open: Boolean(grows) || (!next && CLOSE.test(after)) };
+  return { ...found, open: Boolean(grows) || (!next && CLOSE.test(after)) || GOES_ON.test(after) };
 }
 
 function value(said, at) {

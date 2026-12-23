@@ -160,7 +160,8 @@ function dictated({ inputType, data, timeStamp, isComposing }) {
   // Programs leave about 12 ms from letter to letter. Fast fingers manage that for a short word such as "no", but not for
   // a longer one. So a short word that a program types waits for Enter, unless it follows others.
   const pace = (timeStamp - burst[0].at) / (burst.length - 1);
-  return /\S\s$/.test(typed) && new Set(typed).size > 2 && (typed.length > 7 || (typed.length > 4 && pace < 16));
+  const letters = typed.replace(/[^\p{L}\p{N}]/gu, '').length;
+  return /\S\s$/.test(typed) && new Set(typed).size > 2 && (letters > 6 || (letters > 3 && pace < 16));
 }
 
 function burn() {
@@ -248,9 +249,10 @@ function fadeAfter(time) {
 function follow() {
   const now = voice.now(), line = now && lines.get(now.line);
   if (line) {
-    say(line.text, Math.floor(now.at), now.to);
-    line.heard = Math.max(line.heard ?? 0, Math.floor(now.at));
-    line.most = now.to;
+    const at = Math.floor(now.at);
+    // Before its first sound, a sentence has no word that could light up.
+    say(line.text, at, now.to, now.begun ? now.to : at);
+    if (now.begun || at > 0) [line.heard, line.most] = [Math.max(line.heard ?? 0, at), now.begun ? now.to : at];
     handlers.spoken({ line: now.line, text: line.text, to: lit, done: line.done });
     saying = now;
   } else if (!voice.busy) {
@@ -263,7 +265,9 @@ function follow() {
 
 /** Shows the latest text while the voice is silent. If it is going to be heard, its words light up only then. */
 function unsaid() {
-  const [id, line] = [...lines].at(-1) || [];
+  const all = [...lines];
+  // After "stop" the words stay of which something was heard, and not those that were still to come.
+  const [id, line] = all.findLast(([, line]) => !line.hushed || line.heard !== undefined) || all.at(-1) || [];
   if (!line) return;
   // What the person did not want to hear stays as it is.
   const dark = () => say(line.text, line.heard ?? 0, line.text.length, line.most ?? 0);
