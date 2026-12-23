@@ -93,9 +93,10 @@ impl Hub {
         let applied = state.stage.apply(edits)?;
         state.dragging = None;
         state.advance(applied.stage);
-        self.publish(&state);
+        let saved = self.publish(&state);
         let added: Vec<_> = applied.added.iter().map(|(_, n, id)| format!("#{n} {id}")).collect();
-        Ok(if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) })
+        let done = if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) };
+        Ok(saved.map_or_else(|problem| format!("{done} {problem}"), |()| done.clone()))
     }
 
     /// Applies what a person did with a pointer. While `live`, later steps replace earlier ones in the same undo step.
@@ -114,7 +115,8 @@ impl Hub {
             state.advance(next);
         }
         state.dragging = target.filter(|_| live);
-        self.publish(&state);
+        // The viewports are told about a problem with saving, so the gesture itself has worked.
+        let _ = self.publish(&state);
         Ok(())
     }
 
@@ -123,7 +125,7 @@ impl Hub {
         let mut state = self.state();
         if state.dragging.as_ref().is_some_and(|(s, i)| s == surface && i == id) {
             state.dragging = None;
-            self.publish(&state);
+            let _ = self.publish(&state);
         }
     }
 
@@ -136,21 +138,24 @@ impl Hub {
         stage.keep_numbers(&state.stage);
         to.push(std::mem::replace(&mut state.stage, stage));
         state.dragging = None;
-        self.publish(state);
+        let _ = self.publish(state);
         true
     }
 
-    fn publish(&self, state: &State) {
+    /// Tells the viewports and saves. The change stands even if it cannot be saved, but then everyone hears about it.
+    fn publish(&self, state: &State) -> Result<(), String> {
         // Nobody watching is fine.
         let _ = self.viewports.send(state.message());
         if state.dragging.is_some() {
-            return;
+            return Ok(());
         }
-        if let Some(path) = &self.file
-            && let Err(error) = save(path, &state.stage)
-        {
-            eprintln!("The canvas could not be saved: {error:#}");
-        }
+        let Some(path) = &self.file else { return Ok(()) };
+        save(path, &state.stage).map_err(|error| {
+            let problem = format!("The canvas could not be saved: {error:#}");
+            eprintln!("{problem}");
+            let _ = self.viewports.send(json!({"type": "problem", "text": problem}).to_string().into());
+            problem
+        })
     }
 }
 
@@ -234,6 +239,20 @@ mod tests {
         assert!(now.contains("\"thing\":\"a\""));
         assert_eq!(hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap(), "Done. New: #2 b.");
         assert!(later.try_recv().unwrap().contains("\"thing\":\"b\""));
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_says_so() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-unsaved-{}", std::process::id()));
+        let hub = Hub::open(Some(folder.join("canvas.json"))).unwrap();
+        // A folder in the place of the file makes saving fail, whoever runs the test.
+        std::fs::create_dir_all(folder.join("canvas.json")).unwrap();
+        let mut later = hub.watch().1;
+        let report = hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        assert!(report.starts_with("Done. The canvas could not be saved"), "{report}");
+        assert!(later.try_recv().unwrap().contains("\"type\":\"stage\""));
+        assert!(later.try_recv().unwrap().contains("\"type\":\"problem\""));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
