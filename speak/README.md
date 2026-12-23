@@ -19,6 +19,13 @@ python3 speak/dispatch/install-source.py            # the gruve command and its 
 
 `make models` downloads the files below, checks each against a pinned SHA-256, and never replaces an existing file. `speak/scripts/fetch-models kokoro` or `phonon` fetches one set. The service needs the Kokoro voice file to start. Kokoro also needs the `koko` program from [Kokoros](https://github.com/lucasjinreal/Kokoros), which is not included. Phonon is offered only when both its helper and its model exist, so restart the service after installing them.
 
+For the smaller picker and for completion in fish:
+
+```sh
+install -Dm755 speak/scripts/kokoswap ~/.local/bin/kokoswap       # needs a configuration file
+install -Dm644 speak/completions/gruve-voices.fish ~/.config/fish/completions/gruve-voices.fish
+```
+
 `install-source.py --hotkeys` also puts the two key bindings from `speak/dispatch/integration/i3.conf` into an existing i3 configuration, and keeps a backup. No installer starts a service:
 
 ```sh
