@@ -47,8 +47,8 @@ fn monotonic_now() -> Duration {
 
 /// When a sample that is handed to PipeWire now will leave the speaker.
 ///
-/// PipeWire also counts the buffer that it is playing right now. So this can be one buffer late,
-/// but not early, and nobody takes a cue for finished while it still sounds.
+/// This is an estimate that is rather late than early, so that nobody takes a cue for finished
+/// while it still sounds: PipeWire also counts the buffer that it is playing right now.
 fn find_time_heard(stream: &Stream, buffer_length: usize) -> Duration {
     let Ok(time) = stream.time() else {
         return monotonic_now();
