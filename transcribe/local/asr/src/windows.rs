@@ -88,7 +88,7 @@ pub fn transcribe(
         let window_key = key(window);
         if early.get(window_key).is_none() {
             let stop = || !is_final && early.outdated();
-            if stop() {
+            if stop() || early.overtaken() {
                 return Ok(None);
             }
             match decode(window, &stop) {
@@ -116,14 +116,13 @@ pub fn transcribe(
 mod tests {
     use super::*;
     use std::cell::RefCell;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use crate::early::{Guess, Segment};
+    use crate::early::{Guess, Segment, Wanted};
 
     #[test]
     fn speaking_on_drops_only_the_unfinished_window() {
-        let wanted = Arc::new(AtomicU64::new(0));
+        let wanted = Arc::new(Wanted::default());
         let mut early = Early::new(wanted.clone(), Box::new(|_| ()));
         let mut pcm = vec![0.5; 21 * RATE];
         pcm.extend(vec![0.25; RATE]);
@@ -138,7 +137,7 @@ mod tests {
         // Nothing wants this guess any more, but its first window is complete.
         assert_eq!(transcribe(&guess.pcm, Some(&guess.splits), &mut early, decode), Ok(None));
         assert_eq!(decoded.take(), [21]);
-        wanted.store(key(&guess.pcm), Ordering::Relaxed);
+        wanted.guess(&guess.pcm);
         let text = Ok(Some("0.5 0.25".to_owned()));
         assert_eq!(transcribe(&guess.pcm, Some(&guess.splits), &mut early, decode), text);
         assert_eq!(decoded.take(), [1]);
@@ -152,6 +151,27 @@ mod tests {
     }
 
     #[test]
+    fn the_recording_takes_over_after_the_window_being_decoded() {
+        let wanted = Arc::new(Wanted::default());
+        let mut early = Early::new(wanted.clone(), Box::new(|_| ()));
+        let pcm: Vec<f32> = [1.0, 2.0, 3.0].iter().flat_map(|&v| vec![v; RATE]).collect();
+        let decoded = RefCell::new(Vec::new());
+        let decode = |window: &[f32], _: Stop| {
+            decoded.borrow_mut().push(window[0]);
+            wanted.recording(&pcm); // Stop comes during the first window.
+            Ok(Some(window[0].to_string()))
+        };
+        let splits = Splits { pauses: vec![RATE, 2 * RATE], each: true };
+        let guess = Guess { pcm: pcm.clone(), splits, spans: vec![], report: false };
+        early.guess(&guess);
+        assert_eq!(transcribe(&pcm, Some(&guess.splits), &mut early, decode), Ok(None));
+        assert_eq!(decoded.take(), [1.0]);
+        early.required();
+        assert_eq!(transcribe(&pcm, Some(&guess.splits), &mut early, decode), Ok(Some("1 2 3".into())));
+        assert_eq!(decoded.take(), [2.0, 3.0]);
+    }
+
+    #[test]
     fn every_closed_segment_is_reported_also_empty_or_failed_ones() {
         let reported = Arc::new(Mutex::new(Vec::new()));
         let log = reported.clone();
@@ -159,7 +179,7 @@ mod tests {
             let ms = |at: u64| at * 1000 / RATE as u64;
             log.lock().unwrap().push((ms(s.start), ms(s.end), s.text.to_owned(), s.is_final, s.failed));
         };
-        let mut early = Early::new(Arc::new(AtomicU64::new(0)), Box::new(report));
+        let mut early = Early::new(Arc::default(), Box::new(report));
         // One second each of speech, a cough, something that fails, and speech again.
         let pcm: Vec<f32> = [1.0, 0.0, -1.0, 2.0].iter().flat_map(|&v| vec![v; RATE]).collect();
         let splits = Splits { pauses: vec![RATE, 2 * RATE, 3 * RATE], each: true };

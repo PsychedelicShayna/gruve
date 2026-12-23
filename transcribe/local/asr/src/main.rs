@@ -8,7 +8,6 @@ use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -17,7 +16,7 @@ use std::time::Duration;
 use hound::{SampleFormat, WavReader};
 use serde_json::{json, Value};
 
-use early::{key, Early, Guess, Segment};
+use early::{Early, Guess, Segment, Wanted};
 use windows::{transcribe, Splits, Stop, WINDOW};
 
 const NEMOTRON: &str = "nemotron-streaming-en-0.6b";
@@ -150,27 +149,27 @@ fn report(segment: Segment) {
 }
 
 /// Says which audio matters now, and drops a waiting guess that no longer does.
-fn note(req: &Request, wanted: &AtomicU64, last: &mut Arc<Mutex<Option<Guess>>>) {
+fn note(req: &Request, wanted: &Wanted, last: &mut Arc<Mutex<Option<Guess>>>) {
     match req {
         Request::Prepare(next) => {
             if let Some(guess) = &*next.lock().unwrap() {
-                wanted.store(key(&guess.pcm), Ordering::Relaxed);
+                wanted.guess(&guess.pcm);
             }
             // Each guess holds the whole recording, so keep only one waiting.
             last.lock().unwrap().take();
             *last = next.clone();
         }
         Request::Transcribe(pcm, _) => {
-            wanted.store(key(pcm), Ordering::Relaxed);
+            wanted.recording(pcm);
             // Trying a guess first would take time that the caller did not allow for.
             last.lock().unwrap().take();
         }
-        Request::Abandon => wanted.store(0, Ordering::Relaxed),
+        Request::Abandon => wanted.nothing(),
         _ => (),
     }
 }
 
-fn control(online: bool, wanted: Arc<AtomicU64>) -> Requests {
+fn control(online: bool, wanted: Arc<Wanted>) -> Requests {
     // Unbounded, so a request is seen while an outdated guess is being decoded.
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -214,7 +213,7 @@ fn samples<R: Read>(mut wav: WavReader<R>) -> Result<Vec<f32>, ()> {
 
 fn offline(
     rx: Requests,
-    wanted: Arc<AtomicU64>,
+    wanted: Arc<Wanted>,
     split: bool,
     decode: impl Fn(&[f32], Stop) -> Result<Option<String>, ()>,
 ) -> Result<(), ()> {
@@ -279,7 +278,7 @@ fn online(rx: Requests, dir: &Path) -> Result<(), ()> {
 
 fn run() -> Result<(), ()> {
     let opts = options(std::env::args().skip(1))?;
-    let wanted = Arc::new(AtomicU64::new(0));
+    let wanted = Arc::new(Wanted::default());
     let rx = control(opts.model == NEMOTRON, wanted.clone());
     match opts.model.as_str() {
         NEMOTRON => online(rx, &opts.dir),
@@ -375,7 +374,7 @@ mod tests {
 
     #[test]
     fn a_waiting_guess_is_dropped_by_a_newer_one_and_by_the_recording() {
-        let wanted = AtomicU64::new(0);
+        let wanted = Wanted::default();
         let mut last = Arc::new(Mutex::new(None));
         let waiting = |pcm: &[f32]| {
             let guess = Guess { pcm: pcm.to_vec(), spans: vec![], splits: Splits::default(), report: false };
@@ -389,7 +388,6 @@ mod tests {
         let recording = Request::Transcribe(vec![1.0, 2.0], Splits::default());
         note(&recording, &wanted, &mut last);
         assert!(new.lock().unwrap().is_none());
-        assert_eq!(wanted.load(Ordering::Relaxed), key(&[1.0, 2.0]));
     }
 
     fn wav(rate: u32) -> Vec<u8> {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher};
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::windows::Splits;
@@ -13,6 +13,32 @@ pub fn key(samples: &[f32]) -> u64 {
         hasher.write_u32(sample.to_bits());
     }
     hasher.finish().max(1)
+}
+
+/// Which audio matters now, as known to the thread that reads the requests.
+#[derive(Default)]
+pub struct Wanted {
+    key: AtomicU64,
+    ended: AtomicBool,
+}
+
+impl Wanted {
+    pub fn guess(&self, samples: &[f32]) {
+        self.set(key(samples), false);
+    }
+
+    pub fn recording(&self, samples: &[f32]) {
+        self.set(key(samples), true);
+    }
+
+    pub fn nothing(&self) {
+        self.set(0, false);
+    }
+
+    fn set(&self, key: u64, ended: bool) {
+        self.key.store(key, Ordering::Relaxed);
+        self.ended.store(ended, Ordering::Relaxed);
+    }
 }
 
 /// What the recording would be if it ended now.
@@ -53,7 +79,7 @@ struct Decoded {
 /// save time but never change the result.
 pub struct Early {
     done: HashMap<u64, Decoded>,
-    wanted: Arc<AtomicU64>,
+    wanted: Arc<Wanted>,
     guess: Option<u64>,
     spans: Vec<Range<u64>>,
     report: Report,
@@ -73,7 +99,7 @@ fn position(spans: &[Range<u64>], mut index: u64, end: bool) -> u64 {
 }
 
 impl Early {
-    pub fn new(wanted: Arc<AtomicU64>, report: Report) -> Self {
+    pub fn new(wanted: Arc<Wanted>, report: Report) -> Self {
         Self {
             done: HashMap::new(),
             wanted,
@@ -104,7 +130,12 @@ impl Early {
     /// The guess being decoded turned out wrong. Required work never is.
     pub fn outdated(&self) -> bool {
         self.guess
-            .is_some_and(|guess| guess != self.wanted.load(Ordering::Relaxed))
+            .is_some_and(|guess| guess != self.wanted.key.load(Ordering::Relaxed))
+    }
+
+    /// The recording is waiting, and takes over whatever is still to be decoded.
+    pub fn overtaken(&self) -> bool {
+        self.is_guess() && self.wanted.ended.load(Ordering::Relaxed)
     }
 
     pub fn get(&self, key: u64) -> Option<&str> {
@@ -158,8 +189,8 @@ mod tests {
 
     type Reported = mpsc::Receiver<(u64, u64, String, bool)>;
 
-    fn early() -> (Early, Arc<AtomicU64>, Reported) {
-        let wanted = Arc::new(AtomicU64::new(0));
+    fn early() -> (Early, Arc<Wanted>, Reported) {
+        let wanted = Arc::new(Wanted::default());
         let (tx, rx) = mpsc::channel();
         let report = move |s: Segment| {
             tx.send((s.start, s.end, s.text.to_owned(), s.is_final)).unwrap();
@@ -182,10 +213,10 @@ mod tests {
     fn a_guess_is_outdated_once_other_audio_is_wanted_but_the_recording_never() {
         let (mut early, wanted, _) = early();
         let guess = Guess { pcm: vec![0.5], splits: Splits::default(), spans: vec![], report: false };
-        wanted.store(key(&guess.pcm), Ordering::Relaxed);
+        wanted.guess(&guess.pcm);
         early.guess(&guess);
         assert!(!early.outdated());
-        wanted.store(0, Ordering::Relaxed);
+        wanted.nothing();
         assert!(early.outdated());
         early.required();
         assert!(!early.outdated());
