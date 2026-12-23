@@ -45,6 +45,10 @@ use crate::{
 const LONGEST_GAP: Duration = Duration::from_secs(2);
 const SIGNAL_CHECK: Duration = Duration::from_millis(250);
 
+/// Silence that Parakeet hears before each speech, 0.3 s. Without it, it takes more coughs and
+/// breaths for "yeah".
+const LEAD_IN: usize = 4_800;
+
 enum Input {
     Audio(Chunk),
     SourceEnded,
@@ -328,7 +332,10 @@ fn load_recogniser(
     config: &Config,
 ) -> Result<impl FnMut(&[i16]) -> Result<String> + Send + 'static> {
     let mut parakeet = Parakeet::start_loading(&config.resolve_models_dir(), &config.asr)?;
-    Ok(move |pcm: &[i16]| Ok(parakeet.transcribe(pcm)?.trim().to_string()))
+    Ok(move |pcm: &[i16]| {
+        let with_lead_in = [&[0; LEAD_IN], pcm].concat();
+        Ok(parakeet.transcribe(&with_lead_in)?.trim().to_string())
+    })
 }
 
 pub fn run(args: LiveArgs) -> Result<()> {
