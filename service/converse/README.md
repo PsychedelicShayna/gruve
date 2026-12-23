@@ -33,7 +33,7 @@ It stays in that terminal. In another one:
 
 ## What is missing
 
-- There is no voice. What the assistant wants to say aloud is shown as text, after the sound for a failed action.
+- There is no voice. What the assistant wants to say aloud is shown as text.
 - There are no workers, so it cannot search, read or operate anything.
 - There is no microphone.
 

@@ -56,7 +56,7 @@ impl Story {
                     task, stop: false, ..
                 },
                 ..
-            } => Some(format!("Assistant asks a worker: {task}")),
+            } => Some(format!("Assistant wants a worker to do this: {task}")),
             Event::WorkerDone { report, .. } => Some(format!("Worker: {report}.")),
             Event::Notice { text, hint, .. } => Some(match hint {
                 Some(hint) => format!("{text} (To do that: gruve-converse say \"{hint}\")"),
