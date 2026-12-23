@@ -153,6 +153,41 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(self.transcribe(provider), "one two")
         self.assertEqual(heard, [{"start_ms": 0, "end_ms": 5, "text": "one", "final": False}])
 
+    def test_an_outdated_guess_does_not_use_up_the_time_for_the_recording(self):
+        self.install('''
+            print('{"state":"ready"}', flush=True)
+            for line in sys.stdin:
+                time.sleep(0.6)
+                if json.loads(line)['command'] == 'transcribe':
+                    print('{"state":"done","text":"words"}', flush=True)
+        ''')
+        with wave.open(str(self.wav), "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", ""))
+        provider = self.provider("whisper-base")
+        provider.wait_ready()
+        provider.prepare(self.raw, [(0, 5)], [])
+        with contextlib.ExitStack() as cleanup:
+            self.assertEqual(provider.transcribe_recording(self.wav, 1, None, cleanup, "en"), "words")
+        provider.each, provider.pauses = True, [1, 2, 3]
+        with patch.object(provider, "_exchange") as exchange:
+            self.transcribe(provider)
+        self.assertEqual(exchange.call_args.args, ("transcribe", 8))
+
+    def test_a_guess_for_a_lost_recording_never_reaches_the_next_one(self):
+        self.install('''
+            print('{"state":"ready"}', flush=True)
+            for line in sys.stdin:
+                print('{"state":"segment","start_ms":0,"end_ms":5,"text":"old","final":true}', flush=True)
+        ''')
+        provider = self.provider("whisper-base")
+        provider.on_segment = self.fail
+        provider.wait_ready()
+        provider.prepare(self.raw, [(0, 5)], [])
+        local.select.select([provider.worker.stdout], [], [], 2)
+        # Finalizing the recorder failed, bypassing transcribe_recording.
+        provider.preflight()
+        provider.read_segments()
+
     def test_worker_death_during_a_head_start_is_reported_at_the_end(self):
         self.install("sys.exit(1)")
         provider = self.provider("whisper-base")

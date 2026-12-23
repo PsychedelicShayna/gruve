@@ -139,6 +139,7 @@ class LocalProvider:
         request = {"command": "abandon"} if spans is None else {
             "command": "prepare", "path": str(raw), "spans": spans, "pauses": pauses,
             "each": self.each, "report": self.on_segment is not None}
+        self.started = True
         # A dead worker is reported when the recording is transcribed.
         with contextlib.suppress(OSError):
             self.worker.stdin.write((json.dumps(request, ensure_ascii=False) + "\n").encode())
@@ -165,6 +166,10 @@ class LocalProvider:
         try:
             with wave.open(str(path), "rb") as audio:
                 windows = max(1, math.ceil(audio.getnframes() / (24 * audio.getframerate())))
+            if self.each:
+                windows = max(windows, len(self.pauses) + 1)
+            # An outdated guess may have to finish first.
+            windows += self.started
         except (OSError, EOFError, wave.Error, ZeroDivisionError):
             raise RuntimeError(f"{self.model}: WAV read failed") from None
         pauses, self.pauses = self.pauses, []
