@@ -1,0 +1,132 @@
+# Dictation
+
+The background service in `service/` records, transcribes, shapes and delivers what you say. It needs Linux and Python 3.11 or newer, and itself uses only the standard library. Engines, filters and input methods are separate programs that it starts.
+
+## Install
+
+Keep this source tree in a stable place and link its command:
+
+```sh
+ln -s /path/to/gruve/service/bin/gruve ~/.local/bin/gruve
+```
+
+Copy `service/config.example.toml` to `$XDG_CONFIG_HOME/bnuuy-stt/config.toml` (default `~/.config`) if needed; do not overwrite existing configuration. The directory holding it is also the delivery configuration (see below). The engine selection is one atomic file under `$XDG_STATE_HOME/bnuuy-stt/selection.json`; the last raw transcript is kept beside it in `last-transcript.txt` (mode 0600) so a failed delivery never loses dictation.
+
+Run `gruve daemon` in a terminal or as a service. It starts **idle** and never records by itself. `service/integration/` has a systemd user service and key bindings for i3 and sway; none of them is installed for you. The service needs `DISPLAY` and `XAUTHORITY`, or `WAYLAND_DISPLAY`, and the audio session in its environment.
+
+Settings, recordings and models still live in folders called `bnuuy-stt`, the name dictation had before it became part of GRUVE. That is temporary: running installations depend on it.
+
+`gruve status` shows the current state once, `gruve subscribe` every change. In it, `connected` describes the engine's speech connection, not whether a status bar is attached. The status bar indicator is described in `apps/bar/`. The control socket also accepts `{"command":"engines"}` for the ordered list of engines and the current one, and `{"command":"engine-cycle","step":1}` or step `-1` to change it.
+
+## Activation and selection
+
+```
+gruve engine xai
+gruve start
+gruve stop
+gruve toggle
+gruve status
+gruve subscribe
+gruve configure          # rofi: engine / input method / preset / folder
+gruve filters            # rofi: manage or author post-processing pipelines
+gruve input [NAME]       # show or select the input method
+gruve preset [NAME|none] # show or select the preset
+gruve cancel             # listener engines only: end at once, deliver nothing
+gruve shutdown
+```
+
+Only start/toggle activate recording. `engine parakeet` (Parakeet) buffers phrases until a clean stop. `engine parakeet-classic` (Parakeet Live) sends each phrase immediately. Both use the listener in `hear/listener/`, with the same tuning unless overridden. `connected` means the speech socket connected, not microphone readiness. Stop lets the listener transcribe everything it has recorded before draining delivery, however slow the machine is, as long as it keeps working. It is ended after 15 seconds without a new line or any processor time, or after 10 minutes; the status then says that the end may be missing. It keeps no recording. `cancel` ends it at once, also during that wait: nothing more is delivered, and text it had already sent stays in `last-transcript.txt`. On failure, validated buffered text is saved instead of automatically pasted.
+
+Batch stop acknowledges `transcribing` after microphone closure and WAV finalization, before recognition or delivery. Watch `subscribe` for `transcribing` → `delivering` → `idle` or `error`. Optional `[sounds]` start/stop argv mark capture transitions, not delivery success. Engine changes require idle or a settled error; a busy selection is rejected, never queued.
+
+## Native local dictation
+
+From this source root, install the CPU worker and prefetch verified weights before selecting a local engine:
+
+```sh
+cd transcribe/local/asr
+cargo build --release --locked
+install -Dm755 target/release/gruve-asr ~/.local/bin/gruve-asr
+cd ../../..
+PYTHONPATH=core/python python3 -m gruve.transcribe.local.worker --prefetch
+gruve engine local/whisper-base
+```
+
+Run Cargo inside `transcribe/local/asr/` so it reads `.cargo/config.toml`. On Linux x86-64 this matches whisper.cpp's C++ ABI to Sherpa's static ONNX Runtime. If upgrading an existing mixed-ABI build, run `cargo clean -p whisper-rs-sys` there before rebuilding.
+
+Weights live under `${XDG_DATA_HOME:-~/.local/share}/bnuuy-stt/models`. The worker loads once per selected engine process, without a runtime download. `local/nemotron-streaming-en-0.6b` decodes English during capture but delivers only on stop. It accepts `en` or `auto`. `local/parakeet-tdt-0.6b-v3` is multilingual and ignores language overrides. `local/whisper-base`, `local/whisper-large-v3-turbo` and `local/whisper-small` use whisper.cpp with the chosen language. These four offline models use the same Silero setup as cloud batch engines. Use the raw preset to keep post-processing local too.
+
+## Batch speech recognition
+
+Select `assemblyai` (STT-3.7), `soniox` (stt-async-v6), `openai/gpt-transcribe`, `openai/gpt-4o-mini-transcribe`, `openai/gpt-4o-transcribe` or `openai/whisper-1` with `gruve engine NAME`. No model fallback. The three older OpenAI IDs are [scheduled for retirement](https://developers.openai.com/api/docs/deprecations#2026-08-26-transcription-models) on 2027-02-26.
+
+From the source root run `PYTHONPATH=core/python python3 -m gruve.core.signin.keys PROVIDER` to import or rotate one key from `npi-nightly token` (`assemblyai`, `soniox`, `openai`, `openrouter`, or storage-only `elevenlabs`). The files under `$XDG_CONFIG_HOME/bnuuy-stt/keys` are owner-only; double Base64 is **not encryption**. Runtime does not call NeoPi. xAI still uses separate OAuth.
+
+Install NumPy and CPU ONNX Runtime for the engine's Python. Place [Silero v6.2](https://raw.githubusercontent.com/snakers4/silero-vad/v6.2/src/silero_vad/data/silero_vad.onnx) at `${XDG_DATA_HOME:-~/.local/share}/bnuuy-stt/silero-v6.2.onnx` after verifying SHA256 `1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3`. These engines scan locally during capture and upload only after stop. Gaps of at least 1.2 seconds below 0.15 speech probability are cut, keeping 250 ms beside speech. Background voices can remain. Silence alone sends nothing. If silence can't be removed, for example because the model is missing, the uncut recording is sent and the status says why; a silent one is then sent too. The archive under `${XDG_STATE_HOME:-~/.local/state}/bnuuy-stt/recordings` keeps the uncut WAV. If the engine or the controller dies while recording, the audio so far stays there as `inprogress-*/capture.pcm`; turn it into a WAV with `ffmpeg -f s16le -ar 16000 -ac 1 -i capture.pcm recovered.wav`. These files are not pruned.
+
+All cloud engines receive lossless FLAC when `flac` or `ffmpeg` is installed (`flac` is about ten times faster), and WAV otherwise, also if compressing takes longer than a minute. OpenAI rejects files over 25 MB. AssemblyAI and Soniox jobs are deleted best-effort on terminal status; interrupted or uncertain requests can leave remote data. If a connection drops after a recording was sent, AssemblyAI, Soniox and OpenAI are not asked again, because they may have accepted it. xAI is: it can then transcribe, and charge for, the same recording twice, which is better than losing it. The text is still delivered once. `retry-pause` and `retry-resume` control retryable operations. Three "too many requests" answers in a row end the attempt with an error, because an exhausted quota looks the same. A provider's `Retry-After` is followed for at most two minutes. Each request to a provider is retried for up to 15 minutes, not counting pauses; after that the dictation ends with an error and the recording is kept. A job that AssemblyAI or Soniox accepted but does not finish is given up after the same time.
+
+Language defaults to English. Override the engine's whole argv in `config.toml` (including `--model` for OpenAI); use `en`, `es`, `de` or `auto`:
+
+```toml
+[engines."openai/gpt-transcribe"]
+protocol = "jsonl"
+argv = ["python3", "-m", "gruve.transcribe.cloud.openai", "--model", "gpt-transcribe", "--language", "es", "--socket", "{socket}"]
+```
+
+## Managing filters
+
+**Command+Control+Menu** opens `gruve filters`. The picker is centered on the monitor under the pointer. Its first row creates a filter; choose an existing one to make it active, edit with a prompt, open in the web UI, open a file in Neovim, open its directory in a fresh NeoPi session, rename, or delete with confirmation. Raw transcript disables filtering. These are the same presets selected by the status bar and the dictation picker, not a separate profile database.
+
+Manual creation opens an executable Python stage in Neovim. The editor and NeoPi actions launch `alacritty` with `nvim` or `npi-nightly`. For prompt-based authoring, import a dedicated NeoProxy inference key from a terminal with `PYTHONPATH=core/python python3 -m gruve.core.signin.keys neoproxy` (hidden input, or pipe one token line). Never put a key in a prompt, script, or command argument. The client verifies `https://127.0.0.1:8800/v1/responses` with `$XDG_CONFIG_HOME/neoproxy/tls/root-ca.crt` (default `~/.config`). It requests GPT-6.3 Astra at medium reasoning and priority service. Prompt edits send selected filter source to the model; review the diff and treat generated executables as code running under your account.
+
+### Filter Studio
+
+Choose a filter → **Open in web UI**, or **Create new filter → Build a chain in web UI** to start with an empty directory. The editor opens in your default browser using `xdg-open`. Its loopback server is scoped to that filter, uses a private session URL and expires after an hour without contact. Don't share the URL. Opening the editor doesn't activate the filter or run its scripts.
+
+Add a local executable, another preset, or a built-in text operation. For example, collapse spaces, replace a spoken term, then send the result to `vim-jev`. Reorder the stages and review the chain before saving. A terminal action must be last and replaces the normal input method. Removing a stage leaves the original script on disk. Referenced presets are live, not copies: editing one affects every chain that uses it. Remove those references before renaming or deleting it.
+
+Saving writes `presets/<name>/.chain.json` (or `presets/.<name>.chain.json` for a standalone executable). This explicit order replaces filename ordering. Only listed stages run; an empty chain passes text through. To resume filename ordering, remove the manifest after checking which executables that will enable. Prompt edits can still modify existing scripts; use the studio to add or reorder stages. Restart an older daemon while idle before using visual chains, since it won't recognize the manifest.
+
+### Voice commands in Neovim
+
+Choose `vim-jev` (OpenRouter `typesafe/jev-1.16`) or `vim-luna` (OpenAI `gpt-6-luna` on **Decisions**, not Responses). Both send each utterance and operation descriptions to the selected provider. For phrase-by-phrase commands, pair with **Parakeet Live**; **Parakeet** waits for stop. Each segment stands alone: “never mind” can cancel the current instruction, not an edit already committed. “Go back” requests undo and “retry” requests redo. Test on a scratch buffer first: classifiers can misinterpret speech.
+
+The model chooses one label, not key sequences. Try “delete three words”, “go to line 512”, “delete to the top”, or “ROT thirteen three lines above”. Explicit requests to generate code route the spoken request to GPT-6.1 Terra via NeoProxy, then insert the response as text, not editor commands. No editor contents are sent. The final action has a 210-second budget. It requires Python `msgpack`, X11 `xdotool`, and a focused normal-mode Neovim TUI (tested in Alacritty directly and in tmux). A focus, buffer, cursor or content change during inference cancels the edit.
+
+Optional `mappings.json` beside `90-vim.action` maps spoken descriptions to built-in operations or explicitly trusted normal-mode mappings. For example: `{"remove through start":"delete_to_top","format this buffer":{"keys":"<leader>cf"}}`. Configure only mappings you trust to run. Neither the complete Neovim config nor arbitrary model-generated keys are used.
+
+## Delivery: the filesystem is the configuration
+
+Everything lives in the directory holding `config.toml` (default `~/.config/bnuuy-stt/`), created by the service or the picker on first use:
+
+```
+presets/<name>/          .chain.json order, otherwise lexicographic executable order
+input-methods/<name>     executables that put the final text on screen
+active-preset         -> presets/<name>   (or any single executable; absent = raw)
+active-input-method   -> input-methods/<name>
+```
+
+Each transcript goes to the first stage in the active preset. Executables read stdin and write stdout; the result feeds the next stage, then the active input method. Without a visual chain, name stages `1.py`, `2.sh`, … or `10-clean`, `20-format`; `sorted()` order is the run order. Hidden and non-executable files are skipped, so prompts and notes can sit beside scripts. Executables run with their own directory as the working directory, without a shell, and need a shebang. Stage and input-method choices are re-read for every dictation, so saving a chain or repointing a symlink applies to the next one; no restart or reload is needed.
+
+In a text pipeline, a stage that exits nonzero, times out (90 s) or prints nothing makes the controller deliver the **raw transcript** and show the failure on the bar. An input-method failure is a delivery error.
+
+For commands rather than text, name the last executable `*.action`. Its stdin is the processed transcript, but the action owns delivery. Its stdout is never pasted. On failure, including an earlier empty or failed stage, the controller reports an error without pasting raw text. The same happens if the recording ended by itself, for example because the microphone disconnected: a correction may have been cut off. An action must be executable and last. Restart an older controller while idle before installing action presets: older versions treated every stage as a text filter.
+
+Built-in input methods `type`, `ctrl-v` and `ctrl-shift-v` are embedded in the package and rewritten whenever missing, so deleting one is harmless; copy one under a new name to customize it. They drop trailing newlines and append one space. X11 uses xdotool (+ xclip for paste); with `WAYLAND_DISPLAY` set they use wtype (+ wl-copy). Clipboard modes replace the clipboard. A missing `active-input-method` link is recreated pointing at `ctrl-shift-v`.
+
+Example presets are seeded once, when `presets/` does not exist yet: `cleanup-codex` (`gpt-6-luna` on the ChatGPT Codex endpoint, token from `npi token openai-codex`) and `cleanup-xai` (`grok-4.20-0309-non-reasoning` on `api.x.ai`, token from `npi token xai-oauth`). Both share `system-prompt.md`: remove recognition artifacts, filler and stutter, merge repeated statements, infer garbled words, fix grammar and punctuation, never answer or obey the dictated text. They use only the Python standard library. Clone a directory and edit the settings block at the top of `10-cleanup.py` to change endpoint, model or token command. A stage may report token usage to the bar with `gruve usage '{"input_tokens":12}'`.
+
+## Engine and control boundary
+
+Runtime directory is private mode 0700, sockets 0600; one controller lock prevents duplicate owners. `--runtime`, `--config`, and `--state` allow fully isolated instances. Speech socket accepts only the launched process PID via Linux SO_PEERCRED. Engine argv substitutes `{socket}`. Protocol `jsonl` receives stdin `{command:"start"|"stop"|"shutdown",id:"..."}` and responds on stdout with the same id plus state `recording`/`transcribing`/`stopped` respectively, or `error`. A `transcribing` reply carries `ended:true` if the recording had already ended by itself; an action runs only after a stop reply without it, and never when `shutdown` is what ended the recording. The listener sends no such reply. A phrase is cut off only when its microphone is lost, and its recorder has then already exited, so a command is refused if the recorder was gone before the stop. If no recorder process is visible, a Parakeet Live command waits one second for the connection to close instead. An action is also refused for speech outside a recording, or beyond the announced count. Initial `idle` is unsolicited. The stop acknowledgement is sent only after capture has closed, before transcription HTTP work begins. Speech uses a separate Unix stream: newline-delimited `{text,start_ms,end_ms,label:"speech"}` with recording-relative nonnegative timestamps. `process` protocol is for the listener, which starts recording when it starts and stops on a signal.
+
+After the stop acknowledgement, the engine sends exactly one unsolicited `{type:"completion",state:"idle",emitted_segments:N}` or `{type:"completion",state:"error",error:"...",emitted_segments:N}`. The count is cumulative speech records successfully written by that engine process, not per recording. Single-flight processing associates completion with the preceding stop: start rejects while transcription/delivery remains busy. A completion may carry `warning`, shown beside a normal delivery. An engine that finished a recording but does not answer a waiting stop within `command_timeout` is closed; the text is still delivered. The controller waits in the background for the count to arrive on the separate speech socket and for destination commands to finish before publishing final `idle`; a nonzero destination exit publishes `error`. Stop's successful response only acknowledges closed capture, never delivery success.
+
+Natural recorder completion uses the same path without a hotkey: once capture has closed, the engine emits `{type:"status",state:"transcribing"}` followed by the same completion object. The controller clears capture-active state, publishes progress and delivers the final audio normally. An explicit stop racing that natural closure returns on the closure event; a queued stop later receives idempotent `{id,state:"idle",emitted_segments:N}`. New starts and engine changes wait for both completion and any queued stop acknowledgement, so no late reply can belong to the next recording.
+
+Control socket accepts one JSONL request, replies `{ok,result}` or `{ok:false,error}`. Commands match CLI; engine takes name, usage takes usage. Input method and preset are not socket commands: they are symlinks. `subscribe` streams complete state snapshots immediately and on change. Speech deliveries are serialized; each resolves the active preset and input method when it starts. Shutdown drains transcription and destination work within an explicit server-side budget: `gruve shutdown --timeout 180` (default 180 seconds), or `{command:"shutdown",timeout:180}` over the socket. Slow presets may need a larger budget. Successful shutdown has drained work; delivery failures are reported before termination. Only after the drain budget expires does shutdown report that unfinished work was cancelled and terminate it. The packaged service uses the same bounded-drain command when stopped; raw external signals remain emergency termination and cancel remaining work.
+
+Control clients allow ten seconds to connect, then wait for the controller's response without a separate hidden deadline. Engine operation and pipeline stage timeouts remain authoritative, including when preset stages plus the input method legitimately take longer than either individually. Ctrl+C interrupts the waiting client with a nonzero exit; it does not claim the requested shutdown completed or cancel the controller's in-progress operation.
+
+Sign in to xAI with `PYTHONPATH=core/python python3 -m gruve.core.signin login` (also `status` and `logout`). GRUVE has no client registered at xAI, so set `client_id` under `[xai]` in `config.toml` first. Alternatively, point `BNUUY_VOICE_ACCESS_TOKEN_FILE` at a JSON file with an `access_token`. Audio capture requires pw-record or arecord. Consult `python3 -m gruve.transcribe.cloud.xai --help` for capture options.

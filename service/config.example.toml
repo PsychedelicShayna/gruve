@@ -1,0 +1,24 @@
+# No recording starts when the controller starts.
+# Capture is unlimited by default: the xAI engine passes no --sample-count /
+# --duration unless you opt into a cap here. Every recording (success or
+# failure) is kept under $XDG_STATE_HOME/bnuuy-stt/recordings/ (min 10 files,
+# 2 GiB budget); failures are additionally pinned in failed-audio/ (min 3).
+# A failed transcription is retried for up to 15 minutes; `gruve retry-pause` /
+# `gruve retry-resume` pauses the loop without dropping the recording.
+# Optional capture cap (seconds, opt-in only):
+# [engines.xai]
+# protocol = "jsonl"
+# argv = ["python3", "-m", "gruve.transcribe.cloud.xai", "--socket", "{socket}", "--max-seconds", "3600"]
+# Optional acknowledgement sounds (not enabled by default):
+# [sounds]
+# start = ["mpv", "--no-video", "/path/to/start.mp3"]
+# stop = ["mpv", "--no-video", "/path/to/stop.mp3"]
+
+# The OAuth client to sign in to xAI with. GRUVE has none of its own.
+# [xai]
+# client_id = "..."
+
+# Override the installed listener and its settings if necessary.
+# [engines.parakeet]
+# protocol = "process"
+# argv = ["/path/to/gruve-listen", "--config", "/path/to/listener.toml", "--source", "mic", "--output", "unix:{socket}", "--format", "jsonl"]
