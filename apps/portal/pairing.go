@@ -59,8 +59,11 @@ func newPairOffer(cfg *config) (*pairOffer, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, errors.New("invalid pairing configuration")
 	}
-	if cfg.Token == "" || !utf8.ValidString(cfg.Token) || strings.ContainsRune(cfg.Token, 0) {
+	if cfg.Token == "" || strings.TrimSpace(cfg.Token) != cfg.Token || !utf8.ValidString(cfg.Token) || strings.ContainsRune(cfg.Token, 0) {
 		return nil, errors.New("pairing requires a nonempty UTF-8 token without NUL")
+	}
+	if cfg.Input && strings.EqualFold(cfg.InputToken, cfg.Token) {
+		return nil, errors.New("use distinct audio and input tokens")
 	}
 	_, port, err := net.SplitHostPort(cfg.Listen)
 	n, parseErr := strconv.ParseUint(port, 10, 16)

@@ -199,3 +199,21 @@ func TestPairRejectsCleartextAndInvalidConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestPairRefusesAmbiguousCredentials(t *testing.T) {
+	cfg := defaultConfig()
+	for _, token := range []string{"   ", " token", "token\t"} {
+		cfg.Token = token
+		if _, err := newPairOffer(&cfg); err == nil {
+			t.Fatal("token changes after Android trim")
+		}
+	}
+	cfg.Input = true
+	cfg.Token = strings.ToUpper(fixtureInputToken)
+	cfg.InputToken = fixtureInputToken
+	cfg.InputListen = []string{"192.0.2.1:49001"}
+	cfg.InputAllow = []string{"192.0.2.2"}
+	if _, err := newPairOffer(&cfg); err == nil {
+		t.Fatal("reused input token")
+	}
+}
