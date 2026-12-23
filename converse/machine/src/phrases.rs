@@ -59,7 +59,7 @@ pub(crate) enum Meaning<'a> {
 struct Word {
     /// Lower case, without punctuation.
     plain: String,
-    /// Where the next word begins in the original text.
+    /// Where it ends in the original text.
     end: usize,
 }
 
@@ -77,15 +77,13 @@ fn split_into_words(text: &str) -> Vec<Word> {
 
         if !is_inside {
             is_inside = true;
-            if let Some(before) = words.last_mut() {
-                before.end = place;
-            }
             words.push(Word {
                 plain: String::new(),
-                end: text.len(),
+                end: place,
             });
         }
         if let Some(word) = words.last_mut() {
+            word.end = place + character.len_utf8();
             match is_apostrophe {
                 true => word.plain.push('\''),
                 false => word.plain.extend(character.to_lowercase()),
@@ -133,13 +131,15 @@ fn find_beginnings(words: &[Word]) -> Vec<usize> {
     }
 }
 
-/// The places where the content may end: before no, some or all end phrases.
+/// The places where the content may end: before no, some or all end phrases. GRUVE's name at the
+/// end is one of them.
 fn find_endings(words: &[Word]) -> Vec<usize> {
     let mut endings = vec![words.len()];
     let mut at = words.len();
 
     while let Some(phrase) = END_PHRASES
         .iter()
+        .chain(WAKE_PHRASES)
         .find(|phrase| ends_with(&words[..at], phrase))
     {
         at -= phrase.len();
@@ -163,6 +163,14 @@ fn find_command(words: &[Word], beginnings: &[usize]) -> Option<Command> {
     })
 }
 
+/// Leaves out what ends the sentence before, but no sign that belongs to the next word.
+fn skip_punctuation(text: &str) -> &str {
+    text.trim_start_matches(|character: char| {
+        !character.is_alphanumeric() && !character.is_whitespace()
+    })
+    .trim()
+}
+
 /// Reads a complete utterance the way GRUVE itself understands it.
 pub(crate) fn understand(text: &str) -> Meaning<'_> {
     let words = split_into_words(text);
@@ -182,7 +190,7 @@ pub(crate) fn understand(text: &str) -> Meaning<'_> {
         .find(|begin| starts_with(&words[**begin..], FRESH))
         .map(|begin| words[begin + FRESH.len() - 1].end);
     match after_fresh {
-        Some(end) => Meaning::FreshThen(text[end..].trim()),
+        Some(end) => Meaning::FreshThen(skip_punctuation(&text[end..])),
         None => Meaning::Order,
     }
 }
@@ -214,6 +222,9 @@ mod tests {
             ("Computer, why?", Command::Explain, true),
             ("number-one: do it", Command::Approve, true),
             ("No. 1, do it.", Command::Approve, true),
+            ("Do it, No. 1!", Command::Approve, true),
+            ("Stop, number 1", Command::Stop, true),
+            ("Stop, computer.", Command::Stop, true),
         ];
         for (text, command, by_name) in commands {
             let meaning = Meaning::Command { command, by_name };
@@ -241,9 +252,20 @@ mod tests {
 
     #[test]
     fn a_fresh_conversation_can_begin_with_an_order() {
-        assert_eq!(
-            understand("Number one. Fresh conversation. Look up the Tide tables, over"),
-            Meaning::FreshThen("Look up the Tide tables, over")
-        );
+        let first_orders = [
+            (
+                "Number one. Fresh conversation. Look up the Tide tables, over",
+                "Look up the Tide tables, over",
+            ),
+            ("Fresh conversation. $50 in euros?", "$50 in euros?"),
+            (
+                "Fresh conversation: ~/notes.txt, read it",
+                "~/notes.txt, read it",
+            ),
+            ("Fresh conversation.Find a train", "Find a train"),
+        ];
+        for (text, order) in first_orders {
+            assert_eq!(understand(text), Meaning::FreshThen(order), "{text}");
+        }
     }
 }
