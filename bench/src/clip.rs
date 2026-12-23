@@ -2,7 +2,6 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -65,8 +64,4 @@ pub fn keyboard() -> Result<()> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     tell(&format!("text {text}"))
-}
-
-pub fn seconds(clip: &Path) -> Result<f64> {
-    Ok(pcm(&fs::read(clip)?)?.len() as f64 / (RATE * 2) as f64)
 }

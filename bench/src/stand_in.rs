@@ -132,7 +132,7 @@ impl StandIn {
             let first_byte = Instant::now();
             let (line, body, close) = read_request(&mut stream)?;
             let body_end = Instant::now();
-            let audio = body.windows(4).take(4096).any(|w| w == b"RIFF" || w == b"fLaC");
+            let audio = body.windows(4).take(4096).any(|w| w == b"RIFF");
             let reply = self.answer(&line, &body, first_byte, body_end);
             thread::sleep(reply.at.saturating_duration_since(Instant::now()));
             let text = if reply.status == 204 { String::new() } else { reply.body.to_string() };
@@ -203,19 +203,11 @@ fn refuse(at: Instant, why: &str) -> Reply {
     Reply { status: 400, body: json!({"error": why}), at }
 }
 
-/// Length of the WAV or FLAC audio inside a plain or multipart body.
+/// Length of the WAV audio inside a plain or multipart body.
 fn audio_seconds(body: &[u8]) -> Option<f64> {
-    let head = &body[..body.len().min(4096)];
-    if let Some(at) = head.windows(4).position(|w| w == b"RIFF") {
-        // The multipart trailer follows the data, so the WAV reader finds its own end.
-        return Some(clip::pcm(&body[at..]).ok()?.len() as f64 / (clip::RATE * 2) as f64);
-    }
-    let at = head.windows(4).position(|w| w == b"fLaC")?;
-    // STREAMINFO: 20 bits of sample rate at byte 10, then after 8 bits, 36 bits of sample count.
-    let info = body.get(at + 8..at + 8 + 34)?;
-    let rate = u32::from_be_bytes([0, info[10], info[11], info[12]]) >> 4;
-    let count = u64::from_be_bytes([0, 0, 0, info[13] & 15, info[14], info[15], info[16], info[17]]);
-    (rate != 0 && count != 0).then(|| count as f64 / f64::from(rate))
+    let at = body.windows(4).take(4096).position(|w| w == b"RIFF")?;
+    // The multipart trailer follows the data, so the WAV reader finds its own end.
+    Some(clip::pcm(&body[at..]).ok()?.len() as f64 / (clip::RATE * 2) as f64)
 }
 
 fn read_request(stream: &mut impl BufRead) -> Result<(String, Vec<u8>, bool)> {

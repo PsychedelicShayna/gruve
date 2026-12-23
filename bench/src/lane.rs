@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::driver::{Controller, Setup};
 use crate::stand_in::{StandIn, TRANSCRIPT};
-use crate::{Result, clip, link, profile, stages};
+use crate::{Result, link, profile, stages};
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Variant {
@@ -37,7 +37,6 @@ pub struct Sample {
     pub index: usize,
     /// The first dictation after the engine starts.
     pub cold: bool,
-    pub audio_ms: f64,
     pub start_to_mic_ms: f64,
     pub stop_to_text_ms: f64,
     pub stages: BTreeMap<String, f64>,
@@ -77,7 +76,6 @@ impl Lane {
         link::shape(profile.host, profile.rtt_ms, profile::UPLINK_MBIT, &scratch.0)?;
         let authority = scratch.0.join("authority.pem");
         let server = StandIn::start(profile, &authority)?;
-        let audio_ms = clip::seconds(&self.clip)? * 1000.0;
 
         let mut controllers = Vec::new();
         for (n, variant) in self.variants.iter().enumerate() {
@@ -106,7 +104,6 @@ impl Lane {
                     variant: variant.name.clone(),
                     index,
                     cold: turn == 0,
-                    audio_ms,
                     start_to_mic_ms: ms(d.start_pressed, d.mic_open),
                     stop_to_text_ms: ms(d.stop_pressed, d.delivered),
                     stages: stages::split(d.stop_pressed, d.mic_closed, d.delivered, &log, rtt),
