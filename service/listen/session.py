@@ -21,7 +21,7 @@ from typing import Any
 from . import routes as route_lib
 from ...core.files import save
 from ...core.paths import listener_settings, listener_socket, python_path
-from ...core.process import installed, processor_time
+from ...core.process import detach, installed, processor_time
 from ...hear.stuck import Watch
 
 
@@ -134,29 +134,18 @@ def write_state(config: dict[str, Any], values: dict[str, Any]) -> None:
     save(state_path(config), "\n".join(lines) + "\n")  # Another --stop may be reading it.
 
 
-def sound_path(config: dict[str, Any], name: str) -> Path:
-    sounds = table(config, "sounds")
-    return Path(str(sounds.get(name) or ""))
-
-
 def play_sound(config: dict[str, Any], name: str) -> None:
     sounds = table(config, "sounds")
     if not bool(sounds.get("enabled", True)):
         return
-    path = sound_path(config, name)
+    path = Path(str(sounds.get(name) or ""))
     if not path.is_file():
         return
     player = str(sounds.get("player") or "mpv")
     argv = [player, *[str(item) for item in sounds.get("player_args") or []], str(path)]
     if shutil.which(player) is None:
         return
-    subprocess.Popen(
-        argv,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    detach(argv)
 
 
 def stop_process(pid: int, *, timeout: float = 3.0, listener: bool = False) -> bool:
