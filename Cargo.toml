@@ -1,4 +1,4 @@
 [workspace]
 resolver = "2"
 members = ["apps/bar"]
-exclude = ["bnuuy-tts", "bnuuy-stt"]
+exclude = ["bnuuy-tts", "transcribe/local/asr"]

@@ -1,0 +1,4 @@
+# Sherpa 2.0.4's static Linux x64 ONNX Runtime uses the old libstdc++ ABI.
+# Mixing in whisper.cpp's default regex templates aborts during device discovery.
+[env]
+CXXFLAGS_x86_64_unknown_linux_gnu = "-D_GLIBCXX_USE_CXX11_ABI=0"
