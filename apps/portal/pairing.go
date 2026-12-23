@@ -81,6 +81,13 @@ func newPairOffer(cfg *config) (*pairOffer, error) {
 	return o, nil
 }
 
+// The monotonic clock can pause during suspend. End the offer when either
+// clock reaches its deadline, even after sleep or a backwards clock change.
+func (o *pairOffer) remaining() time.Duration {
+	now := time.Now()
+	return min(o.expires.Sub(now), o.expires.Round(0).Sub(now))
+}
+
 // Claim under the same lock as expiry and the attempt budget. A failed
 // delivery must never make the credentials available for a second redemption.
 func (o *pairOffer) claim(request *[68]byte) (status string, locked bool) {
@@ -89,7 +96,7 @@ func (o *pairOffer) claim(request *[68]byte) (status string, locked bool) {
 	switch {
 	case o.used:
 		return "used", false
-	case !time.Now().Before(o.expires):
+	case o.remaining() <= 0:
 		return "expired", false
 	case o.failures >= pairAttemptLimit:
 		return "invalid", false
