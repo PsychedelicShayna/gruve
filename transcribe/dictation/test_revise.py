@@ -189,13 +189,14 @@ class Revisions(unittest.IsolatedAsyncioTestCase):
         for left, right in [
             ("It costs ten million dollars", "Ten billion dollars total"),
             ("It costs thirteen dollars", "thirty dollars total"),
-            ("Use 10 watts here", "10 volts here instead"),
+            ("Use 10 meters here", "10 liters here instead"),
         ]:
             for overlap in (True, False):
                 decision, _ = draft(left, right, overlap)
                 decision.ask = AsyncMock(return_value=[1, 1, 1])
                 await decision.review(2)
                 self.assertEqual(decision.draft.transcript(), left + " " + right)
+                decision.ask.assert_not_called()
 
     async def test_unit_at_start_of_second_clip_remains_case_sensitive(self):
         left = "Use 10 mg at the input today"
