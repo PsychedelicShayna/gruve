@@ -64,14 +64,16 @@ fn find_traces() -> Vec<PathBuf> {
     traces
 }
 
+fn is_recording() -> bool {
+    std::env::var_os("RECORD_TRACES").is_some()
+}
+
 #[test]
 fn every_trace_goes_as_written() {
-    let record = std::env::var_os("RECORD_TRACES").is_some();
-
     for path in find_traces() {
         let written = fs::read_to_string(&path).unwrap();
         let played = Player::play(&written).lines;
-        if record {
+        if is_recording() {
             fs::write(&path, played.join("\n") + "\n").unwrap();
             continue;
         }
@@ -87,6 +89,11 @@ fn every_trace_goes_as_written() {
 
 #[test]
 fn every_row_has_a_trace() {
+    // The files are being written at this very moment.
+    if is_recording() {
+        return;
+    }
+
     let covered: BTreeSet<_> = find_traces()
         .iter()
         .flat_map(|path| Player::play(&fs::read_to_string(path).unwrap()).rows)
