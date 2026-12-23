@@ -165,18 +165,16 @@ impl Conductor {
         }
     }
 
-    /// It has taken the order, so a pause from now on is GRUVE's.
+    /// It has taken the order, so a pause that it announces soon is GRUVE's.
     fn note_order_taken(&mut self, player: &str) {
         let Some(hold) = self.holds.get_mut(player) else {
             return;
         };
-        *hold = match *hold {
-            Hold::Pausing { .. } | Hold::Overdue => Hold::Pausing {
+        if matches!(hold, Hold::Pausing { .. } | Hold::Overdue) {
+            *hold = Hold::Pausing {
                 since: Instant::now(),
-            },
-            Hold::SeenPaused => Hold::Paused,
-            other => other,
-        };
+            };
+        }
         self.asked.retain(|_, asked| {
             asked.player != player || !matches!(asked.question, Question::StateToConfirm)
         });
