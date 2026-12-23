@@ -18,16 +18,15 @@ from collections.abc import Iterator
 from contextlib import closing
 import http.client
 import json
-import os
 from pathlib import Path
 import queue
 import re
 import struct
-import tempfile
 import threading
 import time
 import warnings
 
+from ...core.files import save
 from ...core.paths import SPEECH, cache_home
 
 HOST = "api.x.ai"
@@ -117,18 +116,6 @@ def _cache_path() -> Path:
     return cache_home() / SPEECH / "xai-voices.json"
 
 
-def _atomic_write(path: Path, raw: bytes) -> None:
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(raw)
-        os.replace(temporary, path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-
-
 def list_voices(*, refresh: bool = False, offline: bool = False) -> list[dict[str, str]]:
     """Discover voices, with a 24-hour cache and the full documented fallback.
 
@@ -162,8 +149,7 @@ def list_voices(*, refresh: bool = False, offline: bool = False) -> list[dict[st
         return cached or [{"id": name, "name": name.title()} for name in _BUILTINS]
     data["fetched_at"] = time.time()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write(path, json.dumps(data).encode())
+        save(path, json.dumps(data))
     except OSError:
         warnings.warn("Unable to cache xAI voice catalog", RuntimeWarning, stacklevel=2)
     return result

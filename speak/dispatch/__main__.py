@@ -16,6 +16,7 @@ import warnings
 from .voice_card import choose_local_voice, validate_tweaks
 from ..cloud import xai
 from ...core import control
+from ...core.files import save
 from ...core.paths import SPEECH, python_path, runtime_folder, state_home
 from ...core.process import installed
 
@@ -72,14 +73,6 @@ def roster(offline=True, preferred=None):
     voices.sort(key=lambda voice: priority.get(voice['id'].casefold(), 2))
     result.extend({'id': 'xai:' + v['id'], 'name': 'xAI · ' + v['name']} for v in voices)
     return result
-
-
-def atomic(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value) + '\n')
-    temporary.chmod(0o600)
-    temporary.replace(path)
 
 
 def request(runtime, message):
@@ -168,7 +161,7 @@ class Controller:
             if choice.startswith('local:'):
                 self.ensure_local_voice(choice, tweaks)
                 self.tweaks[choice] = tweaks
-            atomic(self.args.state, {'choice': choice, 'tweaks': self.tweaks})
+            save(self.args.state, json.dumps({'choice': choice, 'tweaks': self.tweaks}) + '\n')
             self.choice = choice
             self.error = None
             return self.status()

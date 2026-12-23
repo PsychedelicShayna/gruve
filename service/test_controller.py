@@ -294,8 +294,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
             await self.call('engine', name='invalid')
         self.assertIs(self.controller.proc, proc)
         self.events.clear()
-        (self.root/'state.tmp').mkdir()
-        with self.assertRaises(RuntimeError):
+        with patch('gruve.service.controller.save', side_effect=OSError('disk full')), self.assertRaisesRegex(RuntimeError, 'disk full'):
             await self.call('engine', name='soniox')
         self.assertIsNotNone(proc.returncode)
         self.assertEqual((await self.call('status'))['engine'], 'fixture')
@@ -967,8 +966,8 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.root/'last-transcript.txt').read_text(), 'one two')
 
     async def test_shutdown_deadline_keeps_phrases_still_waiting(self):
-        (self.root/'last-transcript.tmp').write_text('stale')
-        (self.root/'last-transcript.tmp').chmod(0o644)
+        (self.root/'last-transcript.txt').write_text('stale')
+        (self.root/'last-transcript.txt').chmod(0o644)
         for text in ('first', 'second', 'third'):  # The destination is gated shut.
             await self.controller.accept(text)
         with self.assertRaisesRegex(RuntimeError, 'drain timed out'):

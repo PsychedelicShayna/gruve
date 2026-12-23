@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import routes as route_lib
+from ...core.files import save
 from ...core.paths import listener_settings, listener_socket, python_path
 from ...core.process import installed, processor_time
 from ...hear.stuck import Watch
@@ -122,8 +123,6 @@ def read_state(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def write_state(config: dict[str, Any], values: dict[str, Any]) -> None:
-    path = state_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     for key, value in values.items():
         if isinstance(value, bool):
@@ -133,10 +132,7 @@ def write_state(config: dict[str, Any], values: dict[str, Any]) -> None:
         else:
             rendered = repr(str(value))
         lines.append(f"{key} = {rendered}")
-    # Another --stop may be reading it.
-    new = path.with_name(f"{path.name}.{os.getpid()}")
-    new.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    new.replace(path)
+    save(state_path(config), "\n".join(lines) + "\n")  # Another --stop may be reading it.
 
 
 def sound_path(config: dict[str, Any], name: str) -> Path:

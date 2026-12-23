@@ -12,6 +12,7 @@ from .engine_specs import engine_spec
 from .pipeline import Home, deliver
 from ..core.control import peer
 from ..core.engines import engine_names
+from ..core.files import save
 from ..core.process import processor_time, recorders, run
 from ..hear.stuck import Watch
 
@@ -111,11 +112,7 @@ class Controller:
             queue.put_nowait(data)
 
     def persist(self, name):
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.state_path.with_suffix('.tmp')
-        temp.write_text(json.dumps({'engine': name}))
-        temp.chmod(0o600)
-        temp.replace(self.state_path)
+        save(self.state_path, json.dumps({'engine': name}))
 
     def spec(self, name=None):
         return engine_spec(name or self.state['engine'], self.config['engines'])
@@ -792,14 +789,7 @@ class Controller:
 
     def keep_transcript(self, text):
         # Last raw transcript survives any preset or input-method failure.
-        path = self.state_path.with_name('last-transcript.txt')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix('.tmp')
-        temp.unlink(missing_ok=True)
-        temp.touch(mode=0o600, exist_ok=False)
-        temp.write_text(text)
-        temp.chmod(0o600)
-        temp.replace(path)
+        save(self.state_path.with_name('last-transcript.txt'), text)
 
     async def accept(self, text, session=None):
         """Queue speech with the recording it belongs to, for _permit_action."""
