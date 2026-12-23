@@ -19,6 +19,12 @@ class ScaledSocket(socket.socket):
 
 
 class ClientTest(unittest.TestCase):
+    def test_commands_start_without_loading_asyncio(self):
+        for command in ('gruve.service', 'gruve.speak.dispatch', 'gruve.service.listen'):  # Each key press starts one.
+            with self.subTest(command):
+                script = f'import sys, {command}.__main__; sys.exit("asyncio" in sys.modules)'
+                self.assertEqual(subprocess.run([sys.executable, '-c', script]).returncode, 0)
+
     def test_waiting_client_is_interruptible_without_claiming_shutdown(self):
         with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
             runtime = Path(directory)
