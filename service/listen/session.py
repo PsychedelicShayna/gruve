@@ -213,7 +213,7 @@ def finish_route(path: Path, limit: float) -> bool:
 
     A route that stays (`forever`) takes one connection after another, and each only once it is
     done with the last. So an empty connection made now is closed when all speech before it has
-    been handled. converse/pager takes them in parallel, so for it this proves nothing.
+    been handled. A route that hands phrases to another one waits for that one first.
     """
     deadline = time.monotonic() + limit
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as last:
