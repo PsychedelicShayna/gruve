@@ -238,9 +238,11 @@ talk.start({
     returned = null;
     return true;
   },
-  // Other words, or the same ones said anew, are about what is in view now.
+  // Other words, or the same ones said anew, are about what is in view now, and not about what was pointed at then.
   edited() {
+    if (returned) views.forEach(view => view.pointed.clear());
     returned = null;
+    wake();
   },
   /** Escape stops the assistant, or else takes back what was pointed at. */
   escape(busy) {

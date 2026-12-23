@@ -507,6 +507,21 @@ mod tests {
         for edits in [json!([to, new, remove]), json!([new, to, remove])] {
             assert_eq!(order(&after(&plan(), edits), "done"), "dae");
         }
+        // A column can also be named by its number, and what is moved then stays just the same.
+        for column in ["todo", "#1"] {
+            let edit = |id: &str, at: &str| json!({"op": "set", "id": id, "column": column, "at": at});
+            let stage = after(&plan(), json!([edit("a", "above d"), remove]));
+            assert_eq!(order(&stage, "done"), "ad");
+            assert!(refused(json!([edit("a", "above e"), remove, new])).contains("add `e` first"));
+            assert!(refused(json!([edit("a", "above b"), edit("b", "above a"), remove])).contains("by its column"));
+            assert!(refused(json!([edit("a", "between b and #4"), remove])).contains("and itself"));
+        }
+        for done in ["done", "#2"] {
+            let edits = json!([
+                {"op": "set", "id": "a", "at": "between b and d"}, {"op": "set", "id": "b", "column": done}, remove
+            ]);
+            assert_eq!(order(&after(&plan(), edits), "done"), "dab");
+        }
         // The same edits are refused with and without the removal.
         let (a, b) =
             (json!({"op": "set", "id": "a", "at": "above b"}), json!({"op": "set", "id": "b", "at": "above a"}));
