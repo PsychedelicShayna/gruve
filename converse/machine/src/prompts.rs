@@ -217,7 +217,7 @@ impl Machine {
         self.turn.order = Some(CurrentOrder {
             utt,
             words,
-            accepted_ms: self.now_ms,
+            renewed_ms: self.now_ms,
             is_acknowledged: false,
             is_receipt_played: false,
             is_spoken: false,

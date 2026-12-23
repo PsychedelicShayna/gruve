@@ -39,7 +39,8 @@ enum Silence {
 pub(crate) struct CurrentOrder {
     pub(crate) utt: UttId,
     pub(crate) words: Words,
-    pub(crate) accepted_ms: u64,
+    /// When the person last asked for it, or allowed a step of it.
+    pub(crate) renewed_ms: u64,
     /// Any report has come since.
     pub(crate) is_acknowledged: bool,
     /// `say.received` has been played for it.

@@ -151,7 +151,7 @@ impl Machine {
     /// The order that may use the desktop: not stopped, and not too old.
     fn find_live_order(&self) -> Option<UttId> {
         let order = self.turn.order.as_ref()?;
-        let is_too_old = self.has_passed(self.limits.order_lives, order.accepted_ms);
+        let is_too_old = self.has_passed(self.limits.order_lives, order.renewed_ms);
         (!is_too_old).then_some(order.utt)
     }
 

@@ -88,6 +88,10 @@ impl Machine {
         if allow {
             self.play(Cue::Sent);
             self.asks.allowed.push(ask);
+            // Their word is a follow-up, so the order behind the step is as fresh as it.
+            if let Some(order) = &mut self.turn.order {
+                order.renewed_ms = self.now_ms;
+            }
         } else {
             self.play(Cue::Say(State::Cancelled));
             self.tell(News::Refused {
