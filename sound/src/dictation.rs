@@ -13,10 +13,10 @@ use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
-    /// A dictation is about to begin or already going on, so a cue will follow.
+    /// Something is under way, so a cue may follow.
     GetReady,
     Play(Cue),
-    /// The dictation is over, so nothing follows until the next one.
+    /// Nothing is under way any more.
     Rest,
 }
 
@@ -72,7 +72,9 @@ impl Status {
     }
 
     fn is_at_rest(&self) -> bool {
-        matches!(self.state.as_str(), "idle" | "error") && !self.has_text_under_way()
+        // "delivering" stays for good if the engine exits while a text still waits.
+        let has_stopped = matches!(self.state.as_str(), "idle" | "error" | "delivering");
+        has_stopped && !self.has_text_under_way()
     }
 }
 

@@ -358,8 +358,13 @@ fn what_is_already_going_on_stays_silent() {
 fn a_service_that_vanishes_is_an_error_only_during_a_dictation() {
     assert_eq!(cues_for(&[IDLE]), []);
     assert_eq!(
-        cues_for(&[IDLE, ("recording", "idle", None)]),
-        [Cue::Listening, Cue::ErrorEngine]
+        signals_for(&[IDLE, ("recording", "idle", None)]),
+        [
+            Signal::GetReady,
+            Signal::Play(Cue::Listening),
+            Signal::Play(Cue::ErrorEngine),
+            Signal::Rest
+        ]
     );
     assert_eq!(
         cues_for(&[("idle", "delivering", None)]),
@@ -441,6 +446,28 @@ fn rescuing_a_broken_recording_counts_as_going_on() {
         ("delivering", "delivering", failed),
         ("delivering", "idle", None),
         ("error", "idle", failed),
+    ]);
+    let expected = [
+        Signal::GetReady,
+        Signal::Play(Cue::ErrorEngine),
+        Signal::Rest,
+        Signal::GetReady,
+        Signal::Play(Cue::Sent),
+        Signal::Rest,
+    ];
+    assert_eq!(signals, expected);
+}
+
+#[test]
+fn text_that_is_delivered_after_the_engine_has_exited_has_an_end_too() {
+    let failed = Some("engine exited 1");
+    let signals = signals_for(&[
+        ("recording", "idle", None),
+        ("error", "idle", failed),
+        // The service stays like this until the next dictation.
+        ("delivering", "idle", failed),
+        ("delivering", "delivering", failed),
+        ("delivering", "idle", None),
     ]);
     let expected = [
         Signal::GetReady,
