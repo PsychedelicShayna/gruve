@@ -1,0 +1,16 @@
+[package]
+name = "gruve-desk"
+version = "0.1.0"
+edition = "2024"
+description = "Acts in the window in front of the person"
+publish = false
+
+[dependencies]
+rustix = { version = "1", features = ["fs", "termios"] }
+x11rb = { version = "0.14", features = ["res"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]
