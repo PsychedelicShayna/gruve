@@ -122,8 +122,14 @@ impl Drop for Dispatcher {
     }
 }
 
-fn letters(text: &str) -> usize {
-    text.chars().filter(|c| !c.is_whitespace()).count()
+/// Whether the requests hold the text once, all of it. They may arrive in any order, and lose the
+/// spaces between them.
+fn complete(text: &str, requests: &[&str]) -> bool {
+    let squeeze = |text: &str| text.split_whitespace().collect::<String>();
+    let whole = squeeze(text);
+    let mut parts: Vec<_> = requests.iter().map(|r| squeeze(r)).collect();
+    parts.sort_by_key(|part| whole.find(part.as_str()));
+    parts.concat() == whole
 }
 
 impl SpeechLane {
@@ -151,7 +157,7 @@ impl SpeechLane {
                 let requests = server.log().requests;
                 let spoken: Vec<&str> = requests.iter().filter_map(|r| r.text.as_deref()).collect();
                 let sent: usize = spoken.iter().map(|t| profile::sound_bytes(t)).sum();
-                if spoken.iter().map(|t| letters(t)).sum::<usize>() != letters(&text) || played != sent {
+                if !complete(&text, &spoken) || played != sent {
                     return Err(dispatcher.failure(&format!("{}: part of the text was not spoken", self.scenario)));
                 }
                 samples.push(SpeechSample {
@@ -165,5 +171,18 @@ impl SpeechLane {
             }
         }
         Ok(samples)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeated_word_does_not_make_up_for_a_missing_one() {
+        let text = "One two. Six ten.\n";
+        assert!(complete(text, &["Six ten.", "One two."]));
+        assert!(!complete(text, &["One two."]));
+        assert!(!complete(text, &["One two.", "One two."]));
     }
 }
