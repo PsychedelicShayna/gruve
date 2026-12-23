@@ -25,7 +25,7 @@ import android.os.SystemClock
  * lock: without the latter, Wi-Fi power saving adds tens of ms of jitter.
  *
  * "All sources" runs one Streamer per entry of Streamer.SOURCES, SOURCES[i]
- * sent to basePort + i, so one voiceportald instance per port. A single chosen
+ * sent to basePort + i, with one receiver per port. A single chosen
  * source goes to basePort, as before.
  */
 class StreamService : Service() {

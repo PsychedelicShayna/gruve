@@ -80,7 +80,7 @@
     <string name="input_token_hint">Separate 32-character hex token</string>
     <string name="setup_note_streaming">Stop audio before changing its destination or source.</string>
     <string name="setup_audio">Microphone and clipboard</string>
-    <string name="setup_pin_hint">Compare the pin with the one printed by voiceportald on your PC.</string>
+    <string name="setup_pin_hint">On your PC, run gruve link -check-config and compare the pin it prints.</string>
     <string name="setup_input_expand">＋  Show remote input</string>
     <string name="setup_input_collapse">−  Hide remote input</string>
     <string name="setup_input_hint">Optional · trackpad and keyboard</string>
