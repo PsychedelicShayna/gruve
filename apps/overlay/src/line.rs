@@ -90,11 +90,16 @@ impl Letter {
         }
     }
 
-    pub fn is_known(&self, now: u64) -> bool {
+    /// When it stops being unknown.
+    fn known_from(&self) -> u64 {
         match self.arrival {
-            Arrival::Settles { at, .. } => at <= now,
-            Arrival::Appears { .. } => true,
+            Arrival::Settles { at, .. } => at,
+            Arrival::Appears { .. } => 0,
         }
+    }
+
+    pub fn is_known(&self, now: u64) -> bool {
+        self.known_from() <= now
     }
 
     /// Where it is on its way, and how visible. Over a longer way it fades instead of flying,
@@ -575,9 +580,13 @@ impl Line {
             .map_or(0, |last| last + 1);
         let added = (text.len() - kept) as u64;
         let is_reveal = kept == 0 || had_unknown_after || added > REVEAL_DISORDER;
-        let begins = now.max(earlier_ends);
+        // A reveal that is still going on finishes first.
+        let is_revealing = now < piece.reveal_ends;
+        let old_ends = old.iter().map(Letter::known_from).max().unwrap_or(0);
+        let begins = now.max(earlier_ends).max(old_ends);
         let lasts = (added * REVEAL_MS_PER_LETTER).clamp(SHORTEST_REVEAL_MS, LONGEST_REVEAL_MS);
-        let mut underlined = begins;
+        // When everything to the left is known.
+        let mut underlined = 0;
 
         piece.letters = text
             .iter()
@@ -589,6 +598,7 @@ impl Line {
 
                 let arrival = if is_reveal && place >= kept {
                     let late = scrambled([piece.seg.0, place as u64, 0, 0]) % (REVEAL_DISORDER + 1);
+                    underlined = underlined.max(old[survivor].known_from());
                     let turn = (place - kept) as u64 + late + 1;
                     let at = begins + lasts * turn / (added + REVEAL_DISORDER);
                     underlined = underlined.max(at);
@@ -598,12 +608,18 @@ impl Line {
                         at: now + LEAVING_MS,
                     }
                 };
+                } else if underlined > now {
+                    // It must not be readable before the letters to its left.
+                    let at = underlined;
+                    Arrival::Settles { at, underlined }
                 Letter::new(*letter, arrival)
             })
             .collect();
 
         if is_reveal && added > 0 {
-            piece.reveal_begins = begins;
+            if !is_revealing {
+                piece.reveal_begins = begins;
+            }
             piece.reveal_ends = begins + lasts;
             self.settled_at = self.settled_at.max(begins + lasts + UNDERLINE_FADES_MS);
         }
