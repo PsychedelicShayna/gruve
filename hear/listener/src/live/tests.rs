@@ -441,6 +441,14 @@ fn another_program_controls_the_microphone_and_reads_what_it_hears() {
     std::fs::remove_dir(&folder).unwrap();
 }
 
+fn wait_until(done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn a_reader_that_stops_reading_lets_go_of_the_recording() {
     let folder = std::env::temp_dir().join(format!("gruve-listen-stuck-{}", std::process::id()));
@@ -456,11 +464,30 @@ fn a_reader_that_stops_reading_lets_go_of_the_recording() {
     let closed = current.lock().unwrap().take().unwrap();
     closed.end();
     drop(closed);
-    let started = Instant::now();
-    while held.upgrade().is_some() {
-        assert!(started.elapsed() < Duration::from_secs(10));
-        thread::sleep(Duration::from_millis(50));
-    }
+    wait_until(|| held.upgrade().is_none());
+    std::fs::remove_file(&socket).unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+}
+
+#[test]
+fn a_reader_that_leaves_lets_go_of_a_stalled_recording() {
+    let folder = std::env::temp_dir().join(format!("gruve-listen-left-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let socket = folder.join("control.sock");
+    let recording = Arc::new(Recording::starting_at(0));
+    recording.push(&[7; PIECE]);
+    let current: CurrentRecording = Arc::new(Mutex::new(Some(Arc::clone(&recording))));
+    control::serve(&socket, mpsc::channel().0, current).unwrap();
+    let (_, mut reader) = ask(&socket, r#"{"samples":{"from":0}}"#);
+    reader.read_exact(&mut [0; 2 * PIECE]).unwrap();
+    // It waits through a silence of the recorder.
+    thread::sleep(Duration::from_millis(1_500));
+    recording.push(&[8; PIECE]);
+    reader.read_exact(&mut [0; 2 * PIECE]).unwrap();
+    assert_eq!(Arc::strong_count(&recording), 3);
+    drop(reader);
+    // The test and `current` still hold it.
+    wait_until(|| Arc::strong_count(&recording) == 2);
     std::fs::remove_file(&socket).unwrap();
     std::fs::remove_dir(&folder).unwrap();
 }
