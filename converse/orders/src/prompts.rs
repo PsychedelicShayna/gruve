@@ -2,7 +2,8 @@
 //!
 //! Workers read pages that anyone may have written, and window titles come from such pages
 //! too. Their words must never look like GRUVE's own. A report therefore stands between data
-//! marks that it cannot contain, with every line marked as a quotation. Everything quoted
+//! marks that it cannot contain, with every line marked as a quotation. What was asked or
+//! refused may name such a title, so it stands on a marked line of its own. Everything quoted
 //! within a line stays within that line.
 
 use gruve_events::{Aloud, Began, Kind, News, OrderFacts, Outcome, Prompting, Words, WorkerId};
@@ -108,6 +109,12 @@ fn quote_lines(report: &str) -> String {
         .map(|line| format!("> {line}"))
         .collect();
     lines.join("\n")
+}
+
+/// One line that is marked as a quotation. Unlike quotation marks, it has no end that the text
+/// could imitate.
+fn quote_line(text: &str) -> String {
+    format!("> {}", make_one_line(text, LINE_LIMIT))
 }
 
 /// The reports that a message passes on.
@@ -300,18 +307,18 @@ fn render_item(item: &News, surroundings: &Surroundings, mark: &str) -> String {
         News::SpeechFailed => "speech failed; the text is on their screen.".to_owned(),
         News::Asked { what, .. } => {
             format!(
-                "asked them to allow: {}. Waiting.",
-                make_one_line(what, LINE_LIMIT)
+                "asked them to allow this, and waiting:\n{}",
+                quote_line(what)
             )
         }
         News::Refused { what, why } if what.trim().is_empty() => {
-            format!("refused: {}.", make_one_line(why, LINE_LIMIT))
+            format!("refused, because:\n{}", quote_line(why))
         }
         News::Refused { what, why } => {
             format!(
-                "refused: {}: {}.",
-                make_one_line(what, LINE_LIMIT),
-                make_one_line(why, LINE_LIMIT)
+                "refused:\n{}\nbecause:\n{}",
+                quote_line(what),
+                quote_line(why)
             )
         }
         News::Unreported => {
