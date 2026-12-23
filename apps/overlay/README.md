@@ -24,6 +24,37 @@ cargo run --release -- play streams/one-order.jsonl
 
 The panel appears at the top of the monitor where you are working. Clicks and keys go to the windows below, and the focus stays where it is. The program ends with the recording, at most three seconds after its last event.
 
+## Feed it from another program
+
+Any program can show speech with it. It writes [conversation events](../../core/events) as one JSON line each, when they happen, and nothing else of GRUVE has to run:
+
+```sh
+your-program | gruve-overlay play /dev/stdin
+```
+
+Six kinds of event are enough. In this example the text of a piece of speech comes and is corrected, a second piece fails, and the whole is delivered while a third one has just begun:
+
+```json
+{"v":1,"seq":1,"mono_ms":1000,"audio":0,"cause":null,"event":{"type":"dictation","active":true}}
+{"v":1,"seq":2,"mono_ms":1000,"audio":0,"cause":null,"event":{"type":"speech.start","seg":1,"sample":0}}
+{"v":1,"seq":3,"mono_ms":1100,"audio":0,"cause":null,"event":{"type":"speech.level","seg":1,"sample":1600,"prob":0.9}}
+{"v":1,"seq":4,"mono_ms":2000,"audio":0,"cause":null,"event":{"type":"speech.end","seg":1,"from":0,"to":16000}}
+{"v":1,"seq":5,"mono_ms":2700,"audio":0,"cause":null,"event":{"type":"text.segment","seg":1,"rev":1,"text":"Water the firms.","last":true,"witness":"clear"}}
+{"v":1,"seq":6,"mono_ms":3600,"audio":0,"cause":null,"event":{"type":"text.segment","seg":1,"rev":2,"text":"Water the ferns.","last":true,"witness":"clear"}}
+{"v":1,"seq":7,"mono_ms":4000,"audio":0,"cause":null,"event":{"type":"speech.start","seg":2,"sample":48000}}
+{"v":1,"seq":8,"mono_ms":4800,"audio":0,"cause":null,"event":{"type":"speech.end","seg":2,"from":48000,"to":60800}}
+{"v":1,"seq":9,"mono_ms":5500,"audio":0,"cause":null,"event":{"type":"text.failed","seg":2,"problem":"recognition"}}
+{"v":1,"seq":10,"mono_ms":6500,"audio":0,"cause":null,"event":{"type":"speech.start","seg":3,"sample":88000}}
+{"v":1,"seq":11,"mono_ms":7000,"audio":0,"cause":null,"event":{"type":"dictation","active":false}}
+```
+
+- `mono_ms` is the time in milliseconds on any steady clock. The first line sets it.
+- `speech.level` makes the grey letters grow. Send about ten a second while somebody speaks, and none after `speech.end`.
+- Pieces are numbered in the order of speech (`seg`), but their texts may come in any order, also while a piece is still being spoken. `text` is always the whole text of the piece, and a higher `rev` replaces it.
+- After `text.failed`, the grey letters of the piece fade away. Words that were there already stay. Without any answer, a piece fades after eight seconds.
+- `"active":false` says that the text was delivered. Everything disappears soon after that, even if a piece is still open.
+- Write out every line at once, not in blocks. The program ends when its input ends.
+
 ## How it works
 
 `View` follows the events and plans what they change. `frame(view, now_ms, seed)` draws any moment of it, and gives the same picture for the same input. There is no clock and no window in either, so every moment can be tested. `View::next_change` tells when the picture changes next; until then there is nothing to do.
