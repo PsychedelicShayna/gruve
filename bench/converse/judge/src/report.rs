@@ -1,0 +1,219 @@
+//! Turns answers into tables: what each threshold would have done.
+
+use std::fmt::Write;
+use std::time::Duration;
+
+use crate::sentences::{Labels, Sentence};
+
+/// The rules that the table of groups and the list of mistakes apply.
+const ENDS_AT: f32 = 0.99;
+const SENDS_AT: f32 = 0.50;
+const SENDS_AFTER_WAKE_AT: f32 = 0.20;
+const SPEAKS_AT: f32 = 0.70;
+const STAYS_SILENT_AT: f32 = 0.30;
+
+const COMPLETE_STEPS: [f32; 7] = [0.50, 0.70, 0.80, 0.90, 0.95, 0.97, 0.99];
+const FOR_US_STEPS: [f32; 8] = [0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80];
+const SPEECH_STEPS: [f32; 6] = [0.10, 0.30, 0.50, 0.70, 0.80, 0.90];
+
+#[derive(Clone, Copy)]
+pub struct Answers {
+    pub complete: f32,
+    pub for_us: f32,
+    pub needs_speech: f32,
+}
+
+/// One question to the judge. Without an answer it failed.
+pub struct Asked<'a> {
+    pub sentence: &'a Sentence,
+    pub answers: Option<Answers>,
+    pub took: Duration,
+}
+
+/// An answer and what it should have been.
+struct Scored {
+    probability: f32,
+    label: bool,
+}
+
+struct Mistakes {
+    complete: bool,
+    for_us: bool,
+    needs_speech: bool,
+}
+
+fn is_sent(sentence: &Sentence, for_us: f32) -> bool {
+    if sentence.is_in_window() {
+        for_us >= SENDS_AT
+    } else if sentence.is_after_wake() {
+        for_us >= SENDS_AFTER_WAKE_AT
+    } else {
+        // Whoever holds the key means the assistant.
+        true
+    }
+}
+
+fn find_mistakes(sentence: &Sentence, answers: Answers) -> Mistakes {
+    let labels = sentence.labels;
+    let is_undecided = answers.needs_speech > STAYS_SILENT_AT && answers.needs_speech < SPEAKS_AT;
+    let is_order = labels.complete && labels.for_us;
+    Mistakes {
+        // Whether other people have finished does not matter.
+        complete: labels.for_us && (answers.complete >= ENDS_AT) != labels.complete,
+        for_us: is_sent(sentence, answers.for_us) != labels.for_us,
+        needs_speech: is_order
+            && !is_undecided
+            && (answers.needs_speech >= SPEAKS_AT) != labels.needs_speech,
+    }
+}
+
+fn score(
+    asked: &[Asked],
+    counts: impl Fn(&Sentence) -> bool,
+    pick: impl Fn(Answers, Labels) -> (f32, bool),
+) -> Vec<Scored> {
+    let answered = asked.iter().filter(|asked| counts(asked.sentence));
+    answered
+        .filter_map(|asked| {
+            let (probability, label) = pick(asked.answers?, asked.sentence.labels);
+            Some(Scored { probability, label })
+        })
+        .collect()
+}
+
+/// For each threshold: how many reach it although they should not, how many do and should, and
+/// how many are on the right side of it.
+fn write_steps(report: &mut String, heading: [&str; 2], scored: &[Scored], steps: &[f32]) {
+    let should = scored.iter().filter(|scored| scored.label).count();
+    let should_not = scored.len() - should;
+    let [wrong, right] = heading;
+    let _ = writeln!(report, "| From | {wrong} | {right} | Right |");
+    let _ = writeln!(report, "|---|---|---|---|");
+
+    for step in steps {
+        let reach = |label: bool| {
+            scored
+                .iter()
+                .filter(|scored| scored.label == label && scored.probability >= *step)
+                .count()
+        };
+        let (wrongly, rightly) = (reach(false), reach(true));
+        let accuracy = (rightly + should_not - wrongly) as f32 / scored.len() as f32 * 100.0;
+        let _ = writeln!(
+            report,
+            "| {step:.2} | {wrongly} of {should_not} | {rightly} of {should} | {accuracy:.1}% |"
+        );
+    }
+    report.push('\n');
+}
+
+fn write_groups(report: &mut String, asked: &[Asked]) {
+    let mut groups: Vec<&str> = Vec::new();
+    for asked in asked {
+        if !groups.contains(&asked.sentence.group()) {
+            groups.push(asked.sentence.group());
+        }
+    }
+
+    let _ = writeln!(
+        report,
+        "| Group | Answers | `complete` wrong | `for_us` wrong | `needs_speech` wrong |"
+    );
+    let _ = writeln!(report, "|---|---|---|---|---|");
+    for group in groups {
+        let mistakes: Vec<_> = asked
+            .iter()
+            .filter(|asked| asked.sentence.group() == group)
+            .filter_map(|asked| Some(find_mistakes(asked.sentence, asked.answers?)))
+            .collect();
+        let count =
+            |pick: fn(&Mistakes) -> bool| mistakes.iter().filter(|mistakes| pick(mistakes)).count();
+        let _ = writeln!(
+            report,
+            "| {group} | {} | {} | {} | {} |",
+            mistakes.len(),
+            count(|mistakes| mistakes.complete),
+            count(|mistakes| mistakes.for_us),
+            count(|mistakes| mistakes.needs_speech),
+        );
+    }
+    report.push('\n');
+}
+
+fn write_mistakes(report: &mut String, asked: &[Asked]) {
+    let mut lines: Vec<String> = Vec::new();
+    for asked in asked {
+        let Some(answers) = asked.answers else {
+            continue;
+        };
+        let mistakes = find_mistakes(asked.sentence, answers);
+        let text = &asked.sentence.text;
+        let wrong = [
+            (mistakes.complete, "complete", answers.complete),
+            (mistakes.for_us, "for_us", answers.for_us),
+            (mistakes.needs_speech, "needs_speech", answers.needs_speech),
+        ];
+        for (_, name, answer) in wrong.into_iter().filter(|(is_wrong, ..)| *is_wrong) {
+            lines.push(format!("- `{name}` {answer:.2}: {text}\n"));
+        }
+    }
+    lines.sort();
+    report.extend(lines);
+}
+
+fn write_times(report: &mut String, asked: &[Asked]) {
+    let mut times: Vec<_> = asked.iter().map(|asked| asked.took.as_millis()).collect();
+    times.sort_unstable();
+    let failed = asked.iter().filter(|asked| asked.answers.is_none()).count();
+    let _ = writeln!(
+        report,
+        "Response time: median {} ms, 9 of 10 within {} ms, longest {} ms. Without an answer in \
+         1.5 s, or failed: {failed} of {}.\n",
+        times[times.len() / 2],
+        times[times.len() * 9 / 10],
+        times[times.len() - 1],
+        times.len(),
+    );
+}
+
+/// The whole report. There has to be at least one question.
+pub fn write_report(asked: &[Asked]) -> String {
+    let mut report = String::new();
+    write_times(&mut report, asked);
+
+    let is_ours = |sentence: &Sentence| sentence.labels.for_us;
+    let is_order = |sentence: &Sentence| sentence.labels.for_us && sentence.labels.complete;
+
+    report += "### `complete`, of what was meant for the assistant\n\n";
+    let scored = score(asked, is_ours, |answers, labels| {
+        (answers.complete, labels.complete)
+    });
+    let heading = ["Cut short", "Finished ones ended"];
+    write_steps(&mut report, heading, &scored, &COMPLETE_STEPS);
+
+    let pick = |answers: Answers, labels: Labels| (answers.for_us, labels.for_us);
+    let heading = ["Others' words sent", "Ours sent"];
+    report += "### `for_us` in a window\n\n";
+    let scored = score(asked, Sentence::is_in_window, pick);
+    write_steps(&mut report, heading, &scored, &FOR_US_STEPS);
+    report += "### `for_us` after a wake phrase\n\n";
+    let scored = score(asked, Sentence::is_after_wake, pick);
+    write_steps(&mut report, heading, &scored, &FOR_US_STEPS);
+
+    report += "### `needs_speech`, of finished orders\n\n";
+    let scored = score(asked, is_order, |answers, labels| {
+        (answers.needs_speech, labels.needs_speech)
+    });
+    let heading = ["Needs none", "Needs words"];
+    write_steps(&mut report, heading, &scored, &SPEECH_STEPS);
+
+    let _ = writeln!(
+        report,
+        "### By group\n\nWith an ending from {ENDS_AT:.2}, sending from {SENDS_AT:.2} in a \
+         window and from {SENDS_AFTER_WAKE_AT:.2} after a wake phrase, words required from {SPEAKS_AT:.2} and not needed up to {STAYS_SILENT_AT:.2}. In between, the \
+         assistant chooses, which is not counted as wrong.\n"
+    );
+    write_groups(&mut report, asked);
+    write_mistakes(&mut report, asked);
+    report
+}

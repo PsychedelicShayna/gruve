@@ -1,0 +1,16 @@
+[package]
+name = "gruve-judge-bench"
+version = "0.1.0"
+edition = "2024"
+description = "Measures how well the judge decides, on invented sentences"
+publish = false
+
+[dependencies]
+anyhow = "1"
+gruve-events = { path = "../../../core/events" }
+gruve-judge = { path = "../../../converse/judge" }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]
