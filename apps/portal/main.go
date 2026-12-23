@@ -20,6 +20,14 @@ func logf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "voiceportald: "+format+"\n", args...)
 }
 
+// Only called in the short-lived pairing process. A disconnected TCP
+// client can generate SIGPIPE too. Treat a broken stdout as a write
+// error so deferred cleanup still removes the private image.
+func pairingContext() (context.Context, context.CancelFunc) {
+	signal.Ignore(syscall.SIGPIPE)
+	return signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+}
+
 func main() {
 	cfgPath := flag.String("config", defaultConfigPath(), "path to key=value config file")
 	clipOnly := flag.Bool("clipboard-only", false, "run only the clipboard control listener: no PipeWire source, no UDP audio (for testing)")
@@ -80,7 +88,7 @@ func main() {
 		os.Exit(2)
 	}
 	if *pair {
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
+		ctx, stop := pairingContext()
 		err := pairCommand(ctx, &cfg, tlsConfig, *pairHost, *pairPort, os.Stdout)
 		stop()
 		if err != nil {

@@ -7,9 +7,13 @@ import (
 	"image/png"
 	"net/netip"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"rsc.io/qr"
 )
@@ -92,5 +96,68 @@ func TestPairTerminalRejectsNonTTY(t *testing.T) {
 	defer f.Close()
 	if pairTerminal(f) {
 		t.Fatal("treated a character device as a terminal")
+	}
+}
+
+// Run the process-wide signal policy in an isolated child with a closed
+// stdout pipe. A dropped peer must not cancel the invitation, and a
+// broken output stream must still let pairCommand remove its image.
+func TestPairBrokenPipeCleanup(t *testing.T) {
+	if os.Getenv("VP_TEST_PAIR_PIPE") == "child" {
+		ctx, stop := pairingContext()
+		defer stop()
+		if !signal.Ignored(syscall.SIGPIPE) {
+			t.Fatal("SIGPIPE can still cancel the pairing command")
+		}
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader.Close()
+		_, err = writer.Write([]byte{1})
+		writer.Close()
+		if !errors.Is(err, syscall.EPIPE) || ctx.Err() != nil {
+			t.Fatal("peer pipe canceled pairing")
+		}
+		dir := t.TempDir()
+		t.Setenv("TMPDIR", dir)
+		if _, err := provisionIdentity(dir); err != nil {
+			t.Fatal(err)
+		}
+		cfg := defaultConfig()
+		cfg.TLSCert = filepath.Join(dir, "server-cert.pem")
+		cfg.TLSKey = filepath.Join(dir, "server-key.pem")
+		o := testPairOffer(t, cfg)
+		server, err := serverTLS(o.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = pairCommand(ctx, o.cfg, server, "127.0.0.1", 0, os.Stdout)
+		if err == nil || !strings.Contains(err.Error(), "cannot display") || ctx.Err() != nil {
+			t.Fatal("output failure canceled offer or went unnoticed")
+		}
+		if files, err := filepath.Glob(filepath.Join(dir, "voiceportal-*.png")); err != nil || len(files) != 0 {
+			t.Fatal("temporary QR survived output failure")
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, bin, "-test.run=^TestPairBrokenPipeCleanup$")
+	cmd.Env = append(os.Environ(), "VP_TEST_PAIR_PIPE=child", "GORACE=atexit_sleep_ms=0")
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	defer writer.Close()
+	cmd.Stdout = writer
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -130,9 +130,10 @@ func pairCommand(ctx context.Context, cfg *config, server *tls.Config, explicit 
 	}
 	result, err := func() (pairResult, error) {
 		if pairTerminal(out) {
-			io.WriteString(out, "\x1b[?1049h\x1b[2J\x1b[H")
-			defer io.WriteString(out, "\x1b[?1049l")
-			io.WriteString(out, terminalQR(code))
+			defer io.WriteString(out, "\x1b[?1049l") // best effort even after a partial write
+			if _, err := io.WriteString(out, "\x1b[?1049h\x1b[2J\x1b[H"+terminalQR(code)); err != nil {
+				return pairIgnored, errors.New("cannot display pairing code")
+			}
 		}
 		if _, err := fmt.Fprintf(out, "Scan in Voice Portal within 90 seconds. Keep this QR private.\nAccess: %s\nTemporary PNG: %s\nPairing on TCP port %d. Press Ctrl+C to cancel.\n", access, path, chosen); err != nil {
 			return pairIgnored, errors.New("cannot display pairing instructions")
@@ -148,9 +149,12 @@ func pairCommand(ctx context.Context, cfg *config, server *tls.Config, explicit 
 	case pairUnconfirmed:
 		return errors.New("delivery unconfirmed, check your phone before retrying")
 	case pairMicInput:
-		fmt.Fprintln(out, "Paired microphone and input.")
+		_, err = fmt.Fprintln(out, "Paired microphone and input.")
 	case pairMic:
-		fmt.Fprintln(out, "Paired microphone. Input was unavailable on this route.")
+		_, err = fmt.Fprintln(out, "Paired microphone. Input was unavailable on this route.")
+	}
+	if err != nil {
+		return errors.New("phone paired, but cannot display confirmation")
 	}
 	return nil
 }
