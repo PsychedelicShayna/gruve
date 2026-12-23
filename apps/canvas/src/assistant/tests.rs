@@ -884,6 +884,29 @@ async fn what_the_live_voice_was_saying_ends_with_the_call_in_every_window() {
 }
 
 #[tokio::test]
+async fn what_the_live_voice_was_saying_does_not_come_back_over_something_newer() {
+    for voice_goes_on in [false, true] {
+        let (_hub, assistant, mut actor, mut viewport) = start();
+        actor.greet().await;
+        let (page, _own) = call_up(&assistant, &mut actor).await;
+        actor.transcript("assistant", 1, "Well, the", false).await;
+        see(&mut viewport, "say").await;
+        assistant.say(say("Something else"));
+        actor.receive().await;
+        if voice_goes_on {
+            actor.transcript("assistant", 1, "Well, the house", false).await;
+            see(&mut viewport, "say").await;
+            actor.update(0, json!({"type": "text_delta", "delta": "Here it is."})).await;
+            assert_eq!(see(&mut viewport, "say").await["text"], "Here it is.");
+        }
+        assistant.hang_up(page, None);
+        assert_eq!(actor.receive().await["type"], "live_stop");
+        let messages: Vec<_> = std::iter::from_fn(|| viewport.try_recv().ok()).collect();
+        assert!(!messages.iter().any(|message| message.contains("Well")), "{messages:?}");
+    }
+}
+
+#[tokio::test]
 async fn an_answer_that_outlives_the_live_conversation_is_said_once_and_whole() {
     let ear = Arc::new(Ear::default());
     let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";

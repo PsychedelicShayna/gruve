@@ -104,6 +104,13 @@ impl Phone {
         }
     }
 
+    /// Something newer has taken the place of what the voice was saying, so that does not come back when the call ends.
+    pub fn outdone(&mut self) {
+        if let Phone::Busy { saying, .. } = self {
+            *saying = None;
+        }
+    }
+
     pub fn point(&mut self, at: Vec<Pointed>, by: &Page) {
         if let Phone::Busy { caller, pointed, .. } | Phone::Ending { next: Some((_, pointed, caller)) } = self
             && caller.page.is(by)

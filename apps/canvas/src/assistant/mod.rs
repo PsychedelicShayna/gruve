@@ -341,6 +341,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return self.stop(ear);
         }
         self.hush();
+        self.phone.outdone();
         self.answer(ear);
         if let Some(line) = &mut self.line {
             line.interrupted = true;
@@ -439,6 +440,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let voice = self.voice.as_ref().filter(|_| !line.interrupted && !self.phone.busy());
         let heard = voice.is_some_and(|voice| voice.busy());
         self.hub.say(&line.block, &line.text, done, voice.is_some(), heard);
+        self.phone.outdone();
         if let Some(voice) = voice {
             line.sentences.next(&line.block, &line.text, done).into_iter().for_each(|sentence| voice.say(sentence));
         }
