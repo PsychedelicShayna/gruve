@@ -19,7 +19,7 @@ export const talk = {
   typing: false,
 
   /**
-   * `spoken({ line, text, to, done })` when more words have been said, `say(text)`, which returns whether the words are on their way, `edited()` when the person changes them, `escape(busy)`,
+   * `spoken({ line, text, to, done })` when more words have been said, `say(text)`, which returns whether the words are on their way, `edited()` when the person changes words that were there, `escape(busy)`,
    * and `changed()` when `typing` changed.
    */
   start(given) {
@@ -28,7 +28,8 @@ export const talk = {
     // What the next change replaces is only known before it.
     words.addEventListener('beforeinput', () => { [before, replaces] = [words.value, words.selectionStart !== words.selectionEnd]; });
     words.addEventListener('input', event => {
-      handlers.edited();
+      // What is only added after the words that are there leaves them as they are.
+      if (replaces || !words.value.startsWith(before)) handlers.edited();
       typed(words.value !== '');
       // Whatever changes the words, by a key or not, they may not be finished yet.
       snuff();
@@ -104,10 +105,12 @@ export const talk = {
     if (id?.startsWith('live-')) fadeAfter(5000 + line.text.length * 70);
   },
 
-  /** Puts words back into their place, if only `there` is in it. Returns whether that was so. */
+  /** Puts words back into their place, after `there` if only that is in it. Returns whether that was so. */
   takeBack(text, there = '') {
-    if ($('words').value !== there) return false;
-    $('words').value = text;
+    const before = there && `${there} `;
+    if ($('words').value !== before) return false;
+    // What is dictated next does not begin with a space.
+    $('words').value = `${before}${text} `;
     typed(true);
     return true;
   },

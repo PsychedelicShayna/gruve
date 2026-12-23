@@ -2,6 +2,7 @@
 import { color, css, setTheme } from './palette.js';
 import { View } from './painter.js';
 import { Listener } from './mentions.js';
+import { returned } from './returned.js';
 import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
@@ -11,8 +12,6 @@ const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 const views = new Map();
 let shown = [], surfaces = [];
-/** Words that came back, with what was in view and pointed at when they were said. Said again unchanged, they mean the same. */
-let returned = null;
 let numbers = 0, numbersAim = 0, numbersKept = false;
 let drawing = false, last = 0;
 /** What is talked about lights up at that moment. */
@@ -54,11 +53,10 @@ function connect() {
 
 /** Several that come back one after the other are said again together. */
 function takeBack({ text, pointed: at, view }) {
-  const all = returned ? { text: `${returned.text} ${text}`, pointed: [...returned.pointed, ...at], view } : { text, pointed: at, view };
-  if (!talk.takeBack(all.text, returned?.text)) return;
+  if (!talk.takeBack(text, returned.text)) return;
+  returned.add({ text, pointed: at, view });
   views.forEach(view => view.pointed.clear());
-  for (const { surface, id, part } of all.pointed) views.get(surface)?.pointAt(id, part);
-  returned = all;
+  for (const { surface, id, part } of returned.pointed) views.get(surface)?.pointAt(id, part);
   live.point(pointed());
   wake();
 }
@@ -235,7 +233,7 @@ for (const name of ['pointerup', 'pointercancel']) {
 
 /** A click points at a thing, so that "this" has a meaning. Another click takes it back. */
 function point({ view, key }) {
-  returned = null;
+  returned.forget();
   if (!key) views.forEach(v => v.pointed.clear());
   else if (!view.pointed.delete(key)) view.pointed.add(key);
   talk.linger();
@@ -276,10 +274,10 @@ function look() {
 
 voice.start({ began: () => talk.wake(), hushed: () => talk.hushed(), blocked: () => notice('Press any key to hear the voice.', 7000) });
 
-/** Other words, or the same ones said anew, are about what is in view now, and not about what was pointed at then. */
+/** Other words are about what is in view now, and not about what was pointed at then. */
 function edited() {
-  if (returned) unpoint();
-  returned = null;
+  if (returned.any) unpoint();
+  returned.forget();
   wake();
 }
 
@@ -307,9 +305,9 @@ talk.start({
   spoken: line => listener.hear(line),
   resized: arrange,
   say(text) {
-    const same = returned?.view && returned.text === text;
-    if (!send({ type: 'say', text, ...(same ? { pointed: returned.pointed, view: returned.view } : { pointed: pointed(), view: shown }) })) return false;
-    returned = null;
+    const all = returned.again(text, { pointed: pointed(), view: shown });
+    if (!all.every(words => send({ type: 'say', ...words }))) return false;
+    returned.forget();
     return true;
   },
   edited,
