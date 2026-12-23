@@ -36,11 +36,12 @@ const REVEAL_DISORDER: u64 = 3;
 
 /// A piece that ended this long ago and has no text will not get one. Very short sounds never do.
 const TEXT_IS_OVERDUE_MS: u64 = 8000;
-/// A sound with at most this many unknown letters is shorter than any word, about 0.15 s. The
-/// recogniser says nothing about it.
-const LETTERS_OF_A_CLICK: f32 = 5.0;
+/// A sound up to this long is shorter than any word. The recogniser says nothing about it.
+const CLICK_MS: u64 = 150;
 /// Speech that goes on is heard about ten times a second. After this long, it does not go on.
 const SILENT_MS: u64 = 1000;
+/// Levels that were on their way when a piece was delivered arrive within this time.
+const LEVELS_ARRIVE_MS: u64 = 500;
 
 /// A piece without words fades away in this time.
 pub const NOISE_FADES_MS: u64 = 300;
@@ -214,8 +215,11 @@ enum Course {
     Ended {
         to: u64,
     },
-    /// Nobody said that it ended, but no more is expected. It goes on when it is heard again.
-    PresumedOver,
+    /// Nobody said that it ended, but no more is expected. It goes on when speech is heard in it
+    /// after `since`.
+    PresumedOver {
+        since: u64,
+    },
 }
 
 /// One stretch of speech between two pauses.
@@ -226,9 +230,10 @@ pub struct Piece {
     rev: Option<u32>,
     /// It gets no text any more, so what is still being said has no unknown letters.
     has_failed: bool,
+    began_at: Option<u64>,
     heard_at: u64,
-    /// Whether levels tell how long it is.
-    has_levels: bool,
+    /// The last moment with speech, if levels tell it.
+    spoken_until: Option<u64>,
 
     /// Unknown letters so far, and since when more are coming.
     grown: f32,
@@ -261,8 +266,9 @@ impl Piece {
             course: Course::GoesOn,
             rev: None,
             has_failed: false,
+            began_at: None,
             heard_at: 0,
-            has_levels: false,
+            spoken_until: None,
             grown: FIRST_LETTERS,
             growing_since: None,
             letters: Vec::new(),
@@ -293,16 +299,24 @@ impl Piece {
     }
 
     fn hear(&mut self, prob: f32, now: u64) {
-        if self.course == Course::PresumedOver {
-            self.course = Course::GoesOn;
-        }
-        if self.has_ended() || self.has_failed {
+        let is_speech = prob >= SPEECH_PROBABILITY;
+        let goes_on = match self.course {
+            Course::GoesOn => true,
+            Course::Ended { .. } => false,
+            Course::PresumedOver { since } => is_speech && now > since,
+        };
+        if !goes_on || self.has_failed {
             return;
         }
-        self.heard_at = now;
-        self.has_levels = true;
 
-        let is_speech = prob >= SPEECH_PROBABILITY;
+        self.course = Course::GoesOn;
+        self.heard_at = now;
+        let began_at = *self.began_at.get_or_insert(now);
+        let spoken_until = self.spoken_until.get_or_insert(began_at);
+        if is_speech {
+            *spoken_until = now;
+        }
+
         if is_speech && self.has_faded(now) {
             // It began as a noise, but goes on as speech.
             self.fades_at = None;
@@ -316,13 +330,16 @@ impl Piece {
     }
 
     fn finish(&mut self, to: u64, now: u64) {
-        // Whole letters only, so that the next piece stands on the grid.
-        self.grown = self.grown_at(now).ceil();
-        self.growing_since = None;
-        self.course = Course::Ended { to };
+        if self.is_growing(now) {
+            self.spoken_until = self.spoken_until.map(|_| now);
+        }
         if self.is_unwritten() || self.has_more_than_words(now) {
+            // Whole letters only, so that the next piece stands on the grid.
+            self.grown = self.grown_at(now).ceil();
             self.fades_at.get_or_insert(now + TEXT_IS_OVERDUE_MS);
         }
+        self.growing_since = None;
+        self.course = Course::Ended { to };
     }
 
     fn has_ended(&self) -> bool {
@@ -330,7 +347,8 @@ impl Piece {
     }
 
     fn is_click(&self) -> bool {
-        self.has_levels && self.grown <= LETTERS_OF_A_CLICK
+        let spoken = self.began_at.zip(self.spoken_until);
+        spoken.is_some_and(|(began, until)| until - began <= CLICK_MS)
     }
 
     /// Whether unknown letters follow its words, because the text was about less than was said.
@@ -548,7 +566,7 @@ impl Line {
             .filter(|piece| match piece.course {
                 Course::GoesOn => true,
                 Course::Ended { to } => to > from,
-                Course::PresumedOver => false,
+                Course::PresumedOver { .. } => false,
             });
 
         line.settled_at = self.settled_at;
@@ -564,19 +582,19 @@ impl Line {
         open
     }
 
-    /// What is still open does not go on, unless it is heard again.
-    pub fn presume_over(&mut self) {
+    /// What is still open was delivered as it is. It goes on only if speech is heard in it later.
+    pub fn presume_over(&mut self, now: u64) {
         for piece in self.pieces.iter_mut().filter(|piece| !piece.has_ended()) {
-            piece.course = Course::PresumedOver;
+            let since = now + LEVELS_ARRIVE_MS;
+            piece.course = Course::PresumedOver { since };
         }
     }
 
-    /// The same for what was not heard any more lately.
+    /// What was not heard lately does not go on.
     pub fn presume_silent_over(&mut self, now: u64) {
-        let is_silent = |piece: &Piece| now > piece.heard_at + SILENT_MS;
-        for piece in self.pieces.iter_mut().filter(|piece| is_silent(piece)) {
-            if !piece.has_ended() {
-                piece.course = Course::PresumedOver;
+        for piece in self.pieces.iter_mut().filter(|piece| !piece.has_ended()) {
+            if now > piece.heard_at + SILENT_MS {
+                piece.course = Course::PresumedOver { since: now };
             }
         }
     }
@@ -655,6 +673,7 @@ impl Line {
     pub fn start(&mut self, seg: SegId, now: u64) {
         if let Some(piece) = self.piece_mut(seg) {
             piece.growing_since = Some(now);
+            piece.began_at = Some(now);
             piece.heard_at = now;
             self.arrange(now);
         }
@@ -897,7 +916,7 @@ impl Line {
             piece.reveal_ends = 0;
             piece.shrinks_until = 0;
             piece.fades_at = piece.fades_at.map(|_| 0);
-            piece.course = Course::PresumedOver;
+            piece.course = Course::PresumedOver { since: 0 };
             piece.end = piece.end.as_ref().map(Motion::finished);
         }
         self.leaving.clear();

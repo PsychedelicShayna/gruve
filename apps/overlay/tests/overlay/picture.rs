@@ -602,17 +602,27 @@ fn a_waiting_piece_stays_while_the_words_after_it_change() {
 
 #[test]
 fn a_short_word_waits_for_its_text() {
-    let mut lines = vec![event(1000, Event::Dictation { active: true })];
-    lines.extend(piece(1, 1000, 200));
-    lines.extend(piece(2, 2100, 1000));
-    lines.push(event(4000, text(2, 1, "and good night")));
-    lines.push(event(6000, text(1, 1, "Yes.")));
-    let mut player = play(lines);
+    let (seg, sample, prob) = (SegId(1), 0, 0.9);
+    let (from, to) = (0, 0);
+    // One program ends the piece after a pause, the other at the last sound.
+    let at_once = vec![
+        event(1000, Event::SpeechStart { seg, sample }),
+        event(1100, Event::SpeechLevel { seg, sample, prob }),
+        event(1200, Event::SpeechEnd { seg, from, to }),
+    ];
+    for short in [piece(1, 1000, 200), at_once] {
+        let mut lines = vec![event(1000, Event::Dictation { active: true })];
+        lines.extend(short);
+        lines.extend(piece(2, 2100, 1000));
+        lines.push(event(4000, text(2, 1, "and good night")));
+        lines.push(event(6000, text(1, 1, "Yes.")));
+        let mut player = play(lines);
 
-    player.advance_to(5900);
-    assert!(is_unknown(&player.frame().glyphs[0]));
-    player.advance_to(7500);
-    assert_eq!(text_of(&player.frame()), "Yes. and good night");
+        player.advance_to(5900);
+        assert!(is_unknown(&player.frame().glyphs[0]));
+        player.advance_to(7500);
+        assert_eq!(text_of(&player.frame()), "Yes. and good night");
+    }
 }
 
 #[test]
@@ -660,26 +670,65 @@ fn a_piece_that_failed_comes_back_only_with_a_text() {
 }
 
 #[test]
-fn words_of_an_open_piece_stay_in_their_dictation() {
+fn an_open_piece_stays_in_its_dictation() {
+    let (seg, sample) = (SegId(1), 0);
+    // The next dictation begins at once, and a level may have been on its way.
+    for (words, late_level) in [
+        ("old words", None),
+        ("old words", Some(0.0)),
+        ("old words", Some(0.9)),
+        ("", Some(0.0)),
+        ("", Some(0.9)),
+    ] {
+        let prob = 0.9;
+        let mut lines = vec![
+            event(1000, Event::Dictation { active: true }),
+            event(1000, Event::SpeechStart { seg, sample }),
+            event(1900, Event::SpeechLevel { seg, sample, prob }),
+            event(2000, Event::Dictation { active: false }),
+            event(2200, Event::Dictation { active: true }),
+            event(20_000, Event::AgentAlive),
+        ];
+        if !words.is_empty() {
+            lines.push(event(1950, text(1, 1, words)));
+        }
+        if let Some(prob) = late_level {
+            lines.push(event(2050, Event::SpeechLevel { seg, sample, prob }));
+        }
+        lines.extend(piece(2, 2300, 1000));
+        lines.push(event(4000, text(2, 1, "new")));
+        let mut player = play(lines);
+
+        while player.now < 6000 {
+            player.advance(FRAME_MS);
+        }
+        assert_eq!(text_of(&player.frame()), "new", "{words} {late_level:?}");
+        assert_eq!(player.view.next_change(player.now), None);
+    }
+}
+
+#[test]
+fn a_failure_before_the_end_leaves_no_gap() {
     let (seg, sample, prob) = (SegId(1), 0, 0.9);
+    let (from, to, problem) = (0, 0, Problem::Recognition);
     let mut lines = vec![
         event(1000, Event::Dictation { active: true }),
         event(1000, Event::SpeechStart { seg, sample }),
-        event(1900, Event::SpeechLevel { seg, sample, prob }),
-        event(1950, text(1, 1, "old words")),
-        event(2000, Event::Dictation { active: false }),
-        // At once, so the piece has not been silent for long.
-        event(2200, Event::Dictation { active: true }),
+        event(1510, text(1, 1, "hi")),
+        event(1950, Event::TextFailed { seg, problem }),
+        event(2200, Event::SpeechEnd { seg, from, to }),
+        event(3000, text(2, 1, "yes")),
         event(20_000, Event::AgentAlive),
     ];
-    lines.extend(piece(2, 2300, 1000));
-    lines.push(event(4000, text(2, 1, "new")));
+    let level = |at| event(at, Event::SpeechLevel { seg, sample, prob });
+    lines.extend((1100..2200).step_by(100).map(level));
+    lines.extend(piece(2, 2300, 200));
     let mut player = play(lines);
 
-    while player.now < 6000 {
+    while player.now < 4500 {
         player.advance(FRAME_MS);
     }
-    assert_eq!(text_of(&player.frame()), "new");
+    assert_eq!(text_of(&player.frame()), "hi yes");
     assert_eq!(player.view.next_change(player.now), None);
 }
 

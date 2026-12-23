@@ -54,7 +54,7 @@ Six kinds of event are enough. In this example the text of a piece of speech com
 - Pieces are numbered in the order of speech (`seg`). The numbers go on across dictations: while the overlay runs, none is used twice, or the second piece is not shown.
 - Texts may come in any order, also while a piece is still being spoken. `text` is always the whole text of the piece, and a higher `rev` replaces it.
 - After `text.failed`, the grey letters of the piece fade away. Words that were there already stay. Without any answer, the grey letters fade eight seconds after `speech.end`.
-- A sound shorter than about 0.15 seconds is taken for a click. It fades as soon as a later piece gets its text.
+- When the levels show at most 0.15 seconds of speech in a piece, it is taken for a click. It fades as soon as a later piece gets its text.
 - `"active":false` says that the text was delivered. Everything disappears soon after that, even if a piece is still open, and does not come back with the next dictation.
 - Write out every line at once, not in blocks. The program ends when its input ends.
 

@@ -377,7 +377,7 @@ impl View {
             self.stage = None;
         } else {
             self.line.give_up_unknown(now);
-            self.line.presume_over();
+            self.line.presume_over(now);
             self.end_line(FINISHED_MS, now);
         }
     }
