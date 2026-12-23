@@ -9,6 +9,16 @@ let sentences = [], cursor = 0;
 /** Letters per second, learned from every finished sentence. */
 let pace = 17;
 let handlers = { began() {}, blocked() {} };
+/** The server has a voice, and it is about to say something. */
+let there = false, coming = false;
+/** Silent by the person's wish until the server has heard about it, whatever still arrives. */
+let stopped = false;
+
+/** How much of a sentence has been heard, in seconds of its sound. Gaps between its pieces do not count. */
+function played({ pieces }, time) {
+  const piece = pieces.findLast(([at]) => at <= time);
+  return piece ? piece[1] + Math.min(time - piece[0], piece[2]) : 0;
+}
 
 /** Browsers only let a page make sound once the person has pressed something in it. */
 function open() {
@@ -31,6 +41,11 @@ function renew() {
 export const voice = {
   off: localStorage.getItem('voice') === 'off',
 
+  /** Whether what is written is going to be heard as well. */
+  get on() {
+    return there && !this.off && !(context && context.state !== 'running');
+  },
+
   /** `began()` when a sentence can be heard, and `blocked()` when the browser does not allow sound yet. */
   start(given) {
     handlers = given;
@@ -44,19 +59,22 @@ export const voice = {
   },
 
   hear({ is, line, from, to }) {
-    if (is === 'hush') return this.hush();
-    if (this.off) return;
+    if (is === 'there') [there, coming, stopped] = [true, false, false];
+    if (is === 'hush') { this.hush(); stopped = false; return; }
+    if (is === 'silent') coming = false;
+    if (this.off || stopped) return;
+    if (is === 'comes') coming = true;
     if (is === 'begins') {
       if (!context) open();
       // Sound that waits for permission would come out much later, when nobody expects it.
       const silent = context.state !== 'running';
       if (silent) handlers.blocked();
-      sentences.push({ line, from, to, silent, start: null, end: 0, loud: 0, whole: false });
+      sentences.push({ line, from, to, silent, start: null, loud: 0, pieces: [], length: 0, sound: 0, said: 0, whole: false });
     }
     if (is === 'ends' && sentences.length) {
       const last = sentences.at(-1);
       last.whole = true;
-      const lasted = last.loud - last.start - LEAD;
+      const lasted = last.sound - LEAD;
       if (lasted > 1) pace = (last.to - last.from) / lasted;
     }
   },
@@ -79,13 +97,24 @@ export const voice = {
     source.connect(out);
     source.start(cursor);
     const last = samples.findLastIndex(sample => Math.abs(sample) > 0.01);
-    if (last >= 0) sentence.loud = cursor + last / RATE;
+    if (last >= 0) {
+      sentence.loud = cursor + last / RATE;
+      sentence.sound = sentence.length + last / RATE;
+    }
+    sentence.pieces.push([cursor, sentence.length, buffer.duration]);
+    sentence.length += buffer.duration;
     cursor += buffer.duration;
-    sentence.end = cursor;
+  },
+
+  /** Falls silent without waiting for the server, which is told by someone else. */
+  stop() {
+    if (there) stopped = true;
+    this.hush();
   },
 
   hush() {
     sentences = [];
+    coming = false;
     cursor = 0;
     if (!context) return;
     // Cutting a wave in the middle would click.
@@ -95,7 +124,15 @@ export const voice = {
     renew();
   },
 
-  /** What is being said: the line, and how far into it the voice is. `null` when the voice is silent. */
+  /** Whether something is being said, or going to be. */
+  get busy() {
+    return coming || sentences.length > 0;
+  },
+
+  /**
+   * What is being said: the line, and how far into it the voice is. That never runs ahead of the sound that has arrived,
+   * and never goes back. `null` when the voice is silent.
+   */
   now() {
     const time = context?.currentTime;
     // The one before is over as soon as the next one is heard, even if its silence lasts longer.
@@ -103,15 +140,18 @@ export const voice = {
     const [sentence] = sentences;
     if (!sentence) return null;
     if (sentence.silent || (sentence.whole && time > Math.max(sentence.loud, sentence.start ?? 0) + PAUSE)) {
-      if (sentence.whole) sentences.shift();
-      return null;
+      if (!sentence.whole) return null;
+      sentences.shift();
+      // The next one waits for its first sound.
+      return sentences.length ? this.now() : null;
     }
-    if (sentence.start === null) return { line: sentence.line, at: sentence.from, to: sentence.to };
-    // Until all of it has arrived, its length is a guess.
     const length = sentence.to - sentence.from;
-    const speech = sentence.whole ? sentence.loud - sentence.start - LEAD : Math.max(length / pace, sentence.loud - sentence.start);
-    const part = (time - sentence.start - LEAD) / Math.max(speech, 0.1);
-    return { line: sentence.line, at: sentence.from + length * Math.min(Math.max(part, 0), 1), to: sentence.to };
+    if (sentence.start !== null) {
+      // Until all of it has arrived, its length is a guess.
+      const speech = sentence.whole ? sentence.sound : Math.max(length / pace, sentence.sound);
+      sentence.said = Math.max(sentence.said, Math.min(Math.max(played(sentence, time) - LEAD, 0) / Math.max(speech - LEAD, 0.1), 1));
+    }
+    return { line: sentence.line, at: sentence.from + length * sentence.said, to: sentence.to };
   },
 
   /** How loud the voice is right now, from 0 to 1. */

@@ -1,0 +1,177 @@
+// The conversation and the voice on a page that only pretends to be one, with a clock that the tests turn.
+import { beforeEach, expect, test } from 'bun:test';
+
+let time = 0, timers = [], frame = null;
+const listeners = {};
+function element(tag = '') {
+  const on = {}, classes = new Set();
+  return {
+    tag, value: '', textContent: '', children: [], style: { setProperty() {} }, dataset: {}, offsetHeight: 20, clientHeight: 60,
+    classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c), toggle: (c, to) => (to ?? !classes.has(c) ? classes.add(c) : classes.delete(c)) },
+    addEventListener: (name, act) => { on[name] = act; },
+    tell: (name, event) => on[name]({ timeStamp: time, ...event }),
+    focus() {}, getBoundingClientRect: () => ({ top: 0 }),
+    getContext: () => new Proxy({}, { get: (_, name) => (name === 'createLinearGradient' ? () => ({ addColorStop() {} }) : () => {}), set: () => true }),
+  };
+}
+const elements = {};
+const $ = id => (elements[id] ??= element(id));
+$('said').children = [Object.assign(element(), { children: [element(), element()] })];
+const [said, ahead] = $('said').children[0].children;
+
+Object.assign(globalThis, {
+  document: { getElementById: $, documentElement: element() },
+  localStorage: { getItem: () => null, setItem() {} },
+  matchMedia: () => ({ matches: false }),
+  innerHeight: 800, devicePixelRatio: 1,
+  addEventListener: (name, act) => { listeners[name] = act; },
+  requestAnimationFrame: act => { frame = act; },
+  setTimeout: (act, wait = 0) => timers.push({ act, at: time + wait }),
+  clearTimeout: id => { if (timers[id - 1]) timers[id - 1].act = null; },
+  AudioContext: class {
+    state = 'running';
+    get currentTime() { return time / 1000; }
+    createAnalyser() { return { connect() {}, fftSize: 0, getFloatTimeDomainData() {} }; }
+    createGain() { return { connect() {}, disconnect() {}, gain: { setTargetAtTime() {} } }; }
+    createBuffer(_, length, rate) { return { duration: length / rate, copyToChannel() {} }; }
+    createBufferSource() { return { connect() {}, start() {} }; }
+    resume() {}
+  },
+});
+Object.defineProperty(performance, 'now', { value: () => time, configurable: true });
+
+const { setTheme } = await import('./palette.js');
+const { voice } = await import('./voice.js');
+const { talk } = await import('./talk.js');
+setTheme('dark');
+
+let sent = [], escaped = [];
+voice.start({ began: () => talk.wake(), blocked() {} });
+talk.start({ changed() {}, resized() {}, edited() {}, say: text => sent.push(text), escape: busy => escaped.push(busy) });
+const words = $('words');
+
+/** Lets time pass, with timers and pictures. */
+function pass(ms) {
+  for (const end = time + ms; time < end;) {
+    time += 10;
+    for (const timer of timers) if (timer.act && timer.at <= time) { const { act } = timer; timer.act = null; act(); }
+    const draw = frame;
+    frame = null;
+    draw?.(time);
+  }
+}
+function type(text, event = {}) {
+  words.value += text;
+  words.tell('input', { inputType: 'insertText', data: text, isComposing: false, ...event });
+}
+const write = (text, more) => talk.hear({ type: 'say', line: 'l', text, done: true, aloud: true, ...more });
+const tell = (is, more) => voice.hear({ is, ...more });
+/** Sound of a length in seconds, as an engine would send it. */
+const sound = seconds => voice.play(new Float32Array(Math.round(seconds * 24000)).fill(0.5).buffer);
+
+beforeEach(() => {
+  tell('there');
+  tell('hush');
+  talk.hear({ type: 'mood', mood: 'idle' });
+  talk.hear({ type: 'heard', text: 'next', taken: true });
+  pass(2000);
+  [words.value, sent, escaped] = ['', [], []];
+});
+
+test('dictated words send themselves, and typed ones do not', () => {
+  type('Move this ');
+  pass(2000);
+  for (const letter of 'typed ') { type(letter); pass(90); }
+  pass(2000);
+  expect(sent).toEqual(['Move this']);
+  words.value = '';
+  type('no ');
+  pass(2000);
+  expect(sent).toEqual(['Move this', 'no']);
+});
+
+test('any change to dictated words gives time again', () => {
+  type('Move this ');
+  pass(400);
+  type('ab');
+  pass(3000);
+  expect(sent).toEqual([]);
+  type(' hello ', { isComposing: true });
+  pass(3000);
+  expect(sent).toEqual([]);
+});
+
+test('words light up when they are heard, not when they are written', () => {
+  write('Tom is he', { done: false });
+  expect([said.textContent, ahead.textContent]).toEqual(['', 'Tom is he']);
+  write('Tom is here. Sam is not.');
+  tell('comes');
+  pass(3000);
+  expect(said.textContent).toBe('');
+  tell('begins', { line: 'l', from: 0, to: 13 });
+  sound(1);
+  tell('ends');
+  pass(500);
+  expect(said.textContent).toMatch(/^Tom/);
+  expect(said.textContent).not.toContain('here.');
+  tell('begins', { line: 'l', from: 13, to: 24 });
+  pass(3000);
+  // The second sentence is late, and so are its words.
+  expect(said.textContent.trim()).toBe('Tom is here.');
+  sound(1);
+  tell('ends');
+  tell('silent');
+  pass(3000);
+  expect(said.textContent).toBe('Tom is here. Sam is not.');
+});
+
+test('the light waits for sound that is late and never goes back', () => {
+  const text = 'One two three four five six seven eight';
+  write(text);
+  tell('begins', { line: 'l', from: 0, to: text.length });
+  sound(0.25);
+  let last = 0;
+  const steady = ms => {
+    for (let i = 0; i < ms; i += 50) {
+      pass(50);
+      expect(said.textContent.length).toBeGreaterThanOrEqual(last);
+      last = said.textContent.length;
+    }
+  };
+  steady(3000);
+  expect(last).toBeLessThan(10);
+  sound(3);
+  tell('ends');
+  steady(1500);
+  expect(last).toBeLessThan(text.length);
+  steady(3000);
+  expect(last).toBe(text.length);
+});
+
+test('without a voice the words are simply there', () => {
+  write('Just text.', { aloud: false });
+  expect(said.textContent).toBe('Just text.');
+  // Or if it was announced and does not come.
+  write('More text.');
+  expect(said.textContent).toBe('');
+  pass(1000);
+  expect(said.textContent).toBe('More text.');
+});
+
+test('Escape first stops the voice, also when it is only on its way or its words are unknown', () => {
+  type('Keep me');
+  for (const come of [() => tell('comes'), () => tell('begins', { line: 'unknown', from: 0, to: 9 })]) {
+    come();
+    words.tell('keydown', { key: 'Escape' });
+    expect(words.value).toBe('Keep me');
+    // Nothing that was still under way is heard.
+    tell('begins', { line: 'l', from: 0, to: 9 });
+    expect(voice.busy).toBe(false);
+    tell('hush');
+  }
+  expect(escaped).toEqual([true, true]);
+  words.tell('keydown', { key: 'Escape' });
+  expect(words.value).toBe('');
+  tell('comes');
+  expect(voice.busy).toBe(true);
+});
