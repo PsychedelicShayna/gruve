@@ -13,6 +13,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.concurrent.thread
 
 /** Retain the exchange across rotations without saving a QR, profile or camera frame in a Bundle. */
@@ -85,6 +86,7 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
         session = retained ?: PairSession()
         if (state != null && retained == null) {
             // A process restart loses the in-memory exchange. Return to the saved profile.
+            Toast.makeText(this, "Pairing interrupted. Check your saved connection.", Toast.LENGTH_LONG).show()
             if (!getSharedPreferences("settings", MODE_PRIVATE).getString("token", "").isNullOrEmpty())
                 setResult(RESULT_OK)
             finish()
