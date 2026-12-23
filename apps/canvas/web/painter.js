@@ -209,17 +209,21 @@ export class View {
     for (const [key, { node, leaving }] of this.actors) if (!leaving && node.thing === id && (node.part ?? null) === (part ?? null)) this.pointed.add(key);
   }
 
-  /** The topmost thing under a point on the screen. */
+  /** The topmost thing under a point on the screen. Points of a line share the space where their targets overlap. */
   hit(sx, sy) {
     const [x, y] = this.toSurface(sx, sy);
-    let found = null;
+    let found = null, away = 0;
     const now = performance.now();
     for (const actor of this.actors.values()) {
       const { node, leaving } = actor, [ax, ay, w, h] = node.area;
       // Where it is painted, which is not yet where it belongs while it glides.
       const at = actor.done(now) ? node.at : actor.pose(now).at;
       const [dx, dy] = [x - at[0] - ax, y - at[1] - ay];
-      if (!leaving && node.thing && ((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || node.shapes.some(s => onArc(s, x - at[0], y - at[1])))) found = { ...node, at };
+      if (leaving || !node.thing || !((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || node.shapes.some(s => onArc(s, x - at[0], y - at[1])))) continue;
+      const distance = Math.hypot(dx - w / 2, dy - h / 2);
+      const alike = found?.part != null && node.part != null && found.area[2] === w && found.area[3] === h;
+      if (alike && distance > away) continue;
+      [found, away] = [{ ...node, at }, distance];
     }
     return found;
   }
@@ -286,7 +290,8 @@ function inSight(node, [left, top, right, bottom]) {
   const [ax, ay, w, h] = node.area, [x, y] = node.at;
   const box = [x + ax, y + ay, x + ax + w, y + ay + h];
   for (const shape of node.shapes) {
-    for (const [px, py] of shape.points || []) {
+    const round = shape.outer ? [[-shape.outer, -shape.outer], [shape.outer, shape.outer]] : [];
+    for (const [px, py] of shape.points || round) {
       box[0] = Math.min(box[0], x + px); box[1] = Math.min(box[1], y + py);
       box[2] = Math.max(box[2], x + px); box[3] = Math.max(box[3], y + py);
     }
