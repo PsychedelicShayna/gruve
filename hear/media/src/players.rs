@@ -28,7 +28,7 @@ enum Question {
     Names,
     /// Are you playing? Then pause.
     StateToPause,
-    /// Did you pause? If not, it is not GRUVE's doing when you do so later.
+    /// You are late. Did you pause, or go on?
     StateToConfirm,
     /// Are you still paused? Then go on.
     StateToResume,
@@ -53,21 +53,25 @@ impl Asked {
 
 /// Where a player stands since GRUVE has told it to pause. Players are known by the unique name
 /// of their connection, which is never used again.
+///
+/// A player may ignore an order for what it does already, although it is about to change. So it
+/// gets no new order before it has carried out the last one, or has had a second for it.
 #[derive(Clone, Copy)]
 enum Hold {
     /// Told to pause, but it has not said that it did. The time counts anew from its answer to
     /// the order, because one that froze has only begun then.
     Pausing { since: Instant },
-    /// It took too long, and is being asked whether it paused.
-    Overdue,
+    /// It took too long to pause, and is being asked whether it did.
+    LateToPause,
     /// It is paused, but it said so late or only when asked. So it may not know of the order yet,
     /// or it may not tell when it plays again. It is asked once more before it goes on.
     SeenPaused,
     /// It said that it is paused, so it will also say when that changes.
     Paused,
-    /// Told to go on, but it has not said that it did. If it was still playing then, it may have
-    /// ignored that, and pauses only now.
-    Resuming { since: Instant, was_playing: bool },
+    /// Told to go on, but it has not said that it did. The time counts as for a pause.
+    Resuming { since: Instant },
+    /// It took too long to go on while it should pause again, and is being asked what it does.
+    LateToPlay,
     /// The person has started or stopped it since. It stays theirs until the next resume.
     TakenOver,
 }
@@ -77,6 +81,8 @@ struct Conductor {
     bus: Bus,
     asked: HashMap<u32, Asked>,
     holds: HashMap<String, Hold>,
+    /// Whether the last order was to go on. Every held player is to end that way.
+    goes_on: bool,
 }
 
 fn is_recent(since: Instant) -> bool {
@@ -108,7 +114,9 @@ impl Conductor {
 
     fn hand_over(&mut self, player: &str) {
         self.let_go(player);
-        self.holds.insert(player.to_owned(), Hold::TakenOver);
+        if !self.goes_on {
+            self.holds.insert(player.to_owned(), Hold::TakenOver);
+        }
     }
 
     fn pause_player(&mut self, player: &str) {
@@ -124,11 +132,10 @@ impl Conductor {
         self.expect(call, Question::Pause, player);
     }
 
-    fn resume_player(&mut self, player: &str, was_playing: bool) {
+    fn resume_player(&mut self, player: &str) {
         self.forget_questions(player);
         let hold = Hold::Resuming {
             since: Instant::now(),
-            was_playing,
         };
         self.holds.insert(player.to_owned(), hold);
         let call = self.bus.play(player);
@@ -136,33 +143,24 @@ impl Conductor {
     }
 
     fn pause_all(&mut self) {
+        self.goes_on = false;
         self.asked
             .retain(|_, asked| !matches!(asked.question, Question::StateToResume));
-
-        // These may still say that they are paused, although they are about to play.
-        let resuming: Vec<String> = self
-            .holds
-            .iter()
-            .filter(|(_, hold)| matches!(hold, Hold::Resuming { .. }))
-            .map(|(player, _)| player.clone())
-            .collect();
-        for player in resuming {
-            self.pause_player(&player);
-        }
 
         let call = self.bus.ask_names();
         self.expect(call, Question::Names, "");
     }
 
     fn resume_all(&mut self) {
+        self.goes_on = true;
         // Whoever has not been paused by now plays on.
         self.asked
             .retain(|_, asked| !matches!(asked.question, Question::Names | Question::StateToPause));
 
         for (player, hold) in self.holds.clone() {
             match hold {
-                Hold::Paused => self.resume_player(&player, false),
-                Hold::Pausing { .. } | Hold::Overdue | Hold::SeenPaused => {
+                Hold::Paused => self.resume_player(&player),
+                Hold::Pausing { .. } | Hold::LateToPause | Hold::SeenPaused | Hold::LateToPlay => {
                     let call = self.bus.ask_state(&player);
                     self.expect(call, Question::StateToResume, &player);
                 }
@@ -172,27 +170,56 @@ impl Conductor {
         }
     }
 
-    /// It has taken the order, so a pause that it announces soon is GRUVE's.
+    /// It has taken the order, so what it announces soon is GRUVE's doing.
     fn note_order_taken(&mut self, player: &str) {
         let Some(hold) = self.holds.get_mut(player) else {
             return;
         };
-        if matches!(hold, Hold::Pausing { .. } | Hold::Overdue) {
-            *hold = Hold::Pausing {
-                since: Instant::now(),
-            };
-        }
+        let since = Instant::now();
+        *hold = match *hold {
+            Hold::Pausing { .. } | Hold::LateToPause => Hold::Pausing { since },
+            Hold::Resuming { .. } | Hold::LateToPlay => Hold::Resuming { since },
+            other => other,
+        };
         self.asked.retain(|_, asked| {
             asked.player != player || !matches!(asked.question, Question::StateToConfirm)
         });
     }
 
-    fn may_go_on(&self, player: &str, state: PlayerState) -> bool {
+    /// Decides about a player that said what it does when it was asked whether to pause it.
+    fn note_state_to_pause(&mut self, player: &str, state: PlayerState) {
+        match self.holds.get(player) {
+            // It has yet to carry out the last order. If that is to pause, nothing is left to do.
+            Some(Hold::Pausing { .. }) => {}
+            // It was paused already, so if it plays, the person has started it since.
+            Some(Hold::SeenPaused | Hold::Paused | Hold::TakenOver) => {
+                self.note_state(player, state);
+            }
+            _ if state == PlayerState::Playing => self.pause_player(player),
+            _ => {}
+        }
+    }
+
+    fn note_state_when_late(&mut self, player: &str, state: Option<PlayerState>) {
         match (self.holds.get(player), state) {
-            // It has not got round to pausing yet.
-            (Some(Hold::Pausing { since }), PlayerState::Playing) => is_recent(*since),
-            (Some(Hold::Resuming { .. } | Hold::TakenOver) | None, _) => false,
-            (Some(_), state) => state == PlayerState::Paused,
+            (_, Some(PlayerState::Paused)) if self.goes_on => self.resume_player(player),
+            (_, Some(PlayerState::Paused)) => {
+                self.holds.insert(player.to_owned(), Hold::SeenPaused);
+            }
+            (Some(Hold::LateToPlay), Some(PlayerState::Playing)) if !self.goes_on => {
+                self.pause_player(player);
+            }
+            // If it pauses after all, that is not GRUVE's doing.
+            _ => self.let_go(player),
+        }
+    }
+
+    fn note_state_to_resume(&mut self, player: &str, state: Option<PlayerState>) {
+        match (self.holds.get(player), state) {
+            (_, Some(PlayerState::Paused)) => self.resume_player(player),
+            // It has not got round to pausing yet, and goes on once it has.
+            (Some(Hold::Pausing { .. }), Some(PlayerState::Playing)) => {}
+            _ => self.let_go(player),
         }
     }
 
@@ -210,30 +237,15 @@ impl Conductor {
                 let Some(player) = message.sender() else {
                     return;
                 };
-                match (self.holds.get(&*player), state) {
-                    // It was paused already, so if it plays, the person has started it since.
-                    (Some(Hold::SeenPaused | Hold::Paused | Hold::TakenOver), Some(state)) => {
-                        self.note_state(&player, state);
-                    }
-                    (_, Some(PlayerState::Playing)) => self.pause_player(&player),
-                    _ => {}
+                if let Some(state) = state {
+                    self.note_state_to_pause(&player, state);
                 }
             }
-            (Question::StateToConfirm, _) => match state {
-                Some(PlayerState::Paused) => self.note_state(&asked.player, PlayerState::Paused),
-                _ => self.let_go(&asked.player),
-            },
-            (Question::StateToResume, _) => {
-                match state.filter(|state| self.may_go_on(&asked.player, *state)) {
-                    Some(state) => {
-                        self.resume_player(&asked.player, state == PlayerState::Playing);
-                    }
-                    None => self.let_go(&asked.player),
-                }
-            }
-            (Question::Pause, Some(_)) => self.note_order_taken(&asked.player),
+            (Question::StateToConfirm, _) => self.note_state_when_late(&asked.player, state),
+            (Question::StateToResume, _) => self.note_state_to_resume(&asked.player, state),
+            (Question::Pause | Question::Play, Some(_)) => self.note_order_taken(&asked.player),
             (Question::Pause | Question::Play, None) => self.let_go(&asked.player),
-            _ => {}
+            (Question::Names | Question::StateToPause, None) => {}
         }
     }
 
@@ -242,25 +254,23 @@ impl Conductor {
             return;
         };
         match (*hold, state) {
-            (Hold::Pausing { .. }, PlayerState::Paused) => {
-                *hold = Hold::Paused;
-                // This is what it was asked, so its answer is no longer needed.
-                if self.is_resuming(player) {
-                    self.resume_player(player, false);
-                }
+            (Hold::Pausing { .. } | Hold::SeenPaused | Hold::Paused, PlayerState::Paused)
+                if self.goes_on =>
+            {
+                self.resume_player(player);
             }
-            (Hold::Overdue, PlayerState::Paused) => *hold = Hold::SeenPaused,
-            // Said before it did what it was told.
-            (Hold::Pausing { .. } | Hold::Overdue, PlayerState::Playing) => {}
-            (
-                Hold::Resuming {
-                    was_playing: true, ..
-                },
+            (Hold::Pausing { .. }, PlayerState::Paused) => *hold = Hold::Paused,
+            (Hold::LateToPause, PlayerState::Paused) => *hold = Hold::SeenPaused,
+            (Hold::Resuming { .. } | Hold::LateToPlay, PlayerState::Playing) if !self.goes_on => {
+                self.pause_player(player);
+            }
+            // Said before it did what it was told, or nothing new.
+            (Hold::Pausing { .. } | Hold::LateToPause, PlayerState::Playing)
+            | (
+                Hold::SeenPaused | Hold::Paused | Hold::Resuming { .. } | Hold::LateToPlay,
                 PlayerState::Paused,
-            ) => self.resume_player(player, false),
-            (Hold::SeenPaused | Hold::Paused | Hold::Resuming { .. }, PlayerState::Paused) => {}
-            (Hold::TakenOver, _) => {}
-            (Hold::Resuming { .. }, _) => self.let_go(player),
+            )
+            | (Hold::TakenOver, _) => {}
             _ => self.hand_over(player),
         }
     }
@@ -286,38 +296,35 @@ impl Conductor {
         self.asked.retain(|_, asked| asked.still_counts());
 
         for (player, hold) in self.holds.clone() {
-            match hold {
-                Hold::Pausing { since } if !is_recent(since) => {
-                    self.holds.insert(player.clone(), Hold::Overdue);
-                    let call = self.bus.ask_state(&player);
-                    self.expect(call, Question::StateToConfirm, &player);
-                }
-                // It has had its chance to go on.
-                Hold::Resuming { since, .. } if !is_recent(since) => self.let_go(&player),
-                _ => {}
+            let late = match hold {
+                Hold::Pausing { since } if !is_recent(since) => Hold::LateToPause,
+                Hold::Resuming { since } if !is_recent(since) => Hold::LateToPlay,
+                _ => continue,
+            };
+            if self.goes_on && matches!(late, Hold::LateToPlay) {
+                // It has had its chance.
+                self.let_go(&player);
+                continue;
             }
+            self.holds.insert(player.clone(), late);
+            let call = self.bus.ask_state(&player);
+            self.expect(call, Question::StateToConfirm, &player);
         }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
         let answers = self.asked.values().filter_map(|asked| asked.until);
         let holds = self.holds.values().filter_map(|hold| match hold {
-            Hold::Pausing { since } | Hold::Resuming { since, .. } => Some(*since + PATIENCE),
+            Hold::Pausing { since } | Hold::Resuming { since } => Some(*since + PATIENCE),
             _ => None,
         });
         answers.chain(holds).min()
     }
 
-    /// Is this player asked whether it can go on?
-    fn is_resuming(&self, player: &str) -> bool {
-        let mut asked = self.asked.values();
-        asked.any(|asked| {
-            asked.player == player && matches!(asked.question, Question::StateToResume)
-        })
-    }
-
-    fn is_resuming_any(&self) -> bool {
-        self.holds.keys().any(|player| self.is_resuming(player))
+    /// Is there a player that is to go on, but has not been told yet?
+    fn is_resuming(&self) -> bool {
+        let mut holds = self.holds.values();
+        self.goes_on && holds.any(|hold| !matches!(hold, Hold::Resuming { .. }))
     }
 }
 
@@ -361,6 +368,7 @@ fn connect() -> Option<Conductor> {
             bus,
             asked: HashMap::new(),
             holds: HashMap::new(),
+            goes_on: false,
         }),
         Err(why) => {
             eprintln!("gruve-media: cannot reach the players: {why}");
@@ -377,8 +385,7 @@ fn follow_orders(mut orders: PipeReader) -> io::Result<()> {
 
     loop {
         if let Some(end) = end
-            && (Instant::now() >= end
-                || !conductor.as_ref().is_some_and(Conductor::is_resuming_any))
+            && (Instant::now() >= end || !conductor.as_ref().is_some_and(Conductor::is_resuming))
         {
             return Ok(());
         }

@@ -183,11 +183,11 @@ fn a_player_that_paused_late_goes_on_only_if_it_still_answers() {
 }
 
 #[test]
-fn a_player_that_ignores_play_before_it_has_paused_goes_on() {
+fn a_player_gets_one_order_at_a_time() {
     let scene = Scene::new();
     let is_literal = Manners {
         is_literal: true,
-        delay: Duration::from_millis(100),
+        delay: Duration::from_millis(200),
         ..Manners::default()
     };
     let player = scene.player("one", "Playing", is_literal);
@@ -197,6 +197,21 @@ fn a_player_that_ignores_play_before_it_has_paused_goes_on() {
     scene.media.tell("resume");
     wait_for_state(&player, "Paused");
     wait_for_state(&player, "Playing");
+    // A second order to play would now be on its way, and undo this.
+    player.touch("Paused");
+    thread::sleep(A_WHILE);
+    assert_eq!(player.state(), "Paused");
+    assert_eq!(player.calls(), ["Pause", "Play"]);
+
+    player.touch("Playing");
+    scene.media.tell("pause");
+    wait_for_state(&player, "Paused");
+    thread::sleep(A_WHILE);
+    scene.media.tell("resume");
+    scene.media.tell("pause");
+    wait_for_state(&player, "Playing");
+    wait_for_state(&player, "Paused");
+    assert_eq!(player.calls(), ["Pause", "Play", "Pause", "Play", "Pause"]);
 }
 
 #[test]
@@ -353,17 +368,21 @@ fn a_player_that_tells_its_state_while_it_is_asked_goes_on() {
 
 #[test]
 fn a_player_that_tells_its_state_instead_of_answering_goes_on() {
-    let scene = Scene::new();
     let tells_instead = Manners {
         tells_instead: true,
         ..Manners::default()
     };
-    let player = scene.player("one", "Playing", tells_instead);
+    // In a longer conversation it was already asked once whether it paused.
+    for conversation in [Duration::ZERO, PATIENCE] {
+        let scene = Scene::new();
+        let player = scene.player("one", "Playing", tells_instead);
 
-    scene.media.tell("pause");
-    wait_for_state(&player, "Paused");
-    scene.media.tell("resume");
-    wait_for_state(&player, "Playing");
+        scene.media.tell("pause");
+        wait_for_state(&player, "Paused");
+        thread::sleep(conversation);
+        scene.media.tell("resume");
+        wait_for_state(&player, "Playing");
+    }
 }
 
 #[test]
@@ -425,6 +444,24 @@ fn the_last_order_is_carried_out_before_the_end() {
     wait_for_state(&player, "Paused");
     scene.media.tell("resume");
     assert!(scene.media.end() < Duration::from_secs(2));
+    wait_for_state(&player, "Playing");
+}
+
+#[test]
+fn a_player_that_has_yet_to_pause_goes_on_before_the_end() {
+    let scene = Scene::new();
+    let slow = Manners {
+        is_literal: true,
+        delay: Duration::from_millis(200),
+        ..Manners::default()
+    };
+    let player = scene.player("slow", "Playing", slow);
+
+    scene.media.tell("pause");
+    wait_for("call", || player.calls() == ["Pause"]);
+    scene.media.tell("resume");
+    assert!(scene.media.end() < Duration::from_secs(2));
+    wait_for_state(&player, "Paused");
     wait_for_state(&player, "Playing");
 }
 
