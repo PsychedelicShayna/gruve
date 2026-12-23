@@ -14,6 +14,14 @@ Then just type, or dictate into the page: the place for words always has the foc
 gruve-canvas --model anthropic/claude-sonnet-5-6
 ```
 
+It can also speak:
+
+```sh
+gruve-canvas --voice phonon
+```
+
+The sound plays in the page you used last. Speaking again or pressing `Escape` ends them. GRUVE's `bnuuy-phonon` does the speaking; any program that keeps to the few rules in [`voice/mod.rs`](src/voice/mod.rs) can take its place. Words you dictate send themselves after a moment, which the line below them shows, so no key is needed. Typed ones wait for `Enter`.
+
 Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*.
 
 ## Design
@@ -33,6 +41,8 @@ Some words act at once, without the assistant, when they are all you say: *stop*
 **The assistant is a separate process.** NeoPi runs without its coding tools and speaks RPC over its standard input and output ([`assistant/`](src/assistant)). The canvas gives it two tools: `canvas_paint` takes edits, and `canvas_look` returns the canvas in words.
 
 **You see it paint.** Tool calls arrive piece by piece, and each edit shows as soon as it has been written. Until the call is complete this is only a draft: it is not saved, cannot be undone, and disappears if the call turns out to be wrong or you say stop.
+
+**Captions follow the sound.** Words light up when you hear them, not when they are written, so when you interrupt you see how far it got.
 
 **It knows what you did.** The canvas remembers what the assistant last knew. With your next words it passes on what is different since then: what you moved, removed or undid, and what you point at. Its own edits are not repeated to it.
 

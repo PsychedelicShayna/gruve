@@ -27,15 +27,15 @@ gruve-canvas: a viewport a voice assistant can paint on while you talk to it
 
 usage: gruve-canvas [options]
 
-  --port N     listen on 127.0.0.1:N (default 8790)
-  --file PATH  keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json)
-  --no-file    do not save anything
+  --port N             listen on 127.0.0.1:N (default 8790)
+  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json)
+  --no-file            do not save anything
   --assistant PROGRAM  NeoPi or OMP (default: the first of npi-nightly, npi, neopi and omp on PATH)
   --no-assistant       start without one; the canvas can still be used by hand
   --model NAME         the assistant's model (default: the one NeoPi is set to)
   --thinking LEVEL     how long it may think before it answers (default low)
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments
-  --web DIR    serve the viewport's files from DIR, to work on them without rebuilding
+  --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
 ";
 
 struct Options {
