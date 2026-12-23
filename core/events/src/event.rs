@@ -188,6 +188,9 @@ pub enum Event {
     // The person, by command line, bar or key
     #[serde(rename = "user")]
     User { command: Command },
+    /// The person chose what happens to one kept order: send it again, or drop it.
+    #[serde(rename = "kept.chosen")]
+    KeptChosen { utt: UttId, send: bool },
     #[serde(rename = "typed")]
     Typed { text: String },
     #[serde(rename = "key.talk")]
