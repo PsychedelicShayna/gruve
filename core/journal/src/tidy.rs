@@ -1,0 +1,112 @@
+//! What is removed, and when.
+
+use std::io;
+
+use gruve_events::{Rest, UttId};
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+
+use crate::folders::{Folders, Order};
+use crate::log::Log;
+
+const FINISHED_FOR: SignedDuration = SignedDuration::from_hours(7 * 24);
+const SET_ASIDE_FOR: SignedDuration = SignedDuration::from_hours(24);
+const FINISHED_BYTES: u64 = 500_000_000;
+
+/// How much was removed.
+#[derive(Debug, Default, PartialEq)]
+pub struct Tidied {
+    pub orders: usize,
+    pub log_days: usize,
+}
+
+pub fn tidy(folders: &mut Folders, log: &Log, now: Timestamp) -> io::Result<Tidied> {
+    let old = find_removable(&folders.on_disk()?, now);
+    for utt in &old {
+        folders.forget(*utt)?;
+    }
+
+    // The log must reach back as far as the oldest order that can still be sent.
+    let oldest_order = folders.on_disk()?.first().map(|(order, _)| order.began_at);
+    let first_needed = oldest_order.unwrap_or(now).min(now - FINISHED_FOR);
+    let log_days = log.remove_before(first_needed.to_zoned_datetime(TimeZone::system()).date())?;
+
+    Ok(Tidied {
+        orders: old.len(),
+        log_days,
+    })
+}
+
+/// `orders` are sorted, oldest first.
+fn find_removable(orders: &[(&Order, u64)], now: Timestamp) -> Vec<UttId> {
+    let mut too_many_bytes = orders
+        .iter()
+        .filter(|(order, _)| order.rest == Some(Rest::Done))
+        .map(|(_, bytes)| bytes)
+        .sum::<u64>()
+        .saturating_sub(FINISHED_BYTES);
+
+    let mut removable = Vec::new();
+    for (order, bytes) in orders {
+        let age = now.duration_since(order.changed_at);
+        let is_removable = match order.rest {
+            // Still on its way, or waiting to be sent again.
+            None | Some(Rest::Kept(_)) => false,
+            Some(Rest::Done) => age > FINISHED_FOR || too_many_bytes > 0,
+            Some(Rest::Parked | Rest::Dropped | Rest::Empty) => age > SET_ASIDE_FOR,
+        };
+        if is_removable {
+            removable.push(order.utt);
+            if order.rest == Some(Rest::Done) {
+                too_many_bytes = too_many_bytes.saturating_sub(*bytes);
+            }
+        }
+    }
+    removable
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gruve_events::{Began, KeptWhy, Stage};
+
+    fn order(utt: u64, rest: Option<Rest>, days_old: i64) -> Order {
+        let then = Timestamp::UNIX_EPOCH + SignedDuration::from_hours((100 - days_old) * 24);
+        Order {
+            utt: UttId(utt),
+            began: Began::Key,
+            ending: None,
+            stage: Stage::Sent,
+            rest,
+            segments: Default::default(),
+            whole: None,
+            cleaned: None,
+            began_at: then,
+            changed_at: then,
+        }
+    }
+
+    #[test]
+    fn only_what_is_finished_or_set_aside_grows_old() {
+        let kept = order(1, Some(Rest::Kept(KeptWhy::MaybeSent)), 90);
+        let unfinished = order(2, None, 80);
+        let old = order(3, Some(Rest::Done), 8);
+        let recent = order(4, Some(Rest::Done), 6);
+        let parked = order(5, Some(Rest::Parked), 2);
+        let orders = [&kept, &unfinished, &old, &recent, &parked].map(|order| (order, 1000));
+
+        let now = Timestamp::UNIX_EPOCH + SignedDuration::from_hours(100 * 24);
+        assert_eq!(find_removable(&orders, now), [UttId(3), UttId(5)]);
+    }
+
+    #[test]
+    fn too_many_bytes_remove_the_oldest_finished_orders_first() {
+        let kept = order(1, Some(Rest::Kept(KeptWhy::MicLost)), 5);
+        let first = order(2, Some(Rest::Done), 4);
+        let second = order(3, Some(Rest::Done), 3);
+        let third = order(4, Some(Rest::Done), 2);
+        let orders = [&kept, &first, &second, &third].map(|order| (order, 200_000_000));
+
+        let now = Timestamp::UNIX_EPOCH + SignedDuration::from_hours(100 * 24);
+        assert_eq!(find_removable(&orders, now), [UttId(2)]);
+    }
+}

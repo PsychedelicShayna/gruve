@@ -254,6 +254,16 @@ impl Folders {
     pub fn order(&self, utt: UttId) -> Option<&Order> {
         self.open.get(&utt).map(|folder| &folder.order)
     }
+
+    /// The orders on disk, oldest first, with their size.
+    pub fn on_disk(&self) -> io::Result<Vec<(&Order, u64)>> {
+        let mut orders = Vec::new();
+        for folder in self.open.values().filter(|folder| folder.on_disk) {
+            orders.push((&folder.order, size_of(&folder.path)?));
+        }
+        orders.sort_by_key(|(order, _)| order.began_at);
+        Ok(orders)
+    }
 }
 
 impl Folder {
@@ -264,4 +274,18 @@ impl Folder {
             &serde_json::to_vec_pretty(&self.order)?,
         )
     }
+}
+
+fn size_of(folder: &Path) -> io::Result<u64> {
+    let mut bytes = 0;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let about = entry.metadata()?;
+        bytes += if about.is_dir() {
+            size_of(&entry.path())?
+        } else {
+            about.len()
+        };
+    }
+    Ok(bytes)
 }

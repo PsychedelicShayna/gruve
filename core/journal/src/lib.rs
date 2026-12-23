@@ -13,6 +13,7 @@ mod files;
 mod folders;
 mod log;
 mod recording;
+mod tidy;
 
 use std::collections::VecDeque;
 use std::io;
@@ -25,6 +26,7 @@ use log::Log;
 
 pub use folders::Order;
 pub use recording::SAMPLE_RATE;
+pub use tidy::Tidied;
 
 /// Speech events that wait for their utterance. Older ones belonged to none.
 const WAITING_LIMIT: usize = 256;
@@ -120,6 +122,11 @@ impl Journal {
     pub fn recording(&self, utt: UttId) -> Option<PathBuf> {
         let recording = self.folders.path(utt)?.join(folders::RECORDING);
         recording.exists().then_some(recording)
+    }
+
+    /// Removes what is old. Orders that were not carried out always stay.
+    pub fn tidy(&mut self, now: jiff::Timestamp) -> io::Result<Tidied> {
+        tidy::tidy(&mut self.folders, &self.log, now)
     }
 }
 

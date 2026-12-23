@@ -207,6 +207,28 @@ fn keeping_an_order_moves_all_of_it_and_the_recording_goes_on() {
     );
 }
 
+#[test]
+fn an_order_that_was_not_sent_outlives_every_clean_up() {
+    let places = Places::new();
+    let mut journal = places.open();
+    journal.append(&numbered(1, began(Began::Key))).unwrap();
+    journal.keep(UTT).unwrap();
+    let kept = Rest::Kept(gruve_events::KeptWhy::NotSent(Problem::Usage));
+    journal
+        .append(&numbered(
+            2,
+            Event::UttRest {
+                utt: UTT,
+                rest: kept,
+            },
+        ))
+        .unwrap();
+
+    let much_later = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * 365);
+    assert_eq!(journal.tidy(much_later).unwrap(), Default::default());
+    assert_eq!(places.open().history().unwrap().len(), 2);
+}
+
 /// Reads the samples the header announces, as any player would.
 fn samples_in(recording: &Path) -> Vec<i16> {
     let content = fs::read(recording).unwrap();
