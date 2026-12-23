@@ -27,6 +27,8 @@ pub struct Lane {
     pub python: PathBuf,
     /// Which samples to take. The number of each decides when recognition ends.
     pub samples: Vec<usize>,
+    /// How many samples all lanes take together.
+    pub total: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -91,7 +93,7 @@ impl Lane {
                 order.reverse();
             }
             for (variant, controller) in order {
-                server.begin(index);
+                server.begin((index as f64 + 0.5) / self.total as f64);
                 let d = controller.dictate()?;
                 if d.text.trim() != TRANSCRIPT {
                     return Err(format!("{}: delivered {:?}", self.scenario, d.text).into());

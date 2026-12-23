@@ -93,6 +93,7 @@ fn dictation(args: impl Iterator<Item = String>) -> Result<ExitCode> {
                 scenario: scenario.into(), provider: provider.into(), clip: clips.join(format!("{clip}.wav")),
                 variants: variants.clone(), silero: silero.clone(), python: python.clone(),
                 samples: (first..samples).step_by(lanes).collect(),
+                total: samples,
             };
             running.push(thread::spawn(move || -> Result<Vec<Sample>> {
                 let output = link::isolated(&env::current_exe()?).arg("lane").arg(serde_json::to_string(&lane)?)
