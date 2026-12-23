@@ -71,4 +71,4 @@ A moment that fits several stages counts for the first in the table, so the stag
 
 `results/2026-12-23-baseline.json` is the starting point: bnuuy-stt at `71b962f`, before any speed-up. Print it with `gruve-bench show`.
 
-`results/2026-12-23-speech.json` holds the dispatcher at `ecbb60a`, which fetches all of the sound before playing any, as `base`, and one that starts with the first sentence as `head`. The speech budget is set from `base`.
+`results/2026-12-23-speech.json` holds the dispatcher at `ecbb60a`, which fetches all of the sound before playing any, as `base`, and one that starts with the first sentence as `head`. The speech budget is set from `head`, which is on main since #18.
