@@ -10,7 +10,8 @@ PACKAGE = str(Path(__file__).resolve().parent / "python")
 DICTATION = "bnuuy-stt"
 SPEECH = "bnuuy-voice"
 LISTENER = "gruve/listener"
-# Temporary: what an installation from before GRUVE has on disk. Used only while the folder above does not exist.
+# Temporary: what an installation from before GRUVE has on disk. Used only while the folder above has no models:
+# the listener's own commands can create that folder before anything has been moved to it.
 OLD_LISTENER = "eva-ears"  # The folder, the program, and its settings with .toml.
 OLD_LISTEN_SETTINGS = "i3eva.toml"
 
@@ -62,13 +63,7 @@ def listener_home() -> Path:
     if value := os.environ.get("GRUVE_LISTENER_HOME"):
         return Path(value).expanduser()
     folder, old = (data_home().expanduser() / name for name in (LISTENER, OLD_LISTENER))
-    return old if old.is_dir() and not folder.is_dir() else folder
-
-
-def listener_environment() -> list[str]:
-    """To put before the listener's command: it knows only the new folder."""
-    home = listener_home()
-    return [] if home == data_home().expanduser() / LISTENER else ["env", f"GRUVE_LISTENER_HOME={home}"]
+    return old if old.is_dir() and not (folder / "models").exists() else folder
 
 
 def _settings(name: str, old_name: str) -> Path:

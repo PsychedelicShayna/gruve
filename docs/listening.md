@@ -70,6 +70,6 @@ When the listener stops, a route is ended together with every process it started
 
 ## Settings
 
-`~/.local/share/gruve/listener/listen.toml` is written with the defaults on the first start; `gruve listen --print-default-config` shows them. The logs `listen.log` and `route.log` are in the same folder. While that folder does not exist, GRUVE uses the one from before GRUVE instead, if there is one.
+`~/.local/share/gruve/listener/listen.toml` is written with the defaults on the first start; `gruve listen --print-default-config` shows them. The logs `listen.log` and `route.log` are in the same folder. While that folder has no `models`, GRUVE uses the one from before GRUVE instead, if there is one.
 
 A short sound can play when listening starts and stops. None are included. Put `start_record.mp3` and `stop_record.mp3` in `sounds/` in that folder, or name any files that `mpv` can play under `[sounds]`. A missing file means no sound, and `enabled = false` turns both off.

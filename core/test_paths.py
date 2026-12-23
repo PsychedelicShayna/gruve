@@ -33,16 +33,17 @@ class PathsTest(unittest.TestCase):
     def test_an_older_listener_folder_is_used_while_there_is_no_new_one(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home}, clear=True):
             old, new = (Path(home, ".local/share", name) for name in (paths.OLD_LISTENER, paths.LISTENER))
-            self.assertEqual((paths.listener_home(), paths.listener_environment()), (new, []))
+            self.assertEqual(paths.listener_home(), new)
             old.mkdir(parents=True)
-            self.assertEqual((paths.listener_home(), paths.listener_environment()), (old, ["env", f"GRUVE_LISTENER_HOME={old}"]))
+            new.mkdir(parents=True)  # As `gruve-listen config` does.
+            self.assertEqual(paths.listener_home(), old)
             self.assertEqual(paths.listener_settings(), old / "listener.toml")
             (old / f"{paths.OLD_LISTENER}.toml").touch()
             (old / paths.OLD_LISTEN_SETTINGS).touch()
             self.assertEqual(paths.listener_options(), ["--config", str(old / f"{paths.OLD_LISTENER}.toml")])
             self.assertEqual(paths.listen_settings(), old / paths.OLD_LISTEN_SETTINGS)
-            new.mkdir(parents=True)
-            self.assertEqual((paths.listener_home(), paths.listener_environment()), (new, []))
+            (new / "models").mkdir()
+            self.assertEqual(paths.listener_home(), new)
             self.assertEqual(paths.listener_options(), [])
 
     def test_the_listener_uses_its_own_settings_until_there_is_a_file(self):

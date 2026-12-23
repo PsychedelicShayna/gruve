@@ -13,6 +13,7 @@ from .pipeline import Home, deliver
 from ..core.control import peer
 from ..core.engines import engine_names
 from ..core.files import save
+from ..core.paths import listener_home
 from ..core.process import processor_time, recorders, run
 from ..hear.stuck import Watch
 
@@ -304,7 +305,8 @@ class Controller:
             self.listener = self.session = ListenerSession(buffered=name == 'parakeet')
         self.proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE if spec['protocol'] == 'jsonl' else asyncio.subprocess.DEVNULL,
-            stderr=None, start_new_session=True)
+            stderr=None, start_new_session=True,
+            env={**os.environ, 'GRUVE_LISTENER_HOME': str(listener_home())})  # The listener does not know an older folder.
         proc = self.proc
         if spec['protocol'] == 'jsonl':
             self.task(self.engine_output(proc, self.generation))
