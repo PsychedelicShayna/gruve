@@ -290,6 +290,7 @@ live.start({
     button.setAttribute('aria-label', state === 'off' ? 'Talk' : 'Stop listening');
     button.setAttribute('aria-pressed', String(state !== 'off'));
     talk.wake();
+    if (state === 'off') talk.ended();
   },
 });
 $('call').addEventListener('click', () => live.toggle());

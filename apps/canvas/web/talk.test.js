@@ -454,6 +454,18 @@ test('in a live conversation the words show while they are said, and new ones ta
   expect(said.textContent).toBe('');
 });
 
+test('half a sentence of a live conversation goes away after its end', () => {
+  talk.hear({ type: 'heard', text: 'Tell me', live: 5 });
+  talk.hear({ type: 'say', line: 'live-1-6', text: 'Well, the Moon', done: false, aloud: false });
+  pass(20000);
+  expect(said.textContent).toBe('Well, the Moon');
+  talk.ended();
+  pass(3000);
+  expect(said.textContent).toBe('Well, the Moon');
+  pass(6000);
+  expect(said.textContent).toBe('');
+});
+
 test('a spoken stop leaves the words that were being said, although more was written', () => {
   write('First one.', { line: 'a' });
   tell('begins', { line: 'a', from: 0, to: 10 });

@@ -98,6 +98,12 @@ export const talk = {
     }
   },
 
+  /** The live conversation is over, and what its voice was just saying does not go on. */
+  ended() {
+    const [id, line] = [...lines].at(-1) || [];
+    if (id?.startsWith('live-')) fadeAfter(5000 + line.text.length * 70);
+  },
+
   /** Puts words back into their place if it is empty. Returns whether it was. */
   takeBack(text) {
     if ($('words').value !== '') return false;
