@@ -6,7 +6,7 @@ use crate::{
         VISIBLE_ROWS,
     },
     motion::passed,
-    status::StatusLine,
+    status::{StatusLine, part_columns},
     unknown::Unknown,
     view::{STATUS_FADES_MS, View},
     wrap::{Place, place_after},
@@ -238,9 +238,21 @@ fn draw_sound(view: &View, now: u64) -> Option<ShownSound> {
     let comes = passed(now, sound.since, STATUS_FADES_MS);
     let goes = passed(now, sound.until - STATUS_FADES_MS, STATUS_FADES_MS);
 
+    // Beside a status line it needs room. The panel may still be growing, or be full.
+    let (before, begins, present) = view.status_at(now);
+    let going = before.filter(|_| now < begins + STATUS_FADES_MS);
+    let status = [going, present]
+        .into_iter()
+        .flatten()
+        .map(StatusLine::columns)
+        .fold(0.0, f32::max);
+    let needed = part_columns(sound.name) + status;
+    let missing = needed - view.columns.at(now);
+    let room = 1.0 - (2.0 * missing).clamp(0.0, 1.0);
+
     Some(ShownSound {
         name: sound.name,
-        opacity: comes.min(1.0 - goes),
+        opacity: comes.min(1.0 - goes).min(room),
     })
 }
 

@@ -2,7 +2,7 @@
 
 use crate::player::{COLUMNS, Player, SEED, rows};
 use gruve_events::{Began, Envelope, Event, Line, SegId, Stage, UttId, VERSION, Witness};
-use gruve_overlay::{Frame, GREY, Glyph, VISIBLE_ROWS, frame};
+use gruve_overlay::{Frame, GREY, Glyph, STATUS_SIZE, VISIBLE_ROWS, frame};
 
 const STREAMS: [&str; 4] = ["one-order", "hum-and-echo", "three-rows", "waiting"];
 const FRAME_MS: u64 = 16;
@@ -221,6 +221,33 @@ fn everything_stays_inside_the_panel() {
             }
         }
     }
+}
+
+#[test]
+fn the_name_of_a_sound_never_covers_the_status() {
+    let mut were_together = false;
+    for name in STREAMS {
+        let mut player = Player::open(name);
+
+        while player.advance(FRAME_MS) {
+            let frame = player.frame();
+            if let (Some(status), Some(sound)) = (&frame.status, &frame.sound)
+                && sound.opacity > 0.0
+            {
+                let letters = [Some(status.line.text.as_str()), status.line.hint.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .chain([sound.name])
+                    .map(|part| part.chars().count() + 2)
+                    .sum::<usize>();
+                // Between them is a gap of two small letters. Half a text letter of it may be missing.
+                let width = letters as f32 * STATUS_SIZE;
+                assert!(width <= frame.panel.columns + 0.5, "{name} {}", player.now);
+                were_together = true;
+            }
+        }
+    }
+    assert!(were_together);
 }
 
 /// The window sleeps until this moment, so a wrong answer would freeze the picture.
