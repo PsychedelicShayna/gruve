@@ -88,6 +88,12 @@ impl Machine {
         self.refuse_asks(|ask| ask.worker == Some(worker));
     }
 
+    /// The worker was stopped. A step of it that fails now is no news either.
+    pub(crate) fn forget_asks_of(&mut self, worker: WorkerId) {
+        self.refuse_asks_of(worker);
+        self.asks.allowed.retain(|ask| ask.worker != Some(worker));
+    }
+
     /// The order was stopped. That takes back the permission for everything done in its name.
     pub(crate) fn refuse_asks_for(&mut self, order: UttId) {
         self.asks.stopped_orders.insert(order);

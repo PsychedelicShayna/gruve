@@ -92,7 +92,7 @@ impl Machine {
     /// A stopped worker is gone. It cannot be given more work, and what it still says is stale.
     fn stop_worker(&mut self, id: WorkerId) {
         self.workers.retain(|worker| worker.id != id);
-        self.refuse_asks_of(id);
+        self.forget_asks_of(id);
         self.act(Effect::StopWorker { worker: id });
     }
 
