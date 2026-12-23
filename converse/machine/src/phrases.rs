@@ -24,6 +24,9 @@ const END_PHRASES: &[&[&str]] = &[
     &["number", "one"],
 ];
 
+/// What can stand between two sentences.
+const SEPARATORS: &[char] = &['.', ',', ':', ';', '!', '?', '…', '—', '–', ')', '"', '”'];
+
 const FRESH: &[&str] = &["fresh", "conversation"];
 
 const COMMANDS: &[(&[&str], Command)] = &[
@@ -164,11 +167,8 @@ fn find_command(words: &[Word], beginnings: &[usize]) -> Option<Command> {
 }
 
 /// Leaves out what ends the sentence before, but no sign that belongs to the next word.
-fn skip_punctuation(text: &str) -> &str {
-    text.trim_start_matches(|character: char| {
-        !character.is_alphanumeric() && !character.is_whitespace()
-    })
-    .trim()
+fn skip_separators(text: &str) -> &str {
+    text.trim_start_matches(SEPARATORS).trim()
 }
 
 /// Reads a complete utterance the way GRUVE itself understands it.
@@ -190,7 +190,7 @@ pub(crate) fn understand(text: &str) -> Meaning<'_> {
         .find(|begin| starts_with(&words[**begin..], FRESH))
         .map(|begin| words[begin + FRESH.len() - 1].end);
     match after_fresh {
-        Some(end) => Meaning::FreshThen(skip_punctuation(&text[end..])),
+        Some(end) => Meaning::FreshThen(skip_separators(&text[end..])),
         None => Meaning::Order,
     }
 }
@@ -263,6 +263,10 @@ mod tests {
                 "~/notes.txt, read it",
             ),
             ("Fresh conversation.Find a train", "Find a train"),
+            (
+                "Fresh conversation:-5 degrees in Fahrenheit?",
+                "-5 degrees in Fahrenheit?",
+            ),
         ];
         for (text, order) in first_orders {
             assert_eq!(understand(text), Meaning::FreshThen(order), "{text}");
