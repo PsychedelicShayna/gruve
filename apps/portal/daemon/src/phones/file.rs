@@ -1,9 +1,9 @@
-//! Read the Go writer's canonical v1 registry without following final symlinks.
+//! Read the canonical v1 registry without following final symlinks.
 use super::RegistryError::{self, Invalid, Unsafe};
 use regex::Regex;
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
@@ -14,9 +14,9 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 const LIMIT: u64 = 256 << 10;
-const MAX_PHONES: usize = 128;
+pub(super) const MAX_PHONES: usize = 128;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Book {
     pub version: u32,
@@ -25,12 +25,13 @@ pub(super) struct Book {
     pub phones: Vec<Phone>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Phone {
     pub id: String,
     pub name: String,
     pub audio_verifier: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub input_verifier: Option<String>,
 }
 
@@ -126,7 +127,7 @@ pub(super) fn validate(book: &Book) -> Result<Snapshot, RegistryError> {
     })
 }
 
-pub(super) fn checked_dir(path: &Path) -> Result<(File, &OsStr), RegistryError> {
+pub(super) fn parent(path: &Path) -> Result<&Path, RegistryError> {
     // Path::components normalizes separators and dot segments. The Go
     // configuration requires a clean, absolute Unix path as supplied.
     if !path.is_absolute()
@@ -136,9 +137,13 @@ pub(super) fn checked_dir(path: &Path) -> Result<(File, &OsStr), RegistryError> 
     {
         return Err(Unsafe);
     }
+    path.parent().ok_or(Unsafe)
+}
+
+pub(super) fn checked_dir(path: &Path) -> Result<(File, &OsStr), RegistryError> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let dir = File::from(open(
-        path.parent().ok_or(Unsafe)?,
+        parent(path)?,
         flags | OFlags::DIRECTORY,
         Mode::empty(),
     )?);
