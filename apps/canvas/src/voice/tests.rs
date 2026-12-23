@@ -29,10 +29,15 @@ async fn next(ear: &Ear) -> Sound {
     timeout(Duration::from_secs(10), ear.next()).await.expect("nothing was heard")
 }
 
+/// Lets one sample be played. What has not been heard yet would be said again elsewhere.
+async fn play() {
+    tokio::time::sleep(Duration::from_millis(5)).await;
+}
+
 /// Expects a whole sentence from the engine above.
 async fn hear(ear: &Ear, text: &str) {
     assert_eq!(next(ear).await, Sound::Begins(sentence(text)));
-    assert_eq!(next(ear).await, Sound::Samples(text.as_bytes()[..4].into()));
+    assert_eq!(next(ear).await, Sound::Samples(text.as_bytes()[..4].to_vec().into()));
     assert_eq!(next(ear).await, Sound::Ends);
 }
 
@@ -56,13 +61,13 @@ async fn hushing_drops_the_rest_of_what_was_said() {
     voice.say(sentence("Never said."));
     assert_eq!(next(&ear).await, Sound::Comes);
     assert_eq!(next(&ear).await, Sound::Begins(sentence("First one.")));
-    assert_eq!(next(&ear).await, Sound::Samples(b"Firs".into()));
+    assert_eq!(next(&ear).await, Sound::Samples((&b"Firs"[..]).into()));
     voice.hush();
     voice.say(sentence("New words."));
     assert_eq!(next(&ear).await, Sound::Hush);
     assert_eq!(next(&ear).await, Sound::Comes);
     assert_eq!(next(&ear).await, Sound::Begins(sentence("New words.")));
-    assert_eq!(next(&ear).await, Sound::Samples(b"New ".into()));
+    assert_eq!(next(&ear).await, Sound::Samples((&b"New "[..]).into()));
 }
 
 #[tokio::test]
@@ -98,6 +103,7 @@ async fn the_voice_moves_to_another_viewport_when_it_is_used_and_not_in_the_midd
     assert_eq!(next(&one).await, Sound::Comes);
     hear(&one, "Over here.").await;
     assert_eq!(next(&one).await, Sound::Silent);
+    play().await;
     voice.listen(&two, true);
     assert_eq!(next(&one).await, Sound::Hush);
     voice.say(sentence("Now here."));
@@ -217,7 +223,8 @@ async fn another_viewport_goes_on_in_the_middle_of_a_sentence() {
         voice.say(sentence("Over here."));
         assert_eq!(next(&one).await, Sound::Comes);
         assert_eq!(next(&one).await, Sound::Begins(sentence("Over here.")));
-        assert_eq!(next(&one).await, Sound::Samples(b"Over".into()));
+        assert_eq!(next(&one).await, Sound::Samples((&b"Over"[..]).into()));
+        play().await;
         // Whoever waits for an answer gets it, wherever the voice goes.
         voice.answer(&one, true);
         if leaves {
@@ -227,7 +234,7 @@ async fn another_viewport_goes_on_in_the_middle_of_a_sentence() {
         }
         assert_eq!(next(&two).await, Sound::Comes);
         assert_eq!(next(&two).await, Sound::Begins(sentence("Over here.")));
-        assert_eq!(next(&two).await, Sound::Samples(b"rest".into()));
+        assert_eq!(next(&two).await, Sound::Samples((&b"rest"[..]).into()));
         assert_eq!(next(&two).await, Sound::Ends);
         assert_eq!(next(&two).await, Sound::Silent);
         assert_eq!(next(&one).await, Sound::Answer { goes_on: true });
