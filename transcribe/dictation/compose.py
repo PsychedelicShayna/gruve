@@ -4,6 +4,10 @@ import re
 from .repair import REACH, resolve
 
 
+def letters(word):
+    return re.fullmatch(r"[^\W\d_](?:[-.,][^\W\d_])*[.,;:!?]*", word)
+
+
 def key(word):
     return re.sub(r"\W", "", word.casefold())
 
@@ -91,17 +95,28 @@ class Draft:
         self.emit(dict(self.pending[index], state=state, text=text))
         # A join needs only the copied phrase. A contextual edit depends on
         # the whole excerpt. A later cut outside that evidence is harmless.
-        while index - 1 in self.revisions:
-            _, _, support = self.revisions[index - 1]
-            if self.supported(index - 1, support):
-                break
-            index -= 1
-            del self.revisions[index]
-            self.parts[index] = self.original(index)
-            self.emit(dict(self.pending[index], state="corrected", text=self.parts[index]))
+        # A spelling can also continue a second segment away.
+        check = [index - 2, index - 1]
+        while check:
+            earlier = check.pop()
+            if earlier not in self.revisions:
+                continue
+            _, _, support = self.revisions[earlier]
+            if self.supported(earlier, support):
+                continue
+            del self.revisions[earlier]
+            self.parts[earlier] = self.original(earlier)
+            self.emit(dict(self.pending[earlier], state="corrected", text=self.parts[earlier]))
+            check.extend((earlier - 2, earlier - 1))
 
     def supported(self, index, support):
-        return self.parts[index + 1].split()[:len(support)] == support
+        following = self.parts[index + 1].split()
+        if following[:len(support)] != support:
+            return False
+        # A provider may put a full stop after an incomplete name. Treat
+        # a letter on each side of the excerpt or cut as ambiguous.
+        more = following[len(support):] or self.parts.get(index + 2, "").split()
+        return not (support and more and letters(support[-1]) and letters(more[0]))
 
     def revise(self, index, text, support):
         if not self.supported(index, support):

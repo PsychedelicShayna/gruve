@@ -1,6 +1,8 @@
 //! `gruve-overlay play <file>`: shows a stream in a window above everything. `-` is the input
 //! from another program.
 
+mod session;
+
 use std::{
     error::Error,
     fs::File,
@@ -15,7 +17,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use gruve_events::Line;
+use gruve_events::{Event as SpeechEvent, Line, SegId};
 use gruve_overlay::{Frame, StreamClock, Surface, View, X11Window, follow, frame, load_font};
 use x11rb::{
     connection::{Connection, RequestConnection},
@@ -48,6 +50,7 @@ enum Happening {
     Stream(Line, StreamClock),
     StreamEnded(Result<(), Failure>),
     Screen(Event),
+    Locked(bool),
     ScreenGone(Failure),
 }
 
@@ -157,6 +160,14 @@ struct Show<S: Surface> {
 }
 
 impl<S: Surface> Show<S> {
+    fn forget(&mut self, columns: usize) -> Result<(), Failure> {
+        self.surface.hide()?;
+        self.view = View::new(columns);
+        self.shown = None;
+        self.clock = None;
+        Ok(())
+    }
+
     /// Draws the present moment, and returns how long that picture is valid.
     fn draw(&mut self) -> Result<Option<Duration>, Failure> {
         match self.clock {
@@ -189,6 +200,45 @@ impl<S: Surface> Show<S> {
     }
 }
 
+/// After a lock, a snapshot can replay an entire private conversation. Only
+/// accept live pieces starting with the first new speech.start. Segment numbers
+/// increase across dictations, including when a correction arrives late.
+#[derive(Default)]
+struct Privacy {
+    interrupted: bool,
+    first_public: Option<SegId>,
+}
+
+impl Privacy {
+    fn interrupt(&mut self) {
+        self.interrupted = true;
+        self.first_public = None;
+    }
+
+    fn accepts(&mut self, line: &Line) -> bool {
+        if !self.interrupted {
+            return true;
+        }
+        let Line::Event(envelope) = line else {
+            return false;
+        };
+        match envelope.event {
+            SpeechEvent::SpeechStart { seg, .. } => {
+                self.first_public.get_or_insert(seg);
+                true
+            }
+            SpeechEvent::Shaped { .. } => self.first_public.is_some(),
+            SpeechEvent::SpeechLevel { seg, .. }
+            | SpeechEvent::SpeechEnd { seg, .. }
+            | SpeechEvent::TextSegment { seg, .. }
+            | SpeechEvent::TextFailed { seg, .. } => {
+                self.first_public.is_some_and(|first| seg >= first)
+            }
+            _ => true,
+        }
+    }
+}
+
 fn run(options: &Options) -> Result<(), Failure> {
     let font = load_font(&options.font)?;
     let (connection, screen) = x11rb::connect(None)?;
@@ -208,6 +258,12 @@ fn run(options: &Options) -> Result<(), Failure> {
     };
 
     let (sender, happenings) = channel();
+    let mut locked = session::watch(sender.clone());
+    let mut covered = show.surface.has_screen_cover()?;
+    let mut privacy = Privacy::default();
+    if covered || locked == Some(true) {
+        privacy.interrupt();
+    }
     follow_stream(&options.stream, sender.clone())?;
     follow_screen(connection, sender);
     let mut schedule = Schedule::new(Instant::now());
@@ -217,13 +273,25 @@ fn run(options: &Options) -> Result<(), Failure> {
         if ends.is_some_and(|ends| schedule.due.is_none() || ends <= Instant::now()) {
             return show.surface.hide();
         }
-        let raise = show.surface.next_raise();
+        let raise = locked.and_then(|_| show.surface.next_raise());
         let due = schedule.due.into_iter().chain(raise).chain(ends).min();
 
         let first = wait(&happenings, due);
         for happening in first.into_iter().chain(happenings.try_iter()) {
             match happening {
                 Happening::Stream(line, clock) => {
+                    if covered || locked == Some(true) {
+                        continue;
+                    }
+                    if !privacy.accepts(&line) {
+                        // A snapshot replaces state after a gap. Even if we cannot
+                        // replay its contents, the old picture is no longer valid.
+                        if matches!(line, Line::Snapshot { .. }) {
+                            show.forget(columns)?;
+                            schedule.due = None;
+                        }
+                        continue;
+                    }
                     let now = match &line {
                         Line::Event(envelope) => envelope.mono_ms,
                         Line::Snapshot { .. } => clock.now_ms(),
@@ -236,13 +304,34 @@ fn run(options: &Options) -> Result<(), Failure> {
                     result?;
                     ends = Some(Instant::now() + FINISHES);
                 }
-                Happening::Screen(event) => show.surface.notice(&event)?,
+                Happening::Locked(state) => locked = Some(state),
+                Happening::Screen(event) => {
+                    if show.surface.cover_may_have_changed(&event) {
+                        covered = show.surface.has_screen_cover()?;
+                    }
+                    show.surface.notice(&event)?;
+                }
                 Happening::ScreenGone(error) => return Err(error),
+            }
+            if covered || locked == Some(true) {
+                show.forget(columns)?;
+                schedule.due = None;
+                privacy.interrupt();
             }
         }
 
-        show.surface.stay_on_top()?;
+        if locked == Some(false) {
+            show.surface.stay_on_top()?;
+        }
         if schedule.is_due() {
+            // A locker might have appeared before its MapNotify reached the queue.
+            if show.shown.is_none() && show.surface.has_screen_cover()? {
+                covered = true;
+                show.forget(columns)?;
+                schedule.due = None;
+                privacy.interrupt();
+                continue;
+            }
             let now = Instant::now();
             let valid = show.draw()?;
             schedule.has_drawn(now, valid);
@@ -268,6 +357,27 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_words_and_snapshots_cannot_restore_private_speech() {
+        let mut privacy = Privacy::default();
+        privacy.interrupt();
+        let snapshot = include_str!("../../../core/events/tests/examples/snapshot.jsonl");
+        assert!(!privacy.accepts(&serde_json::from_str(snapshot).unwrap()));
+        let mut accepts = |event: &str| {
+            let line =
+                format!(r#"{{"v":1,"seq":1,"mono_ms":0,"audio":0,"cause":null,"event":{event}}}"#);
+            privacy.accepts(&serde_json::from_str(&line).unwrap())
+        };
+        let late = r#"{"type":"text.segment","seg":2,"rev":2,"text":"private","last":true,"witness":"clear"}"#;
+        assert!(!accepts(late));
+        assert!(!accepts(r#"{"type":"shaped","utt":1,"text":"old"}"#));
+        assert!(accepts(r#"{"type":"speech.start","seg":3,"sample":0}"#));
+        assert!(!accepts(late));
+        assert!(accepts(
+            r#"{"type":"text.segment","seg":3,"rev":1,"text":"fresh","last":true,"witness":"clear"}"#
+        ));
+    }
 
     #[test]
     fn an_event_does_not_wait_for_what_was_planned_before() {
