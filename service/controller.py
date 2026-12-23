@@ -102,7 +102,7 @@ class Controller:
         self.shutdown_deadline = None
         self.drain = None
         self.shutdown_error = None
-        self.shut_down = False
+        self.shut_down = None  # The answer of a shutdown that has ended.
         self.answering = set()  # Requests that have been read and wait for their answer.
         self.engine_completion = None
         self.completion_task = None
@@ -984,7 +984,7 @@ class Controller:
                 if self.shutdown_error:
                     raise RuntimeError(self.shutdown_error)
                 if self.shut_down:  # Another request has already done it.
-                    return self.state.copy()
+                    return self.shut_down
                 self.cut_off = self.capture_active  # The speaker may have been about to cancel.
                 try:
                     try:
@@ -1011,7 +1011,7 @@ class Controller:
                     raise
                 finally:
                     await self.kill()
-                    self.shut_down = True
+                    self.shut_down = self.state.copy()
                     self.shutdown.set()
             else:
                 raise ValueError(f'unknown command: {command}')

@@ -71,7 +71,7 @@ Language defaults to English. Override the engine's whole argv in `config.toml` 
 ```toml
 [engines."openai/gpt-transcribe"]
 protocol = "jsonl"
-argv = ["python3", "-m", "gruve.transcribe.cloud.openai", "--model", "gpt-transcribe", "--language", "es", "--socket", "{socket}"]
+argv = ["python3", "-P", "-m", "gruve.transcribe.cloud.openai", "--model", "gpt-transcribe", "--language", "es", "--socket", "{socket}"]
 ```
 
 ## Managing filters

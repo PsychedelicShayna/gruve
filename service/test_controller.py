@@ -846,10 +846,12 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.05)
             others = [asyncio.create_task(self.call('toggle')) for _ in range(10)]
             await asyncio.sleep(.05)
+            down.append(asyncio.create_task(self.call('shutdown', timeout=20)))  # A refused toggle comes before it.
+            await asyncio.sleep(.05)
         async with asyncio.timeout(10):
             results = await asyncio.gather(*down, *others, return_exceptions=True)
-        self.assertEqual({result['state'] for result in results[:2]}, {'idle'}, results)
-        self.assertEqual({str(result) for result in results[2:]}, {'controller is shutting down'})
+        self.assertEqual({result['state'] for result in results[:3]}, {'idle'}, results)
+        self.assertEqual({str(result) for result in results[3:]}, {'controller is shutting down'})
 
     async def test_shutdown_during_a_start_keeps_to_the_deadline(self):
         (self.root/'stuck').touch()

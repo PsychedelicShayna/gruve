@@ -8,7 +8,7 @@
 # Optional capture cap (seconds, opt-in only):
 # [engines.xai]
 # protocol = "jsonl"
-# argv = ["python3", "-m", "gruve.transcribe.cloud.xai", "--socket", "{socket}", "--max-seconds", "3600"]
+# argv = ["python3", "-P", "-m", "gruve.transcribe.cloud.xai", "--socket", "{socket}", "--max-seconds", "3600"]
 # Optional acknowledgement sounds (not enabled by default):
 # [sounds]
 # start = ["mpv", "--no-video", "/path/to/start.mp3"]
