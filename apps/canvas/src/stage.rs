@@ -501,7 +501,7 @@ fn check_id(id: &str) -> Result<(), String> {
     if plain && !id.is_empty() && id.chars().count() <= 60 {
         return Ok(());
     }
-    Err(format!("`{id}` cannot be an id; use letters, digits, - and _"))
+    Err(format!("`{id}` cannot be an id; use 1 to 60 letters, digits, -, _ and ."))
 }
 
 fn take_text(edit: &mut Map<String, Value>, field: &str) -> Result<Option<String>, String> {
