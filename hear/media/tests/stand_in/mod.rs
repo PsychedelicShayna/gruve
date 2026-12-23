@@ -32,6 +32,8 @@ pub struct Manners {
     pub is_silent: bool,
     /// Tells that its state changed only when it is asked, right before the answer.
     pub tells_late: bool,
+    /// Like that, but once it was told to pause, the answer never comes.
+    pub tells_instead: bool,
     /// Does what it is told before it answers.
     pub acts_first: bool,
     /// Answers at once, and does what it was told only after this time.
@@ -60,7 +62,8 @@ impl Inside {
             return;
         }
         *current = state;
-        if !self.manners.is_silent && !self.manners.tells_late {
+        let manners = &self.manners;
+        if !manners.is_silent && !manners.tells_late && !manners.tells_instead {
             self.tell(state);
         }
     }
@@ -85,8 +88,11 @@ impl Inside {
             }
             assert_eq!(call.get2(), (Some(PLAYER), Some("PlaybackStatus")));
             let state = *self.state.lock().unwrap();
-            if self.manners.tells_late {
+            if self.manners.tells_late || self.manners.tells_instead {
                 self.tell(state);
+            }
+            if self.manners.tells_instead && !self.calls.lock().unwrap().is_empty() {
+                return;
             }
             let answer = call.method_return().append1(Variant(state));
             self.channel.send(answer).unwrap();

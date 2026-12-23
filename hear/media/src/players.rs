@@ -234,7 +234,13 @@ impl Conductor {
             return;
         };
         match (*hold, state) {
-            (Hold::Pausing { .. }, PlayerState::Paused) => *hold = Hold::Paused,
+            (Hold::Pausing { .. }, PlayerState::Paused) => {
+                *hold = Hold::Paused;
+                // This is what it was asked, so its answer is no longer needed.
+                if self.is_resuming(player) {
+                    self.resume_player(player);
+                }
+            }
             (Hold::Overdue, PlayerState::Paused) => *hold = Hold::SeenPaused,
             // Said before it did what it was told.
             (Hold::Pausing { .. } | Hold::Overdue, PlayerState::Playing) => {}
@@ -288,9 +294,16 @@ impl Conductor {
         answers.chain(pauses).min()
     }
 
-    fn is_resuming(&self) -> bool {
+    /// Is this player asked whether it can go on?
+    fn is_resuming(&self, player: &str) -> bool {
         let mut asked = self.asked.values();
-        asked.any(|asked| matches!(asked.question, Question::StateToResume))
+        asked.any(|asked| {
+            asked.player == player && matches!(asked.question, Question::StateToResume)
+        })
+    }
+
+    fn is_resuming_any(&self) -> bool {
+        self.holds.keys().any(|player| self.is_resuming(player))
     }
 }
 
@@ -344,7 +357,8 @@ fn follow_orders(mut orders: PipeReader) -> io::Result<()> {
 
     loop {
         if let Some(end) = end
-            && (Instant::now() >= end || !conductor.as_ref().is_some_and(Conductor::is_resuming))
+            && (Instant::now() >= end
+                || !conductor.as_ref().is_some_and(Conductor::is_resuming_any))
         {
             return Ok(());
         }
