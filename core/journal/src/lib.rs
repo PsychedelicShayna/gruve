@@ -9,6 +9,7 @@
 //! - Each utterance has a **folder** with its recording, its words and its current state. The
 //!   folder begins in memory-backed storage. Only [`Journal::keep`] moves it to disk, so
 //!   overheard speech that was not meant for the assistant never gets there.
+//!   What was typed is meant for the assistant from its first moment.
 //!
 //! Speech that belongs to no utterance is not written anywhere.
 
@@ -91,11 +92,12 @@ impl Journal {
     pub fn append(&mut self, envelope: &Envelope) -> io::Result<()> {
         match belongs_to(&envelope.event) {
             Home::Nowhere => Ok(()),
-            // A full disk must not keep the folder in memory from following, so try both.
+            // A full disk must not keep the folder in memory from following, so try both. The
+            // folder first: a restart must not find an order in the log that has no words yet.
             Home::Log => {
-                let logged = self.log.append(envelope);
-                self.folders.follow(envelope)?;
-                logged
+                let followed = self.folders.follow(envelope);
+                self.log.append(envelope)?;
+                followed
             }
             Home::LogAndWords => {
                 // The log first: a restart can do without the words, but not without the event.

@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::fs;
+
 use common::{Places, UTT, all_text_in, numbered};
 use gruve_events::{Began, Envelope, Event, KeptWhy, Problem, Rest, UttId};
 use gruve_journal::{Journal, Tidied};
@@ -154,9 +156,21 @@ fn a_crash_right_after_typing_loses_nothing() {
     }
     drop(journal);
 
-    let journal = places.open();
+    // As if it had stopped just before the beginning reached the log.
+    let log = fs::read_dir(places.state.path().join("log")).unwrap();
+    let today = log.last().unwrap().unwrap().path();
+    let content = fs::read_to_string(&today).unwrap();
+    let (first, _) = content.split_once('\n').unwrap();
+    fs::write(&today, format!("{first}\n")).unwrap();
+
+    let mut journal = places.open();
     assert_eq!(journal.history().unwrap(), written);
     assert!(journal.folder(UTT).is_some(), "it must be on disk now");
+
+    journal.forget(UTT).unwrap();
+    for place in [&places.state, &places.runtime] {
+        assert!(!all_text_in(place.path()).contains("feed the fish"));
+    }
 }
 
 fn after_days(days: i64) -> jiff::Timestamp {

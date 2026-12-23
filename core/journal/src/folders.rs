@@ -143,11 +143,13 @@ impl Folders {
             return Ok(());
         }
         if let Event::UttBegan { utt, began, .. } = event {
-            let typed = self
-                .typed
-                .take_if(|typed| *began == Began::Typed && envelope.cause == Some(typed.seq));
-            self.begin(*utt, *began, typed.as_ref())?;
-            return typed.map_or(Ok(()), |typed| self.write_heard(*utt, &typed));
+            let is_its_text =
+                |typed: &&Envelope| *began == Began::Typed && envelope.cause == Some(typed.seq);
+            let typed = self.typed.as_ref().filter(is_its_text).cloned();
+            self.begin(*utt, *began, envelope, typed.as_ref())?;
+            // Only now, so that trying again after an error still has the text.
+            self.typed.take_if(|_| typed.is_some());
+            return Ok(());
         }
         let utt = match event {
             Event::UttText { utt, .. }
@@ -205,7 +207,13 @@ impl Folders {
         folder.save()
     }
 
-    fn begin(&mut self, utt: UttId, began: Began, typed: Option<&Envelope>) -> io::Result<()> {
+    fn begin(
+        &mut self,
+        utt: UttId,
+        began: Began,
+        beginning: &Envelope,
+        typed: Option<&Envelope>,
+    ) -> io::Result<()> {
         // It can turn from speech in a window into a called or a released order.
         if let Some(folder) = self.open.get_mut(&utt) {
             folder.order.began = began;
@@ -214,6 +222,13 @@ impl Folders {
         let now = Timestamp::now();
         let path = self.memory.join(utt.0.to_string());
         files::make_folder(&path)?;
+        // Before order.json, without which the folder does not count. The text and the beginning
+        // are therefore both there after a crash, or neither.
+        if let Some(typed) = typed {
+            let mut heard = files::open_for_append(&path.join(HEARD))?;
+            files::append_line(&mut heard, typed)?;
+            files::append_line(&mut heard, beginning)?;
+        }
         let order = Order {
             utt,
             began,
