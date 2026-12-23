@@ -20,7 +20,7 @@ It can also speak:
 gruve-canvas --voice phonon
 ```
 
-The sound plays in the page you used last. Speaking again or pressing `Escape` ends them. GRUVE's `bnuuy-phonon` does the speaking; any program that keeps to the few rules in [`voice/mod.rs`](src/voice/mod.rs) can take its place. Words you dictate send themselves after a moment, which the line below them shows, so no key is needed. Typed ones wait for `Enter`.
+The sound plays in the page you used last. Speaking again or pressing `Escape` ends them. GRUVE's `bnuuy-phonon` does the speaking; any program that keeps to the few rules in [`voice/mod.rs`](src/voice/mod.rs) can take its place. Words you dictate send themselves after a moment, which the line below them shows, so no key is needed. Typed ones wait for `Enter`, and so do corrections. If your dictation program types instead of pasting, a single word of up to three letters waits, too, because quick fingers look the same.
 
 Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*.
 
