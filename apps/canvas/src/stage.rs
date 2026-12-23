@@ -503,7 +503,7 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>, names: &mut Naming) 
         }
     }
     surface.module().edited(surface, &id, &edit);
-    Ok(Some(id).filter(|_| nameless))
+    Ok(nameless.then_some(id))
 }
 
 /// Ids appear inside spoken places and links, so they are single plain words.
