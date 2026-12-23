@@ -343,7 +343,7 @@ async fn a_finished_call_replaces_its_beginning_whatever_it_was_called() {
         actor.update(block, json!({"type": "toolcall_delta", "delta": delta})).await;
     }
     let texts = |stage: &Value| {
-        let text = stage.to_string();
+        let text = stage["shown"][0]["scene"].to_string();
         ["first", "second"].map(|word| text.matches(&format!("\"{word}\"")).count())
     };
     while texts(&see(&mut viewport, "stage").await) != [1, 1] {}

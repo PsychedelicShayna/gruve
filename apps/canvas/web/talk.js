@@ -16,7 +16,7 @@ export const talk = {
   typing: false,
 
   /**
-   * `say(text)`, which returns whether the words are on their way, `edited()` when the person changes them, `escape(busy)`,
+   * `spoken({ line, text, to, done })` when more words have been said, `say(text)`, which returns whether the words are on their way, `edited()` when the person changes them, `escape(busy)`,
    * and `changed()` when `typing` changed.
    */
   start(given) {
@@ -240,6 +240,7 @@ function follow() {
     // Before its first sound, a sentence has no word that could light up.
     say(line.text, at, now.to, now.begun ? now.to : at);
     if (now.begun || at > 0) [line.heard, line.most] = [Math.max(line.heard ?? 0, at), now.begun ? now.to : at];
+    handlers.spoken({ line: now.line, text: line.text, to: lit, done: line.done });
     saying = now;
   } else if (!voice.busy) {
     const over = saying;
@@ -251,9 +252,9 @@ function follow() {
 
 /** Shows the latest text while the voice is silent. If it is going to be heard, its words light up only then. */
 function unsaid() {
-  const all = [...lines.values()];
+  const all = [...lines];
   // After "stop" the words stay of which something was heard, or that were about to be, and not those still to come.
-  const line = all.findLast(line => !line.hushed || line.heard !== undefined) || all.find(line => line.shown) || all.at(-1);
+  const [id, line] = all.findLast(([, line]) => !line.hushed || line.heard !== undefined) || all.find(([, line]) => line.shown) || all.at(-1) || [];
   if (!line) return;
   // What the person did not want to hear stays as it is.
   const dark = () => say(line.text, line.heard ?? 0, line.text.length, line.most ?? 0);
@@ -263,8 +264,12 @@ function unsaid() {
   const was = lit;
   if (waits) dark(); else say(line.text);
   if (waits) talk.wake();
-  // Now that it is clear that nobody will say it, there is time to read it.
-  else if (line.done && lit > was) fadeAfter(5000 + line.text.length * 70);
+  else {
+    // Now that it is clear that nobody will say it, there is time to read it.
+    if (line.done && lit > was) fadeAfter(5000 + line.text.length * 70);
+    // Of what was heard in part, the rest is only shown. Nobody talks about it.
+    if (line.heard === undefined) handlers.spoken({ line: id, text: line.text, to: line.text.length, done: line.done });
+  }
 }
 
 function typed(typing) {

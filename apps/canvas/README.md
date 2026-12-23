@@ -14,15 +14,21 @@ Then just type, or dictate into the page: the place for words always has the foc
 gruve-canvas --model anthropic/claude-sonnet-5-6
 ```
 
-It can also speak:
+Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*, *voice on*, *voice off*.
+
+## Voice
 
 ```sh
-gruve-canvas --voice phonon
+gruve-canvas --voice phonon      # GRUVE's own voice
 ```
 
-The sound plays in the page you used last. Speaking again or pressing `Escape` ends them. GRUVE's `bnuuy-phonon` does the speaking; any program that keeps to the few rules in [`voice/mod.rs`](src/voice/mod.rs) can take its place. Words you dictate send themselves after a moment, which the line below them shows, so no key is needed. Typed ones wait for `Enter`, and so do corrections. If your dictation program types instead of pasting, a single word of up to three letters waits, too, because quick fingers look the same.
+The canvas then says what the assistant writes, sentence by sentence. It sounds in the page you used last. The words brighten as they are said, and whatever they mention lights up on the canvas. Saying something, *stop* or `Escape` silences it at once. A browser allows sound only after a key or a click in the page.
 
-Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*.
+![A bar glows while the voice names its day](docs/voice.png)
+
+**Out.** `--voice` takes any program that follows a small protocol ([`voice/`](src/voice/mod.rs)): it reads a sentence per line and answers with samples, and never plays anything itself. The canvas runs its own copy and leaves GRUVE's running speech services alone. `phonon` stands for `bnuuy-phonon` with its model in `~/.local/share/bnuuy-tts`. A script that starts an engine has to `exec` it. Kokoro does not mark the end of a sentence in its output and needs an adapter first.
+
+**In.** The canvas does not listen to a microphone. Dictate into the page with any program: words that arrive all at once and end in a space, as GRUVE's dictation writes them, are sent after a short pause without a key press. A line burns down meanwhile, and any change or key stops it. Typed words wait for `Enter`, and so do corrections. A program that types instead of pasting cannot be told from quick fingers in a word of up to three letters, so that waits, too. A program can also send words directly, with `POST /say {"text": "…"}`.
 
 ## Design
 
@@ -41,6 +47,8 @@ Some words act at once, without the assistant, when they are all you say: *stop*
 **The assistant is a separate process.** NeoPi runs without its coding tools and speaks RPC over its standard input and output ([`assistant/`](src/assistant)). The canvas gives it two tools: `canvas_paint` takes edits, and `canvas_look` returns the canvas in words.
 
 **You see it paint.** Tool calls arrive piece by piece, and each edit shows as soon as it has been written. Until the call is complete this is only a draft: it is not saved, cannot be undone, and disappears if the call turns out to be wrong or you say stop.
+
+**You see what it talks about.** A thing lights up when the assistant mentions its name, its number or a word that only its name has. The page works this out itself ([`mentions.js`](web/mentions.js)), because only the page knows which word is being heard.
 
 **Captions follow the sound.** Words light up when you hear them, not when they are written, so when you interrupt you see how far it got.
 
@@ -66,7 +74,7 @@ Some words act at once, without the assistant, when they are all you say: *stop*
 
 Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans, scrolling zooms, and a double click brings everything into view. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant.
 
-For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, and `POST /edit` applies edits. Edits that name no surface are for the one opened before them in the list, or else for the first in view.
+For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, `POST /edit` applies edits, and `POST /say` speaks to the assistant. Edits that name no surface are for the one opened before them in the list, or else for the first in view. `bun test web` runs the page's tests.
 
 The server listens on this machine only and refuses requests from other websites. The canvas is saved in `~/.local/share/gruve/canvas.json` after every change.
 

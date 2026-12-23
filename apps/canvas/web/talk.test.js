@@ -50,8 +50,8 @@ setTheme('dark');
 
 let sent = [], escaped = [];
 voice.start({ began: () => talk.wake(), blocked() {}, hushed: () => talk.hushed() });
-let edits = 0;
-talk.start({ changed() {}, resized() {}, edited: () => edits++, say: text => sent.push(text), escape: busy => escaped.push(busy) });
+let edits = 0, spoken = '';
+talk.start({ changed() {}, resized() {}, spoken: ({ text, to }) => { spoken = text.slice(0, to); }, edited: () => edits++, say: text => sent.push(text), escape: busy => escaped.push(busy) });
 const words = $('words');
 
 /** Lets time pass, with timers and pictures. */
@@ -193,6 +193,39 @@ test('whoever changes the words hears of it, and whoever only moves in them does
   expect(edits).toBe(before + 1);
   words.tell('keydown', { key: 'Escape' });
   expect([edits, words.value]).toEqual([before + 2, '']);
+});
+
+test('only what is heard is talked about, or all of it when there is no voice', () => {
+  spoken = '';
+  write('Tom is here. Sam is not.');
+  tell('comes');
+  pass(2000);
+  expect(spoken).toBe('');
+  tell('begins', { line: 'l', from: 0, to: 13 });
+  sound(1);
+  tell('ends');
+  pass(500);
+  expect(spoken).toMatch(/^Tom/);
+  expect(spoken).not.toContain('here');
+  // Stopped, the rest is shown and nothing more.
+  words.tell('keydown', { key: 'Escape' });
+  pass(3000);
+  expect(said.textContent + ahead.textContent).toBe('Tom is here. Sam is not.');
+  expect(spoken).not.toContain('here');
+  tell('answer', { goes: false });
+  // The same if nothing at all was heard.
+  talk.hear({ type: 'heard', text: 'x', taken: 1 });
+  spoken = '';
+  write('Never heard.');
+  tell('comes');
+  words.tell('keydown', { key: 'Escape' });
+  write('Never heard. Nor this.');
+  pass(3000);
+  expect([ahead.textContent, spoken]).toEqual(['Never heard. Nor this.', '']);
+  tell('answer', { goes: false });
+  talk.hear({ type: 'heard', text: 'x', taken: 1 });
+  write('Read this.', { aloud: false });
+  expect(spoken).toBe('Read this.');
 });
 
 test('no correction sends itself, and no fast typing', () => {

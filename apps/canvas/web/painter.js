@@ -3,7 +3,7 @@
 import { color, css } from './palette.js';
 
 const FONTS = { body: 'Figtree, system-ui, sans-serif', hand: '"Patrick Hand", cursive' };
-const MOVE = 520, ENTER = 480, LEAVE = 240, STAGGER = 55;
+const MOVE = 520, ENTER = 480, LEAVE = 240, STAGGER = 55, GLOW = 2600, RISE = 160;
 
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -136,6 +136,8 @@ export class View {
     this.free = false;         // the person moved the camera, so it stays where they put it
     this.bounds = [0, 0, 0, 0];
     this.floor = 0;            // how much of the frame's bottom belongs to the conversation
+    this.names = {};           // what a person would call each thing
+    this.lit = new Map();      // when a node was last mentioned, by its key
     this.pointed = new Set();  // keys of the nodes the person points at
   }
 
@@ -203,6 +205,29 @@ export class View {
   meaning(key) {
     const actor = this.actors.get(key);
     return actor && !actor.leaving && { id: actor.node.thing, part: actor.node.part };
+  }
+
+  /** Everything that can be talked about. A thing with parts, such as a series, is only its parts. */
+  things() {
+    const nodes = [...this.actors.values()].filter(({ node, leaving }) => node.thing && !leaving).map(actor => actor.node);
+    // Without a name it can only be meant by its number.
+    return nodes.map(({ key, n, thing, part }) => {
+      const name = part ?? (Object.hasOwn(this.names, thing) ? this.names[thing] : undefined);
+      return { surface: this.id, key, n, name, id: part === undefined && name !== undefined ? thing : '' };
+    });
+  }
+
+  light(key) {
+    // What is lit already goes on from how bright it is.
+    const now = performance.now(), glow = this.lit.has(key) ? this.glow(key, now) : 0;
+    this.lit.set(key, now - glow * RISE);
+  }
+
+  /** How brightly a node is lit: it comes on quickly and fades slowly. */
+  glow(key, now) {
+    const since = now - this.lit.get(key);
+    if (!(since < GLOW)) { this.lit.delete(key); return 0; }
+    return Math.min(1, since / RISE) * (1 - Math.max(0, since - 900) / (GLOW - 900)) ** 2;
   }
 
   /** Points at a thing, or at a part of one. */
@@ -282,7 +307,10 @@ export class View {
       if (!ended) moving = true;
       if (now < actor.start && !actor.from) continue;
       const pose = actor.pose(now);
+      const glow = this.lit.has(key) ? this.glow(key, now) : 0;
+      if (this.lit.has(key)) moving = true;
       if (ended && !inSight(actor.node, seen)) continue;
+      if (glow) drawGlow(ctx, actor.node, pose, glow, look.pixels * camera.zoom);
       drawPose(ctx, pose, look.pixels * camera.zoom);
     }
     for (const { node, leaving } of this.actors.values()) if (!leaving && this.pointed.has(node.key)) drawRing(ctx, node, camera.zoom);
@@ -330,6 +358,30 @@ function drawPose(ctx, { at, alpha, scale, drawn, shapes }, pixels) {
     ctx.globalAlpha = alpha * item.alpha;
     DRAW[item.shape.shape](ctx, item.shape, drawn, pixels);
   }
+  ctx.restore();
+}
+
+/** Light behind a node, in its shape and colour. */
+function drawGlow(ctx, { area: [x, y, w, h] }, pose, glow, pixels) {
+  const paints = pose.shapes.flatMap(({ shape }) => [shape.stroke, shape.fill]).filter(paint => paint && !(typeof paint === 'string' && paint.startsWith('canvas')));
+  // What is tiny, or has no shape of its own such as one value of a line, is a small light where it is.
+  // A long line is not tiny, however thin it is.
+  if ((w * h < 1600 && Math.max(w, h) < 80) || !pose.shapes.length) {
+    const r = Math.max(Math.min(w, h) / 3, 5);
+    pose = { ...pose, alpha: pose.alpha * glow * 0.6, shapes: [{ shape: { shape: 'rect', rect: [x + w / 2 - r, y + h / 2 - r, r * 2, r * 2], r, fill: paints[0] || 'ink' }, alpha: 1 }] };
+  }
+  // What lies on a filled shape would only blur it. Lines and letters shine together.
+  const [{ shape: first }] = pose.shapes, paint = paints[0] || 'ink';
+  const lit = first.fill && first.shape !== 'text' ? pose.shapes.slice(0, 1) : pose.shapes;
+  const own = rgba(paint).slice(0, 3), light = color('canvas')[0] > 128, grey = Math.max(...own) - Math.min(...own) < 32;
+  // On a light canvas grey light would be a smudge, so what has no colour shines like a lamp.
+  const hue = light ? (grey ? color('amber').slice(0, 3) : own) : own.map(v => lerp(v, 255, 0.25));
+  ctx.save();
+  ctx.shadowColor = css([...hue, 0.95 * glow]);
+  ctx.shadowBlur = 46 * pixels;
+  // Once is a hint, twice is a light.
+  const shapes = lit.map(({ shape, alpha }) => ({ shape: { ...shape, lift: false, halo: null }, alpha }));
+  for (let i = 0; i < 2; i++) drawPose(ctx, { ...pose, shapes }, pixels);
   ctx.restore();
 }
 
