@@ -372,8 +372,8 @@ fn a_service_that_vanishes_is_an_error_only_during_a_dictation() {
     );
 }
 
-#[test]
-fn an_unexpected_line_is_reported_without_its_content() {
+/// Sends this state and then something unreadable. Returns the signals and the error.
+fn follow_until_unreadable(state: &'static str) -> (Vec<Signal>, String) {
     let folder = TempDir::new().unwrap();
     let socket = folder.path().join("control.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -381,23 +381,29 @@ fn an_unexpected_line_is_reported_without_its_content() {
         let (mut connection, _) = listener.accept().unwrap();
         let mut request = String::new();
         BufReader::new(&connection).read_line(&mut request).unwrap();
-        writeln!(
-            connection,
-            r#"{{"state": "recording", "pipeline": "idle", "error": null}}"#
-        )
-        .unwrap();
+        let status = json!({"state": state, "pipeline": "idle", "error": null});
+        writeln!(connection, "{status}").unwrap();
         writeln!(connection, "{{\"text\": \"an invented secret\"}}").unwrap();
     });
 
     let mut signals = Vec::new();
     let result = follow_service(&socket, |signal| signals.push(signal));
-    let why = format!("{:#}", result.unwrap_err());
+    (signals, format!("{:#}", result.unwrap_err()))
+}
+
+#[test]
+fn an_unexpected_line_is_reported_without_its_content() {
+    // Whatever was going on, nothing more follows from this connection.
+    let (signals, why) = follow_until_unreadable("recording");
+    assert_eq!(signals, [Signal::GetReady, Signal::Rest]);
     assert!(
         why.contains("unexpected") && !why.contains("secret"),
         "{why}"
     );
-    // Whatever was going on, nothing more follows from this connection.
-    assert_eq!(signals, [Signal::GetReady, Signal::Rest]);
+
+    // This repeats every second, and each `Rest` would keep the speaker open for longer.
+    let (signals, _) = follow_until_unreadable("idle");
+    assert_eq!(signals, []);
 }
 
 #[test]
@@ -438,7 +444,7 @@ fn a_dictation_that_is_already_going_on_has_an_end_too() {
 }
 
 #[test]
-fn rescuing_a_broken_recording_counts_as_going_on() {
+fn delivering_the_rest_of_a_broken_recording_counts_as_going_on() {
     let failed = Some("example failure");
     let signals = signals_for(&[
         ("recording", "idle", None),
