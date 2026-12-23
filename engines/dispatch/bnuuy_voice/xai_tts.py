@@ -202,14 +202,19 @@ def _pcm(response) -> Iterator[bytes]:
     Live xAI WAV (2026-09-09) declares 0x7fffffff bytes of data because the length is not known
     yet, and ends with the connection. The usual unsigned marker is accepted too.
     """
-    head = b""
-    while (at := head.find(b"data")) < 0 or len(head) < at + 8:
+    head, at, form = b"", 12, 0
+    while head[at:at + 4] != b"data" or len(head) < at + 8:
+        if len(head) >= at + 8:
+            if head[at:at + 4] == b"fmt ":
+                form = at
+            size = int.from_bytes(head[at + 4:at + 8], "little")
+            at += 8 + size + (size & 1)
+            continue
         chunk = response.read1(4096)
-        if not chunk or len(head) > 4096:
+        if not chunk or at > 4096:
             raise XaiTtsError("xAI TTS returned invalid WAV audio")
         head += chunk
-    form = head.find(b"fmt ")
-    if head[:4] != b"RIFF" or head[8:12] != b"WAVE" or not 0 < form < at or head[form + 8:form + 24] != _FORMAT:
+    if head[:4] != b"RIFF" or head[8:12] != b"WAVE" or not form or head[form + 8:form + 24] != _FORMAT:
         raise XaiTtsError("xAI TTS returned audio in another format than requested")
     declared = int.from_bytes(head[at + 4:at + 8], "little")
     left = None if declared in {0x7fffffff, 0xffffffff} else declared
