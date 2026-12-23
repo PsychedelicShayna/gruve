@@ -245,6 +245,9 @@ impl Folders {
             folder.order.cleaned = None;
             folder.save()?;
         }
+        if folder.order.rest.is_some() {
+            folder.heard = None;
+        }
         Ok(())
     }
 
