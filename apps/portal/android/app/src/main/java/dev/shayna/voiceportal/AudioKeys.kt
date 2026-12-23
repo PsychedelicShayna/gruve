@@ -15,7 +15,7 @@ class AudioKeys(private val host: String, private val port: Int, private val tok
     @Volatile private var socket: Socket? = null
     private var worker: Thread? = null
 
-    private fun renew(): Long {
+    private fun renew(): SecureAudio {
         val grant = PinnedTls.connect(host, port, pin, opened = {
             socket = it
             if (closed) throw IOException("Audio stopped")
@@ -33,22 +33,20 @@ class AudioKeys(private val host: String, private val port: Int, private val tok
         val key = decodeHex(grant.getString("key"), 32)
         val next = try {
             SecureAudio(decodeHex(grant.getString("session_id"), 16), key,
-                decodeHex(grant.getString("nonce_prefix"), 8), life)
+                decodeHex(grant.getString("nonce_prefix"), 8), life, android.os.SystemClock::elapsedRealtimeNanos)
         } finally { key.fill(0) }
-        if (closed) throw IOException("Audio stopped")
-        current = next
-        return (life - 5000) * 4 / 5
+        synchronized(this) {
+            if (closed) throw IOException("Audio stopped")
+            current = next
+        }
+        return next
     }
 
     fun start() {
-        val firstDelay = renew()
+        val first = renew()
         worker = Thread({
             try {
-                var delay = firstDelay
-                while (!closed) {
-                    Thread.sleep(delay)
-                    if (!closed) delay = renew()
-                }
+                renewAudio(first, { closed }, renew = ::renew)
             } catch (e: Exception) {
                 if (!closed) {
                     failure = "Encrypted audio renewal failed: ${e.message}; restart streaming"
@@ -58,7 +56,7 @@ class AudioKeys(private val host: String, private val port: Int, private val tok
         }, "voiceportal-audio-keys").also { it.start() }
     }
 
-    fun close() {
+    @Synchronized fun close() {
         closed = true
         current = null
         runCatching { socket?.close() }
