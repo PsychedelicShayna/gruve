@@ -4,11 +4,13 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Condvar, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use anyhow::{Result, bail};
 
 const KEPT_SAMPLES: u64 = 15 * 16_000;
+const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
 /// One recording, from opening the microphone to closing it.
 pub struct Recording {
@@ -128,21 +130,27 @@ pub struct Stretch {
 impl Iterator for Stretch {
     type Item = Vec<i16>;
 
+    /// An empty piece means that nothing came for a second. So whoever passes the samples on can see
+    /// whether anybody still wants them.
+    ///
     /// Ends early if the recording does, or if the reader falls so far behind that samples are gone.
     fn next(&mut self) -> Option<Vec<i16>> {
         if self.next >= self.to {
             return None;
         }
-        let state = self
+        let (state, _) = self
             .recording
             .changed
-            .wait_while(self.recording.state(), |state| {
+            .wait_timeout_while(self.recording.state(), LONGEST_WAIT, |state| {
                 state.newest() <= self.next && !state.ended
             })
             .unwrap_or_else(|e| e.into_inner());
         let until = state.newest().min(self.to);
-        if self.next < state.oldest || until <= self.next {
+        if self.next < state.oldest {
             return None;
+        }
+        if until <= self.next {
+            return (!state.ended).then(Vec::new);
         }
         let pcm = state.copy(self.next, until);
         self.next = until;

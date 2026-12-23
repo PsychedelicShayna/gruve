@@ -17,7 +17,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::{CurrentRecording, Input, recording::Stretch};
+use super::{CurrentRecording, Input, is_gone, recording::Stretch};
 
 /// A reader that takes nothing for this long is given up, and with it the recording it holds. A
 /// piece that was sent in part gets this long twice.
@@ -119,6 +119,9 @@ fn find_samples(from: u64, to: Option<u64>, recording: &CurrentRecording) -> Res
 fn send_samples(mut connection: UnixStream, from: u64, samples: Stretch) -> Result<()> {
     write_line(&mut connection, &Answer::SamplesFrom(from))?;
     for pcm in samples {
+        if is_gone(&connection) {
+            break;
+        }
         let bytes: Vec<u8> = pcm.iter().flat_map(|sample| sample.to_le_bytes()).collect();
         connection.write_all(&bytes)?;
     }

@@ -44,7 +44,7 @@ fn listen(
     recognise: impl FnMut(&[i16]) -> Result<String> + Send + 'static,
 ) -> Running {
     let (lines, events) = mpsc::channel();
-    let (publisher, writing) = Publisher::start(Lines(lines)).unwrap();
+    let (publisher, writing) = Publisher::start(Lines(lines), || false).unwrap();
     let (recogniser, recognising) = recogniser::start(Arc::clone(&publisher), recognise).unwrap();
     let signals = SignalsState::default();
     let stop = signals.clone();
@@ -192,6 +192,42 @@ fn listening_goes_on_while_text_is_awaited() {
 }
 
 #[test]
+fn speech_that_a_stuck_recogniser_cannot_take_fails_and_listening_goes_on() {
+    let (let_go, wait) = mpsc::channel::<()>();
+    let running = listen(
+        false,
+        |_| Ok(Box::new(pieces(&known_recording().repeat(12)).into_iter())),
+        move |_| {
+            let _ = wait.recv();
+            Ok("words".into())
+        },
+    );
+    let mut events = Vec::new();
+    // It ends with the source, but still waits for the texts.
+    let is_down = |envelope: &Envelope| matches!(envelope.event, Event::MicDown { .. });
+    while !events.last().is_some_and(is_down) {
+        let next = running.events.recv_timeout(Duration::from_secs(20));
+        events.push(next.unwrap());
+    }
+    let failed: Vec<&Envelope> = events
+        .iter()
+        .filter(|envelope| matches!(envelope.event, Event::TextFailed { .. }))
+        .collect();
+    // One is with the recogniser and 16 wait.
+    let ends = ends(&events).len();
+    assert!(ends > 17, "{ends}");
+    assert_eq!(failed.len(), ends - 17);
+    for envelope in failed {
+        let is_cause = |other: &&Envelope| Some(other.seq) == envelope.cause;
+        let cause = events.iter().find(is_cause).unwrap();
+        assert!(matches!(cause.event, Event::SpeechEnd { .. }));
+    }
+    drop(let_go);
+    running.listener.join().unwrap().unwrap();
+    assert_eq!(running.events.iter().count(), 17);
+}
+
+#[test]
 fn a_silent_line_counts_as_lost_until_audio_returns() {
     let (microphone, audio) = mpsc::channel();
     let mut audio = Some(audio);
@@ -263,19 +299,29 @@ fn turn(running: &Running, switch: Switch) {
     answer.recv().unwrap().unwrap();
 }
 
+fn next_event(running: &Running) -> Event {
+    let next = running.events.recv_timeout(Duration::from_secs(5));
+    next.unwrap().event
+}
+
+#[test]
+fn opening_a_lost_microphone_starts_it_again() {
+    let running = listen(true, stalling_recorder, |_| Ok("words".into()));
+    for _ in 0..2 {
+        turn(&running, Switch::Open);
+        assert!(matches!(next_event(&running), Event::MicUp { .. }));
+        assert!(matches!(next_event(&running), Event::MicDown { .. }));
+    }
+    running.signals.stop();
+    running.listener.join().unwrap().unwrap();
+}
+
 #[test]
 fn closing_a_lost_microphone_does_not_bring_it_back() {
     let running = listen(true, stalling_recorder, |_| Ok("words".into()));
     turn(&running, Switch::Open);
-    let next = || {
-        running
-            .events
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .event
-    };
-    assert!(matches!(next(), Event::MicUp { .. }));
-    assert!(matches!(next(), Event::MicDown { .. }));
+    assert!(matches!(next_event(&running), Event::MicUp { .. }));
+    assert!(matches!(next_event(&running), Event::MicDown { .. }));
     turn(&running, Switch::Close);
     running.signals.stop();
     running.listener.join().unwrap().unwrap();
@@ -298,6 +344,40 @@ fn a_stalled_recorder_is_ended_when_nobody_reads_the_events() {
     assert!(running.listener.join().unwrap().is_err());
     let after_the_end = recorder.recv_timeout(Duration::from_millis(100));
     assert_eq!(after_the_end, Err(RecvTimeoutError::Disconnected));
+}
+
+/// Asks again and again, which must not give the recorder more time.
+fn a_recorder_that_cannot_be_ended_ends_the_listener(when: Switch) {
+    let open_source = |_: &SignalsState| {
+        let held_by_the_driver = std::iter::from_fn(|| {
+            loop {
+                thread::park();
+            }
+        });
+        let first = pieces(&[0; PIECE]).into_iter();
+        Ok(Box::new(first.chain(held_by_the_driver)) as Source)
+    };
+    let running = listen(true, open_source, |_| Ok("words".into()));
+    turn(&running, Switch::Open);
+    assert!(matches!(next_event(&running), Event::MicUp { .. }));
+    assert!(matches!(next_event(&running), Event::MicDown { .. }));
+    let started = Instant::now();
+    while !running.listener.is_finished() {
+        let _ = running.sender.send(Input::Turn(when, mpsc::channel().0));
+        assert!(started.elapsed() < Duration::from_secs(12));
+        thread::sleep(Duration::from_millis(500));
+    }
+    assert!(running.listener.join().unwrap().is_err());
+}
+
+#[test]
+fn a_recorder_that_does_not_end_when_closed_ends_the_listener() {
+    a_recorder_that_cannot_be_ended_ends_the_listener(Switch::Close);
+}
+
+#[test]
+fn a_recorder_that_does_not_end_when_reopened_ends_the_listener() {
+    a_recorder_that_cannot_be_ended_ends_the_listener(Switch::Open);
 }
 
 fn ask(socket: &Path, request: &str) -> (String, BufReader<UnixStream>) {
@@ -397,6 +477,14 @@ fn another_program_controls_the_microphone_and_reads_what_it_hears() {
     std::fs::remove_dir(&folder).unwrap();
 }
 
+fn wait_until(done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn a_reader_that_stops_reading_lets_go_of_the_recording() {
     let folder = std::env::temp_dir().join(format!("gruve-listen-stuck-{}", std::process::id()));
@@ -412,11 +500,30 @@ fn a_reader_that_stops_reading_lets_go_of_the_recording() {
     let closed = current.lock().unwrap().take().unwrap();
     closed.end();
     drop(closed);
-    let started = Instant::now();
-    while held.upgrade().is_some() {
-        assert!(started.elapsed() < Duration::from_secs(10));
-        thread::sleep(Duration::from_millis(50));
-    }
+    wait_until(|| held.upgrade().is_none());
+    std::fs::remove_file(&socket).unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+}
+
+#[test]
+fn a_reader_that_leaves_lets_go_of_a_stalled_recording() {
+    let folder = std::env::temp_dir().join(format!("gruve-listen-left-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let socket = folder.join("control.sock");
+    let recording = Arc::new(Recording::starting_at(0));
+    recording.push(&[7; PIECE]);
+    let current: CurrentRecording = Arc::new(Mutex::new(Some(Arc::clone(&recording))));
+    control::serve(&socket, mpsc::channel().0, current).unwrap();
+    let (_, mut reader) = ask(&socket, r#"{"samples":{"from":0}}"#);
+    reader.read_exact(&mut [0; 2 * PIECE]).unwrap();
+    // It waits through a silence of the recorder.
+    thread::sleep(Duration::from_millis(1_500));
+    recording.push(&[8; PIECE]);
+    reader.read_exact(&mut [0; 2 * PIECE]).unwrap();
+    assert_eq!(Arc::strong_count(&recording), 3);
+    drop(reader);
+    // The test and `current` still hold it.
+    wait_until(|| Arc::strong_count(&recording) == 2);
     std::fs::remove_file(&socket).unwrap();
     std::fs::remove_dir(&folder).unwrap();
 }

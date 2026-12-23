@@ -14,10 +14,11 @@ mod tests;
 use std::{
     collections::VecDeque,
     io,
+    os::fd::AsRawFd,
     path::Path,
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError},
     },
     thread,
     time::{Duration, Instant},
@@ -43,6 +44,8 @@ use crate::{
 
 /// A microphone that delivers nothing for this long counts as lost.
 const LONGEST_GAP: Duration = Duration::from_secs(2);
+/// A recorder that was ended has this long to go. If the driver holds on to it, it never does.
+const LONGEST_ENDING: Duration = Duration::from_secs(5);
 const SIGNAL_CHECK: Duration = Duration::from_millis(250);
 
 /// Silence that Parakeet hears before each speech, 0.3 s. Without it, it takes more coughs and
@@ -85,7 +88,7 @@ struct Listener {
     postponed: VecDeque<Input>,
     signals: SignalsState,
     detector: SpeechDetector,
-    recogniser: Sender<Speech>,
+    recogniser: SyncSender<Speech>,
     publisher: Arc<Publisher>,
     current: CurrentRecording,
     microphone: Option<OpenMicrophone>,
@@ -101,7 +104,7 @@ impl Listener {
         open_source: OpenSource,
         signals: SignalsState,
         detector: SpeechDetector,
-        recogniser: Sender<Speech>,
+        recogniser: SyncSender<Speech>,
         publisher: Arc<Publisher>,
     ) -> Self {
         let (sender, inputs) = mpsc::channel();
@@ -148,6 +151,12 @@ impl Listener {
                     }
                 }
                 Some(Input::Turn(Switch::Open, done)) => {
+                    // One that is lost is started again.
+                    if self.flow() == Some(Flow::Lost) {
+                        self.close_microphone()?;
+                        // Not for a reader that left meanwhile.
+                        self.publisher.check()?;
+                    }
                     let opened = self.open_microphone();
                     if opened.is_err() {
                         self.publish_loss()?;
@@ -205,15 +214,22 @@ impl Listener {
         Ok(())
     }
 
-    /// Everything recorded until now is still heard.
+    /// Everything recorded until now is still heard. A recorder that does not end is an error, and
+    /// ends the listener: nobody could tell its late sound from that of the next recorder.
     fn close_microphone(&mut self) -> Result<()> {
         let Some(microphone) = &self.microphone else {
             return Ok(());
         };
         microphone.signals.stop();
+        let mut last_sign = Instant::now();
         loop {
-            match self.inputs.recv()? {
-                Input::Audio(chunk) => self.hear(chunk)?,
+            let left = LONGEST_ENDING.saturating_sub(last_sign.elapsed());
+            let input = self.inputs.recv_timeout(left);
+            match input.context("the recorder does not end")? {
+                Input::Audio(chunk) => {
+                    last_sign = Instant::now();
+                    self.hear(chunk)?;
+                }
                 Input::SourceEnded => return self.finish_recording(),
                 request => self.postponed.push_back(request),
             }
@@ -228,7 +244,9 @@ impl Listener {
         self.set_current(None);
         microphone.recording.end();
         microphone.signals.stop();
-        while let Ok(input) = self.inputs.recv_timeout(LONGEST_GAP) {
+        let given_up = Instant::now() + LONGEST_GAP;
+        let left = || given_up.saturating_duration_since(Instant::now());
+        while let Ok(input) = self.inputs.recv_timeout(left()) {
             if matches!(input, Input::SourceEnded) {
                 break;
             }
@@ -341,10 +359,16 @@ impl Listener {
                     pcm,
                     ended_by: self.publisher.publish(end, Some(self.started_by))?,
                 };
-                self.recogniser
-                    .send(speech)
-                    .ok()
-                    .context("the recogniser has stopped")?;
+                match self.recogniser.try_send(speech) {
+                    Ok(()) => {}
+                    // It is too far behind. Listening goes on, and the gap is told.
+                    Err(TrySendError::Full(Speech { seg, ended_by, .. })) => {
+                        let problem = Problem::Recognition;
+                        let failed = Event::TextFailed { seg, problem };
+                        self.publisher.publish(failed, Some(ended_by))?;
+                    }
+                    Err(TrySendError::Disconnected(_)) => bail!("the recogniser has stopped"),
+                }
             }
         }
         Ok(())
@@ -363,6 +387,19 @@ fn load_recogniser(
     })
 }
 
+/// Whether the program at the other end of a pipe or socket is gone. Writing shows that too, but in a
+/// quiet room there may be nothing to write for a long time.
+fn is_gone(ours: &impl AsRawFd) -> bool {
+    let mut state = libc::pollfd {
+        fd: ours.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: `state` is one valid pollfd, and with 0 ms this does not wait.
+    unsafe { libc::poll(&mut state, 1, 0) };
+    state.revents & (libc::POLLERR | libc::POLLHUP) != 0
+}
+
 pub fn run(args: LiveArgs) -> Result<()> {
     if args.source == "stdin" {
         bail!("live mode needs a source that keeps time: mic or file:PATH");
@@ -378,7 +415,7 @@ pub fn run(args: LiveArgs) -> Result<()> {
     } else {
         args.source.clone()
     };
-    let (publisher, writing) = Publisher::start(io::stdout())?;
+    let (publisher, writing) = Publisher::start(io::stdout(), || is_gone(&io::stdout()))?;
     let signals = SignalsState::install()?;
     let muting = signals.clone();
     let detector = SpeechDetector::load_from(&config.resolve_models_dir().join("vad"))?;
