@@ -49,9 +49,22 @@ fn field(hex: &str) -> Option<Vec<u8>> {
 }
 
 fn health(_: HealthQuery) -> serde_json::Map<String, serde_json::Value> {
-    json!({"daemon_version":"fixture","audio":{"source_name":"fixture","token_accepted":true,"udp":"listening",
-        "receive_loop":"running","output":"ready","rate":48000,"channels":1,"accepted_recent":0},
-        "clipboard":{"enabled":false},"input":{"enabled":false}}).as_object().unwrap().clone()
+    json!({
+        "daemon_version":"fixture","uptime_ms":0,
+        "audio":{
+            "source_name":"fixture","token_accepted":true,"udp":"listening",
+            "receive_loop":"running","output":"ready","rate":48000,"channels":1,
+            "window_ms":2000,"peer_matches":false,"sequence_seen":false,"accepted_recent":0,
+            "last_packet_age_ms":null,"last_sequence":null,"received_total":"0",
+            "written_total":"0","dropped_total":"0","no_consumer_frames":"0",
+            "late_total":"0","rejected_total":"0","levels":null,"last_error":null
+        },
+        "clipboard":{"enabled":false,"last_error":null},
+        "input":{"enabled":false,"backend":"disabled","actions":[],"last_error":null}
+    })
+    .as_object()
+    .unwrap()
+    .clone()
 }
 
 fn run() -> Option<()> {

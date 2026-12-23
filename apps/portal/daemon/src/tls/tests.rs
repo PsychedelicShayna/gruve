@@ -72,6 +72,7 @@ fn control_checks_header_before_body_and_calls_only_enabled_health() {
         (2, "fixture", true, 3),
         (16, "fixture", true, 6),
         (255, "wrong", true, 2),
+        (255, "fixture", true, 6),
     ] {
         let (socket, server) = pair();
         let mut client = connect(Arc::clone(&cfg), socket);
@@ -111,6 +112,15 @@ fn control_checks_header_before_body_and_calls_only_enabled_health() {
             );
             if status == 0 {
                 assert_eq!(&response[12..], br#"{"ok":true}"#);
+            } else {
+                let expected = match (op, status) {
+                    (1, 3) => "health disabled",
+                    (2, 3) => "audio disabled",
+                    (16, 6) => "input requires its separate listener",
+                    _ => "health authentication/protocol rejected",
+                };
+                let obj: Value = serde_json::from_slice(&response[12..]).unwrap();
+                assert_eq!(obj["message"], expected);
             }
             task.join().unwrap();
         });
@@ -294,7 +304,10 @@ fn a_revoked_permit_cannot_return_a_health_snapshot() {
         let mut response = Vec::new();
         client.read_to_end(&mut response).unwrap();
         assert_eq!(response[6], Status::Auth as u8);
-        assert_eq!(&response[12..], b"{}");
+        assert_eq!(
+            &response[12..],
+            br#"{"message":"health authentication/protocol rejected"}"#
+        );
     });
 }
 
