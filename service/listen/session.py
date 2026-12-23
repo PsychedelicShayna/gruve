@@ -23,7 +23,7 @@ from typing import Any, Iterator
 from . import routes as route_lib
 from ...core.files import save
 from ...core.paths import OLD_LISTENER, listener_options, listener_socket, python_path
-from ...core.process import detach, installed, processor_time, refuse_in_test
+from ...core.process import Started, detach, installed, processor_time, refuse_in_test, remember
 from ...hear.stuck import Watch
 
 
@@ -91,28 +91,19 @@ def load_toml_or_empty(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
+def read_process(path: Path) -> Started | None:
+    """The process in this file, if it still runs. A leftover file can name another program's number by now."""
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def read_pid(path: Path) -> int:
-    try:
-        return int(path.read_text(encoding="utf-8").strip())
+        pid, born = map(int, path.read_text(encoding="utf-8").split())
+        process = Started(pid, born)
     except (FileNotFoundError, ValueError):
-        return 0
+        return None
+    return process if process.alive() else None
 
 
-def write_pid(path: Path, pid: int) -> None:
+def write_process(path: Path, process: Started) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"{pid}\n", encoding="utf-8")
+    path.write_text(f"{process.pid} {process.born}\n", encoding="utf-8")
 
 
 def state_path(config: dict[str, Any]) -> Path:
@@ -180,33 +171,31 @@ def play_sound(config: dict[str, Any], name: str) -> None:
     detach(argv)
 
 
-def stop_process(pid: int, *, timeout: float = 3.0, listener: bool = False) -> bool:
+def stop_process(process: Started, *, timeout: float = 3.0, listener: bool = False) -> bool:
     """Ask it to end, and kill it after `timeout` seconds; says whether it ended by itself.
 
     A `listener` may take as long as it makes progress instead (hear/stuck.py).
     """
-    if not pid_alive(pid):
+    if not process.alive():
         return True
     try:
-        os.killpg(pid, signal.SIGTERM)
+        process.send_group(signal.SIGTERM)
     except ProcessLookupError:
         return True
-    except PermissionError:
-        os.kill(pid, signal.SIGTERM)
     except OSError:
-        os.kill(pid, signal.SIGTERM)
+        process.send(signal.SIGTERM)
     watch, deadline = Watch(), time.monotonic() + timeout
-    while pid_alive(pid):
-        if watch.stuck(processor_time(pid)) if listener else time.monotonic() >= deadline:
+    while process.alive():
+        if watch.stuck(processor_time(process.pid)) if listener else time.monotonic() >= deadline:
             break
         time.sleep(0.05)
     else:
         return True
     try:
-        os.killpg(pid, signal.SIGKILL)
+        process.send_group(signal.SIGKILL)
     except OSError:
         try:
-            os.kill(pid, signal.SIGKILL)
+            process.send(signal.SIGKILL)
         except OSError:
             pass
     return False
@@ -223,7 +212,7 @@ def stop_child(proc: subprocess.Popen[str] | None, *, group: bool = False) -> No
     def send(number: int) -> bool:
         """Says whether anything is left to receive it."""
         try:
-            os.killpg(proc.pid, number) if group else proc.send_signal(number)
+            proc.started.send_group(number) if group else proc.send_signal(number)
         except ProcessLookupError:
             return False
         return proc.returncode is None or group
@@ -289,14 +278,9 @@ def daemon_paths(config: dict[str, Any]) -> tuple[Path, Path]:
     )
 
 
-def running(config: dict[str, Any]) -> tuple[int, int]:
+def running(config: dict[str, Any]) -> tuple[Started | None, Started | None]:
     daemon_pid_file, route_pid_file = daemon_paths(config)
-    daemon_pid = read_pid(daemon_pid_file)
-    route_pid = read_pid(route_pid_file)
-    return (
-        daemon_pid if pid_alive(daemon_pid) else 0,
-        route_pid if pid_alive(route_pid) else 0,
-    )
+    return read_process(daemon_pid_file), read_process(route_pid_file)
 
 
 START_CHECK = 0.3  # seconds
@@ -309,11 +293,11 @@ def start(config: dict[str, Any]) -> int:
 
 
 def start_now(config: dict[str, Any]) -> int:
-    daemon_pid, route_pid = running(config)
-    if daemon_pid:
-        print(f"the listener is already running pid={daemon_pid}")
+    daemon_process, route_process = running(config)
+    if daemon_process:
+        print(f"the listener is already running pid={daemon_process.pid}")
         return 0
-    if route_pid and finishing(config):  # The route still has the last words to handle.
+    if route_process and finishing(config):  # The route still has the last words to handle.
         print(FINISHING)
         return 0
 
@@ -329,15 +313,15 @@ def start_now(config: dict[str, Any]) -> int:
     route_log.parent.mkdir(parents=True, exist_ok=True)
     daemon_log.parent.mkdir(parents=True, exist_ok=True)
 
-    if route_pid:
-        stop_process(route_pid)
+    if route_process:
+        stop_process(route_process)
 
     route_cmd = route_lib.route_command(route, preset, socket_path)
     env = dict(os.environ)
     env["GRUVE_LISTENER_HOME"] = str(route_lib.data_dir())
     env["PYTHONPATH"] = python_path()  # Our own routes are modules of this package.
     with route_log.open("a", encoding="utf-8") as log:
-        route_proc = subprocess.Popen(
+        route_proc = remember(subprocess.Popen(
             route_cmd,
             stdin=subprocess.DEVNULL,
             stdout=log,
@@ -345,14 +329,14 @@ def start_now(config: dict[str, Any]) -> int:
             text=True,
             start_new_session=True,
             env=env,
-        )
+        ))
 
     daemon_pid_file, route_pid_file = daemon_paths(config)
     state = {"daemon_pid": 0, "route_pid": route_proc.pid, "muted": False, "route": route.route_id,
              "preset": preset, "socket": str(socket_path)}
     daemon_proc: subprocess.Popen[str] | None = None
     try:  # Each is written down at once: if this command is ended, a stop can still find them.
-        write_pid(route_pid_file, route_proc.pid)
+        write_process(route_pid_file, route_proc.started)
         write_state(config, state)
         try:
             wait_for_socket(socket_path, route_proc, float(daemon.get("startup_timeout") or 8.0))
@@ -369,7 +353,7 @@ def start_now(config: dict[str, Any]) -> int:
             str(daemon.get("format") or "jsonl"),
         ]
         with daemon_log.open("a", encoding="utf-8") as log:
-            daemon_proc = subprocess.Popen(
+            daemon_proc = remember(subprocess.Popen(
                 daemon_cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
@@ -377,8 +361,8 @@ def start_now(config: dict[str, Any]) -> int:
                 text=True,
                 start_new_session=True,
                 env=env,
-            )
-        write_pid(daemon_pid_file, daemon_proc.pid)
+            ))
+        write_process(daemon_pid_file, daemon_proc.started)
         write_state(config, {**state, "daemon_pid": daemon_proc.pid})
         try:  # Wrong settings end it at once. A missing microphone shows only after the models have loaded.
             daemon_proc.wait(START_CHECK)
@@ -422,9 +406,9 @@ def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False, r
 
 def stop_now(config: dict[str, Any], sound: bool, pressed: bool, restart: int) -> bool:
     with changing(config):  # A listener that is being started right now is stopped too.
-        daemon_pid, route_pid = running(config)
+        daemon_process, route_process = running(config)
         state = read_state(config)
-        again = pressed_again(config, state) if pressed and (daemon_pid or route_pid) else False
+        again = pressed_again(config, state) if pressed and (daemon_process or route_process) else False
         if again:
             # Like the dictation controller's cancel: nothing more is delivered. A command that is
             # still waiting sees from the state that it has nothing left to do.
@@ -436,22 +420,22 @@ def stop_now(config: dict[str, Any], sound: bool, pressed: bool, restart: int) -
     def replaced() -> bool:
         return read_state(config).get("daemon_pid") != ours
 
-    if pressed and not again and (daemon_pid or route_pid):
+    if pressed and not again and (daemon_process or route_process):
         print(FINISHING, flush=True)
     if again is None:
         return False
     if again:
-        for pid in filter(None, (daemon_pid, route_pid)):
-            stop_process(pid, timeout=0)
+        for process in filter(None, (daemon_process, route_process)):
+            stop_process(process, timeout=0)
         eprint("the listener was ended before it had finished; the end may be missing")
     else:
-        if daemon_pid and not stop_process(daemon_pid, listener=True):
+        if daemon_process and not stop_process(daemon_process, listener=True):
             if not replaced():
                 eprint("the listener did not finish and was ended; the last words may be missing")
-        if route_pid and not replaced():
-            if not finish_route(socket, ROUTE_LIMIT) and pid_alive(route_pid):
+        if route_process and not replaced():
+            if not finish_route(socket, ROUTE_LIMIT) and route_process.alive():
                 eprint("the route did not finish and was ended; the last words may be missing")
-            stop_process(route_pid)
+            stop_process(route_process)
     with changing(config):
         if replaced():  # The files belong to another command or a new session by now.
             print("another command has stopped the listener")
@@ -459,9 +443,9 @@ def stop_now(config: dict[str, Any], sound: bool, pressed: bool, restart: int) -
         if socket.name:
             socket.unlink(missing_ok=True)
         forget(config, restart=read_state(config).get("restart", 0))
-    if sound and (daemon_pid or route_pid):
+    if sound and (daemon_process or route_process):
         play_sound(config, "stop")
-    print("stopped the listener" if daemon_pid or route_pid else "the listener is not running")
+    print("stopped the listener" if daemon_process or route_process else "the listener is not running")
     return True
 
 
@@ -474,22 +458,22 @@ def toggle(config: dict[str, Any]) -> int:
 
 
 def toggle_now(config: dict[str, Any]) -> int:
-    daemon_pid, _ = running(config)
-    if not daemon_pid:
+    daemon_process, _ = running(config)
+    if not daemon_process:
         return start_now(config)
     state = read_state(config)
     muted = not bool(state.get("muted", False))
-    os.kill(daemon_pid, signal.SIGUSR1)
-    state["daemon_pid"] = daemon_pid
+    daemon_process.send(signal.SIGUSR1)
+    state["daemon_pid"] = daemon_process.pid
     state["muted"] = muted
     write_state(config, state)
     play_sound(config, "stop" if muted else "start")
-    print(f"listener {'muted' if muted else 'unmuted'} pid={daemon_pid}")
+    print(f"listener {'muted' if muted else 'unmuted'} pid={daemon_process.pid}")
     return 0
 
 
 def status(config: dict[str, Any]) -> int:
-    daemon_pid, route_pid = running(config)
+    daemon_process, route_process = running(config)
     state = read_state(config)
     route_text = "unknown"
     try:
@@ -497,11 +481,11 @@ def status(config: dict[str, Any]) -> int:
         route_text = f"{route.route_id}:{preset}"
     except Exception:
         pass
-    print(f"daemon: {'running pid=' + str(daemon_pid) if daemon_pid else 'stopped'}")
-    if (daemon_pid or route_pid) and "stop_pressed" in state:
+    print(f"daemon: {'running pid=' + str(daemon_process.pid) if daemon_process else 'stopped'}")
+    if (daemon_process or route_process) and "stop_pressed" in state:
         print(FINISHING)
-    print(f"route: {'running pid=' + str(route_pid) if route_pid else 'stopped'}")
-    print(f"muted: {bool(state.get('muted', False)) if daemon_pid else False}")
+    print(f"route: {'running pid=' + str(route_process.pid) if route_process else 'stopped'}")
+    print(f"muted: {bool(state.get('muted', False)) if daemon_process else False}")
     print(f"active-route: {route_text}")
     return 0
 

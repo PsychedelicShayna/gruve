@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from . import routes, session
+from ...core.process import Started, remember
 from ...hear import stuck
 
 
@@ -67,7 +68,7 @@ class StopTests(unittest.TestCase):
             try:
                 while not (base / 'ready').exists() and listener.returncode is None:
                     time.sleep(.01)
-                (base / 'listener.pid').write_text(str(listener.pid))
+                session.write_process(base / 'listener.pid', Started(listener.pid))
                 config = {'daemon': {'pid_file': f'{base}/listener.pid', 'route_pid_file': f'{base}/route.pid',
                                      'state_file': f'{base}/state.toml', 'socket': f'{base}/socket'}}
                 started = time.monotonic()
@@ -123,7 +124,7 @@ class RouteStopTests(unittest.TestCase):
                 with socket.socket(socket.AF_UNIX) as listener:
                     listener.connect(str(base / 'socket'))
                     listener.sendall(b'one\ntwo\n')
-                (base / 'route.pid').write_text(str(route.pid))
+                session.write_process(base / 'route.pid', Started(route.pid))
                 config = {'daemon': {'pid_file': f'{base}/listener.pid', 'route_pid_file': f'{base}/route.pid',
                                      'state_file': f'{base}/state.toml', 'socket': f'{base}/socket'}}
                 started = time.monotonic()
@@ -214,8 +215,8 @@ class SecondStopTests(unittest.TestCase):
             session.wait_for_socket(base / 'socket', route, 10)
             while not (base / 'ready').exists() and listener.returncode is None:
                 time.sleep(.01)
-            (base / 'listener.pid').write_text(str(listener.pid))
-            (base / 'route.pid').write_text(str(route.pid))
+            session.write_process(base / 'listener.pid', Started(listener.pid))
+            session.write_process(base / 'route.pid', Started(route.pid))
             config = {'daemon': {'pid_file': f'{base}/listener.pid', 'route_pid_file': f'{base}/route.pid',
                                  'state_file': f'{base}/state.toml', 'socket': f'{base}/socket'}}
             session.write_state(config, {'daemon_pid': listener.pid, 'route_pid': route.pid, 'muted': False})
@@ -342,7 +343,7 @@ class SessionTests(unittest.TestCase):
                     time.sleep(.005)
                 start.terminate()
             self.assertEqual(start.returncode, -15)
-            pids = [int((base / name).read_text()) for name in ('listener.pid', 'route.pid')]
+            pids = [int((base / name).read_text().split()[0]) for name in ('listener.pid', 'route.pid')]
             self.assertTrue(all(map(alive, pids)))
             session.main(['--stop'])
             self.assertFalse(any(map(alive, pids)))
@@ -356,7 +357,7 @@ class SessionTests(unittest.TestCase):
             self.addCleanup(route.kill)
             config = {'daemon': {'pid_file': f'{directory}/listener.pid', 'route_pid_file': f'{directory}/route.pid',
                                  'state_file': f'{directory}/state.toml', 'binary': shutil.which('false'), 'source': 'stdin'}}
-            session.write_pid(Path(directory) / 'route.pid', route.pid)
+            session.write_process(Path(directory) / 'route.pid', Started(route.pid))
             session.write_state(config, {'daemon_pid': 1, 'route_pid': route.pid})
             try:
                 with session.locked(config, '.finishing', fcntl.LOCK_SH):  # As a stop or restart does.
@@ -397,7 +398,7 @@ class SessionTests(unittest.TestCase):
                 with subprocess.Popen([sys.executable, '-c', script, helper], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       text=True, start_new_session=True) as route:
                     pid = int(route.stdout.readline())
-                    session.stop_child(route, group=True)
+                    session.stop_child(remember(route), group=True)
                     self.assertIsNotNone(route.returncode)
                     deadline = time.monotonic() + 1
                     while alive(pid) and time.monotonic() < deadline:

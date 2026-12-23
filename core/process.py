@@ -11,6 +11,57 @@ from pathlib import Path
 RECORDERS = ('arecord', 'pw-record')
 
 
+def birth(pid):
+    """When a process started, in clock ticks since the computer did; None if there is none."""
+    try:
+        return int(Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[19])
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
+class Started:
+    """A process that we started. Only this may send a signal to a process number.
+
+    The number alone is not safe. 0, 1 and negative ones mean many processes at once, up to all
+    of this user's, and a mock counts as 1. An old number can belong to another program by now.
+    """
+    def __init__(self, pid, born=None):
+        if type(pid) is not int or pid <= 1:
+            raise ValueError(f'not the number of a process that we started: {pid!r}')
+        self.pid = pid
+        self.born = birth(pid) if born is None else born
+
+    def alive(self):
+        """Also true for one that has ended but was not waited for."""
+        return self.born is not None and birth(self.pid) == self.born
+
+    def send(self, number):
+        if self.pid == os.getpid():
+            raise ValueError('refusing to signal this process itself')
+        process = os.pidfd_open(self.pid)  # From here on the number cannot change its meaning.
+        try:
+            if not self.alive():
+                raise ProcessLookupError(f'process {self.pid} has ended')
+            signal.pidfd_send_signal(process, number)
+        finally:
+            os.close(process)
+
+    def send_group(self, number):
+        """To everything in the group that it leads, which can outlive it."""
+        if self.pid == os.getpgrp():
+            raise ValueError('refusing to signal our own process group')
+        # While the group exists, the system gives its number to no new process.
+        if birth(self.pid) not in (None, self.born):
+            raise ProcessLookupError(f'process {self.pid} has ended')
+        os.killpg(self.pid, number)
+
+
+def remember(process):
+    """Note which process this is, right after starting it: `process.started` can then signal it."""
+    process.started = Started(process.pid)
+    return process
+
+
 def refuse_in_test(*command, source=''):
     """While GRUVE_TEST is set, refuse the microphone and what this user has installed, by path or by name.
 
@@ -46,13 +97,13 @@ def argv(value):
 
 async def run(command, text, timeout=60, cwd=None):
     import asyncio  # Not above: loading it takes about 20 ms, and every key press starts a command that needs none of it.
-    proc = await asyncio.create_subprocess_exec(*argv(command), stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True, cwd=cwd)
+    proc = remember(await asyncio.create_subprocess_exec(*argv(command), stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True, cwd=cwd))
     try:
         out, err = await asyncio.wait_for(proc.communicate(text.encode()), timeout)
     except BaseException as exc:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            proc.started.send_group(signal.SIGKILL)
         except ProcessLookupError:
             pass
         await proc.wait()
