@@ -2,11 +2,13 @@
 import importlib
 import os
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from . import routes
+from ...shape.styles.rewrite import STYLES
 
 
 class RouteTests(unittest.TestCase):
@@ -25,6 +27,13 @@ class RouteTests(unittest.TestCase):
                 _, _, _, module, *arguments = routes.route_command(choice.route, choice.preset, self.home / 'socket')
                 parsed = importlib.import_module(module).parse_args(arguments)
                 self.assertTrue(parsed.forever)  # Else the check whether it is ready would use it up.
+
+    def test_the_rewriting_presets_name_styles_that_exist(self):
+        styles = tomllib.loads(STYLES.read_text())
+        for preset, values in routes.route_from_config(routes.BUILT_IN / 'rewrite.toml').presets.items():
+            with self.subTest(preset):
+                self.assertIn(values['style'], styles['styles'])
+                self.assertIn(values.get('profile', styles['defaults']['profile']), styles['profiles'])
 
     def test_an_installed_route_replaces_one_of_ours_and_can_be_chosen(self):
         own = self.home / 'routes/dictation'

@@ -30,6 +30,13 @@ gruve listen route --set dictation:paste    # a route and one of its presets
 | Route | What it does with a phrase |
 |---|---|
 | `dictation` | Pastes or types it. A phrase that ends with "enter", "submit" or "send" also presses Return. |
+| `rewrite` | Has a model at xAI clean it up or rewrite it in a [style](../shape/styles/styles.toml), then pastes it. |
+
+`rewrite` sends the text to xAI. It uses the key in `XAI_API_KEY`, or otherwise the sign-in that is described in [dictation.md](dictation.md). It needs the Python package `requests`. To try a style without the listener:
+
+```sh
+PYTHONPATH=core/python python3 -m gruve.shape.styles.rewrite --style narikiri --text 'I walk in and wave hello'
+```
 
 A route is a TOML file in `service/listen/routes/`. It names the Python module that receives the phrases, its arguments, and presets that change some of them. The module gets `--socket` and reads the phrases with `hear/phrases.py`.
 
