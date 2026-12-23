@@ -163,14 +163,16 @@ impl<S: Surface> Show<S> {
         if frame.panel.opacity <= 0.0 {
             self.surface.hide()?;
             self.shown = None;
-        } else if self.shown.as_ref() != Some(&frame) {
+        } else {
             let is_new = self.shown.is_none() || self.lines_shown != self.view.lines_begun();
             if is_new {
                 self.lines_shown = self.view.lines_begun();
                 self.surface.follow_focus()?;
             }
-            self.surface.draw(&frame)?;
-            self.shown = Some(frame);
+            if is_new || self.shown.as_ref() != Some(&frame) {
+                self.surface.draw(&frame)?;
+                self.shown = Some(frame);
+            }
         }
 
         let next = self.view.next_change(now);
