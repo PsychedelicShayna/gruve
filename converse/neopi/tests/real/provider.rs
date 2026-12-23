@@ -120,14 +120,13 @@ pub fn launch(folder: &Path, port: u16, transport: &str, retry: bool) -> Launch 
     let wishes = format!("retry:\n  enabled: {retry}\n  maxRetries: 9\ndev:\n  autoqa: true\n");
     fs::write(settings.join("config.yml"), wishes).unwrap();
 
-    let neopi = std::env::var("NEOPI").expect("NEOPI names the program");
+    // The variables would lead NeoPi to the settings and folders of whoever runs the tests.
+    let script = r#"#!/bin/sh
+unset PI_CONFIG_FILES OMP_PROFILE PI_PROFILE XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+export HOME="${0%/*}" PI_CODING_AGENT_DIR="${0%/*}/agent"
+exec "${NEOPI:?names the program}" "$@"
+"#;
     let program = folder.join("neopi.sh");
-    let script = format!(
-        "#!/bin/sh\nunset PI_CONFIG_FILES OMP_PROFILE PI_PROFILE\n\
-         export HOME='{}' PI_CODING_AGENT_DIR='{}'\nexec {neopi} \"$@\"\n",
-        folder.display(),
-        settings.display()
-    );
     fs::write(&program, script).unwrap();
     fs::set_permissions(&program, Permissions::from_mode(0o700)).unwrap();
 
