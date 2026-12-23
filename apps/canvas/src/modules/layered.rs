@@ -7,11 +7,72 @@ pub enum Flow {
     Down,
 }
 
+/// Room kept free where a link passes a rank on its way to a later one.
+const LANE: f32 = 26.0;
+
 /// Returns the centre of every box. `edges` hold indices into `sizes`.
 pub fn layout(sizes: &[[f32; 2]], edges: &[(usize, usize)], flow: Flow, gap: [f32; 2]) -> Vec<[f32; 2]> {
-    // Work as if the flow were rightwards; `along` is the direction of flow and `across` is the other one.
+    let boxes = sizes.len();
+    let mut ranks = rank(boxes, edges);
+    // A link that skips ranks gets an invisible box in each of them, so that it does not run behind a visible one.
+    let (mut sizes, mut steps) = (sizes.to_vec(), Vec::new());
+    for &(a, b) in edges {
+        let (first, last) = if ranks[a] <= ranks[b] { (a, b) } else { (b, a) };
+        let mut from = first;
+        for rank in ranks[first] + 1..ranks[last] {
+            sizes.push(if flow == Flow::Right { [0.0, LANE] } else { [LANE, 0.0] });
+            ranks.push(rank);
+            steps.push((from, sizes.len() - 1));
+            from = sizes.len() - 1;
+        }
+        steps.push((from, last));
+    }
+    let mut centers = place(&sizes, &steps, &ranks, flow, gap);
+    centers.truncate(boxes);
+    centers
+}
+
+/// Folds a layout that is too long into lines that run to and fro, so that the next step is never far away. The lines are
+/// rows if the flow is to the right and columns if it is down. A line takes as many ranks as fit in `length`, so a chain
+/// that grows keeps its lines. `gap` is the room between ranks, between boxes in a rank, and between lines.
+/// Returns nothing if everything fits in one line.
+pub fn fold(
+    sizes: &[[f32; 2]],
+    edges: &[(usize, usize)],
+    flow: Flow,
+    length: f32,
+    gap: [f32; 3],
+) -> Option<Vec<[f32; 2]>> {
     let (along, across) = if flow == Flow::Right { (0, 1) } else { (1, 0) };
     let ranks = rank(sizes.len(), edges);
+    let longest = sizes.iter().map(|s| s[along]).fold(0.0, f32::max);
+    let places = ((length + gap[0]) / (longest + gap[0])) as usize;
+    let count = ranks.iter().max().map_or(0, |r| r + 1);
+    if places < 2 || count <= places {
+        return None;
+    }
+    // Links that skip ranks may cross lines, so they get no lane and no say.
+    let near: Vec<_> = edges.iter().copied().filter(|&(a, b)| ranks[a].abs_diff(ranks[b]) == 1).collect();
+    let mut centers = place(sizes, &near, &ranks, flow, [gap[0], gap[1]]);
+    let mut start = 0.0;
+    for line in 0..count.div_ceil(places) {
+        let boxes: Vec<usize> = (0..sizes.len()).filter(|&n| ranks[n] / places == line).collect();
+        let first = boxes.iter().map(|&n| centers[n][across] - sizes[n][across] / 2.0).fold(f32::MAX, f32::min);
+        let last = boxes.iter().map(|&n| centers[n][across] + sizes[n][across] / 2.0).fold(f32::MIN, f32::max);
+        for node in boxes {
+            let step = ranks[node] % places;
+            let place = if line % 2 == 0 { step } else { places - 1 - step };
+            centers[node][along] = place as f32 * (longest + gap[0]) + longest / 2.0;
+            centers[node][across] += start - first;
+        }
+        start += last - first + gap[2];
+    }
+    Some(centers)
+}
+
+fn place(sizes: &[[f32; 2]], edges: &[(usize, usize)], ranks: &[usize], flow: Flow, gap: [f32; 2]) -> Vec<[f32; 2]> {
+    // Work as if the flow were rightwards; `along` is the direction of flow and `across` is the other one.
+    let (along, across) = if flow == Flow::Right { (0, 1) } else { (1, 0) };
     let mut columns: Vec<Vec<usize>> = vec![Vec::new(); ranks.iter().max().map_or(0, |r| r + 1)];
     for (node, &rank) in ranks.iter().enumerate() {
         columns[rank].push(node);
@@ -34,10 +95,12 @@ pub fn layout(sizes: &[[f32; 2]], edges: &[(usize, usize)], flow: Flow, gap: [f3
     let order: Vec<usize> = (0..columns.len()).chain((0..columns.len()).rev()).collect();
     for &column in order.iter().cycle().take(order.len() * 3) {
         for &node in &columns[column] {
-            let near: Vec<f32> =
-                neighbours(node, edges).filter(|&n| ranks[n] != column).map(|n| centers[n][across]).collect();
-            if !near.is_empty() {
-                centers[node][across] = near.iter().sum::<f32>() / near.len() as f32;
+            // Lanes pull harder than boxes, which keeps the links in them straight.
+            let weight = |n: usize| if sizes[n][along] == 0.0 || sizes[node][along] == 0.0 { 8.0 } else { 1.0 };
+            let near = neighbours(node, edges).filter(|&n| ranks[n] != column).map(|n| (centers[n][across], weight(n)));
+            let (sum, weights) = near.fold((0.0, 0.0), |(sum, weights), (at, w)| (sum + at * w, weights + w));
+            if weights > 0.0 {
+                centers[node][across] = sum / weights;
             }
         }
         spread(&columns[column], sizes, &mut centers, across, gap[1]);
@@ -161,6 +224,34 @@ mod tests {
         let down = boxes(4, &edges, Flow::Down);
         assert!(edges.iter().all(|&(a, b)| down[a].bottom() < down[b].y));
         assert_apart(&down);
+    }
+
+    #[test]
+    fn a_link_that_skips_a_rank_has_a_free_way() {
+        // 0-1-2, and 0-2 passes the rank of 1.
+        let placed = boxes(3, &[(0, 1), (1, 2), (0, 2)], Flow::Right);
+        let halfway = (placed[0].center()[1] + placed[2].center()[1]) / 2.0;
+        assert!(halfway < placed[1].y || halfway > placed[1].bottom(), "{placed:?}");
+    }
+
+    #[test]
+    fn a_long_chain_folds_to_and_fro_and_keeps_its_lines_as_it_grows() {
+        let fold = |count: usize| {
+            let edges: Vec<_> = (1..count).map(|n| (n - 1, n)).collect();
+            super::fold(&vec![SIZE; count], &edges, Flow::Right, 800.0, [80.0, 30.0, 60.0])
+        };
+        assert_eq!(fold(3), None);
+        let placed = fold(8).unwrap();
+        // Three in a row, then straight down, then back.
+        assert_eq!(placed[2][0], placed[3][0]);
+        assert_eq!(placed[0][0], placed[5][0]);
+        assert!(placed[4][0] < placed[3][0] && placed[6][1] > placed[5][1] && placed[7][0] > placed[6][0]);
+        assert_eq!(fold(9).unwrap()[..8], placed[..]);
+        // A branch and a link back to the start do not stop it.
+        let edges = [(0, 1), (1, 2), (2, 3), (3, 4), (1, 5), (4, 0)];
+        let placed = super::fold(&[SIZE; 6], &edges, Flow::Right, 800.0, [80.0, 30.0, 60.0]).unwrap();
+        assert!(placed[3][1] > placed[2][1] && placed[4][0] < placed[3][0]);
+        assert_apart(&placed.into_iter().map(|c| Rect::centered(c, SIZE)).collect::<Vec<_>>());
     }
 
     #[test]

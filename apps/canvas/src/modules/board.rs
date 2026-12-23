@@ -19,8 +19,8 @@ const LEADING: f32 = 1.4;
 
 const PAD: f32 = 20.0;
 const GAP: f32 = 44.0;
-/// The room a usual window has for content at natural size.
-const SCREEN: [f32; 2] = [1350.0, 780.0];
+/// The room a usual window has for content at natural size, above the conversation.
+const SCREEN: [f32; 2] = [1350.0, 600.0];
 /// Room between a group's border and its members, and above them for its title.
 const GROUP_PAD: f32 = 28.0;
 const GROUP_TITLE: f32 = 30.0;
@@ -51,7 +51,7 @@ const KINDS: &[Kind] = &[
         fields: &[
             Field::new("from", Type::Ref).required(),
             Field::new("to", Type::Ref).required(),
-            Field::new("label", Type::Text),
+            Field::new("label", Type::Text).about("a word or two, only if the line does not explain itself"),
             Field::new("line", Type::Choice(&["solid", "dashed"])),
             Field::new("arrow", Type::Choice(&["end", "both", "none"])),
             COLOR,
@@ -85,7 +85,8 @@ impl Module for Board {
     }
 
     fn guide(&self) -> &'static str {
-        "Leave out `at`: linked things are arranged along their links and the rest is fitted in. Links and groups may name \
+        "Leave out `at` and `flow` unless the person asks for a place or a direction: linked things are arranged along their \
+         links so that everything stays readable, and the rest is fitted in. Links and groups may name \
          things from the same batch. `tidy` arranges everything again.\n\
          Example: [{\"op\":\"open\",\"surface\":\"signup\",\"module\":\"board\",\"title\":\"Sign-up\"},\
          {\"kind\":\"card\",\"id\":\"form\",\"title\":\"Form\",\"text\":\"Email only\",\"color\":\"sky\"},\
@@ -117,9 +118,16 @@ impl Module for Board {
         let mut nodes: Vec<Node> = Vec::new();
         nodes.extend(of_kind("group").filter_map(|t| Some(group(t, area_of(&t.id)?))));
         let flow = flow(surface).unwrap_or(Flow::Right);
-        nodes.extend(
-            of_kind("link").filter_map(|t| Some(link(t, area_of(t.text("from"))?, area_of(t.text("to"))?, flow))),
-        );
+        nodes.extend(of_kind("link").filter_map(|t| {
+            let ends = [t.text("from"), t.text("to")];
+            // Of two links that join the same things there and back, the later one makes way for the other.
+            let twin = of_kind("link")
+                .take_while(|other| other.id != t.id)
+                .any(|other| [other.text("to"), other.text("from")] == ends);
+            let others = areas.iter().filter(|(t, _)| is_box(t) && !ends.contains(&t.id.as_str()));
+            let others: Vec<Rect> = others.map(|(_, r)| *r).collect();
+            Some(link(t, route(area_of(ends[0])?, area_of(ends[1])?, flow, &others, twin)))
+        }));
         nodes.extend(areas.iter().filter(|(t, _)| is_box(t)).map(|(t, r)| boxed(t, *r)));
         let bounds = Rect::around(areas.iter().map(|(_, r)| *r)).unwrap_or_default();
         Scene { bounds, dots: true, nodes }
@@ -177,7 +185,8 @@ fn flow(surface: &Surface) -> Option<Flow> {
         Some(_) => return Some(Flow::Right),
         None => {}
     }
-    let center = |id: &str| surface.thing(id)?.pos;
+    // Notes hang beside the flow, so they have no say in it.
+    let center = |id: &str| surface.thing(id).filter(|t| t.kind != "note")?.pos;
     let spans = surface
         .things
         .iter()
@@ -214,6 +223,20 @@ fn beside(anchor: Rect, size: [f32; 2], [dx, dy]: [f32; 2], gap: f32) -> Rect {
     Rect::centered([x + dx * ((anchor.w + size[0]) / 2.0 + gap), y + dy * ((anchor.h + size[1]) / 2.0 + gap)], size)
 }
 
+/// The area to stay clear of when `new` goes beside `id` in this direction: the thing itself, extended to the far side of
+/// the group around it. Things in the same group can be direct neighbours.
+fn edge(surface: &Surface, id: &str, new: &str, direction: [f32; 2]) -> Option<Rect> {
+    let own = area(surface, surface.thing(id)?)?;
+    let holds = |t: &&Thing, id: &str| t.list("of").any(|member| member == id);
+    let group = surface.things.iter().find(|t| holds(t, id) && !holds(t, new));
+    let whole = group.and_then(|g| area(surface, g)).unwrap_or(own);
+    Some(if direction[0] == 0.0 {
+        Rect::new(own.x, whole.y, own.w, whole.h)
+    } else {
+        Rect::new(whole.x, own.y, whole.w, own.h)
+    })
+}
+
 /// Gives things the place that was asked for in `at`.
 fn settle_asked(surface: &mut Surface) {
     // A place may refer to a thing that is itself waiting for its place, so repeat while that helps.
@@ -233,7 +256,8 @@ fn settle_asked(surface: &mut Surface) {
             Some(Place::Point(point)) => point,
             Some(Place::Beside(id, direction)) => {
                 let across = if direction[0] == 0.0 { [1.0, 0.0] } else { [0.0, 1.0] };
-                slide(beside(around(&id), size, direction, GAP), across, &taken(surface, &thing.id)).center()
+                let anchor = edge(surface, &id, &thing.id, direction).unwrap_or_default();
+                slide(beside(anchor, size, direction, GAP), across, &taken(surface, &thing.id)).center()
             }
             Some(Place::Between(a, b)) => {
                 let ([ax, ay], [bx, by]) = (around(&a).center(), around(&b).center());
@@ -255,93 +279,101 @@ fn settle_new(surface: &mut Surface) {
         .filter(|t| t.kind == "link")
         .map(|t| (t.text("from").to_owned(), t.text("to").to_owned()))
         .collect();
-    let known_flow = flow(surface);
-    let flow = known_flow.unwrap_or(Flow::Right);
+    let waiting = surface.things.iter().filter(|t| is_box(t) && t.pos.is_none()).map(|t| t.id.clone());
+    let (remarks, mut waiting): (Vec<_>, Vec<_>) = waiting.partition(|id| is_remark(surface, id, &links));
+    settle_linked(surface, &mut waiting, &links);
+    settle_block(surface, waiting, &links);
+    // Remarks come last, when what they are about has its place.
+    settle_linked(surface, &mut { remarks }, &links);
+}
 
-    // Next to what it is linked to, if that already has a place.
-    let onward = if flow == Flow::Right { [1.0, 0.0] } else { [0.0, 1.0] };
-    let mut waiting: Vec<String> =
-        surface.things.iter().filter(|t| is_box(t) && t.pos.is_none()).map(|t| t.id.clone()).collect();
+/// A note linked to something that is not a note is a remark about it, not a step in the flow.
+fn is_remark(surface: &Surface, id: &str, links: &[(String, String)]) -> bool {
+    let is_note = |id: &str| surface.thing(id).is_some_and(|t| t.kind == "note");
+    is_note(id) && links.iter().any(|(a, b)| (a == id && !is_note(b)) || (b == id && !is_note(a)))
+}
+
+/// Puts things next to what they are linked to, as far as that already has a place.
+fn settle_linked(surface: &mut Surface, waiting: &mut Vec<String>, links: &[(String, String)]) {
+    let flow = flow(surface).unwrap_or(Flow::Right);
+    let label = widest_label(surface);
+    let (onward, across) = if flow == Flow::Right { ([1.0, 0.0], [0.0, 1.0]) } else { ([0.0, 1.0], [1.0, 0.0]) };
     loop {
         let next = waiting.iter().enumerate().find_map(|(i, id)| {
-            // The other end counts with the group around it, unless both ends are in that group.
-            let placed = |other: &str| {
-                area(surface, surface.thing(other)?)?;
-                let holds = |t: &&Thing, id: &str| t.list("of").any(|member| member == id);
-                let group = surface.things.iter().find(|t| holds(t, other) && !holds(t, id));
-                area(surface, group.or(surface.thing(other))?)
-            };
+            let remark = is_remark(surface, id, links);
             links.iter().find_map(|(from, to)| {
-                if to == id {
-                    placed(from).map(|r| (i, r, onward))
+                let (other, direction) = if to == id {
+                    (from, onward_from(surface, from, links, flow).unwrap_or(onward))
                 } else if from == id {
-                    placed(to).map(|r| (i, r, onward.map(|d| -d)))
+                    (to, onward.map(|d| -d))
                 } else {
-                    None
-                }
+                    return None;
+                };
+                let beside = if remark { free_side(surface, other, id, [across, onward]) } else { direction };
+                Some((i, edge(surface, other, id, beside)?, beside, remark))
             })
         });
-        let Some((i, anchor, direction)) = next else { break };
+        let Some((i, anchor, direction, remark)) = next else { break };
         let id = waiting.remove(i);
         let size = measure(surface.thing(&id).expect("waiting things exist")).2;
-        let across = if flow == Flow::Right { [0.0, 1.0] } else { [1.0, 0.0] };
-        let rect = slide(beside(anchor, size, direction, between_ranks(flow)), across, &taken(surface, &id));
+        let along = if direction[0] == 0.0 { Flow::Down } else { Flow::Right };
+        let (gap, step) = match along {
+            Flow::Right if remark => (GAP, [0.0, 1.0]),
+            Flow::Down if remark => (GAP, [1.0, 0.0]),
+            Flow::Right => (between_ranks(along, label), [0.0, 1.0]),
+            Flow::Down => (between_ranks(along, label), [1.0, 0.0]),
+        };
+        let rect = slide(beside(anchor, size, direction, gap), step, &taken(surface, &id));
         place(surface, &id, rect.center());
     }
+}
+
+/// The first of these sides, or else of the opposite ones, where nothing stands between `id` and a new thing beside it.
+fn free_side(surface: &Surface, id: &str, new: &str, sides: [[f32; 2]; 2]) -> [f32; 2] {
+    let clear = |side: &[f32; 2]| {
+        let own = area(surface, surface.thing(id)?)?;
+        let there = beside(edge(surface, id, new, *side)?, measure(surface.thing(new)?).2, *side, GAP);
+        let way = Rect::around([own, there])?;
+        let others = surface.things.iter().filter(|t| is_box(t) && t.id != id && t.id != new);
+        Some(!others.filter_map(|t| area(surface, t)).any(|r| r.overlaps(&way)))
+    };
+    let all = [sides[0], sides[1], sides[0].map(|d| -d), sides[1].map(|d| -d)];
+    all.into_iter().find(|side| clear(side) == Some(true)).unwrap_or(sides[0])
+}
+
+/// The direction in which links run at this thing, going by the one that leads to it. It differs from the flow of the whole
+/// board in every second row of a folded chain, and in a group that is turned.
+fn onward_from(surface: &Surface, id: &str, links: &[(String, String)], flow: Flow) -> Option<[f32; 2]> {
+    let (before, _) = links.iter().find(|(from, to)| to == id && from != id)?;
+    let (a, b) = (area(surface, surface.thing(before)?)?, area(surface, surface.thing(id)?)?);
+    let sideways = (a.right() < b.x || b.right() < a.x).then_some([(b.x - a.x).signum(), 0.0]);
+    let vertical = (a.bottom() < b.y || b.bottom() < a.y).then_some([0.0, (b.y - a.y).signum()]);
+    if flow == Flow::Right { sideways.or(vertical) } else { vertical.or(sideways) }
+}
+
+/// Lays out what is connected to nothing that has a place yet, and puts it beside or below everything else.
+fn settle_block(surface: &mut Surface, waiting: Vec<String>, links: &[(String, String)]) {
     if waiting.is_empty() {
         return;
     }
-
-    // Everything else is laid out together as one block. A new group is laid out inside first, then placed whole.
-    let mut blocks: Vec<Vec<(String, Rect)>> = Vec::new();
-    let of_groups: Vec<Vec<String>> = surface
-        .things
-        .iter()
-        .filter(|t| t.kind == "group")
-        .map(|t| t.list("of").map(str::to_owned).collect())
-        .collect();
-    for group in of_groups {
-        let members: Vec<String> = group.into_iter().filter(|id| waiting.contains(id)).collect();
-        if !members.is_empty() {
-            waiting.retain(|id| !members.contains(id));
-            blocks.push(arrange(surface, &members, &links, flow));
+    // Everything runs to the right, unless turning the groups, the way between them, or both fits a screen at a clearly
+    // larger scale. A flow that is already there is followed.
+    let shapes = match flow(surface) {
+        Some(flow) => vec![(flow, flow), (if flow == Flow::Right { Flow::Down } else { Flow::Right }, flow)],
+        None => [Flow::Right, Flow::Down].into_iter().flat_map(|o| [(Flow::Right, o), (Flow::Down, o)]).collect(),
+    };
+    let mut best: Option<(f32, Vec<(String, Rect)>)> = None;
+    for (within, between) in shapes {
+        let boxes = compose(surface, &waiting, links, within, between);
+        let scale = scale(boxes.iter().map(|(_, r)| *r));
+        if best.as_ref().is_none_or(|(least, _)| scale > least * 1.1) {
+            best = Some((scale, boxes));
         }
     }
-    blocks.extend(waiting.iter().map(|id| arrange(surface, std::slice::from_ref(id), &links, flow)));
-
-    let grouped = |block: &[(String, Rect)]| surface.things.iter().any(|t| t.list("of").any(|id| id == block[0].0));
-    let frames: Vec<Rect> = blocks
-        .iter()
-        .map(|b| {
-            let around = Rect::around(b.iter().map(|(_, r)| *r)).unwrap_or_default();
-            if grouped(b) {
-                Rect::new(
-                    around.x - GROUP_PAD,
-                    around.y - GROUP_PAD - GROUP_TITLE,
-                    around.w + 2.0 * GROUP_PAD,
-                    around.h + 2.0 * GROUP_PAD + GROUP_TITLE,
-                )
-            } else {
-                around
-            }
-        })
-        .collect();
-    let block_of = |id: &str| blocks.iter().position(|b| b.iter().any(|(member, _)| member == id));
-    let edges: Vec<(usize, usize)> =
-        links.iter().filter_map(|(a, b)| Some((block_of(a)?, block_of(b)?))).filter(|(a, b)| a != b).collect();
-    let sizes: Vec<[f32; 2]> = frames.iter().map(|r| [r.w, r.h]).collect();
-    // Without a flow to follow, turn downwards only if that fits a screen at a clearly larger scale.
-    let scale = |flow| {
-        let centers = connected_then_loose(&sizes, &edges, flow);
-        let around = Rect::around(centers.iter().zip(&sizes).map(|(c, s)| Rect::centered(*c, *s))).unwrap_or_default();
-        (SCREEN[0] / around.w).min(SCREEN[1] / around.h).min(1.0)
-    };
-    let flow =
-        known_flow.unwrap_or(if scale(Flow::Down) > scale(Flow::Right) * 1.1 { Flow::Down } else { Flow::Right });
-    let centers = connected_then_loose(&sizes, &edges, flow);
+    let boxes = best.map(|(_, boxes)| boxes).unwrap_or_default();
 
     // The block goes below what is there, or to its right if that keeps the picture closer to the shape of a screen.
-    let outer = Rect::around(centers.iter().zip(&sizes).map(|(c, s)| Rect::centered(*c, *s))).unwrap_or_default();
+    let outer = Rect::around(boxes.iter().map(|(_, r)| *r)).unwrap_or_default();
     let present = Rect::around(surface.things.iter().filter_map(|t| area(surface, t)));
     let [dx, dy] = match present {
         None => [-outer.center()[0], -outer.center()[1]],
@@ -350,18 +382,69 @@ fn settle_new(surface: &mut Surface) {
         }
         Some(p) => [p.center()[0] - outer.center()[0], p.bottom() + GAP * 1.5 - outer.y],
     };
-    for ((block, frame), center) in blocks.iter().zip(&frames).zip(&centers) {
-        let from = frame.center();
-        for (id, rect) in block {
-            let [x, y] = rect.center();
-            place(surface, id, [x + center[0] - from[0] + dx, y + center[1] - from[1] + dy]);
-        }
+    for (id, rect) in boxes {
+        let [x, y] = rect.center();
+        place(surface, &id, [x + dx, y + dy]);
     }
 }
 
-/// Room for a link and its label. Labels are wide and low, so a downward flow needs less.
-fn between_ranks(flow: Flow) -> f32 {
-    if flow == Flow::Right { GAP * 2.0 } else { GAP * 1.3 }
+/// Arranges things that have no place yet: first inside each group, then the groups and what is in none.
+fn compose(
+    surface: &Surface,
+    waiting: &[String],
+    links: &[(String, String)],
+    within: Flow,
+    between: Flow,
+) -> Vec<(String, Rect)> {
+    let mut alone = waiting.to_vec();
+    let mut blocks: Vec<Vec<(String, Rect)>> = Vec::new();
+    let mut frames: Vec<Rect> = Vec::new();
+    for group in surface.things.iter().filter(|t| t.kind == "group") {
+        let (members, rest): (Vec<_>, Vec<_>) = alone.into_iter().partition(|id| group.list("of").any(|m| m == id));
+        alone = rest;
+        if !members.is_empty() {
+            let block = arrange(surface, &members, links, within);
+            let around = Rect::around(block.iter().map(|(_, r)| *r)).unwrap_or_default().grow(GROUP_PAD);
+            frames.push(Rect::new(around.x, around.y - GROUP_TITLE, around.w, around.h + GROUP_TITLE));
+            blocks.push(block);
+        }
+    }
+    for id in alone {
+        let block = arrange(surface, &[id], links, within);
+        frames.push(block[0].1);
+        blocks.push(block);
+    }
+    let block_of = |id: &str| blocks.iter().position(|b| b.iter().any(|(member, _)| member == id));
+    let edges: Vec<(usize, usize)> =
+        links.iter().filter_map(|(a, b)| Some((block_of(a)?, block_of(b)?))).filter(|(a, b)| a != b).collect();
+    let sizes: Vec<[f32; 2]> = frames.iter().map(|r| [r.w, r.h]).collect();
+    let centers = connected_then_loose(&sizes, &edges, between, widest_label(surface));
+    let moved = blocks.into_iter().zip(frames).zip(centers).flat_map(|((block, frame), center)| {
+        let from = frame.center();
+        let by = [center[0] - from[0], center[1] - from[1]];
+        block.into_iter().map(move |(id, r)| (id, Rect::new(r.x + by[0], r.y + by[1], r.w, r.h)))
+    });
+    moved.collect()
+}
+
+/// The scale at which all of this fits a screen, up to life size.
+fn scale(boxes: impl Iterator<Item = Rect>) -> f32 {
+    let around = Rect::around(boxes).unwrap_or_default();
+    (SCREEN[0] / around.w).min(SCREEN[1] / around.h).min(1.0)
+}
+
+/// Room for a link and its label. Labels are wide and low, so only a rightward flow depends on them.
+fn between_ranks(flow: Flow, label: f32) -> f32 {
+    if flow == Flow::Right { (label + 34.0).max(GAP * 2.0) } else { GAP * 1.3 }
+}
+
+/// The width of the widest link label on the surface.
+fn widest_label(surface: &Surface) -> f32 {
+    surface.things.iter().map(|t| text::width(&label(t), LABEL)).fold(0.0, f32::max)
+}
+
+fn label(link: &Thing) -> String {
+    text::clip(link.text("label"), LABEL, 170.0)
 }
 
 fn place(surface: &mut Surface, id: &str, [x, y]: [f32; 2]) {
@@ -374,12 +457,12 @@ fn arrange(surface: &Surface, ids: &[String], links: &[(String, String)], flow: 
     let index = |id: &str| ids.iter().position(|i| i == id);
     let edges: Vec<_> = links.iter().filter_map(|(a, b)| Some((index(a)?, index(b)?))).collect();
     let sizes: Vec<_> = ids.iter().map(|id| surface.thing(id).map(|t| measure(t).2).unwrap_or_default()).collect();
-    let centers = connected_then_loose(&sizes, &edges, flow);
+    let centers = connected_then_loose(&sizes, &edges, flow, widest_label(surface));
     ids.iter().cloned().zip(centers.into_iter().zip(sizes).map(|(c, s)| Rect::centered(c, s))).collect()
 }
 
 /// Linked boxes in ranks, with a grid of the unlinked ones underneath.
-fn connected_then_loose(sizes: &[[f32; 2]], edges: &[(usize, usize)], flow: Flow) -> Vec<[f32; 2]> {
+fn connected_then_loose(sizes: &[[f32; 2]], edges: &[(usize, usize)], flow: Flow, label: f32) -> Vec<[f32; 2]> {
     let (linked, loose): (Vec<usize>, Vec<usize>) =
         (0..sizes.len()).partition(|i| edges.iter().any(|(a, b)| a == i || b == i));
     let mut centers = vec![[0.0; 2]; sizes.len()];
@@ -388,9 +471,16 @@ fn connected_then_loose(sizes: &[[f32; 2]], edges: &[(usize, usize)], flow: Flow
         .filter_map(|(a, b)| Some((linked.iter().position(|i| i == a)?, linked.iter().position(|i| i == b)?)))
         .collect();
     let linked_sizes: Vec<_> = linked.iter().map(|&i| sizes[i]).collect();
-    for (&i, center) in
-        linked.iter().zip(layered::layout(&linked_sizes, &edges, flow, [between_ranks(flow), GAP * 0.75]))
-    {
+    // A line may be a little longer than the screen: slightly smaller text is better than one more line.
+    let (ahead, length, turn) = match flow {
+        Flow::Right => (between_ranks(flow, label), SCREEN[0] * 1.1, Flow::Down),
+        Flow::Down => (between_ranks(flow, label), SCREEN[1] * 1.1, Flow::Right),
+    };
+    let straight = layered::layout(&linked_sizes, &edges, flow, [ahead, GAP * 0.75]);
+    let folded = layered::fold(&linked_sizes, &edges, flow, length, [ahead, GAP * 0.75, between_ranks(turn, label)]);
+    let fits = |centers: &[[f32; 2]]| scale(centers.iter().zip(&linked_sizes).map(|(c, s)| Rect::centered(*c, *s)));
+    let placed = folded.filter(|folded| fits(folded) > fits(&straight) * 1.1).unwrap_or(straight);
+    for (&i, center) in linked.iter().zip(placed) {
         centers[i] = center;
     }
     let ranks = Rect::around(linked.iter().map(|&i| Rect::centered(centers[i], sizes[i])));
@@ -497,23 +587,67 @@ fn group(thing: &Thing, area: Rect) -> Node {
 }
 
 /// A curve that leaves one box and enters the other at the sides that face each other.
-fn link(thing: &Thing, from: Rect, to: Rect, flow: Flow) -> Node {
+/// The curve of a link: from side to side along the flow, or in a bow if something stands in the way or `aside` asks for it.
+fn route(from: Rect, to: Rect, flow: Flow, others: &[Rect], aside: bool) -> [[f32; 2]; 4] {
     let (a, b) = (from.center(), to.center());
     let apart = [(b[0] - a[0]).abs() - (from.w + to.w) / 2.0, (b[1] - a[1]).abs() - (from.h + to.h) / 2.0];
     // The sides along the flow, as long as there is room for a line between them.
     let along = if flow == Flow::Right { 0 } else { 1 };
     let axis = if apart[along] > 24.0 || apart[along] >= apart[1 - along] { along } else { 1 - along };
     let direction = if b[axis] >= a[axis] { 1.0 } else { -1.0 };
-    let half = |r: Rect| if axis == 0 { r.w / 2.0 } else { r.h / 2.0 };
+    let half = |r: Rect, axis| if axis == 0 { r.w / 2.0 } else { r.h / 2.0 };
     let (mut start, mut end) = (a, b);
-    start[axis] += direction * (half(from) + 5.0);
-    end[axis] -= direction * (half(to) + 7.0);
+    start[axis] += direction * (half(from, axis) + 5.0);
+    end[axis] -= direction * (half(to, axis) + 7.0);
     let bend = ((end[axis] - start[axis]).abs() * 0.5).clamp(18.0, 160.0) * direction;
     let (mut leave, mut arrive) = (start, end);
     leave[axis] += bend;
     arrive[axis] -= bend;
+    let direct = [start, leave, arrive, end];
 
-    let middle = [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0];
+    let hits = |curve: &[[f32; 2]; 4]| {
+        let points = (1..32).map(|i| on_curve(curve, i as f32 / 32.0));
+        points
+            .filter(|&[x, y]| {
+                others.iter().chain([&from, &to]).any(|r| r.x < x && x < r.right() && r.y < y && y < r.bottom())
+            })
+            .count()
+    };
+    let blocked = hits(&direct);
+    if blocked == 0 && !aside {
+        return direct;
+    }
+    // Leave and arrive on whichever sides give a free way: the same side if possible, first below or to the right, and as
+    // flat as possible.
+    let length = (b[axis] - a[axis]).abs();
+    let sides = [(1 - axis, 1.0), (1 - axis, -1.0), (axis, 1.0), (axis, -1.0)];
+    let same = sides.map(|side| (side, side));
+    let mixed = sides.into_iter().flat_map(|s| sides.map(|e| (s, e))).filter(|(s, e)| s != e);
+    let pairs: Vec<_> = same.into_iter().chain(mixed).collect();
+    let bows = [0.16, 0.3, 0.5].into_iter().flat_map(|depth| {
+        let reach = f32::max(length * depth, 34.0);
+        pairs.iter().map(move |&((leaves, out), (arrives, back))| {
+            let (mut start, mut end) = (a, b);
+            start[leaves] += out * (half(from, leaves) + 5.0);
+            end[arrives] += back * (half(to, arrives) + 7.0);
+            let (mut leave, mut arrive) = (start, end);
+            leave[leaves] += out * reach;
+            arrive[arrives] += back * reach;
+            [start, leave, arrive, end]
+        })
+    });
+    let best = bows.map(|bow| (hits(&bow), bow)).min_by_key(|(hits, _)| *hits);
+    best.filter(|(hits, _)| aside || *hits < blocked).map_or(direct, |(_, bow)| bow)
+}
+
+fn on_curve([a, b, c, d]: &[[f32; 2]; 4], t: f32) -> [f32; 2] {
+    let u = 1.0 - t;
+    let at = |i: usize| u * u * u * a[i] + 3.0 * u * u * t * b[i] + 3.0 * u * t * t * c[i] + t * t * t * d[i];
+    [at(0), at(1)]
+}
+
+fn link(thing: &Thing, curve: [[f32; 2]; 4]) -> Node {
+    let middle = on_curve(&curve, 0.5);
     let local = |p: [f32; 2]| [p[0] - middle[0], p[1] - middle[1]];
     let hue = match thing.text("color") {
         "" => "ink/45".to_owned(),
@@ -521,7 +655,7 @@ fn link(thing: &Thing, from: Rect, to: Rect, flow: Flow) -> Node {
     };
     let arrow = thing.text("arrow");
     let mut shapes = vec![Shape::Curve {
-        points: [start, leave, arrive, end].map(local).to_vec(),
+        points: curve.map(local).to_vec(),
         stroke: hue,
         width: 2.25,
         dashed: thing.text("line") == "dashed",
@@ -529,7 +663,7 @@ fn link(thing: &Thing, from: Rect, to: Rect, flow: Flow) -> Node {
     }];
     let mut size = [44.0, 30.0];
     if !thing.text("label").is_empty() {
-        let label = text::clip(thing.text("label"), LABEL, 180.0);
+        let label = label(thing);
         size[0] = text::width(&label, LABEL) + 12.0;
         shapes.push(Shape::Text {
             at: [0.0, -LABEL.size * LEADING / 2.0],
@@ -590,14 +724,82 @@ mod tests {
     }
 
     #[test]
-    fn a_long_chain_turns_to_fit_the_screen_and_growth_keeps_its_direction() {
-        let ids = ["a", "b", "c", "d", "e", "f", "g", "i", "j", "k"];
+    fn a_deep_tree_turns_to_fit_the_screen_and_growth_keeps_its_direction() {
+        let mut things: Vec<Value> = ["a", "b", "c", "d", "e", "x"].map(card).to_vec();
+        let label = "a rather long explanation";
+        things.extend([("a", "b"), ("b", "c"), ("c", "d"), ("d", "e"), ("b", "x")].map(|(from, to)| {
+            let mut link = link(from, to);
+            link["label"] = label.into();
+            link
+        }));
+        let tall = board(things);
+        assert!(rect(&tall, "e").y > rect(&tall, "d").bottom());
+        let grown = tall.apply(&[card("h"), link("e", "h")]).unwrap().stage;
+        assert!(rect(&grown, "h").y > rect(&grown, "e").bottom());
+    }
+
+    #[test]
+    fn steps_in_groups_stay_readable() {
+        let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
         let mut things: Vec<Value> = ids.map(card).to_vec();
         things.extend(ids.windows(2).map(|w| link(w[0], w[1])));
-        let tall = board(things);
-        assert!(rect(&tall, "k").y > rect(&tall, "a").bottom());
-        let grown = tall.apply(&[card("h"), link("k", "h")]).unwrap().stage;
-        assert!(rect(&grown, "h").y > rect(&grown, "k").bottom());
+        things.push(json!({"kind": "group", "id": "here", "title": "Here", "of": ["a", "b", "c", "d"]}));
+        things.push(json!({"kind": "group", "id": "there", "title": "There", "of": ["f", "g", "h"]}));
+        let stage = board(things);
+        assert_apart(&stage);
+        let around = Rect::around(["here", "e", "there"].map(|id| rect(&stage, id))).unwrap();
+        let scale = (SCREEN[0] / around.w).min(SCREEN[1] / around.h);
+        assert!(scale > 0.7, "{around:?}");
+    }
+
+    #[test]
+    fn a_note_has_a_clear_way_to_what_it_is_about() {
+        // The board runs down, but the group is a row, so a note to the right of `a` would be behind `b`.
+        let stage = board(vec![
+            json!({"op": "open", "surface": "s", "flow": "down"}),
+            json!({"kind": "card", "id": "a", "title": "A", "at": [0, 0]}),
+            json!({"kind": "card", "id": "b", "title": "B", "at": "right of a"}),
+            link("a", "b"),
+            json!({"kind": "group", "id": "g", "title": "G", "of": ["a", "b"]}),
+            json!({"kind": "note", "id": "n", "text": "about a"}),
+            link("n", "a"),
+        ]);
+        assert!(rect(&stage, "n").y > rect(&stage, "g").bottom());
+        assert!((rect(&stage, "n").center()[0] - rect(&stage, "a").center()[0]).abs() < 1.0);
+    }
+
+    #[test]
+    fn links_go_around_what_stands_between() {
+        let [a, b, c] = [0.0, 300.0, 600.0].map(|x| Rect::new(x, 0.0, 200.0, 100.0));
+        let clear = |curve: &[[f32; 2]; 4]| {
+            (0..=50).map(|i| on_curve(curve, i as f32 / 50.0)).all(|[x, y]| !b.overlaps(&Rect::new(x, y, 0.1, 0.1)))
+        };
+        assert!(clear(&route(a, c, Flow::Right, &[b], false)));
+        assert!(clear(&route(c, a, Flow::Right, &[b], false)));
+        let [there, back] = [route(a, b, Flow::Right, &[], false), route(b, a, Flow::Right, &[], true)];
+        assert_eq!(on_curve(&there, 0.5)[1], 50.0);
+        assert!(on_curve(&back, 0.5)[1] > 100.0);
+    }
+
+    #[test]
+    fn a_long_chain_folds_into_rows_and_goes_on_the_way_it_runs() {
+        let ids = ["a", "b", "c", "d", "e", "f", "g"];
+        let mut things: Vec<Value> = ids.map(card).to_vec();
+        things.extend(ids.windows(2).map(|w| link(w[0], w[1])));
+        let folded = board(things);
+        assert_apart(&folded);
+        let around = Rect::around(ids.map(|id| rect(&folded, id))).unwrap();
+        assert!(around.w < SCREEN[0] * 1.1 && around.h < SCREEN[1], "{around:?}");
+        assert!(rect(&folded, "g").right() < rect(&folded, "f").x);
+        let columns = folded.apply(&[json!({"op": "open", "surface": "s", "flow": "down"}), json!({"op": "tidy"})]);
+        let columns = columns.unwrap().stage;
+        assert_apart(&columns);
+        let around = Rect::around(ids.map(|id| rect(&columns, id))).unwrap();
+        assert!(around.w < SCREEN[0] && around.h < SCREEN[1] * 1.1, "{around:?}");
+        assert!(rect(&columns, "b").y > rect(&columns, "a").bottom());
+        let grown = folded.apply(&[card("h"), link("g", "h")]).unwrap().stage;
+        assert!(rect(&grown, "h").right() < rect(&grown, "g").x);
+        assert_eq!(rect(&grown, "h").y, rect(&grown, "g").y);
     }
 
     #[test]
@@ -669,6 +871,25 @@ mod tests {
             board(vec![card("a"), card("b"), link("a", "b"), json!({"kind": "group", "id": "g", "of": ["a", "b"]})]);
         let stage = stage.apply(&[card("c"), link("a", "c")]).unwrap().stage;
         assert!(rect(&stage, "c").x > rect(&stage, "g").right());
+    }
+
+    #[test]
+    fn a_note_linked_to_a_card_stays_beside_it() {
+        let mut things = vec![card("a"), card("b"), card("c"), link("a", "b"), link("b", "c")];
+        things.push(json!({"kind": "group", "id": "g", "of": ["b", "c"]}));
+        things.push(json!({"kind": "note", "id": "n", "text": "Three weeks"}));
+        things.push(link("n", "b"));
+        let stage = board(things);
+        let (n, b) = (rect(&stage, "n"), rect(&stage, "b"));
+        assert_eq!(n.center()[0], b.center()[0]);
+        assert!(n.y > rect(&stage, "g").bottom() && n.y < b.bottom() + 120.0);
+        assert!(rect(&stage, "a").right() < b.x);
+
+        // Asking for a place steps out of the group in that direction too, not somewhere along its border.
+        let stage = stage.apply(&[json!({"kind": "note", "id": "m", "text": "m", "at": "above b"})]).unwrap().stage;
+        let m = rect(&stage, "m");
+        assert_eq!(m.center()[0], b.center()[0]);
+        assert!(m.bottom() < rect(&stage, "g").y);
     }
 
     #[test]
