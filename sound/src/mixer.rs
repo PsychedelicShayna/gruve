@@ -14,7 +14,8 @@ use crate::{Pack, SAMPLE_RATE};
 
 /// Silence between two cues, so that they are heard as two.
 const PAUSE_BETWEEN_CUES: u64 = samples_in_ms(120);
-/// After this long, a passing remark is no longer true.
+/// After this long, a passing remark is no longer true. Only time in which something could be
+/// heard counts, not the time in which an audio device wakes up.
 const STALE_AFTER: u64 = samples_in_ms(1500);
 const STOP_FADE: u64 = samples_in_ms(10);
 /// More cues than this never wait. It is half a minute of sound.
@@ -126,7 +127,7 @@ impl Mixer {
     }
 
     fn add_to_queue(&mut self, cue: Cue, gain: f32, asked_by: u64) {
-        if cue == Cue::Transcribed {
+        if matches!(cue, Cue::Transcribed | Cue::Sent) {
             // The text is there, so "still recognising" would be wrong.
             self.waiting
                 .retain(|waiting| waiting.cue != Cue::Transcribing);

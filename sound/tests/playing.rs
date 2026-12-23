@@ -138,14 +138,13 @@ fn a_passing_remark_is_dropped_after_waiting_too_long() {
 
 #[test]
 fn recognising_is_not_announced_once_the_text_is_there() {
-    let room = open_room(&Pack::built_in());
-    room.play(&[Cue::Listening, Cue::Transcribing, Cue::Transcribed]);
-    room.wait(ms(1000));
-
-    assert_eq!(
-        room.heard(),
-        [(Cue::Listening, 0, 200), (Cue::Transcribed, 320, 630)]
-    );
+    // Without clean-up, the text is delivered at once.
+    for (cue, end) in [(Cue::Transcribed, 630), (Cue::Sent, 645)] {
+        let room = open_room(&Pack::built_in());
+        room.play(&[Cue::Listening, Cue::Transcribing, cue]);
+        room.wait(ms(1000));
+        assert_eq!(room.heard(), [(Cue::Listening, 0, 200), (cue, 320, end)]);
+    }
 }
 
 #[test]
