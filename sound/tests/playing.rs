@@ -3,7 +3,7 @@
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use gruve_sound::{Cue, Output, Pack, Played, SAMPLE_RATE, Sound, State, Tape};
+use gruve_sound::{Cue, Heard, Output, Pack, Played, SAMPLE_RATE, Sound, State, Tape};
 
 const RECEIVED: Cue = Cue::Say(State::Received);
 const CANCELLED: Cue = Cue::Say(State::Cancelled);
@@ -43,11 +43,26 @@ impl Room {
         }
     }
 
+    /// What was heard, without the millisecond of the limiter.
+    fn samples(&self) -> Vec<f32> {
+        self.tape.samples()[SAMPLE_RATE as usize / 1000..].to_vec()
+    }
+
     /// Each cue heard, with start and end in ms.
     fn heard(&self) -> Vec<(Cue, u128, u128)> {
         self.played
             .try_iter()
-            .map(|played| (played.cue, played.start.as_millis(), played.end.as_millis()))
+            .map(|played| {
+                let Heard::Cue { cue, .. } = played.what else {
+                    panic!("nobody spoke");
+                };
+                // Everything comes out a millisecond later, because the limiter looks ahead.
+                (
+                    cue,
+                    played.start.as_millis() - 1,
+                    played.end.as_millis() - 1,
+                )
+            })
             .collect()
     }
 }
@@ -68,7 +83,7 @@ fn a_cue_is_heard_exactly_as_the_pack_has_it() {
     room.wait(ms(300));
 
     let expected = pack.sound(Cue::Listening);
-    let samples = room.tape.samples();
+    let samples = room.samples();
     assert_eq!(samples[..expected.len()], **expected);
     assert!(
         samples[expected.len()..]
@@ -85,7 +100,7 @@ fn trim_changes_the_level() {
     room.sound.cue(Cue::Sent, -6, 0);
     room.wait(ms(400));
 
-    let ratio = loudest(&room.tape.samples(), 0, 400) / loudest(pack.sound(Cue::Sent), 0, 325);
+    let ratio = loudest(&room.samples(), 0, 325) / loudest(pack.sound(Cue::Sent), 0, 325);
     assert!((ratio - 0.501).abs() < 0.001, "{ratio}");
 }
 
@@ -101,7 +116,7 @@ fn cues_wait_for_each_other_with_a_pause_and_the_engine_goes_first() {
         (RECEIVED, 785, 1125),
     ];
     assert_eq!(room.heard(), expected);
-    assert_eq!(loudest(&room.tape.samples(), 326, 444), 0.0);
+    assert_eq!(loudest(&room.samples(), 326, 444), 0.0);
 }
 
 #[test]
@@ -160,7 +175,7 @@ fn stop_fades_out_and_forgets_what_waits() {
     assert_eq!(room.heard(), [(CANCELLED, 110, 360)]);
 
     // Fading, not cut: the steps between samples get no larger than they were before.
-    let samples = room.tape.samples();
+    let samples = room.samples();
     let largest_step = |from: usize, to: usize| {
         samples[from * 48..to * 48]
             .windows(2)
@@ -204,6 +219,16 @@ fn a_cue_is_reported_as_soon_as_its_last_sample_is_out() {
 }
 
 #[test]
+fn a_cue_is_not_reported_before_its_last_sample_is_on_the_tape() {
+    let room = open_room(&Pack::built_in());
+    room.play(&[Cue::Listening]);
+    room.wait(ms(200));
+    assert_eq!(room.heard(), []);
+    room.tape.advance(ms(1));
+    assert_eq!(room.heard(), [(Cue::Listening, 0, 200)]);
+}
+
+#[test]
 fn stop_works_even_if_nothing_was_taken_for_a_long_time() {
     let room = open_room(&Pack::built_in());
     room.play(&[Cue::Sent; 100]);
@@ -222,12 +247,9 @@ fn a_report_says_which_request_it_answers() {
     room.wait(ms(400));
 
     // The second one was interrupted.
-    let answered: Vec<(Cue, u64)> = room
-        .played
-        .try_iter()
-        .map(|played| (played.cue, played.asked_by))
-        .collect();
-    assert_eq!(answered, [(Cue::Closed, 7), (CANCELLED, 9)]);
+    let heard: Vec<Heard> = room.played.try_iter().map(|played| played.what).collect();
+    let answer = |cue, asked_by| Heard::Cue { cue, asked_by };
+    assert_eq!(heard, [answer(Cue::Closed, 7), answer(CANCELLED, 9)]);
 }
 
 #[test]
@@ -240,6 +262,14 @@ fn no_report_is_lost_however_long_the_tape_runs_at_once() {
     }
     room.tape.advance(ms(30_000));
 
-    let answered = room.played.try_iter().map(|played| played.asked_by);
-    assert!(answered.eq(0..=64));
+    let expected = (0..=64).map(|asked_by| Heard::Cue {
+        cue: Cue::Kept,
+        asked_by,
+    });
+    assert!(
+        room.played
+            .try_iter()
+            .map(|played| played.what)
+            .eq(expected)
+    );
 }

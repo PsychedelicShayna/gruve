@@ -12,17 +12,16 @@ use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
 use pw::stream::{Stream, StreamFlags, StreamState};
-use rtrb::Consumer;
 use rustix::time::{ClockId, clock_gettime};
 
 use crate::SAMPLE_RATE;
-use crate::mixer::{Mixer, Played};
+use crate::mixer::{Mixer, Reports};
 use crate::sound::Listeners;
 
 const BYTES_PER_SAMPLE: usize = size_of::<f32>();
 /// The most samples that are mixed at once. If PipeWire asks for more, it gets this many.
 const LONGEST_BLOCK: usize = 8192;
-/// How often to look for cues that are over.
+/// How often to look for sounds that are over.
 const REPORT_INTERVAL: Duration = Duration::from_millis(10);
 
 struct Quit;
@@ -217,17 +216,18 @@ fn run_stream(
     Ok(())
 }
 
-/// Passes each report on when its cue has really ended, not when it was mixed. If the speaker is
-/// lost before that, the end was not heard and nobody is told.
-fn report_played(mut played: Consumer<Played>, listeners: &Listeners, open_until: &OpenUntil) {
+/// Passes each report on when its sound has really ended, not when it was mixed. If the speaker
+/// is lost before that, the end was not heard and nobody is told.
+fn pass_on_reports(mut reports: Reports, listeners: &Listeners, open_until: &OpenUntil) {
     loop {
-        let mixer_is_gone = played.is_abandoned();
-        while let Ok(report) = played.pop() {
+        let mixer_is_gone = reports.played.is_abandoned();
+        while let Ok(report) = reports.played.pop() {
             thread::sleep(report.end.saturating_sub(monotonic_now()));
             if open_until.was_open_at(report.end) {
                 listeners.tell(report);
             }
         }
+        while reports.retired.pop().is_ok() {}
         if mixer_is_gone {
             return;
         }
@@ -236,14 +236,14 @@ fn report_played(mut played: Consumer<Played>, listeners: &Listeners, open_until
 }
 
 impl Speaker {
-    pub fn open(mixer: Mixer, played: Consumer<Played>, listeners: Listeners) -> Result<Speaker> {
+    pub fn open(mixer: Mixer, reports: Reports, listeners: Listeners) -> Result<Speaker> {
         let (quit, quit_receiver) = pw::channel::channel();
         let (started, has_started) = mpsc::channel();
         let open_until = OpenUntil::further_notice();
 
         thread::Builder::new().name("sound-reports".into()).spawn({
             let open_until = open_until.clone();
-            move || report_played(played, &listeners, &open_until)
+            move || pass_on_reports(reports, &listeners, &open_until)
         })?;
         let thread = thread::Builder::new().name("speaker".into()).spawn({
             let open_until = open_until.clone();
@@ -283,10 +283,12 @@ mod tests {
     use rtrb::RingBuffer;
 
     use super::*;
+    use crate::mixer::{Heard, Played};
 
     #[test]
     fn a_cue_is_reported_only_if_it_ended_before_the_speaker_was_lost() {
-        let (mut reports, receiver) = RingBuffer::new(2);
+        let (mut reports, played) = RingBuffer::new(2);
+        let (_, retired) = RingBuffer::new(1);
         let listeners = Listeners::default();
         let heard = listeners.add();
         let lost_at = monotonic_now();
@@ -295,8 +297,7 @@ mod tests {
             (Cue::Sent, lost_at + Duration::from_millis(1)),
         ] {
             let report = Played {
-                cue,
-                asked_by: 0,
+                what: Heard::Cue { cue, asked_by: 0 },
                 start: Duration::ZERO,
                 end,
             };
@@ -307,9 +308,10 @@ mod tests {
         let open_until = OpenUntil::further_notice();
         open_until.close(lost_at);
         open_until.close(lost_at + Duration::from_millis(2));
-        report_played(receiver, &listeners, &open_until);
+        pass_on_reports(Reports { played, retired }, &listeners, &open_until);
 
-        let heard: Vec<Cue> = heard.try_iter().map(|played| played.cue).collect();
-        assert_eq!(heard, [Cue::Listening]);
+        let heard: Vec<Heard> = heard.try_iter().map(|played| played.what).collect();
+        let cue = Cue::Listening;
+        assert_eq!(heard, [Heard::Cue { cue, asked_by: 0 }]);
     }
 }

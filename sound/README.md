@@ -82,6 +82,17 @@ Keep your own pack outside of this repository. A test fails if there is an audio
 
 Cues never overlap. Engine cues go first, with a pause of 120 ms between two cues. A passing remark such as "recognising" is dropped if it had to wait for more than 1.5 seconds, or if its text is already there. "Stop" fades out what plays, forgets the rest, and confirms.
 
+Speech and cues share the speaker:
+
+- An engine cue plays at once, and speech is 12 dB quieter meanwhile.
+- A cue of the assistant waits for the end of the sentence, but never longer than 1.5 seconds. The next sentence is quieter while it plays.
+- Speech that is ready while a cue plays starts 120 ms after it.
+- `engine.listening` ends all speech that was asked for before it, also what was not heard yet, so that nothing talks into the open microphone.
+
+A limiter keeps the sum of cues and speech below about -2 dBTP. The height between two samples is an
+estimate, so an extreme signal can come out slightly louder. The limiter looks ahead, so everything
+comes out one millisecond later.
+
 The mixer runs inside the audio callback and never waits for anything. Tests give it a tape in memory instead of a speaker.
 
 ```sh

@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::SAMPLE_RATE;
 use crate::level::{decibels_to_gain, scale_to_peak, true_peak};
-use crate::resample::resample;
+use crate::resample::{USUAL_RATES, resample};
 use crate::score::{Part, parse_score};
 use crate::voice::{Voice, render_score};
 
@@ -177,7 +177,7 @@ fn read_wav(path: &Path, longest: u32) -> Result<Vec<f32>> {
     let mut reader = hound::WavReader::open(path)?;
     let format = reader.spec();
     ensure!(
-        (8_000..=192_000).contains(&format.sample_rate),
+        USUAL_RATES.contains(&format.sample_rate),
         "unusual sample rate"
     );
     ensure!(
