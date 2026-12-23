@@ -12,8 +12,8 @@ Every folder is named for what it does.
 | [`transcribe`](transcribe) | speech to text, with providers in `cloud` and models on this computer in `local` |
 | [`shape`](shape) | changes the text before it is used: filters, writing styles, Vim commands |
 | [`deliver`](deliver) | puts text where it belongs: pasting, typing, the clipboard |
-| [`converse`](converse) | conversations with a model or a coding agent |
-| [`sound`](sound) | plays sound; `speak` uses the same player |
+| [`converse`](converse) | conversations with a model or a coding agent, and the first parts of an assistant that needs no hands |
+| [`sound`](sound) | the short sounds that say where things stand, and the player that `speak` uses |
 | [`speak`](speak/README.md) | text to speech, with local voices and xAI |
 | [`link`](link/README.md) | connects a phone: microphone, clipboard and input; `gruve pair` adds one |
 | [`apps`](apps) | what you look at: status bar, phone app, filter studio |
