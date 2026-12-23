@@ -95,6 +95,8 @@ struct Conversation<C> {
     mood: Mood,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
+    /// How many of these the person stopped. What still arrives from them no longer counts.
+    stopped: usize,
     /// Paint calls that are still being written, by the assistant's own name for the block.
     drafts: HashMap<String, Draft>,
     /// The text of each block that is being said.
@@ -103,7 +105,16 @@ struct Conversation<C> {
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn new(hub: Arc<Hub>, connect: C) -> Self {
-        Self { hub, connect, neopi: None, mood: Mood::Away, open: 0, drafts: HashMap::new(), lines: HashMap::new() }
+        Self {
+            hub,
+            connect,
+            neopi: None,
+            mood: Mood::Away,
+            open: 0,
+            stopped: 0,
+            drafts: HashMap::new(),
+            lines: HashMap::new(),
+        }
     }
 
     async fn run(mut self, mut asks: mpsc::UnboundedReceiver<Ask>) {
@@ -153,7 +164,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     fn lost(&mut self, problem: &str) {
         self.neopi = None;
-        self.open = 0;
+        (self.open, self.stopped) = (0, 0);
         self.settle();
         self.feel(Mood::Away);
         self.hub.tell(json!({"type": "problem", "text": problem}));
@@ -211,7 +222,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if self.open > 0
             && let Some(neopi) = &mut self.neopi
         {
-            let sent = neopi.abort().await;
+            self.stopped = self.open;
+            let sent = neopi.stop().await;
             self.check(sent);
         }
         self.settle();
@@ -220,7 +232,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// Drops whatever was only half painted or half said.
     fn settle(&mut self) {
         self.drafts.clear();
-        self.lines.clear();
+        for (line, text) in self.lines.drain() {
+            self.hub.tell(json!({"type": "say", "line": line, "text": text, "done": true}));
+        }
         self.hub.draft(None);
     }
 
@@ -239,14 +253,22 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     async fn hear(&mut self, event: Event) {
         match event {
+            Event::Call { id, .. } if self.stopped > 0 => {
+                if let Some(neopi) = &mut self.neopi {
+                    let sent = neopi.answer(id, Err("The person said stop. Nothing was changed.".into())).await;
+                    self.check(sent);
+                }
+            }
+            Event::Answered { problem } => self.answered(problem),
+            _ if self.stopped > 0 => {}
             Event::Say { block, delta } => {
                 self.feel(Mood::Speaking);
                 let line = self.lines.entry(block.clone()).or_default();
                 line.push_str(&delta);
                 self.hub.tell(json!({"type": "say", "line": block, "text": line, "done": false}));
             }
-            Event::Said { block } => {
-                let text = self.lines.remove(&block).unwrap_or_default();
+            Event::Said { block, text } => {
+                self.lines.remove(&block);
                 self.hub.tell(json!({"type": "say", "line": block, "text": text, "done": true}));
                 self.feel(Mood::Thinking);
             }
@@ -272,16 +294,18 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
                 self.feel(Mood::Thinking);
             }
-            Event::Answered { problem } => {
-                self.open = self.open.saturating_sub(1);
-                if self.open == 0 {
-                    self.settle();
-                    self.feel(Mood::Idle);
-                }
-                if let Some(problem) = problem {
-                    self.hub.tell(json!({"type": "problem", "text": problem}));
-                }
-            }
+        }
+    }
+
+    fn answered(&mut self, problem: Option<String>) {
+        self.open = self.open.saturating_sub(1);
+        self.stopped = self.stopped.saturating_sub(1);
+        if self.open == 0 {
+            self.settle();
+            self.feel(Mood::Idle);
+        }
+        if let Some(problem) = problem {
+            self.hub.tell(json!({"type": "problem", "text": problem}));
         }
     }
 
@@ -347,6 +371,7 @@ const CHARACTER: &str = r##"You are the voice of GRUVE Canvas. You talk with one
 - Your words are spoken aloud. Use short, natural sentences: no markdown, no lists, no code, no ids. Say "the card about sign-up" or "number three", never "#3" or an id.
 - One or two sentences are usually enough. The picture carries the detail, so do not read it out.
 - The person's words come from speech recognition. Expect misheard words, false starts and corrections, and go with the likeliest meaning. Ask only when a wrong guess would cost something.
+- When the person stops you, let go of what you were doing. Do not take it up again unless they ask.
 
 # How to paint
 - Say a few words about what you are doing, then paint. Never announce it twice, and do not close with "done".

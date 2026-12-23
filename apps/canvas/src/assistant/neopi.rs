@@ -64,8 +64,10 @@ pub enum Event {
         block: String,
         delta: String,
     },
+    /// A piece of text is complete. This is all of it, whatever the pieces were.
     Said {
         block: String,
+        text: String,
     },
     CallBegins {
         block: String,
@@ -144,8 +146,9 @@ impl NeoPi {
         self.write(&json!({"id": id, "type": "prompt", "message": message, "streamingBehavior": "steer"})).await
     }
 
-    pub async fn abort(&mut self) -> anyhow::Result<()> {
-        self.write(&json!({"type": "abort"})).await
+    /// Ends the answer, together with words that still wait for their turn. A plain `abort` would go on with those.
+    pub async fn stop(&mut self) -> anyhow::Result<()> {
+        self.write(&json!({"type": "abort_and_restore_queue"})).await
     }
 
     pub async fn answer(&mut self, call: String, result: Result<String, String>) -> anyhow::Result<()> {
@@ -190,7 +193,7 @@ fn understand(frame: &Value) -> Option<Event> {
             let block = format!("{}:{}", text(&frame["messageId"]), update["contentIndex"]);
             Some(match update["type"].as_str()? {
                 "text_delta" => Event::Say { block, delta: text(&update["delta"]) },
-                "text_end" => Event::Said { block },
+                "text_end" => Event::Said { block, text: text(&update["content"]) },
                 "toolcall_start" => Event::CallBegins { block, tool: text(&update["block"]["name"]) },
                 "toolcall_delta" => Event::CallGrows { block, delta: text(&update["delta"]) },
                 _ => return None,
