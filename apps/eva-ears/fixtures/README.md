@@ -1,0 +1,31 @@
+# Clips used by `verify.sh`
+
+No private recordings are kept here. `verify.sh` gets its clips from three places.
+
+**Included**
+
+| Clip | Expected |
+|---|---|
+| `known/jfk.wav` | the words in `known/jfk.txt` |
+
+This is an 11-second excerpt from John F. Kennedy's inaugural address of 20 January 1961. It is a work of the United States government and in the public domain ([recording](https://commons.wikimedia.org/wiki/File:JFK_inaugural_address.ogg), from the Kennedy Library). The file is the sample distributed with [whisper.cpp](https://github.com/ggml-org/whisper.cpp/tree/master/samples).
+
+**Generated for each run**
+
+| Clip | Expected |
+|---|---|
+| `known/fox.wav`, `known/library.wav` | the sentence that was synthesised |
+| `negative/silence.wav`, `negative/noise.wav`, `negative/melody.wav` | no transcribed speech |
+| `hard/trailing-off.wav` | the last four words survive although the voice fades |
+| `hard/over-noise.wav` | the last four words survive over hiss |
+| `hard/start-stop.wav` | at least two segments, one on each side of a pause |
+
+The speech needs `espeak-ng`. Without it those clips are reported as skipped. Synthetic speech is easier than a real voice in a real room, so it does not replace the next group.
+
+**Your own recordings**
+
+Set `EVA_FIXTURES_DIR` to a folder outside the repository with the same layout: `known/*.wav` and `hard/*.wav` with a matching `.txt`, and `negative/*.wav` for sounds that must not be transcribed. Without it, this group is reported as skipped. A clip may repeat its sentence.
+
+## Matching
+
+Case, punctuation and spacing are ignored. A transcript passes when its word error rate is at most 0.30.
