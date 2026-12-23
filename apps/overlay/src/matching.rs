@@ -32,15 +32,16 @@ fn find_words(text: &[char]) -> Vec<Word> {
     words
 }
 
-/// The longest series of words that both texts have in the same order, as pairs of indexes.
-fn find_common_words(old: &[Word], new: &[Word]) -> Vec<(usize, usize)> {
+/// The longest series of things that are the same on both sides and in the same order, as pairs
+/// of indexes.
+fn find_common<T>(old: &[T], new: &[T], is_same: impl Fn(&T, &T) -> bool) -> Vec<(usize, usize)> {
     let width = new.len() + 1;
     let mut longest = vec![0u32; (old.len() + 1) * width];
 
     for old_index in (0..old.len()).rev() {
         for new_index in (0..new.len()).rev() {
             let here = old_index * width + new_index;
-            longest[here] = if old[old_index].plain == new[new_index].plain {
+            longest[here] = if is_same(&old[old_index], &new[new_index]) {
                 longest[here + width + 1] + 1
             } else {
                 longest[here + width].max(longest[here + 1])
@@ -54,7 +55,7 @@ fn find_common_words(old: &[Word], new: &[Word]) -> Vec<(usize, usize)> {
     while old_index < old.len() && new_index < new.len() {
         let here = old_index * width + new_index;
 
-        if old[old_index].plain == new[new_index].plain {
+        if is_same(&old[old_index], &new[new_index]) {
             pairs.push((old_index, new_index));
             old_index += 1;
             new_index += 1;
@@ -68,6 +69,39 @@ fn find_common_words(old: &[Word], new: &[Word]) -> Vec<(usize, usize)> {
     pairs
 }
 
+/// Whether one word was probably misheard as the other. Then they share most of their letters.
+fn is_similar(old: &Word, new: &Word) -> bool {
+    let old: Vec<char> = old.plain.chars().collect();
+    let new: Vec<char> = new.plain.chars().collect();
+    let common = find_common(&old, &new, |old, new| old == new).len();
+
+    2 * common > old.len().max(new.len())
+}
+
+/// The words that belong together: first those that are equal, then similar ones between them.
+fn find_common_words(old: &[Word], new: &[Word]) -> Vec<(usize, usize)> {
+    let equal = find_common(old, new, |old, new| old.plain == new.plain);
+    let mut pairs = Vec::new();
+    let (mut old_begin, mut new_begin) = (0, 0);
+
+    for (old_end, new_end) in equal.into_iter().chain([(old.len(), new.len())]) {
+        let old_between = &old[old_begin..old_end];
+        let new_between = &new[new_begin..new_end];
+        let similar = find_common(old_between, new_between, is_similar);
+        let similar = similar
+            .into_iter()
+            .map(|(old, new)| (old_begin + old, new_begin + new));
+
+        pairs.extend(similar);
+        pairs.push((old_end, new_end));
+        (old_begin, new_begin) = (old_end + 1, new_end + 1);
+    }
+
+    // The last pair is only the end of both texts.
+    pairs.pop();
+    pairs
+}
+
 /// For every letter of `new`, the letter of `old` that can stay for it.
 pub fn find_surviving_letters(old: &[char], new: &[char]) -> Vec<Option<usize>> {
     let old_words = find_words(old);
@@ -75,29 +109,13 @@ pub fn find_surviving_letters(old: &[char], new: &[char]) -> Vec<Option<usize>> 
     let mut survivors = vec![None; new.len()];
 
     for (old_word, new_word) in find_common_words(&old_words, &new_words) {
-        let mut candidates = old_words[old_word].letters.clone().peekable();
+        let old_letters = old_words[old_word].letters.clone();
+        let new_letters = new_words[new_word].letters.clone();
+        let (old_begin, new_begin) = (old_letters.start, new_letters.start);
 
-        for index in new_words[new_word].letters.clone() {
-            // Punctuation that is gone, or that is new, must not hold up the letters.
-            while let Some(candidate) = candidates.peek().copied() {
-                let is_dropped_mark = !old[candidate].is_alphanumeric()
-                    && old[candidate] != new[index]
-                    && (new[index].is_alphanumeric() || new[index] == ' ');
-                if !is_dropped_mark {
-                    break;
-                }
-                candidates.next();
-            }
-
-            let Some(candidate) = candidates.peek().copied() else {
-                break;
-            };
-            if old[candidate] == new[index] {
-                survivors[index] = Some(candidate);
-            }
-            if plain(old[candidate]) == plain(new[index]) {
-                candidates.next();
-            }
+        let common = find_common(&old[old_letters], &new[new_letters], |old, new| old == new);
+        for (old_letter, new_letter) in common {
+            survivors[new_begin + new_letter] = Some(old_begin + old_letter);
         }
     }
 
@@ -137,9 +155,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_wrong_word_changes() {
+    fn only_the_wrong_letter_of_a_word_changes() {
         assert_eq!(
             unchanged("turn the lamb on", "turn the lamp on"),
+            "turn the lam_ on"
+        );
+    }
+
+    #[test]
+    fn a_different_word_does_not_keep_single_letters() {
+        assert_eq!(
+            unchanged("turn the radio on", "turn the lamp on"),
             "turn the _____on"
         );
     }
