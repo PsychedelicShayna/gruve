@@ -302,8 +302,8 @@ impl Endpoint {
     }
 }
 
-// The peer need not wait for a long TEXT request to finish. Check for a
-// TCP close without consuming subsequent frames or accepting a new command.
+// Rustls can hold a complete next frame after the phone has disconnected.
+// Check TCP closure without consuming any buffered application bytes.
 fn connected(socket: &TcpStream) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let mut fds = [PollFd::new(socket, PollFlags::RDHUP)];
@@ -388,8 +388,8 @@ impl Session {
             };
             let outcome = self.handle(request, || {
                 lease.valid()
-                    && text_deadline
-                        .is_none_or(|until| Instant::now() < until && connected(&io.sock.socket))
+                    && text_deadline.is_none_or(|until| Instant::now() < until)
+                    && connected(&io.sock.socket)
             });
             if !lease.valid() {
                 return Ok(());

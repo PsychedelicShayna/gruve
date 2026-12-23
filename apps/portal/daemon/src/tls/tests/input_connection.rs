@@ -224,3 +224,43 @@ fn a_panicking_factory_cannot_reopen_the_service() {
     });
     assert_eq!(service.state(), ServiceState::ReleaseUnconfirmed);
 }
+
+#[test]
+fn a_pipelined_click_cannot_run_after_the_peer_disconnects() {
+    struct Pause(mpsc::Sender<()>, mpsc::Receiver<()>);
+    impl Sink for Pause {
+        fn dispatch(&mut self, _: Event<'_>) -> Result<(), SinkError> {
+            self.0.send(()).unwrap();
+            self.1.recv_timeout(Duration::from_secs(2)).unwrap();
+            Ok(())
+        }
+        fn release(&mut self, _: &Holds) -> Result<(), SinkError> {
+            Ok(())
+        }
+    }
+    let (sent, seen) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    let sink = std::sync::Mutex::new(Some(Pause(sent, paused)));
+    let service = Service::new(
+        Registry::legacy(),
+        Token::new(b"test-only").unwrap(),
+        |_| true,
+        move || Ok(Box::new(sink.lock().unwrap().take().unwrap())),
+    );
+    let (endpoint, cfg) = identity();
+    let (socket, server) = pair();
+    let mut client = connect(cfg, socket);
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| endpoint.serve_input(server, &service));
+        check(&mut client, 16, &[], Status::Success);
+        let click = control_request(18, b"test-only", &[1, 2]);
+        client.write_all(&click.repeat(2)).unwrap();
+        seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Keep reading so the initial reply can still succeed. The next
+        // frame already sits inside the same TLS application record.
+        client.sock.shutdown(std::net::Shutdown::Write).unwrap();
+        resume.send(()).unwrap();
+        let _ = worker.join().unwrap();
+        assert!(seen.try_recv().is_err());
+    });
+}
