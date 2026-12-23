@@ -1,33 +1,101 @@
 // Run with `bun test web`.
 import { expect, test } from 'bun:test';
-import { mentions } from './mentions.js';
+import { known, Listener } from './mentions.js';
 
-const things = [
-  { key: 'a', n: 1, name: 'Order the candles', id: 'candles' },
-  { key: 'b', n: 2, name: 'Order the cake', id: 'cake' },
-  { key: 'c', n: 3, name: 'Fri', id: 'x1' },
-  { key: 'd', n: 4, name: '', id: 'rain-barrel' },
-  { key: 'e', n: 14, name: 'To do', id: 'todo' },
+/** Things on one surface, named by letters in their order. */
+const named = (...names) => names.map((name, i) => ({ surface: 's', key: String.fromCharCode(97 + i), n: 100 + i, name }));
+const keys = (text, things) => known(things)(text).map(m => m.key).join('');
+
+const plan = [
+  { surface: 's', key: 'a', n: 1, name: 'Order the candles', id: 'candles' },
+  { surface: 's', key: 'b', n: 2, name: 'Order the cake', id: 'cake' },
+  { surface: 's', key: 'c', n: 3, name: 'Fri', id: 'x1' },
+  { surface: 's', key: 'd', n: 4, name: '', id: 'rain-barrel' },
+  { surface: 's', key: 'e', n: 14, name: 'To do', id: 'todo' },
+  { surface: 's', key: 'f', n: 21, name: 'Lights', id: 'lights' },
 ];
-const keys = text => mentions(text, things).map(m => m.key).join('');
 
 test('a thing is known by its name, a word only it has, or its number', () => {
-  expect(keys('Tom brings the candle.')).toBe('a');
-  expect(keys('We still have to order things.')).toBe('');
-  expect(keys("Number two and #14, but not 3.")).toBe('be');
-  expect(keys('Move it to the to do column.')).toBe('e');
+  expect(keys('Tom brings the candle.', plan)).toBe('a');
+  expect(keys('We still have to order things.', plan)).toBe('');
+  expect(keys('Number two and #14, but not 3.', plan)).toBe('be');
+  expect(keys('Move it to the to do column.', plan)).toBe('e');
 });
 
 test('spoken and written forms match', () => {
-  expect(keys('Friday was long.')).toBe('c');
-  expect(keys("The barrel's full.")).toBe('d');
+  expect(keys('Friday was long.', plan)).toBe('c');
+  expect(keys("The barrel's full.", plan)).toBe('d');
 });
 
-test('a mention ends where its last word does', () => {
-  expect(mentions('Then the cake!', things)).toEqual([{ key: 'b', end: 13 }]);
+test('a mention ends where its last word does, and is one however many words it has', () => {
+  expect(known(plan)('Then the cake!')).toEqual([{ surface: 's', key: 'b', from: 9, to: 13, open: false }]);
+  expect(keys('The big red candles.', named('red candles for the big table'))).toBe('a');
 });
 
 test('words that are in several names, or in long texts, mean nothing', () => {
-  const two = [{ key: 'a', name: 'Green tea' }, { key: 'b', name: 'Black tea' }, { key: 'c', name: 'It rained on every single day of our holiday in Greece' }];
-  expect(mentions('Tea on a holiday, black tea.', two).map(m => m.key)).toEqual(['b', 'b']);
+  expect(keys('Tea on a holiday, black tea.', named('Green tea', 'Black tea', 'It rained on every single day of our holiday in Greece'))).toBe('b');
+});
+
+test('the longest name that fits is meant', () => {
+  const things = named('Tea', 'Green tea', 'York', 'New York', 'To do', 'To do later');
+  expect(keys('Green tea is out.', things)).toBe('b');
+  expect(keys('Tea is out.', things)).toBe('a');
+  expect(keys('From York to New York.', things)).toBe('cd');
+  expect(keys('It is in the to do later column, not in "To do".', things)).toBe('fe');
+});
+
+test('ordinary words are no names, unless they are clearly used as one', () => {
+  const things = named('The', 'It', 'We', 'May', 'Will', 'To do', 'Sat');
+  for (const text of ["The end. It works. We've done it.", 'May I? Will it?', 'You may, and it will.', 'There is much to do.', 'The cat sat there.', "It's fine, isn't it?"]) {
+    expect([text, keys(text, things)]).toEqual([text, '']);
+  }
+  expect(keys('In May we ask Will.', things)).toBe('de');
+  expect(keys('May was good, and Saturday too.', things)).toBe('dg');
+  expect(keys('The film "It" and the it card.', things)).toBe('bb');
+});
+
+test('numbers are read as people say them', () => {
+  const things = [1, 2, 3, 20, 21, 100].map(n => ({ surface: 's', key: `${n} `, n, name: '' }));
+  const said = text => keys(text, things).trim();
+  expect(said('Number twenty-one.')).toBe('21');
+  expect(said('Number twenty.')).toBe('20');
+  expect(said('Number 1.5 and number one hundred.')).toBe('');
+  expect(said('Numbers 1, 2 and 3 are done.')).toBe('1 2 3');
+  expect(said('Two of them, and 3 more.')).toBe('');
+  // Amounts on an axis are not talked about just because the same amount is.
+  expect(keys('There are 5 in 2024.', named('5', '1.5', '2024'))).toBe('c');
+});
+
+test('of several surfaces, only one is meant by a number, and a word has to be the only one', () => {
+  const things = [
+    { surface: 's', key: 'a', n: 1, name: 'Buy candles' },
+    { surface: 't', key: 'b', n: 1, name: 'Sell candles' },
+    { surface: 't', key: 'c', n: 2, name: 'Garden' },
+  ];
+  const at = text => known(things)(text).map(m => `${m.surface}${m.key}`).join(' ');
+  expect(at('Number 1 is done.')).toBe('sa');
+  expect(at('In the garden, number 1 is done.')).toBe('tc tb');
+  expect(at('The candles.')).toBe('');
+  // The same name on both is about both.
+  expect(at.call(null, 'Sell candles.')).toBe('tb');
+  expect(keys('January was cold.', [{ surface: 's', key: 'a', name: 'Jan' }, { surface: 't', key: 'b', name: 'Jan' }])).toBe('ab');
+});
+
+test('everything lights up once, when its last word begins, and never too early', () => {
+  const lit = [];
+  const listener = new Listener(({ key }) => lit.push(key));
+  listener.among(named('To do', 'To do later', 'Team', 'Tea', 'Tea'));
+  const hear = (text, to = text.length, done = false) => { listener.hear({ line: 'l', text, to, done }); return lit.splice(0).join(''); };
+  expect(hear('The Tea')).toBe('');
+  expect(hear('The Team is')).toBe('c');
+  expect(hear('The Team is in the to do')).toBe('');
+  expect(hear('The Team is in the to do ')).toBe('');
+  expect(hear('The Team is in the to do later column')).toBe('b');
+  // Things that change do not make it say everything again.
+  listener.among(named('To do', 'To do later', 'Team', 'Tea', 'Tea', 'New'));
+  expect(hear('The Team is in the to do later column')).toBe('');
+  expect(hear('The Team is in the to do later column with tea', undefined, true)).toBe('de');
+  const text = 'Tea and the team.';
+  const said = to => { listener.hear({ line: 'm', text, to, done: true }); return lit.splice(0).join(''); };
+  expect([said(0), said(3), said(3), said(11), said(16)]).toEqual(['', 'de', '', '', 'c']);
 });

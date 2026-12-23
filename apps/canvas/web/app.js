@@ -1,7 +1,7 @@
 // The viewport: keeps the connection, gives every shown surface a frame, and turns pointer and keys into messages.
 import { color, css, setTheme } from './palette.js';
 import { View } from './painter.js';
-import { mentions } from './mentions.js';
+import { Listener } from './mentions.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
 
@@ -13,6 +13,8 @@ let shown = [], surfaces = [];
 let returned = null;
 let numbers = 0, numbersAim = 0, numbersKept = false;
 let drawing = false, last = 0;
+/** What is talked about lights up at that moment. */
+const listener = new Listener(({ surface, key }) => { views.get(surface)?.light(key); wake(); });
 
 // ---------- theme ----------
 const prefersLight = matchMedia('(prefers-color-scheme: light)');
@@ -88,6 +90,7 @@ function update(message) {
     views.get(id).update(scene, now, message.live);
     views.get(id).names = names;
   }
+  listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
   for (const view of views.values()) for (const key of view.pointed) if (!view.meaning(key)) view.pointed.delete(key);
   $('welcome').classList.toggle('on', message.shown.every(s => !s.title && !s.scene.nodes.length));
@@ -127,7 +130,9 @@ function wake() {
   requestAnimationFrame(draw);
 }
 
-function draw(now) {
+function draw() {
+  // If something goes wrong here, the next change draws again instead of finding the drawing stuck.
+  drawing = false;
   const pixels = devicePixelRatio || 1;
   const [w, h] = [Math.round(innerWidth * pixels), Math.round(innerHeight * pixels)];
   if (canvas.width !== w || canvas.height !== h) Object.assign(canvas, { width: w, height: h });
@@ -238,17 +243,11 @@ function look() {
   wake();
 }
 
-voice.start({ began: () => talk.wake(), blocked: () => notice('Press any key to hear the voice.', 7000) });
+voice.start({ began: () => talk.wake(), hushed: () => talk.hushed(), blocked: () => notice('Press any key to hear the voice.', 7000) });
 
 talk.start({
   changed: look,
-  /** What is talked about lights up at that moment. */
-  spoken(text, from, to) {
-    for (const view of views.values()) {
-      for (const { key, end } of mentions(text, view.things())) if (end > from && end <= to) view.light(key);
-    }
-    wake();
-  },
+  spoken: line => listener.hear(line),
   resized: arrange,
   say(text) {
     const pointed = [...views.values()].flatMap(view => [...view.pointed].map(key => ({ surface: view.id, ...view.meaning(key) })));

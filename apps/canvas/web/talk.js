@@ -16,7 +16,7 @@ export const talk = {
   typing: false,
 
   /**
-   * `spoken(text, from, to)` when more words have been said, `say(text)`, which returns whether the words are on their way, `edited()` when the person changes them, `escape(busy)`,
+   * `spoken({ line, text, to, done })` when more words have been said, `say(text)`, which returns whether the words are on their way, `edited()` when the person changes them, `escape(busy)`,
    * and `changed()` when `typing` changed.
    */
   start(given) {
@@ -72,7 +72,7 @@ export const talk = {
       fadeAfter(10000);
     }
     if (message.type === 'say' && message.text.trim()) {
-      lines.set(message.line, { text: message.text, done: message.done, aloud: message.aloud && voice.on, at: performance.now() });
+      lines.set(message.line, { ...lines.get(message.line), text: message.text, done: message.done, aloud: message.aloud && voice.on, at: performance.now() });
       if (!saying) unsaid();
       // Long enough to read it twice.
       if (message.done) fadeAfter(5000 + message.text.length * 70);
@@ -90,6 +90,11 @@ export const talk = {
   /** Draws the line again, in the colours of another theme. */
   recolour() {
     if (asleep) drawWave();
+  },
+
+  /** What has not been heard by now will not be. */
+  hushed() {
+    for (const line of lines.values()) line.hushed = line.aloud;
   },
 
   /** Lets the line move again, for example because the voice begins. */
@@ -179,9 +184,6 @@ function say(text, at = text.length, end = text.length) {
   const between = at === 0 || /\s/.test(text[at - 1]);
   const cut = at < text.length && !between ? at + text.slice(at).search(/\s|$/) : at;
   if (written === text && lit === cut) return;
-  // A longer text of the same line goes on, and another line begins anew.
-  const before = text.startsWith(written.slice(0, lit)) ? Math.min(lit, cut) : 0;
-  if (cut > before) handlers.spoken(text, before, cut);
   const grown = written !== text;
   [written, lit] = [text, cut];
   said.textContent = text.slice(0, cut);
@@ -203,6 +205,7 @@ function follow() {
   if (line) {
     say(line.text, Math.floor(now.at), now.to);
     line.heard = Math.max(line.heard ?? 0, Math.floor(now.at));
+    handlers.spoken({ line: now.line, text: line.text, to: lit, done: line.done });
     saying = now;
   } else if (!voice.busy) {
     if (saying) fadeAfter(5000);
@@ -213,12 +216,14 @@ function follow() {
 
 /** Shows the latest text while the voice is silent. If it is going to be heard, its words light up only then. */
 function unsaid() {
-  const line = [...lines.values()].at(-1);
+  const [id, line] = [...lines].at(-1) || [];
   if (!line) return;
   // After its end, the voice gets a moment to announce itself. If it does not, the text stands for itself.
   const waits = line.aloud && voice.on && (voice.busy || !line.done || performance.now() - line.at < 700);
   say(line.text, waits ? line.heard ?? 0 : line.text.length);
   if (waits) talk.wake();
+  // What was to be heard and then was not is only shown. Nobody talks about it.
+  else if (line.heard === undefined && !line.hushed) handlers.spoken({ line: id, text: line.text, to: line.text.length, done: line.done });
 }
 
 function typed(typing) {

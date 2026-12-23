@@ -8,7 +8,7 @@ let context, out, meter, levels;
 let sentences = [], cursor = 0;
 /** Letters per second, learned from every finished sentence. */
 let pace = 17;
-let handlers = { began() {}, blocked() {} };
+let handlers = { began() {}, blocked() {}, hushed() {} };
 /** The server has a voice, and it is about to say something. */
 let there = false, coming = false;
 /** Silent by the person's wish until the server has heard about it, whatever still arrives. */
@@ -46,7 +46,10 @@ export const voice = {
     return there && !this.off && !(context && context.state !== 'running');
   },
 
-  /** `began()` when a sentence can be heard, and `blocked()` when the browser does not allow sound yet. */
+  /**
+   * `began()` when a sentence can be heard, `blocked()` when the browser does not allow sound yet, and `hushed()` when what
+   * is written will not be heard any more.
+   */
   start(given) {
     handlers = given;
     for (const name of ['keydown', 'pointerdown']) addEventListener(name, open, { capture: true });
@@ -113,6 +116,7 @@ export const voice = {
   },
 
   hush() {
+    handlers.hushed();
     sentences = [];
     coming = false;
     cursor = 0;
