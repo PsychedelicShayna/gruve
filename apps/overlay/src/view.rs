@@ -451,7 +451,9 @@ impl View {
 
         for moment in moments {
             let has_text = self.has_text_at(moment);
-            let status = self.describe_situation(has_text, moment);
+            let status = self
+                .describe_situation(has_text, moment)
+                .map(|status| status.shortened(self.line.columns));
             self.move_panel(has_text, status.as_ref(), moment);
 
             if self.statuses.last().is_none_or(|(_, last)| *last != status) {

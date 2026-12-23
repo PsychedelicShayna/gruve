@@ -1,7 +1,8 @@
 //! Checks what the status line says in every situation.
 
-use crate::player::{Player, rows};
+use crate::player::{COLUMNS, Player, rows};
 use gruve_events::Line;
+use gruve_overlay::STATUS_SIZE;
 
 /// Plays events that are 1 s apart, and returns the status after the last of them.
 fn status_after(events: &[&str]) -> Option<String> {
@@ -72,6 +73,19 @@ fn it_shows_the_exact_step_that_needs_an_answer() {
     assert_status(&[harmless], "open “Letters” say: yes");
     assert_status(&[harmless, serious], "click “Send” say: number one, do it");
     assert_status(&[harmless, serious, gone], "open “Letters” say: yes");
+}
+
+/// How to answer must always be readable.
+#[test]
+fn a_long_step_is_shortened_but_not_its_answer() {
+    let what = "open the folder with the letters ".repeat(5);
+    let ask =
+        format!(r#"{{"type":"desk.ask","ask":1,"worker":null,"what":"{what}","serious":true}}"#);
+    let status = status_after(&[&ask]).expect("the question is shown");
+
+    assert!(status.starts_with("open the folder with the letters open"));
+    assert!(status.ends_with("… say: number one, do it"), "{status}");
+    assert!((status.chars().count() as f32 + 3.0) * STATUS_SIZE <= COLUMNS as f32);
 }
 
 #[test]

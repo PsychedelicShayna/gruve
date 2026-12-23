@@ -48,6 +48,26 @@ impl StatusLine {
         }
     }
 
+    /// The same line in at most this many columns. The longer part loses its end, because the
+    /// shorter one tells what to do or whose turn it is.
+    pub fn shortened(mut self, columns: usize) -> StatusLine {
+        let too_wide = self.columns() - columns as f32;
+        if too_wide <= 0.0 {
+            return self;
+        }
+
+        let text = &mut self.text;
+        let longer = match &mut self.hint {
+            Some(hint) if hint.chars().count() > text.chars().count() => hint,
+            _ => text,
+        };
+        let too_many = (too_wide / STATUS_SIZE).ceil() as usize + 1;
+        let kept = longer.chars().count().saturating_sub(too_many);
+        let begin: String = longer.chars().take(kept).collect();
+        *longer = format!("{}…", begin.trim_end());
+        self
+    }
+
     /// Its width in letters of the text.
     pub fn columns(&self) -> f32 {
         part_columns(&self.text) + self.hint.as_deref().map_or(0.0, part_columns)
