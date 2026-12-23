@@ -53,14 +53,19 @@ pub fn name_problem(status: Option<u64>, message: &str, is_transient: bool) -> P
     }
 }
 
-/// The error of an assistant message. It has to agree with the `prompt_result` that follows.
-pub fn name_message_problem(message: &Value) -> Problem {
-    name_problem(
+/// The error of an assistant message, if it failed. It has to agree with the `prompt_result` that
+/// follows.
+pub fn name_message_problem(message: &Value) -> Option<Problem> {
+    if message["stopReason"] != "error" {
+        return None;
+    }
+
+    Some(name_problem(
         message["errorStatus"].as_u64(),
         message["errorMessage"].as_str().unwrap_or_default(),
         // It is a signed number, and its highest bit can be set.
         message["errorId"].as_i64().unwrap_or_default() & TRANSIENT != 0,
-    )
+    ))
 }
 
 /// The error of a `prompt_result`.

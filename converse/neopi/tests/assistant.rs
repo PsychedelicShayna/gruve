@@ -464,14 +464,16 @@ async fn a_failure_can_be_judged_at_the_end_of_the_turn() {
     script.say(accepted("prompt-7-41")).await;
 
     let mut message = json!({
-        "role": "assistant", "content": [{"type": "text", "text": ""}], "stopReason": "error",
-        "errorMessage": "Unable to connect.",
+        "role": "assistant", "content": [{"type": "text", "text": "The key is 1234."}],
+        "stopReason": "error", "errorMessage": "Unable to connect.",
     });
     script.say(json!({"type": "agent_start"})).await;
     script
         .say(json!({"type": "message_end", "message": message}))
         .await;
 
+    // Here a secret is still hidden.
+    message["content"][0]["text"] = json!("The key is $$K$$.");
     message["errorId"] = json!(135_168);
     let mut end = agent_end(true);
     end["messages"] = json!([message, {"role": "toolResult"}]);
@@ -483,7 +485,7 @@ async fn a_failure_can_be_judged_at_the_end_of_the_turn() {
     let expected = [
         Event::PromptAccepted { prompt: FIRST },
         Event::TurnStarted,
-        ended("", Some(Problem::Network)),
+        ended("The key is 1234.", Some(Problem::Network)),
         done(FIRST, Some(Problem::Network), false),
     ];
     assert_eq!(hear_all(&mut assistant).await, expected);
