@@ -7,6 +7,7 @@ use anyhow::{Context, anyhow, bail, ensure};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Child;
+use tokio::time::Instant;
 
 use crate::Launch;
 use crate::frames::Frames;
@@ -15,7 +16,7 @@ use crate::stderr::LastWords;
 struct Process {
     last_words: LastWords,
     /// Kills the process when dropped, so that the next one can have its session at once.
-    /// NeoPi writes finished messages as they come, so none is lost.
+    /// The newest message may then be missing from the session.
     _child: Child,
 }
 
@@ -25,8 +26,8 @@ pub struct NeoPi {
     process: Option<Process>,
     /// The optional commands that it said it knows.
     capabilities: Vec<Value>,
-    /// Why there are no more frames.
-    ended: Option<String>,
+    /// Why there are no more frames, and since when.
+    ended: Option<(String, Instant)>,
 }
 
 impl NeoPi {
@@ -136,17 +137,21 @@ impl NeoPi {
 
     /// The next frame, or the reason why there are no more. May be dropped halfway.
     pub async fn next_frame(&mut self) -> anyhow::Result<Value> {
-        if self.ended.is_none() {
-            match self.frames.next().await {
+        let (why, since) = match &self.ended {
+            Some(ended) => ended.clone(),
+            None => match self.frames.next().await {
                 Ok(frame) => return Ok(frame),
                 // Kept first, because the wait below may be dropped.
-                Err(why) => self.ended = Some(format!("{why:#}")),
-            }
-        }
+                Err(why) => self
+                    .ended
+                    .insert((format!("{why:#}"), Instant::now()))
+                    .clone(),
+            },
+        };
 
-        let ended = anyhow!(self.ended.clone().unwrap_or_default());
+        let ended = anyhow!(why);
         let last_words = match &mut self.process {
-            Some(process) => process.last_words.explain().await,
+            Some(process) => process.last_words.explain(since).await,
             None => String::new(),
         };
         Err(match last_words.is_empty() {

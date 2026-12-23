@@ -47,11 +47,17 @@ async fn a_broken_output_stays_broken() {
     let mut neopi = NeoPi::launch(&launch("broken", None)).unwrap();
     assert_eq!(neopi.next_frame().await.unwrap()["type"], "ready");
 
-    // Given up while it still waits for the last words of a process that goes on.
-    let given_up = timeout(Duration::from_millis(300), neopi.next_frame()).await;
-    assert!(given_up.is_err());
-
-    let why = format!("{:#}", neopi.next_frame().await.unwrap_err());
+    // The process goes on, so its last words never come. Somebody who gives up again and again
+    // still learns the reason in the end.
+    let mut times_given_up = 0;
+    let why = loop {
+        match timeout(Duration::from_millis(300), neopi.next_frame()).await {
+            Ok(frame) => break format!("{:#}", frame.unwrap_err()),
+            Err(_) => times_given_up += 1,
+        }
+        assert!(times_given_up < 10, "it waits anew each time");
+    };
+    assert!(times_given_up > 0);
     assert!(why.contains("a chunk without a name"), "{why}");
 }
 

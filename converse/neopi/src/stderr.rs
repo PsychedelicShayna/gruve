@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 const LINES_KEPT: usize = 20;
 
@@ -46,11 +46,11 @@ impl LastWords {
     }
 
     /// Why the process ended, in a sentence if it gave a known reason, otherwise in its own
-    /// words.
-    pub async fn explain(&mut self) -> String {
+    /// words. `ended` is when that was noticed: a caller that asks again does not wait anew.
+    pub async fn explain(&mut self, ended: Instant) -> String {
         // The last lines may still be on their way.
         if !self.reader.is_finished() {
-            let _ = timeout(Duration::from_secs(1), &mut self.reader).await;
+            let _ = timeout_at(ended + Duration::from_secs(1), &mut self.reader).await;
         }
 
         let lines = self.lines.lock().expect("nobody panics with this lock");
