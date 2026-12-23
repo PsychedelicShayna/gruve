@@ -84,7 +84,8 @@ def listen_settings() -> Path:
 def listener_options(settings: Path | None = None) -> list[str]:
     """How the listener is told its settings. It has built-in ones, but fails if a named file is missing."""
     settings = settings or listener_settings()
-    return [] if settings == listener_settings() and not settings.is_file() else ["--config", str(settings)]
+    usual = [listener_home() / name for name in ("listener.toml", f"{OLD_LISTENER}.toml")]  # Settings may name either.
+    return [] if settings in usual and not settings.is_file() else ["--config", str(settings)]
 
 
 def listener_socket() -> Path:

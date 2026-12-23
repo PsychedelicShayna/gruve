@@ -38,6 +38,7 @@ class PathsTest(unittest.TestCase):
             new.mkdir(parents=True)  # As `gruve-listen config` does.
             self.assertEqual(paths.listener_home(), old)
             self.assertEqual(paths.listener_settings(), old / "listener.toml")
+            self.assertEqual(paths.listener_options(old / f"{paths.OLD_LISTENER}.toml"), [])  # An older listen.toml names it always.
             (old / f"{paths.OLD_LISTENER}.toml").touch()
             (old / paths.OLD_LISTEN_SETTINGS).touch()
             self.assertEqual(paths.listener_options(), ["--config", str(old / f"{paths.OLD_LISTENER}.toml")])
