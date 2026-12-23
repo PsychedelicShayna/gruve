@@ -5,7 +5,10 @@ use gruve_events::{Envelope, Event, Report, Tool};
 /// The same event with every text emptied. What happened, when and to whom stays, so that a
 /// restart still finds, for example, that a worker came back.
 ///
-/// Every field is named, so that a new one in these events cannot be overlooked here.
+/// The steps of a job go as a whole, because single keys can spell a word too.
+///
+/// Every field is named, so that a new one in these events cannot be overlooked here. For all
+/// other events, the test `no_word_reaches_the_log` finds a text that was forgotten.
 pub fn without_words(envelope: &Envelope) -> Envelope {
     let mut envelope = envelope.clone();
     match &mut envelope.event {
