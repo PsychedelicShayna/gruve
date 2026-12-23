@@ -13,6 +13,7 @@ use x11rb::protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder, MapState, 
 use x11rb::rust_connection::RustConnection;
 
 use crate::aim::find_area;
+use crate::server::HeldServer;
 use crate::{Area, DeskStop};
 
 const HIDDEN: Rgb<u8> = Rgb([128, 128, 128]);
@@ -122,18 +123,20 @@ fn copy_colours(
     window: u32,
     area: Area,
     part: Area,
+    held: HeldServer,
 ) -> Result<Vec<u8>, DeskStop> {
-    let image = connection
-        .get_image(
-            ImageFormat::Z_PIXMAP,
-            window,
-            (part.x - area.x) as i16,
-            (part.y - area.y) as i16,
-            part.width as u16,
-            part.height as u16,
-            !0,
-        )?
-        .reply()?;
+    let answer = connection.get_image(
+        ImageFormat::Z_PIXMAP,
+        window,
+        (part.x - area.x) as i16,
+        (part.y - area.y) as i16,
+        part.width as u16,
+        part.height as u16,
+        !0,
+    )?;
+    // The server works in order: it copies, lets go, and only then do millions of bytes travel.
+    drop(held);
+    let image = answer.reply()?;
 
     let is_usual = matches!(image.depth, 24 | 32)
         && image.data.len() == (part.width * part.height * 4) as usize
@@ -146,12 +149,13 @@ fn copy_colours(
     Ok(image.data)
 }
 
-/// Copies the window. The caller holds the server, so that nothing can pop up between the look
-/// at the other windows and the copy.
+/// Copies the window. The server is held until the copy is made, so that nothing can pop up
+/// between the look at the other windows and the copy.
 pub(crate) fn capture(
     connection: &RustConnection,
     root: u32,
     window: u32,
+    held: HeldServer,
 ) -> Result<Shot, DeskStop> {
     let area = find_area(connection, root, window)?;
     let frames = find_frames(connection, root, window)?;
@@ -189,7 +193,7 @@ pub(crate) fn capture(
     Ok(Shot {
         area,
         copied,
-        colours: copy_colours(connection, window, area, copied)?,
+        colours: copy_colours(connection, window, area, copied, held)?,
         own,
         covers,
     })

@@ -331,11 +331,11 @@ impl<'a> Series<'a> {
             self.look()?;
             last = Instant::now();
             if timed.act == Act::Picture {
-                shots.push(capture(self.connection, self.root, self.window)?);
+                shots.push(capture(self.connection, self.root, self.window, held)?);
             } else {
                 self.perform(&timed.act)?;
+                drop(held);
             }
-            drop(held);
 
             if matches!(timed.act, Act::Click { .. } | Act::Scroll { .. }) {
                 self.wait_for_release()?;
