@@ -29,6 +29,9 @@ const CORNER: f32 = 0.75;
 const UNDERLINE: f32 = 0.09;
 const DOT: f32 = 0.17;
 
+/// A row that moves out at the top is gone after this part of its way, before it touches the edge.
+const GONE_AFTER: f32 = 0.6;
+
 /// Draws a panel with round corners and a thin edge.
 fn draw_panel(width: usize, height: usize, corner: f32, edge: Ink, opacity: f32) -> Picture {
     let mut picture = Picture {
@@ -201,7 +204,9 @@ impl Painter {
         for glyph in &frame.glyphs {
             // While the panel closes, the text does not run into the status line.
             let baseline = top + glyph.row * ROW * self.size + above_letter;
-            let inside = ((bottom - baseline) / self.size + 1.0).clamp(0.0, 1.0);
+            let above_bottom = (bottom - baseline) / self.size + 1.0;
+            let below_top = 1.0 + glyph.row / GONE_AFTER;
+            let inside = above_bottom.min(below_top).clamp(0.0, 1.0);
             let x = left + glyph.column * self.text.advance;
             let ink = Ink {
                 opacity: glyph.ink.opacity * inside,
