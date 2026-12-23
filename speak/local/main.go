@@ -177,6 +177,19 @@ func speechSocketPath(cfg Config, requested string) (string, error) {
 	return voiceSocketPath(cfg, name), nil
 }
 
+// speakText queues text for the voice at socketPath and prints its answer.
+func speakText(socketPath, text string) error {
+	reply, err := sendToSocket(socketPath, text)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(reply, "ERR") {
+		return fmt.Errorf("%s", strings.TrimSpace(reply))
+	}
+	fmt.Print(reply)
+	return nil
+}
+
 func cmdSay(args []string) error {
 	fs := flag.NewFlagSet("say", flag.ExitOnError)
 	configPath := configFlag(fs)
@@ -211,13 +224,7 @@ func cmdSay(args []string) error {
 	if err != nil {
 		return err
 	}
-	reply, err := sendToSocket(socketPath, text)
-	if err != nil {
-		return err
-	}
-
-	fmt.Print(reply)
-	return nil
+	return speakText(socketPath, text)
 }
 
 func cmdControl(args []string, command string) error {
@@ -290,13 +297,7 @@ func cmdTogglePrimary(args []string) error {
 		return err
 	}
 
-	reply, err := sendToSocket(socketPath, text)
-	if err != nil {
-		return err
-	}
-
-	fmt.Print(reply)
-	return nil
+	return speakText(socketPath, text)
 }
 
 func cmdVoices(args []string) error {
