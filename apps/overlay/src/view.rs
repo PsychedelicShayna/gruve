@@ -195,7 +195,7 @@ impl View {
     fn begin_line(&mut self, line: Line, now: u64) {
         let before = std::mem::replace(&mut self.line, line);
         if self.text_opacity.at(now) > 0.0 {
-            self.line.leaving = before.into_leaving(now);
+            self.line.let_fade(before, now);
         }
 
         self.lines_begun += 1;

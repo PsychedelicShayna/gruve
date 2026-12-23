@@ -390,8 +390,13 @@ impl Line {
         self.arrange(now);
     }
 
-    /// The letters on screen, for the next line to let them fade while it begins.
-    pub fn into_leaving(mut self, now: u64) -> Vec<Leaving> {
+    /// Lets the letters of the line before fade while this one begins.
+    pub fn let_fade(&mut self, before: Line, now: u64) {
+        self.leaving = before.into_leaving(now);
+        self.settled_at = self.settled_at.max(now + LEAVING_MS);
+    }
+
+    fn into_leaving(mut self, now: u64) -> Vec<Leaving> {
         let top = self.top.target() as usize;
         for piece in std::mem::take(&mut self.pieces) {
             self.let_go(piece.letters, now);
@@ -593,25 +598,25 @@ impl Line {
             .enumerate()
             .map(|(place, letter)| {
                 if let Some(survivor) = survivors[place] {
+                    underlined = underlined.max(old[survivor].known_from());
                     return old[survivor];
                 }
 
                 let arrival = if is_reveal && place >= kept {
                     let late = scrambled([piece.seg.0, place as u64, 0, 0]) % (REVEAL_DISORDER + 1);
-                    underlined = underlined.max(old[survivor].known_from());
                     let turn = (place - kept) as u64 + late + 1;
                     let at = begins + lasts * turn / (added + REVEAL_DISORDER);
                     underlined = underlined.max(at);
+                    Arrival::Settles { at, underlined }
+                } else if underlined > now {
+                    // It must not be readable before the letters to its left.
+                    let at = underlined;
                     Arrival::Settles { at, underlined }
                 } else {
                     Arrival::Appears {
                         at: now + LEAVING_MS,
                     }
                 };
-                } else if underlined > now {
-                    // It must not be readable before the letters to its left.
-                    let at = underlined;
-                    Arrival::Settles { at, underlined }
                 Letter::new(*letter, arrival)
             })
             .collect();
