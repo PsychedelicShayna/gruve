@@ -4,18 +4,45 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use super::instant::{self, Action};
 use super::neopi::{Live, NeoPi};
 use super::{Conversation, Mood, Pointed, at_once};
 
 /// The way back to one viewport.
-pub type Page = mpsc::Sender<Arc<str>>;
+#[derive(Clone, Debug)]
+pub struct Page {
+    to: mpsc::Sender<Arc<str>>,
+    behind: Arc<Notify>,
+}
 
-pub fn tell(page: &Page, message: &Value) {
-    // One that is so far behind is about to be cut off anyway.
-    let _ = page.try_send(message.to_string().into());
+impl Page {
+    /// Also where what it is told arrives.
+    pub fn new() -> (Self, mpsc::Receiver<Arc<str>>) {
+        let (to, own) = mpsc::channel(100);
+        (Self { to, behind: Arc::default() }, own)
+    }
+
+    pub fn tell(&self, message: &Value) {
+        if self.to.try_send(message.to_string().into()).is_err() {
+            // What it missed may have been that its microphone has to close, so it must not go on as if nothing was.
+            self.behind.notify_one();
+        }
+    }
+
+    /// Waits until it has missed something. Then its connection has to end, and it starts afresh.
+    pub async fn behind(&self) {
+        self.behind.notified().await;
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        self.to.same_channel(&other.to)
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.to.is_closed()
+    }
 }
 
 /// A viewport that called, and which of its calls this is. It can hang up and call again before it hears how the last one
@@ -30,7 +57,7 @@ impl Caller {
     fn tell(&self, is: &str, more: Value) {
         let mut message = more;
         (message["type"], message["is"], message["call"]) = (json!("live"), json!(is), json!(self.call));
-        tell(&self.page, &message);
+        self.page.tell(&message);
     }
 
     fn over(&self, problem: Option<&str>) {
@@ -48,7 +75,10 @@ pub enum Phone {
     Free,
     Busy {
         caller: Caller,
+        /// The assistant's number for it.
         call: u64,
+        /// Its place among all calls, also those with an assistant before this one.
+        nth: u64,
         pointed: Vec<Pointed>,
         /// What the person said last, by its turn, and what they had in view when they began to say it.
         turn: Option<u64>,
@@ -74,7 +104,7 @@ impl Phone {
 
     pub fn point(&mut self, at: Vec<Pointed>, by: &Page) {
         if let Phone::Busy { caller, pointed, .. } | Phone::Ending { next: Some((_, pointed, caller)) } = self
-            && caller.page.same_channel(by)
+            && caller.page.is(by)
         {
             *pointed = at;
         }
@@ -82,11 +112,27 @@ impl Phone {
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
+    /// A viewport asks whether it may open its microphone. Only one has it open at a time, from here until it hangs up or
+    /// hears that its call is over.
+    pub(super) fn ring(&mut self, by: Caller) {
+        if self.engaged.as_ref().is_some_and(|page| !page.is(&by.page)) {
+            return refuse(&by, "You are already talking in another window.");
+        }
+        self.engaged = Some(by.page.clone());
+        by.tell("go", json!({}));
+    }
+
+    /// Tells a viewport that its call is over, after which another one can ring.
+    fn over(&mut self, caller: &Caller, problem: Option<&str>) {
+        self.engaged = None;
+        caller.over(problem);
+    }
+
     pub(super) async fn call_up(&mut self, offer: String, pointed: Vec<Pointed>, by: Caller) {
+        if self.engaged.as_ref().is_none_or(|page| !page.is(&by.page)) {
+            return refuse(&by, "You are already talking in another window.");
+        }
         match &mut self.phone {
-            Phone::Busy { caller, .. } if !caller.page.same_channel(&by.page) => {
-                return refuse(&by, "You are already talking in another window.");
-            }
             Phone::Busy { .. } => {
                 self.end_call();
                 self.phone = Phone::Ending { next: Some((offer, pointed, by)) };
@@ -101,7 +147,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Phone::Free => {}
         }
         if !self.wake().await {
-            return by.over(None);
+            return self.over(&by, None);
         }
         // Two voices at once would talk over each other.
         self.hush();
@@ -111,10 +157,12 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let Some(neopi) = &mut self.neopi else { return };
         match neopi.call(&offer) {
             Ok(call) => {
-                self.phone = Phone::Busy { caller: by, call, pointed, turn: None, view: self.hub.view() };
+                self.calls += 1;
+                self.phone =
+                    Phone::Busy { caller: by, call, nth: self.calls, pointed, turn: None, view: self.hub.view() };
             }
             Err(error) => {
-                by.over(None);
+                self.over(&by, None);
                 self.check(Err(error));
             }
         }
@@ -122,9 +170,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     /// The caller has ended it on its side already, or is gone.
     pub(super) fn hang_up(&mut self, by: &Page) {
+        self.engaged.take_if(|page| page.is(by));
         match &mut self.phone {
-            Phone::Busy { caller, .. } if caller.page.same_channel(by) => self.end_call(),
-            Phone::Ending { next } => drop(next.take_if(|(.., caller)| caller.page.same_channel(by))),
+            Phone::Busy { caller, .. } if caller.page.is(by) => self.end_call(),
+            Phone::Ending { next } => drop(next.take_if(|(.., caller)| caller.page.is(by))),
             _ => {}
         }
     }
@@ -140,7 +189,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// There is no assistant any more, and with it no live conversation.
     pub(super) fn cut_off(&mut self) {
         match std::mem::replace(&mut self.phone, Phone::Free) {
-            Phone::Busy { caller, .. } | Phone::Ending { next: Some((.., caller)) } => caller.over(None),
+            Phone::Busy { caller, .. } | Phone::Ending { next: Some((.., caller)) } => self.over(&caller, None),
             _ => {}
         }
     }
@@ -155,17 +204,18 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return;
         }
         // What still comes from a conversation that is over does not count.
-        let Phone::Busy { caller, call: current, turn: last, view, .. } = &mut self.phone else { return };
+        let Phone::Busy { caller, call: current, nth, turn: last, view, .. } = &mut self.phone else { return };
+        let (caller, nth) = (caller.clone(), *nth);
         match event {
             Live::Answer { call, .. } if call != *current => {}
             Live::Answer { sdp: Ok(sdp), .. } => caller.tell("answer", json!({"sdp": sdp})),
             Live::Answer { sdp: Err(problem), .. } => {
-                caller.over(Some(&format!("The live voice could not be reached: {problem}")));
+                self.over(&caller, Some(&format!("The live voice could not be reached: {problem}")));
                 self.end_call();
             }
             Live::Ends { problem } => {
                 let problem = problem.map(|problem| format!("The live voice ended: {problem}"));
-                caller.over(problem.as_deref());
+                self.over(&caller, problem.as_deref());
                 self.end_call();
             }
             Live::Transcript { person: true, turn, text, done } => {
@@ -175,16 +225,22 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 let text = text.trim();
                 if !text.is_empty() {
                     // Every conversation counts its turns from the start.
-                    self.hub.tell(json!({"type": "heard", "text": text, "live": format!("{current}-{turn}")}));
+                    self.hub.tell(json!({"type": "heard", "text": text, "live": format!("{nth}-{turn}")}));
                 }
-                if done && instant::find(text) == Some(Action::Stop) {
-                    self.stop(None);
-                } else if done {
-                    at_once(&self.hub, text, Some(&caller.page));
+                match instant::find(text).filter(|_| done) {
+                    Some(Action::Stop) => self.stop(None),
+                    // The viewport may have hung up itself and called again, and that call is not meant.
+                    Some(Action::HangUp) => {
+                        self.over(&caller, None);
+                        self.end_call();
+                    }
+                    // They are talking already.
+                    Some(Action::Call) | None => {}
+                    Some(_) => drop(at_once(&self.hub, text, None)),
                 }
             }
             Live::Transcript { person: false, turn, text, done } => {
-                let line = format!("live-{current}-{turn}");
+                let line = format!("live-{nth}-{turn}");
                 self.hub.say(json!({"type": "say", "line": line, "text": text, "done": done, "aloud": false}));
             }
             Live::Free => unreachable!("dealt with above"),

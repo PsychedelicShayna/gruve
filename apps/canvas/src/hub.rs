@@ -1,7 +1,8 @@
 //! The one live canvas: applies edits, remembers history, saves, and tells every open viewport.
 
-use std::fs::{File, TryLockError};
+use std::fs::{File, Permissions, TryLockError};
 use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -39,6 +40,8 @@ struct State {
     draft: Option<(Vec<Written>, Stage)>,
     /// The stage as the assistant knows it, or `None` if it knows nothing yet.
     known: Option<Stage>,
+    /// The surfaces and ids of what a person dragged since the assistant heard about it.
+    held: Vec<(String, String)>,
     /// Counts the calls the assistant has begun to write.
     calls: u64,
     /// The last call begun before the person turned to another surface. Up to that one, calls leave the view alone.
@@ -279,7 +282,7 @@ impl Hub {
         let mut now = state.stage.clone();
         now.shown = view.iter().filter(|id| now.surface(id).is_some()).cloned().collect();
         let known = state.known.replace(now.clone());
-        let mut news = news::since(known.as_ref(), &now);
+        let mut news = news::since(known.as_ref(), &now, &std::mem::take(&mut state.held));
         // What is new to it was just described.
         state.untold.retain(|id| known.as_ref().is_some_and(|known| known.surface(id).is_some()));
         let hidden = |id: &String| !now.shown.contains(id);
@@ -318,7 +321,7 @@ impl Hub {
             Some(known) => {
                 known.shown != view
                     || view.iter().any(|id| state.untold.contains(id))
-                    || !news::since(Some(known), &state.stage).is_empty()
+                    || !news::since(Some(known), &state.stage, &[]).is_empty()
             }
         }
     }
@@ -437,6 +440,10 @@ impl Hub {
                 let applied = from.apply_after(&state.names, &edits)?;
                 state.names.keep(&applied);
                 state.stage = applied.stage;
+                let held = (surface.to_owned(), id.to_owned());
+                if !state.held.contains(&held) {
+                    state.held.push(held);
+                }
             }
             Ok(())
         });
@@ -537,7 +544,10 @@ fn save(path: &Path, stage: &Stage) -> anyhow::Result<()> {
     }
     let partial = with_suffix(path, ".partial");
     let write = || {
-        let mut file = File::create(&partial)?;
+        // What is said to the assistant is private, so a new canvas is its owner's alone. Other permissions are kept.
+        let mode = std::fs::metadata(path).map_or(0o600, |file| file.permissions().mode() & 0o777);
+        let mut file = File::options().create(true).truncate(true).write(true).mode(0o600).open(&partial)?;
+        file.set_permissions(Permissions::from_mode(mode))?;
         file.write_all(serde_json::to_string(stage)?.as_bytes())?;
         file.sync_all()?;
         std::fs::rename(&partial, path)?;
@@ -592,6 +602,23 @@ mod tests {
         assert_eq!(position(&hub), start);
         assert!(hub.step(false));
         assert_eq!(position(&hub), [60.0, 0.0]);
+    }
+
+    #[test]
+    fn the_assistant_hears_which_of_two_tasks_was_dragged() {
+        for (id, there, other) in [("a", "b", "b"), ("b", "a", "a")] {
+            let hub = Hub::open(None).unwrap();
+            let task = |id: &str| json!({"kind": "task", "id": id, "title": id, "column": "todo"});
+            let column = json!({"kind": "column", "id": "todo", "title": "To do"});
+            hub.edit(&[json!({"op": "open", "surface": "s", "module": "kanban"}), column, task("a"), task("b")])
+                .unwrap();
+            news(&hub);
+            let [x, y] = hub.stage().surface("s").unwrap().thing(there).unwrap().pos.unwrap();
+            let past = if id == "a" { y + 9.0 } else { y - 9.0 };
+            hub.gesture(&Hand::default(), "s", id, Gesture::Move([x, past]), false).unwrap();
+            let news = news(&hub).join(" ");
+            assert!(news.contains(&format!("`{id}` on")) && !news.contains(&format!("`{other}` on")), "{news}");
+        }
     }
 
     #[test]
@@ -1131,6 +1158,23 @@ mod tests {
         assert!(report.starts_with("Done. The canvas could not be saved"), "{report}");
         assert!(later.try_recv().unwrap().contains("\"type\":\"stage\""));
         assert!(later.try_recv().unwrap().contains("\"type\":\"problem\""));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn saving_keeps_the_permissions_and_a_new_canvas_is_private() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-private-{}", std::process::id()));
+        let file = folder.join("canvas.json");
+        let hub = Hub::open(Some(file.clone())).unwrap();
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        hub.edit(&[open("s")]).unwrap();
+        assert_eq!(mode(), 0o600);
+        for chosen in [0o640, 0o400] {
+            std::fs::set_permissions(&file, Permissions::from_mode(chosen)).unwrap();
+            hub.edit(&[note("s", "a")]).unwrap();
+            hub.edit(&[json!({"op": "remove", "id": "a"})]).unwrap();
+            assert_eq!(mode(), chosen);
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 

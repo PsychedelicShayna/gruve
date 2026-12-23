@@ -105,10 +105,10 @@ impl Module for Sketch {
             && given.get("at").is_none_or(Value::is_null)
             && let Some(thing) = surface.things.iter_mut().find(|t| t.id == id)
             && let Some(own) = extent(thing).1
-            // It may also have been drawn anew by an edit before this one, which put it there or somewhere else.
+            // A place that is still a wish comes from an edit just before this one, which may have drawn it anew.
             && (given.contains_key("d")
                 || thing.pos.is_some_and(|pos| pos != own)
-                || before.and_then(at) == Some(&json!(own)))
+                || before.and_then(at).is_some())
         {
             thing.props.insert("at".into(), json!(own));
         }
@@ -694,6 +694,13 @@ mod tests {
         let goes = json!({"op": "set", "id": "house", "at": [500, 400]});
         let moved = house().apply(&[same, cleared.clone(), goes]).unwrap().stage;
         assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[400.0, 205.0], [400.0, 200.0]]);
+        // Or if it was first put somewhere, however that is written.
+        for place in [json!([400, 205]), json!([400.0, 205.0]), json!([700, 100])] {
+            let same = json!({"op": "set", "id": "roof", "d": "M300 255 L400 155 L500 255 Z", "at": place});
+            let goes = json!({"op": "set", "id": "house", "at": [500, 400]});
+            let moved = house().apply(&[same, cleared.clone(), goes]).unwrap().stage;
+            assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[400.0, 205.0], [400.0, 200.0]]);
+        }
         // By itself that says nothing about a path, which still goes with the house.
         let goes = json!({"op": "set", "id": "house", "at": [500, 400]});
         let moved = house().apply(&[cleared, goes]).unwrap().stage;

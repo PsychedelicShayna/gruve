@@ -38,13 +38,13 @@ pub struct Pages(Mutex<Vec<Page>>);
 impl Pages {
     fn all(&self) -> MutexGuard<'_, Vec<Page>> {
         let mut pages = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        pages.retain(|page| !page.is_closed());
+        pages.retain(|page| !page.is_gone());
         pages
     }
 
     fn uses(&self, page: &Page) {
         let mut pages = self.all();
-        pages.retain(|other| !other.same_channel(page));
+        pages.retain(|other| !other.is(page));
         pages.push(page.clone());
     }
 
@@ -172,7 +172,11 @@ enum FromViewport {
     Show {
         surfaces: Vec<String>,
     },
-    /// It offers a connection for a live conversation. `call` is its own number for that.
+    /// It asks for a live conversation, before it opens the microphone. `call` is its own number for that.
+    Ring {
+        call: u64,
+    },
+    /// It offers a connection for that conversation.
     Call {
         call: u64,
         offer: String,
@@ -191,7 +195,7 @@ async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respons
 
 async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     let (mut held, ear) = (None, Arc::new(Ear::default()));
-    let (back, own) = mpsc::channel(100);
+    let (back, own) = Page::new();
     app.pages.uses(&back);
     talk(&app, socket, &mut held, &ear, back.clone(), own).await;
     if let Some(assistant) = &app.assistant {
@@ -260,10 +264,7 @@ async fn talk(
             if let Message::Text(text) = message
                 && let Err(problem) = handle(app, &text, held, ear, &back)
             {
-                let problem = json!({"type": "problem", "text": problem}).to_string();
-                if back.try_send(problem.into()).is_err() {
-                    return;
-                }
+                back.tell(&json!({"type": "problem", "text": problem}));
             }
         }
     };
@@ -272,6 +273,7 @@ async fn talk(
         () = hear => {},
         // It takes nothing any more. If there still is a page, it connects again and starts afresh.
         () = ear.overrun() => {},
+        () = back.behind() => {},
     }
 }
 
@@ -329,13 +331,16 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,
         FromViewport::Redo => app.hub.step(false).then_some(()).ok_or("Nothing to redo.")?,
         FromViewport::Show { surfaces } => app.hub.show(&surfaces)?,
-        FromViewport::Call { call, offer, pointed } => {
+        FromViewport::Ring { call } => {
             let caller = Caller { page: back.clone(), call };
             match assistant() {
-                Ok(assistant) => assistant.call(offer, pointed, caller),
-                // Its microphone is open already, so it has to hear that this call is over.
+                Ok(assistant) => assistant.ring(caller),
+                // It has to hear that this call is over.
                 Err(problem) => assistant::refuse(&caller, problem),
             }
+        }
+        FromViewport::Call { call, offer, pointed } => {
+            assistant()?.call(offer, pointed, Caller { page: back.clone(), call });
         }
         FromViewport::HangUp => assistant()?.hang_up(back.clone()),
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
@@ -376,18 +381,18 @@ mod tests {
             web: None,
             pages: Pages::default(),
         };
-        let ((one, mut own), (other, _own)) = (mpsc::channel(9), mpsc::channel(9));
-        let call = json!({"type": "call", "call": 3, "offer": "mine", "pointed": []}).to_string();
+        let ((one, mut own), (other, _own)) = (Page::new(), Page::new());
+        let call = json!({"type": "ring", "call": 3}).to_string();
         handle(&app, &call, &mut None, &Arc::default(), &one).unwrap();
         let over: Value = serde_json::from_str(&own.try_recv().unwrap()).unwrap();
         assert_eq!((&over["is"], &over["call"], &over["problem"]), (&json!("over"), &json!(3), &json!(NO_ASSISTANT)));
         // Words from elsewhere reach the window that was used last, as long as it is open.
         app.pages.uses(&other);
-        assert!(app.pages.last_used().unwrap().same_channel(&other));
+        assert!(app.pages.last_used().unwrap().is(&other));
         handle(&app, &json!({"type": "hangup"}).to_string(), &mut None, &Arc::default(), &one).unwrap_err();
-        assert!(app.pages.last_used().unwrap().same_channel(&one));
+        assert!(app.pages.last_used().unwrap().is(&one));
         drop(own);
-        assert!(app.pages.last_used().unwrap().same_channel(&other));
+        assert!(app.pages.last_used().unwrap().is(&other));
     }
 
     #[test]
