@@ -146,6 +146,16 @@ pub enum Event {
     ToolCall { call: CallId, tool: Tool },
 
     // Workers and desk
+    /// The machine publishes this for every job it hands out, to a new worker or to one that goes
+    /// on, before the effect that hands it out. A job without a later `worker.done` was therefore
+    /// lost in a crash, unless the worker was stopped.
+    #[serde(rename = "worker.began")]
+    WorkerBegan {
+        worker: WorkerId,
+        kind: Kind,
+        /// The order that the job is for.
+        order: UttId,
+    },
     #[serde(rename = "worker.progress")]
     WorkerProgress { worker: WorkerId, line: String },
     #[serde(rename = "worker.done")]
