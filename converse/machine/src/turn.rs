@@ -276,8 +276,12 @@ impl Machine {
             return;
         }
 
-        let only_answers = self.cause.is_some() && self.cause == self.turn.probed_seq;
-        if !only_answers {
+        let answers_a_probe = self.cause.is_some();
+        if answers_a_probe && self.cause != self.turn.probed_seq {
+            return;
+        }
+
+        if !answers_a_probe {
             self.row("T7");
             self.turn.silence = Silence::NotNoticed;
             self.note_activity();
