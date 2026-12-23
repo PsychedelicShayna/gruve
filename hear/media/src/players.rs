@@ -45,6 +45,12 @@ struct Asked {
     until: Option<Instant>,
 }
 
+impl Asked {
+    fn still_counts(&self) -> bool {
+        self.until.is_none_or(|until| until > Instant::now())
+    }
+}
+
 /// Where a player stands since GRUVE has told it to pause. Players are known by the unique name
 /// of their connection, which is never used again.
 #[derive(Clone, Copy)]
@@ -135,7 +141,7 @@ impl Conductor {
         let resuming: Vec<String> = self
             .holds
             .iter()
-            .filter(|(_, hold)| matches!(hold, Hold::Resuming { since } if is_recent(*since)))
+            .filter(|(_, hold)| matches!(hold, Hold::Resuming { .. }))
             .map(|(player, _)| player.clone())
             .collect();
         for player in resuming {
@@ -158,8 +164,7 @@ impl Conductor {
                     let call = self.bus.ask_state(&player);
                     self.expect(call, Question::StateToResume, &player);
                 }
-                Hold::Resuming { since } if is_recent(since) => {}
-                Hold::Resuming { .. } => self.let_go(&player),
+                Hold::Resuming { .. } => {}
                 Hold::TakenOver => drop(self.holds.remove(&player)),
             }
         }
@@ -254,7 +259,9 @@ impl Conductor {
         for heard in self.bus.hear()? {
             match heard {
                 Heard::Answer { call, message } => {
-                    if let Some(asked) = self.asked.remove(&call) {
+                    if let Some(asked) = self.asked.remove(&call)
+                        && asked.still_counts()
+                    {
                         self.take_answer(asked, message);
                     }
                 }
@@ -266,32 +273,29 @@ impl Conductor {
 
     /// Does what is due by now.
     fn keep_time(&mut self) {
-        let now = Instant::now();
-        self.asked
-            .retain(|_, asked| asked.until.is_none_or(|until| until > now));
+        self.asked.retain(|_, asked| asked.still_counts());
 
-        let mut to_ask = vec![];
-        for (player, hold) in &mut self.holds {
-            if let Hold::Pausing { since } = hold
-                && !is_recent(*since)
-            {
-                *hold = Hold::Overdue;
-                to_ask.push(player.clone());
+        for (player, hold) in self.holds.clone() {
+            match hold {
+                Hold::Pausing { since } if !is_recent(since) => {
+                    self.holds.insert(player.clone(), Hold::Overdue);
+                    let call = self.bus.ask_state(&player);
+                    self.expect(call, Question::StateToConfirm, &player);
+                }
+                // It has had its chance to go on.
+                Hold::Resuming { since } if !is_recent(since) => self.let_go(&player),
+                _ => {}
             }
-        }
-        for player in to_ask {
-            let call = self.bus.ask_state(&player);
-            self.expect(call, Question::StateToConfirm, &player);
         }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
         let answers = self.asked.values().filter_map(|asked| asked.until);
-        let pauses = self.holds.values().filter_map(|hold| match hold {
-            Hold::Pausing { since } => Some(*since + PATIENCE),
+        let holds = self.holds.values().filter_map(|hold| match hold {
+            Hold::Pausing { since } | Hold::Resuming { since } => Some(*since + PATIENCE),
             _ => None,
         });
-        answers.chain(pauses).min()
+        answers.chain(holds).min()
     }
 
     /// Is this player asked whether it can go on?

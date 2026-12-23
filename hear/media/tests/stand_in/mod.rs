@@ -34,6 +34,8 @@ pub struct Manners {
     pub tells_late: bool,
     /// Like that, but once it was told to pause, the answer never comes.
     pub tells_instead: bool,
+    /// Takes this long to say whether it plays.
+    pub ponders: Duration,
     /// Does what it is told before it answers.
     pub acts_first: bool,
     /// Answers at once, and does what it was told only after this time.
@@ -87,6 +89,7 @@ impl Inside {
                 return;
             }
             assert_eq!(call.get2(), (Some(PLAYER), Some("PlaybackStatus")));
+            thread::sleep(self.manners.ponders);
             let state = *self.state.lock().unwrap();
             if self.manners.tells_late || self.manners.tells_instead {
                 self.tell(state);

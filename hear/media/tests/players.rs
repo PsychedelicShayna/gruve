@@ -368,6 +368,20 @@ fn a_silent_player_that_the_person_plays_is_not_paused_again() {
 }
 
 #[test]
+fn a_player_that_takes_too_long_to_say_that_it_plays_is_not_paused() {
+    let scene = Scene::new();
+    let ponders = Manners {
+        ponders: Duration::from_millis(1500),
+        ..Manners::default()
+    };
+    let player = scene.player("one", "Playing", ponders);
+
+    scene.media.tell("pause");
+    thread::sleep(ponders.ponders + A_WHILE);
+    assert!(player.calls().is_empty());
+}
+
+#[test]
 fn the_program_that_stands_for_the_last_player_is_never_told_anything() {
     let scene = Scene::new();
     let playerctld = scene.good_player("playerctld");
