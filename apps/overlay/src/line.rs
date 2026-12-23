@@ -34,6 +34,8 @@ const REVEAL_DISORDER: u64 = 3;
 
 /// A piece that ended this long ago and has no text will not get one. Very short sounds never do.
 const TEXT_IS_OVERDUE_MS: u64 = 8000;
+/// The end of a piece from a snapshot, which does not say whether somebody is still speaking.
+const RESTORED: u64 = 0;
 
 /// A piece without words fades away in this time.
 pub const NOISE_FADES_MS: u64 = 300;
@@ -270,7 +272,9 @@ impl Piece {
             self.growing_since = None;
         }
 
-        self.ended = None;
+        if self.ended == Some(RESTORED) {
+            self.ended = None;
+        }
         self.grown = self.grown_at(now);
         self.growing_since = is_speech.then_some(now);
     }
@@ -747,7 +751,7 @@ impl Line {
             piece.reveal_ends = 0;
             piece.shrinks_until = 0;
             piece.fades_at = piece.fades_at.map(|_| 0);
-            piece.ended = Some(0);
+            piece.ended = Some(RESTORED);
             piece.end = piece.end.as_ref().map(Motion::finished);
         }
         self.leaving.clear();
