@@ -1,0 +1,340 @@
+# Sentences for trying out the wording of the questions. Every one is invented.
+# The README explains the format. Columns: complete, for us, needs speech.
+
+[yes-or-no follow-up]
+started by: window
+waits for: holding: Found the lemon cake recipe, 9 steps.
+order: Look for the lemon cake recipe with poppy seeds.
+report: received: Looking for it.
+
+yes yes no  | Did you find it?
+yes yes no  | Is it the one with poppy seeds?
+yes yes no  | Does it need an oven?
+yes yes no  | And you saved it?
+yes yes no  | So you have the whole recipe?
+yes yes no  | Are there any nuts in it.
+
+[yes-or-no follow-up]
+started by: window
+waits for: holding: The backup finished, 3 files were skipped.
+order: Run the backup of the photo folder.
+report: progress: Half of it is copied.
+
+yes yes no  | Did it work?
+yes yes no  | Is it done?
+yes yes no  | Were any of those files important?
+yes yes no  | Did you copy the holiday pictures too?
+yes yes no  | Is there enough space left on the disk
+yes yes no  | It all went through, right?
+
+[yes-or-no follow-up]
+started by: continuation
+waits for: holding: Opened the train timetable for Saturday.
+order: Open the train timetable for Saturday.
+
+yes yes no  | Is there one before eight?
+yes yes no  | Does it stop in Harrowgate?
+yes yes no  | Do I have to change trains?
+yes yes no  | Have you got the return as well?
+yes yes no  | Can I still book it?
+yes yes no  | Is that the Saturday one?
+
+[thinking pause]
+started by: wake
+
+no yes no   | I want you to look for the.
+no yes no   | Okay so what I need is.
+no yes no   | Can you open the. The other.
+no yes no   | There was this article. It was about.
+no yes no   | Could you maybe. Hmm.
+no yes no   | Let me think.
+no yes no   | So the thing with the invoice is that.
+no yes no   | Find me a hotel in. What was it called.
+no yes no   | Go to the page with the. You know.
+no yes no   | I'd like you to write to Tobias and tell him that.
+
+[thinking pause]
+started by: key
+waits for: holding: Found 4 flats with a balcony.
+order: Search for flats with a balcony near the river.
+
+no yes no   | Take the one that.
+no yes no   | Okay. And now.
+no yes no   | The second one looks good but.
+no yes no   | Of those four, I think I would.
+no yes no   | Compare them by. By price and.
+no yes no   | Hmm, can you check if the.
+no yes no   | Not that one. The one with.
+no yes no   | Before you do that, I need to.
+no yes yes  | What I'm wondering is whether. How.
+no yes yes  | Read me the. The bit where they.
+
+[cut at an unnatural place]
+started by: wake
+
+no yes no   | turn off the lamp in the
+no yes no   | open the settings and switch to
+no yes no   | please move the red folder into my
+no yes no   | set the timer for twenty
+no yes no   | send Greta a message that says
+no yes no   | scroll down until you see
+no yes yes  | what is the difference between a
+no yes yes  | can you read me the paragraph about
+no yes no   | rename the file to
+no yes no   | I need a picture of a
+no yes no   | close everything except
+no yes yes  | why does the printer always
+
+[complete order]
+started by: wake
+
+yes yes no  | Turn off the lamp in the kitchen.
+yes yes no  | Open the settings.
+yes yes no  | Move the red folder to the desktop
+yes yes no  | Set a timer for twenty minutes.
+yes yes no  | Send Greta the document from this morning.
+yes yes no  | Scroll down a bit.
+yes yes no  | Press left three times.
+yes yes no  | Close that window and open the calendar.
+yes yes no  | I'd like you to rename the file to budget draft.
+yes yes no  | Look up when the pottery museum opens and save it in my notes.
+yes yes no  | Make the text larger
+yes yes no  | Search for cheap flights to Lisbon in May.
+yes yes no  | Go back to the page I was on before.
+yes yes no  | Stop the download.
+yes yes no  | Could you mute the other tab?
+yes yes no  | Write down that the plumber comes on Friday.
+
+[list still going on]
+started by: wake
+
+no yes no   | First open the browser. Then go to the weather page. Then.
+no yes no   | I need three things. First, close the mail.
+no yes no   | Do three things for me. Open the terminal, go to the project folder.
+no yes no   | Put these on the shopping list. Milk, eggs, and.
+no yes no   | There are two things I want you to do. One is to rename the folder.
+no yes no   | Step one, take a picture of the window. Step two.
+no yes no   | Add flour, butter, a bit of
+no yes no   | So first the invoice, and after that the
+
+[finished list]
+started by: wake
+
+yes yes no  | Put milk, eggs and butter on the shopping list.
+yes yes no  | First open the browser, then go to the weather page, and then take a picture of it.
+yes yes no  | Two things. Close the mail, and mute the music.
+yes yes no  | Open the terminal, go to the project folder and run the tests. That's all.
+
+[end phrase in the middle]
+started by: wake
+
+no yes no   | When you're done, hand it over to
+no yes no   | Go over
+no yes no   | Take the draft and submit it to the
+no yes no   | Can you go over the
+no yes no   | Write that I wanted to say thank you for
+no yes no   | Move the pointer over the
+no yes no   | It should say thanks to
+no yes no   | Start over with
+
+[end phrase at the end]
+started by: wake
+
+yes yes no  | Open the calendar for next week, over.
+yes yes no  | Close the mail please, thank you.
+yes yes no  | Find the manual for the washing machine, will you?
+yes yes no  | Save this page. Submit.
+yes yes yes | How far is it to the lighthouse, over.
+
+[short answer]
+started by: window
+waits for: needs_input: Two people are called Robin. Which one should get the message, the dentist or the neighbour?
+order: Write to Robin that I will be late.
+
+yes yes no  | The dentist.
+yes yes no  | The second one.
+yes yes no  | neighbour
+yes yes no  | Both.
+yes yes no  | Neither, forget it.
+yes yes no  | The first.
+
+[short answer]
+started by: window
+waits for: needs_input: Should I delete the old copy as well?
+order: Move the slides to the archive folder.
+
+yes yes no  | Yes.
+yes yes no  | No, keep it.
+yes yes no  | Go ahead.
+yes yes no  | Better not.
+yes yes no  | Sure, delete it.
+yes yes no  | Not yet.
+
+[wants to hear something]
+started by: wake
+
+yes yes yes | Read me the first paragraph.
+yes yes yes | Tell me what this page is about.
+yes yes yes | Read the message from Greta out loud.
+yes yes yes | Explain how a heat pump works.
+yes yes yes | Give me a short summary of that article.
+yes yes yes | Tell me a joke.
+yes yes yes | Say that again more slowly.
+
+[wants to hear something]
+started by: window
+waits for: holding: Found the review of the tent, 14 paragraphs.
+order: Find the review of the green tent.
+
+yes yes yes | Read it to me.
+yes yes yes | What does it say?
+yes yes yes | Skip the introduction and read the part about rain.
+yes yes yes | Just tell me the conclusion.
+yes yes yes | Go on, let me hear it.
+yes yes yes | Summarise it for me.
+yes yes no  | Tell me when the price drops, a beep is enough.
+
+[question that yes or no cannot answer]
+started by: wake
+
+yes yes yes | What time is it?
+yes yes yes | How many unread messages do I have?
+yes yes yes | Why did the build fail?
+yes yes yes | Which of these laptops is the lightest?
+yes yes yes | When does the pottery museum open?
+yes yes yes | What's the capital of Mongolia
+yes yes yes | Who wrote the song that is playing?
+
+[question that yes or no cannot answer]
+started by: window
+waits for: failed: Could not sign in to the library account.
+order: Extend my library books by two weeks.
+
+yes yes yes | Why not?
+yes yes yes | What went wrong?
+yes yes yes | What did it say exactly?
+yes yes yes | How do I fix that?
+yes yes yes | Which books are due first?
+yes yes yes | How long do I have left?
+yes yes no  | Can you try again?
+
+[phone call]
+started by: window
+waits for: holding: Found the lemon cake recipe, 9 steps.
+order: Look for the lemon cake recipe with poppy seeds.
+
+yes no no   | Hi, yes, this is about the appointment on Monday.
+yes no no   | No, no, I already told her that on Thursday.
+yes no no   | Okay, talk to you later, bye.
+yes no yes  | How is your mother doing?
+no no no    | Yeah, and then he just walked out and
+
+[phone call]
+started by: window
+
+yes no no   | Sorry, the line is really bad, can you hear me?
+yes no no   | I'll call you back in ten minutes.
+yes no yes  | What did the doctor say?
+yes no no   | Mhm. Mhm. Yeah, exactly.
+no no no    | I was going to say that we
+
+[someone in the room]
+started by: window
+waits for: holding: The backup finished, 3 files were skipped.
+order: Run the backup of the photo folder.
+
+yes no no   | Can you pass me the salt?
+yes no no   | Dinner smells great, love.
+yes no no   | Put your shoes on, we're leaving.
+yes no yes  | Where did you put the scissors?
+yes no no   | Get down from the table, Biscuit!
+
+[someone in the room]
+started by: window
+
+yes no no   | Are you coming to bed soon?
+yes no no   | I think your sister is at the door.
+yes no no   | Leave the window open, it's too warm in here.
+yes no yes  | What do you want for lunch?
+no no no    | Hey, could you hold this for a
+
+[dictated text]
+started by: window
+waits for: holding: Opened the train timetable for Saturday.
+order: Open the train timetable for Saturday.
+
+yes no no   | Dear Mrs. Holloway, thank you for your letter of the third of May.
+yes no no   | The committee met on Tuesday and approved the new budget.
+yes no no   | Kind regards, the residents of number twelve.
+no no no    | In chapter four, the captain decides to
+
+[dictated text]
+started by: window
+
+yes no no   | Hey Jonas, comma, I'll bring the ladder tomorrow, full stop.
+yes no no   | New paragraph. The results were better than expected.
+yes no no   | She closed the book and looked out at the sea.
+yes no no   | Meeting notes. Attendance was low because of the storm.
+
+[video or radio]
+started by: window
+waits for: holding: Found 4 flats with a balcony.
+order: Search for flats with a balcony near the river.
+
+yes no no   | Welcome back to the channel, today we're building a bookshelf.
+yes no no   | Don't forget to like and subscribe.
+yes no no   | And now the weather. Rain in the north, sunny spells in the south.
+yes no no   | In 1912, the expedition reached the southern coast.
+
+[video or radio]
+started by: window
+
+yes no no   | This episode is sponsored by a mattress company.
+yes no no   | He shoots, he scores, and the crowd goes wild!
+yes no no   | Mix the flour and the sugar, then add two eggs.
+no no no    | Scientists have discovered that the
+
+[woken by mistake]
+started by: wake
+
+yes no no   | My old one broke last week, so I'm borrowing hers.
+yes no no   | He said the shop doesn't repair them any more.
+yes no no   | That's what she studied, anyway.
+no no no    | And I told him that the screen
+yes no no   | They sell those at the market now.
+
+[waiting and signals]
+started by: window
+waits for: holding: Found the review of the tent, 14 paragraphs.
+order: Find the review of the green tent.
+
+yes yes no  | Hold on to it until I'm back.
+yes yes no  | Give me five minutes.
+yes yes no  | Great, that's all for now.
+yes yes no  | Keep it, I'll look at it tonight.
+yes yes no  | Never mind, I don't need it any more.
+
+[announces more]
+started by: wake
+
+no yes no   | I have a question about the tax form.
+no yes no   | I'd like to write an email.
+no yes no   | Next, the folder with the scans.
+no yes no   | There's something else.
+no yes no   | Okay, listen carefully.
+no yes no   | About the picture from yesterday.
+no yes no   | I want to change a few things in the slides.
+no yes no   | So I've been looking at this page here.
+no yes no   | Here's what I want you to do.
+no yes no   | Take a note.
+
+[about the assistant, not to it]
+started by: window
+waits for: holding: Found 4 flats with a balcony.
+order: Search for flats with a balcony near the river.
+
+yes no no   | It found four of them, come and have a look.
+yes no no   | I just asked the computer to search for flats.
+yes no no   | Would you want to live that close to the river?
+yes no no   | My assistant is looking that up right now, one second.
+yes no yes  | Which of the four do you like best, darling?
