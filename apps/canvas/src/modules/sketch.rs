@@ -350,7 +350,18 @@ fn drawn(thing: &Thing) -> Option<Node> {
 
 fn node(thing: &Thing, at: [f32; 2], area: Rect, drag: bool, enter: Enter, shapes: Vec<Shape>) -> Node {
     let id = thing.id.clone();
-    Node { key: id.clone(), thing: Some(id), part: None, n: Some(thing.n), at, area, drag, enter, shapes }
+    Node {
+        key: id.clone(),
+        thing: Some(id),
+        part: None,
+        n: Some(thing.n),
+        at,
+        area,
+        traced: thing.kind != "text",
+        drag,
+        enter,
+        shapes,
+    }
 }
 
 fn stroke(points: Vec<[f32; 2]>, color: &str, width: f32) -> Shape {

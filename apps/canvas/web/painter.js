@@ -210,7 +210,11 @@ export class View {
     for (const [key, { node, leaving }] of this.actors) if (!leaving && node.thing === id && (node.part ?? null) === (part ?? null)) this.pointed.add(key);
   }
 
-  /** The topmost thing under a point on the screen. Points of a line share the space where their targets overlap. */
+  /**
+   * The thing under a point on the screen: the topmost, except that a line is easier to hit than what lies below it, and
+   * something small shows through the empty middle of something bigger. Points of a line share the space where their
+   * targets overlap.
+   */
   hit(sx, sy) {
     const [x, y] = this.toSurface(sx, sy);
     let found = null, away = 0;
@@ -220,7 +224,17 @@ export class View {
       // Where it is painted, which is not yet where it belongs while it glides.
       const at = actor.done(now) ? node.at : actor.pose(now).at;
       const [dx, dy] = [x - at[0] - ax, y - at[1] - ay];
-      if (leaving || !node.thing || !((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || node.shapes.some(s => onArc(s, x - at[0], y - at[1])))) continue;
+      if (leaving || !node.thing) continue;
+      if (node.traced) {
+        const touch = touched(node, x - at[0], y - at[1], REACH / this.camera.zoom);
+        if (!touch) continue;
+        if (touch.line !== undefined) {
+          if (found?.line <= touch.line) continue;
+        } else if (!touch.solid && found && (found.line !== undefined || found.area[2] * found.area[3] <= w * h)) continue;
+        [found, away] = [{ ...node, at, line: touch.line }, 0];
+        continue;
+      }
+      if (!((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || node.shapes.some(s => onArc(s, x - at[0], y - at[1])))) continue;
       const distance = Math.hypot(dx - w / 2, dy - h / 2);
       const alike = found?.part != null && node.part != null && found.area[2] === w && found.area[3] === h;
       if (alike && distance > away) continue;
@@ -408,6 +422,64 @@ const DRAW = {
     });
   },
 };
+
+/** How far from a line a click still means it, in pixels. */
+const REACH = 9;
+
+/** Whether a point is on a line of a node, and how near, or on something filled, or in the empty middle of an outline. */
+function touched({ shapes, area: [ax, ay, w, h] }, x, y, reach) {
+  let line = Infinity, solid = false, inside = false;
+  for (const { shape, points, width, outlines } of shapes) {
+    if (shape === 'curve') {
+      const flat = chain(points, x, y, reach + width / 2);
+      if (!flat) continue;
+      for (let i = 1; i < flat.length; i++) line = Math.min(line, Math.max(0, toLine(x, y, flat[i - 1], flat[i]) - width / 2));
+      // A hand does not quite meet the point where it began.
+      if (Math.hypot(flat[0][0] - flat.at(-1)[0], flat[0][1] - flat.at(-1)[1]) < 5) inside ||= crossings(flat, x, y) % 2 === 1;
+    } else if (shape === 'blob') {
+      solid ||= outlines.reduce((sum, points) => sum + crossings(chain(points, x, y, 0) || [], x, y), 0) % 2 === 1;
+    } else if (shape === 'text') {
+      inside ||= x >= ax && y >= ay && x <= ax + w && y <= ay + h;
+    }
+  }
+  if (line <= reach) return { line };
+  return solid || inside ? { solid } : null;
+}
+
+/** A curve as short straight lines, or nothing if it stays away from a point. */
+function chain(points, x, y, reach) {
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [px, py] of points) {
+    left = Math.min(left, px); right = Math.max(right, px);
+    top = Math.min(top, py); bottom = Math.max(bottom, py);
+  }
+  if (x < left - reach || x > right + reach || y < top - reach || y > bottom + reach) return null;
+  const flat = [points[0]];
+  for (let i = 1; i < points.length; i += 3) {
+    const [a, b, c, d] = [points[i - 1], points[i], points[i + 1], points[i + 2]];
+    for (let step = 1; step <= 8; step++) {
+      const t = step / 8, u = 1 - t;
+      flat.push([0, 1].map(k => u * u * u * a[k] + 3 * u * u * t * b[k] + 3 * u * t * t * c[k] + t * t * t * d[k]));
+    }
+  }
+  return flat;
+}
+
+function toLine(x, y, [ax, ay], [bx, by]) {
+  const [dx, dy] = [bx - ax, by - ay], long = dx * dx + dy * dy;
+  const t = long ? clamp(((x - ax) * dx + (y - ay) * dy) / long, 0, 1) : 0;
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy);
+}
+
+/** How often a line from the point to the right crosses an outline. */
+function crossings(flat, x, y) {
+  let count = 0;
+  flat.forEach(([ax, ay], i) => {
+    const [bx, by] = flat[(i + 1) % flat.length];
+    if (ay > y !== by > y && x < ax + ((y - ay) / (by - ay)) * (bx - ax)) count++;
+  });
+  return count;
+}
 
 function onArc({ shape, inner, outer, from, sweep }, x, y) {
   if (shape !== 'arc') return false;

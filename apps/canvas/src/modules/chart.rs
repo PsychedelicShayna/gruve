@@ -1019,20 +1019,31 @@ fn moved(rect: Rect, by: [f32; 2]) -> Rect {
 
 /// Something nobody can point at.
 fn plain(key: String, at: [f32; 2], area: Rect, enter: Enter, shapes: Vec<Shape>) -> Node {
-    Node { key, thing: None, part: None, n: None, at, area, drag: false, enter, shapes }
+    Node { key, thing: None, part: None, n: None, at, area, traced: false, drag: false, enter, shapes }
 }
 
 /// The node that stands for a whole thing.
 fn whole(thing: &Thing, at: [f32; 2], area: Rect, enter: Enter, shapes: Vec<Shape>) -> Node {
     let (thing, n) = (thing.id.clone(), thing.n);
-    Node { key: thing.clone(), thing: Some(thing), part: None, n: Some(n), at, area, drag: false, enter, shapes }
+    Node {
+        key: thing.clone(),
+        thing: Some(thing),
+        part: None,
+        n: Some(n),
+        at,
+        area,
+        traced: false,
+        drag: false,
+        enter,
+        shapes,
+    }
 }
 
 /// The node of one value of a series.
 fn part(thing: &Thing, label: &str, at: [f32; 2], area: Rect, enter: Enter, shapes: Vec<Shape>) -> Node {
     let key = format!("{} {label}", thing.id);
     let (thing, part) = (Some(thing.id.clone()), Some(label.to_owned()));
-    Node { key, thing, part, n: None, at, area, drag: false, enter, shapes }
+    Node { key, thing, part, n: None, at, area, traced: false, drag: false, enter, shapes }
 }
 
 #[cfg(test)]

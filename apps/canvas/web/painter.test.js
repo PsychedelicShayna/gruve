@@ -30,6 +30,36 @@ test('of things that lie on each other, the one on top is meant', () => {
   expect(view.hit(200, 100).thing).toBe('above');
 });
 
+const path = (thing, corners, filled) => {
+  const points = [corners[0]];
+  corners.slice(1).forEach((end, i) => points.push(corners[i], end, end));
+  const xs = corners.map(c => c[0]), ys = corners.map(c => c[1]), [x, y] = [Math.min(...xs), Math.min(...ys)];
+  const shapes = [{ shape: 'curve', points, stroke: 'ink', width: 2, heads: [false, false] }];
+  if (filled) shapes.unshift({ shape: 'blob', outlines: [points, ...filled], fill: 'sky' });
+  return { key: thing, thing, traced: true, at: [0, 0], area: [x, y, Math.max(...xs) - x, Math.max(...ys) - y], shapes };
+};
+const square = r => [[-r, -r], [r, -r], [r, r], [-r, r], [-r, -r]];
+const curve = corners => path('', corners).shapes[0].points;
+
+test('a thin line can be hit without aiming well', () => {
+  const view = show([path('line', [[0, 0], [100, 0]])]);
+  const at = (x, y) => view.hit(200 + x, 100 + y)?.thing;
+  expect([at(50, 0), at(50, 8), at(50, -8), at(50, 14), at(-20, 0)]).toEqual(['line', 'line', 'line', undefined, undefined]);
+  view.camera.zoom = 0.1;
+  expect([at(5, 8), at(5, 14)]).toEqual(['line', undefined]);
+});
+
+test('what shows through a hole or an empty outline can be hit', () => {
+  const at = (nodes, x, y = 0) => show(nodes).hit(200 + x, 100 + y)?.thing;
+  const ring = path('ring', square(80), [curve(square(40))]), small = path('small', square(15), []);
+  expect([at([small, ring], 0), at([small, ring], 60), at([ring], 0)]).toEqual(['small', 'ring', 'ring']);
+  const frame = path('frame', square(80));
+  expect([at([small, frame], 0), at([small, frame], 40), at([frame, small], 0)]).toEqual(['small', 'frame', 'small']);
+  // Something filled hides what is behind it, also a line.
+  const line = path('line', [[-90, 5], [90, 5]]), cover = path('cover', square(60), []);
+  expect([at([line, cover], 0), at([cover, line], 0), at([line, cover], 85)]).toEqual(['cover', 'line', 'line']);
+});
+
 test('a ring is drawn as long as any of it is in view', () => {
   const ring = { ...card('ring', 0), area: [300, -10, 60, 20], shapes: [{ shape: 'arc', inner: 140, outer: 220, from: 0, sweep: 6, fill: 'sky' }] };
   const view = show([ring]);
