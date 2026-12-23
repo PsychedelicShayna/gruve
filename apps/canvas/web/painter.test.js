@@ -78,6 +78,22 @@ test('a ring is drawn as long as any of it is in view', () => {
   expect(arcs).toBeGreaterThan(0);
 });
 
+test('a growing bar is meant only as far as it has grown', () => {
+  for (const enter of ['reach', 'rise']) {
+    const bar = long => ({ ...card('bar', 0), enter, area: enter === 'reach' ? [0, -10, long, 20] : [-10, -long, 20, long], shapes: [{ shape: 'rect', rect: enter === 'reach' ? [0, -10, long, 20] : [-10, -long, 20, long], r: 0, fill: 'sky' }] });
+    const at = (view, far) => (enter === 'reach' ? view.hit(200 + far, 100) : view.hit(200, 100 - far))?.thing;
+    const view = show([bar(100)]);
+    // Halfway through a very long time, so that the clock of the test does not matter.
+    Object.assign(view.actors.get('bar'), { start: performance.now() - 1e8, length: 1e9 });
+    expect([enter, at(view, 20), at(view, 90)]).toEqual([enter, 'bar', undefined]);
+    // From one value to another.
+    const other = show([bar(20)]);
+    other.update({ nodes: [bar(100)], bounds: [-200, -100, 400, 200] }, 0);
+    Object.assign(other.actors.get('bar'), { start: performance.now() - 1e8, length: 1e9 });
+    expect([enter, at(other, 20), at(other, 95)]).toEqual([enter, 'bar', undefined]);
+  }
+});
+
 test('while a slice moves, it is meant where it is drawn', () => {
   const slice = from => ({ ...card('slice', 0), area: [0, 0, 1, 1], shapes: [{ shape: 'arc', inner: 40, outer: 60, from, sweep: 0.5, fill: 'sky' }] });
   const view = show([slice(0)]);

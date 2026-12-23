@@ -101,7 +101,8 @@ impl Module for Sketch {
     /// A path is where its data says. Drawn anew, it goes there, wherever else the things around it go.
     fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>) {
         if given.contains_key("d")
-            && !given.contains_key("at")
+            // `null` clears where it was, which is just what drawing it anew does.
+            && given.get("at").is_none_or(Value::is_null)
             && let Some(thing) = surface.things.iter_mut().find(|t| t.id == id)
             && let Some(own) = extent(thing).1
         {
@@ -304,11 +305,24 @@ fn written(thing: &Thing) -> (Vec<String>, [f32; 2], Style) {
     }
     let size = style.size;
     let mut lines = if words.trim().is_empty() { vec![] } else { text::wrap(words, style, widest) };
-    // What does not fit even in the smallest letters is cut off.
-    let most = given.map_or(usize::MAX, |[_, high]| ((high / (size * LEADING)) as usize).max(1));
-    if lines.len() > most && thing.kind != "text" {
-        lines.truncate(most);
-        lines[most - 1] = text::clip(&(lines[most - 1].clone() + " …"), style, widest).replace(" …", "…");
+    // What does not fit even in the smallest letters is cut off, and if there is no room for a sign of that, it is left out.
+    if let ("box" | "oval", Some([_, high])) = (thing.kind.as_str(), given) {
+        let most = (high / (size * LEADING)) as usize;
+        if lines.len() > most {
+            lines.truncate(most);
+            if let Some(last) = lines.last_mut() {
+                *last = text::clip(&format!("{last} …"), style, widest).replace(" …", "…");
+            }
+        }
+        for line in &mut lines {
+            // Not even one letter may fit.
+            if text::width(line, style) > widest {
+                *line = "…".into();
+            }
+        }
+        if lines.iter().any(|line| text::width(line, style) > widest) {
+            lines.clear();
+        }
     }
     let wide = lines.iter().map(|l| text::width(l, style)).fold(0.0, f32::max);
     let high = lines.len() as f32 * size * LEADING;
@@ -647,14 +661,17 @@ mod tests {
         // Also if the new shape has its centre just where the old one had it.
         let same = json!({"op": "set", "id": "roof", "d": "M300 255 L400 155 L500 255 Z"});
         for mut edits in [vec![same.clone(), house_at.clone()], vec![house_at, same]] {
-            for op in ["set", "put"] {
+            for op in ["set", "put", "clear"] {
                 for edit in edits.iter_mut().filter(|edit| edit["id"] == "roof") {
-                    edit["op"] = json!(op);
+                    edit["op"] = json!(if op == "put" { "put" } else { "set" });
                     edit["kind"] = if op == "put" { json!("path") } else { Value::Null };
                     edit["on"] = json!("house");
                 }
                 edits.iter_mut().for_each(|edit| {
                     edit.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+                    if op == "clear" && edit["id"] == "roof" {
+                        edit["at"] = Value::Null;
+                    }
                 });
                 let moved = house().apply(&edits).unwrap().stage;
                 assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[400.0, 205.0], [400.0, 200.0]]);
@@ -813,12 +830,18 @@ mod tests {
         }
         // At some point not even that helps.
         for (text, size) in
-            [("Pay electricity bill", [30, 30]), ("incomprehensible", [20, 8]), ("a b c d e f", [12, 12])]
+            [("Pay electricity bill", [30, 30]), ("incomprehensible", [20, 11]), ("a b c d e f", [12, 12])]
         {
             let stage = sketch(json!([{"kind": "box", "id": "x", "text": text, "size": size}]));
             let (lines, [wide, high], _) = written(stage.current().unwrap().thing("x").unwrap());
-            assert!(wide <= size[0] as f32 && (high <= size[1] as f32 || lines.len() == 1), "{lines:?} {wide} {high}");
+            assert!(wide <= size[0] as f32 && high <= size[1] as f32, "{lines:?} {wide} {high}");
             assert!(lines.last().unwrap().ends_with('…'), "{lines:?}");
+        }
+        // And then there is no room for anything.
+        for (text, size) in [("WWWWW", [5, 15]), ("I", [20, 3]), ("🌍", [7, 25]), ("a b", [1, 1])] {
+            let stage = sketch(json!([{"kind": "box", "id": "x", "text": text, "size": size}]));
+            let (_, [wide, high], _) = written(stage.current().unwrap().thing("x").unwrap());
+            assert!(wide <= size[0] as f32 && high <= size[1] as f32, "{text}: {wide} {high}");
         }
     }
 
