@@ -153,6 +153,27 @@ async fn a_wrong_call_is_explained_to_the_assistant() {
 }
 
 #[tokio::test]
+async fn a_refused_call_takes_its_draft_with_it() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    for surface in ["b", "a"] {
+        hub.edit(&[json!({"op": "open", "surface": surface, "module": "board"})]).unwrap();
+    }
+    assistant.say(say("clean up"));
+    actor.receive().await;
+    let text = r#"{"edits":[{"op":"close","surface":"a"},{"op":"tidy"}]}"#;
+    actor.update(0, json!({"type": "toolcall_start", "block": {"id": "c", "name": "canvas_paint"}})).await;
+    actor.update(0, json!({"type": "toolcall_delta", "delta": text})).await;
+    while see(&mut viewport, "stage").await["shown"][0]["id"] != "b" {}
+    let arguments: Value = serde_json::from_str(text).unwrap();
+    let call = json!({"type": "host_tool_call", "id": "c", "toolCallId": "c", "toolName": "canvas_paint", "arguments": arguments});
+    actor.send(call).await;
+    assert_eq!(actor.receive().await["isError"], true);
+    assert_eq!(see(&mut viewport, "stage").await["shown"][0]["id"], "a");
+    assert_eq!(hub.view()[0].surface, "a");
+}
+
+#[tokio::test]
 async fn stopping_aborts_the_answer_and_takes_back_the_draft() {
     let (hub, assistant, mut actor, mut viewport) = start();
     actor.greet().await;

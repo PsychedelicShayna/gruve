@@ -86,6 +86,14 @@ impl State {
         }
     }
 
+    /// Forgets a draft that did not become what it showed. The person may still speak about a number they saw in it, so no
+    /// other thing gets that number.
+    fn withdraw_draft(&mut self) -> bool {
+        let Some((_, drafted)) = self.draft.take() else { return false };
+        self.stage.keep_numbers(&drafted);
+        true
+    }
+
     /// Shows as many of the edits as already work, on top of the current stage.
     fn redraft(&mut self, calls: Vec<Written>) {
         let mut stage = self.stage.clone();
@@ -193,9 +201,11 @@ impl Hub {
     /// Shows calls that the assistant is still writing, or stops showing them.
     pub fn draft(&self, calls: Vec<Written>) {
         let mut state = self.state();
+        let goes_on = |old: &Written| calls.iter().any(|new| new.call == old.call);
+        let withdrawn = !state.draft.as_ref().is_some_and(|(old, _)| old.iter().all(goes_on)) && state.withdraw_draft();
         if !calls.is_empty() {
             state.redraft(calls);
-        } else if state.draft.take().is_none() {
+        } else if !withdrawn {
             return;
         }
         let _ = self.viewports.send(state.message());
@@ -252,12 +262,10 @@ impl Hub {
     pub fn paint(&self, written: &Written, rest: Vec<Written>) -> Result<String, String> {
         let mut state = self.state();
         let result = state.imagine(&state.stage, written.call, &written.edits);
-        let drafted = state.draft.take().is_some();
-        if !rest.is_empty() {
-            state.draft = Some((rest, Stage::default()));
-        }
         match result {
             Ok(applied) => {
+                // Taking over the result paints the rest on top of it.
+                state.draft = Some((rest, Stage::default())).filter(|(rest, _)| !rest.is_empty());
                 if let Some(known) = &state.known {
                     state.known = Some(news::learn(known, &state.stage, &applied.stage));
                 }
@@ -270,9 +278,11 @@ impl Hub {
                 Ok(report)
             }
             Err(problem) => {
-                if drafted {
-                    // Take back what was shown too early.
-                    state.refresh_draft();
+                // Take back what was shown too early.
+                if state.withdraw_draft() {
+                    if !rest.is_empty() {
+                        state.redraft(rest);
+                    }
                     let _ = self.viewports.send(state.message());
                 }
                 Err(problem)
@@ -563,6 +573,36 @@ mod tests {
         assert!(hub.paint(&written(call, &edits), vec![]).is_err());
         assert!(!later.try_recv().unwrap().contains("\"thing\":\"b\""));
         assert!(hub.step(true) && !hub.step(true));
+    }
+
+    #[test]
+    fn a_number_that_was_seen_in_a_failed_draft_is_not_given_to_another_thing() {
+        let hub = hub();
+        let edits = [note("s", "b"), json!({"op": "?", "surface": "s"})];
+        let call = hub.begin();
+        hub.draft(vec![written(call, &edits[..1])]);
+        hub.draft(vec![written(call, &edits)]);
+        assert_eq!(hub.picture().current().unwrap().thing("b").unwrap().n, 2);
+        assert!(hub.paint(&written(call, &edits), vec![]).is_err());
+        assert_eq!(hub.edit(&[note("s", "c")]).unwrap(), "Done. New: #3 c.");
+        // The same if the person stops it.
+        hub.draft(vec![written(hub.begin(), &[note("s", "d")])]);
+        hub.draft(vec![]);
+        assert_eq!(hub.edit(&[note("s", "e")]).unwrap(), "Done. New: #5 e.");
+    }
+
+    #[test]
+    fn a_call_that_fails_leaves_the_picture_to_the_others() {
+        let hub = hub();
+        let wrong = written(hub.begin(), &[json!({"op": "remove", "surface": "s", "id": "gone"})]);
+        // The second one has only just begun.
+        let mut second = written(hub.begin(), &[]);
+        assert!(hub.paint(&wrong, vec![second.clone()]).is_err());
+        assert_eq!(view(&hub), ["s"]);
+        second.edits.push(note("s", "b"));
+        hub.draft(vec![wrong.clone(), second.clone()]);
+        assert!(hub.paint(&wrong, vec![second]).is_err());
+        assert!(hub.picture().current().unwrap().thing("b").is_some());
     }
 
     #[test]

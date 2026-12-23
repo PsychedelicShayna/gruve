@@ -375,8 +375,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn call(&self, tool: &str, arguments: &Value, begun: Option<u64>) -> Result<String, String> {
         match tool {
             PAINT => {
-                let edits = arguments["edits"].as_array().ok_or("`edits` must be a list of edits")?;
-                let edits = addressed(arguments["surface"].as_str(), edits).collect::<Result<_, _>>()?;
+                let edits = arguments["edits"].as_array().ok_or("`edits` must be a list of edits".to_owned());
+                let edits = edits.and_then(|edits| addressed(arguments["surface"].as_str(), edits).collect());
+                // What it showed so far is still in view.
+                let edits = edits.inspect_err(|_| self.hub.draft(self.written()))?;
                 let call = begun.unwrap_or_else(|| self.hub.begin());
                 self.hub.paint(&Written { call, edits }, self.written())
             }
