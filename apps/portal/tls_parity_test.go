@@ -49,6 +49,11 @@ func tlsLoopback(t *testing.T, server *tls.Config) net.Listener {
 
 func newTLSPeer(t *testing.T, cfg config, issued, rust string) *tlsPeer {
 	t.Helper()
+	return startTLS(t, cfg, issued, rust, "")
+}
+
+func startTLS(t *testing.T, cfg config, issued, rust, mode string) *tlsPeer {
+	t.Helper()
 	dir := t.TempDir()
 	pin, err := provisionIdentity(dir)
 	parityOK(t, err)
@@ -69,7 +74,9 @@ func newTLSPeer(t *testing.T, cfg config, issued, rust string) *tlsPeer {
 			t.Fatal("Rust probe must have an absolute path")
 		}
 		args := []string{cfg.TLSCert, cfg.TLSKey, cfg.PhonesFile}
-		if !cfg.Health {
+		if mode != "" {
+			args = append(args, mode)
+		} else if !cfg.Health {
 			args = append(args, "--disabled")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -105,9 +112,11 @@ func newTLSPeer(t *testing.T, cfg config, issued, rust string) *tlsPeer {
 		s.phones = &phoneRegistry{path: cfg.PhonesFile}
 		go s.serve(control)
 		pairConfig := cfg
-		pairConfig.PhonesFile = ""
+		if mode == "" {
+			pairConfig.PhonesFile = ""
+			pairConfig.Token = issued
+		}
 		pairConfig.Listen = control.Addr().String()
-		pairConfig.Token = issued
 		offer, err := newPairOffer(&pairConfig)
 		parityOK(t, err)
 		p.code = string(offer.code[:])
@@ -184,6 +193,14 @@ func (p *tlsPeer) idleSnapshot(body map[string]any) {
 
 func (p *tlsPeer) redeem(code, want, issued string) {
 	p.Helper()
+	reply := p.claim(code, want, true)
+	if want == "ok" && (reply.Token != issued || int(reply.Port) != p.control || reply.InputToken != "" || reply.InputPort != 0) {
+		p.Fatal("unexpected pairing credentials")
+	}
+}
+
+func (p *tlsPeer) claim(code, want string, ack bool) pairReply {
+	p.Helper()
 	c := p.connect(p.pair, tls.VersionTLS13)
 	defer c.Close()
 	for _, part := range []string{"VPP1", code[:3], code[3:]} {
@@ -210,13 +227,13 @@ func (p *tlsPeer) redeem(code, want, issued string) {
 		if string(data) != `{"status":"`+want+`"}` {
 			p.Fatal("extra rejection fields")
 		}
-		return
+		return reply
 	}
-	if reply.Token != issued || int(reply.Port) != p.control || reply.InputToken != "" || reply.InputPort != 0 {
-		p.Fatal("unexpected pairing credentials")
+	if ack {
+		_, err = io.WriteString(c, "VPA1")
+		parityOK(p.T, err)
 	}
-	_, err = io.WriteString(c, "VPA1")
-	parityOK(p.T, err)
+	return reply
 }
 
 func TestReceiverTLSParity(t *testing.T) {

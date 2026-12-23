@@ -31,3 +31,12 @@ health with the right one. Go exercises both TLS versions, key scope, removal,
 disabled health, partial pairing requests, spent offers and attempt limits.
 The health comparison checks stable fields rather than uptime or full JSON
 serialization. The test does not cover Android camera handling or UDP audio.
+
+## Managed invitations
+
+Set `PORTAL_RUST_MANAGED_PROBE` to a local build of the Rust `tls_probe`
+with registration support. Run `go test -race -count=10 -run '^TestReceiverRegistration$' .`.
+The test provisions a new registry per case, exercises allowed and denied
+input routes and a missing acknowledgement, then uses Go to verify both
+credentials belong to the same phone and remove that phone. No input
+listener or device is opened. The probe writes only the supplied test file.
