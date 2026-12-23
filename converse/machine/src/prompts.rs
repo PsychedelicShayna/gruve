@@ -331,7 +331,10 @@ impl Machine {
                     true => KeptWhy::MayHaveRun(problem),
                     false => KeptWhy::NotSent(problem),
                 };
-                self.keep_failed(utt, order_row, why);
+                // One that was given up is kept already, or waits to go out again.
+                if !failed.is_given_up {
+                    self.keep_failed(utt, order_row, why);
+                }
             }
             None => {
                 self.row("T22");
@@ -349,7 +352,9 @@ impl Machine {
 
         self.clear_timer(Timer::Accept(prompted.prompt));
         self.turn.quiet_news.splice(0..0, prompted.news);
-        self.keep_failed(utt, "U26", KeptWhy::MaybeSent);
+        if !prompted.is_given_up {
+            self.keep_failed(utt, "U26", KeptWhy::MaybeSent);
+        }
     }
 
     /// Whether anything is kept because of it. What is already done cannot fail any more.

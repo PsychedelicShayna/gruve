@@ -182,9 +182,9 @@ impl Machine {
             .turn
             .prompts
             .iter()
-            .rfind(|prompted| prompted.is_given_up)
-            .filter(|prompted| current.is_none_or(|current| prompted.prompt > current))
-            .and_then(|prompted| prompted.order);
+            .filter(|kept| kept.why == KeptWhy::MaybeSent && kept.utterance.attempt > current)
+            .max_by_key(|kept| kept.utterance.attempt)
+            .map(|kept| kept.utterance.utt);
         self.utterances
             .open
             .iter()
