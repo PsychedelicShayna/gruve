@@ -886,7 +886,7 @@ class MainActivity : Activity() {
         handler.post {
             if (generation != inputGeneration) return@post
             connecting = !connected
-            lastInputFailure = message
+            lastInputFailure = if (connected) "" else message
             if (!connected) {
                 modifiers = 0; dx = 0f; dy = 0f; wheel.fill(0)
                 handler.removeCallbacks(motion); motionPosted = false
@@ -900,6 +900,7 @@ class MainActivity : Activity() {
         if (!visible || input != null || !inputConfigured()) { renderInput(); return }
         val pin = savedPin() ?: run { renderInput(); return }
         val generation = ++inputGeneration
+        lastInputFailure = ""
         connecting = true
         val link = InputConnection(pin, reporter(generation))
         input = link
@@ -955,7 +956,12 @@ class MainActivity : Activity() {
     private fun hintDisconnected() {
         if (SystemClock.elapsedRealtime() - lastHintAt < 4000) return
         lastHintAt = SystemClock.elapsedRealtime()
-        Toast.makeText(this, R.string.hint_disconnected, Toast.LENGTH_SHORT).show()
+        val hint = when {
+            !inputConfigured() || savedPin() == null -> getString(R.string.hint_disconnected)
+            connecting -> lastInputFailure.ifEmpty { getString(R.string.input_unknown) }
+            else -> getString(R.string.input_unknown)
+        }
+        Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
     }
 
     /**
