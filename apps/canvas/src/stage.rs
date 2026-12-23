@@ -13,7 +13,7 @@ const MAX_THINGS: usize = 1000;
 const MAX_SURFACES: usize = 40;
 
 /// Anything that can be pointed at and talked about.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Thing {
     pub id: String,
     /// The number a person sees and says: `#3`. It stays with the thing and is never reused on its surface.
@@ -23,6 +23,22 @@ pub struct Thing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pos: Option<[f32; 2]>,
     pub props: Map<String, Value>,
+}
+
+impl PartialEq for Thing {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |(name, value)| other.props.get(name).is_some_and(|there| same(value, there));
+        (&self.id, self.n, &self.kind, self.pos) == (&other.id, other.n, &other.kind, other.pos)
+            && self.props.len() == other.props.len()
+            && self.props.iter().all(same)
+    }
+}
+
+/// Whether two fields say the same. To JSON, an object is the same in any order, but values are drawn in the order they
+/// were given.
+pub fn same(one: &Value, other: &Value) -> bool {
+    let keys = |value: &Value| value.as_object().map(|object| object.keys().cloned().collect::<Vec<_>>());
+    one == other && keys(one) == keys(other)
 }
 
 impl Thing {
@@ -244,18 +260,7 @@ impl Stage {
     pub fn looks_like(&self, other: &Stage) -> bool {
         let mut there = other.clone();
         there.surfaces.iter_mut().zip(&self.surfaces).for_each(|(there, here)| there.next_n = here.next_n);
-        *self == there && self.in_same_order(other)
-    }
-
-    /// Two maps are equal whatever the order of their entries, but values are drawn in the order they were given.
-    fn in_same_order(&self, other: &Stage) -> bool {
-        let things = |stage: &Stage| stage.surfaces.iter().flat_map(|s| s.things.clone()).collect::<Vec<_>>();
-        things(self).iter().zip(things(other)).all(|(here, there)| {
-            here.props
-                .iter()
-                .filter_map(|(name, value)| value.as_object().zip(there.props.get(name)?.as_object()))
-                .all(|(here, there)| here.keys().eq(there.keys()))
-        })
+        *self == there
     }
 
     /// Goes on counting where `names` is, so that a saved canvas does, too.
