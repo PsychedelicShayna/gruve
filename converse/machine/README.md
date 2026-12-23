@@ -9,6 +9,8 @@ for effect in machine.step(&envelope) {
 }
 ```
 
+An answer carries the number of the event whose step asked for it as its `cause`. `worker.done` and `new_session.done` count only with it, because a late answer to an earlier request looks the same otherwise.
+
 It has no clock, microphone, network or speaker. The same events always give the same effects, so every situation can be tested, ten minutes of silence included.
 
 ## What works so far
