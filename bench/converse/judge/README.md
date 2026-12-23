@@ -76,3 +76,5 @@ Two other wordings of `for_us` and two of `complete` were tried, on the practice
 The log of real endings decides whether the judge may end what you say.
 
 The [dictation comparison](results/2026-12-23-dictation.md) measures a separate set of questions about adjacent transcripts.
+
+The [single Jev run](results/2026-12-23-dictation-holdout.md) records 60 additional pairs, including where the examples and scoring overlap with calibration.
