@@ -6,6 +6,7 @@
 
 pub mod dictation;
 mod level;
+mod meaning;
 mod mixer;
 mod pack;
 mod resample;
@@ -16,6 +17,7 @@ mod tape;
 mod voice;
 
 pub use gruve_events::{Cue, State};
+pub use meaning::meaning;
 pub use mixer::Played;
 pub use pack::Pack;
 pub use sound::{Output, Sound};
