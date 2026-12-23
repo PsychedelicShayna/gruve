@@ -18,6 +18,8 @@ ROOT = HERE.parents[1]
 # Built or foreign code, and the old whiteboard, which has its own test command.
 SKIP = {'archive', 'node_modules', 'target', 'vendor'}
 MANY = 20
+# A class with another base may inherit tests, which are not in its text.
+PLAIN = {'TestCase', 'IsolatedAsyncioTestCase', 'unittest.TestCase', 'unittest.IsolatedAsyncioTestCase'}
 
 
 def find(parts):
@@ -35,8 +37,8 @@ def split(name, path):
         groups = [group for group in ast.parse(path.read_text()).body if isinstance(group, ast.ClassDef)]
     except SyntaxError:  # Running it reports that.
         return [(name, [name])]
-    if any(not ast.unparse(base).endswith('TestCase') for group in groups for base in group.bases):
-        return [(name, [name])]  # It may inherit tests, which are not in the text of the class.
+    if any(ast.unparse(base) not in PLAIN for group in groups for base in group.bases):
+        return [(name, [name])]
     tests = [f'{name}.{group.name}.{test.name}' for group in groups for test in group.body
              if isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef)) and test.name.startswith('test')]
     parts = -(-len(tests) // MANY)
