@@ -50,6 +50,8 @@ pub(crate) struct SoundName {
 pub struct View {
     pub(crate) line: Line,
     unclaimed: Line,
+    /// Speech up to this piece belongs to earlier lines, or to none. Its late texts are ignored.
+    left_behind: Option<SegId>,
     utt: Option<UttId>,
     stage: Option<Stage>,
     /// The number of the event with which the utterance went on after an ending.
@@ -86,6 +88,7 @@ impl View {
         View {
             line: Line::new(columns),
             unclaimed: Line::new(columns),
+            left_behind: None,
             utt: None,
             stage: None,
             reopened_by: None,
@@ -191,18 +194,30 @@ impl View {
         self.dictating || self.stage == Some(Stage::Collecting)
     }
 
-    fn line_of(&mut self, seg: SegId) -> &mut Line {
-        let is_shown = self.line.contains(seg);
-        let is_new = !self.unclaimed.contains(seg);
+    fn line_of(&mut self, seg: SegId) -> Option<&mut Line> {
+        if self.line.contains(seg) {
+            return Some(&mut self.line);
+        }
+        if self.unclaimed.contains(seg) {
+            return Some(&mut self.unclaimed);
+        }
+        if self.left_behind.is_some_and(|newest| seg <= newest) {
+            return None;
+        }
 
-        if is_shown || (is_new && self.is_collecting()) {
+        Some(if self.is_collecting() {
             &mut self.line
         } else {
             &mut self.unclaimed
-        }
+        })
     }
 
-    fn begin_line(&mut self, line: Line, now: u64) {
+    /// Begins a line with what was heard since the audio sample `from`.
+    fn begin_line(&mut self, from: u64, now: u64) {
+        let newest = self.line.newest().max(self.unclaimed.newest());
+        self.left_behind = self.left_behind.max(newest);
+
+        let line = self.unclaimed.take_since(from, now);
         let before = std::mem::replace(&mut self.line, line);
         if self.text_opacity.at(now) > 0.0 {
             self.line.let_fade(before, now);
@@ -232,11 +247,21 @@ impl View {
     fn take_in(&mut self, envelope: &Envelope, now: u64) {
         match &envelope.event {
             Event::SpeechStart { seg, .. } => {
-                self.line_of(*seg).start(*seg, now);
+                if let Some(line) = self.line_of(*seg) {
+                    line.start(*seg, now);
+                }
                 self.unclaimed.keep_newest(UNCLAIMED_PIECES);
             }
-            Event::SpeechLevel { seg, prob, .. } => self.line_of(*seg).hear(*seg, *prob, now),
-            Event::SpeechEnd { seg, to, .. } => self.line_of(*seg).finish(*seg, *to, now),
+            Event::SpeechLevel { seg, prob, .. } => {
+                if let Some(line) = self.line_of(*seg) {
+                    line.hear(*seg, *prob, now);
+                }
+            }
+            Event::SpeechEnd { seg, to, .. } => {
+                if let Some(line) = self.line_of(*seg) {
+                    line.finish(*seg, *to, now);
+                }
+            }
             Event::TextSegment {
                 seg,
                 rev,
@@ -245,7 +270,9 @@ impl View {
                 ..
             } => {
                 let is_echo = *witness == Witness::Echo;
-                self.line_of(*seg).write(*seg, *rev, text, is_echo, now);
+                if let Some(line) = self.line_of(*seg) {
+                    line.write(*seg, *rev, text, is_echo, now);
+                }
             }
             Event::Shaped { utt, text } if self.utt == Some(*utt) && self.is_current(envelope) => {
                 self.line.clean_up(text, now);
@@ -253,8 +280,7 @@ impl View {
             Event::Dictation { active } => self.dictate(*active, now),
 
             Event::UttBegan { utt, from, .. } => {
-                let line = self.unclaimed.take_since(*from, now);
-                self.begin_line(line, now);
+                self.begin_line(*from, now);
                 self.utt = Some(*utt);
                 self.stage = Some(Stage::Collecting);
                 self.reopened_by = None;
@@ -314,7 +340,8 @@ impl View {
 
         self.dictating = active;
         if active {
-            self.begin_line(Line::new(self.line.columns), now);
+            // Only a piece that still goes on belongs to the dictation.
+            self.begin_line(u64::MAX, now);
             self.utt = None;
             self.stage = None;
         } else {
@@ -444,6 +471,7 @@ impl View {
     fn plan(&mut self, now: u64) {
         let ends = [
             self.text_until,
+            self.line.gone_at(),
             self.notice.as_ref().map(|notice| notice.until),
             self.sound.map(|sound| sound.until),
         ];
@@ -484,7 +512,6 @@ impl View {
     fn move_panel(&mut self, now: u64, has_text: bool, status: Option<&StatusLine>, moment: u64) {
         let sound = self.sound.filter(|sound| moment < sound.until);
         let is_visible = has_text || status.is_some() || sound.is_some();
-            self.line.gone_at(),
         self.opacity
             .go(now, f32::from(is_visible), moment, GLIDE_MS);
         if !is_visible {

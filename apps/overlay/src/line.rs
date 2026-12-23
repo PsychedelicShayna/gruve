@@ -418,7 +418,8 @@ impl Line {
         self.pieces.drain(..too_many);
     }
 
-    /// Takes what was heard since the audio sample `from`, and gives it new places.
+    /// Takes what was heard since the audio sample `from`, and gives it new places. A piece
+    /// that has not ended yet always comes along.
     pub fn take_since(&mut self, from: u64, now: u64) -> Line {
         let mut line = Line::new(self.columns);
         let heard = std::mem::take(&mut self.pieces)

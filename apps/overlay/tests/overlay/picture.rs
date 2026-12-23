@@ -550,6 +550,67 @@ fn noise_and_echo_fade_away() {
     }
 }
 
+/// A cough, a short pause that is not the end of the piece, and then the words.
+#[test]
+fn speech_after_a_noise_in_the_same_piece_is_seen() {
+    let (seg, sample) = (SegId(1), 0);
+    let mut lines = vec![
+        event(1000, Event::Dictation { active: true }),
+        event(1000, Event::SpeechStart { seg, sample }),
+        event(1400, text(1, 1, "")),
+    ];
+    lines.extend((1100..4000).step_by(100).map(|at| {
+        let prob = if (1200..1500).contains(&at) { 0.1 } else { 0.9 };
+        event(at, Event::SpeechLevel { seg, sample, prob })
+    }));
+    lines.push(event(4700, text(1, 2, "good morning")));
+    let mut player = play(lines);
+
+    player.advance_to(3900);
+    let frame = player.frame();
+    let grown = frame.glyphs.last().map_or(0.0, |last| last.column);
+    assert!((28.0..36.0).contains(&grown), "grew to {grown}");
+    assert_eq!(frame.panel.opacity, 1.0);
+
+    player.advance_to(5600);
+    assert_eq!(text_of(&player.frame()), "good morning");
+}
+
+/// Its text comes when the next utterance has already begun without it.
+#[test]
+fn a_late_text_does_not_enter_the_next_utterance() {
+    let utt = UttId(1);
+    let began = Began::Key;
+    let mut lines = piece(1, 1000, 500);
+    lines.extend(piece(2, 2300, 1000));
+    let from = 2300 * 16;
+    lines.extend([
+        event(2400, Event::UttBegan { utt, began, from }),
+        event(2750, text(1, 1, "somebody else")),
+        event(4550, text(2, 1, "good morning")),
+        event(4700, text(1, 2, "somebody else")),
+    ]);
+    let mut player = play(lines);
+
+    player.advance_to(4500);
+    assert!(player.frame().glyphs.iter().all(is_unknown));
+    player.advance_to(6000);
+    assert_eq!(text_of(&player.frame()), "good morning");
+}
+
+#[test]
+fn speech_that_goes_on_when_a_dictation_begins_is_seen() {
+    let mut lines = piece(1, 1000, 1000);
+    lines.push(event(1300, Event::Dictation { active: true }));
+    lines.push(event(3250, text(1, 1, "good morning")));
+    let mut player = play(lines);
+
+    player.advance_to(2000);
+    assert!(!player.frame().glyphs.is_empty());
+    player.advance_to(4500);
+    assert_eq!(text_of(&player.frame()), "good morning");
+}
+
 #[test]
 fn the_newest_rows_stay_in_view() {
     let mut player = Player::open("three-rows");
