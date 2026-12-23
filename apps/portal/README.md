@@ -288,9 +288,10 @@ workstation needs one daemon instance per port with the same token and identity:
 | 47228 | VOICE_RECOGNITION    | `voiceportal-voice-recognition`   | `voiceportald-src3` |
 | 47229 | UNPROCESSED          | `voiceportal-unprocessed`         | `voiceportald-src4` |
 
-`./install-multisource.sh` writes `~/.config/voiceportald/src<i>.conf` (token
-and TLS identity copied from the main config) and the four extra user units, and starts them;
-it never touches `voiceportald.service`. Picking a single source streams only
+`./install-multisource.sh` writes `~/.config/voiceportald/src<i>.conf` (token,
+TLS identity and optional registry path copied from the main config)
+and the four extra user units, and starts them.
+It never touches `voiceportald.service`. Picking a single source streams only
 that source to the base port, as before. A source that fails to open (Android
 may refuse some concurrent captures) is skipped; the app and its notification
 list which one failed.
@@ -363,7 +364,8 @@ The authenticated response contains a fresh random session ID (16 bytes),
 AES-256 key (32 bytes), nonce prefix (8 bytes), ten-minute lifetime, format and
 1920-byte maximum PCM payload. Binary material is hex encoded inside TLS only.
 The grant is bound to the TLS peer's exact IP. Each daemon holds at most eight
-sessions, with at most one active and one pending key per IP.
+sessions, with at most one active and one pending key per credential and IP.
+Phones using the legacy shared token share one credential.
 
 One UDP datagram carries each 20 ms frame. Its 32-byte authenticated header:
 

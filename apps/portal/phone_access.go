@@ -31,6 +31,7 @@ type phoneRegistry struct {
 	mu     sync.Mutex
 	active map[string]*phonePermit
 	purge  func()
+	failed bool
 }
 
 // Keep the same permit on rename. Removal, retirement or an unreadable
@@ -39,6 +40,14 @@ func (r *phoneRegistry) reload() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	book, err := readPhones(r.path)
+	if r.failed != (err != nil) {
+		r.failed = err != nil
+		if r.failed {
+			logf("phone registry unavailable, denying access")
+		} else {
+			logf("phone registry available again")
+		}
+	}
 	next := make(map[string]*phonePermit)
 	keep := func(id, audio, input string) {
 		p := r.active[id]

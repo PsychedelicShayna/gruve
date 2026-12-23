@@ -307,7 +307,10 @@ func run(conn net.PacketConn, src *pipeSource, cfg *config, sessions *audioSessi
 			}
 			st.rejected++
 			health.count("rejected")
-			health.fail("udp", err)
+			// Count stale grants without hiding a real output failure.
+			if err != errAudioAuth {
+				health.fail("udp", err)
+			}
 			continue
 		}
 		if len(fr.payload) == 0 {
