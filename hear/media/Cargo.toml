@@ -1,0 +1,16 @@
+[package]
+name = "gruve-media"
+version = "0.1.0"
+edition = "2024"
+description = "Tells whether the computer plays sound"
+publish = false
+
+[dependencies]
+gruve-events = { path = "../../core/events" }
+pipewire = { version = "0.10.1", features = ["v0_3_50"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]
