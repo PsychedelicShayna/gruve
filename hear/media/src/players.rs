@@ -203,9 +203,14 @@ impl Conductor {
                 let Some(player) = message.sender() else {
                     return;
                 };
-                let is_taken_over = matches!(self.holds.get(&*player), Some(Hold::TakenOver));
-                if state == Some(PlayerState::Playing) && !is_taken_over {
-                    self.pause_player(&player);
+                match (self.holds.get(&*player), state) {
+                    // It was paused already, so if it plays, the person has started it since.
+                    (Some(Hold::SeenPaused | Hold::Paused), Some(state)) => {
+                        self.note_state(&player, state);
+                    }
+                    (Some(Hold::TakenOver), _) => {}
+                    (_, Some(PlayerState::Playing)) => self.pause_player(&player),
+                    _ => {}
                 }
             }
             (Question::StateToConfirm, _) => match state {

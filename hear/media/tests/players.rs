@@ -329,6 +329,30 @@ fn a_player_that_tells_its_state_while_it_is_asked_goes_on() {
 }
 
 #[test]
+fn a_silent_player_that_the_person_plays_is_not_paused_again() {
+    let scene = Scene::new();
+    let silent = Manners {
+        is_silent: true,
+        ..Manners::default()
+    };
+    let player = scene.player("one", "Playing", silent);
+
+    scene.media.tell("pause");
+    wait_for_state(&player, "Paused");
+    thread::sleep(PATIENCE);
+    player.touch("Playing");
+    scene.media.tell("pause");
+    thread::sleep(A_WHILE);
+    assert_eq!(player.calls(), ["Pause"]);
+
+    // It is the person's now, even if they pause it again.
+    player.touch("Paused");
+    scene.media.tell("resume");
+    thread::sleep(A_WHILE);
+    assert_eq!(player.calls(), ["Pause"]);
+}
+
+#[test]
 fn the_program_that_stands_for_the_last_player_is_never_told_anything() {
     let scene = Scene::new();
     let playerctld = scene.good_player("playerctld");
