@@ -313,6 +313,10 @@ impl Machine {
 
         self.clear_timer(Timer::Accept(prompt));
         if let Some(refused) = self.take_prompt(prompt).filter(Prompted::is_still_needed) {
+            // Work of the turn in between was certainly not for it.
+            if let Some(utterance) = refused.order.and_then(|utt| self.utterances.find_open(utt)) {
+                utterance.has_worked = false;
+            }
             self.put_back(refused, "U23", problem);
             self.complain_not_sent(problem, true);
         }
