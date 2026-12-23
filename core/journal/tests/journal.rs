@@ -9,7 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use gruve_events::{
-    Began, Envelope, Event, Phrase, Problem, Rest, SegId, Stage, UttId, VERSION, Window, Witness,
+    Began, Ending, Envelope, Event, Phrase, Problem, Rest, SegId, Stage, UttId, VERSION, Window,
+    Witness,
 };
 use gruve_journal::{Journal, SAMPLE_RATE};
 
@@ -154,9 +155,14 @@ fn overheard_words_never_reach_the_disk() {
     };
     journal.append(&numbered(4, text)).unwrap();
     journal.record(UTT, &[500; SAMPLE_RATE as usize]).unwrap();
+    let ended = Event::UttEnded {
+        utt: UTT,
+        ending: Ending::Phrase("secret three".into()),
+    };
+    journal.append(&numbered(5, ended)).unwrap();
     journal
         .append(&numbered(
-            5,
+            6,
             Event::UttRest {
                 utt: UTT,
                 rest: Rest::Parked,

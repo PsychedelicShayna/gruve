@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use gruve_events::{Envelope, Event, SegId, UttId};
+use gruve_events::{Ending, Envelope, Event, SegId, UttId};
 
 use folders::Folders;
 use log::Log;
@@ -154,6 +154,11 @@ fn belongs_to(event: &Event) -> Home {
         Event::TextWhole { utt, .. } | Event::Shaped { utt, .. } | Event::UttText { utt, .. } => {
             Home::Utterance(*utt)
         }
+        // The phrase was heard, and the utterance can still turn out not to be for us.
+        Event::UttEnded {
+            utt,
+            ending: Ending::Phrase(_),
+        } => Home::Utterance(*utt),
         _ => Home::Log,
     }
 }
