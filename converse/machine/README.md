@@ -31,7 +31,7 @@ Still to come: the ear, which is always off until then, restoring everything aft
 | `run.rs` | when a matter is over, and the soft sign that work goes on |
 | `mouth.rs`, `ear.rs` | speaking and listening |
 | `workers.rs`, `asks.rs` | workers, and questions about the desktop |
-| `phrases.rs`, `limits.rs` | what GRUVE understands by itself, and every number |
+| `phrases.rs`, `limits.rs` | what GRUVE understands by itself, and how long it waits for what |
 
 The rules are tables with numbered rows. `self.row("U22")` stands where row U22 is carried out, and `Machine::rows()` tells which rows a step used.
 
