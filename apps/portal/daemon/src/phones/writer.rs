@@ -195,7 +195,7 @@ pub fn issue(
     shared_audio: &str,
     shared_input: Option<&str>,
 ) -> Result<Issued, IssueError> {
-    if !name.is_empty() && !file::valid_name(name) {
+    if !super::valid_registration_name(name) {
         return Err(IssueError::InvalidName);
     }
     let audio = format!("vp1_{}", URL_SAFE_NO_PAD.encode(random::<21>()?));

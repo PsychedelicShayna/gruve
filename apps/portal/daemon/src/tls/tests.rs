@@ -332,7 +332,13 @@ fn deadline_applies_to_every_fragment_even_with_buffered_data() {
 fn registration_reconciles_lost_receipts_and_reports_storage_failures() {
     use crate::phones;
     let (endpoint, cfg) = identity();
-    for (managed, ack) in [(false, false), (true, false), (true, true)] {
+    for (managed, ack, keys) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let listeners = ["127.0.0.1:12345".parse().unwrap()];
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("private/phones.json");
         phones::init(&path).unwrap();
@@ -353,7 +359,11 @@ fn registration_reconciles_lost_receipts_and_reports_storage_failures() {
                             name: "",
                             audio_port: 1234.try_into().unwrap(),
                             shared_audio: "fixture",
-                            input: None,
+                            input: keys.then_some(InputRoute {
+                                listeners: &listeners,
+                                allows: &|ip| ip.is_loopback(),
+                                shared_token: "shared-input",
+                            }),
                         },
                     )
                     .unwrap()
@@ -371,18 +381,20 @@ fn registration_reconciles_lost_receipts_and_reports_storage_failures() {
             let roster = phones::list(&path).unwrap();
             if managed {
                 assert_eq!(roster.phones.len(), 1);
-                assert!(obj["token"].is_string() && obj.get("input_token").is_none());
+                assert!(obj["token"].is_string());
+                assert_eq!(obj.get("input_token").is_some(), keys);
                 if ack {
                     client.write_all(b"VPA1").unwrap();
                 }
             } else {
                 assert!(roster.phones.is_empty());
-                assert_eq!(obj, serde_json::json!({"status":"invalid"}));
+                assert!(obj == serde_json::json!({"status":"invalid"}));
             }
             drop(client);
             match task.join().unwrap() {
                 Enrollment::Failed(_) if !managed => {}
-                Enrollment::Confirmed { id, input: false } if ack => {
+                Enrollment::Confirmed { id, input } if ack => {
+                    assert_eq!(input, keys);
                     assert_eq!(id, roster.phones[0].id)
                 }
                 Enrollment::Unconfirmed { id } if !ack => assert_eq!(id, roster.phones[0].id),

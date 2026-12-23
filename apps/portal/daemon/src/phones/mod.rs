@@ -7,6 +7,12 @@ pub use watch::Watcher;
 mod writer;
 pub use writer::{IssueError, Issued, PhoneInfo, Roster, init, issue, list, remove, rename};
 
+/// Check the proposed label before opening an invitation. Empty requests
+/// an automatic name derived from the public ID.
+pub fn valid_registration_name(name: &str) -> bool {
+    name.is_empty() || file::valid_name(name)
+}
+
 use crate::Token;
 use file::{Snapshot, Verifiers};
 use sha2::{Digest, Sha256};

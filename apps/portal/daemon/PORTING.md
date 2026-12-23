@@ -130,7 +130,8 @@ Use a private pipe, temporary identities and a disposable registry. With
 `--issue` or `--issue-mic` the fixture writes that registry using
 `Offer::register`. It never opens an input listener.
 
-For per-phone pairing, pass `Offer::register` the same managed registry
+Check the proposed name with `phones::valid_registration_name` before
+creating an invitation. For per-phone pairing, pass `Offer::register` the same managed registry
 used for authentication. Provide the configured audio port, label (empty
 for an automatic name), shared audio credential and optional input policy.
 Use the validated input listeners and the same bounded peer check used by
