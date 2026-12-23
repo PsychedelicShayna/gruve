@@ -60,7 +60,7 @@ It prints the [shared events](../../core/events), one JSON line each, for a prog
 
 Positions count samples, 16,000 a second. They go on when the microphone is closed and opened again, so none is used twice. `seq` and the segment numbers begin at 1 whenever the program starts.
 
-If nobody reads the events for a minute or two, the program ends, and the microphone is closed with it.
+If the events are not read, about a minute and a half of speech is held back. Then the program ends, and closes the microphone.
 
 A file plays at the pace of speech, so it can stand in for a microphone.
 
@@ -71,7 +71,7 @@ With `--control PATH` the microphone stays closed until another program opens it
 | Request | Answer |
 |---|---|
 | `{"microphone":"open"}` | `"done"` |
-| `{"microphone":"close"}` | `"done"`, once everything heard until then is published, except text. There is no `mic.down` |
+| `{"microphone":"close"}` | `"done"`, once the recorder has ended. The last `speech.end` and texts can still follow. There is no `mic.down` |
 | `{"samples":{"from":5600,"to":36000}}` | `{"samples_from":5600}` and a newline, then signed 16-bit little-endian samples. The connection closes after the last one |
 | `{"samples":{"from":5600}}` | the same, but the samples go on as they are heard, until the microphone closes or you disconnect |
 

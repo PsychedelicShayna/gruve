@@ -19,7 +19,8 @@ struct Lines(Sender<Envelope>);
 
 impl Write for Lines {
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
-        let _ = self.0.send(serde_json::from_slice(line)?);
+        let sent = self.0.send(serde_json::from_slice(line)?);
+        sent.map_err(|_| io::ErrorKind::BrokenPipe)?;
         Ok(line.len())
     }
 
@@ -33,7 +34,7 @@ struct Running {
     signals: SignalsState,
     sender: Sender<Input>,
     current: CurrentRecording,
-    listener: JoinHandle<()>,
+    listener: JoinHandle<Result<()>>,
 }
 
 /// Starts a listener on `open_source`. It ends with the source unless `controlled`.
@@ -64,10 +65,10 @@ fn listen(
         if !controlled {
             listener.open_microphone().unwrap();
         }
-        listener.run(!controlled).unwrap();
+        let result = listener.run(!controlled);
         drop(listener);
         recognising.join().unwrap();
-        writing.finish().unwrap();
+        result.and(writing.finish())
     });
     let (sender, current) = started.recv().unwrap();
     Running {
@@ -114,7 +115,7 @@ fn publishes_speech_and_its_text() {
         |_| Ok(Box::new(pieces(&known_recording()).into_iter())),
         move |_| answers.pop().unwrap(),
     );
-    running.listener.join().unwrap();
+    running.listener.join().unwrap().unwrap();
     let events: Vec<Envelope> = running.events.iter().collect();
 
     assert!(matches!(events[0].event, Event::MicUp { .. }));
@@ -186,7 +187,7 @@ fn listening_goes_on_while_text_is_awaited() {
     for _ in 0..3 {
         recognised.send("words".to_string()).unwrap();
     }
-    running.listener.join().unwrap();
+    running.listener.join().unwrap().unwrap();
     assert_eq!(running.events.iter().filter(is_text).count(), 3);
 }
 
@@ -241,29 +242,31 @@ fn a_silent_line_counts_as_lost_until_audio_returns() {
     assert_eq!(after.iter().filter(|envelope| is_down(envelope)).count(), 1);
     assert!(ends(&after)[0].1 >= first[0].2);
     running.signals.stop();
-    running.listener.join().unwrap();
+    running.listener.join().unwrap().unwrap();
 }
 
-/// A recorder that hangs still hands over the piece it was filling when it is ended.
+/// Gives one piece and hangs. When it is ended it hands over the piece it was filling.
+fn stalling_recorder(signals: &SignalsState) -> Result<Source> {
+    let signals = signals.clone();
+    let last_piece = std::iter::once_with(move || {
+        while !signals.should_stop() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        pieces(&[0; 100]).remove(0)
+    });
+    Ok(Box::new(pieces(&[0; PIECE]).into_iter().chain(last_piece)))
+}
+
+fn turn(running: &Running, switch: Switch) {
+    let (done, answer) = mpsc::channel();
+    running.sender.send(Input::Turn(switch, done)).unwrap();
+    answer.recv().unwrap().unwrap();
+}
+
 #[test]
 fn closing_a_lost_microphone_does_not_bring_it_back() {
-    let open_source = |signals: &SignalsState| {
-        let signals = signals.clone();
-        let last_piece = std::iter::once_with(move || {
-            while !signals.should_stop() {
-                thread::sleep(Duration::from_millis(10));
-            }
-            pieces(&[0; 100]).remove(0)
-        });
-        Ok(Box::new(pieces(&[0; PIECE]).into_iter().chain(last_piece)) as Source)
-    };
-    let running = listen(true, open_source, |_| Ok("words".into()));
-    let turn = |switch| {
-        let (done, answer) = mpsc::channel();
-        running.sender.send(Input::Turn(switch, done)).unwrap();
-        answer.recv().unwrap().unwrap();
-    };
-    turn(Switch::Open);
+    let running = listen(true, stalling_recorder, |_| Ok("words".into()));
+    turn(&running, Switch::Open);
     let next = || {
         running
             .events
@@ -273,10 +276,28 @@ fn closing_a_lost_microphone_does_not_bring_it_back() {
     };
     assert!(matches!(next(), Event::MicUp { .. }));
     assert!(matches!(next(), Event::MicDown { .. }));
-    turn(Switch::Close);
+    turn(&running, Switch::Close);
     running.signals.stop();
-    running.listener.join().unwrap();
+    running.listener.join().unwrap().unwrap();
     assert_eq!(running.events.iter().count(), 0);
+}
+
+#[test]
+fn a_stalled_recorder_is_ended_when_nobody_reads_the_events() {
+    let (ended, recorder) = mpsc::channel::<()>();
+    let mut ended = Some(ended);
+    let open_source = move |signals: &SignalsState| {
+        let ended = ended.take();
+        let source = stalling_recorder(signals)?;
+        // Dropped together with the recorder.
+        Ok(Box::new(source.inspect(move |_| assert!(ended.is_some()))) as Source)
+    };
+    let running = listen(true, open_source, |_| Ok("words".into()));
+    turn(&running, Switch::Open);
+    drop(running.events);
+    assert!(running.listener.join().unwrap().is_err());
+    let after_the_end = recorder.recv_timeout(Duration::from_millis(100));
+    assert_eq!(after_the_end, Err(RecvTimeoutError::Disconnected));
 }
 
 fn ask(socket: &Path, request: &str) -> (String, BufReader<UnixStream>) {
@@ -371,7 +392,7 @@ fn another_program_controls_the_microphone_and_reads_what_it_hears() {
     assert!(ask(&socket, &request).0.contains("is gone"));
 
     running.signals.stop();
-    running.listener.join().unwrap();
+    running.listener.join().unwrap().unwrap();
     std::fs::remove_file(&socket).unwrap();
     std::fs::remove_dir(&folder).unwrap();
 }

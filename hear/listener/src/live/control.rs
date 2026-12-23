@@ -101,7 +101,7 @@ fn answer(
     Ok(())
 }
 
-/// Returns once the microphone is open, or closed and everything it heard is published.
+/// Returns once the microphone is open, or closed and everything it heard is on its way.
 fn turn(switch: Switch, inputs: &Sender<Input>) -> Result<()> {
     let (done, answer) = mpsc::channel();
     inputs.send(Input::Turn(switch, done))?;

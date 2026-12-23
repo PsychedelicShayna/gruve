@@ -123,8 +123,17 @@ impl Listener {
         }
     }
 
-    /// Returns when asked to stop, or with `ends_with_source` once the source has ended.
+    /// Returns when asked to stop, or with `ends_with_source` once the source has ended. However
+    /// it ends, the microphone is closed.
     fn run(&mut self, ends_with_source: bool) -> Result<()> {
+        let result = self
+            .follow_inputs(ends_with_source)
+            .and_then(|()| self.close_microphone());
+        self.abandon_recording();
+        result
+    }
+
+    fn follow_inputs(&mut self, ends_with_source: bool) -> Result<()> {
         while !self.signals.should_stop() {
             match self.next_input() {
                 Some(Input::Audio(chunk)) => self.hear(chunk)?,
@@ -154,7 +163,7 @@ impl Listener {
             self.check_for_gap()?;
             self.publisher.check()?;
         }
-        self.close_microphone()
+        Ok(())
     }
 
     fn next_input(&mut self) -> Option<Input> {
@@ -211,6 +220,21 @@ impl Listener {
         }
     }
 
+    /// Ends a recording that an error has left running. Nothing more of it is published.
+    fn abandon_recording(&mut self) {
+        let Some(microphone) = self.microphone.take() else {
+            return;
+        };
+        self.set_current(None);
+        microphone.recording.end();
+        microphone.signals.stop();
+        while let Ok(input) = self.inputs.recv_timeout(LONGEST_GAP) {
+            if matches!(input, Input::SourceEnded) {
+                break;
+            }
+        }
+    }
+
     fn finish_recording(&mut self) -> Result<()> {
         self.cut_speech()?;
         self.set_current(None);
@@ -260,7 +284,8 @@ impl Listener {
         self.next_sample = microphone.recording.push(&pcm);
         self.publisher.set_newest_sample(self.next_sample);
         // What a stalled recorder still held when it was closed does not bring it back.
-        if microphone.flow != Flow::Arriving && !microphone.signals.should_stop() {
+        let is_leftover = microphone.flow == Flow::Lost && microphone.signals.should_stop();
+        if microphone.flow != Flow::Arriving && !is_leftover {
             microphone.flow = Flow::Arriving;
             let source = self.source_name.clone();
             self.publisher.publish(Event::MicUp { source }, None)?;

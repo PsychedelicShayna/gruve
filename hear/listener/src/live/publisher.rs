@@ -171,7 +171,8 @@ mod tests {
     #[test]
     fn a_last_event_that_was_not_written_is_an_error() {
         let (publisher, writing) = Publisher::start(Gone).unwrap();
-        publisher.publish(EVENT, None).unwrap();
+        // Whether this already fails depends on how fast the writer is.
+        let _ = publisher.publish(EVENT, None);
         drop(publisher);
         assert!(writing.finish().is_err());
     }
