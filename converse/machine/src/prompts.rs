@@ -3,7 +3,8 @@
 //! Nothing that was sent is lost: an order that fails is kept, and news leads the next prompt.
 
 use gruve_events::{
-    Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId, Words,
+    Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId, Window,
+    Words,
 };
 
 use crate::Machine;
@@ -25,8 +26,8 @@ pub(crate) struct Prompted {
     pub(crate) is_late: bool,
     /// Nobody waits for it any more, but a late acceptance still counts.
     pub(crate) is_given_up: bool,
-    /// The running turn has read it. A prompt that arrives in the middle of a turn may also be
-    /// left for the next one.
+    /// The turn began with it. An order that arrives in the middle of a turn may be read by it or
+    /// left for the next one, and only the assistant's program knows which.
     pub(crate) is_taken_in: bool,
     /// The person has learned where things stand since.
     pub(crate) is_answered: bool,
@@ -98,12 +99,29 @@ impl Machine {
         })
     }
 
+    /// News that travelled with a prompt nobody confirmed. It is told again rather than lost.
+    fn take_unconfirmed_news(&mut self) -> Vec<News> {
+        self.turn
+            .prompts
+            .iter_mut()
+            .filter(|prompted| prompted.is_given_up)
+            .flat_map(|prompted| std::mem::take(&mut prompted.news))
+            .collect()
+    }
+
     fn send_prompt(&mut self, order: Option<UttId>) {
-        let mut news = std::mem::take(&mut self.turn.quiet_news);
+        let mut news = self.take_unconfirmed_news();
+        news.append(&mut self.turn.quiet_news);
         news.append(&mut self.turn.unsent_news);
         self.turn.news_is_due = false;
 
         let mut missing = Vec::new();
+        if let Some(utt) = order {
+            // The person moves on, so the reminder is pointless. An order that goes out again
+            // makes answers to its first prompt stale.
+            news.retain(|item| *item != News::Unreported);
+            self.forget_prompt_of(utt);
+        }
         let facts = order.and_then(|utt| self.gather_facts(utt, news.clone()));
         let body = match facts {
             Some(facts) => {
@@ -130,7 +148,9 @@ impl Machine {
         self.start_timer(Timer::Accept(prompt), self.limits.accept);
     }
 
-    /// Sends the next order, or news if there is no order, once the assistant can take it.
+    /// Sends the next order, or news if there is no order, once the assistant can take it. An
+    /// order may join a running turn. News waits for the end, so that a report in between is not
+    /// mistaken for an answer to it.
     pub(crate) fn deliver(&mut self) {
         let order = self
             .utterances
@@ -141,7 +161,7 @@ impl Machine {
                     .turn
                     .prompts
                     .iter()
-                    .any(|prompted| prompted.order == Some(*utt))
+                    .any(|prompted| prompted.order == Some(*utt) && !prompted.is_given_up)
             });
         if order.is_none() && !self.turn.news_is_due {
             return;
@@ -151,6 +171,7 @@ impl Machine {
             AgentState::Down => self.wake_agent(),
             AgentState::Starting => {}
             _ if self.turn.fresh != Fresh::NotWanted => {}
+            AgentState::Asked | AgentState::Running if order.is_none() => {}
             _ => self.send_prompt(order),
         }
     }
@@ -171,8 +192,12 @@ impl Machine {
         Some(self.turn.prompts.remove(place))
     }
 
-    /// The order goes out again under a new prompt, so answers to the old one are stale.
+    /// From now on, answers to the prompt that carried the order are stale. News that it carried
+    /// may not have arrived.
     pub(crate) fn forget_prompt_of(&mut self, utt: UttId) {
+        let mut news = self.take_unconfirmed_news();
+        news.append(&mut self.turn.quiet_news);
+        self.turn.quiet_news = news;
         self.turn
             .prompts
             .retain(|prompted| prompted.order != Some(utt));
@@ -186,7 +211,7 @@ impl Machine {
             return;
         }
         prompted.accepted = true;
-        prompted.is_given_up = false;
+        let was_given_up = std::mem::take(&mut prompted.is_given_up);
         let order = prompted.order;
         let missing = std::mem::take(&mut prompted.missing);
 
@@ -194,7 +219,7 @@ impl Machine {
         self.note_activity();
         match order {
             Some(utt) => {
-                self.order_accepted(utt);
+                self.order_accepted(utt, was_given_up);
                 self.make_current(utt);
             }
             None => self.open_run(),
@@ -205,6 +230,7 @@ impl Machine {
 
         if self.turn.agent == AgentState::Idle {
             self.row("T4");
+            self.turn.is_failure_heard = false;
             self.await_turn_of(prompt);
         }
     }
@@ -262,8 +288,6 @@ impl Machine {
             // The prompt stays, because the assistant may still accept it.
             Some(utt) => {
                 prompted.is_given_up = true;
-                let news = std::mem::take(&mut prompted.news);
-                self.turn.quiet_news.splice(0..0, news);
                 self.row("U24a");
                 self.keep(utt, KeptWhy::MaybeSent);
             }
@@ -281,21 +305,18 @@ impl Machine {
         self.clear_timer(Timer::Accept(failed.prompt));
         self.clear_timer(Timer::First(failed.prompt));
 
-        let news = failed
-            .news
-            .into_iter()
-            .filter(|news| *news != News::Unreported);
         match failed.order {
             Some(utt) => {
                 if !failed.accepted {
-                    self.turn.quiet_news.splice(0..0, news);
+                    self.turn.quiet_news.splice(0..0, failed.news);
                 }
                 self.keep_failed(utt, order_row, problem);
             }
             None => {
                 self.row("T22");
-                self.turn.unsent_news.splice(0..0, news);
+                self.turn.unsent_news.splice(0..0, failed.news);
                 self.turn.news_failed_seq = self.seq;
+                self.open_window(Window::Short, None);
             }
         }
     }

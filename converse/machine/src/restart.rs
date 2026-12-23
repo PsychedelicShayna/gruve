@@ -24,7 +24,7 @@ impl Machine {
         }
 
         self.act(Effect::StopAgent);
-        for prompted in self.end_turn(|_| true) {
+        for prompted in self.leave_turn(|_| true) {
             self.clear_timer(Timer::Accept(prompted.prompt));
             if !prompted.accepted {
                 self.turn.quiet_news.extend(prompted.news);

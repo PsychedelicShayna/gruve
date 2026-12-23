@@ -58,9 +58,9 @@ pub(crate) struct Turn {
     pub(crate) fresh: Fresh,
     /// Opening a fresh conversation has failed once.
     pub(crate) fresh_failed: bool,
-    pub(crate) prompts: Vec<Prompted>,
     /// The event for which it was last asked to open.
     pub(crate) fresh_seq: Option<u64>,
+    pub(crate) prompts: Vec<Prompted>,
     pub(crate) order: Option<CurrentOrder>,
 
     /// News the assistant is woken for.
@@ -78,6 +78,10 @@ pub(crate) struct Turn {
     /// The soft sound for a waiting provider was played in this turn.
     is_retry_heard: bool,
     silence: Silence,
+    /// The failure of this turn has been heard.
+    pub(crate) is_failure_heard: bool,
+    /// What the assistant wrote at the end of its last turn.
+    last_words: String,
     /// The event for which the assistant's program was last asked whether it lives.
     probed_seq: Option<u64>,
 }
@@ -174,6 +178,13 @@ impl Machine {
         }
     }
 
+    fn stop_awaiting_a_turn(&mut self) {
+        let prompts: Vec<_> = self.turn.prompts.iter().map(|it| it.prompt).collect();
+        for prompt in prompts {
+            self.clear_timer(Timer::First(prompt));
+        }
+    }
+
     fn begin_turn(&mut self) {
         self.row("T5");
         self.turn.agent = AgentState::Running;
@@ -185,13 +196,11 @@ impl Machine {
             order.heard.clear();
         }
 
-        let mut begun = Vec::new();
+        self.turn.is_failure_heard = false;
+        self.stop_awaiting_a_turn();
         for prompted in &mut self.turn.prompts {
-            prompted.is_taken_in = true;
-            begun.push(prompted.prompt);
-        }
-        for prompt in begun {
-            self.clear_timer(Timer::First(prompt));
+            prompted.is_taken_in = prompted.accepted;
+            prompted.is_answered &= prompted.is_done;
         }
 
         self.start_timer(Timer::Silent, self.limits.silent);
@@ -211,16 +220,8 @@ impl Machine {
         }
 
         self.turn.calls.push(call.clone());
-        self.note_act();
-        true
-    }
-
-    /// The assistant did something, so it has read everything it was sent.
-    fn note_act(&mut self) {
         self.note_activity();
-        for prompted in &mut self.turn.prompts {
-            prompted.is_taken_in |= prompted.accepted;
-        }
+        true
     }
 
     pub(crate) fn probe_agent(&mut self) {
@@ -255,7 +256,7 @@ impl Machine {
         }
 
         self.row("T8");
-        self.note_act();
+        self.note_activity();
         self.play_receipt();
         self.turn.receipt_call = Some(call.clone());
     }
@@ -307,24 +308,31 @@ impl Machine {
     }
 
     fn give_up_turn(&mut self) {
-        let accepted = self.end_turn(|prompted| prompted.accepted);
+        let accepted = self.leave_turn(|prompted| prompted.accepted);
         self.act(Effect::StopAgent);
         let is_kept = self.fail_prompts(accepted, Problem::Timeout);
         self.complain_not_sent(Problem::Timeout, is_kept);
     }
 
-    /// Leaves the turn, and returns the prompts that end with it.
-    pub(crate) fn end_turn(&mut self, ends: impl Fn(&Prompted) -> bool) -> Vec<Prompted> {
+    /// Ends the turn at once, and returns the prompts that end with it.
+    pub(crate) fn leave_turn(&mut self, ends: impl Fn(&Prompted) -> bool) -> Vec<Prompted> {
         self.clear_timer(Timer::Silent);
+        self.stop_awaiting_a_turn();
         self.turn.agent = AgentState::Idle;
-        let prompts = std::mem::take(&mut self.turn.prompts);
-        let (ended, later): (Vec<_>, Vec<_>) = prompts.into_iter().partition(|item| ends(item));
-        self.turn.prompts = later;
 
-        for prompted in &ended {
-            self.clear_timer(Timer::First(prompted.prompt));
-        }
+        let prompts = std::mem::take(&mut self.turn.prompts);
+        let (ended, later) = prompts.into_iter().partition(|item| ends(item));
+        self.turn.prompts = later;
         ended
+    }
+
+    /// One failure often reaches several prompts and the turn itself. It is heard once.
+    fn fail_in_turn(&mut self, failed: Vec<Prompted>, problem: Problem) {
+        let is_kept = self.fail_prompts(failed, problem);
+        if !self.turn.is_failure_heard {
+            self.turn.is_failure_heard = true;
+            self.complain_not_sent(problem, is_kept);
+        }
     }
 
     pub(crate) fn prompt_done(&mut self, prompt: PromptId, error: Option<Problem>, aborted: bool) {
@@ -338,10 +346,8 @@ impl Machine {
 
         if let Some(problem) = error.filter(|_| !aborted) {
             let failed = self.take_prompt(prompt).into_iter().collect();
-            let is_kept = self.fail_prompts(failed, problem);
-            self.complain_not_sent(problem, is_kept);
+            self.fail_in_turn(failed, problem);
         } else if aborted {
-            self.clear_timer(Timer::First(prompt));
             self.take_prompt(prompt);
             if let Some(utt) = order {
                 self.row("U27");
@@ -349,16 +355,15 @@ impl Machine {
             }
         } else {
             prompted.is_done = true;
-            prompted.is_taken_in = true;
             if let Some(utt) = order {
                 self.row("U25");
                 self.finish(utt);
             }
         }
 
-        // Without a turn that ends later, this was the end.
+        self.clear_timer(Timer::First(prompt));
         if self.turn.agent == AgentState::Asked {
-            self.conclude_turn("");
+            self.look_for_another_turn();
         }
     }
 
@@ -366,42 +371,64 @@ impl Machine {
         if self.turn.agent != AgentState::Running {
             return;
         }
+        self.clear_timer(Timer::Silent);
+        self.turn.last_words = text.trim().to_owned();
 
-        match error {
-            None => self.conclude_turn(text),
-            Some(problem) => {
-                let taken_in = self.end_turn(|prompted| prompted.accepted && prompted.is_taken_in);
-                // If nothing is left, the prompt has already failed audibly.
-                if !taken_in.is_empty() {
-                    let is_kept = self.fail_prompts(taken_in, problem);
-                    self.complain_not_sent(problem, is_kept);
-                }
-                self.await_the_next_turn();
+        if let Some(problem) = error {
+            let prompts = std::mem::take(&mut self.turn.prompts);
+            let (failed, later) = prompts.into_iter().partition(|item| item.is_taken_in);
+            self.turn.prompts = later;
+            self.fail_in_turn(failed, problem);
+        }
+        self.finish_orders_of_turn();
+        self.look_for_another_turn();
+    }
+
+    /// What the turn had from its beginning is over with it, even if nobody says so.
+    fn finish_orders_of_turn(&mut self) {
+        let mut finished = Vec::new();
+        for prompted in &mut self.turn.prompts {
+            if prompted.is_taken_in && !prompted.is_done {
+                prompted.is_done = true;
+                finished.extend(prompted.order);
             }
+        }
+        for utt in finished {
+            self.row("U25");
+            self.finish(utt);
         }
     }
 
-    /// Whether the person knows where things stand, or will learn it without another prompt.
-    fn is_settled(&self, taken_in: &[Prompted]) -> bool {
-        taken_in.last().is_none_or(|newest| newest.is_answered)
+    /// An order that arrived in the middle of a turn was either read by it, and is reported as
+    /// done in a moment, or it begins a turn of its own. Until then nothing is concluded.
+    fn look_for_another_turn(&mut self) {
+        let next = self
+            .turn
+            .prompts
+            .iter()
+            .find(|prompted| prompted.accepted && !prompted.is_done)
+            .map(|prompted| prompted.prompt);
+        match next {
+            Some(prompt) => self.await_turn_of(prompt),
+            None => self.conclude(),
+        }
+    }
+
+    /// Whether the person knows where things stand, or will learn it without a reminder.
+    fn is_settled(&self, over: &[Prompted]) -> bool {
+        over.last().is_none_or(|newest| newest.is_answered)
+            || self.turn.is_failure_heard
+            || self.turn.news_is_due
             || self.is_speaking()
             || self.is_a_worker_running()
             || !self.asks.open.is_empty()
     }
 
-    fn conclude_turn(&mut self, text: &str) {
-        let taken_in = self.end_turn(|prompted| prompted.accepted && prompted.is_taken_in);
-        let is_settled = self.is_settled(&taken_in);
-        let was_reminded = taken_in.last().is_some_and(Prompted::is_reminder);
+    fn conclude(&mut self) {
+        let over = self.leave_turn(|prompted| prompted.accepted);
+        let was_reminded = over.last().is_some_and(Prompted::is_reminder);
 
-        for prompted in &taken_in {
-            if let (Some(utt), false) = (prompted.order, prompted.is_done) {
-                self.row("U25");
-                self.finish(utt);
-            }
-        }
-
-        if is_settled {
+        if self.is_settled(&over) {
             self.row("T16");
             if !self.is_speaking() {
                 self.resume_media();
@@ -413,25 +440,10 @@ impl Machine {
             self.row("T18");
             self.hold(Some(Report {
                 state: State::NeedsInput,
-                note: text.trim().to_owned(),
+                note: self.turn.last_words.clone(),
             }));
             self.play(Cue::Attention);
             self.notify("The assistant stopped without saying where things stand.");
-        }
-
-        self.await_the_next_turn();
-    }
-
-    /// A prompt that came too late for the last turn begins another one.
-    fn await_the_next_turn(&mut self) {
-        let next = self
-            .turn
-            .prompts
-            .iter()
-            .find(|prompted| prompted.accepted && !prompted.is_done)
-            .map(|prompted| prompted.prompt);
-        if let Some(prompt) = next {
-            self.await_turn_of(prompt);
         }
     }
 
@@ -444,7 +456,7 @@ impl Machine {
         }
 
         self.row("T21");
-        let lost = self.end_turn(|_| true);
+        let lost = self.leave_turn(|_| true);
         self.turn.agent = AgentState::Down;
         self.fail_prompts(lost, problem);
 

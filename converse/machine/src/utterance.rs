@@ -40,9 +40,9 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
-    /// Whether the assistant has certainly not received it.
+    /// Whether the assistant has certainly not received it, in any attempt.
     pub(crate) fn did_not_arrive(&self) -> bool {
-        !matches!(self.why, KeptWhy::MaybeSent | KeptWhy::MayHaveRun(_))
+        !self.utterance.resend && !matches!(self.why, KeptWhy::MaybeSent | KeptWhy::MayHaveRun(_))
     }
 }
 
@@ -71,8 +71,8 @@ impl Utterances {
         Some(self.open.remove(place))
     }
 
-    /// The order whose acceptance is still possible although it was given up.
-    pub(crate) fn take_maybe_sent(&mut self, utt: UttId) -> Option<Utterance> {
+    /// The kept order whose acceptance is still possible.
+    fn take_maybe_sent(&mut self, utt: UttId) -> Option<Utterance> {
         let place = self
             .kept
             .iter()
@@ -271,12 +271,14 @@ impl Machine {
         self.deliver();
     }
 
-    pub(crate) fn order_accepted(&mut self, utt: UttId) {
+    /// An order that was given up is adopted, also when it already waits to go out again.
+    pub(crate) fn order_accepted(&mut self, utt: UttId, was_given_up: bool) {
+        self.row(match was_given_up {
+            true => "U24b",
+            false => "U22",
+        });
         if let Some(utterance) = self.utterances.take_maybe_sent(utt) {
-            self.row("U24b");
             self.utterances.open.push(utterance);
-        } else {
-            self.row("U22");
         }
 
         self.enter_stage(utt, Stage::Sent);
@@ -317,7 +319,6 @@ impl Machine {
     fn send_again(&mut self, place: usize) {
         self.row("U28");
         let Kept { utterance, why, .. } = self.utterances.kept.remove(place);
-        self.forget_prompt_of(utterance.utt);
 
         let may_have_run = matches!(why, KeptWhy::MaybeSent | KeptWhy::MayHaveRun(_));
         self.utterances.open.push(Utterance {
