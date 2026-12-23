@@ -145,7 +145,7 @@ export class View {
     if (!this.frameAim) return;
     const [, , w, h] = this.frameAim, [x, y, bw, bh] = this.bounds;
     const [top, side, bottom] = [84, 44, 96];
-    const zoom = clamp(Math.min((w - 2 * side) / Math.max(bw, 1), (h - top - bottom) / Math.max(bh, 1)), 0.05, 1.3);
+    const zoom = clamp(Math.min((w - 2 * side) / Math.max(bw, 1), (h - top - bottom) / Math.max(bh, 1)), 0.001, 1.3);
     this.aim = { x: x + bw / 2, y: y + bh / 2 + (bottom - top) / 2 / zoom, zoom };
     this.camera ??= { ...this.aim };
   }
@@ -160,7 +160,7 @@ export class View {
   zoom(factor, sx, sy) {
     this.free = true;
     const [x, y] = this.toSurface(sx, sy, this.aim);
-    const zoom = clamp(this.aim.zoom * factor, 0.05, 6);
+    const zoom = clamp(this.aim.zoom * factor, Math.min(0.05, this.aim.zoom), 6);
     const [fx, fy, fw, fh] = this.frame;
     this.aim = { zoom, x: x - (sx - fx - fw / 2) / zoom, y: y - (sy - fy - fh / 2) / zoom };
   }
