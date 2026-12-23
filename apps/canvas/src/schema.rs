@@ -18,6 +18,11 @@ pub enum Type {
     Choice(&'static [&'static str]),
     /// A point, or a place described by its neighbours.
     Place,
+    Number,
+    /// A list of words that are not ids. One word may stand alone.
+    Texts,
+    /// Numbers by label, in the order given. Given again, it changes the labels it names, and `null` removes one.
+    Values,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -94,8 +99,14 @@ pub fn merge(
         if value.is_null() {
             into.shift_remove(name);
         } else {
-            let value = check(field.kind, value)
+            let mut value = check(field.kind, value)
                 .map_err(|expected| format!("`{name}` of {owner} must be {expected}, not {value}"))?;
+            if let (Type::Values, Value::Object(changes)) = (field.kind, &mut value) {
+                let mut all = into.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
+                all.append(changes);
+                all.retain(|_, v| !v.is_null());
+                value = Value::Object(all);
+            }
             into.insert(name.clone(), value);
         }
     }
@@ -131,11 +142,38 @@ fn check(kind: Type, value: &Value) -> Result<Value, String> {
             Some(name) if names.contains(&name) => Ok(value.clone()),
             _ => Err(format!("one of {}", names.join(", "))),
         },
+        Type::Number => amount(value).ok_or_else(|| "a number".into()),
+        Type::Texts => match value {
+            Value::String(_) => Ok(json!([value])),
+            Value::Array(items) if items.iter().all(Value::is_string) => Ok(value.clone()),
+            _ => Err("a list of texts".into()),
+        },
+        Type::Values => {
+            let values = value.as_object().filter(|v| v.len() <= MAX_VALUES).map(|values| {
+                let checked = values.iter().map(|(label, v)| match v {
+                    Value::Null => Some((label.clone(), Value::Null)),
+                    v => amount(v).map(|n| (label.clone(), n)),
+                });
+                checked.collect::<Option<Map<_, _>>>()
+            });
+            let expected =
+                || format!("an object such as {{\"Jan\": 12, \"Feb\": 8.5}} with at most {MAX_VALUES} numbers");
+            values.flatten().map(Value::Object).ok_or_else(expected)
+        }
         Type::Place => match Place::parse(value) {
             Some(_) => Ok(value.clone()),
             None => Err(Place::EXPECTED.into()),
         },
     }
+}
+
+/// More than this cannot be told apart on a screen.
+const MAX_VALUES: usize = 400;
+
+/// A number, also if it was written as text. Whole numbers stay whole, so they read the same everywhere.
+fn amount(value: &Value) -> Option<Value> {
+    let number = value.as_f64().or_else(|| value.as_str()?.trim().parse().ok()).filter(|n| n.abs() <= 1e15)?;
+    Some(if number.fract() == 0.0 { json!(number as i64) } else { json!(number) })
 }
 
 /// Where something should go.
@@ -224,6 +262,20 @@ mod tests {
         merge("card `a`", FIELDS, json!({"color": null}).as_object().unwrap(), &mut props).unwrap();
         assert!(!props.contains_key("color"));
         assert!(merge("card `a`", FIELDS, json!({"title": null}).as_object().unwrap(), &mut props).is_err());
+    }
+
+    #[test]
+    fn values_change_label_by_label() {
+        const FIELDS: &[Field] = &[Field::new("values", Type::Values)];
+        let mut props = Map::new();
+        let mut set = |values: Value| {
+            merge("series `s`", FIELDS, json!({"values": values}).as_object().unwrap(), &mut props)?;
+            Ok::<_, String>(props["values"].to_string())
+        };
+        assert_eq!(set(json!({"Jan": 1, "Feb": "2.5", "Mar": 3.0})).unwrap(), r#"{"Jan":1,"Feb":2.5,"Mar":3}"#);
+        assert_eq!(set(json!({"Feb": 4, "Jan": null, "Apr": 5})).unwrap(), r#"{"Feb":4,"Mar":3,"Apr":5}"#);
+        assert!(set(json!({"Jan": "many"})).unwrap_err().contains("must be an object such as"));
+        assert!(set(json!([1, 2])).is_err());
     }
 
     #[test]
