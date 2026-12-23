@@ -83,7 +83,7 @@ type fixture struct {
 func (f *fixture) command(args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(f.Context(), f.bin, args...)
 	cmd.Dir = f.dir
-	cmd.Env = []string{"PATH=" + f.dir, "HOME=" + f.dir, "TMPDIR=" + f.dir, "XDG_RUNTIME_DIR=" + f.dir, "XDG_SESSION_TYPE=x11", "DISPLAY=:9999", "GORACE=atexit_sleep_ms=0"}
+	cmd.Env = []string{"PATH=" + f.dir, "HOME=" + f.dir, "TMPDIR=" + f.dir, "XDG_RUNTIME_DIR=" + f.dir, "XDG_SESSION_TYPE=x11", "DISPLAY=fixture.invalid:9999", "GORACE=atexit_sleep_ms=0"}
 	cmd.WaitDelay = time.Second
 	return cmd
 }
