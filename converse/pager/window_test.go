@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -112,21 +113,36 @@ func TestPunctuationAloneGoesToTheOtherRoute(t *testing.T) {
 	}
 }
 
-func TestOnlyOneViewerAtATimeIsAskedToEnd(t *testing.T) {
-	var asked []int
-	kill = func(pid int, _ syscall.Signal) error { asked = append(asked, pid); return nil }
+func TestOnlyOurViewerIsAskedToEnd(t *testing.T) {
+	var groups []int
+	kill = func(pid int, _ syscall.Signal) error { groups = append(groups, pid); return nil }
 	defer func() { kill = syscall.Kill }()
+	s := &Server{controlPath: "/run/control.sock"}
 	for _, pid := range []int{1, 0, -1, -4000, os.Getpid(), syscall.Getpgrp()} {
-		terminate(pid)
-		if pid < 2 && pidAlive(pid) {
-			t.Errorf("%d counts as a viewer", pid)
+		s.terminate(pid)
+	}
+	for _, c := range []struct {
+		arguments []string
+		ours      bool
+	}{
+		{[]string{"--viewer", "--control-socket", "/run/control.sock"}, true},
+		{[]string{"--viewer", "--control-socket", "/run/control.sock.old"}, false},
+		{[]string{"tail", "-f", "/run/control.sock"}, false},
+	} {
+		groups = nil
+		window := exec.Command("sh", append([]string{"-c", "read line", "alacritty"}, c.arguments...)...)
+		input, _ := window.StdinPipe()
+		if err := window.Start(); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if asked != nil {
-		t.Fatalf("signalled %v", asked)
-	}
-	terminate(4000)
-	if !slices.Equal(asked, []int{-4000, 4000}) {
-		t.Errorf("signalled %v", asked)
+		s.terminate(window.Process.Pid)
+		if asked := slices.Equal(groups, []int{-window.Process.Pid}); asked != c.ours || !asked && groups != nil {
+			t.Errorf("%v: signalled the groups %v", c.arguments, groups)
+		}
+		input.Close() // One that was not asked to end now ends by itself.
+		window.Wait()
+		if window.ProcessState.Sys().(syscall.WaitStatus).Signaled() != c.ours {
+			t.Errorf("%v: %v", c.arguments, window.ProcessState)
+		}
 	}
 }

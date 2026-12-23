@@ -756,7 +756,7 @@ func (s *Server) ensureViewer() {
 
 func (s *Server) hideViewer() {
 	for _, pid := range s.viewerPIDs() {
-		terminate(pid)
+		s.terminate(pid)
 	}
 	s.mu.Lock()
 	s.windowPID = 0
@@ -773,7 +773,7 @@ func (s *Server) ensureSingleVisibleViewer() bool {
 	pids := s.viewerPIDs()
 	if len(pids) > 1 {
 		for _, pid := range pids {
-			terminate(pid)
+			s.terminate(pid)
 		}
 		s.mu.Lock()
 		s.windowPID = 0
@@ -814,7 +814,7 @@ func (s *Server) viewerPIDs() []int {
 		}
 		comm := parts[1]
 		args := strings.Join(parts[2:], " ")
-		if comm == base && strings.Contains(args, s.controlPath) && pidAlive(pid) && !seen[pid] {
+		if comm == base && strings.HasSuffix(args, viewerMark+s.controlPath) && pidAlive(pid) && !seen[pid] {
 			seen[pid] = true
 			pids = append(pids, pid)
 		}
@@ -834,14 +834,25 @@ func pidAlive(pid int) bool {
 
 var kill = syscall.Kill // Tests put a recorder here.
 
-// terminate asks a viewer that viewerPIDs has just found to end, and the group it may lead.
+const viewerMark = "--viewer --control-socket " // How ensureViewer ends its command, before the path.
+
+// terminate asks a viewer that viewerPIDs has found to end, and the group it may lead.
 // To the system, 0, 1 and negative numbers mean many processes, up to all of this user's.
-func terminate(pid int) {
+func (s *Server) terminate(pid int) {
 	if pid <= 1 || pid == os.Getpid() || pid == syscall.Getpgrp() {
 		return
 	}
+	viewer, err := os.FindProcess(pid) // From here on it means this process, whoever gets the number next.
+	if err != nil {
+		return
+	}
+	defer viewer.Release()
+	command, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if !strings.HasSuffix(strings.ReplaceAll(string(command), "\x00", " "), viewerMark+s.controlPath+" ") {
+		return // It has closed since.
+	}
 	_ = kill(-pid, syscall.SIGTERM)
-	_ = kill(pid, syscall.SIGTERM)
+	_ = viewer.Signal(syscall.SIGTERM)
 }
 
 // keepLatest puts snap in place of one that was not taken yet. Only one may run at a time for a
