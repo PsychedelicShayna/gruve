@@ -8,7 +8,7 @@ use gruve_orders::read_call;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use crate::problems::{is_usage_problem, name_problem, name_prompt_problem};
+use crate::problems::{is_usage_problem, name_message_problem, name_problem, name_prompt_problem};
 
 /// The events that are read here. NeoPi sends no others.
 pub const WANTED_EVENTS: [&str; 10] = [
@@ -63,14 +63,10 @@ fn text_of(value: &Value) -> &str {
 struct Turn {
     /// The text of its newest message.
     text: String,
-    /// What the messages tell. If NeoPi gives up on a lost connection without a retry, only the
-    /// prompt's result knows better.
     error: Option<Problem>,
     /// NeoPi has a spending limit of its own. A turn that reaches it looks as if somebody had
     /// stopped it, and only a notice tells the difference.
     is_over_cost_cap: bool,
-    /// NeoPi is repeating a request, so it expects the failure to pass.
-    is_transient: bool,
 }
 
 #[derive(Default)]
@@ -220,17 +216,7 @@ impl Listener {
             .map(|block| text_of(&block["text"]))
             .collect();
 
-        if message["stopReason"] != "error" {
-            turn.error = None;
-            turn.is_transient = false;
-            return;
-        }
-
-        let status = message["errorStatus"].as_u64();
-        let words = text_of(&message["errorMessage"]);
-        // A status speaks for itself, even if an earlier attempt failed for another reason.
-        let is_transient = turn.is_transient && status.is_none();
-        turn.error = Some(name_problem(status, words, is_transient));
+        turn.error = (message["stopReason"] == "error").then(|| name_message_problem(message));
     }
 
     /// The same source also warns before the limit is reached.
@@ -244,7 +230,7 @@ impl Listener {
     }
 
     /// NeoPi will send the request again after a delay.
-    fn read_retry(&mut self, frame: &Value) -> Event {
+    fn read_retry(&self, frame: &Value) -> Event {
         // NeoPi varies the delay at random, so it is rarely a whole number.
         let delay_ms = frame["delayMs"].as_f64().unwrap_or_default().ceil() as u64;
         let failed_for_usage = match self.turn.as_ref().and_then(|turn| turn.error) {
@@ -252,14 +238,6 @@ impl Listener {
             Some(problem) => problem == Problem::Usage,
             None => is_usage_problem(None, text_of(&frame["errorMessage"])),
         };
-
-        if let Some(turn) = &mut self.turn {
-            turn.is_transient = true;
-            // A lost connection has no status, so until now it looked like NeoPi's own failure.
-            if turn.error == Some(Problem::Agent) {
-                turn.error = Some(Problem::Network);
-            }
-        }
 
         Event::AgentRetry {
             delay_ms,

@@ -19,6 +19,11 @@ const USAGE_HINTS: [&str; 9] = [
     "spending cap",
 ];
 
+/// The bit of a failed message's `errorId` that says that the same request may succeed later.
+/// NeoPi's documentation does not explain the number; this is `Flag.Transient` in its
+/// `packages/ai/src/error/flags.ts`. A test with the real program notices if it moves.
+const TRANSIENT: u64 = 0x2_0000;
+
 /// Whether the provider refuses because the person's quota is used up. `status` is the HTTP
 /// status, which a retry does not tell.
 pub fn is_usage_problem(status: Option<u64>, message: &str) -> bool {
@@ -46,6 +51,15 @@ pub fn name_problem(status: Option<u64>, message: &str, is_transient: bool) -> P
         _ if is_transient => Problem::Network,
         _ => Problem::Agent,
     }
+}
+
+/// The error of an assistant message. It has to agree with the `prompt_result` that follows.
+pub fn name_message_problem(message: &Value) -> Problem {
+    name_problem(
+        message["errorStatus"].as_u64(),
+        message["errorMessage"].as_str().unwrap_or_default(),
+        message["errorId"].as_u64().unwrap_or_default() & TRANSIENT != 0,
+    )
 }
 
 /// The error of a `prompt_result`.
