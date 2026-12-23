@@ -1,0 +1,149 @@
+"""Batch dictation using one resident native ASR worker per engine."""
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import time
+import wave
+
+from . import weights
+from .weights import MODEL_KEYS
+from .. import batch
+from ...core.process import installed
+
+NEMOTRON = "nemotron-streaming-en-0.6b"
+BINARY = installed("gruve-asr", "bnuuy-asr")
+LOAD_TIMEOUT = 120
+BEGIN_TIMEOUT = 5
+
+
+class LocalProvider:
+    def __init__(self, model: str, language: str):
+        if model not in MODEL_KEYS:
+            raise ValueError("Unsupported local model")
+        self.model = model
+        self.language = language
+        self.TRIM_SILENCE = model != NEMOTRON
+        self.root = weights.model_root()
+        self.worker = None
+        self.pending = bytearray()
+        self.ready = False
+        self.started = False
+        # Warm up before the runner advertises idle. Installation errors belong
+        # to start, so an unprovisioned engine can still be switched away from.
+        with contextlib.suppress(RuntimeError):
+            self.preflight()
+
+    def preflight(self) -> None:
+        if self.model == NEMOTRON and self.language not in ("en", "auto"):
+            raise RuntimeError("Nemotron is English only")
+        if not BINARY.is_file() or not os.access(BINARY, os.X_OK):
+            raise RuntimeError(f"{self.model}: gruve-asr not installed")
+        if not all((self.root / self.model / name).is_file() for name in weights.filenames(self.model)):
+            raise RuntimeError(f"{self.model}: missing model files; run python3 -m gruve.transcribe.local.worker --prefetch")
+        # A recorder finalization error can bypass finish. Never reuse its stream.
+        if self.worker is not None and (self.started or self.worker.poll() is not None):
+            self.close()
+        if self.worker is None:
+            try:
+                self.worker = subprocess.Popen(
+                    [BINARY, "--model", self.model, "--root", self.root, "--language", self.language],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
+                )
+            except OSError:
+                raise RuntimeError(f"{self.model}: worker launch failed") from None
+
+    def close(self) -> None:
+        worker, self.worker = self.worker, None
+        self.pending.clear()
+        self.ready = self.started = False
+        if worker is not None:
+            with worker:
+                if worker.poll() is None:
+                    worker.terminate()
+                    try:
+                        worker.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        worker.kill()
+
+    def _reply(self, deadline: float) -> dict:
+        # Buffered readline can block beyond the deadline on a partial line,
+        # or hide a second complete reply from select when ready races started.
+        stream = self.worker.stdout
+        while b"\n" not in self.pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+                raise TimeoutError
+            chunk = os.read(stream.fileno(), 65536)
+            if not chunk:
+                raise EOFError
+            self.pending.extend(chunk)
+        line, _, self.pending = self.pending.partition(b"\n")
+        reply = json.loads(line)
+        if not isinstance(reply, dict):
+            raise ValueError
+        return reply
+
+    def _exchange(self, stage: str, timeout: float, **request) -> str:
+        deadline = time.monotonic() + timeout
+        try:
+            if self.worker is None:
+                raise EOFError
+            if request:
+                data = (json.dumps(request, ensure_ascii=False) + "\n").encode()
+                if self.worker.stdin.write(data) != len(data):
+                    raise OSError
+            reply = self._reply(deadline)
+            if not self.ready and reply == {"state": "ready"}:
+                self.ready = True
+                if stage == "load":
+                    return ""
+                reply = self._reply(deadline)
+            if stage == "begin" and reply == {"state": "started"}:
+                self.started = True
+                return ""
+            if stage in ("finish", "transcribe") and reply.get("state") == "done" and isinstance(reply.get("text"), str):
+                self.started = False
+                return reply["text"]
+            raise ValueError
+        except (OSError, EOFError, ValueError, RecursionError):
+            self.close()
+            raise RuntimeError(f"{self.model}: {stage} failed") from None
+
+    def begin_capture(self, raw: Path) -> None:
+        if self.model == NEMOTRON:
+            self._exchange("begin", BEGIN_TIMEOUT, command="begin", path=str(raw))
+
+    def wait_ready(self) -> None:
+        if not self.ready:
+            self._exchange("load", LOAD_TIMEOUT)
+
+    def transcribe_recording(self, path: Path, timeout: float, key: str | None,
+                             cleanup: contextlib.ExitStack, language: str) -> str:
+        self.wait_ready()
+        if self.model == NEMOTRON:
+            return self._exchange("finish", timeout, command="finish")
+        try:
+            with wave.open(str(path), "rb") as audio:
+                windows = max(1, math.ceil(audio.getnframes() / (24 * audio.getframerate())))
+        except (OSError, EOFError, wave.Error, ZeroDivisionError):
+            raise RuntimeError(f"{self.model}: WAV read failed") from None
+        return self._exchange("transcribe", timeout * windows, command="transcribe", path=str(path))
+
+
+def _verify(model: str) -> None:
+    with contextlib.closing(LocalProvider(model, "en")) as provider:
+        provider.preflight()
+        provider.wait_ready()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--prefetch"]:
+        sys.exit(weights.prefetch(_verify))
+    sys.exit(batch.main(LocalProvider, models=MODEL_KEYS))

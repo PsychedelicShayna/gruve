@@ -1,0 +1,128 @@
+"""Direct provider keys. Double Base64 is reversible obfuscation, not encryption."""
+from __future__ import annotations
+
+import base64
+import contextlib
+import os
+import secrets
+import stat
+import subprocess
+import sys
+
+from ..paths import DICTATION, config_home
+
+_PROVIDERS = ("assemblyai", "soniox", "elevenlabs", "openai", "openrouter", "neoproxy")
+_COMMAND = "python3 -m gruve.core.signin.keys"
+
+
+def _failure(provider: str) -> str:
+    return f"{provider} key unavailable; run {_COMMAND} {provider}"
+
+
+def _token(raw: bytes) -> str:
+    if not raw or raw.startswith((b'{', b'[', b'"')) or not all(33 <= c <= 126 for c in raw):
+        raise ValueError
+    return raw.decode("ascii")
+
+
+@contextlib.contextmanager
+def _directory(*, create: bool):
+    path = config_home() / DICTATION / "keys"
+    if create:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise PermissionError
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _encode(raw: bytes) -> bytes:
+    return base64.b64encode(base64.b64encode(raw))
+
+
+def load_key(provider: str) -> str:
+    if provider not in _PROVIDERS:
+        raise RuntimeError("Unsupported key provider")
+    try:
+        with _directory(create=False) as directory:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(f"{provider}.b64", flags, dir_fd=directory)
+            try:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or stat.S_IMODE(info.st_mode) != 0o600):
+                    raise PermissionError
+                with os.fdopen(fd, "rb", closefd=False) as stream:
+                    encoded = stream.read()
+            finally:
+                os.close(fd)
+        raw = base64.b64decode(base64.b64decode(encoded, validate=True), validate=True)
+        if _encode(raw) != encoded:
+            raise ValueError
+        return _token(raw)
+    except (OSError, ValueError):
+        raise RuntimeError(_failure(provider)) from None
+
+
+def _store(provider: str, raw: bytes) -> None:
+    with _directory(create=True) as directory:
+        name = f".tmp-{secrets.token_hex(16)}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(name, flags, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                os.fchmod(fd, 0o600)
+                stream.write(_encode(raw))
+                stream.flush()
+                os.fsync(fd)
+            os.replace(name, f"{provider}.b64", src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=directory)
+            raise
+
+
+def _proxy_key() -> bytes:
+    """Import the key granted for dictation without putting it in argv."""
+    if sys.stdin.isatty():
+        import getpass
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                return getpass.getpass("NeoProxy key: ").encode("ascii")
+            except getpass.GetPassWarning:
+                raise ValueError from None
+    return sys.stdin.buffer.read().removesuffix(b"\n").removesuffix(b"\r")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1 or args[0] not in _PROVIDERS:
+        print(f"Usage: {_COMMAND} {{{','.join(_PROVIDERS)}}}", file=sys.stderr)
+        return 2
+    provider = args[0]
+    try:
+        if provider == "neoproxy":
+            raw = _proxy_key()
+        else:
+            result = subprocess.run(
+                ["npi-nightly", "token", provider], stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=True,
+            )
+            output = result.stdout
+            raw = output[:-2] if output.endswith(b"\r\n") else output.removesuffix(b"\n")
+        _token(raw)
+        _store(provider, raw)
+    except (OSError, ValueError, EOFError, subprocess.SubprocessError):
+        print(_failure(provider), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

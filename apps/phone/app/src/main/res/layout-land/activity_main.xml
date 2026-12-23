@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Landscape: the same deck as a left-hand column, the four-finger pad on the
+  right. Same IDs as layout/activity_main.xml; the app goes immersive here.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg">
+
+    <LinearLayout
+        android:id="@+id/screen_input"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal"
+        android:padding="@dimen/margin">
+
+        <LinearLayout
+            android:layout_width="@dimen/deck_w"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+
+            <include layout="@layout/deck_rows" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/pad_container"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+            <include
+                layout="@layout/pad_frame"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+            <include layout="@layout/mic_bar" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <include layout="@layout/screen_audio" />
+
+    <include layout="@layout/screen_clipboard" />
+
+    <include layout="@layout/screen_setup" />
+    <include layout="@layout/screen_pair" />
+</FrameLayout>

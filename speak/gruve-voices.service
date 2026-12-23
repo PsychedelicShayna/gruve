@@ -1,0 +1,12 @@
+[Unit]
+Description=GRUVE local voices, Kokoro and Phonon
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/gruve-voices daemon
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=default.target

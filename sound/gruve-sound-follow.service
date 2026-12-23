@@ -1,0 +1,11 @@
+[Unit]
+Description=GRUVE beeps for dictation
+After=pipewire.service
+
+[Service]
+ExecStart=%h/.local/bin/gruve-sound follow
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

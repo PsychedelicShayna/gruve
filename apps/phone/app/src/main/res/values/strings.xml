@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Voice Portal</string>
+
+    <string name="section_audio">Audio · phone mic → PC</string>
+    <string name="section_clipboard">Clipboard · phone → PC</string>
+    <string name="section_setup">Connect your PC</string>
+
+    <string name="start">Start streaming</string>
+    <string name="stop">Stop streaming</string>
+    <string name="check_pc">Check PC health</string>
+    <string name="health_details">Health details</string>
+    <string name="idle">Idle. Not sending audio.</string>
+    <string name="bad_address">Enter a host and a port between 1 and 65535.</string>
+    <string name="bad_token">Token must be 1–32 UTF-8 bytes.</string>
+    <string name="need_mic">Microphone permission is required.</string>
+
+    <string name="source_label">Capture source (one port per source; \"All sources\" streams one per line below)</string>
+    <string name="all_sources">All sources (%1$d streams, one port each)</string>
+    <string name="visualizer_label">Visualizer · time flows right · log frequency up · colour = level</string>
+    <string name="viz_on">Visualizer: on</string>
+    <string name="viz_off">Visualizer: off</string>
+    <string name="viz_scale">Scale: %1$d s</string>
+    <string name="viz_pick_source">View: %1$s</string>
+    <string name="viz_none">View: —</string>
+
+    <string name="clip_focus_hint">Clipboard state appears when this app has focus.</string>
+    <string name="clip_empty">Phone clipboard is empty.</string>
+    <string name="clip_preview">Phone clipboard (%1$d chars): %2$s</string>
+    <string name="clip_pc_off"> · PC reports clipboard=off, a send would be refused</string>
+    <string name="paste_method_label">PC paste method (clipboard bridge)</string>
+    <string name="send_clipboard">Send clipboard to PC</string>
+    <string name="paste_to_pc">Paste to PC</string>
+    <string name="clipboard_empty">Clipboard is empty.</string>
+    <string name="clipboard_no_host">Open Voice Portal and enter the PC host first.</string>
+
+    <string name="input_unknown">Connecting to the PC…</string>
+    <string name="speed_label">Speed ×%1$.2f</string>
+
+    <string name="arrow_left">←</string>
+    <string name="arrow_down">↓</string>
+    <string name="arrow_up">↑</string>
+    <string name="arrow_right">→</string>
+    <string name="aux">Aux</string>
+    <string name="menu">≡</string>
+    <string name="done">Done</string>
+    <string name="back_to_input">‹ Input</string>
+    <string name="menu_audio">Audio</string>
+    <string name="menu_clipboard">Clipboard</string>
+    <string name="menu_setup">Setup</string>
+    <string name="menu_edit_keys">Edit keys</string>
+    <string name="state_connected">● connected</string>
+    <string name="state_editing">EDIT · tap a key or pad button to rebind · ≡ Done</string>
+    <string name="state_unconfigured">Input not set up · ≡ › Setup</string>
+    <string name="state_no_pin">Server pin missing · ≡ › Setup</string>
+    <string name="state_disconnected">Disconnected · ≡ › Setup</string>
+    <string name="hint_disconnected">Input disconnected · check Setup</string>
+    <string name="hint_fixed">Arrows and modifiers are fixed</string>
+    <string name="scroll_strip">⇕</string>
+
+    <string name="setup_save">Save and reconnect</string>
+    <string name="setup_saved">Connection settings saved</string>
+    <string name="bad_input_port">Input port must be between 1 and 65535.</string>
+    <string name="bad_input_token">Input token must be empty or exactly 32 hex characters.</string>
+    <string name="need_setup">Set the PC connection in Setup first.</string>
+    <string name="tmux_prefix_label">tmux prefix (sent before Pane, Win and prefixed keys)</string>
+    <string name="tmux_prefix_change">Change prefix: %1$s</string>
+    <string name="edit_keys_label">Rebind Pane, pad buttons and Aux keys</string>
+
+    <string name="host_label">PC address</string>
+    <string name="host_hint">desktop.example</string>
+    <string name="port_label">Audio port</string>
+    <string name="token_label">Audio and clipboard token</string>
+    <string name="token_hint">From the PC configuration</string>
+    <string name="server_pin_label">Verified server pin</string>
+    <string name="server_pin_hint">64 hex characters</string>
+    <string name="input_host_label">Input address</string>
+    <string name="input_port_label">Input port</string>
+    <string name="input_token_label">Input token</string>
+    <string name="input_token_hint">Separate 32-character hex token</string>
+    <string name="setup_note_streaming">Stop audio before changing its destination or source.</string>
+    <string name="setup_audio">Microphone and clipboard</string>
+    <string name="setup_pin_hint">Compare the pin with the one printed by voiceportald on your PC.</string>
+    <string name="setup_input_expand">＋  Show remote input</string>
+    <string name="setup_input_collapse">−  Hide remote input</string>
+    <string name="setup_input_hint">Optional · trackpad and keyboard</string>
+    <string name="setup_use_host">Use PC address</string>
+    <string name="setup_host_required">Enter the PC address first.</string>
+    <string name="setup_input_required">Enter an input address or use the PC address.</string>
+    <string name="setup_distinct">Use a separate token for input.</string>
+    <string name="setup_bad_port">Enter a port between 1 and 65535.</string>
+    <string name="setup_blank_token">Enter a token or clear the field completely.</string>
+    <string name="setup_long_token">Use at most 32 UTF-8 bytes.</string>
+    <string name="setup_port_range">Use a base port up to %1$d for all sources.</string>
+    <string name="setup_bad_pin">Enter the verified 64-character server pin.</string>
+    <string name="setup_need_token">Enter an audio token or add remote input.</string>
+</resources>

@@ -1,0 +1,199 @@
+//! The NeoPi process and its protocol: commands go in and frames come out, one JSON object
+//! per line. The protocol is described in NeoPi's `docs/rpc.md`.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::pin::Pin;
+
+use anyhow::{Context, anyhow, bail, ensure};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::Child;
+use tokio::time::Instant;
+
+use crate::frames::Frames;
+use crate::launch::{Launch, SETTINGS};
+use crate::stderr::LastWords;
+
+struct Process {
+    last_words: LastWords,
+    /// Kills the process when dropped. The newest message may then be missing from the session.
+    child: Child,
+    /// NeoPi watches the settings in it for as long as it runs.
+    _settings: TempDir,
+}
+
+/// The names in a list of tools, for comparing and for reading.
+fn name_tools(tools: &[Value]) -> BTreeSet<&str> {
+    let names = tools.iter().map(|tool| &tool["name"]);
+    names.map(|name| name.as_str().unwrap_or("?")).collect()
+}
+
+pub struct NeoPi {
+    frames: Frames,
+    input: Pin<Box<dyn AsyncWrite + Send>>,
+    process: Option<Process>,
+    /// The optional commands that it said it knows.
+    capabilities: Vec<Value>,
+    /// Why there are no more frames, and since when.
+    ended: Option<(String, Instant)>,
+}
+
+impl NeoPi {
+    /// Needs a running Tokio, which reads the error output.
+    pub fn launch(launch: &Launch) -> anyhow::Result<Self> {
+        ensure!(
+            launch.working_folder.is_dir(),
+            "there is no folder {}",
+            launch.working_folder.display()
+        );
+        let settings = tempfile::tempdir().context("making room for the settings")?;
+        let settings_file = settings.path().join("settings.yml");
+        fs::write(&settings_file, SETTINGS).context("writing the settings")?;
+
+        let mut child = launch
+            .command(&settings_file)?
+            .spawn()
+            .with_context(|| format!("starting {}", launch.program.display()))?;
+        let output = child.stdout.take().context("no output")?;
+        let input = child.stdin.take().context("no input")?;
+        let errors = child.stderr.take().context("no error output")?;
+
+        let mut neopi = Self::over(BufReader::new(output), input);
+        neopi.process = Some(Process {
+            last_words: LastWords::listen(errors),
+            child,
+            _settings: settings,
+        });
+        Ok(neopi)
+    }
+
+    /// Speaks the protocol over any pair of streams, so that a test needs no process.
+    pub fn over(
+        output: impl AsyncBufRead + Send + 'static,
+        input: impl AsyncWrite + Send + 'static,
+    ) -> Self {
+        Self {
+            frames: Frames::new(output),
+            input: Box::pin(input),
+            process: None,
+            capabilities: vec![],
+            ended: None,
+        }
+    }
+
+    /// Waits until NeoPi is ready, hands it the tools, and says which events are wanted. Fails if
+    /// the assistant would have any other tool. Returns NeoPi's state.
+    pub async fn greet(&mut self, tools: Vec<Value>, events: &[&str]) -> anyhow::Result<Value> {
+        let ready = loop {
+            let frame = self.next_frame().await?;
+            if frame["type"] == "ready" {
+                break frame;
+            }
+        };
+        self.capabilities = ready["capabilities"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+
+        // From here on, large frames arrive in chunks instead of being cut.
+        self.request(json!({"type": "negotiate_protocol", "protocolVersion": 2}))
+            .await?;
+
+        // An essential tool is in every request. Others may have to be discovered first.
+        let tools: Vec<_> = tools
+            .into_iter()
+            .map(|mut tool| {
+                tool["loadMode"] = json!("essential");
+                tool
+            })
+            .collect();
+        self.request(json!({"type": "set_host_tools", "tools": tools}))
+            .await?;
+
+        // NeoPi can add tools of its own in spite of `--no-tools`, and nobody checks what those do.
+        let state = self
+            .request(json!({"type": "get_state", "includeDump": true}))
+            .await?;
+        let given = state["dumpTools"]
+            .as_array()
+            .context("this NeoPi does not say which tools the assistant has")?;
+        let (ours, given) = (name_tools(&tools), name_tools(given));
+        ensure!(
+            ours == given,
+            "the assistant should have the tools {ours:?}, but NeoPi gives it {given:?}"
+        );
+
+        let filter = json!({
+            "type": "set_event_filter", "events": events, "messageUpdates": "delta",
+        });
+        self.request(filter).await?;
+        Ok(state)
+    }
+
+    /// Whether it knows an optional command. Only after the greeting.
+    pub fn can(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|known| known == capability)
+    }
+
+    /// Sends a command and waits for what it returns. Every other frame that arrives meanwhile
+    /// is lost, so this is only for the time before the first prompt.
+    pub async fn request(&mut self, mut command: Value) -> anyhow::Result<Value> {
+        let kind = command["type"].clone();
+        command["id"] = kind.clone();
+        self.send(&command).await?;
+
+        loop {
+            let mut frame = self.next_frame().await?;
+            if frame["type"] != "response" || frame["id"] != kind {
+                continue;
+            }
+            if frame["success"] != true {
+                bail!("NeoPi refused {kind}: {}", frame["error"]);
+            }
+            return Ok(frame["data"].take());
+        }
+    }
+
+    /// Must not be dropped halfway, or NeoPi would receive half a command.
+    pub async fn send(&mut self, command: &Value) -> anyhow::Result<()> {
+        self.input
+            .write_all(format!("{command}\n").as_bytes())
+            .await?;
+        Ok(self.input.flush().await?)
+    }
+
+    /// Kills NeoPi and waits until it is gone. Dropping it only does the first, and then the next
+    /// one can still find its session held.
+    pub async fn end(self) {
+        if let Some(mut process) = self.process {
+            let _ = process.child.kill().await;
+        }
+    }
+
+    /// The next frame, or the reason why there are no more. May be dropped halfway.
+    pub async fn next_frame(&mut self) -> anyhow::Result<Value> {
+        let (why, since) = match &self.ended {
+            Some(ended) => ended.clone(),
+            None => match self.frames.next().await {
+                Ok(frame) => return Ok(frame),
+                // Kept first, because the wait below may be dropped.
+                Err(why) => self
+                    .ended
+                    .insert((format!("{why:#}"), Instant::now()))
+                    .clone(),
+            },
+        };
+
+        let ended = anyhow!(why);
+        let last_words = match &mut self.process {
+            Some(process) => process.last_words.explain(since).await,
+            None => String::new(),
+        };
+        Err(match last_words.is_empty() {
+            true => ended,
+            false => ended.context(last_words),
+        })
+    }
+}

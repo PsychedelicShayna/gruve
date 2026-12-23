@@ -1,0 +1,14 @@
+[Unit]
+Description=GRUVE voice service (idle until explicitly started)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/gruve daemon
+ExecStop=%h/.local/bin/gruve shutdown --timeout 180
+TimeoutStopSec=200
+Restart=on-failure
+UMask=0077
+
+[Install]
+WantedBy=default.target

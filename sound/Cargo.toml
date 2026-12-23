@@ -1,0 +1,29 @@
+[package]
+name = "gruve-sound"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Short sounds that tell where a dictation or conversation stands"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+gruve-events = { path = "../core/events" }
+hound = "3.5"
+pipewire = { version = "0.10.1", features = ["v0_3_50"] }
+rtrb = "0.4"
+rustix = { version = "1.1", features = ["termios", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Rendering sound without optimization makes the tests take minutes instead of seconds.
+[profile.dev]
+opt-level = 2
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]

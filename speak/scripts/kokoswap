@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Select and persist the single resident Kokoro voice.
+
+set -euo pipefail
+
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+config_file="${BNUUY_TTS_CONFIG:-$config_home/bnuuy-tts/config.toml}"
+binary="${BNUUY_TTS_BIN:-gruve-voices}"
+
+usage() {
+  cat <<'EOF'
+Usage: kokoswap [VOICE|next|previous|list|current]
+
+With no argument, choose a local voice using Rofi. Selecting a voice changes
+the resident engine immediately, cancelling playback and queued speech.
+EOF
+}
+
+die() {
+  printf 'kokoswap: %s\n' "$*" >&2
+  exit 1
+}
+
+[[ -f "$config_file" ]] || die "config not found: $config_file"
+if ! command -v "$binary" >/dev/null 2>&1; then
+  die "command not found: $binary"
+fi
+
+if ! voice_output="$($binary voices --config "$config_file")"; then
+  die "could not read selectable voices"
+fi
+
+mapfile -t voices < <(
+  printf '%s\n' "$voice_output" |
+    while IFS=$'\t' read -r name _; do
+      [[ -n "$name" ]] && printf '%s\n' "$name"
+    done
+)
+
+((${#voices[@]} > 0)) || die "no selectable voices"
+
+current=""
+while IFS=$'\t' read -r name style settings; do
+  if [[ $'\t'"$settings"$'\t' == *$'\tdefault=true\t'* ]]; then
+    current="$name"
+    break
+  fi
+done <<< "$voice_output"
+
+has_voice() {
+  local candidate="$1"
+  local voice
+
+  for voice in "${voices[@]}"; do
+    [[ "$candidate" == "$voice" ]] && return 0
+  done
+
+  return 1
+}
+
+list_voices() {
+  local voice
+
+  for voice in "${voices[@]}"; do
+    if [[ "$voice" == "$current" ]]; then
+      printf '* %s\n' "$voice"
+    else
+      printf '  %s\n' "$voice"
+    fi
+  done
+}
+
+cycle_voice() {
+  local direction="$1"
+  local count="${#voices[@]}"
+  local index
+  local selected_index
+
+  for index in "${!voices[@]}"; do
+    [[ "${voices[$index]}" == "$current" ]] || continue
+
+    if [[ "$direction" == "next" ]]; then
+      selected_index=$(((index + 1) % count))
+    else
+      selected_index=$(((index - 1 + count) % count))
+    fi
+
+    printf '%s\n' "${voices[$selected_index]}"
+    return
+  done
+
+  printf '%s\n' "${voices[0]}"
+}
+
+select_with_rofi() {
+  if ! command -v rofi >/dev/null 2>&1; then
+    die "Rofi is unavailable; run 'kokoswap list' or 'kokoswap VOICE'"
+  fi
+
+  printf '%s\n' "${voices[@]}" | rofi -dmenu -i -no-sort -p 'Kokoro voice' -select "$current"
+}
+
+set_default_voice() {
+  local selected="$1"
+  local temporary
+
+  "$binary" use --config "$config_file" "$selected"
+
+  temporary="$(mktemp "${config_file}.XXXXXX")"
+  trap 'rm -f "$temporary"' EXIT
+
+  if ! awk -v selected="$selected" '
+    BEGIN { in_daemon = 0; updated = 0 }
+    /^\[daemon\][[:space:]]*$/ { in_daemon = 1 }
+    /^\[/ && $0 !~ /^\[daemon\][[:space:]]*$/ { in_daemon = 0 }
+    in_daemon && /^[[:space:]]*default_voice[[:space:]]*=/ {
+      print "default_voice = \"" selected "\""
+      updated = 1
+      next
+    }
+    { print }
+    END { if (!updated) exit 1 }
+  ' "$config_file" > "$temporary"; then
+    die "could not update daemon.default_voice in $config_file"
+  fi
+
+  chmod --reference="$config_file" "$temporary"
+  mv "$temporary" "$config_file"
+  trap - EXIT
+
+  printf 'Kokoro voice: %s\n' "$selected"
+  if command -v notify-send >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
+    notify-send 'GRUVE' "Voice: $selected" >/dev/null 2>&1 || true
+  fi
+}
+
+case "${1:-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  list)
+    list_voices
+    exit 0
+    ;;
+  current)
+    printf '%s\n' "$current"
+    exit 0
+    ;;
+  next)
+    selected="$(cycle_voice next)"
+    ;;
+  previous|prev)
+    selected="$(cycle_voice previous)"
+    ;;
+  '')
+    if ! selected="$(select_with_rofi)"; then
+      exit 0
+    fi
+    [[ -n "$selected" ]] || exit 0
+    ;;
+  *)
+    selected="$1"
+    ;;
+esac
+
+if ! has_voice "$selected"; then
+  die "unknown voice '$selected'; run 'kokoswap list'"
+fi
+set_default_voice "$selected"

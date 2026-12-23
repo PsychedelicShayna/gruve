@@ -1,0 +1,220 @@
+//! Speech on its way to the speaker: one end is filled by a voice, the other read by the mixer.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+use std::thread;
+use std::time::Duration;
+
+use gruve_events::SpeechId;
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::SAMPLE_RATE;
+use crate::fade::Fade;
+use crate::resample::Resampler;
+
+/// How far a voice may be ahead of what is heard.
+const SECONDS_AHEAD: usize = 10;
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(10);
+
+pub enum Piece {
+    Sample(f32),
+    SentenceEnd,
+    SpeechEnd,
+}
+
+/// Takes speech as it is synthesized. Dropping it without [`SpeechFeed::end`] means that the
+/// voice failed: what is there is still heard, but not reported as complete.
+pub struct SpeechFeed {
+    pieces: Producer<Piece>,
+    resampler: Resampler,
+    sent: Arc<AtomicU64>,
+    /// Goes when the mixer goes, even if that never took the speech.
+    mixer: Weak<()>,
+}
+
+impl SpeechFeed {
+    /// `rate` is the sample rate of the voice.
+    pub(crate) fn new(
+        id: SpeechId,
+        rate: u32,
+        place: Arc<()>,
+        mixer: Weak<()>,
+    ) -> (SpeechFeed, Speaking) {
+        let (pieces, reader) = RingBuffer::new(SECONDS_AHEAD * SAMPLE_RATE as usize);
+        let sent = Arc::new(AtomicU64::new(0));
+        let speaking = Speaking {
+            id,
+            pieces: reader,
+            sent: sent.clone(),
+            _place: place,
+            start: None,
+            end: Duration::ZERO,
+            fade: None,
+            is_between_sentences: false,
+            is_complete: false,
+            is_over: false,
+        };
+        let feed = SpeechFeed {
+            pieces,
+            resampler: Resampler::new(rate, SAMPLE_RATE),
+            sent,
+            mixer,
+        };
+        (feed, speaking)
+    }
+
+    pub fn progress(&self) -> Progress {
+        Progress(self.sent.clone())
+    }
+
+    fn has_no_listener(&self) -> bool {
+        self.pieces.is_abandoned() || self.mixer.strong_count() == 0
+    }
+
+    fn send(&mut self, piece: Piece) -> bool {
+        while self.pieces.is_full() {
+            if self.has_no_listener() {
+                return false;
+            }
+            thread::sleep(LOOK_AGAIN_AFTER);
+        }
+        self.pieces.push(piece).is_ok() && !self.has_no_listener()
+    }
+
+    /// Adds mono samples. Waits while the voice is far ahead. Returns false once nobody hears
+    /// it any more, so that the voice can stop.
+    pub fn push(&mut self, samples: &[f32]) -> bool {
+        if self.has_no_listener() {
+            return false;
+        }
+        let converted = self.resampler.convert(samples);
+        converted
+            .into_iter()
+            .all(|sample| self.send(Piece::Sample(sample)))
+    }
+
+    fn finish_with(&mut self, mark: Piece) -> bool {
+        let rest = self.resampler.finish();
+        rest.into_iter()
+            .all(|sample| self.send(Piece::Sample(sample)))
+            && self.send(mark)
+    }
+
+    /// Marks the end of a sentence, where a cue of the assistant may come in. The voice should be
+    /// silent there, or the cut can be heard.
+    pub fn end_sentence(&mut self) -> bool {
+        self.finish_with(Piece::SentenceEnd)
+    }
+
+    pub fn end(mut self) {
+        self.finish_with(Piece::SpeechEnd);
+    }
+}
+
+/// The speech that the mixer reads from.
+pub struct Speaking {
+    pub id: SpeechId,
+    pieces: Consumer<Piece>,
+    sent: Arc<AtomicU64>,
+    /// Counted by [`Sound`](crate::Sound), which admits only so many at once.
+    _place: Arc<()>,
+    /// When its first sample was heard. `None` until it begins.
+    start: Option<Duration>,
+    /// When its last sample so far was heard.
+    end: Duration,
+    fade: Option<Fade>,
+    is_between_sentences: bool,
+    is_complete: bool,
+    is_over: bool,
+}
+
+impl Speaking {
+    pub fn has_begun(&self) -> bool {
+        self.start.is_some()
+    }
+
+    /// False if the voice has given nothing yet.
+    pub fn can_begin(&mut self) -> bool {
+        let voice_is_gone = self.pieces.is_abandoned();
+        if self.pieces.is_empty() {
+            self.is_over |= voice_is_gone;
+            return false;
+        }
+        true
+    }
+
+    pub fn is_fading(&self) -> bool {
+        self.fade.is_some()
+    }
+
+    /// True from the end of a sentence to the first sample of the next.
+    pub fn is_between_sentences(&self) -> bool {
+        self.is_between_sentences
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.is_over
+    }
+
+    /// The time of its first and last sample, if there were any and all were heard.
+    pub fn times_if_complete(&self) -> Option<(Duration, Duration)> {
+        let start = self.start.filter(|_| self.is_complete)?;
+        Some((start, self.end))
+    }
+
+    pub fn fade_out(&mut self, length: u64) {
+        if self.has_begun() {
+            self.fade.get_or_insert(Fade::over(length)).hurry(length);
+        } else {
+            self.is_over = true;
+        }
+    }
+
+    /// A mark counts as one silent sample, which gives a waiting cue its chance to start.
+    pub fn next_sample(&mut self, heard_at: Duration, heard_until: Duration) -> f32 {
+        let voice_is_gone = self.pieces.is_abandoned();
+        let sample = match self.pieces.pop() {
+            Ok(Piece::Sample(sample)) => {
+                self.is_between_sentences = false;
+                self.start.get_or_insert(heard_at);
+                self.end = heard_until;
+                self.sent.fetch_add(1, Ordering::Relaxed);
+                sample
+            }
+            Ok(Piece::SentenceEnd) => {
+                self.is_between_sentences = true;
+                0.0
+            }
+            Ok(Piece::SpeechEnd) => {
+                self.is_complete = !self.is_fading();
+                self.is_over = true;
+                0.0
+            }
+            // The voice is slower than the speech, or it has failed.
+            Err(_) => {
+                self.is_over = voice_is_gone;
+                0.0
+            }
+        };
+
+        let Some(fade) = &mut self.fade else {
+            return sample;
+        };
+        let gain = fade.next_gain();
+        self.is_over |= fade.is_over();
+        sample * gain
+    }
+}
+
+/// Tells how much of a speech has gone to the speaker, also after its feed has ended.
+#[derive(Clone)]
+pub struct Progress(Arc<AtomicU64>);
+
+impl Progress {
+    /// Without pauses. It stands still while the voice is late. It is ahead of the ear by the
+    /// delay of the speaker, usually some hundredths of a second.
+    pub fn sent(&self) -> Duration {
+        let samples = self.0.load(Ordering::Relaxed);
+        Duration::from_secs_f64(samples as f64 / f64::from(SAMPLE_RATE))
+    }
+}

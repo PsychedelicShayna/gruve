@@ -1,0 +1,32 @@
+{
+  "assemblyai/paused": {
+    "overhead_ms": 3298,
+    "connections_after_stop": 6,
+    "bytes_sent": 450204
+  },
+  "assemblyai/short": {
+    "overhead_ms": 2810,
+    "connections_after_stop": 5,
+    "bytes_sent": 138556
+  },
+  "openai/paused": {
+    "overhead_ms": 246,
+    "connections_after_stop": 1,
+    "bytes_sent": 450477
+  },
+  "soniox/paused": {
+    "overhead_ms": 2563,
+    "connections_after_stop": 8,
+    "bytes_sent": 450346
+  },
+  "soniox/short": {
+    "overhead_ms": 2202,
+    "connections_after_stop": 8,
+    "bytes_sent": 138698
+  },
+  "xai/paused": {
+    "overhead_ms": 259,
+    "connections_after_stop": 1,
+    "bytes_sent": 534727
+  }
+}

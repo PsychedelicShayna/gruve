@@ -2,32 +2,58 @@
 
 The Grand Unified Voice Engine: dictation, speech and voice control for a Linux desktop, in one repository. What makes one engine fast or reliable is written down and applied to the others.
 
-**The stack is still being moved in.** The dictation and speech engines are the main parts still missing.
+Every folder is named for what it does.
 
-| Path | Role | State |
-|---|---|---|
-| [`crates/gruve-block`](crates/gruve-block) | i3blocks speech indicator and dictation engine selector | here |
-| `engines/stt` | speech to text | not here yet; older version in the [`bnuuy-stt`](bnuuy-stt) submodule |
-| `engines/tts` | text to speech | not here yet; older version in the [`bnuuy-tts`](bnuuy-tts) submodule |
-| [`engines/dispatch`](engines/dispatch) | chooses which voice speaks | here |
-| [`apps/portal`](apps/portal) | phone microphone and input | here; its Go daemon is being replaced by Rust |
-| `apps/eva-ears` | wake word and conversation listening | not here yet |
-| [`apps/whiteboard`](apps/whiteboard) | the original voice whiteboard | here, for reference only |
-| [`apps/canvas`](apps/canvas) | its replacement: a viewport for a voice assistant to paint on | here |
+| Folder | What it does |
+|---|---|
+| [`service`](service) | the background service and the `gruve` command: starts engines, follows a recording from key press to text |
+| [`core`](core) | what every part needs: settings, paths, sign-in, starting programs, sockets |
+| [`hear`](hear) | records, finds speech and silence, and contains the [listener](hear/listener/README.md) |
+| [`transcribe`](transcribe) | speech to text, with providers in `cloud` and models on this computer in `local` |
+| [`shape`](shape) | changes the text before it is used: filters, writing styles, Vim commands |
+| [`deliver`](deliver) | puts text where it belongs: pasting, typing, the clipboard |
+| [`converse`](converse) | conversations with a model or a coding agent |
+| [`sound`](sound) | plays sound; `speak` uses the same player |
+| [`speak`](speak/README.md) | text to speech, with local voices and xAI |
+| [`link`](link/README.md) | connects a phone: microphone, clipboard and input; `gruve pair` adds one |
+| [`apps`](apps) | what you look at: status bar, phone app, filter studio, and the [canvas](apps/canvas/README.md) |
+| [`bench`](bench/README.md) | measures the delay from a key press to text or sound |
+| [`archive`](archive) | the original voice whiteboard, for reference only |
 
-The two submodules are private and will be removed when their code is imported. They are also older than the status bar block: selecting an engine from the bar and the Phonon voice need the versions still to come.
+Still to come: `apps/overlay`, for an assistant that needs no hands.
+
+## Start here
+
+- [Dictation](docs/dictation.md): press a key, speak, press again, and the text is pasted
+- [Listening](docs/listening.md): leave the microphone open, and every phrase is handled as you finish it
+- [Speaking](speak/README.md): have selected text read aloud
+- [Phone](link/README.md): use a phone as the microphone
+- [Canvas](apps/canvas/README.md): talk to an assistant that draws what it means
+
+`gruve --help`, `gruve listen --help`, `gruve speak --help` and `gruve pair --help` list the commands.
+
+**Some names on disk are older than GRUVE**, for example `~/.config/bnuuy-stt`. They are temporary. Running installations depend on them, so they change in one planned step, not one by one.
 
 ## Documentation
 
 - [Techniques](docs/techniques.md): the rules, and which engines follow them
 - [Improvements](docs/improvements.md): what to work on next
 - [Glossary](CONTEXT.md): what the terms mean
-- [Decisions](docs/adr): why things are the way they are, starting with [one repository](docs/adr/0001-one-repository.md)
+- [Decisions](docs/adr): why things are the way they are
 
 ## Tests
 
 ```sh
-cargo test -p gruve-block
+core/python/run_tests.py                 # all Python, or name folders: hear shape
+go test -buildvcs=false ./...            # Go; needs the mpv headers
+(cd link/go && go test -race ./...)
+(cd link && cargo test --locked)
+(cd hear/listener && cargo test --locked)
+cargo test --locked -p gruve-bar         # needs access to a private crate, bnuuy-rustblocks
 ```
 
-This needs access to `bnuuy-rustblocks`, which is still private.
+The Rust parts are separate packages on purpose, so that everything except the status bar can be built from a public clone.
+
+## Licence
+
+GRUVE is free software under the [GNU General Public License, version 2](LICENSE). Vendored code and the sound pack keep their own licences.

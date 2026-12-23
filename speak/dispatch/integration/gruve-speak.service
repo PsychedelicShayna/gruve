@@ -1,0 +1,13 @@
+[Unit]
+Description=GRUVE voice selection and reading aloud
+After=gruve-voices.service
+Requires=gruve-voices.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/gruve speak daemon
+Restart=on-failure
+UMask=0077
+
+[Install]
+WantedBy=default.target

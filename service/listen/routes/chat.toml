@@ -1,0 +1,32 @@
+[route]
+id = "chat"
+name = "Chat"
+order = 60
+group = "conversation"
+description = "Talk with Grok 4.3 and hear its answers through the local voice."
+module = "gruve.converse.chat"
+
+[arguments]
+forever = true
+
+[presets.chat-submit]
+name = "Chat Submit"
+description = "Collect speech until a trailing enter/submit/send, then ask and speak the answer."
+submit_mode = "keyword"
+
+[presets.chat-immediate]
+name = "Chat Immediate"
+description = "Ask with every phrase and speak each answer."
+submit_mode = "immediate"
+
+[presets.intent-submit]
+name = "Intent Submit"
+description = "Collect until submit, rewrite it into the intended message, then ask and speak the answer."
+submit_mode = "keyword"
+intent_first = true
+
+[presets.intent-immediate]
+name = "Intent Immediate"
+description = "Rewrite each phrase into the intended message, then ask and speak the answer."
+submit_mode = "immediate"
+intent_first = true

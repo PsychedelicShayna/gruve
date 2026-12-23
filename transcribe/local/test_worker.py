@@ -1,0 +1,168 @@
+"""Exercise the native worker pipe contract without models or audio hardware."""
+import contextlib
+from pathlib import Path
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+import wave
+
+from . import worker as local
+
+
+class LocalTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.binary = self.root / "worker"
+        self.enterContext(patch.object(local, "BINARY", self.binary))
+        self.enterContext(patch.object(local.weights, "model_root", return_value=self.root))
+        self.raw = self.root / "recording.pcm"
+        self.raw.write_bytes(b"first")
+        self.wav = self.root / "prepared.wav"
+
+    def install(self, body):
+        self.binary.write_text(f"#!{sys.executable}\nimport sys, json, time\n" + textwrap.dedent(body))
+        self.binary.chmod(0o700)
+
+    def provider(self, model=local.NEMOTRON, language="en"):
+        directory = self.root / model
+        directory.mkdir(exist_ok=True)
+        for name in local.weights.filenames(model):
+            (directory / name).touch()
+        provider = local.LocalProvider(model, language)
+        self.addCleanup(provider.close)
+        return provider
+
+    def transcribe(self, provider, timeout=2):
+        with contextlib.ExitStack() as cleanup:
+            return provider.transcribe_recording(self.wav, timeout, None, cleanup, provider.language)
+
+    def test_cold_begin_before_ready_then_reuse_after_empty_result(self):
+        self.install('''
+            for index in range(2):
+                begin = json.loads(input())
+                assert begin['command'] == 'begin'
+                with open(begin['path']) as audio:
+                    print('{"state":"started"}', flush=True)
+                    if index == 0:
+                        print('{"state":"ready"}', flush=True)
+                    assert json.loads(input()) == {'command': 'finish'}
+                    print(json.dumps({'state': 'done', 'text': audio.read()}), flush=True)
+        ''')
+        provider = self.provider()
+        worker = provider.worker
+        self.assertFalse(provider.TRIM_SILENCE)
+        for text in ("", "second"):
+            self.assertIsNone(provider.preflight())
+            self.raw.write_text(text)
+            provider.begin_capture(self.raw)
+            self.raw.unlink()
+            self.assertEqual(self.transcribe(provider), text)
+            self.assertIs(provider.worker, worker)
+
+    def test_coalesced_ready_started_and_worker_death_during_capture(self):
+        self.install('''
+            assert json.loads(input())['command'] == 'begin'
+            print('{"state":"ready"}\\n{"state":"started"}', flush=True)
+        ''')
+        provider = self.provider()
+        provider.begin_capture(self.raw)
+        self.assertTrue(provider.ready)
+        worker = provider.worker
+        worker.wait(timeout=2)
+        with self.assertRaisesRegex(RuntimeError, "finish failed"):
+            self.transcribe(provider)
+        self.assertIsNone(provider.worker)
+        provider.preflight()
+        self.assertIsNot(provider.worker, worker)
+
+    def test_abandoned_stream_is_retired_before_next_capture(self):
+        self.install('''
+            assert json.loads(input())['command'] == 'begin'
+            print('{"state":"started"}', flush=True)
+            sys.stdin.read()
+        ''')
+        provider = self.provider()
+        provider.begin_capture(self.raw)
+        worker = provider.worker
+        # Finalizing the recorder failed, bypassing transcribe_recording.
+        provider.preflight()
+        self.assertIsNotNone(worker.returncode)
+        self.assertIsNot(provider.worker, worker)
+        provider.begin_capture(self.raw)
+
+    def test_partial_line_does_not_block_past_begin_deadline(self):
+        self.install('''
+            input()
+            print('{"state":', end='', flush=True)
+            time.sleep(10)
+        ''')
+        provider = self.provider()
+        worker = provider.worker
+        with patch.object(local, "BEGIN_TIMEOUT", 0.2), self.assertRaisesRegex(RuntimeError, "begin failed"):
+            provider.begin_capture(self.raw)
+        self.assertIsNotNone(worker.returncode)
+        self.assertIsNone(provider.worker)
+
+    def test_offline_load_and_decode_have_separate_deadlines(self):
+        self.install('''
+            assert sys.argv[-2:] == ['--language', 'de']
+            print('{"state":"ready"}', flush=True)
+            for line in sys.stdin:
+                command = json.loads(line)
+                assert command['command'] == 'transcribe' and command['path'].endswith('prepared.wav')
+                print('{"state":"done","text":"hallo"}', flush=True)
+        ''')
+        provider = self.provider("whisper-base", "de")
+        self.assertTrue(provider.TRIM_SILENCE)
+        provider.begin_capture(self.raw)
+        with patch.object(provider, "_exchange", wraps=provider._exchange) as exchange:
+            for frames in (24 * 16000, 24 * 16000 + 1):
+                with wave.open(str(self.wav), "wb") as audio:
+                    audio.setparams((1, 2, 16000, 0, "NONE", ""))
+                    audio.writeframes(bytes(2 * frames))
+                self.assertEqual(self.transcribe(provider), "hallo")
+            self.assertEqual([call.args for call in exchange.call_args_list],
+                             [("load", 120), ("transcribe", 2), ("transcribe", 4)])
+
+    def test_invalid_done_never_exposes_reply_and_reaps_worker(self):
+        self.install('''
+            input()
+            print('{"state":"started"}\\n{"state":"ready"}', flush=True)
+            input()
+            print('{"state":"done","text":["sensitive"]}', flush=True)
+            sys.stdin.read()
+        ''')
+        provider = self.provider()
+        worker = provider.worker
+        provider.begin_capture(self.raw)
+        with self.assertRaisesRegex(RuntimeError, f"^{local.NEMOTRON}: finish failed$"):
+            self.transcribe(provider)
+        self.assertIsNotNone(worker.returncode)
+        self.assertIsNone(provider.worker)
+
+    def test_unavailable_model_and_unsupported_language_fail_before_capture(self):
+        provider = self.provider()
+        with self.assertRaisesRegex(RuntimeError, "not installed"):
+            provider.preflight()
+        self.install('raise AssertionError("must not launch")')
+        (self.root / local.NEMOTRON / "tokens.txt").unlink()
+        with self.assertRaisesRegex(RuntimeError, "--prefetch"):
+            provider.preflight()
+        provider = self.provider(language="es")
+        with self.assertRaisesRegex(RuntimeError, "^Nemotron is English only$"):
+            provider.preflight()
+        self.assertIsNone(provider.worker)
+
+    def test_prefetch_rejects_load_error(self):
+        self.install('''
+            print('{"state":"error"}', flush=True)
+            sys.stdin.read()
+        ''')
+        directory = self.root / "whisper-base"
+        directory.mkdir()
+        for name in local.weights.filenames(directory.name):
+            (directory / name).touch()
+        with self.assertRaisesRegex(RuntimeError, "^whisper-base: load failed$"):
+            local._verify(directory.name)
