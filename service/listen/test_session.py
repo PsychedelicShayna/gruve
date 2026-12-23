@@ -87,7 +87,7 @@ class StopTests(unittest.TestCase):
 
 
 ROUTE = '''
-import pathlib, socket, subprocess, sys, time
+import pathlib, socket, sys, time
 directory, seconds = pathlib.Path(sys.argv[1]), float(sys.argv[2])
 server = socket.socket(socket.AF_UNIX)
 server.bind(str(directory / 'socket'))
@@ -97,8 +97,8 @@ while True:
     with connection, connection.makefile() as lines:
         for line in lines:
             time.sleep(seconds)
-            # Like xclip, a process it leaves behind still has to hand over the text.
-            subprocess.Popen(['sh', '-c', 'sleep .4; echo "$1" >> "$2"', 'sh', line.strip(), directory / 'handled'])
+            with (directory / 'handled').open('a') as handled:
+                handled.write(line)
 '''
 
 
@@ -160,7 +160,7 @@ class SecondStopTests(unittest.TestCase):
                 session.write_state(config, {'daemon_pid': 2})
                 (base / 'listener.pid').write_text('2')
 
-            with patch.object(session, 'running', return_value=(0, 1)), patch.object(session, 'PASTE_TIME', 0), \
+            with patch.object(session, 'running', return_value=(0, 1)), \
                     patch.object(session, 'finish_route', return_value=True), \
                     patch.object(session, 'stop_process', stop_process):
                 self.assertFalse(session.stop(config, sound=False))

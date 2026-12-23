@@ -4,6 +4,7 @@ a phrase may end with ("... enter")."""
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 from typing import Callable
 
@@ -15,24 +16,24 @@ def run(*argv: str, input_text: str | None = None) -> None:
     subprocess.run(argv, input=input_text, text=True, check=True)
 
 
+CLIPBOARDS = (
+    ("xclip", "-selection", "clipboard"),
+    ("xsel", "--clipboard", "--input"),
+    ("wl-copy",),
+)
+
+
 def copy_clipboard(text: str) -> None:
-    if command_exists("xclip"):
-        run("xclip", "-selection", "clipboard", input_text=text)
-        return
-    if command_exists("xsel"):
-        run("xsel", "--clipboard", "--input", input_text=text)
-        return
-    if command_exists("wl-copy"):
-        run("wl-copy", input_text=text)
-        return
+    """Each of these programs stays, to hand the text over whenever an application asks for it.
+
+    It gets a session of its own, so that it also stays when whoever pasted is ended, and an
+    application that is slow to ask still gets the last paste.
+    """
+    for argv in CLIPBOARDS:
+        if shutil.which(argv[0]):
+            subprocess.run(argv, input=text, text=True, check=True, start_new_session=True)
+            return
     raise RuntimeError("no clipboard helper found; install xclip, xsel, or wl-copy")
-
-
-def command_exists(name: str) -> bool:
-    return subprocess.run(
-        ["bash", "-lc", f"command -v {name} >/dev/null 2>&1"],
-        check=False,
-    ).returncode == 0
 
 
 def shift_v(text: str) -> None:

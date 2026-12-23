@@ -28,7 +28,6 @@ from ...hear.stuck import Watch
 # How long the route may take, once the listener has ended, for what it has received. Waiting for a server, it shows no
 # progress; the longest that a route itself waits for a silent server is 180 s (converse/chat.py).
 ROUTE_LIMIT = 200
-PASTE_TIME = 1.0
 # A second --stop ends both at once. Presses closer together than this many seconds count as one,
 # so neither a bouncing key nor one held down throws speech away.
 PRESS_GAP = 1.0
@@ -375,8 +374,6 @@ def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False) -
         if route_pid and not replaced():
             if not finish_route(socket, ROUTE_LIMIT) and pid_alive(route_pid):
                 eprint("the route did not finish and was ended; the last words may be missing")
-            # xclip, which the route started, still holds the last paste until the application takes it.
-            time.sleep(PASTE_TIME)
             stop_process(route_pid)
         if replaced():  # The files may belong to a new session by now.
             print("another command has stopped the listener")
