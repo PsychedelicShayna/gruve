@@ -10,7 +10,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gruve-segments"
+name = "gruve-segment-events"
 version = "0.1.0"
 dependencies = [
  "gruve-events",

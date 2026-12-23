@@ -1,7 +1,7 @@
 //! Lines as the engines print them, and the events they stand for.
 
 use gruve_events::{Event, Problem, SegId, Witness};
-use gruve_segments::Segments;
+use gruve_segment_events::Segments;
 
 fn line(start_ms: u64, text: &str, is_final: bool, failed: bool) -> String {
     format!(

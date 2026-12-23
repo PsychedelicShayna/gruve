@@ -1,7 +1,8 @@
 [package]
-name = "gruve-segments"
+name = "gruve-segment-events"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-2.0-only"
 description = "Turns the segment lines of the local dictation engines into GRUVE's events"
 publish = false
 
