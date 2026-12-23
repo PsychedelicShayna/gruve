@@ -743,6 +743,22 @@ async fn live_commands_are_carried_out_once() {
 }
 
 #[tokio::test]
+async fn mute_ends_a_live_conversation() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    let (_page, mut own) = call_up(&assistant, &mut actor).await;
+    // It is unmuted already.
+    actor.transcript("user", 1, "Unmute.", true).await;
+    actor.transcript("user", 2, "Mute.", true).await;
+    assert_eq!(told(&mut own).await["is"], "over");
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    // The setting of the other voice stays as it is.
+    while let Ok(message) = viewport.try_recv() {
+        assert!(!message.contains(r#""type":"do""#), "{message}");
+    }
+}
+
+#[tokio::test]
 async fn only_one_viewport_talks_live_at_a_time() {
     let (_hub, assistant, mut actor, _viewport) = start();
     actor.greet().await;
@@ -956,6 +972,7 @@ fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
     for (words, what) in [("Talk to me.", "call"), ("Hang up.", "hang-up")] {
         assert!(at_once(&hub, words, slice::from_ref(&page)));
         assert_eq!(broadcast()["type"], "heard");
+        // Always on this way and never on the other, or the one said last could arrive first.
         assert_eq!(serde_json::from_str::<Value>(&own.try_recv().unwrap()).unwrap()["what"], what);
     }
     assert!(at_once(&hub, "hang up", &[]));
@@ -963,4 +980,3 @@ fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
     assert!(is_call("talk to me") && at_once(&hub, "talk to me", &[]));
     assert_eq!((broadcast()["type"].take(), broadcast()["type"].take()), (json!("heard"), json!("problem")));
 }
-        // Always on this way and never on the other, or the one said last could arrive first.
