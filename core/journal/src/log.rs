@@ -1,4 +1,4 @@
-//! The log of what happened: one file per day, one event per line, only ever appended to.
+//! A log: one file per day, one event per line, only ever appended to.
 
 use std::fs::{self, File};
 use std::io;

@@ -55,8 +55,8 @@ pub struct Folders {
     memory: PathBuf,
     open: BTreeMap<UttId, Folder>,
     owners: BTreeMap<SegId, UttId>,
-    /// The newest typed text and its event, until its utterance begins.
-    typed: Option<(u64, String)>,
+    /// The newest typed text, until its utterance begins.
+    typed: Option<Envelope>,
 }
 
 impl Folders {
@@ -138,15 +138,16 @@ impl Folders {
     /// Keeps `order.json` true to what just happened.
     pub fn follow(&mut self, envelope: &Envelope) -> io::Result<()> {
         let event = &envelope.event;
-        if let Event::Typed { text } = event {
-            self.typed = Some((envelope.seq, text.clone()));
+        if let Event::Typed { .. } = event {
+            self.typed = Some(envelope.clone());
             return Ok(());
         }
         if let Event::UttBegan { utt, began, .. } = event {
             let typed = self
                 .typed
-                .take_if(|(seq, _)| *began == Began::Typed && envelope.cause == Some(*seq));
-            return self.begin(*utt, *began, typed.map(|(_, text)| text));
+                .take_if(|typed| *began == Began::Typed && envelope.cause == Some(typed.seq));
+            self.begin(*utt, *began, typed.as_ref())?;
+            return typed.map_or(Ok(()), |typed| self.write_heard(*utt, &typed));
         }
         let utt = match event {
             Event::UttText { utt, .. }
@@ -204,7 +205,7 @@ impl Folders {
         folder.save()
     }
 
-    fn begin(&mut self, utt: UttId, began: Began, typed: Option<String>) -> io::Result<()> {
+    fn begin(&mut self, utt: UttId, began: Began, typed: Option<&Envelope>) -> io::Result<()> {
         // It can turn from speech in a window into a called or a released order.
         if let Some(folder) = self.open.get_mut(&utt) {
             folder.order.began = began;
@@ -223,7 +224,10 @@ impl Folders {
             segments: BTreeMap::new(),
             whole: None,
             cleaned: None,
-            typed,
+            typed: typed.and_then(|typed| match &typed.event {
+                Event::Typed { text } => Some(text.clone()),
+                _ => None,
+            }),
             began_at: now,
             changed_at: now,
         };

@@ -18,9 +18,10 @@ const FINISHED_BYTES: u64 = 500_000_000;
 pub struct Tidied {
     pub orders: usize,
     pub log_days: usize,
+    pub word_days: usize,
 }
 
-pub fn tidy(folders: &mut Folders, log: &Log, now: Timestamp) -> io::Result<Tidied> {
+pub fn tidy(folders: &mut Folders, log: &Log, words: &Log, now: Timestamp) -> io::Result<Tidied> {
     let old = find_removable(&folders.with_sizes()?, now);
     for utt in &old {
         folders.forget(*utt)?;
@@ -35,12 +36,16 @@ pub fn tidy(folders: &mut Folders, log: &Log, now: Timestamp) -> io::Result<Tidi
     let first_needed = oldest_order.unwrap_or(now).min(now - FINISHED_FOR) - ONE_DAY;
     let log_days = log.remove_before(first_needed.to_zoned_datetime(TimeZone::system()).date())?;
 
+    let week_ago = (now - FINISHED_FOR).to_zoned_datetime(TimeZone::system());
+    let word_days = words.remove_before(week_ago.date())?;
+
     // Last, because the clean-up may have made room.
     folders.finish_moves()?;
 
     Ok(Tidied {
         orders: old.len(),
         log_days,
+        word_days,
     })
 }
 

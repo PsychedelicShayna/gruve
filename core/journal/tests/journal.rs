@@ -321,6 +321,7 @@ fn a_finished_order_goes_after_a_week_and_its_log_a_day_later() {
     let removed = Tidied {
         orders: 1,
         log_days: 1,
+        word_days: 0,
     };
     assert_eq!(journal.tidy(after(10)).unwrap(), removed);
     assert_eq!(places.open().history().unwrap(), []);
