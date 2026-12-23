@@ -96,9 +96,11 @@ async fn a_neopi_that_cannot_withdraw_prompts_is_refused() {
     let (neopi, mut script) = neopi();
     let greet = async {
         script.say(json!({"type": "ready"})).await;
-        for kind in ["negotiate_protocol", "set_host_tools", "set_event_filter"] {
-            script.grant(kind, json!({})).await;
-        }
+        script.grant("negotiate_protocol", json!({})).await;
+        let tools = script.grant("set_host_tools", json!({})).await;
+        let state = json!({"dumpTools": tools["tools"]});
+        script.grant("get_state", state).await;
+        script.grant("set_event_filter", json!({})).await;
     };
     let (assistant, ()) = tokio::join!(Assistant::start(neopi, None, CAUSE), greet);
     let why = assistant.err().unwrap().to_string();
@@ -106,6 +108,35 @@ async fn a_neopi_that_cannot_withdraw_prompts_is_refused() {
         why,
         "this NeoPi is too old: it has no abort_and_restore_queue"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_assistant_with_other_tools_is_refused() {
+    let names =
+        |names: &[&str]| -> Value { names.iter().map(|name| json!({"name": name})).collect() };
+    let cases = [
+        (
+            json!({"dumpTools": names(&["report", "speak", "delegate", "report_issue"])}),
+            r#"the assistant should have the tools {"delegate", "report", "speak"}, but NeoPi gives it {"delegate", "report", "report_issue", "speak"}"#,
+        ),
+        (
+            json!({"dumpTools": names(&["report", "speak"])}),
+            r#"the assistant should have the tools {"delegate", "report", "speak"}, but NeoPi gives it {"report", "speak"}"#,
+        ),
+        (
+            json!({}),
+            "this NeoPi does not say which tools the assistant has",
+        ),
+    ];
+    for (state, expected) in cases {
+        let (neopi, mut script) = neopi();
+        let greet = async {
+            script.take_tools().await;
+            script.grant("get_state", state).await;
+        };
+        let (assistant, ()) = tokio::join!(Assistant::start(neopi, None, CAUSE), greet);
+        assert_eq!(assistant.err().unwrap().to_string(), expected);
+    }
 }
 
 #[tokio::test(start_paused = true)]

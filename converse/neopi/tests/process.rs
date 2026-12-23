@@ -62,6 +62,17 @@ async fn a_broken_output_stays_broken() {
 }
 
 #[tokio::test]
+async fn it_is_gone_when_it_has_ended() {
+    let mut neopi = NeoPi::launch(&launch("patient", None)).unwrap();
+    let ready = neopi.next_frame().await.unwrap();
+    let process = Path::new("/proc").join(ready["pid"].to_string());
+    assert!(process.exists());
+
+    neopi.end().await;
+    assert!(!process.exists());
+}
+
+#[tokio::test]
 async fn complaints_do_not_stop_it() {
     let mut neopi = NeoPi::launch(&launch("talkative", None)).unwrap();
     let frame = timeout(Duration::from_secs(20), neopi.next_frame()).await;
@@ -79,6 +90,15 @@ async fn it_has_only_our_tools_and_does_not_outlive_us() {
     ] {
         assert!(arguments.contains(needed), "{needed}: {arguments}");
     }
+}
+
+#[tokio::test]
+async fn it_gets_settings_of_its_own() {
+    assert_eq!(
+        last_words(&launch("settings", None)).await,
+        "PI_AUTO_QA=0\nretry:\n  maxRetries: 2\nmemory:\n  backend: 'off'\nautolearn:\n  \
+         enabled: false\nspeechgen:\n  enabled: false\ndev:\n  autoqa: false"
+    );
 }
 
 #[tokio::test]

@@ -1,23 +1,33 @@
 //! The NeoPi process and its protocol: commands go in and frames come out, one JSON object
 //! per line. The protocol is described in NeoPi's `docs/rpc.md`.
 
+use std::collections::BTreeSet;
+use std::fs;
 use std::pin::Pin;
 
 use anyhow::{Context, anyhow, bail, ensure};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::time::Instant;
 
-use crate::Launch;
 use crate::frames::Frames;
+use crate::launch::{Launch, SETTINGS};
 use crate::stderr::LastWords;
 
 struct Process {
     last_words: LastWords,
-    /// Kills the process when dropped, so that the next one can have its session at once.
-    /// The newest message may then be missing from the session.
-    _child: Child,
+    /// Kills the process when dropped. The newest message may then be missing from the session.
+    child: Child,
+    /// NeoPi watches the settings in it for as long as it runs.
+    _settings: TempDir,
+}
+
+/// The names in a list of tools, for comparing and for reading.
+fn name_tools(tools: &[Value]) -> BTreeSet<&str> {
+    let names = tools.iter().map(|tool| &tool["name"]);
+    names.map(|name| name.as_str().unwrap_or("?")).collect()
 }
 
 pub struct NeoPi {
@@ -38,8 +48,12 @@ impl NeoPi {
             "there is no folder {}",
             launch.working_folder.display()
         );
+        let settings = tempfile::tempdir().context("making room for the settings")?;
+        let settings_file = settings.path().join("settings.yml");
+        fs::write(&settings_file, SETTINGS).context("writing the settings")?;
+
         let mut child = launch
-            .command()?
+            .command(&settings_file)?
             .spawn()
             .with_context(|| format!("starting {}", launch.program.display()))?;
         let output = child.stdout.take().context("no output")?;
@@ -49,7 +63,8 @@ impl NeoPi {
         let mut neopi = Self::over(BufReader::new(output), input);
         neopi.process = Some(Process {
             last_words: LastWords::listen(errors),
-            _child: child,
+            child,
+            _settings: settings,
         });
         Ok(neopi)
     }
@@ -68,8 +83,9 @@ impl NeoPi {
         }
     }
 
-    /// Waits until NeoPi is ready, hands it the tools, and says which events are wanted.
-    pub async fn greet(&mut self, tools: Vec<Value>, events: &[&str]) -> anyhow::Result<()> {
+    /// Waits until NeoPi is ready, hands it the tools, and says which events are wanted. Fails if
+    /// the assistant would have any other tool. Returns NeoPi's state.
+    pub async fn greet(&mut self, tools: Vec<Value>, events: &[&str]) -> anyhow::Result<Value> {
         let ready = loop {
             let frame = self.next_frame().await?;
             if frame["type"] == "ready" {
@@ -96,11 +112,24 @@ impl NeoPi {
         self.request(json!({"type": "set_host_tools", "tools": tools}))
             .await?;
 
+        // NeoPi can add tools of its own in spite of `--no-tools`, and nobody checks what those do.
+        let state = self
+            .request(json!({"type": "get_state", "includeDump": true}))
+            .await?;
+        let given = state["dumpTools"]
+            .as_array()
+            .context("this NeoPi does not say which tools the assistant has")?;
+        let (ours, given) = (name_tools(&tools), name_tools(given));
+        ensure!(
+            ours == given,
+            "the assistant should have the tools {ours:?}, but NeoPi gives it {given:?}"
+        );
+
         let filter = json!({
             "type": "set_event_filter", "events": events, "messageUpdates": "delta",
         });
         self.request(filter).await?;
-        Ok(())
+        Ok(state)
     }
 
     /// Whether it knows an optional command. Only after the greeting.
@@ -133,6 +162,14 @@ impl NeoPi {
             .write_all(format!("{command}\n").as_bytes())
             .await?;
         Ok(self.input.flush().await?)
+    }
+
+    /// Kills NeoPi and waits until it is gone. Dropping it only does the first, and then the next
+    /// one can still find its session held.
+    pub async fn end(self) {
+        if let Some(mut process) = self.process {
+            let _ = process.child.kill().await;
+        }
     }
 
     /// The next frame, or the reason why there are no more. May be dropped halfway.

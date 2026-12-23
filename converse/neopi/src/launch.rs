@@ -1,11 +1,32 @@
 //! How NeoPi is started.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use tokio::process::Command;
 
 use crate::Conversation;
+
+/// Settings for this process alone, which come before the person's own.
+///
+/// By default NeoPi repeats a request ten times. While the connection is lost, that takes minutes
+/// in which the person hears nothing.
+///
+/// The others can each give the assistant tools of NeoPi's own, in spite of `--no-tools`; a memory
+/// does so when it is switched on while NeoPi runs. It would also keep what the person says, add
+/// what it knows to the instructions, and can hold up the first turn.
+pub(crate) const SETTINGS: &str = "\
+retry:
+  maxRetries: 2
+memory:
+  backend: 'off'
+autolearn:
+  enabled: false
+speechgen:
+  enabled: false
+dev:
+  autoqa: false
+";
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -22,7 +43,8 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub(crate) fn command(&self) -> anyhow::Result<Command> {
+    /// `settings` is a file with [`SETTINGS`].
+    pub(crate) fn command(&self, settings: &Path) -> anyhow::Result<Command> {
         let mut command = Command::new(&self.program);
         command.args(["--mode", "rpc", "--exit-with-parent"]);
 
@@ -31,6 +53,7 @@ impl Launch {
         command.args(["--no-tools", "--approval-mode", "yolo"]);
         command.args(["--no-title", "--no-lsp", "--no-mcp", "--no-extensions"]);
         command.args(["--no-skills", "--no-rules", "--no-context-files"]);
+        command.arg("--config").arg(settings);
 
         match &self.conversation {
             None => {
@@ -50,6 +73,9 @@ impl Launch {
         }
         command.args(["--thinking", &self.thinking]);
         command.args(["--system-prompt", &self.instructions]);
+
+        // NeoPi's own reports about its tools go to its makers, and could quote the person.
+        command.env("PI_AUTO_QA", "0");
 
         command
             .current_dir(&self.working_folder)
