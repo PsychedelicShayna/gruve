@@ -34,6 +34,8 @@ pub struct Manners {
     pub tells_late: bool,
     /// Like that, but once it was told to pause, the answer never comes.
     pub tells_instead: bool,
+    /// Fails once to say whether it plays, right after it was told to pause.
+    pub stumbles: bool,
     /// Takes this long to say whether it plays.
     pub ponders: Duration,
     /// Does what it is told before it answers.
@@ -51,6 +53,7 @@ struct Inside {
     calls: Mutex<Vec<String>>,
     /// What it is going to do, in this order and not before its time.
     acts: Sender<(Instant, &'static str)>,
+    has_stumbled: AtomicBool,
     is_over: AtomicBool,
 }
 
@@ -95,6 +98,14 @@ impl Inside {
                 return;
             }
             assert_eq!(call.get2(), (Some(PLAYER), Some("PlaybackStatus")));
+            if self.manners.stumbles
+                && !self.calls.lock().unwrap().is_empty()
+                && !self.has_stumbled.swap(true, Ordering::Relaxed)
+            {
+                let answer = call.error(&"org.example.No".into(), c"Not now");
+                self.channel.send(answer).unwrap();
+                return;
+            }
             thread::sleep(self.manners.ponders);
             let state = self.state();
             if self.manners.tells_late || self.manners.tells_instead {
@@ -178,6 +189,7 @@ impl Player {
             state: Mutex::new(state),
             calls: Mutex::default(),
             acts,
+            has_stumbled: AtomicBool::new(false),
             is_over: AtomicBool::new(false),
         });
         thread::spawn({

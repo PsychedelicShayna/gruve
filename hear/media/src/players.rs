@@ -191,6 +191,10 @@ impl Conductor {
         match self.holds.get(player) {
             // It has yet to carry out the last order. If that is to pause, nothing is left to do.
             Some(Hold::Pausing { .. }) => {}
+            // Asked this time, so it may be one that says nothing by itself.
+            Some(Hold::Paused) if state == PlayerState::Paused => {
+                self.holds.insert(player.to_owned(), Hold::SeenPaused);
+            }
             // It was paused already, so if it plays, the person has started it since.
             Some(Hold::SeenPaused | Hold::Paused | Hold::TakenOver) => {
                 self.note_state(player, state);
@@ -217,8 +221,8 @@ impl Conductor {
     fn note_state_to_resume(&mut self, player: &str, state: Option<PlayerState>) {
         match (self.holds.get(player), state) {
             (_, Some(PlayerState::Paused)) => self.resume_player(player),
-            // It has not got round to pausing yet, and goes on once it has.
-            (Some(Hold::Pausing { .. }), Some(PlayerState::Playing)) => {}
+            // It has not got round to pausing yet, or cannot say. It goes on once it has paused.
+            (Some(Hold::Pausing { .. }), Some(PlayerState::Playing) | None) => {}
             _ => self.let_go(player),
         }
     }
@@ -254,13 +258,17 @@ impl Conductor {
             return;
         };
         match (*hold, state) {
-            (Hold::Pausing { .. } | Hold::SeenPaused | Hold::Paused, PlayerState::Paused)
-                if self.goes_on =>
-            {
+            (Hold::Pausing { .. } | Hold::SeenPaused, PlayerState::Paused) if self.goes_on => {
                 self.resume_player(player);
             }
             (Hold::Pausing { .. }, PlayerState::Paused) => *hold = Hold::Paused,
-            (Hold::LateToPause, PlayerState::Paused) => *hold = Hold::SeenPaused,
+            (Hold::LateToPause, PlayerState::Paused) => {
+                *hold = Hold::SeenPaused;
+                if self.goes_on {
+                    let call = self.bus.ask_state(player);
+                    self.expect(call, Question::StateToResume, player);
+                }
+            }
             (Hold::Resuming { .. } | Hold::LateToPlay, PlayerState::Playing) if !self.goes_on => {
                 self.pause_player(player);
             }

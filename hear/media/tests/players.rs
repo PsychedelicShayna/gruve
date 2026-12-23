@@ -423,6 +423,56 @@ fn a_player_that_tells_its_state_instead_of_answering_goes_on() {
         scene.media.tell("resume");
         wait_for_state(&player, "Playing");
     }
+
+    // Here it is asked before it has paused, and answers only for that moment.
+    let scene = Scene::new();
+    let is_slow = Manners {
+        delay: Duration::from_millis(200),
+        ..tells_instead
+    };
+    let player = scene.player("one", "Playing", is_slow);
+    scene.media.tell("pause");
+    wait_for("call", || player.calls() == ["Pause"]);
+    scene.media.tell("resume");
+    wait_for_state(&player, "Paused");
+    wait_for_state(&player, "Playing");
+}
+
+#[test]
+fn a_player_that_fails_once_to_tell_its_state_goes_on() {
+    let scene = Scene::new();
+    let stumbles = Manners {
+        stumbles: true,
+        delay: Duration::from_millis(200),
+        ..Manners::default()
+    };
+    let player = scene.player("one", "Playing", stumbles);
+
+    scene.media.tell("pause");
+    wait_for("call", || player.calls() == ["Pause"]);
+    scene.media.tell("resume");
+    wait_for_state(&player, "Paused");
+    wait_for_state(&player, "Playing");
+}
+
+#[test]
+fn a_player_that_was_asked_twice_can_still_be_stopped_in_silence() {
+    let scene = Scene::new();
+    let tells_late = Manners {
+        tells_late: true,
+        ..Manners::default()
+    };
+    let player = scene.player("one", "Playing", tells_late);
+
+    scene.media.tell("pause");
+    wait_for_state(&player, "Paused");
+    scene.media.tell("pause");
+    thread::sleep(A_WHILE);
+    player.touch("Stopped");
+    scene.media.tell("resume");
+    thread::sleep(A_WHILE);
+    assert_eq!(player.state(), "Stopped");
+    assert_eq!(player.calls(), ["Pause"]);
 }
 
 #[test]
