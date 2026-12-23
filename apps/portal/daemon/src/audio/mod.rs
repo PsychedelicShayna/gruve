@@ -347,3 +347,5 @@ impl SenderGate {
 
 #[cfg(test)]
 mod tests;
+
+pub mod output;
