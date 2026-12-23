@@ -477,8 +477,13 @@ impl Line {
         self.arrange(now);
     }
 
-    /// Lets the letters of the line before fade while this one begins.
-    pub fn let_fade(&mut self, before: Line, now: u64) {
+    /// Lets the letters of the line before fade while this one begins. The rows go on from
+    /// where they were.
+    pub fn follow_after(&mut self, before: Line, now: u64) {
+        let rows = self.rows.target();
+        self.rows = before.rows.clone();
+        self.rows.go(now, rows, now, GLIDE_MS);
+
         self.leaving = before.into_leaving(now);
         self.settled_at = self.settled_at.max(now + LEAVING_MS);
     }

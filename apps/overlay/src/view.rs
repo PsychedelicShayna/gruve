@@ -220,7 +220,7 @@ impl View {
         let line = self.unclaimed.take_since(from, now);
         let before = std::mem::replace(&mut self.line, line);
         if self.text_opacity.at(now) > 0.0 {
-            self.line.let_fade(before, now);
+            self.line.follow_after(before, now);
         }
 
         self.lines_begun += 1;

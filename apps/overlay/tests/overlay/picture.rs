@@ -322,6 +322,34 @@ fn the_letters_of_the_line_before_announce_that_they_fade() {
 }
 
 #[test]
+fn the_panel_does_not_jump_when_a_line_follows_a_longer_one() {
+    let long = "please write to the lighthouse keeper and say that the stairs are dry";
+    let began = |utt| Event::UttBegan {
+        utt: UttId(utt),
+        began: Began::Key,
+        from: 5000 * 16,
+    };
+    let (utt, stage) = (UttId(1), Stage::Sending);
+    let mut lines = vec![event(950, began(1)), event(2750, text(1, 1, long))];
+    lines.extend(piece(1, 1000, 1000));
+    lines.push(event(4500, Event::UttStage { utt, stage }));
+    lines.push(event(5010, began(2)));
+    lines.extend(piece(2, 5000, 1000));
+    let mut player = play(lines);
+
+    player.advance_to(4999);
+    let mut before = player.frame().panel.rows;
+    assert_eq!(before, 2.0);
+    while player.now < 5500 {
+        player.advance(FRAME_MS);
+        let rows = player.frame().panel.rows;
+        assert!((before - rows).abs() < 0.25, "{before} to {rows}");
+        before = rows;
+    }
+    assert_eq!(before, 1.0);
+}
+
+#[test]
 fn only_the_wrong_letter_of_a_word_changes() {
     let mut player = speech(
         1000,
