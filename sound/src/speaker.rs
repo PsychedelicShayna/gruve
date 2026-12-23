@@ -37,6 +37,7 @@ pub struct Speaker {
 struct Callback {
     mixer: Mixer,
     block: Box<[f32; LONGEST_BLOCK]>,
+    last_length: usize,
 }
 
 fn monotonic_now() -> Duration {
@@ -45,7 +46,10 @@ fn monotonic_now() -> Duration {
 }
 
 /// When a sample that is handed to PipeWire now will leave the speaker.
-fn find_time_heard(stream: &Stream) -> Duration {
+///
+/// PipeWire also counts the buffer that it is playing right now. So this can be one buffer late,
+/// but not early, and nobody takes a cue for finished while it still sounds.
+fn find_time_heard(stream: &Stream, buffer_length: usize) -> Duration {
     let Ok(time) = stream.time() else {
         return monotonic_now();
     };
@@ -54,14 +58,15 @@ fn find_time_heard(stream: &Stream) -> Duration {
         return monotonic_now();
     }
 
-    let ticks_left = time.delay().max(0) as f64;
-    let delay = ticks_left * f64::from(rate.num) / f64::from(rate.denom);
-    Duration::from_nanos(time.now().max(0) as u64) + Duration::from_secs_f64(delay)
+    let on_the_way = time.delay().max(0) as f64 * f64::from(rate.num) / f64::from(rate.denom);
+    let samples_before = time.buffered() + u64::from(time.queued_buffers()) * buffer_length as u64;
+    Duration::from_nanos(time.now().max(0) as u64)
+        + Duration::from_secs_f64(on_the_way + samples_before as f64 / f64::from(SAMPLE_RATE))
 }
 
 /// The audio callback: hands the next samples to PipeWire.
 fn fill_buffer(stream: &Stream, callback: &mut Callback) {
-    let heard_at = find_time_heard(stream);
+    let heard_at = find_time_heard(stream, callback.last_length);
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return;
     };
@@ -78,6 +83,7 @@ fn fill_buffer(stream: &Stream, callback: &mut Callback) {
         requested.min(room)
     };
     let block = &mut callback.block[..length];
+    callback.last_length = length;
     callback.mixer.mix(block, heard_at);
     for (target, sample) in bytes.chunks_exact_mut(BYTES_PER_SAMPLE).zip(block) {
         target.copy_from_slice(&sample.to_le_bytes());
@@ -151,6 +157,7 @@ fn run_stream(
         .add_local_listener_with_user_data(Callback {
             mixer,
             block: Box::new([0.0; LONGEST_BLOCK]),
+            last_length: 0,
         })
         .process(fill_buffer)
         .state_changed({

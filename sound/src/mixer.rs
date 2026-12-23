@@ -34,6 +34,7 @@ pub enum Order {
 }
 
 /// A cue that was heard to its end, with the time of its first and last sample.
+/// A silent cue counts as heard at once, because others wait for its end.
 ///
 /// Times count from the start of a tape, or are those of the system's monotonic clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,8 +180,8 @@ impl Mixer {
         });
     }
 
-    fn finish_cue(&mut self, heard_at: Duration) {
-        let Some(playing) = self.playing.take() else {
+    fn finish_cue_if_over(&mut self, heard_at: Duration) {
+        let Some(playing) = self.playing.take_if(|playing| playing.is_over()) else {
             return;
         };
 
@@ -201,26 +202,22 @@ impl Mixer {
         });
     }
 
-    /// Fills `block` with the next samples. The first one will be heard at `heard_at`.
-    pub fn mix(&mut self, block: &mut [f32], heard_at: Duration) {
+    /// Fills `block` with the next samples. The first one will be heard at `block_start`.
+    pub fn mix(&mut self, block: &mut [f32], block_start: Duration) {
         self.take_orders();
         for (index, sample) in block.iter_mut().enumerate() {
-            let heard_at = heard_at + duration_of(index as u64);
+            let heard_at = block_start + duration_of(index as u64);
 
-            // A loop, because a silent cue is over before it has begun.
-            loop {
-                if self.playing.as_ref().is_some_and(Playing::is_over) {
-                    self.finish_cue(heard_at);
-                }
-                if self.playing.is_some() || self.waiting.is_empty() || self.now < self.pause_until
-                {
-                    break;
-                }
+            while self.playing.is_none() && !self.waiting.is_empty() && self.now >= self.pause_until
+            {
                 self.start_next_cue(heard_at);
+                // A silent cue is over before it has begun.
+                self.finish_cue_if_over(heard_at);
             }
 
             *sample = self.playing.as_mut().map_or(0.0, Playing::next_sample);
             self.now += 1;
+            self.finish_cue_if_over(block_start + duration_of(index as u64 + 1));
         }
     }
 }

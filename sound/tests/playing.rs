@@ -192,6 +192,19 @@ fn a_silent_cue_ends_at_once_and_delays_nothing() {
 }
 
 #[test]
+fn a_cue_is_reported_as_soon_as_its_last_sample_is_out() {
+    let room = open_room(&Pack::built_in());
+    room.play(&[Cue::Listening]);
+    room.wait(ms(200));
+    room.sound.stop();
+    room.wait(ms(300));
+    assert_eq!(
+        room.heard(),
+        [(Cue::Listening, 0, 200), (CANCELLED, 200, 450)]
+    );
+}
+
+#[test]
 fn stop_works_even_if_nothing_was_taken_for_a_long_time() {
     let room = open_room(&Pack::built_in());
     room.play(&[Cue::Sent; 100]);
