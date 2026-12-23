@@ -14,7 +14,8 @@ use crate::Conversation;
 ///
 /// The others can each give the assistant tools of NeoPi's own, in spite of `--no-tools`; a memory
 /// does so when it is switched on while NeoPi runs. It would also keep what the person says, add
-/// what it knows to the instructions, and can hold up the first turn.
+/// what it knows to the instructions, and can hold up the first turn. `externalThinking` can add a
+/// tool later, for some models.
 pub(crate) const SETTINGS: &str = "\
 retry:
   maxRetries: 2
@@ -26,6 +27,7 @@ speechgen:
   enabled: false
 dev:
   autoqa: false
+externalThinking: false
 ";
 
 #[derive(Clone, Debug)]
