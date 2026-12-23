@@ -118,9 +118,11 @@ impl<'a> Series<'a> {
                 GrabMode::ASYNC,
             )?
             .reply()?;
-        Ok(answer.status == GrabStatus::ALREADY_GRABBED)
+        Ok(answer.status != GrabStatus::NOT_VIEWABLE)
     }
 
+    /// The same for the mouse. Whoever has it can also hold back all keys, and let them go
+    /// when another window is in front.
     fn is_pointer_taken(&self) -> Result<bool, DeskStop> {
         let answer = self
             .connection
@@ -135,7 +137,7 @@ impl<'a> Series<'a> {
                 x11rb::CURRENT_TIME,
             )?
             .reply()?;
-        Ok(answer.status == GrabStatus::ALREADY_GRABBED)
+        Ok(answer.status != GrabStatus::NOT_VIEWABLE)
     }
 
     fn has_person_acted(&mut self) -> Result<bool, DeskStop> {
@@ -162,15 +164,27 @@ impl<'a> Series<'a> {
 
         let in_front = find_window_in_front(self.connection, self.root, self.atoms)?;
         let focused = self.connection.get_input_focus()?.reply()?.focus;
-        if in_front != Some(self.window) || !self.is_inside(focused)? || self.is_keyboard_taken()? {
+        if in_front != Some(self.window)
+            || !self.is_inside(focused)?
+            || self.is_keyboard_taken()?
+            || self.is_pointer_taken()?
+        {
             return Err(DeskStop::FocusChanged { done });
         }
 
-        // Last, because the questions above wait while another program holds the server.
+        self.look_once_more()
+    }
+
+    /// Whether the person or the stop flag came in while the server answered other questions.
+    /// This one asks it nothing, so it can be the very last thing before a press.
+    fn look_once_more(&mut self) -> Result<(), DeskStop> {
+        let done = self.done;
+        if self.watch.has_somebody_pressed()? {
+            return Err(DeskStop::PersonActed { done });
+        }
         if self.stop.load(Ordering::Relaxed) {
             return Err(DeskStop::Stopped { done });
         }
-
         Ok(())
     }
 
@@ -204,6 +218,7 @@ impl<'a> Series<'a> {
     }
 
     fn press_button(&mut self, button: u8) -> Result<(), DeskStop> {
+        self.look_once_more()?;
         self.watch.announce(Pressed::Button(button));
         self.send(BUTTON_PRESS_EVENT, button, 0, 0)?;
         self.send(BUTTON_RELEASE_EVENT, button, 0, 0)
@@ -225,7 +240,7 @@ impl<'a> Series<'a> {
             current = below;
         }
 
-        Ok(!self.is_pointer_taken()?)
+        Ok(true)
     }
 
     fn move_pointer(&mut self, x: i16, y: i16) -> Result<(), DeskStop> {
@@ -276,13 +291,14 @@ impl<'a> Series<'a> {
 
     /// Waits until the release of our own button has taken effect. Until then it would look
     /// as if the person held it.
-    fn wait_for_release(&self) -> Result<(), DeskStop> {
+    fn wait_for_release(&mut self) -> Result<(), DeskStop> {
         let start = Instant::now();
         while start.elapsed() < LONGEST_CLICK {
             let state = self.connection.query_pointer(self.root)?.reply()?.mask;
             if !has_any(state, &BUTTONS) {
                 break;
             }
+            self.look_once_more()?;
             std::thread::sleep(Duration::from_millis(1));
         }
         Ok(())

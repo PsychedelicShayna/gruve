@@ -10,11 +10,11 @@ It is the only part of GRUVE that touches the desktop, and it works on X11. It d
 
 **It stops at once when**
 
-- another window comes to the front, or a menu or lock screen takes the keyboard. The aimed window is never brought back by force.
+- another window comes to the front, or a menu, a lock screen or a game takes the keyboard or the mouse for itself. The aimed window is never brought back by force.
 - you press a key or a button, or move the mouse by more than 10 pixels. Other programs that press keys, such as `xdotool`, count as you.
 - somebody sets the stop flag.
 
-It checks every 5 ms while it waits, and again in the same uninterrupted moment as each press. A key goes down and up in that one moment, so nothing is ever left held. Programs that only look at the keyboard now and then, as some games do, can miss such a short press.
+It checks every 5 ms while it waits, and again right before each press. No other window can come in between. If you press a key in that very instant, one last press can still follow it. A key goes down and up in that one moment, so nothing is ever left held. Programs that only look at the keyboard now and then, as some games do, can miss such a short press.
 
 **Steps**
 

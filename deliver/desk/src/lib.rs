@@ -89,8 +89,8 @@ pub struct Picture {
 /// clicks and turns of the wheel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeskStop {
-    /// Keys would no longer go to the aimed window: another one is in front, or a menu or a
-    /// lock screen holds the keyboard.
+    /// Keys might no longer go to the aimed window: another one is in front, or a menu, a lock
+    /// screen or a game holds the keyboard or the mouse.
     FocusChanged {
         done: u16,
     },

@@ -311,6 +311,35 @@ fn a_program_that_holds_the_keyboard_gets_no_keys() {
 }
 
 #[test]
+fn a_program_that_can_hold_keys_back_gets_none() {
+    let display = PrivateDisplay::start();
+    let window = display.open_window("Video", RED);
+    // The keyboard itself is free, but its keys wait until this program lets them go.
+    let grab = window.connection.grab_pointer(
+        false,
+        window.root,
+        EventMask::BUTTON_PRESS,
+        GrabMode::ASYNC,
+        GrabMode::SYNC,
+        x11rb::NONE,
+        x11rb::NONE,
+        x11rb::CURRENT_TIME,
+    );
+    assert_eq!(grab.unwrap().reply().unwrap().status, GrabStatus::SUCCESS);
+
+    let stop = run(&mut display.desk(), TEN_SLOW_PRESSES);
+    let other = display.open_window("Other", GREEN);
+    window
+        .connection
+        .ungrab_pointer(x11rb::CURRENT_TIME)
+        .unwrap();
+    window.collect();
+
+    assert_eq!(stop.unwrap_err(), DeskStop::FocusChanged { done: 0 });
+    assert!(other.times_of("Left").is_empty());
+}
+
+#[test]
 fn what_cannot_be_done_is_refused_before_the_first_press() {
     let display = PrivateDisplay::start();
     let window = display.open_window("Video", RED);
