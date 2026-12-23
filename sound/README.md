@@ -2,7 +2,36 @@
 
 Short sounds that tell you where a dictation or conversation stands, so that you do not have to look.
 
-This folder has the sounds. Nothing plays them yet.
+## Try it
+
+It needs PipeWire, and `clang` to build.
+
+```sh
+cd sound
+cargo build --release --locked
+target/release/gruve-sound learn
+```
+
+`learn` plays every sound with its meaning, then asks you to guess twelve of them. Press the number of your answer, space to hear it again, or `q` to stop. `gruve-sound play engine.listening error.send` plays single sounds.
+
+## Beeps for dictation
+
+`gruve-sound follow` plays a sound for each stage of a dictation until you stop it:
+
+| You hear | The dictation service |
+|---|---|
+| `engine.listening` | records; you can speak |
+| `engine.transcribing` | has closed the microphone and recognises |
+| `engine.transcribed` | has the text and starts to clean it up |
+| `engine.sent` | has delivered it |
+| `engine.raw`, then `engine.sent` | delivered the raw text, because clean-up failed |
+| `error.engine` | could not record, or stopped working |
+| `error.transcribe` | could not turn the recording into text |
+| `error.send` | could not deliver the text |
+
+It only reads the state that the service publishes on its control socket, and changes nothing there. It waits when the service is not running and comes back after a restart. If the service uses another socket, name it with `--socket`.
+
+To start it with your session, copy the program to `~/.local/bin` and [`gruve-sound-follow.service`](gruve-sound-follow.service) to `~/.config/systemd/user`, then run `systemctl --user enable --now gruve-sound-follow`. If the dictation service already plays a start sound of its own, remove `start` under `[sounds]` in its configuration.
 
 ## Two families and a buzz
 
@@ -42,7 +71,15 @@ silent = true
 - A broken cue keeps the sound of the pack below it and is mentioned in the log. An error cannot be made silent.
 - Engine cues last at most 2 seconds, assistant cues 3.
 
+Use it with `--pack`, for example `gruve-sound --pack ~/Sounds/mine learn`.
+
 Keep your own pack outside of this repository. A test fails if there is an audio file here, or a pack without `publishable = true`.
+
+## How it plays
+
+Cues never overlap. Engine cues go first, with a pause of 120 ms between two cues. A passing remark such as "recognising" is dropped if it had to wait for more than 1.5 seconds, or if its text is already there. "Stop" fades out what plays, forgets the rest, and confirms.
+
+The mixer runs inside the audio callback and never waits for anything. Tests give it a tape in memory instead of a speaker.
 
 ```sh
 cargo test
