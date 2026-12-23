@@ -318,6 +318,13 @@ fn fifo_delivery_respects_demand_and_latency_and_never_replays_after_reconnect()
             bytes: 1920
         }
     );
+    // Undrained bytes remain visible after the last reader disappears.
+    drop(_read);
+    assert_eq!(replacement.queued_bytes().unwrap(), 1920);
+    assert_eq!(
+        send(6, &mut replacement).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
 }
 
 #[test]

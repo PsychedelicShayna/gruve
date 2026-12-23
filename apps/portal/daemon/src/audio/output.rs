@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 pub trait PcmOutput {
     fn demanded(&self) -> io::Result<bool>;
     fn queued_bytes(&self) -> io::Result<u64>;
+    /// A latency drop skips the write that would normally expose a disconnect.
+    fn check_reader(&self) -> io::Result<()> {
+        Ok(())
+    }
     fn write_frame(&mut self, pcm: &[u8]) -> io::Result<()>;
 }
 
@@ -57,6 +61,15 @@ impl<D: Fn() -> io::Result<bool>> PcmOutput for PipeWireFifo<D> {
     }
     fn queued_bytes(&self) -> io::Result<u64> {
         Ok(ioctl_fionread(&self.file)?)
+    }
+    fn check_reader(&self) -> io::Result<()> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        // No requested events. Linux still reports errors and hangups.
+        let mut fds = [PollFd::new(&self.file, PollFlags::empty())];
+        if poll(&mut fds, Some(&Timespec::default()))? != 0 {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(())
     }
     fn write_frame(&mut self, pcm: &[u8]) -> io::Result<()> {
         // A frame is smaller than Linux PIPE_BUF. One nonblocking write
@@ -129,6 +142,7 @@ impl<'a> Receiver<'a> {
         }
         let queued = output.queued_bytes()?;
         if queued.saturating_add(frame.data.len() as u64) > self.max_bytes {
+            output.check_reader()?;
             return Ok(Delivery::Dropped);
         }
         // The monitor and FIFO calls may race a registry refresh.
