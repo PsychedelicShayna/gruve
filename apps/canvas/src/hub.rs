@@ -1,6 +1,6 @@
 //! The one live canvas: applies edits, remembers history, saves, and tells every open viewport.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -178,16 +178,28 @@ impl Hub {
     }
 }
 
+/// The path with something added to its full name, so that `a.v1` and `a.v2` stay apart.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
 /// Keeps a second canvas away from the same file, because each would overwrite what the other saved.
 fn lock(path: &Path) -> anyhow::Result<File> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
     // A file of its own, because saving replaces the canvas file.
-    let beside = path.with_extension("json.lock");
-    let file = File::create(&beside).with_context(|| format!("cannot write {}", beside.display()))?;
-    file.try_lock().map_err(|_| {
-        anyhow!("{} is open in another canvas; use --file for a different one, or --no-file", path.display())
+    let beside = with_suffix(path, ".lock");
+    // Its content is left alone, in case someone has a file of that name.
+    let file = File::options().create(true).truncate(false).write(true).open(&beside);
+    let file = file.with_context(|| format!("cannot write {}", beside.display()))?;
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => {
+            anyhow!("{} is open in another canvas; use --file for a different one, or --no-file", path.display())
+        }
+        TryLockError::Error(error) => anyhow!("cannot lock {}: {error}", beside.display()),
     })?;
     Ok(file)
 }
@@ -197,7 +209,7 @@ fn save(path: &Path, stage: &Stage) -> anyhow::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let partial = path.with_extension("json.partial");
+    let partial = with_suffix(path, ".partial");
     std::fs::write(&partial, serde_json::to_string(stage)?)?;
     std::fs::rename(&partial, path).with_context(|| format!("writing {}", path.display()))
 }
@@ -294,6 +306,17 @@ mod tests {
         assert!(now.contains("\"thing\":\"a\""));
         assert_eq!(hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap(), "Done. New: #2 b.");
         assert!(later.try_recv().unwrap().contains("\"thing\":\"b\""));
+    }
+
+    #[test]
+    fn a_lock_keeps_to_its_own_canvas_and_harms_no_file() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.v1.lock"), "precious").unwrap();
+        let _one = Hub::open(Some(folder.join("a.v1"))).unwrap();
+        let _two = Hub::open(Some(folder.join("a.v2"))).unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("a.v1.lock")).unwrap(), "precious");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
