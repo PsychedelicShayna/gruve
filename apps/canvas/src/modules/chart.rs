@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use super::{Gesture, Module};
-use crate::scene::{Enter, Node, Rect, Scene, Shape};
+use crate::scene::{Align, Enter, Node, Rect, Scene, Shape};
 use crate::schema::{Field, Kind, MAX_VALUES, Type};
 use crate::stage::{Surface, Thing};
 use crate::text::{self, Style};
@@ -141,7 +141,9 @@ impl Module for Chart {
         } else {
             Plot::new(surface).map_or_else(|| nothing_yet(surface), |plot| plot.paint())
         };
-        let bounds = Rect::around(nodes.iter().map(|n| moved(n.area, n.at))).unwrap_or_default();
+        // The value of a bar stands beside its area.
+        let texts = nodes.iter().flat_map(|n| n.shapes.iter().filter_map(text_area).map(|area| moved(area, n.at)));
+        let bounds = Rect::around(nodes.iter().map(|n| moved(n.area, n.at)).chain(texts)).unwrap_or_default();
         Scene { bounds, dots: false, nodes }
     }
 
@@ -442,6 +444,14 @@ impl<'a> Plot<'a> {
         let past =
             goals.iter().fold(outside, |at, g| if (g - at).abs() > size / 2.0 + 1.0 { at } else { g + inside.abs() });
         (past, "ink")
+    }
+
+    /// How far beyond the tip of a bar what is written there goes, if anything is.
+    fn written_beyond(&self, value: f64) -> f32 {
+        let written = self.write(value);
+        let (size, gap) = if self.lying { (text::width(&written, VALUE), 10.0) } else { (VALUE.size * LEADING, 4.0) };
+        let (middle, _) = self.beside_the_tip(value, &written, size, gap);
+        (middle + size / 2.0).max(0.0)
     }
 
     /// The distance of a value from the low end of the scale.
@@ -772,11 +782,10 @@ impl<'a> Plot<'a> {
             if self.lying {
                 let text = text::clip(note.text("text"), NOTE, 420.0);
                 let wide = text::width(&text, NOTE);
-                let first =
-                    end[0] + 10.0 + if self.stacked { 0.0 } else { text::width(&self.write(most), VALUE) + 16.0 };
+                let first = end[0] + if self.stacked { 10.0 } else { self.written_beyond(most) + 16.0 };
                 // Another note about the same label stands behind the earlier ones.
                 let row = placed.iter().filter(|r| r.y == end[1]);
-                let at = [row.map(|r| r.right() + 28.0).fold(first, f32::max), end[1]];
+                let at = [row.map(|r| r.right() + 36.0).fold(first, f32::max), end[1]];
                 placed.push(Rect::new(at[0], at[1], wide, high));
                 let text = Shape::text([0.0, -high / 2.0], vec![text], NOTE, LEADING, color);
                 nodes.push(whole(note, at, Rect::new(0.0, -high / 2.0, wide, high), Enter::Fade, vec![text]));
@@ -792,7 +801,12 @@ impl<'a> Plot<'a> {
             }
             placed.push(rect);
             // From the note down to the value, stopping short of what is written there.
-            let foot = if self.written { end[1] - VALUE.size * LEADING - 8.0 } else { end[1] - 10.0 };
+            let bar = !self.stacked && self.series.iter().any(|s| s.is_bar() && s.row[i] == Some(most));
+            let foot = match self.written {
+                true if bar => end[1] - self.written_beyond(most) - 4.0,
+                true => end[1] - VALUE.size * LEADING - 8.0,
+                false => end[1] - 10.0,
+            };
             let at = [end[0], rect.bottom()];
             let area = Rect::new(rect.x - at[0], -tall, wide, tall);
             let line = straight([0.0, 5.0], [0.0, (foot - at[1]).max(8.0)], "ink/40", false);
@@ -850,6 +864,14 @@ fn nothing_yet(surface: &Surface) -> Vec<Node> {
 fn dips(course: &[[f32; 2]], i: usize) -> bool {
     let mut beside = [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|n| course.get(n));
     course.len() > 1 && beside.all(|n| n[1] < course[i][1] - 1.0)
+}
+
+/// Where a text is, or nothing for any other shape.
+fn text_area(shape: &Shape) -> Option<Rect> {
+    let Shape::Text { at: [x, y], lines, size, leading, weight, align, .. } = shape else { return None };
+    let wide = lines.iter().map(|l| text::width(l, Style::body(*size, *weight))).fold(0.0, f32::max);
+    let left = if *align == Align::Center { x - wide / 2.0 } else { *x };
+    Some(Rect::new(left, *y, wide, size * leading * lines.len() as f32))
 }
 
 /// Donuts side by side, each with a list of its slices.
@@ -1464,43 +1486,73 @@ mod tests {
         assert!(low.at[1] + at[1] + VALUE.size * LEADING <= node(&stage, " label February").at[1]);
     }
 
+    /// Whether the bars of a chart lie, as they do when the labels are too long to stand side by side.
+    fn lies(stage: &Stage, label: &str) -> bool {
+        let bar = node(stage, &format!("sold {label}"));
+        bar.enter == Enter::Reach
+    }
+
+    const LONG_NAME: &str = "Waiting for somebody to answer the phone in";
+
     #[test]
-    fn two_notes_about_one_label_stand_beside_each_other() {
-        let long = |name: &str| format!("{name} of the year after the next one");
-        for (look, name) in [("donut", String::from("March")), ("bar", long("March"))] {
-            let mut sold = sold(json!({&name: 3, long("April"): 4, long("May"): 5}));
-            sold["as"] = json!(look);
-            let note = |id: &str| json!({"kind": "note", "id": id, "on": name, "text": "a remark"});
-            let stage = chart(json!({}), vec![sold, note("a"), note("b")]);
-            let [a, b] = ["a", "b"].map(|id| {
-                let node = node(&stage, id);
-                Rect { x: node.area.x + node.at[0], y: node.area.y + node.at[1], ..node.area }
-            });
-            assert!(!a.overlaps(&b), "{look}: {a:?} {b:?}");
+    fn notes_about_one_label_keep_clear_of_each_other_and_of_the_value() {
+        for (look, name) in [("donut", "March".to_owned()), ("bar", format!("{LONG_NAME} March"))] {
+            for goal in [40, 4000] {
+                let mut sold =
+                    sold(json!({&name: 10, format!("{LONG_NAME} April"): 1000, format!("{LONG_NAME} May"): 500}));
+                sold["as"] = json!(look);
+                let note = |id: &str| json!({"kind": "note", "id": id, "on": name, "text": "a remark"});
+                let mut things = vec![sold, note("a"), note("b")];
+                if look == "bar" {
+                    things.push(json!({"kind": "goal", "value": goal}));
+                }
+                let stage = chart(json!({}), things);
+                assert_eq!(lies(&stage, &name), look == "bar");
+                let [value, a, b] = [format!("sold {name}"), "a".into(), "b".into()].map(|key| {
+                    let node = node(&stage, &key);
+                    moved(node.shapes.iter().rev().find_map(text_area).unwrap(), node.at)
+                });
+                assert!(!a.overlaps(&b) && !value.overlaps(&a), "{look}: {value:?} {a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn everything_that_is_written_is_in_view() {
+        for name in ["", LONG_NAME] {
+            let values =
+                json!({format!("{name} March"): 10, format!("{name} April"): 1_000_000, format!("{name} May"): 5});
+            let stage = chart(json!({}), vec![sold(values)]);
+            assert_eq!(lies(&stage, &format!("{name} April")), !name.is_empty());
+            let Scene { bounds, nodes, .. } = Chart.paint(stage.current().unwrap());
+            for node in nodes {
+                for area in node.shapes.iter().filter_map(text_area).map(|area| moved(area, node.at)) {
+                    let bounds = bounds.grow(0.01);
+                    assert!(area.x >= bounds.x && area.right() <= bounds.right() && area.y >= bounds.y, "{area:?}");
+                }
+            }
         }
     }
 
     #[test]
     fn no_goal_runs_through_a_written_value() {
         // Bars with and without room for their values, and goals close above them; up, down and lying.
-        for (sign, name) in
-            [(1, ""), (-1, ""), (1, " of the year after the next one"), (-1, " of the year after the next one")]
-        {
-            let labels = ["May", "June", "July"].map(|month| format!("{month}{name}"));
+        for (sign, name) in [(1, ""), (-1, ""), (1, LONG_NAME), (-1, LONG_NAME)] {
+            let labels = ["May", "June", "July"].map(|month| format!("{name} {month}"));
             let values: serde_json::Map<_, _> =
                 labels.iter().cloned().zip([96, 4, 60].map(|v| json!(v * sign))).collect();
             let goals = [("a", 100), ("b", 8), ("c", 14)]
                 .map(|(id, value)| json!({"kind": "goal", "id": id, "value": value * sign}));
             let stage = chart(json!({}), [vec![sold(values.into())], goals.to_vec()].concat());
-            let lying = !name.is_empty();
+            let lying = lies(&stage, &labels[0]);
+            assert_eq!(lying, !name.is_empty());
             let across = usize::from(!lying);
             let lines = ["a", "b", "c"].map(|id| node(&stage, id).at[across]);
             for label in &labels {
                 let bar = node(&stage, &format!("sold {label}"));
-                let Shape::Text { at, lines: text, .. } = &bar.shapes[1] else { panic!("no value") };
-                let size = if lying { text::width(&text[0], VALUE) } else { VALUE.size * LEADING };
-                let from = bar.at[across] + at[across] - if lying { size / 2.0 } else { 0.0 };
-                assert!(lines.iter().all(|l| *l < from || *l > from + size), "{label} {sign}: {from} {size} {lines:?}");
+                let area = moved(bar.shapes.iter().find_map(text_area).unwrap(), bar.at);
+                let (from, to) = if lying { (area.x, area.right()) } else { (area.y, area.bottom()) };
+                assert!(lines.iter().all(|l| *l < from || *l > to), "{label} {sign}: {from} {to} {lines:?}");
             }
         }
     }
