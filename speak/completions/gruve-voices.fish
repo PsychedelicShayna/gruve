@@ -1,0 +1,16 @@
+complete -c gruve-voices -f
+complete -c gruve-voices -n '__fish_use_subcommand' -a daemon -d 'Run the speech daemon'
+complete -c gruve-voices -n '__fish_use_subcommand' -a say -d 'Queue text for speech'
+complete -c gruve-voices -n '__fish_use_subcommand' -a use -d 'Replace or reconfigure the resident voice'
+complete -c gruve-voices -n '__fish_use_subcommand' -a toggle-primary -d 'Stop playback or speak newest PRIMARY/CLIPBOARD'
+complete -c gruve-voices -n '__fish_use_subcommand' -a selection -d 'Print newest selection without speaking'
+complete -c gruve-voices -n '__fish_use_subcommand' -a stop -d 'Interrupt playback'
+complete -c gruve-voices -n '__fish_use_subcommand' -a clear -d 'Interrupt and clear queued speech'
+complete -c gruve-voices -n '__fish_use_subcommand' -a status -d 'Show daemon status'
+complete -c gruve-voices -n '__fish_use_subcommand' -a voices -d 'List selectable English and Spanish voices'
+complete -c gruve-voices -n '__fish_use_subcommand' -a sockets -d 'List socket paths'
+
+complete -c gruve-voices -n '__fish_seen_subcommand_from daemon say use toggle-primary selection stop clear status voices sockets' -l config -d 'TOML config path'
+complete -c gruve-voices -n '__fish_seen_subcommand_from say toggle-primary' -l voice -d 'Switch resident voice before speaking'
+complete -c gruve-voices -n '__fish_seen_subcommand_from say' -l primary -d 'Read PRIMARY'
+complete -c gruve-voices -n '__fish_seen_subcommand_from say' -l clipboard -d 'Read CLIPBOARD'

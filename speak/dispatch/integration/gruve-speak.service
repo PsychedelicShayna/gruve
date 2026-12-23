@@ -1,7 +1,7 @@
 [Unit]
 Description=GRUVE voice selection and reading aloud
-After=bnuuy-tts.service
-Requires=bnuuy-tts.service
+After=gruve-voices.service
+Requires=gruve-voices.service
 
 [Service]
 Type=simple
