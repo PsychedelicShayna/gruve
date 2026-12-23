@@ -15,7 +15,9 @@ It has no clock, microphone, network or speaker. The same events always give the
 
 ## What works so far
 
-Typed orders: they reach the assistant one after the other, and its reports become sounds. Lost, late and repeated answers, a program that dies, a provider out of usage, workers, questions about a desktop step, reading aloud, "stop", "try again" and "fresh conversation" are covered. The ear is still always off.
+Typed orders: they reach the assistant one after the other, and its reports become sounds. Lost, late and repeated answers, a program that dies, a provider out of usage, workers, questions about a desktop step, reading aloud, "stop", "never mind", "try again" and "fresh conversation" are covered. "Explain" goes to the assistant, which then has to answer in words.
+
+Still to come: the ear, which is always off until then, restoring everything after a restart, and the commands "that was for you", "say that again" and "go to sleep". GRUVE cannot yet explain its own failures aloud either; the notice on the screen says why.
 
 ## Where things are
 
