@@ -157,9 +157,27 @@ func (p *tlsPeer) health(token string, version uint16, want byte) {
 		p.Fatalf("HEALTH status %d, want %d", st, want)
 	}
 	if st == 0 {
-		audio, ok := body["audio"].(map[string]any)
-		if !ok || audio["token_accepted"] != true || audio["source_name"] != "fixture" || audio["rate"] != float64(48000) || audio["channels"] != float64(1) {
-			p.Fatal("unexpected health snapshot")
+		p.idleSnapshot(body)
+		return
+	}
+	message := map[byte]string{2: "health authentication/protocol rejected", 3: "health disabled"}
+	if len(body) != 1 || body["message"] != message[st] {
+		p.Fatal("unexpected health error response")
+	}
+}
+
+func (p *tlsPeer) idleSnapshot(body map[string]any) {
+	p.Helper()
+	audio, ok := body["audio"].(map[string]any)
+	if !ok || audio["token_accepted"] != true || audio["source_name"] != "fixture" || audio["rate"] != float64(48000) || audio["channels"] != float64(1) {
+		p.Fatal("unexpected health snapshot")
+	}
+	for key, value := range map[string]string{
+		"udp": "listening", "receive_loop": "running", "output": "ready",
+		"received_total": "0", "written_total": "0", "late_total": "0", "dropped_total": "0",
+	} {
+		if audio[key] != value {
+			p.Fatalf("unexpected idle health field %s", key)
 		}
 	}
 }
@@ -261,7 +279,13 @@ func (p *tlsPeer) checkKotlin(bin, issued string) {
 	cmd.Dir = p.TempDir()
 	cmd.Env = []string{"HOME=" + cmd.Dir}
 	cmd.Stdin = strings.NewReader(fmt.Sprintf("%d\n%s\n%s\n", p.control, p.pin, hex.EncodeToString([]byte(issued))))
-	if err := cmd.Run(); err != nil {
+	out, err := cmd.Output()
+	if err != nil {
 		p.Fatalf("Android pinned TLS client: %v", err)
 	}
+	var snapshot map[string]any
+	if json.Unmarshal(out, &snapshot) != nil {
+		p.Fatal("Android client did not return a health snapshot")
+	}
+	p.idleSnapshot(snapshot)
 }
