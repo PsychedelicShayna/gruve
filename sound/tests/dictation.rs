@@ -376,6 +376,11 @@ fn an_unexpected_line_is_reported_without_its_content() {
         let (mut connection, _) = listener.accept().unwrap();
         let mut request = String::new();
         BufReader::new(&connection).read_line(&mut request).unwrap();
+        writeln!(
+            connection,
+            r#"{{"state": "recording", "pipeline": "idle", "error": null}}"#
+        )
+        .unwrap();
         writeln!(connection, "{{\"text\": \"an invented secret\"}}").unwrap();
     });
 
@@ -387,7 +392,7 @@ fn an_unexpected_line_is_reported_without_its_content() {
         "{why}"
     );
     // Whatever was going on, nothing more follows from this connection.
-    assert_eq!(signals, [Signal::Rest]);
+    assert_eq!(signals, [Signal::GetReady, Signal::Rest]);
 }
 
 #[test]
@@ -425,4 +430,25 @@ fn a_dictation_that_is_already_going_on_has_an_end_too() {
         IDLE,
     ];
     assert_eq!(signals_for(&steps), [Signal::GetReady, Signal::Rest]);
+}
+
+#[test]
+fn rescuing_a_broken_recording_counts_as_going_on() {
+    let failed = Some("example failure");
+    let signals = signals_for(&[
+        ("recording", "idle", None),
+        ("error", "idle", failed),
+        ("delivering", "delivering", failed),
+        ("delivering", "idle", None),
+        ("error", "idle", failed),
+    ]);
+    let expected = [
+        Signal::GetReady,
+        Signal::Play(Cue::ErrorEngine),
+        Signal::Rest,
+        Signal::GetReady,
+        Signal::Play(Cue::Sent),
+        Signal::Rest,
+    ];
+    assert_eq!(signals, expected);
 }
