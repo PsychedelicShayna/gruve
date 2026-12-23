@@ -1,0 +1,6 @@
+{"about":"An empty line is nothing."}
+{"at":0,"event":{"type":"typed","text":"  "},"rows":[],"effects":[]}
+{"at":0,"event":{"type":"user","command":"approve"},"rows":[],"effects":[]}
+{"at":0,"event":{"type":"user","command":"try_again"},"rows":[],"effects":[{"effect":"cue","cue":"say.no","trim_db":0}]}
+{"at":0,"event":{"type":"user","command":"stop"},"rows":["T24"],"effects":[{"effect":"release_desk"},{"effect":"cue","cue":"say.cancelled","trim_db":0}]}
+{"until":1000}
