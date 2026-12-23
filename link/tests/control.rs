@@ -17,7 +17,7 @@ use common::decode;
 #[test]
 fn reads_android_and_go_vectors() {
     use Request::*;
-    let vectors = include_str!("../../testdata/portal-vectors.txt");
+    let vectors = include_str!("../testdata/portal-vectors.txt");
     let mut count = 0;
     for line in vectors
         .lines()

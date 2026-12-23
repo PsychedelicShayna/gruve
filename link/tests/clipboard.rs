@@ -16,7 +16,7 @@ fn frame(body: &[u8]) -> Vec<u8> {
 #[test]
 fn decodes_shared_android_and_go_vectors() {
     let mut methods = [false; 7];
-    for line in include_str!("../../testdata/clipboard-vectors.txt")
+    for line in include_str!("../testdata/clipboard-vectors.txt")
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
     {

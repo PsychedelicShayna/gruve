@@ -13,8 +13,8 @@ kotlinc -nowarn -d "$out/test.jar" -include-runtime \
 	"$src/PortalProtocol.kt" "$src/KeyCatalog.kt" "$src/Spectrogram.kt" "$src/PinnedTls.kt" "$src/SecureAudio.kt" \
 	"$src/AudioRenewal.kt" AudioRenewalTest.kt "$src/InputConnection.kt" \
 	ClipboardFrameTest.kt PortalProtocolTest.kt SecureTransportTest.kt InputConnectionTest.kt
-java -cp "$out/test.jar" ClipboardFrameTestKt ../../testdata/clipboard-vectors.txt
-java -cp "$out/test.jar" PortalProtocolTestKt ../../testdata/portal-vectors.txt
-java -cp "$out/test.jar" SecureTransportTestKt ../../testdata/audio-vectors.txt "$out/server.p12"
+java -cp "$out/test.jar" ClipboardFrameTestKt ../../../link/testdata/clipboard-vectors.txt
+java -cp "$out/test.jar" PortalProtocolTestKt ../../../link/testdata/portal-vectors.txt
+java -cp "$out/test.jar" SecureTransportTestKt ../../../link/testdata/audio-vectors.txt "$out/server.p12"
 java -cp "$out/test.jar" InputConnectionTestKt "$out/server.p12"
 java -cp "$out/test.jar" AudioRenewalTestKt

@@ -22,7 +22,7 @@ func tok(s string) [tokenLen]byte {
 
 // The vector file pins the daemon's parser and the app's encoder to the same bytes.
 func TestClipboardVectors(t *testing.T) {
-	raw, err := os.ReadFile("testdata/clipboard-vectors.txt")
+	raw, err := os.ReadFile("../testdata/clipboard-vectors.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

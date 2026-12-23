@@ -1,0 +1,10 @@
+/.gradle/
+/build/
+/app/build/
+/local.properties
+/.idea/
+/sensors/.gradle/
+/sensors/.kotlin/
+/sensors/build/
+/sensors/app/build/
+/sensors/local.properties

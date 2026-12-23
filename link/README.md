@@ -15,6 +15,7 @@ Requirements: Go ≥ 1.26 to build; at runtime PipeWire with `pipewire-pulse`,
 `pactl` and `pw-dump`, plus a user systemd session. Linux only.
 
 ```sh
+cd link/go
 ./build.sh      # static binary out/voiceportald, CGO_ENABLED=0
 ./install.sh    # build, install, and enable/start the user service
 ```
@@ -222,12 +223,12 @@ PipeWire provides the server). A Nix module is not included.
 
 ## Phone
 
-The Kotlin app uses ZXing Core 3.5.4 to read QR codes on the phone.
+The Kotlin app in [`apps/phone`](../apps/phone) uses ZXing Core 3.5.4 to read QR codes on the phone.
 It needs no Google Play services. With JDK 17 and Android SDK 34, build
 the debug APK and install it on a test device.
 
 ```sh
-cd android
+cd apps/phone
 export ANDROID_HOME=~/Android/Sdk JAVA_HOME=/usr/lib/jvm/java-17-openjdk
 ./gradlew --max-workers=6 assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -611,7 +612,7 @@ is no foreground Arm step or five-minute expiry.
 
 ### Verification and upgrades
 
-Run `go test -race ./...`, `./android/protocol-test/run.sh`, `./build.sh`,
+Run `go test -race ./...` in `link/go`, `apps/phone/protocol-test/run.sh`, `./build.sh`,
 and the offline Gradle APK build. Apply the workstation's requested systemd
 CPU scope to the entire verification command, including child processes.
 X11 integration uses a private Xvfb, not the live display. Runtime smoke

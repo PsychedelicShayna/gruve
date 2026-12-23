@@ -1,12 +1,2 @@
 /voiceportald
 /out/
-/android/.gradle/
-/android/build/
-/android/app/build/
-/android/local.properties
-/android/.idea/
-/android-sensors/.gradle/
-/android-sensors/.kotlin/
-/android-sensors/build/
-/android-sensors/app/build/
-/android-sensors/local.properties

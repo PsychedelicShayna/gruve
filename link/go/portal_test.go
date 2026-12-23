@@ -16,7 +16,7 @@ import (
 )
 
 func TestPortalSharedVectors(t *testing.T) {
-	b, err := os.ReadFile("testdata/portal-vectors.txt")
+	b, err := os.ReadFile("../testdata/portal-vectors.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

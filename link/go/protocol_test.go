@@ -132,7 +132,7 @@ func TestAudioSessionCapacityAndPendingReplacement(t *testing.T) {
 }
 
 func TestEncryptedAudioVectors(t *testing.T) {
-	data, err := os.ReadFile("testdata/audio-vectors.txt")
+	data, err := os.ReadFile("../testdata/audio-vectors.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

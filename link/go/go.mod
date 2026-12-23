@@ -1,4 +1,4 @@
-module github.com/PsychedelicShayna/voiceportald
+module github.com/PsychedelicShayna/gruve/link/go
 
 go 1.26
 
