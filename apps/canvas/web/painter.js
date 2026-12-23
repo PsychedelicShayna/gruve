@@ -21,14 +21,35 @@ function between(a, b, t) {
     return { ...b, rect: lerpAll(a.rect, b.rect, t), r: lerp(a.r, b.r, t), fill: paint('fill'), stroke: paint('stroke') };
   }
   if (b.shape === 'curve') {
-    if (a.points.length !== b.points.length || a.dashed !== b.dashed) return null;
-    return { ...b, points: b.points.map((p, i) => lerpAll(a.points[i], p, t)), width: lerp(a.width, b.width, t), stroke: paint('stroke') };
+    if (a.dashed !== b.dashed) return null;
+    return { ...b, points: course(a.points, b.points, t), width: lerp(a.width, b.width, t), stroke: paint('stroke') };
+  }
+  if (b.shape === 'area') return { ...b, points: course(a.points, b.points, t), base: lerp(a.base, b.base, t), fill: paint('fill') };
+  if (b.shape === 'arc') {
+    const [inner, outer, from, sweep] = lerpAll([a.inner, a.outer, a.from, a.sweep], [b.inner, b.outer, b.from, b.sweep], t);
+    return { ...b, inner, outer, from, sweep, fill: paint('fill') };
   }
   if (b.shape === 'text') {
     if (a.lines.join('\n') !== b.lines.join('\n') || a.weight !== b.weight || a.align !== b.align) return null;
     return { ...b, at: lerpAll(a.at, b.at, t), size: lerp(a.size, b.size, t), fill: paint('fill') };
   }
   return null;
+}
+
+/** Curves with more segments grow out of the end of those with fewer. */
+function course(a, b, t) {
+  const point = (points, i) => points[Math.min(i, points.length - 1)];
+  return Array.from({ length: Math.max(a.length, b.length) }, (_, i) => lerpAll(point(a, i), point(b, i), t));
+}
+
+/** A shape on its way out of the node's origin, along one axis. Text moves but is never squeezed. */
+function grown(shape, t, axis) {
+  const on = point => point.map((v, i) => (i === axis ? v * t : v));
+  if (shape.shape === 'rect') {
+    const [x, y, w, h] = shape.rect;
+    return { ...shape, rect: axis ? [x, y * t, w, h * t] : [x * t, y, w * t, h] };
+  }
+  return shape.at ? { ...shape, at: on(shape.at) } : shape;
 }
 
 const rgba = paint => (typeof paint === 'string' ? color(paint) : paint);
@@ -94,7 +115,8 @@ class Actor {
       if (t < 1) for (const old of from.shapes.slice(node.shapes.length)) shapes.push({ shape: old.shape, alpha: old.alpha * (1 - e) });
       return { at: lerpAll(from.at, node.at, e), alpha: lerp(from.alpha, 1, e), scale: lerp(from.scale, 1, e), drawn: lerp(from.drawn, 1, e), shapes };
     }
-    const shapes = node.shapes.map(shape => ({ shape, alpha: 1 }));
+    const axis = { reach: 0, rise: 1 }[node.enter];
+    const shapes = node.shapes.map(shape => ({ shape: axis === undefined || t === 1 ? shape : grown(shape, glide(t), axis), alpha: 1 }));
     const pop = node.enter === 'pop';
     return { at: node.at, alpha: clamp(t * 2.5, 0, 1), scale: pop ? lerp(0.8, 1, overshoot(t)) : 1, drawn: node.enter === 'draw' ? glide(t) : 1, shapes };
   }
@@ -112,7 +134,7 @@ export class View {
     this.free = false;         // the person moved the camera, so it stays where they put it
     this.bounds = [0, 0, 0, 0];
     this.floor = 0;            // how much of the frame's bottom belongs to the conversation
-    this.pointed = new Set();  // things the person points at
+    this.pointed = new Set();  // keys of the nodes the person points at
   }
 
   update(scene, now, live) {
@@ -173,8 +195,10 @@ export class View {
     return [(sx - fx - fw / 2) / camera.zoom + camera.x, (sy - fy - fh / 2) / camera.zoom + camera.y];
   }
 
-  has(thing) {
-    return [...this.actors.values()].some(actor => actor.node.thing === thing && !actor.leaving);
+  /** What a node stands for, or nothing if it is gone: a thing, or a part of one. */
+  meaning(key) {
+    const actor = this.actors.get(key);
+    return actor && !actor.leaving && { id: actor.node.thing, part: actor.node.part };
   }
 
   /** The topmost thing under a point on the screen. */
@@ -187,7 +211,7 @@ export class View {
       // Where it is painted, which is not yet where it belongs while it glides.
       const at = actor.done(now) ? node.at : actor.pose(now).at;
       const [dx, dy] = [x - at[0] - ax, y - at[1] - ay];
-      if (!leaving && node.thing && dx >= 0 && dy >= 0 && dx <= w && dy <= h) found = { ...node, at };
+      if (!leaving && node.thing && ((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || node.shapes.some(s => onArc(s, x - at[0], y - at[1])))) found = { ...node, at };
     }
     return found;
   }
@@ -227,7 +251,7 @@ export class View {
       if (ended && !inSight(actor.node, seen)) continue;
       drawPose(ctx, pose, look.pixels * camera.zoom);
     }
-    for (const { node, leaving } of this.actors.values()) if (!leaving && this.pointed.has(node.thing)) drawRing(ctx, node, camera.zoom);
+    for (const { node, leaving } of this.actors.values()) if (!leaving && this.pointed.has(node.key)) drawRing(ctx, node, camera.zoom);
     if (look.numbers > 0.01) {
       for (const { node, leaving } of this.actors.values()) if (node.n && !leaving) drawNumber(ctx, node, look.numbers, camera.zoom);
     }
@@ -311,6 +335,37 @@ const DRAW = {
     if (heads[0]) arrow(ctx, part[0], part[1], width);
   },
 
+  area(ctx, { points, base, fill }, drawn) {
+    const part = drawn < 1 ? partOf(points, Math.max(drawn, 0.001)) : points;
+    const far = part.reduce((far, [, y]) => (Math.abs(y - base) > Math.abs(far - base) ? y : far), base);
+    const [r, g, b, a] = rgba(fill), fade = ctx.createLinearGradient(0, far, 0, base);
+    fade.addColorStop(0, css([r, g, b, a * 0.42]));
+    fade.addColorStop(1, css([r, g, b, a * 0.04]));
+    ctx.fillStyle = fade;
+    ctx.beginPath();
+    ctx.moveTo(part[0][0], base);
+    ctx.lineTo(...part[0]);
+    for (let i = 1; i < part.length; i += 3) ctx.bezierCurveTo(...part[i], ...part[i + 1], ...part[i + 2]);
+    ctx.lineTo(part.at(-1)[0], base);
+    ctx.fill();
+  },
+
+  arc(ctx, { inner, outer, from, sweep, fill }, drawn) {
+    const end = from + sweep * drawn;
+    if (end - from < 0.0005) return;
+    ctx.beginPath();
+    ctx.arc(0, 0, outer, from, end);
+    ctx.arc(0, 0, inner, end, from, true);
+    ctx.closePath();
+    ctx.fillStyle = css(rgba(fill));
+    ctx.fill();
+    // A seam in the colour of the canvas keeps neighbours apart.
+    ctx.strokeStyle = css(color('canvas'));
+    ctx.lineWidth = sweep < 6.28 ? 4 : 0.01;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  },
+
   text(ctx, { at: [x, y], lines, size, leading, weight, font, fill, align, halo }) {
     ctx.font = `${weight} ${size}px ${FONTS[font]}`;
     ctx.textAlign = align;
@@ -328,6 +383,12 @@ const DRAW = {
     });
   },
 };
+
+function onArc({ shape, inner, outer, from, sweep }, x, y) {
+  if (shape !== 'arc') return false;
+  const away = Math.hypot(x, y), turn = (((Math.atan2(y, x) - from) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  return away >= inner && away <= outer && turn <= sweep;
+}
 
 function arrow(ctx, [x, y], [bx, by], width) {
   const angle = Math.atan2(y - by, x - bx), long = 5 + width * 2.6;

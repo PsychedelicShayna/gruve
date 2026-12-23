@@ -626,6 +626,7 @@ fn node(thing: &Thing, area: Rect, enter: Enter, shapes: Vec<Shape>) -> Node {
     Node {
         key: thing.id.clone(),
         thing: Some(thing.id.clone()),
+        part: None,
         n: Some(thing.n),
         at,
         area,

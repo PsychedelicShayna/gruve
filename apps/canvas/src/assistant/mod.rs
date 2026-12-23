@@ -30,6 +30,8 @@ pub struct Utterance {
 pub struct Pointed {
     pub surface: String,
     pub id: String,
+    /// The part of the thing, as its node calls it.
+    pub part: Option<String>,
 }
 
 #[derive(Debug)]
@@ -184,11 +186,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn context(&self, pointed: &[Pointed]) -> String {
         let mut news = self.hub.news();
         let stage = self.hub.stage();
-        for Pointed { surface, id } in pointed {
+        for Pointed { surface, id, part } in pointed {
             if let Some(surface) = stage.surface(surface)
                 && let Some(thing) = surface.thing(id)
             {
-                news.push(format!("The person points at #{} `{id}` on `{}`.", thing.n, surface.id));
+                let known = |part: &&String| thing.props.get("values").is_some_and(|v| v.get(part.as_str()).is_some());
+                let part = part.as_ref().filter(known).map(|part| format!("\"{part}\" in ")).unwrap_or_default();
+                news.push(format!("The person points at {part}#{} `{id}` on `{}`.", thing.n, surface.id));
             }
         }
         if news.is_empty() { String::new() } else { format!("[canvas]\n{}\n[/canvas]\n", news.join("\n")) }
