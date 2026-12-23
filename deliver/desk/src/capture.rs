@@ -1,10 +1,9 @@
 //! Copies the pixels of one window, and nothing of any other.
 //!
 //! With a compositor each window is drawn on its own surface, so the copy is complete. Without
-//! one there is only the screen: whatever lies on top of the window would be in the copy, and
-//! what is off the screen does not exist. Both are painted grey instead.
-
-use std::time::Instant;
+//! one there is only the screen: whatever lies on top of the window, or shows through a hole in
+//! it, would be in the copy, and what is off the screen does not exist. All of that is painted
+//! grey instead.
 
 use image::{Rgb, RgbImage};
 use x11rb::connection::Connection;
@@ -14,15 +13,20 @@ use x11rb::protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder, MapState, 
 use x11rb::rust_connection::RustConnection;
 
 use crate::aim::find_area;
-use crate::server::HeldServer;
 use crate::{Area, DeskStop};
 
 const HIDDEN: Rgb<u8> = Rgb([128, 128, 128]);
 
+/// The raw copy. Turning it into a picture can wait until the series is over.
 pub(crate) struct Shot {
-    pub(crate) pixels: RgbImage,
-    pub(crate) complete: bool,
-    pub(crate) taken: Instant,
+    area: Area,
+    /// What was copied: the part inside every frame and on the screen.
+    copied: Area,
+    /// Blue, green, red and an unused byte for each copied pixel.
+    colours: Vec<u8>,
+    /// Where the copied pixels belong to the window itself.
+    own: Vec<Area>,
+    covers: Vec<Area>,
 }
 
 /// The part that two areas share.
@@ -68,6 +72,24 @@ fn has_own_surface(connection: &RustConnection, window: u32) -> Result<bool, Des
     Ok(is_named)
 }
 
+/// The rectangles that make up a window. Most windows are a single one.
+fn find_shape(connection: &RustConnection, root: u32, window: u32) -> Result<Vec<Area>, DeskStop> {
+    let corner = find_area(connection, root, window)?;
+    let shape = connection
+        .shape_get_rectangles(window, SK::BOUNDING)?
+        .reply()?;
+    Ok(shape
+        .rectangles
+        .iter()
+        .map(|part| Area {
+            x: corner.x + i32::from(part.x),
+            y: corner.y + i32::from(part.y),
+            width: u32::from(part.width),
+            height: u32::from(part.height),
+        })
+        .collect())
+}
+
 /// The areas of the screen where another window lies on top of `outermost`.
 fn find_covers(
     connection: &RustConnection,
@@ -89,27 +111,18 @@ fn find_covers(
             continue;
         }
 
-        let corner = find_area(connection, root, window)?;
-        let shape = connection
-            .shape_get_rectangles(window, SK::BOUNDING)?
-            .reply()?;
-        covers.extend(shape.rectangles.iter().map(|part| Area {
-            x: corner.x + i32::from(part.x),
-            y: corner.y + i32::from(part.y),
-            width: u32::from(part.width),
-            height: u32::from(part.height),
-        }));
+        covers.extend(find_shape(connection, root, window)?);
     }
 
     Ok(covers)
 }
 
-fn read_pixels(
+fn copy_colours(
     connection: &RustConnection,
     window: u32,
     area: Area,
     part: Area,
-) -> Result<RgbImage, DeskStop> {
+) -> Result<Vec<u8>, DeskStop> {
     let image = connection
         .get_image(
             ImageFormat::Z_PIXMAP,
@@ -130,35 +143,16 @@ fn read_pixels(
         return Err(DeskStop::Failed(why));
     }
 
-    let colours = image
-        .data
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
-        .collect();
-    Ok(RgbImage::from_raw(part.width, part.height, colours).expect("the length was checked"))
+    Ok(image.data)
 }
 
-fn paint_hidden(pixels: &mut RgbImage, area: Area, cover: Area) {
-    let Some(hidden) = intersect(area, cover) else {
-        return;
-    };
-    for y in hidden.y - area.y..hidden.y - area.y + hidden.height as i32 {
-        for x in hidden.x - area.x..hidden.x - area.x + hidden.width as i32 {
-            pixels.put_pixel(x as u32, y as u32, HIDDEN);
-        }
-    }
-}
-
+/// Copies the window. The caller holds the server, so that nothing can pop up between the look
+/// at the other windows and the copy.
 pub(crate) fn capture(
     connection: &RustConnection,
     root: u32,
     window: u32,
 ) -> Result<Shot, DeskStop> {
-    // Otherwise a message could pop up between the look at the stack and the copy.
-    let held = HeldServer::hold(connection)?;
-    let taken = Instant::now();
     let area = find_area(connection, root, window)?;
     let frames = find_frames(connection, root, window)?;
     let outermost = frames.last().copied().unwrap_or(window);
@@ -166,40 +160,76 @@ pub(crate) fn capture(
 
     // Pixels exist only inside every frame and, without a compositor, on the screen.
     let mut limits = Vec::new();
-    for frame in frames {
-        limits.push(find_area(connection, root, frame)?);
+    for frame in &frames {
+        limits.push(find_area(connection, root, *frame)?);
     }
     if !is_composited {
         limits.push(find_area(connection, root, root)?);
     }
-    let part = limits
+    let copied = limits
         .into_iter()
         .try_fold(area, intersect)
         .ok_or_else(|| DeskStop::Failed("the window is off the screen".to_owned()))?;
 
-    let covers = if is_composited {
-        Vec::new()
-    } else {
-        find_covers(connection, root, outermost)?
-    };
-    let visible = read_pixels(connection, window, area, part)?;
-    drop(held);
-
-    let mut pixels = RgbImage::from_pixel(area.width, area.height, HIDDEN);
-    image::imageops::replace(
-        &mut pixels,
-        &visible,
-        i64::from(part.x - area.x),
-        i64::from(part.y - area.y),
-    );
-    for cover in &covers {
-        paint_hidden(&mut pixels, area, *cover);
+    let mut own = vec![copied];
+    let mut covers = Vec::new();
+    if !is_composited {
+        for layer in [window].iter().chain(&frames) {
+            let shape = find_shape(connection, root, *layer)?;
+            own = own
+                .iter()
+                .flat_map(|part| shape.iter().filter_map(|other| intersect(*part, *other)))
+                .collect();
+        }
+        covers = find_covers(connection, root, outermost)?;
+        covers.retain(|cover| intersect(area, *cover).is_some());
     }
 
-    let is_covered = covers.iter().any(|cover| intersect(area, *cover).is_some());
     Ok(Shot {
-        pixels,
-        complete: part == area && !is_covered,
-        taken,
+        area,
+        copied,
+        colours: copy_colours(connection, window, area, copied)?,
+        own,
+        covers,
     })
+}
+
+impl Shot {
+    /// Whether every pixel of the window is in the picture.
+    pub(crate) fn is_complete(&self) -> bool {
+        let count = |part: &Area| u64::from(part.width) * u64::from(part.height);
+        self.covers.is_empty() && self.own.iter().map(count).sum::<u64>() == count(&self.area)
+    }
+
+    fn colour_at(&self, x: i32, y: i32) -> Rgb<u8> {
+        let row = (y - self.copied.y) as usize * self.copied.width as usize;
+        let start = (row + (x - self.copied.x) as usize) * 4;
+        Rgb([
+            self.colours[start + 2],
+            self.colours[start + 1],
+            self.colours[start],
+        ])
+    }
+
+    pub(crate) fn develop(&self) -> RgbImage {
+        let mut pixels = RgbImage::from_pixel(self.area.width, self.area.height, HIDDEN);
+        let mut paint = |part: Area, colour: &dyn Fn(i32, i32) -> Rgb<u8>| {
+            for y in part.y..part.y + part.height as i32 {
+                for x in part.x..part.x + part.width as i32 {
+                    let place = ((x - self.area.x) as u32, (y - self.area.y) as u32);
+                    pixels.put_pixel(place.0, place.1, colour(x, y));
+                }
+            }
+        };
+
+        for part in &self.own {
+            paint(*part, &|x, y| self.colour_at(x, y));
+        }
+        for cover in &self.covers {
+            if let Some(hidden) = intersect(self.area, *cover) {
+                paint(hidden, &|_, _| HIDDEN);
+            }
+        }
+        pixels
+    }
 }

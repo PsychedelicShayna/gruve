@@ -6,7 +6,8 @@ use gruve_desk::{Desk, Picture};
 use image::RgbImage;
 use private_display::{PrivateDisplay, TestWindow, run};
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
-use x11rb::protocol::xproto::Rectangle;
+use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
 
 const GREEN: [u8; 3] = [0, 0xc0, 0];
 const GREY: [u8; 3] = [128, 128, 128];
@@ -95,6 +96,41 @@ fn a_part_off_the_screen_is_grey_without_a_compositor_only() {
     let (picture, pixels) = take_picture(&display);
     assert!(picture.complete);
     assert!(pixels.pixels().all(|pixel| pixel.0 == GREEN));
+}
+
+#[test]
+fn what_shows_through_a_hole_is_grey() {
+    let display = PrivateDisplay::start();
+    let _behind = display.open_window("Behind", 0xff0000);
+    let window = display.open_window("Floating", 0x00c000);
+    let hole = Rectangle {
+        x: 20,
+        y: 30,
+        width: 40,
+        height: 50,
+    };
+    window
+        .connection
+        .shape_rectangles(
+            SO::SUBTRACT,
+            SK::BOUNDING,
+            ClipOrdering::UNSORTED,
+            window.id,
+            0,
+            0,
+            &[hole],
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let (picture, pixels) = take_picture(&display);
+
+    assert!(!picture.complete);
+    for (x, y, pixel) in pixels.enumerate_pixels() {
+        let is_hole = (20..60).contains(&x) && (30..80).contains(&y);
+        assert_eq!(pixel.0, if is_hole { GREY } else { GREEN }, "at {x}, {y}");
+    }
 }
 
 #[test]

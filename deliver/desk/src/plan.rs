@@ -95,7 +95,8 @@ fn split_step(step: &Step, keyboard: &Keyboard) -> Result<(Vec<Act>, Duration), 
             ))
         }
         Step::Click { x, y, button } => {
-            let (Ok(x), Ok(y), 1..=3) = (i16::try_from(*x), i16::try_from(*y), *button) else {
+            let (Ok(x @ 0..), Ok(y @ 0..), 1..=3) = (i16::try_from(*x), i16::try_from(*y), *button)
+            else {
                 return refused(format!("no click with button {button} at {x}, {y}"));
             };
             Ok((

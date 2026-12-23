@@ -3,9 +3,11 @@
 mod private_display;
 
 use std::process::Command;
+use std::thread::{self, sleep};
+use std::time::Duration;
 
 use gruve_desk::{Desk, DeskStop};
-use private_display::{PrivateDisplay, Reached, TestWindow, run};
+use private_display::{PrivateDisplay, Reached, TestWindow, run, run_in};
 use x11rb::protocol::xproto::*;
 use xkeysym::Keysym;
 
@@ -123,6 +125,34 @@ fn clicks_and_the_wheel_land_in_the_aimed_window() {
         ]
     ));
     assert!(buttons(&left).is_empty());
+}
+
+#[test]
+fn the_wheel_never_turns_in_another_window_after_a_small_shake() {
+    let display = PrivateDisplay::start();
+    let window = display.open_window("Page", 0);
+    let mut desk = display.desk();
+    let aim = desk.aim().unwrap();
+    let corner = Rectangle {
+        x: aim.area.x as i16,
+        y: aim.area.y as i16,
+        width: 100,
+        height: 100,
+    };
+    let above = TestWindow::open_above(&display.name, 0xffffff, corner);
+    window.fake(MOTION_NOTIFY_EVENT, 0, corner.x + 103, corner.y + 50, 0);
+
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            sleep(Duration::from_millis(100));
+            window.fake(MOTION_NOTIFY_EVENT, 0, corner.x + 97, corner.y + 50, 0);
+        });
+        let steps = r#"[{"do":"wait","ms":300},{"do":"scroll","lines":3}]"#;
+        run_in(&mut desk, &aim, steps).unwrap();
+    });
+
+    assert!(above.collect().is_empty());
+    assert_eq!(window.collect().len(), 3);
 }
 
 #[test]

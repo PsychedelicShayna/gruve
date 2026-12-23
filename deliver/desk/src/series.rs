@@ -156,10 +156,6 @@ impl<'a> Series<'a> {
     fn look(&mut self) -> Result<(), DeskStop> {
         let done = self.done;
 
-        if self.stop.load(Ordering::Relaxed) {
-            return Err(DeskStop::Stopped { done });
-        }
-
         if self.has_person_acted()? {
             return Err(DeskStop::PersonActed { done });
         }
@@ -168,6 +164,11 @@ impl<'a> Series<'a> {
         let focused = self.connection.get_input_focus()?.reply()?.focus;
         if in_front != Some(self.window) || !self.is_inside(focused)? || self.is_keyboard_taken()? {
             return Err(DeskStop::FocusChanged { done });
+        }
+
+        // Last, because the questions above wait while another program holds the server.
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(DeskStop::Stopped { done });
         }
 
         Ok(())
@@ -260,7 +261,9 @@ impl<'a> Series<'a> {
 
     /// The wheel acts on the window under the pointer, so the pointer has to be there first.
     fn scroll(&mut self, down: bool) -> Result<(), DeskStop> {
-        if !self.is_on_top_at(self.pointer.0, self.pointer.1)? {
+        // The pointer may have been shaken over the edge since the start.
+        let pointer = self.connection.query_pointer(self.root)?.reply()?;
+        if !self.is_on_top_at(pointer.root_x, pointer.root_y)? {
             let area = find_area(self.connection, self.root, self.window)?;
             let middle = (
                 area.x + area.width as i32 / 2,
@@ -307,16 +310,15 @@ impl<'a> Series<'a> {
             let held = HeldServer::hold(self.connection)?;
             self.look()?;
             last = Instant::now();
-            self.perform(&timed.act)?;
+            if timed.act == Act::Picture {
+                shots.push(capture(self.connection, self.root, self.window)?);
+            } else {
+                self.perform(&timed.act)?;
+            }
             drop(held);
 
             if matches!(timed.act, Act::Click { .. } | Act::Scroll { .. }) {
                 self.wait_for_release()?;
-            }
-            if timed.act == Act::Picture {
-                let shot = capture(self.connection, self.root, self.window)?;
-                last = shot.taken;
-                shots.push(shot);
             }
         }
 

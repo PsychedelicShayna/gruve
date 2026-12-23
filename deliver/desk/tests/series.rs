@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use gruve_desk::{Desk, DeskStop};
 use gruve_events::Step;
 use private_display::{PrivateDisplay, Reached, TestWindow, run, run_in, wait_for};
+use x11rb::connection::Connection;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
 use xkeysym::Keysym;
@@ -284,6 +285,46 @@ fn the_stop_flag_ends_a_long_wait_at_once() {
 }
 
 #[test]
+fn the_stop_flag_counts_even_if_the_server_was_busy() {
+    let display = PrivateDisplay::start();
+    let window = display.open_window("Editor", RED);
+    let mut desk = display.desk();
+    let aim = desk.aim().unwrap();
+    let text = "x".repeat(200);
+    let steps = [Step::Text { text }];
+
+    // Another program holds the server, and the flag is set meanwhile. Each round catches the
+    // desk at a different moment, among them the one right before a press.
+    for round in 0..20 {
+        let stop = AtomicBool::new(false);
+        window.collect();
+
+        let (result, before) = thread::scope(|scope| {
+            let holder = scope.spawn(|| {
+                sleep(Duration::from_millis(40) + Duration::from_micros(700 * round));
+                window.connection.grab_server().unwrap();
+                let before = window.times_of("x").len();
+                sleep(Duration::from_millis(20));
+                stop.store(true, Ordering::Relaxed);
+                window.connection.ungrab_server().unwrap();
+                window.connection.flush().unwrap();
+                before
+            });
+            (desk.run(&aim, &steps, &stop), holder.join().unwrap())
+        });
+
+        assert!(before > 0);
+        assert_eq!(
+            result.unwrap_err(),
+            DeskStop::Stopped {
+                done: before as u16
+            }
+        );
+        assert!(window.times_of("x").is_empty());
+    }
+}
+
+#[test]
 fn a_program_that_holds_the_keyboard_gets_no_keys() {
     let display = PrivateDisplay::start();
     let window = display.open_window("Video", RED);
@@ -327,6 +368,7 @@ fn what_cannot_be_done_is_refused_before_the_first_press() {
         r#"[{"do":"key","key":"Left"},{"do":"text","text":"two\nlines"}]"#,
         r#"[{"do":"key","key":"Left"},{"do":"text","text":"日"}]"#,
         r#"[{"do":"key","key":"Left"},{"do":"click","x":1,"y":1,"button":9}]"#,
+        r#"[{"do":"key","key":"Left"},{"do":"click","x":-1,"y":1}]"#,
     ] {
         let stop = run(&mut desk, steps).unwrap_err();
         assert!(matches!(stop, DeskStop::Refused(_)), "{steps}: {stop:?}");
