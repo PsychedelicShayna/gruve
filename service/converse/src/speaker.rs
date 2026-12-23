@@ -185,6 +185,8 @@ impl Speaker {
     }
 
     fn close_if_lost(&mut self) {
+        // The conversation may have been too busy to look, while the sounds went on.
+        self.note_all_heard();
         let is_gone = self.open.as_ref().is_some_and(|open| !open.sound.is_open());
         let is_stalled = !self.awaited.is_empty() && self.moved_on.elapsed() >= STALL_LIMIT;
         if is_gone || is_stalled {
@@ -300,6 +302,27 @@ mod tests {
         };
         assert_eq!((cue, asked_by), (question, 2));
         assert!(timeout(CLOSE_AFTER, speaker.next()).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sounds_that_go_on_unwatched_are_no_stall() {
+        const SOUNDS: u64 = 30;
+        let (mut speaker, _) = begin();
+        for asked_by in 1..=SOUNDS {
+            speaker
+                .play(Cue::Say(State::Complete), 0, asked_by)
+                .unwrap();
+        }
+        sleep(STALL_LIMIT + CHECK_EVERY).await;
+        assert!((1..SOUNDS as usize).contains(&speaker.heard.len()));
+
+        speaker.play(Cue::Say(State::Yes), 0, SOUNDS + 1).unwrap();
+        for expected in 1..=SOUNDS + 1 {
+            let outcome = speaker.next().await;
+            assert!(
+                matches!(outcome, Outcome::Heard(HeardCue { asked_by, .. }) if asked_by == expected)
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
