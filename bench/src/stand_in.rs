@@ -208,7 +208,7 @@ impl StandIn {
                 Reply { status: 200, body: json!({"text": TRANSCRIPT}), at: done, sound: None }
             }
             ("xai", "POST", "/v1/tts") => {
-                let Some(text) = speech_text(line, body) else { return refuse(served, "no text to speak") };
+                let Some(text) = speech_text(line, body) else { return refuse(served, "no text to speak, or in another format than the stand-in has") };
                 let wait = profile::VOICE_WAIT_MS + profile::VOICE_WAIT_PER_CHARACTER_MS * text.chars().count() as f64;
                 Reply { status: 200, body: json!(null), at: now + Duration::from_secs_f64(wait / 1000.0),
                         sound: Some(profile::sound(&text)) }
@@ -223,8 +223,12 @@ fn refuse(at: Instant, why: &str) -> Reply {
     Reply { status: 400, body: json!({"error": why}), at, sound: None }
 }
 
+/// The text of a request for speech, in the only format the stand-in can answer with.
 fn speech_text(line: &str, body: &[u8]) -> Option<String> {
     let request: serde_json::Value = line.starts_with("POST /v1/tts ").then(|| serde_json::from_slice(body).ok())??;
+    if request.get("output_format")? != &json!({"codec": "wav", "sample_rate": profile::VOICE_RATE}) {
+        return None;
+    }
     Some(request.get("text")?.as_str()?.to_owned())
 }
 
