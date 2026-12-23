@@ -9,8 +9,8 @@ use std::time::Duration;
 use common::{begin, read_snapshot};
 use gruve_converse::Conversation;
 use gruve_events::{
-    CallId, Command, Envelope, Event, KeptWhy, Kind, Line, Outcome, Problem, PromptId, Purpose,
-    Report, Rest, State, Timer, Tool, UttId, WorkerId,
+    CallId, Command, Envelope, Event, KeptWhy, Line, Problem, PromptId, Purpose, Report, Rest,
+    State, Timer, Tool, UttId,
 };
 use gruve_journal::{Journal, Order};
 use tokio::time::advance;
@@ -205,36 +205,6 @@ async fn begin_turn() -> common::World {
 }
 
 #[tokio::test(start_paused = true)]
-async fn work_fails_at_once_while_there_are_no_workers() {
-    let mut world = begin_turn().await;
-    let delegate = Tool::Delegate {
-        task: "Find the opening hours.".to_owned(),
-        kind: Some(Kind::Scout),
-        steps: Vec::new(),
-        worker: None,
-        folder: None,
-        stop: false,
-    };
-    let asked = world.tell(call("second", delegate)).await;
-
-    let done = world
-        .wait_for(|event| matches!(event, Event::WorkerDone { .. }))
-        .await
-        .pop()
-        .unwrap();
-    assert_eq!(done.cause, Some(asked));
-    assert_eq!(
-        done.event,
-        Event::WorkerDone {
-            worker: WorkerId(1),
-            outcome: Outcome::Failed,
-            report: "There are no workers yet".to_owned(),
-            aloud: None,
-        }
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn words_are_shown_at_once_while_there_is_no_voice() {
     let mut world = begin_turn().await;
     let speak = Tool::Speak {
@@ -244,26 +214,10 @@ async fn words_are_shown_at_once_while_there_is_no_voice() {
     };
     let asked = world.tell(call("second", speak)).await;
 
-    let events = world
-        .wait_for(|event| {
-            matches!(
-                event,
-                Event::Notice {
-                    problem: Some(_),
-                    ..
-                }
-            )
-        })
-        .await;
-    let has_waited = events
-        .iter()
-        .any(|envelope| envelope.seq > asked && is_timer(&envelope.event));
-    assert!(!has_waited);
-    let Event::Notice { text, problem, .. } = &events.last().unwrap().event else {
-        unreachable!()
-    };
-    assert!(text.contains("It opens at noon."), "{text}");
-    assert_eq!(*problem, Some(Problem::Voice));
+    let are_words =
+        |event: &Event| matches!(event, Event::Notice { text, .. } if text == "It opens at noon.");
+    let shown = world.wait_for(are_words).await.pop().unwrap();
+    assert_eq!(shown.cause, Some(asked));
 }
 
 #[tokio::test(start_paused = true)]

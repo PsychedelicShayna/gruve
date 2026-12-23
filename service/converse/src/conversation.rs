@@ -276,3 +276,44 @@ impl Conversation {
         let _ = self.end.set(self.snapshot());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gruve_events::{Kind, UttId};
+
+    use super::*;
+
+    /// The machine does not ask for these yet. Once it does, it waits for the answer.
+    #[tokio::test]
+    async fn work_and_a_voice_fail_at_once_while_they_do_not_exist() {
+        let folder = tempfile::tempdir().unwrap();
+        let (state, runtime) = (folder.path().join("state"), folder.path().join("run"));
+        let journal = Journal::open(&state, &runtime).unwrap();
+        let (mut conversation, _handle) = Conversation::new(journal);
+        let asked_by = conversation.publish(Event::AgentAlive, None);
+
+        let (worker, speech) = (WorkerId(1), SpeechId(1));
+        let work = Effect::StartWorker {
+            worker,
+            kind: Kind::Scout,
+            task: "Find the opening hours.".to_owned(),
+            steps: Vec::new(),
+            folder: None,
+            order: UttId(1),
+        };
+        let speak = Effect::Speak {
+            speech,
+            text: "It opens at noon.".to_owned(),
+            fallback: false,
+            from: 0,
+        };
+        conversation.carry_out(work, &asked_by);
+        conversation.carry_out(speak, &asked_by);
+
+        let answers = [no_worker(worker), no_voice(speech)];
+        assert_eq!(
+            conversation.answers,
+            answers.map(|answer| (answer, asked_by.seq))
+        );
+    }
+}
