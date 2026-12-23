@@ -32,7 +32,7 @@ pub(crate) struct Worker {
     /// When it last finished everything.
     finished_ms: u64,
     /// It was sent in an earlier conversation.
-    is_from_before: bool,
+    pub(crate) is_from_before: bool,
     /// What it left for reading aloud.
     pub(crate) aloud: Option<String>,
 }

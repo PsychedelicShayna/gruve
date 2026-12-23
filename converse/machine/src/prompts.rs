@@ -82,7 +82,7 @@ impl Machine {
         let workers = self
             .workers
             .iter()
-            .filter(|worker| worker.is_running())
+            .filter(|worker| worker.is_running() && !worker.is_from_before)
             .map(|worker| worker.id)
             .collect();
         let held = self.held.clone();
