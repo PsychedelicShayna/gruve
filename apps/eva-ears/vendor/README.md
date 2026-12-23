@@ -2,7 +2,7 @@
 
 ## firered-vad 0.1.0
 
-The published crate from crates.io, with archive checksum `0a963daa77aba6312fa7eac999bfda8f953da04356bdcdd6adbea1c81f234c69`. Upstream: <https://github.com/uqio/firered-vad>.
+The published crate from crates.io, with archive checksum `0a963daa77aba6312fa7eac999bfda8f953da04356bdcdd6adbea1c81f234c69`. Upstream: <https://github.com/findit-studio/firered-vad>. The address in the crate's own `Cargo.toml` no longer works.
 
 **Licence:** MIT or Apache-2.0. The bundled FireRedVAD model files are Apache-2.0. The licence texts and `THIRD_PARTY_NOTICES.md` are in the crate's directory.
 
