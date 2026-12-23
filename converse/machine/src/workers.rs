@@ -26,6 +26,9 @@ pub(crate) struct Worker {
     /// The work it has not finished. A result names the job it answers, so a result that
     /// crosses with more work does not end that work.
     jobs: Vec<Job>,
+    /// The order behind its latest job. More work for it in a turn without an order goes on
+    /// with that.
+    last_order: Option<UttId>,
     /// When it last finished everything.
     finished_ms: u64,
     /// It was sent in an earlier conversation.
@@ -93,7 +96,8 @@ impl Machine {
     }
 
     /// Checks a delegated job and hands it out. Returns what the assistant is told, or what is
-    /// wrong with the job.
+    /// wrong with the job. `order` is the newest one. The work may belong to an earlier one, and
+    /// then nobody counts on it.
     fn hand_out(
         &mut self,
         order: UttId,
@@ -117,10 +121,9 @@ impl Machine {
             ));
         }
 
-        let job = Job {
-            seq: self.seq,
-            order: self.turn.find_certain_order(),
-        };
+        let seq = self.seq;
+        let certain = self.turn.find_certain_order();
+        let is_about_an_order = self.turn.has_an_order();
         let task = task.to_owned();
         let steps = steps.to_vec();
 
@@ -128,7 +131,20 @@ impl Machine {
             let Some(known) = self.find_worker(id) else {
                 return Err(format!("There is no worker {}.", worker_name(id)));
             };
-            known.jobs.push(job);
+            if known.is_from_before {
+                return Err(format!(
+                    "Worker {} belongs to the conversation before this one. Start a new worker.",
+                    worker_name(id)
+                ));
+            }
+            if is_about_an_order {
+                known.last_order = certain;
+            }
+            let order_of_job = known.last_order;
+            known.jobs.push(Job {
+                seq,
+                order: order_of_job,
+            });
             self.act(Effect::TellWorker {
                 worker: id,
                 task,
@@ -148,7 +164,11 @@ impl Machine {
             id,
             kind,
             line: String::new(),
-            jobs: vec![job],
+            jobs: vec![Job {
+                seq,
+                order: certain,
+            }],
+            last_order: certain,
             finished_ms: 0,
             is_from_before: false,
             aloud: None,

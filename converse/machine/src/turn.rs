@@ -110,17 +110,24 @@ impl Turn {
         })
     }
 
-    /// The order that work and questions of this moment surely belong to. While the newest order
-    /// waits for its own turn, they can just as well belong to the one before it.
+    /// The order that work and questions of this moment surely belong to: the only one that the
+    /// turn knows of. A second one, even if it still waits, makes both uncertain.
     pub(crate) fn find_certain_order(&self) -> Option<UttId> {
-        let newest = self.order.as_ref()?.utt;
-        let still_waits = self.prompts.iter().any(|prompted| {
-            prompted.order == Some(newest)
-                && prompted.accepted
-                && !prompted.is_taken_in
-                && !prompted.is_done
-        });
-        (!still_waits).then_some(newest)
+        let mut orders = self
+            .prompts
+            .iter()
+            .filter(|prompted| prompted.accepted && (prompted.is_taken_in || !prompted.is_done))
+            .filter_map(|prompted| prompted.order);
+        match (orders.next(), orders.next()) {
+            (Some(order), None) => Some(order),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn has_an_order(&self) -> bool {
+        self.prompts
+            .iter()
+            .any(|prompted| prompted.order.is_some() && (prompted.is_taken_in || !prompted.is_done))
     }
 
     pub(crate) fn note_answered(&mut self) {
@@ -240,7 +247,7 @@ impl Machine {
         self.turn.is_failure_heard = false;
         self.stop_awaiting_a_turn();
         for prompted in &mut self.turn.prompts {
-            prompted.is_taken_in = prompted.accepted;
+            prompted.is_taken_in = prompted.accepted && !prompted.is_done;
             prompted.is_answered &= prompted.is_done;
         }
         self.begin_with_waiting_order();
@@ -398,6 +405,8 @@ impl Machine {
             if let Some(utt) = order {
                 self.row("U27");
                 self.finish(utt);
+                // Nothing may be done any more in the name of an order that was stopped.
+                self.turn.order.take_if(|current| current.utt == utt);
             }
         } else {
             prompted.is_done = true;
@@ -409,8 +418,6 @@ impl Machine {
 
         self.clear_timer(Timer::First(prompt));
         if self.turn.agent == AgentState::Asked {
-                // Nothing may be done any more in the name of an order that was stopped.
-                self.turn.order.take_if(|current| current.utt == utt);
             self.look_for_another_turn();
         }
     }
