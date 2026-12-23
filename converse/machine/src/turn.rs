@@ -152,7 +152,7 @@ impl Machine {
     }
 
     /// Nothing that waits for the assistant can go. It is kept, not retried by itself.
-    pub(crate) fn give_up_waiting(&mut self, problem: Problem) {
+    pub(crate) fn give_up_waiting(&mut self, problem: Problem, what_happened: &str) {
         let mut is_anything_kept = self.keep_waiting_orders(problem);
         if self.turn.news_is_due {
             self.turn.news_is_due = false;
@@ -163,9 +163,9 @@ impl Machine {
         // "Try again" would send something older when nothing has failed now.
         let (what_follows, hint) = match is_anything_kept {
             true => ("Nothing was sent.", Some(TRY_AGAIN)),
-            false => ("It starts again with the next order.", None),
+            false => ("The next order tries again.", None),
         };
-        let text = format!("{} {what_follows}", describe(problem));
+        let text = format!("{what_happened} {what_follows}");
         self.complain(Cue::ErrorEngine, problem, text, hint);
     }
 
@@ -173,7 +173,7 @@ impl Machine {
         self.row("T3");
         self.clear_timer(Timer::Start);
         self.turn.agent = AgentState::Down;
-        self.give_up_waiting(problem);
+        self.give_up_waiting(problem, describe(problem));
     }
 
     // The turn

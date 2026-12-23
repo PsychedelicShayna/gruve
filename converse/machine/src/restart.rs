@@ -115,7 +115,8 @@ impl Machine {
 
         if self.turn.fresh_failed {
             self.turn.fresh_failed = false;
-            self.give_up_waiting(Problem::Agent);
+            let what_happened = "A fresh conversation could not be opened.";
+            self.give_up_waiting(Problem::Agent, what_happened);
         } else {
             self.turn.fresh_failed = true;
             self.wake_agent();
