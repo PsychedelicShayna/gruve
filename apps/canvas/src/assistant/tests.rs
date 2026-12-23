@@ -127,7 +127,7 @@ async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
     assistant.say(Utterance { text: "make this one red".into(), pointed });
     assert_eq!(
         actor.receive().await["message"],
-        "[canvas]\nThe person moved #1 `a` on `s` to [300,0].\nThe person points at #1 `a` on `s`.\n[/canvas]\n\
+        "[canvas]\nThe person moved #1 `a` on `s` to [300,0].\nThe person sees `s`.\nThe person points at #1 `a` on `s`.\n[/canvas]\n\
          The person says: make this one red"
     );
 }
@@ -139,7 +139,8 @@ async fn a_wrong_call_is_explained_to_the_assistant() {
     assistant.say(say("hello"));
     actor.receive().await;
     for (tool, arguments, problem) in [
-        ("canvas_paint", json!({"edits": [{"op": "remove", "id": "a"}]}), "nothing is open yet"),
+        ("canvas_paint", json!({"edits": [{"op": "remove", "id": "a"}]}), "names no surface"),
+        ("canvas_paint", json!({"surface": "x", "edits": [{"op": "remove", "id": "a"}]}), "no surface `x`"),
         ("canvas_paint", json!({}), "must be a list"),
         ("canvas_look", json!({"surface": "x"}), "no surface `x`"),
         ("other", json!({}), "no tool `other`"),
@@ -202,7 +203,7 @@ async fn two_paint_calls_in_one_answer_show_together() {
     actor.greet().await;
     assistant.say(say("draw"));
     actor.receive().await;
-    let more = r#"{"edits":[{"kind":"note","id":"b","text":"More"}]}"#;
+    let more = r#"{"surface":"s","edits":[{"kind":"note","id":"b","text":"More"}]}"#;
     let count = |stage: &Value| stage["shown"][0]["scene"]["nodes"].as_array().map_or(0, Vec::len);
     for (block, call, text, nodes) in [(0, "one", EDITS, 1), (1, "two", more, 2)] {
         actor.update(block, json!({"type": "toolcall_start", "block": {"id": call, "name": "canvas_paint"}})).await;
@@ -231,10 +232,14 @@ async fn words_mean_what_was_in_view_when_they_were_said() {
     assistant.say(say("remove number one"));
     hub.show(&["b".into()]).unwrap();
     actor.greet().await;
-    assert!(actor.receive().await["message"].as_str().unwrap().starts_with("[canvas]\nSurface `a`"));
-    let arguments = json!({"edits": [{"op": "remove", "id": "#1"}]});
-    actor.send(json!({"type": "host_tool_call", "id": "c", "toolName": "canvas_paint", "arguments": arguments})).await;
-    assert_eq!(actor.receive().await["isError"], false);
+    let message = actor.receive().await["message"].as_str().unwrap().to_owned();
+    assert!(message.starts_with("[canvas]\nSurface `a`") && message.contains("The person sees `a`."), "{message}");
+    let edits = json!([{"op": "remove", "id": "#1"}]);
+    for (arguments, refused) in [(json!({"edits": edits}), true), (json!({"surface": "a", "edits": edits}), false)] {
+        let call = json!({"type": "host_tool_call", "id": "c", "toolName": "canvas_paint", "arguments": arguments});
+        actor.send(call).await;
+        assert_eq!(actor.receive().await["isError"], refused);
+    }
     let left = |surface: &str| hub.stage().surface(surface).unwrap().things.len();
     assert_eq!((left("a"), left("b")), (0, 1));
     assert_eq!(hub.view(), ["b"]);
@@ -306,4 +311,23 @@ async fn a_failure_is_shown_and_a_lost_assistant_is_missed_only_when_needed() {
     assistant.say(say("are you there"));
     assert_eq!(see(&mut viewport, "problem").await["text"], "The assistant could not start: it is gone");
     assert_eq!(see(&mut viewport, "unsaid").await["text"], "are you there");
+}
+
+#[test]
+fn every_edit_gets_the_surface_it_is_for() {
+    let edits = [
+        json!({"op": "remove", "id": "a"}),
+        json!({"op": "set", "surface": "other", "id": "a"}),
+        json!({"op": "open", "surface": "new"}),
+        json!({"kind": "note", "text": "b"}),
+        json!({"op": "show", "surfaces": ["old"]}),
+        json!({"op": "tidy"}),
+        json!({"op": "close"}),
+    ];
+    let surfaces = |given| -> Vec<Value> {
+        addressed(given, &edits).map(|edit| edit.map_or(json!("refused"), |edit| edit["surface"].clone())).collect()
+    };
+    let rest = [json!("other"), json!("new"), json!("new"), Value::Null, json!("new"), Value::Null];
+    assert_eq!(surfaces(Some("old")), [&[json!("old")], &rest[..]].concat());
+    assert_eq!(surfaces(None), [&[json!("refused")], &rest[..]].concat());
 }

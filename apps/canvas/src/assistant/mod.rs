@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::hub::Hub;
+use crate::hub::{Hub, Written};
 use crate::modules;
 use draft::Draft;
 use instant::Action;
@@ -125,6 +125,8 @@ impl Mood {
 struct Writing {
     block: String,
     call: String,
+    /// When it was begun, from `Hub::begin`.
+    begun: u64,
     draft: Draft,
 }
 
@@ -232,7 +234,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     /// What happened on the canvas since the assistant last knew, and what the person has in view and points at.
     fn context(&self, view: &[String], pointed: &[Pointed]) -> String {
-        let mut news = self.hub.news(view, self.open > 0);
+        let mut news = self.hub.news(view);
         let stage = self.hub.picture();
         for Pointed { surface, id } in pointed {
             if let Some(surface) = stage.surface(surface)
@@ -263,7 +265,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if let Some((line, text)) = self.line.take() {
             self.hub.tell(json!({"type": "say", "line": line, "text": text, "done": true}));
         }
-        self.hub.draft(None);
+        self.hub.draft(vec![]);
     }
 
     fn check(&mut self, sent: anyhow::Result<()>) {
@@ -310,24 +312,22 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     let before = self.drafts.len();
                     self.drafts.retain(|writing| message(&writing.block) == message(&block) && writing.block != block);
                     if self.drafts.len() < before {
-                        self.hub.draft(Some(self.written()));
+                        self.hub.draft(self.written());
                     }
-                    self.drafts.push(Writing { block, call, draft: Draft::default() });
+                    self.drafts.push(Writing { block, call, begun: self.hub.begin(), draft: Draft::default() });
                 }
             }
             Event::CallGrows { block, delta } => {
                 let writing = self.drafts.iter_mut().find(|writing| writing.block == block);
                 if writing.is_some_and(|writing| writing.draft.push(&delta)) {
-                    self.hub.draft(Some(self.written()));
+                    self.hub.draft(self.written());
                 }
             }
             Event::Call { id, call, tool, arguments } => {
-                if tool == PAINT && !self.drafts.is_empty() {
-                    // Calls come in the order they were written, in case this one goes by another name now.
-                    let i = self.drafts.iter().position(|writing| writing.call == call).unwrap_or(0);
-                    self.drafts.remove(i);
-                }
-                let result = self.call(&tool, &arguments);
+                // Calls come in the order they were written, in case this one goes by another name now.
+                let i = self.drafts.iter().position(|writing| writing.call == call).unwrap_or(0);
+                let writing = (tool == PAINT && i < self.drafts.len()).then(|| self.drafts.remove(i));
+                let result = self.call(&tool, &arguments, writing.map(|writing| writing.begun));
                 self.feel(Mood::Thinking);
                 if let Some(neopi) = &mut self.neopi {
                     let sent = neopi.answer(id, result).await;
@@ -338,8 +338,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     }
 
     /// An answer can hold several paint calls, and none is carried out before all are written. So they show together.
-    fn written(&self) -> Vec<Value> {
-        self.drafts.iter().flat_map(|writing| writing.draft.edits()).cloned().collect()
+    fn written(&self) -> Vec<Written> {
+        let written = |Writing { begun, draft, .. }: &Writing| Written {
+            call: *begun,
+            // Up to the first edit that has no surface yet.
+            edits: addressed(draft.surface(), draft.edits()).map_while(Result::ok).collect(),
+        };
+        self.drafts.iter().map(written).collect()
     }
 
     fn answered(&mut self, problem: Option<String>) {
@@ -359,22 +364,46 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
-    fn call(&self, tool: &str, arguments: &Value) -> Result<String, String> {
+    /// `begun` is when a paint call was begun, if it was seen being written.
+    fn call(&self, tool: &str, arguments: &Value, begun: Option<u64>) -> Result<String, String> {
         match tool {
             PAINT => {
                 let edits = arguments["edits"].as_array().ok_or("`edits` must be a list of edits")?;
-                self.hub.paint(edits, self.written())
+                let edits = addressed(arguments["surface"].as_str(), edits).collect::<Result<_, _>>()?;
+                let call = begun.unwrap_or_else(|| self.hub.begin());
+                self.hub.paint(&Written { call, edits }, self.written())
             }
             LOOK => match arguments["surface"].as_str() {
                 Some(id) => {
                     let stage = self.hub.stage();
                     stage.surface(id).map(|s| s.describe()).ok_or_else(|| format!("there is no surface `{id}`"))
                 }
-                None => Ok(self.hub.look(!self.drafts.is_empty())),
+                None => Ok(self.hub.look()),
             },
             _ => Err(format!("there is no tool `{tool}`")),
         }
     }
+}
+
+/// The edits of a call, each with the surface it is for: the one it names, or the one opened before it in the call, or the
+/// one the call names. There is no other default. What is in view can change at any moment, so an edit that relied on it
+/// could reach the wrong surface, and nobody would notice.
+fn addressed(surface: Option<&str>, edits: &[Value]) -> impl Iterator<Item = Result<Value, String>> {
+    let mut meant = surface.map(Value::from);
+    edits.iter().enumerate().map(move |(i, edit)| {
+        let mut edit = edit.clone();
+        match edit["op"].as_str() {
+            // Closing deletes, so that has to name its surface itself.
+            Some("show" | "close") => {}
+            Some("open") => meant = edit.get("surface").filter(|id| id.is_string()).cloned(),
+            _ if !edit.is_object() || !edit["surface"].is_null() => {}
+            _ => {
+                let problem = || format!("Edit {} is wrong: it names no surface. Give the call the `surface` its edits are for. Nothing was changed.", i + 1);
+                edit["surface"] = meant.clone().ok_or_else(problem)?;
+            }
+        }
+        Ok(edit)
+    })
 }
 
 /// Never resolves without an assistant, so that `select!` keeps waiting for the person.
@@ -395,7 +424,10 @@ fn tools() -> [Tool; 2] {
             description: "Change the canvas. The person sees each edit as soon as you have written it.",
             parameters: json!({
                 "type": "object",
-                "properties": {"edits": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "description": "Edits, in order"}},
+                "properties": {
+                    "surface": {"type": "string", "description": "The surface these edits are for. Leave it out only if the first edit opens one"},
+                    "edits": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "description": "Edits, in order"},
+                },
                 "required": ["edits"],
             }),
         },
@@ -431,7 +463,7 @@ const CHARACTER: &str = r##"You are the voice of GRUVE Canvas. You talk with one
 - Use colour to mean something, such as one colour for each kind of thing.
 - Everything there belongs to the person. Remove or rewrite their things only when asked. They can undo any step.
 
-A message may begin with a [canvas] block. The canvas wrote it, not the person: it says what they changed, what is in view and what they point at. "This" and "here" mean what they point at.
+A message may begin with a [canvas] block. The canvas wrote it, not the person: it says what they changed, which surface they see and what they point at. Their words are about that surface. "This" and "here" mean what they point at.
 "##;
 
 #[cfg(test)]
