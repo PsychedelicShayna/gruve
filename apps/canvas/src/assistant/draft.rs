@@ -95,7 +95,7 @@ impl Draft {
         let same = self.edits.len() <= whole.len()
             && self.edits.iter().zip(whole).all(|(ours, theirs)| alike(ours, theirs))
             && self.surface().is_none_or(|id| arguments["surface"] == id);
-        Some(self.edits.len()).filter(|_| same)
+        same.then_some(self.edits.len())
     }
 
     /// The surface the call names for all its edits.
