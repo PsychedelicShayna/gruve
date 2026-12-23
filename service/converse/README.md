@@ -16,7 +16,8 @@ thinking = "…"    # off, minimal, low, medium, high, xhigh or max
 ```sh
 cd service/converse
 cargo build --release --locked
-target/release/gruve-converse on
+install -Dm755 target/release/gruve-converse ~/.local/bin/gruve-converse
+gruve-converse on
 ```
 
 It stays in that terminal. In another one:
@@ -45,7 +46,7 @@ Every part that does not exist answers at once and says so, so that nothing wait
 | Place | What |
 |---|---|
 | `~/.local/state/gruve/converse/starts/` | one folder per start: the orders, a log, and the assistant's conversation |
-| `$XDG_RUNTIME_DIR/gruve/` | the socket, a lock so that only one service runs, and an empty folder in which the assistant works |
+| `$XDG_RUNTIME_DIR/gruve/` | the socket, a lock so that only one service runs, what could not be saved yet, and an empty folder in which the assistant works |
 
 ## How it works
 
@@ -78,7 +79,7 @@ One JSON object per line in both directions.
 - With `"after":41`, the snapshot is followed by the events since number 41. It already contains what they changed. If one of them is no longer among the last 256, only the snapshot comes.
 - After `subscribe`, a connection only receives. Send orders over another one.
 - Whoever falls more than 256 events behind receives a new snapshot in place of what is missing.
-- A client can send what a person does: `typed`, `user` and `kept.chosen`. The command `off` closes the ear and nothing else.
+- A client can send what a person does: `typed`, `user` and `kept.chosen`. The event `user` with the command `off` is what the person says to close the ear; the service goes on. The command line's `off` sends `end` instead.
 
 If the disk is full, orders go on and a notice says that they are not saved.
 

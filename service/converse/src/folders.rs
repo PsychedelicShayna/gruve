@@ -1,7 +1,8 @@
 //! Where a conversation keeps its files.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
@@ -9,6 +10,17 @@ use anyhow::Context;
 
 /// GRUVE's settings are still in the folder that dictation had before it became part of GRUVE.
 const SETTINGS: &str = "bnuuy-stt/config.toml";
+/// Below the runtime folder, with one folder per start.
+const UNDECIDED: &str = "converse";
+
+/// Where one start of the service keeps its own things. Two starts must never share a place,
+/// because both have an order 1.
+#[derive(Clone, Debug)]
+pub struct Start {
+    pub disk: PathBuf,
+    /// In memory, for speech that is not yet known to be meant for the assistant.
+    pub undecided: PathBuf,
+}
 
 #[derive(Clone, Debug)]
 pub struct Folders {
@@ -48,7 +60,7 @@ impl Folders {
 
     pub fn create(&self) -> anyhow::Result<()> {
         make_private_folder(&self.starts())?;
-        make_private_folder(&self.runtime)?;
+        make_private_folder(&self.runtime.join(UNDECIDED))?;
         make_private_folder(&self.empty())
     }
 
@@ -61,11 +73,6 @@ impl Folders {
         self.runtime.join("converse.lock")
     }
 
-    /// For speech that is not yet known to be meant for the assistant.
-    pub fn undecided(&self) -> PathBuf {
-        self.runtime.join("converse")
-    }
-
     /// The assistant works here, so that no project's settings apply to it.
     pub fn empty(&self) -> PathBuf {
         self.runtime.join("converse-empty")
@@ -75,22 +82,69 @@ impl Folders {
         self.state.join("starts")
     }
 
-    /// The folders of earlier starts, oldest first.
-    pub fn find_earlier_starts(&self) -> io::Result<Vec<PathBuf>> {
-        let entries = fs::read_dir(self.starts())?;
-        let mut starts: Vec<_> = entries
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<io::Result<_>>()?;
-        starts.sort();
-        Ok(starts)
+    fn find_start(&self, name: &OsStr) -> Start {
+        Start {
+            disk: self.starts().join(name),
+            undecided: self.runtime.join(UNDECIDED).join(name),
+        }
+    }
+
+    pub fn find_earlier_starts(&self) -> io::Result<Vec<Start>> {
+        fs::read_dir(self.starts())?
+            .map(|entry| Ok(self.find_start(&entry?.file_name())))
+            .collect()
     }
 
     /// Temporary: the numbers of orders begin at 1 with every start, so each start needs a
     /// folder of its own. This ends when the machine can restore itself.
-    pub fn begin_start(&self) -> anyhow::Result<PathBuf> {
-        let now = jiff::Timestamp::now().strftime("%Y-%m-%dT%H-%M-%S.%3f");
-        let start = self.starts().join(now.to_string());
-        make_private_folder(&start)?;
-        Ok(start)
+    pub fn begin_start(&self) -> anyhow::Result<Start> {
+        let now = jiff::Timestamp::now().strftime("%Y-%m-%dT%H-%M-%S");
+        let mut name = now.to_string();
+        // The clock may have been set back, so a name can be taken.
+        for number in 2.. {
+            let start = self.find_start(name.as_ref());
+            match DirBuilder::new().mode(0o700).create(&start.disk) {
+                Ok(()) => return Ok(start),
+                Err(why) if why.kind() == ErrorKind::AlreadyExists => {}
+                Err(why) => {
+                    return Err(why).with_context(|| format!("creating {}", start.disk.display()));
+                }
+            }
+            name = format!("{now}-{number}");
+        }
+        unreachable!("there is always another number")
+    }
+}
+
+#[cfg(test)]
+impl Folders {
+    /// Everything below one temporary folder.
+    pub fn below(folder: &Path) -> Folders {
+        let folders = Folders {
+            settings: folder.join("config.toml"),
+            state: folder.join("state"),
+            runtime: folder.join("run"),
+        };
+        folders.create().unwrap();
+        folders
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_starts_never_share_a_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let folders = Folders::below(folder.path());
+        // Within the same second, as after a clock was set back.
+        let starts: Vec<_> = (0..3).map(|_| folders.begin_start().unwrap()).collect();
+        for (place, start) in starts.iter().enumerate() {
+            for other in &starts[place + 1..] {
+                assert_ne!(start.disk, other.disk);
+                assert_ne!(start.undecided, other.undecided);
+            }
+        }
     }
 }

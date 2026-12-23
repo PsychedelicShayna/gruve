@@ -122,6 +122,17 @@ fn only_one_service_runs() {
 }
 
 #[test]
+fn a_file_in_the_place_of_the_socket_is_left_alone() {
+    let home = Home::with_settings();
+    let place = home.folder.path().join("run/gruve/converse.sock");
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    fs::write(&place, "mine").unwrap();
+    let why = home.complaint(&["on"]);
+    assert!(why.contains("not a socket"), "{why}");
+    assert_eq!(fs::read(&place).unwrap(), b"mine");
+}
+
+#[test]
 fn an_order_that_fails_is_kept_even_after_a_restart() {
     let home = Home::with_settings();
     let service = home.switch_on();
@@ -147,8 +158,11 @@ fn a_kept_order_can_be_given_up() {
     let service = home.switch_on();
     home.read(&["say", "Is the library open?"]);
     home.read(&["kept", "drop", "1"]);
-    let kept = home.read(&["kept"]);
-    assert!(kept.contains("Nothing is kept."), "{kept}");
+    assert_eq!(home.read(&["kept"]), "Nothing is kept.\n");
+    for choice in ["drop", "send"] {
+        let why = home.complaint(&["kept", choice, "1"]);
+        assert!(why.contains("order 1"), "{why}");
+    }
     home.read(&["off"]);
     service.wait();
 }

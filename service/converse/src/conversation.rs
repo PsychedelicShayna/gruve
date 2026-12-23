@@ -101,6 +101,7 @@ pub struct Conversation {
     answers: VecDeque<(Event, u64)>,
     /// The person knows that what they last asked for is not on disk.
     is_disk_problem_told: bool,
+    is_turn_open: bool,
     /// Not carried out before this start. They can only be listed.
     earlier: Vec<EarlierOrder>,
 }
@@ -131,6 +132,7 @@ impl Conversation {
             end,
             answers: VecDeque::new(),
             is_disk_problem_told: false,
+            is_turn_open: false,
             earlier,
         };
         (conversation, handle)
@@ -248,7 +250,10 @@ impl Conversation {
 
             Effect::Cue { cue, trim_db } => self.play(cue, trim_db, cause),
 
-            Effect::StartAgent => self.agent.start(cause),
+            Effect::StartAgent => {
+                self.is_turn_open = false;
+                self.agent.start(cause);
+            }
             Effect::Prompt { prompt, body } => match write_prompt(&body) {
                 Ok((message, delivery)) => self.agent.send(Errand::Prompt {
                     prompt,
@@ -262,7 +267,11 @@ impl Conversation {
                     self.answer(Event::PromptRefused { prompt, problem }, cause);
                 }
             },
-            Effect::StopAgent => self.agent.send(Errand::Stop),
+            Effect::StopAgent => {
+                // Its end is not heard any more.
+                self.is_turn_open = false;
+                self.agent.send(Errand::Stop);
+            }
             Effect::AbortRetry => self.agent.send(Errand::AbortRetry),
             Effect::ProbeAgent => self.agent.send(Errand::Probe { cause }),
             Effect::NewSession => self.agent.send(Errand::NewSession { cause }),
@@ -291,6 +300,11 @@ impl Conversation {
     }
 
     fn take_one(&mut self, event: Event, cause: Option<u64>) -> u64 {
+        match event {
+            Event::TurnStarted => self.is_turn_open = true,
+            Event::TurnEnded { .. } | Event::AgentDown { .. } => self.is_turn_open = false,
+            _ => {}
+        }
         let envelope = self.publish(event, cause);
         let effects = self.machine.step(&envelope);
         // Only "stop" lets go of the desk, and it also silences what plays or waits.
@@ -341,6 +355,7 @@ impl Conversation {
             Input::Status { status } => {
                 let _ = status.send(Status {
                     snapshot: self.snapshot(),
+                    is_turn_open: self.is_turn_open,
                     is_disk_failing: self.is_disk_problem_told,
                     earlier: self.earlier.clone(),
                 });

@@ -45,18 +45,22 @@ fn read(path: &Path) -> anyhow::Result<Settings> {
 /// The settings with which a conversation can begin, or everything that is still missing.
 pub fn load(path: &Path) -> anyhow::Result<Model> {
     let settings = read(path)?;
+    let is_chosen = |choice: &String| !choice.trim().is_empty();
+    let name = settings.model.filter(is_chosen);
+    let thinking = settings.thinking.filter(is_chosen);
+
     let mut missing = Vec::new();
     if !settings.enabled {
         missing.push("enabled = true");
     }
-    if settings.model.is_none() {
+    if name.is_none() {
         missing.push("model = \"…\"       # which model directs, as NeoPi names it");
     }
-    if settings.thinking.is_none() {
+    if thinking.is_none() {
         missing.push("thinking = \"…\"    # how much it thinks, such as \"low\" or \"high\"");
     }
 
-    match (settings.model, settings.thinking) {
+    match (name, thinking) {
         (Some(name), Some(thinking)) if missing.is_empty() => Ok(Model { name, thinking }),
         _ => bail!(
             "Conversations are not set up yet. In {}, under [converse], this is missing:\n\n    {}\n",
@@ -96,6 +100,13 @@ mod tests {
         assert!(why.contains("thinking = "), "{why}");
         assert!(!why.contains("model = "), "{why}");
         assert!(!why.contains("enabled"), "{why}");
+    }
+
+    #[test]
+    fn an_empty_choice_is_none() {
+        let why = complaint("[converse]\nenabled = true\nmodel = \"\"\nthinking = \" \"\n");
+        assert!(why.contains("model = "), "{why}");
+        assert!(why.contains("thinking = "), "{why}");
     }
 
     #[test]

@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use gruve_events::{Event, Line, Subscribe};
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::net::sockopt::socket_peercred;
+use rustix::process::{PidfdFlags, pidfd_open};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -94,10 +97,12 @@ impl Client {
         self.ask(&json!({"status": true}), "status")
     }
 
-    /// Ends the conversation, and returns once it has ended.
+    /// Ends the service, and returns once its process is gone. Another one can start then.
     pub fn end(&mut self) -> anyhow::Result<()> {
+        let service = socket_peercred(self.input.get_ref())?.pid;
+        let service = pidfd_open(service, PidfdFlags::empty())?;
         self.write(&json!({"end": true}))?;
-        while let Next::Line(_) = self.read(None)? {}
+        while poll(&mut [PollFd::new(&service, PollFlags::IN)], None)? == 0 {}
         Ok(())
     }
 

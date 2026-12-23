@@ -1,18 +1,16 @@
 //! The command `gruve-converse`.
 
-use std::io::{ErrorKind, Write, stdout};
+use std::io::{ErrorKind, Write, stderr, stdout};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::bail;
 use clap::{Parser, Subcommand};
-use gruve_converse::{
-    Client, EarlierOrder, Folders, Next, Status, Story, read_line, run, wait_until_gone,
-};
+use gruve_converse::{Client, EarlierOrder, Folders, Next, Status, Story, read_line, run};
 use gruve_events::{Command, Event, KeptWhy, Problem, UttId};
 use jiff::tz::TimeZone;
 
-/// Longer than any sound lasts. After this much silence, an order that is over is really over.
+/// Longer than any sound lasts. After this much silence, everything has been heard.
 const QUIET: Duration = Duration::from_secs(2);
 
 /// Talk with an assistant that answers in short sounds. So far you type, and read what each
@@ -122,7 +120,7 @@ fn describe_kept(status: &Status) -> String {
         text.extend(status.earlier.iter().map(describe_earlier));
     }
     match text.is_empty() {
-        true => "Nothing is kept. Every order was carried out.\n".to_owned(),
+        true => "Nothing is kept.\n".to_owned(),
         false => text,
     }
 }
@@ -131,13 +129,12 @@ fn describe_status(status: &Status) -> String {
     let snapshot = &status.snapshot;
     let mut lines = vec!["Conversations are on. The microphone is not used yet.".to_owned()];
 
-    if let Some(held) = &snapshot.held {
-        lines.push(format!("The assistant waits for you: {}", held.note));
-    } else if snapshot.run_open || !snapshot.utterances.is_empty() {
-        lines.push("The assistant is busy.".to_owned());
-    } else {
-        lines.push("Nothing is going on.".to_owned());
-    }
+    let now = match &snapshot.held {
+        _ if !status.is_at_rest() => "The assistant is busy.".to_owned(),
+        Some(held) => format!("The assistant waits for you: {}", held.note),
+        None => "Nothing is going on.".to_owned(),
+    };
+    lines.push(now);
     if let Some(problem) = snapshot.last_bad {
         lines.push(format!("The last error: {}.", describe_problem(problem)));
     }
@@ -153,17 +150,19 @@ fn describe_status(status: &Status) -> String {
     lines.join("\n") + "\n"
 }
 
-/// Prints what happens until the story is over.
-fn tell_story(client: &mut Client, after: u64, mut story: Story) -> anyhow::Result<()> {
-    client.subscribe(Some(after))?;
+/// Prints what happens after the event with that number, until nothing more does.
+fn tell_story(folders: &Folders, asking: &mut Client, seq: u64) -> anyhow::Result<Story> {
+    let mut story = Story::begun_by(seq);
+    let mut following = Client::connect(&folders.socket())?;
+    following.subscribe(Some(seq - 1))?;
     loop {
-        match client.read(Some(QUIET))? {
+        match following.read(Some(QUIET))? {
             Next::Line(line) => {
                 if let Some(words) = story.follow(&read_line(&line)?) {
                     writeln!(stdout(), "{words}")?;
                 }
             }
-            Next::Quiet if story.is_over() => break,
+            Next::Quiet if asking.ask_status()?.is_at_rest() => break,
             Next::Quiet => {}
             Next::Ended => bail!("Conversations were switched off."),
         }
@@ -171,21 +170,30 @@ fn tell_story(client: &mut Client, after: u64, mut story: Story) -> anyhow::Resu
     if let Some(words) = story.find_last_words() {
         writeln!(stdout(), "{words}")?;
     }
-    Ok(())
+    Ok(story)
 }
 
-fn say(client: &mut Client, text: String) -> anyhow::Result<()> {
+fn say(folders: &Folders, client: &mut Client, text: String) -> anyhow::Result<()> {
     if text.trim().is_empty() {
         bail!("There is nothing to say.");
     }
     let seq = client.tell(Event::Typed { text })?;
-    tell_story(client, seq - 1, Story::of_typed(seq))
+    tell_story(folders, client, seq)?;
+    Ok(())
 }
 
-fn choose_kept(client: &mut Client, number: u64, send: bool) -> anyhow::Result<()> {
+fn choose_kept(
+    folders: &Folders,
+    client: &mut Client,
+    number: u64,
+    send: bool,
+) -> anyhow::Result<()> {
     let utt = UttId(number);
     let seq = client.tell(Event::KeptChosen { utt, send })?;
-    tell_story(client, seq - 1, Story::of_kept(utt))
+    if tell_story(folders, client, seq)?.is_about_nothing() {
+        bail!("Nothing was done with order {number}.");
+    }
+    Ok(())
 }
 
 fn print_events(client: &mut Client, after: Option<u64>) -> anyhow::Result<()> {
@@ -212,21 +220,20 @@ fn act(action: Action) -> anyhow::Result<()> {
         Action::On => unreachable!("handled above"),
         Action::Off => {
             client.end()?;
-            wait_until_gone(&folders)?;
-            println!("Conversations are off.");
+            writeln!(stdout(), "Conversations are off.")?;
         }
         Action::Stop => {
             let command = Command::Stop;
             client.tell(Event::User { command })?;
-            println!("Stopped.");
+            writeln!(stdout(), "Stopped.")?;
         }
-        Action::Status => print!("{}", describe_status(&client.ask_status()?)),
-        Action::Say { text } => say(&mut client, text.join(" "))?,
+        Action::Status => write!(stdout(), "{}", describe_status(&client.ask_status()?))?,
+        Action::Say { text } => say(&folders, &mut client, text.join(" "))?,
         Action::Events { after } => print_events(&mut client, after)?,
         Action::Kept { action } => match action.unwrap_or(KeptAction::List) {
-            KeptAction::List => print!("{}", describe_kept(&client.ask_status()?)),
-            KeptAction::Send { number } => choose_kept(&mut client, number, true)?,
-            KeptAction::Drop { number } => choose_kept(&mut client, number, false)?,
+            KeptAction::List => write!(stdout(), "{}", describe_kept(&client.ask_status()?))?,
+            KeptAction::Send { number } => choose_kept(&folders, &mut client, number, true)?,
+            KeptAction::Drop { number } => choose_kept(&folders, &mut client, number, false)?,
         },
     }
     Ok(())
@@ -238,7 +245,7 @@ fn main() -> ExitCode {
         // Whoever read the output has seen enough, for example `head`.
         Err(why) if is_closed_pipe(&why) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("{why:#}");
+            let _ = writeln!(stderr(), "{why:#}");
             ExitCode::FAILURE
         }
     }
