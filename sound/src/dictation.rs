@@ -39,11 +39,6 @@ impl Status {
         self.pipeline.starts_with("processing")
     }
 
-    /// The last step was a command, such as an edit in Vim, that takes the place of delivery.
-    fn is_acting(&self) -> bool {
-        self.is_cleaning_up() && self.pipeline.ends_with(".action")
-    }
-
     fn has_text_failure(&self) -> bool {
         // The next dictation clears the error but leaves the pipeline at "error".
         self.pipeline == "error" && self.error.is_some()
@@ -66,7 +61,9 @@ impl Status {
         let (Some(why), Some(last_why)) = (&self.error, &last.error) else {
             return false;
         };
-        // An engine that failed often exits as well, or the wait for it ends without a word.
+        // An engine that failed often exits as well, or the wait for it ends without a word. If
+        // the rest of a broken recording cannot be recognised either, that looks the same as a
+        // refused start.
         let is_aftermath = why.is_empty() || why.starts_with("engine");
         let text_has_moved = self.pipeline != last.pipeline;
         both_failed && why != last_why && !is_aftermath && !text_has_moved
@@ -82,8 +79,8 @@ struct Dictation {
     last: Status,
     /// Recording is over and recognition has begun.
     is_recognising: bool,
-    /// The service repeats a failure when it winds up. Once is enough to hear.
-    failure_was_told: bool,
+    /// The message of the last failure that was heard. The service repeats it when it winds up.
+    told_failure: Option<String>,
 }
 
 impl Dictation {
@@ -94,28 +91,31 @@ impl Dictation {
         let is_recognising = status.state == "transcribing";
         // After a failed recording the service delivers what it has, and then repeats the error.
         let is_recovering = status.state == "delivering" && status.error.is_some();
-        let failure_was_told =
-            status.state == "error" || status.has_text_failure() || is_recovering;
+        let has_failed = status.state == "error" || status.has_text_failure() || is_recovering;
+        let told_failure = status.error.clone().filter(|_| has_failed);
         Dictation {
             last: status,
             is_recognising,
-            failure_was_told,
+            told_failure,
         }
     }
 
     fn follow_text(&mut self, now: &Status) -> Vec<Cue> {
-        let text_has_failed = now.has_text_failure()
-            && (self.last.pipeline != "error"
-                || self.last.error.is_none() && now.state == self.last.state);
-        if text_has_failed {
-            self.failure_was_told = true;
+        let is_first_failure = self.last.pipeline != "error";
+        // Without a change of the state, or it is the recording that failed.
+        let is_failure_after_cleared_one =
+            self.last.error.is_none() && now.state == self.last.state;
+        if now.has_text_failure() && (is_first_failure || is_failure_after_cleared_one) {
+            self.told_failure = now.error.clone();
             let is_recognition = now
                 .error
                 .as_ref()
                 .is_some_and(|why| why.starts_with("speech:"));
             let cue = if is_recognition {
                 Cue::ErrorTranscribe
-            } else if self.last.is_acting() {
+            } else if self.last.is_cleaning_up() {
+                // Ordinary clean-up falls back to the raw text. Only a command, such as an edit
+                // in Vim, is given up.
                 Cue::ErrorAction
             } else {
                 Cue::ErrorSend
@@ -146,7 +146,7 @@ impl Dictation {
             // Both, because a start can fail before the service says that it is starting.
             "idle" | "starting" => {
                 self.is_recognising = false;
-                self.failure_was_told = false;
+                self.told_failure = None;
                 (now.state == "starting").then_some(Signal::GetReady)
             }
             "recording" | "connected" if !self.last.is_recording() => {
@@ -156,8 +156,8 @@ impl Dictation {
                 self.is_recognising = true;
                 Some(Signal::Play(Cue::Transcribing))
             }
-            "error" if !self.failure_was_told => {
-                self.failure_was_told = true;
+            "error" if now.error.is_none() || now.error != self.told_failure => {
+                self.told_failure = now.error.clone();
                 let cue = if self.is_recognising {
                     Cue::ErrorTranscribe
                 } else {

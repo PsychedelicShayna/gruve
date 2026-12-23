@@ -120,7 +120,7 @@ fn raw_text_after_a_failed_clean_up_is_heard_as_such() {
 #[test]
 fn each_failure_is_heard_once_and_says_where_it_happened() {
     let failed = Some("example failure");
-    let cases: [(&str, &[Step], &[Cue]); 6] = [
+    let cases: [(&str, &[Step], &[Cue]); 9] = [
         (
             "the engine does not start",
             &[IDLE, ("starting", "idle", None), ("error", "idle", failed)],
@@ -174,6 +174,36 @@ fn each_failure_is_heard_once_and_says_where_it_happened() {
                 ("error", "error", failed),
             ],
             &[Cue::ErrorAction],
+        ),
+        (
+            "a step before the command fails, so the command is given up",
+            &[
+                ("delivering", "processing 10-tidy", None),
+                ("delivering", "error", failed),
+                ("error", "error", failed),
+            ],
+            &[Cue::ErrorAction],
+        ),
+        (
+            "one phrase does not arrive, the next does, then the engine fails",
+            &[
+                ("recording", "delivering", None),
+                ("recording", "error", failed),
+                ("recording", "delivering", failed),
+                ("recording", "idle", None),
+                ("error", "idle", Some("connection closed")),
+            ],
+            &[Cue::ErrorSend, Cue::Sent, Cue::ErrorEngine],
+        ),
+        (
+            "one phrase does not arrive, then the rest cannot be recognised",
+            &[
+                ("recording", "delivering", None),
+                ("recording", "error", failed),
+                ("transcribing", "error", failed),
+                ("error", "error", Some("no answer")),
+            ],
+            &[Cue::ErrorSend, Cue::Transcribing, Cue::ErrorTranscribe],
         ),
     ];
     for (name, steps, expected) in cases {
@@ -330,6 +360,8 @@ fn an_unexpected_line_is_reported_without_its_content() {
     let listener = UnixListener::bind(&socket).unwrap();
     thread::spawn(move || {
         let (mut connection, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        BufReader::new(&connection).read_line(&mut request).unwrap();
         writeln!(connection, "{{\"text\": \"an invented secret\"}}").unwrap();
     });
 
