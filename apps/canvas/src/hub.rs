@@ -76,6 +76,8 @@ struct Drag {
     hand: Hand,
     /// Each step starts from here again, so that many small ones end where a big one does.
     from: Stage,
+    /// Its thing had been moved by hand before.
+    again: bool,
 }
 
 /// A call that the assistant writes, as far as it is known. Every edit names its surface.
@@ -439,7 +441,9 @@ impl Hub {
             let _ = self.publish(&mut state);
         }
         state.hand = Some(hand.clone());
-        let from = goes_on.map_or_else(|| state.stage.clone(), |drag| drag.from);
+        let held = (surface.to_owned(), id.to_owned());
+        let (from, again) =
+            goes_on.map_or_else(|| (state.stage.clone(), state.held.contains(&held)), |drag| (drag.from, drag.again));
         let edits = from.surface(surface).ok_or_else(|| "that surface is gone".to_owned()).map(|target| {
             let mut edits = target.module().gesture(target, id, gesture);
             edits.iter_mut().for_each(|edit| edit["surface"] = json!(surface));
@@ -451,14 +455,15 @@ impl Hub {
                 let applied = from.apply_after(&state.names, &edits)?;
                 state.names.keep(&applied);
                 state.stage = applied.stage;
-                let held = (surface.to_owned(), id.to_owned());
-                if !state.held.contains(&held) {
+                // Put back to where it was, it has not been moved, whatever moves around it later.
+                state.held.retain(|other| again || *other != held);
+                if !state.held.contains(&held) && !state.stage.looks_like(&from) {
                     state.held.push(held);
                 }
             }
             Ok(())
         });
-        state.dragging = Some(Drag { hand: hand.clone(), from });
+        state.dragging = Some(Drag { hand: hand.clone(), from, again });
         if !live {
             state.let_go();
             state.hand = None;
@@ -629,6 +634,33 @@ mod tests {
             hub.gesture(&Hand::default(), "s", id, Gesture::Move([x, past]), false).unwrap();
             let news = news(&hub).join(" ");
             assert!(news.contains(&format!("`{id}` on")) && !news.contains(&format!("`{other}` on")), "{news}");
+        }
+    }
+
+    #[test]
+    fn a_task_that_was_only_touched_did_not_move() {
+        let hub = Hub::open(None).unwrap();
+        let task = |id: &str| json!({"kind": "task", "id": id, "title": id, "column": "todo"});
+        let column = json!({"kind": "column", "id": "todo", "title": "To do"});
+        let open = json!({"op": "open", "surface": "s", "module": "kanban"});
+        hub.edit(&[open, column, task("a"), task("b"), task("c")]).unwrap();
+        news(&hub);
+        let at = |id: &str| hub.stage().surface("s").unwrap().thing(id).unwrap().pos.unwrap();
+        let ([x, first], [_, second]) = (at("a"), at("b"));
+        let drag = |id: &str, steps: &[f32]| {
+            let hand = Hand::default();
+            for (i, y) in steps.iter().enumerate() {
+                hub.gesture(&hand, "s", id, Gesture::Move([x, *y]), i + 1 < steps.len()).unwrap();
+            }
+        };
+        // It goes over another one on the way and comes back, or never leaves its place.
+        for steps in [&[first - 9.0, second][..], &[second + 15.0]] {
+            drag("b", steps);
+            drag("a", &[second + 9.0]);
+            let told = news(&hub).join(" ");
+            assert!(told.contains("`a` on") && !told.contains("`b` on"), "{told}");
+            drag("a", &[first - 9.0]);
+            news(&hub);
         }
     }
 
