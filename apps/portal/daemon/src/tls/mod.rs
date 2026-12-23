@@ -232,3 +232,5 @@ mod tests;
 
 mod registration;
 pub use registration::{Enrollment, InputRoute, Registration};
+
+pub mod input;

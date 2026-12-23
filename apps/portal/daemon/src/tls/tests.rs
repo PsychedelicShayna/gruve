@@ -439,3 +439,5 @@ fn registration_reconciles_lost_receipts_and_reports_storage_failures() {
         });
     }
 }
+
+mod input_connection;
