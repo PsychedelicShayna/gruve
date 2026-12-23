@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 dbus = "0.9.12"
 gruve-events = { path = "../../core/events" }
-pipewire = { version = "0.10.1", features = ["v0_3_50"] }
+pipewire = "0.10.1"
 rustix = { version = "1.1", features = ["event"] }
 
 [dev-dependencies]
