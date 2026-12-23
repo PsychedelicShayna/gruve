@@ -119,12 +119,12 @@ class Actor {
         shapes.push({ shape, alpha: e });
       });
       if (t < 1) for (const old of from.shapes.slice(node.shapes.length)) shapes.push({ shape: old.shape, alpha: old.alpha * (1 - e) });
-      return { at: lerpAll(from.at, node.at, e), alpha: lerp(from.alpha, 1, e), scale: lerp(from.scale, 1, e), drawn: lerp(from.drawn, 1, e), shapes };
+      return { at: lerpAll(from.at, node.at, e), spot: node.spot && lerpAll(from.spot, node.spot, e), alpha: lerp(from.alpha, 1, e), scale: lerp(from.scale, 1, e), drawn: lerp(from.drawn, 1, e), shapes };
     }
     const axis = { reach: 0, rise: 1 }[node.enter];
     const shapes = node.shapes.map(shape => ({ shape: axis === undefined || t === 1 ? shape : grown(shape, glide(t), axis), alpha: 1 }));
     const pop = node.enter === 'pop';
-    return { at: node.at, alpha: clamp(t * 2.5, 0, 1), scale: pop ? lerp(0.8, 1, overshoot(t)) : 1, drawn: node.enter === 'draw' ? glide(t) : 1, shapes };
+    return { at: node.at, spot: node.spot, alpha: clamp(t * 2.5, 0, 1), scale: pop ? lerp(0.8, 1, overshoot(t)) : 1, drawn: node.enter === 'draw' ? glide(t) : 1, shapes };
   }
 }
 

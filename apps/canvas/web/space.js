@@ -121,6 +121,9 @@ function solid({ form, size, axis, detail }) {
   return mesh.done();
 }
 
+/** Points on a straight line. A rod grows along them. */
+const straight = (a, b) => Array.from({ length: 17 }, (_, i) => a.map((v, k) => lerp(v, b[k], i / 16)));
+
 /** A smooth course through the points, close enough together to look round. */
 function smooth(points, closed) {
   if (points.length < 3) return points;
@@ -149,14 +152,21 @@ function tube({ points, thick, closed, heads }) {
     return unit(add(b, a, -1));
   };
   // An arrow's rod ends inside its head.
-  const rod = course.map(p => [...p]);
+  let rod = course.map(p => [...p]);
   if (heads[0]) rod[0] = add(rod[0], way(0), long * 0.8);
   if (heads[1]) rod[rod.length - 1] = add(rod.at(-1), way(rod.length - 1), -long * 0.8);
+  const single = rod.length === 2;
+  if (single) rod = straight(...rod);
+  // One with few pieces can afford to be rounder.
+  const sides = rod.length > 100 ? 14 : 28;
   // The frame is carried along the course, so that the tube does not twist.
-  let [u] = around(way(0));
+  let d = way(0), [u] = around(d);
   const frames = rod.map((p, i) => {
-    const d = way(i);
-    u = unit(add(u, d, -dot(u, d)));
+    // Where the course turns back on itself, it has no direction of its own.
+    const next = way(single ? 0 : i);
+    if (Math.hypot(...next) > 0.5) d = next;
+    const square = add(u, d, -dot(u, d));
+    u = Math.hypot(...square) > 1e-6 ? unit(square) : around(d)[0];
     return [p, u, cross(d, u), d];
   });
   const cone = (tip, d) => {
@@ -173,20 +183,26 @@ function tube({ points, thick, closed, heads }) {
   const cap = (at, side) => {
     if (closed) return;
     const [p, a, b, d] = frames.at(at);
-    mesh.sheet(4, 14, (v, t) => {
+    mesh.sheet(4, sides, (v, t) => {
       const lift = (v * Math.PI) / 2, angle = t * 2 * Math.PI * side;
       const n = add(add(d.map(c => c * side * Math.cos(lift)), a, Math.sin(lift) * Math.cos(angle)), b, Math.sin(lift) * Math.sin(angle));
       return [add(p, n, r), n];
     });
   };
   if (!heads[0]) cap(0, -1); else cone(course[0], way(0).map(c => -c));
-  mesh.sheet(frames.length - 1, 14, (_v, t, i) => {
+  const before = mesh.triangles.length;
+  mesh.sheet(frames.length - 1, sides, (_v, t, i) => {
     const [p, a, b] = frames[i], angle = t * 2 * Math.PI;
     const n = add(a.map(c => c * Math.cos(angle)), b, Math.sin(angle));
     return [add(p, n, r), n];
   });
+  const each = (mesh.triangles.length - before) / (frames.length - 1) || 1;
+  const outline = rod.map(p => [p, r]);
+  [[course[0], way(0)], [course.at(-1), way(course.length - 1).map(c => -c)]].forEach(([tip, back], i) => heads[i] && outline.push([tip, 0], [add(tip, back, long), wide]));
   if (!heads[1]) cap(-1, 1); else cone(course.at(-1), way(course.length - 1));
-  return { ...mesh.done(), course };
+  // How far the course is drawn after so many corners of triangles, in its points.
+  const until = corners => (corners >= mesh.triangles.length ? Infinity : Math.max(0, (corners - before) / each) + 1);
+  return { ...mesh.done(), course: [course[0], ...rod, course.at(-1)], outline, until };
 }
 
 export const MESHES = { solid, tube };
@@ -345,21 +361,22 @@ export class SpaceView extends View {
   update(scene, now, live) {
     const first = !this.space;
     this.space = scene.space;
-    this.spots = new Map(scene.nodes.map((node, i) => [node.key, scene.space.spots[i]]));
+    // A label goes along with its thing, so its place belongs to what moves.
+    const nodes = scene.nodes.map((node, i) => ({ ...node, spot: scene.space.spots[i] }));
     if (first || this.asked !== String(scene.space.view)) {
-      this.free = false;
+      this.free = this.turning = false;
       this.asked = String(scene.space.view);
     }
-    super.update(scene, now, live);
+    super.update({ ...scene, nodes }, now, live);
   }
 
-  /** Brings everything into view, from where the scene wants to be seen or from where the person has turned it. */
-  fit(keep = false) {
-    if (!keep) this.free = false;
+  /** Brings everything into view, from where the scene wants to be seen or from where it has turned to. */
+  fit() {
+    this.free = false;
     if (!this.frameAim || !this.space) return;
     const { low, high, view, turn } = this.space;
     const target = low.map((v, i) => (v + high[i]) / 2);
-    const [yaw, pitch] = this.free ? [this.aim.yaw, this.aim.pitch] : view;
+    const [yaw, pitch] = this.turning && turn ? [this.aim.yaw, view[1]] : view;
     const camera = { target, yaw, pitch, far: 1 };
     // The distance from which every corner is inside the frame, from all sides if the scene turns.
     const outline = this.outline();
@@ -369,11 +386,13 @@ export class SpaceView extends View {
       const range = [Infinity, Infinity, -Infinity, -Infinity];
       for (const angle of turn ? [0, 0.8, 1.6, 2.4, 3.2, 4, 4.8, 5.6] : [yaw]) {
         const see = lens({ ...camera, yaw: angle, far, shift: [0, 0] }, w, h);
-        for (const point of outline) {
+        for (const [point, r] of outline) {
           const [x, y, depth] = project(see, point);
-          if (depth < size * 0.05) return null;
-          range[0] = Math.min(range[0], x); range[1] = Math.min(range[1], y);
-          range[2] = Math.max(range[2], x); range[3] = Math.max(range[3], y);
+          if (depth - r < size * 0.05) return null;
+          // A little more than what a ball of this size covers, because it is seen at an angle.
+          const high = (r * 1.1) / Math.tan(FOV / 2) / (depth - r), wide = (high * h) / w;
+          range[0] = Math.min(range[0], x - wide); range[1] = Math.min(range[1], y - high);
+          range[2] = Math.max(range[2], x + wide); range[3] = Math.max(range[3], y + high);
         }
       }
       return range;
@@ -387,25 +406,34 @@ export class SpaceView extends View {
     const range = covers(far) || [0, 0, 0, 0];
     const shift = [-(range[0] + range[2]) / 2, -(range[1] + range[3]) / 2 + (bottom - top) / h];
     this.aim = { ...camera, far, size, shift };
+    // However often it has turned, the way back is never more than half a turn.
+    if (this.camera) this.camera.yaw -= Math.round((this.camera.yaw - yaw) / (2 * Math.PI)) * 2 * Math.PI;
     // The first look comes round the corner, which shows at once that there is a corner.
     this.camera ??= { ...this.aim, yaw: yaw - (still.matches ? 0 : 0.5), far: far * (still.matches ? 1 : 1.12) };
   }
 
-  /** Points that show how much room the scene takes. */
+  /** The body of a shape. Those of the same form and size share it. */
+  mesh(shape) {
+    const name = meshKey(shape);
+    if (!this.meshes.has(name)) this.meshes.set(name, MESHES[shape.shape](shape));
+    return this.meshes.get(name);
+  }
+
+  /** Points that show how much room the scene takes, each with how far around it something can be. */
   outline() {
     const points = [];
     for (const { node, leaving } of this.actors.values()) {
       if (leaving) continue;
-      points.push(this.spots.get(node.key));
+      points.push([node.spot, 0]);
       for (const shape of node.shapes) {
-        if (shape.shape === 'tube') points.push(...shape.points);
+        if (shape.shape === 'tube') points.push(...this.mesh(shape).outline.map(([p, r]) => [add(shape.points[0], p), r]));
         if (shape.shape !== 'solid') continue;
         const round = shape.form === 'ball' ? 0.577 : 1;
-        for (let i = 0; i < 8; i++) points.push(shape.center.map((c, k) => c + (i >> k & 1 ? 0.5 : -0.5) * round * shape.size[k]));
-        if (shape.form === 'ball') for (let i = 0; i < 6; i++) points.push(shape.center.map((c, k) => c + (i % 3 === k ? (i < 3 ? 0.5 : -0.5) * shape.size[k] : 0)));
+        for (let i = 0; i < 8; i++) points.push([shape.center.map((c, k) => c + (i >> k & 1 ? 0.5 : -0.5) * round * shape.size[k]), 0]);
+        if (shape.form === 'ball') for (let i = 0; i < 6; i++) points.push([shape.center.map((c, k) => c + (i % 3 === k ? (i < 3 ? 0.5 : -0.5) * shape.size[k] : 0)), 0]);
       }
     }
-    return points.length ? points : [[0, 0, 0]];
+    return points.length ? points : [[[0, 0, 0], 0]];
   }
 
   room() {
@@ -417,6 +445,7 @@ export class SpaceView extends View {
   /** Dragging turns the scene. */
   pan(dx, dy) {
     this.free = true;
+    this.turning = false;
     this.aim.yaw -= dx * 0.008;
     this.aim.pitch = Math.min(TIP[1], Math.max(TIP[0], this.aim.pitch + dy * 0.008));
     Object.assign(this.camera, { yaw: this.aim.yaw, pitch: this.aim.pitch });
@@ -429,15 +458,19 @@ export class SpaceView extends View {
     aim.far = this.outside(aim);
   }
 
-  /** How far away the camera has to be, at least as far as it is, so that it is not inside of something solid. */
+  /**
+   * How far away the camera has to be, at least as far as it is, so that nothing solid is around it or cut open right in
+   * front of it.
+   */
   outside(camera) {
     let { far } = camera;
-    for (let i = 0; i < 8; i++) {
-      // What is nearer than this is not drawn.
-      const near = far * (1 - NEAR * 2), { front } = stand(camera), back = front.map(c => -c), from = add(camera.target, back, near);
-      const ways = this.bodies.filter(b => b.paint[3] >= 0.995 && !b.leaving).map(b => struck(b, from, back)).filter(way => way?.inside);
+    const { front } = stand(camera), back = front.map(c => -c), solid = this.bodies.filter(b => b.paint[3] >= 0.995 && !b.leaving);
+    for (let i = 0; i < 24; i++) {
+      // What is nearer to the eye than this is not drawn. So from here to the eye there has to be nothing.
+      const near = far * (1 - NEAR * 2), from = add(camera.target, back, near);
+      const ways = solid.map(b => struck(b, from, back)).filter(way => way && (way.inside || way.near <= far - near));
       if (!ways.length) break;
-      far = ((near + Math.max(...ways.map(way => way.near))) / (1 - NEAR * 2)) * 1.001;
+      far = ((near + Math.max(...ways.map(way => way.near))) / (1 - NEAR * 2)) * 1.0001;
     }
     return far;
   }
@@ -451,12 +484,15 @@ export class SpaceView extends View {
     if (!this.see) return null;
     const label = this.words.find(({ box: [x, y, right, low] }) => sx >= x - 3 && sx <= right + 3 && sy >= y - 3 && sy <= low + 3);
     let node = label?.node ?? this.under(sx, sy);
-    // A thin rod or ring is hard to hit exactly, so the nearest one is meant.
-    for (let i = 0, nearest = REACH; !node && i < this.bodies.length; i++) {
-      const { leaving, mesh, center, scale } = this.bodies[i];
-      if (leaving || !mesh.course) continue;
-      const away = beside(mesh.course.map(p => this.onScreen(add(center, p, scale))), sx, sy);
-      if (away < nearest) [nearest, node] = [away, this.bodies[i].node];
+    if (!node) {
+      // A thin rod or ring is hard to hit exactly, so the nearest one is meant.
+      let nearest = REACH;
+      for (const body of this.bodies) {
+        const { leaving, mesh, center, scale } = body;
+        if (leaving || !mesh.course) continue;
+        const away = beside(drawnCourse(body).map(p => this.onScreen(add(center, p, scale))), sx, sy);
+        if (away < nearest) [nearest, node] = [away, body.node];
+      }
     }
     return node ? { ...node, at: [sx, sy] } : null;
   }
@@ -466,7 +502,9 @@ export class SpaceView extends View {
     const [x, y] = [((sx - fx) / w) * 2 - 1 - shift[0], 1 - ((sy - fy) / h) * 2 - shift[1]];
     const tall = Math.tan(FOV / 2);
     const way = unit(add(add(front, right, (x * tall * w) / h), up, y * tall));
-    const struckAt = this.bodies.filter(body => !body.leaving).map(body => ({ body, ...struck(body, eye, way) })).filter(({ near }) => near);
+    // What is too near to be drawn cannot be meant, and neither can a solid that is seen from inside.
+    const start = add(eye, way, (this.seen.far * NEAR) / dot(way, front));
+    const struckAt = this.bodies.filter(body => !body.leaving).map(body => ({ body, ...struck(body, start, way) })).filter(({ body, near, inside }) => near && !(inside && body.paint[3] >= 0.995));
     struckAt.sort((a, b) => a.near - b.near);
     let found = struckAt[0];
     // Through glass you see, and mean, what is inside of it.
@@ -495,6 +533,7 @@ export class SpaceView extends View {
     const { camera, aim } = this;
     if (this.space.turn && !this.free && !still.matches) {
       aim.yaw += elapsed * 0.00016;
+      this.turning = true;
       moving = true;
     }
     camera.yaw = follow(camera.yaw, aim.yaw, 0.0005);
@@ -546,12 +585,11 @@ export class SpaceView extends View {
     for (const { key, node, leaving, pose, glow } of poses) {
       for (const { shape, alpha } of pose.shapes) {
         if (!MESHES[shape.shape]) continue;
-        const name = meshKey(shape), whole = shape.shape === 'solid';
-        used.add(name);
-        if (!this.meshes.has(name)) this.meshes.set(name, MESHES[shape.shape](shape));
+        const whole = shape.shape === 'solid', mesh = this.mesh(shape);
+        used.add(meshKey(shape));
         const [r, g, b, a] = rgba(shape.fill);
         const paint = [r / 255, g / 255, b / 255, a * alpha * pose.alpha];
-        this.bodies.push({ key, node, leaving, mesh: this.meshes.get(name), round: shape.form === 'ball', center: whole ? shape.center : shape.points[0], scale: whole ? pose.scale : 1, part: whole ? 1 : pose.drawn, glow, thin: thinness(shape, this.aim.size), paint });
+        this.bodies.push({ key, node, leaving, mesh, center: whole ? shape.center : shape.points[0], scale: whole ? pose.scale : 1, part: whole ? 1 : pose.drawn, glow, thin: thinness(shape, this.aim.size), paint });
       }
     }
     for (const [name, mesh] of this.meshes) if (!used.has(name)) { free(mesh); this.meshes.delete(name); }
@@ -634,7 +672,7 @@ export class SpaceView extends View {
     // Glass that lies exactly on something would flicker, so what is behind it wins.
     g.enable(g.POLYGON_OFFSET_FILL);
     g.polygonOffset(1, 2);
-    layers(clear, eye).forEach(({ item, front }) => {
+    layers(clear, stand(this.seen).front).forEach(({ item, front }) => {
       g.cullFace(front ? g.BACK : g.FRONT);
       drawBody(item);
     });
@@ -650,7 +688,7 @@ export class SpaceView extends View {
   drawLabels(ctx, poses, look) {
     const taken = [], amber = color('amber'), solid = new Set(this.bodies.map(body => body.key));
     const covers = ([x, y, right, low]) => taken.find(t => x < t[2] && right > t[0] && y < t[3] && low > t[1]);
-    const placed = poses.map(pose => ({ ...pose, at: this.spots.has(pose.key) ? this.onScreen(this.spots.get(pose.key)) : null })).filter(item => item.at);
+    const placed = poses.map(pose => ({ ...pose, at: pose.pose.spot && this.onScreen(pose.pose.spot) })).filter(item => item.at);
     placed.sort((a, b) => a.at[2] - b.at[2]);
     this.words = [];
     for (const item of placed) {
@@ -659,15 +697,22 @@ export class SpaceView extends View {
         if (shape.shape !== 'text') continue;
         ctx.font = `${shape.weight} ${shape.size}px Figtree, system-ui, sans-serif`;
         const wide = Math.max(...shape.lines.map(line => ctx.measureText(line).width)) / 2 + 5, high = shape.lines.length * shape.size * shape.leading;
-        const top = at[1] + shape.at[1], box = [at[0] - wide, top, at[0] + wide, top + high];
-        for (let i = 0, other; i < 6 && (other = covers(box)); i++) {
-          const rise = box[3] - other[1] + 1;
-          [box[1], box[3]] = [box[1] - rise, box[3] - rise];
-        }
+        const top = at[1] + shape.at[1], home = [at[0] - wide, top, at[0] + wide, top + high];
+        // Up past everything that is in the way, or down if there is no room.
+        const free = way => {
+          const box = [...home];
+          for (let other; (other = covers(box));) {
+            const by = way < 0 ? other[1] - box[3] - 1 : other[3] - box[1] + 1;
+            [box[1], box[3]] = [box[1] + by, box[3] + by];
+          }
+          return box;
+        };
+        const up = free(-1), box = up[1] < this.frame[1] && home[1] >= this.frame[1] ? free(1) : up;
         taken.push(box);
         item.below = shape.at[1] >= 0;
         item.rise = top - box[1];
         if (!leaving) this.words.push({ node, box });
+        if (Math.abs(item.rise) > high * 1.5) line(ctx, at, [at[0], item.rise > 0 ? box[3] : box[1]], 'ink/30', pose.alpha * alpha);
         ctx.save();
         ctx.translate(at[0], at[1] - item.rise);
         ctx.globalAlpha = pose.alpha * alpha * Math.min(1, pose.drawn * 1.5 - 0.5 || 1);
@@ -698,18 +743,31 @@ export class SpaceView extends View {
       if (look.numbers > 0.5) this.words.push({ node, box });
       if (Math.hypot(x - home[0], y - home[1]) > 1) {
         // Away from its thing, a number says where it belongs.
-        ctx.strokeStyle = css(color('ink/50'));
-        ctx.globalAlpha = look.numbers;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(at[0], at[1]);
-        ctx.lineTo(x, y);
-        ctx.stroke();
-        ctx.globalAlpha = 1;
+        line(ctx, at, [x, y], 'ink/50', look.numbers);
       }
       drawNumber(ctx, { ...node, at: [x - 4, y - 2], area: [0, 0, 0, 0], shapes: [] }, look.numbers, 1);
     }
   }
+}
+
+/** Leads from what has moved out of the way to where it belongs. */
+function line(ctx, from, to, paint, alpha) {
+  ctx.save();
+  ctx.strokeStyle = css(color(paint));
+  ctx.globalAlpha = alpha;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(from[0], from[1]);
+  ctx.lineTo(to[0], to[1]);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** The course of a rod or a ring as far as it is drawn. */
+function drawnCourse(body) {
+  const { course, until } = body.mesh, end = body.part < 1 && until ? until(shownPart(body)) : Infinity, whole = Math.floor(end);
+  if (end >= course.length - 1) return course;
+  return [...course.slice(0, whole + 1), course[whole].map((v, k) => lerp(v, course[whole + 1][k], end - whole))];
 }
 
 /** How near a point on the screen is to a course there. */
@@ -732,15 +790,19 @@ const far = ([x, y]) => Math.hypot(x, y > 0 ? y * 1.5 : y);
 SPOTS.sort((a, b) => far(a) - far(b));
 
 /**
- * The near and the far sides of glass bodies, in the order in which they are seen from the back to the front. A glass
- * inside another is behind the front of that one, and before its back.
+ * The near and the far sides of glass bodies, in the order in which someone who looks this way sees them, from the back
+ * to the front. A glass inside another is behind the front of that one, and before its back, whatever their forms are.
  */
-export function layers(items, eye) {
+export function layers(items, way) {
   const sides = items.flatMap(item => {
-    const { mesh, scale } = item, way = add(add(item.center, mesh.middle, scale), eye, -1), away = Math.hypot(...way);
-    const parts = mesh.half.map((half, i) => (half * scale * way[i]) / (away || 1));
-    const deep = item.round ? Math.hypot(...parts) : parts.reduce((sum, part) => sum + Math.abs(part), 0);
-    return [{ item, front: false, away: away + deep }, { item, front: true, away: away - deep }];
+    const { mesh: { vertices: v }, scale } = item, from = dot(item.center, way);
+    let [near, far] = [Infinity, -Infinity];
+    for (let i = 0; i < v.length; i += 6) {
+      const deep = v[i] * way[0] + v[i + 1] * way[1] + v[i + 2] * way[2];
+      if (deep < near) near = deep;
+      if (deep > far) far = deep;
+    }
+    return [{ item, front: false, away: from + far * scale }, { item, front: true, away: from + near * scale }];
   });
   return sides.sort((a, b) => b.away - a.away || a.front - b.front || (a.item.key < b.item.key ? -1 : 1));
 }
