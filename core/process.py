@@ -86,7 +86,8 @@ class Started:
             raise ValueError('refusing to signal our own process group')
         # While the group exists, the system gives its number to no new process. So without a leader
         # it is still ours, unless it was already found to be gone.
-        if self.group_ended or birth(self.pid) not in (None, self.born):
+        self.group_ended |= birth(self.pid) not in (None, self.born)
+        if self.group_ended:
             raise ProcessLookupError(f'the group of process {self.pid} has ended')
         try:
             os.killpg(self.pid, number)

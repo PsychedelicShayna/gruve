@@ -92,6 +92,14 @@ class SignalTests(unittest.TestCase):
                 ended.send_group(0)
         self.assertEqual(self.group.call_count, 2)
 
+    def test_a_group_stays_lost_when_the_process_that_got_its_number_ends(self):
+        ours = process.Started(4_000_000_000, 1)
+        with patch.object(process, 'birth', side_effect=[2, None]):
+            for _ in range(2):
+                with self.assertRaises(ProcessLookupError):
+                    ours.send_group(signal.SIGTERM)
+        self.nothing_sent()
+
     def test_a_leftover_file_does_not_name_another_program(self):
         started = self.sleeper().started
         file = Path(self.enterContext(TemporaryDirectory())) / 'listener.pid'
