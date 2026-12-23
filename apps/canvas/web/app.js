@@ -261,11 +261,10 @@ addEventListener('keydown', event => {
   if (event.key === 'Tab') {
     event.preventDefault();
     if (surfaces.length < 2) return;
-    // Words that came back are about what was in view, together with what they pointed at.
-    edited();
     const step = event.shiftKey ? surfaces.length - 1 : 1;
     const at = surfaces.findIndex(s => s.id === shown[0]);
-    send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] });
+    // Words that came back are about what was in view, together with what they pointed at.
+    if (send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] })) edited();
   }
 });
 
