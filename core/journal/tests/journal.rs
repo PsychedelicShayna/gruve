@@ -232,6 +232,26 @@ fn an_utterance_that_begins_anew_keeps_what_it_has() {
 }
 
 #[test]
+fn a_segment_recognised_again_after_a_restart_still_has_its_order() {
+    let places = Places::new();
+    let mut journal = places.open();
+    let failed = Event::TextFailed {
+        seg: SEG,
+        problem: Problem::Network,
+    };
+    journal.append(&numbered(1, began(Began::Key))).unwrap();
+    journal.keep(UTT).unwrap();
+    journal.append(&numbered(2, failed)).unwrap();
+    journal.attach(SEG, UTT).unwrap();
+    drop(journal);
+
+    let mut journal = places.open();
+    let recognised = numbered(3, heard(SEG, "water the plants"));
+    journal.append(&recognised).unwrap();
+    assert_eq!(journal.history().unwrap().last(), Some(&recognised));
+}
+
+#[test]
 fn a_typed_order_keeps_its_words() {
     let places = Places::new();
     let mut journal = places.open();

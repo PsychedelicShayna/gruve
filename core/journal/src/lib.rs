@@ -43,9 +43,16 @@ impl Journal {
     /// Speech that was still undecided when GRUVE stopped is deleted here, so only the running
     /// service may open the journal. [`Journal::order`] knows nothing of such an utterance.
     pub fn open(state: &Path, runtime: &Path) -> io::Result<Journal> {
+        let mut folders = Folders::open(&state.join("orders"), &runtime.join("undecided"))?;
+        // A segment can be recognised again after a restart, so its owner must be known.
+        for (utt, envelope) in folders.read_heard()? {
+            if let Home::Segment(seg) = belongs_to(&envelope.event) {
+                folders.attach(seg, utt);
+            }
+        }
         Ok(Journal {
             log: Log::open(&state.join("log"))?,
-            folders: Folders::open(&state.join("orders"), &runtime.join("undecided"))?,
+            folders,
             waiting: VecDeque::new(),
         })
     }
@@ -53,7 +60,12 @@ impl Journal {
     /// Everything that is still known, in order, for rebuilding the state after a restart.
     pub fn history(&self) -> io::Result<Vec<Envelope>> {
         let mut history = self.log.read()?;
-        history.extend(self.folders.read_heard()?);
+        history.extend(
+            self.folders
+                .read_heard()?
+                .into_iter()
+                .map(|(_, heard)| heard),
+        );
         history.sort_by_key(|envelope| envelope.seq);
         Ok(history)
     }
@@ -86,18 +98,16 @@ impl Journal {
         }
     }
 
-    /// The segment turned out to belong to this utterance.
+    /// The segment turned out to belong to this utterance, whose beginning must be appended
+    /// first. After an error it can be called again.
     pub fn attach(&mut self, seg: SegId, utt: UttId) -> io::Result<()> {
         self.folders.attach(seg, utt);
-        let (its_own, others): (VecDeque<_>, VecDeque<_>) = self
-            .waiting
-            .drain(..)
-            .partition(|envelope| belongs_to(&envelope.event) == Home::Segment(seg));
-        self.waiting = others;
-
-        its_own
-            .iter()
-            .try_for_each(|envelope| self.folders.write_heard(utt, envelope))
+        let is_its_own = |envelope: &Envelope| belongs_to(&envelope.event) == Home::Segment(seg);
+        while let Some(next) = self.waiting.iter().position(is_its_own) {
+            self.folders.write_heard(utt, &self.waiting[next])?;
+            self.waiting.remove(next);
+        }
+        Ok(())
     }
 
     /// Adds 16 kHz mono samples to the utterance's recording.

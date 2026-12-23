@@ -327,11 +327,11 @@ impl Folders {
         }
     }
 
-    pub fn read_heard(&self) -> io::Result<Vec<Envelope>> {
+    pub fn read_heard(&self) -> io::Result<Vec<(UttId, Envelope)>> {
         let mut heard = Vec::new();
-        for folder in self.open.values() {
+        for (utt, folder) in &self.open {
             match files::read_lines(&folder.path.join(HEARD)) {
-                Ok(envelopes) => heard.extend(envelopes),
+                Ok(envelopes) => heard.extend(envelopes.into_iter().map(|heard| (*utt, heard))),
                 Err(why) if why.kind() == io::ErrorKind::NotFound => {}
                 Err(why) => return Err(why),
             }
