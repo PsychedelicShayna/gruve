@@ -31,12 +31,21 @@ func TestPairRoutes(t *testing.T) {
 			t.Fatal("invalid route accepted")
 		}
 	}
-	for _, listen := range []string{"192.0.2.1:49000", "0.0.0.0:49000"} {
+	for _, listen := range []string{"0.0.0.0:49000", "[::]:49000"} {
 		o.cfg.Listen = listen
-		if _, err := o.hosts("2001:db8::1", nil); err == nil {
+		for _, explicit := range []string{"", "192.0.2.1,2001:db8::1"} {
+			hosts, err := o.hosts(explicit, discovered)
+			if err != nil || !slices.Equal(hosts, []netip.Addr{v6, v4}) {
+				t.Fatal("wildcard excluded a usable address family")
+			}
+		}
+	}
+	for _, route := range []struct{ bind, other netip.Addr }{{v4, v6}, {v6, v4}} {
+		o.cfg.Listen = netip.AddrPortFrom(route.bind, 49000).String()
+		if _, err := o.hosts(route.other.String(), nil); err == nil {
 			t.Fatal("address outside listener")
 		}
-		if hosts, err := o.hosts("", discovered); err != nil || !slices.Equal(hosts, []netip.Addr{v4}) {
+		if hosts, err := o.hosts("", discovered); err != nil || !slices.Equal(hosts, []netip.Addr{route.bind}) {
 			t.Fatal("wrong selected address")
 		}
 	}
@@ -106,5 +115,43 @@ func TestPairListenerExpiresUnused(t *testing.T) {
 	if c, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second); err == nil {
 		c.Close()
 		t.Fatal("listener still open")
+	}
+}
+
+func TestPairCancelAfterDeliveryIsUnconfirmed(t *testing.T) {
+	o := testPairOffer(t, defaultConfig())
+	ln, err := testTLSListen(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan pairResult, 1)
+	go func() { result, _ := o.serve(ctx, pairListeners{ln}); done <- result }()
+	c, err := testTLSDial(t, ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(2 * time.Second))
+	request := pairRequest(o)
+	if _, err := c.Write(request[:]); err != nil {
+		t.Fatal(err)
+	}
+	var header [8]byte
+	if _, err := io.ReadFull(c, header[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.CopyN(io.Discard, c, int64(binary.BigEndian.Uint32(header[4:]))); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case result := <-done:
+		if result != pairUnconfirmed {
+			t.Fatal("lost delivery outcome on cancellation")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("did not interrupt receipt wait")
 	}
 }
