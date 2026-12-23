@@ -1,6 +1,5 @@
 """The `gruve` command: run the service and talk to it."""
 import argparse
-import asyncio
 import json
 import os
 import sys
@@ -53,6 +52,7 @@ def main():
                 print('paused' if flag.exists() else 'active')
             return 0
         if args.command == 'daemon':
+            import asyncio
             from .controller import Controller
             home.ensure()
             asyncio.run(Controller(load_config(args.config), args.runtime, args.state, home.root).serve())
