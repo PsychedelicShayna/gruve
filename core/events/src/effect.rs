@@ -49,9 +49,11 @@ pub enum Effect {
         utt: UttId,
         local: bool,
     },
+    /// `text` is everything said so far, or the final text once that is known.
     AskJudge {
         ask: AskId,
         utt: UttId,
+        text: String,
         silence_ms: u32,
     },
     CancelJudge {
