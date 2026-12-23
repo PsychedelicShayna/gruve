@@ -1,0 +1,206 @@
+// The viewport: keeps the connection, gives every shown surface a frame, and turns pointer and keys into messages.
+import { color, css, setTheme } from './palette.js';
+import { View } from './painter.js';
+
+const $ = id => document.getElementById(id);
+const canvas = $('canvas'), ctx = canvas.getContext('2d');
+const views = new Map();
+let shown = [], surfaces = [];
+let numbers = 0, numbersAim = 0;
+let drawing = false, last = 0;
+
+// ---------- theme ----------
+const prefersLight = matchMedia('(prefers-color-scheme: light)');
+let theme = localStorage.getItem('theme') || (prefersLight.matches ? 'light' : 'dark');
+setTheme(theme);
+
+// ---------- connection ----------
+let socket, retry = 400;
+function connect() {
+  socket = new WebSocket(`ws://${location.host}/live`);
+  socket.onopen = () => { retry = 400; notice(''); };
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.type === 'stage') update(message);
+    if (message.type === 'problem') notice(message.text, 5000);
+  };
+  socket.onclose = () => {
+    notice('The canvas is not running. Reconnecting…');
+    setTimeout(connect, retry);
+    retry = Math.min(retry * 1.6, 5000);
+  };
+}
+const send = message => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
+
+let noticeTimer;
+function notice(text, duration) {
+  clearTimeout(noticeTimer);
+  if (text) $('notice').textContent = text;
+  $('notice').classList.toggle('on', Boolean(text));
+  if (text && duration) noticeTimer = setTimeout(() => notice(''), duration);
+}
+
+// ---------- surfaces ----------
+function update(message) {
+  const now = performance.now();
+  shown = message.shown.map(s => s.id);
+  surfaces = message.surfaces;
+  for (const id of views.keys()) if (!shown.includes(id)) views.delete(id);
+  for (const { id, scene } of message.shown) {
+    if (!views.has(id)) views.set(id, new View(id));
+    views.get(id).update(scene, now, message.live);
+  }
+  $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
+  $('welcome').classList.toggle('on', message.shown.every(s => !s.title && !s.scene.nodes.length));
+  document.title = message.shown[0]?.title ? `${message.shown[0].title} · GRUVE Canvas` : 'GRUVE Canvas';
+  arrange();
+}
+
+/** One surface fills the window, two share it, and more line up beside or below the first. */
+function frames(count, w, h) {
+  if (count < 2) return [[0, 0, w, h]];
+  const wide = w >= h, first = count === 2 ? 0.5 : 0.62, rest = count - 1;
+  return Array.from({ length: count }, (_, i) => {
+    if (wide) return i ? [w * first, (h / rest) * (i - 1), w * (1 - first), h / rest] : [0, 0, w * first, h];
+    return i ? [(w / rest) * (i - 1), h * first, w / rest, h * (1 - first)] : [0, 0, w, h * first];
+  });
+}
+
+function arrange() {
+  const all = frames(shown.length, innerWidth, innerHeight);
+  shown.forEach((id, i) => {
+    views.get(id).place(all[i]);
+    const title = $('titles').children[i];
+    title.style.transform = `translate(${all[i][0]}px, ${all[i][1]}px)`;
+    title.classList.toggle('small', shown.length > 1);
+  });
+  wake();
+}
+
+// ---------- drawing ----------
+function wake() {
+  if (drawing) return;
+  drawing = true;
+  last = performance.now();
+  requestAnimationFrame(draw);
+}
+
+function draw(now) {
+  const pixels = devicePixelRatio || 1;
+  const [w, h] = [Math.round(innerWidth * pixels), Math.round(innerHeight * pixels)];
+  if (canvas.width !== w || canvas.height !== h) Object.assign(canvas, { width: w, height: h });
+  ctx.setTransform(pixels, 0, 0, pixels, 0, 0);
+  ctx.fillStyle = css(color('canvas'));
+  ctx.fillRect(0, 0, innerWidth, innerHeight);
+  // The clock used by messages can be a moment ahead of the frame's own time.
+  const clock = performance.now(), elapsed = Math.min(clock - last, 60);
+  last = clock;
+  numbers += (numbersAim - numbers) * (1 - Math.exp(-elapsed / 70));
+  let moving = Math.abs(numbersAim - numbers) > 0.01;
+  for (const id of shown) moving = views.get(id).draw(ctx, clock, elapsed, { numbers, pixels }) || moving;
+  if (shown.length > 1) divide();
+  drawing = moving;
+  if (moving) requestAnimationFrame(draw);
+}
+
+function divide() {
+  ctx.strokeStyle = css(color('ink/12'));
+  ctx.lineWidth = 1;
+  for (const id of shown.slice(1)) {
+    const [x, y, w, h] = views.get(id).frame;
+    ctx.beginPath();
+    if (x > 1) { ctx.moveTo(x, y + 18); ctx.lineTo(x, y + h - 18); }
+    if (y > 1) { ctx.moveTo(x + 18, y); ctx.lineTo(x + w - 18, y); }
+    ctx.stroke();
+  }
+}
+
+// ---------- pointer ----------
+const viewAt = (x, y) => shown.map(id => views.get(id)).find(({ frame: [fx, fy, w, h] }) => x >= fx && y >= fy && x < fx + w && y < fy + h);
+let held = null;
+
+canvas.addEventListener('pointerdown', event => {
+  const view = viewAt(event.clientX, event.clientY);
+  // The right button opens a menu, which can swallow its release.
+  if (!view || held || event.button === 2) return;
+  canvas.setPointerCapture(event.pointerId);
+  const node = event.button === 0 ? view.hit(event.clientX, event.clientY) : null;
+  const [x, y] = view.toSurface(event.clientX, event.clientY);
+  held = { pointer: event.pointerId, view, x: event.clientX, y: event.clientY, moved: false, node: node?.drag ? node : null, grip: node && [x - node.at[0], y - node.at[1]] };
+});
+
+canvas.addEventListener('pointermove', event => {
+  if (!held) {
+    const node = viewAt(event.clientX, event.clientY)?.hit(event.clientX, event.clientY);
+    canvas.classList.toggle('grab', Boolean(node?.drag));
+    return;
+  }
+  if (event.pointerId !== held.pointer) return;
+  const [dx, dy] = [event.clientX - held.x, event.clientY - held.y];
+  // A trembling hand is not a drag.
+  if (!held.moved && Math.hypot(dx, dy) < 6) return;
+  held.moved = true;
+  canvas.classList.add('grabbing');
+  if (held.node) {
+    moveHeld(event, true);
+  } else {
+    held.view.pan(dx, dy);
+    Object.assign(held, { x: event.clientX, y: event.clientY });
+    wake();
+  }
+});
+
+function moveHeld(event, live) {
+  const [x, y] = held.view.toSurface(event.clientX, event.clientY);
+  send({ type: 'move', surface: held.view.id, id: held.node.thing, to: [x - held.grip[0], y - held.grip[1]], live });
+}
+
+for (const name of ['pointerup', 'pointercancel']) {
+  canvas.addEventListener(name, event => {
+    if (event.pointerId !== held?.pointer) return;
+    if (held.moved && held.node) moveHeld(event, false);
+    held = null;
+    canvas.classList.remove('grabbing');
+  });
+}
+
+canvas.addEventListener('wheel', event => {
+  event.preventDefault();
+  const view = viewAt(event.clientX, event.clientY);
+  if (!view) return;
+  if (event.shiftKey) view.pan(-(event.deltaX || event.deltaY), 0);
+  else view.zoom(Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0016)), event.clientX, event.clientY);
+  wake();
+}, { passive: false });
+
+canvas.addEventListener('dblclick', event => {
+  viewAt(event.clientX, event.clientY)?.fit();
+  wake();
+});
+
+// ---------- keys ----------
+addEventListener('keydown', event => {
+  const key = event.key.toLowerCase();
+  if (event.ctrlKey || event.metaKey) {
+    if (key === 'z') { event.preventDefault(); send({ type: event.shiftKey ? 'redo' : 'undo' }); }
+    return;
+  }
+  if (key === 'n') numbersAim = 1 - numbersAim;
+  if (key === 'f') shown.forEach(id => views.get(id).fit());
+  if (key === 't') {
+    theme = theme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem('theme', theme);
+    setTheme(theme);
+  }
+  if (key === 'tab' && surfaces.length > 1) {
+    event.preventDefault();
+    const step = event.shiftKey ? surfaces.length - 1 : 1;
+    const at = surfaces.findIndex(s => s.id === shown[0]);
+    send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] });
+  }
+  wake();
+});
+
+addEventListener('resize', arrange);
+// Text is laid out for these fonts, so the first picture waits for them.
+Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader')]).finally(connect);

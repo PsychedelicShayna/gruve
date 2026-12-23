@@ -1,0 +1,17 @@
+[package]
+name = "gruve-canvas"
+version = "0.1.0"
+edition = "2024"
+description = "A viewport a voice assistant can paint on while you talk to it"
+publish = false
+
+# Built on its own for now: the repository's root workspace needs a private crate to resolve.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+ttf-parser = "0.25"

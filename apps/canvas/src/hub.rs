@@ -1,0 +1,368 @@
+//! The one live canvas: applies edits, remembers history, saves, and tells every open viewport.
+
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use anyhow::{Context, anyhow};
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+use crate::modules::Gesture;
+use crate::stage::Stage;
+
+/// Undo steps kept. A step is a small document, so this is about memory only in extreme cases.
+const HISTORY: usize = 200;
+
+pub struct Hub {
+    state: Mutex<State>,
+    viewports: broadcast::Sender<Arc<str>>,
+    file: Option<PathBuf>,
+    /// Held for as long as the canvas is open.
+    _lock: Option<File>,
+}
+
+#[derive(Default)]
+struct State {
+    stage: Stage,
+    past: Vec<Stage>,
+    future: Vec<Stage>,
+    /// The surface and thing of a drag under way: its steps so far are one change.
+    dragging: Option<(String, String)>,
+}
+
+impl State {
+    fn advance(&mut self, next: Stage) {
+        self.past.push(std::mem::replace(&mut self.stage, next));
+        if self.past.len() > HISTORY {
+            self.past.remove(0);
+        }
+        self.future.clear();
+    }
+
+    /// What a viewport needs to draw everything.
+    fn message(&self) -> Arc<str> {
+        let shown = self
+            .stage
+            .shown
+            .iter()
+            .filter_map(|id| self.stage.surface(id))
+            .map(|s| json!({"id": s.id, "module": s.module, "title": s.title, "scene": s.module().paint(s)}));
+        let all = self.stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
+        json!({
+            "type": "stage",
+            // The pointer is in charge during a drag, so the painter follows it instead of gliding after it.
+            "live": self.dragging.is_some(),
+            "shown": shown.collect::<Vec<_>>(),
+            "surfaces": all.collect::<Vec<_>>(),
+        })
+        .to_string()
+        .into()
+    }
+}
+
+impl Hub {
+    /// Opens the canvas saved in `file`, or an empty one. Without a file nothing is saved.
+    pub fn open(file: Option<PathBuf>) -> anyhow::Result<Self> {
+        let lock = file.as_deref().map(lock).transpose()?;
+        let stage = match &file {
+            Some(path) if path.exists() => {
+                let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+                // Starting empty would overwrite the file with the next change, so a damaged one stops here instead.
+                Stage::load(&text)
+                    .map_err(|e| anyhow!("{} is not a canvas this version can open: {e}", path.display()))?
+            }
+            _ => Stage::default(),
+        };
+        let state = Mutex::new(State { stage, ..State::default() });
+        Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The picture as it is now, and everything that follows.
+    pub fn watch(&self) -> (Arc<str>, broadcast::Receiver<Arc<str>>) {
+        let state = self.state();
+        (state.message(), self.viewports.subscribe())
+    }
+
+    pub fn stage(&self) -> Stage {
+        self.state().stage.clone()
+    }
+
+    /// Applies a batch and reports, in words, what the assistant needs to know about it.
+    pub fn edit(&self, edits: &[Value]) -> Result<String, String> {
+        let mut state = self.state();
+        let applied = state.stage.apply(edits)?;
+        state.dragging = None;
+        // An edit that changes nothing is not a step, and must not take away what can be redone.
+        if applied.stage != state.stage {
+            state.advance(applied.stage);
+        }
+        let saved = self.publish(&state);
+        // With several surfaces in view it is not obvious where something went.
+        let several = state.stage.shown.len() > 1;
+        let name = |(surface, n, id): &(String, u32, String)| {
+            if several { format!("#{n} {id} on `{surface}`") } else { format!("#{n} {id}") }
+        };
+        let added: Vec<_> = applied.added.iter().map(name).collect();
+        let done = if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) };
+        Ok(saved.map_or_else(|problem| format!("{done} {problem}"), |()| done.clone()))
+    }
+
+    /// Puts surfaces in view. Looking around is not a change, so it leaves undo and redo alone.
+    pub fn show(&self, surfaces: &[String]) -> Result<(), String> {
+        let mut state = self.state();
+        state.stage = state.stage.apply(&[json!({"op": "show", "surfaces": surfaces})])?.stage;
+        let _ = self.publish(&state);
+        Ok(())
+    }
+
+    /// Applies what a person did with a pointer. While `live`, later steps replace earlier ones in the same undo step.
+    pub fn gesture(&self, surface: &str, id: &str, gesture: Gesture, live: bool) -> Result<(), String> {
+        let mut state = self.state();
+        let target = state.stage.surface(surface).ok_or("that surface is gone")?;
+        let mut edits = target.module().gesture(target, id, gesture);
+        if edits.is_empty() {
+            drop(state);
+            // The end of a drag still has to be saved, even if the last place means nothing.
+            if !live {
+                self.let_go(surface, id);
+            }
+            return Ok(());
+        }
+        for edit in &mut edits {
+            edit["surface"] = json!(surface);
+        }
+        let next = state.stage.apply(&edits)?.stage;
+        let target = Some((surface.to_owned(), id.to_owned()));
+        if state.dragging == target {
+            state.stage = next;
+        } else {
+            state.advance(next);
+        }
+        state.dragging = target.filter(|_| live);
+        // The viewports are told about a problem with saving, so the gesture itself has worked.
+        let _ = self.publish(&state);
+        Ok(())
+    }
+
+    /// Ends a drag whose viewport went away before the pointer was released.
+    pub fn let_go(&self, surface: &str, id: &str) {
+        let mut state = self.state();
+        if state.dragging.as_ref().is_some_and(|(s, i)| s == surface && i == id) {
+            state.dragging = None;
+            let _ = self.publish(&state);
+        }
+    }
+
+    /// Steps back, or forward again. Returns whether there was anywhere to go.
+    pub fn step(&self, back: bool) -> bool {
+        let mut state = self.state();
+        let state = &mut *state;
+        let (from, to) = if back { (&mut state.past, &mut state.future) } else { (&mut state.future, &mut state.past) };
+        let Some(mut stage) = from.pop() else { return false };
+        stage.keep_numbers(&state.stage);
+        to.push(std::mem::replace(&mut state.stage, stage));
+        state.dragging = None;
+        let _ = self.publish(state);
+        true
+    }
+
+    /// Tells the viewports and saves. The change stands even if it cannot be saved, but then everyone hears about it.
+    fn publish(&self, state: &State) -> Result<(), String> {
+        // Nobody watching is fine.
+        let _ = self.viewports.send(state.message());
+        if state.dragging.is_some() {
+            return Ok(());
+        }
+        let Some(path) = &self.file else { return Ok(()) };
+        save(path, &state.stage).map_err(|error| {
+            let problem = format!("The canvas could not be saved: {error:#}");
+            eprintln!("{problem}");
+            let _ = self.viewports.send(json!({"type": "problem", "text": problem}).to_string().into());
+            problem
+        })
+    }
+}
+
+/// The path with something added to its full name, so that `a.v1` and `a.v2` stay apart.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// Keeps a second canvas away from the same file, because each would overwrite what the other saved.
+fn lock(path: &Path) -> anyhow::Result<File> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    // A file of its own, because saving replaces the canvas file.
+    let beside = with_suffix(path, ".lock");
+    // Its content is left alone, in case someone has a file of that name.
+    let file = File::options().create(true).truncate(false).write(true).open(&beside);
+    let file = file.with_context(|| format!("cannot write {}", beside.display()))?;
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => {
+            anyhow!("{} is open in another canvas; use --file for a different one, or --no-file", path.display())
+        }
+        TryLockError::Error(error) => anyhow!("cannot lock {}: {error}", beside.display()),
+    })?;
+    Ok(file)
+}
+
+/// Writes beside the file and renames, so that a crash leaves the old or the new canvas and never half of one.
+fn save(path: &Path, stage: &Stage) -> anyhow::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let partial = with_suffix(path, ".partial");
+    std::fs::write(&partial, serde_json::to_string(stage)?)?;
+    std::fs::rename(&partial, path).with_context(|| format!("writing {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hub() -> Hub {
+        let hub = Hub::open(None).unwrap();
+        hub.edit(&[
+            json!({"op": "open", "surface": "s", "module": "board"}),
+            json!({"kind": "note", "id": "a", "text": "a"}),
+        ])
+        .unwrap();
+        hub
+    }
+
+    fn position(hub: &Hub) -> [f32; 2] {
+        hub.stage().current().unwrap().thing("a").unwrap().pos.unwrap()
+    }
+
+    #[test]
+    fn a_whole_drag_is_one_undo_step() {
+        let hub = hub();
+        let start = position(&hub);
+        for x in 1..=5 {
+            hub.gesture("s", "a", Gesture::Move([x as f32 * 10.0, 0.0]), true).unwrap();
+        }
+        hub.gesture("s", "a", Gesture::Move([60.0, 0.0]), false).unwrap();
+        assert_eq!(position(&hub), [60.0, 0.0]);
+        assert!(hub.step(true));
+        assert_eq!(position(&hub), start);
+        assert!(hub.step(false));
+        assert_eq!(position(&hub), [60.0, 0.0]);
+    }
+
+    #[test]
+    fn a_drag_that_never_ended_stays_apart_from_the_next_one() {
+        let hub = hub();
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        hub.gesture("s", "a", Gesture::Move([500.0, 0.0]), true).unwrap();
+        hub.gesture("s", "b", Gesture::Move([900.0, 0.0]), true).unwrap();
+        hub.let_go("s", "a");
+        assert!(hub.watch().0.contains("\"live\":true"), "the drag of b goes on");
+        hub.let_go("s", "b");
+        assert!(hub.watch().0.contains("\"live\":false"));
+        hub.step(true);
+        assert_eq!(position(&hub), [500.0, 0.0]);
+    }
+
+    #[test]
+    fn undo_stops_at_the_beginning() {
+        let hub = hub();
+        assert!(hub.step(true));
+        assert!(!hub.step(true));
+        assert!(hub.stage().surfaces.is_empty());
+    }
+
+    #[test]
+    fn looking_at_another_surface_keeps_what_can_be_redone() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        hub.step(true);
+        hub.show(&["s".into()]).unwrap();
+        assert_eq!(hub.stage().shown, ["s"]);
+        assert!(hub.step(false));
+        assert!(hub.stage().surface("t").unwrap().thing("b").is_some());
+    }
+
+    #[test]
+    fn the_report_names_the_surface_when_several_are_in_view() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+        hub.show(&["s".into(), "t".into()]).unwrap();
+        assert_eq!(hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap(), "Done. New: #2 b on `s`.");
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_is_not_a_step() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "set", "id": "a", "color": "sky"})]).unwrap();
+        hub.step(true);
+        hub.edit(&[json!({"op": "set", "id": "a", "text": "a"})]).unwrap();
+        assert!(hub.step(false));
+        assert_eq!(hub.stage().current().unwrap().thing("a").unwrap().text("color"), "sky");
+    }
+
+    #[test]
+    fn undo_does_not_free_a_number_for_something_else() {
+        let hub = hub();
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        hub.step(true);
+        assert_eq!(hub.edit(&[json!({"kind": "note", "id": "c", "text": "c"})]).unwrap(), "Done. New: #3 c.");
+    }
+
+    #[test]
+    fn viewports_hear_about_every_change() {
+        let hub = hub();
+        let (now, mut later) = hub.watch();
+        assert!(now.contains("\"thing\":\"a\""));
+        assert_eq!(hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap(), "Done. New: #2 b.");
+        assert!(later.try_recv().unwrap().contains("\"thing\":\"b\""));
+    }
+
+    #[test]
+    fn a_lock_keeps_to_its_own_canvas_and_harms_no_file() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.v1.lock"), "precious").unwrap();
+        let _one = Hub::open(Some(folder.join("a.v1"))).unwrap();
+        let _two = Hub::open(Some(folder.join("a.v2"))).unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("a.v1.lock")).unwrap(), "precious");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_says_so() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-unsaved-{}", std::process::id()));
+        let hub = Hub::open(Some(folder.join("canvas.json"))).unwrap();
+        // A folder in the place of the file makes saving fail, whoever runs the test.
+        std::fs::create_dir_all(folder.join("canvas.json")).unwrap();
+        let mut later = hub.watch().1;
+        let report = hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        assert!(report.starts_with("Done. The canvas could not be saved"), "{report}");
+        assert!(later.try_recv().unwrap().contains("\"type\":\"stage\""));
+        assert!(later.try_recv().unwrap().contains("\"type\":\"problem\""));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_saved_canvas_comes_back_and_a_damaged_one_is_left_alone() {
+        let path = std::env::temp_dir().join(format!("gruve-canvas-test-{}", std::process::id())).join("canvas.json");
+        let hub = Hub::open(Some(path.clone())).unwrap();
+        hub.edit(&[json!({"op": "open", "surface": "s", "module": "board", "title": "Kept"})]).unwrap();
+        assert!(Hub::open(Some(path.clone())).is_err(), "only one canvas at a time");
+        let stage = hub.stage();
+        drop(hub);
+        assert_eq!(Hub::open(Some(path.clone())).unwrap().stage(), stage);
+        std::fs::write(&path, "{").unwrap();
+        assert!(Hub::open(Some(path.clone())).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
