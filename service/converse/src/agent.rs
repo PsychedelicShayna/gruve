@@ -13,11 +13,13 @@ use std::time::Duration;
 
 use gruve_events::{CallId, Event, Problem, PromptId};
 use gruve_neopi::{Assistant, Delivery, Heard};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, WeakUnboundedSender};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::clock::Clock;
+use crate::complain::complain;
 use crate::handle::{Arrived, Input};
 
 /// NeoPi ends a stopped turn within about a second. Until then the next prompt waits, so this is
@@ -29,6 +31,8 @@ const WRITE_LIMIT: Duration = Duration::from_secs(5);
 const LAST_WORDS_LIMIT: Duration = Duration::from_secs(1);
 /// NeoPi writes the result of a prompt right behind the end of its turn.
 const RESULT_LIMIT: Duration = Duration::from_secs(1);
+/// A program that was killed is gone in a moment, unless the system itself is stuck.
+const END_LIMIT: Duration = Duration::from_secs(5);
 
 /// The most characters of the program's own explanation that are shown.
 const EXPLANATION_LIMIT: usize = 300;
@@ -372,15 +376,32 @@ impl Attendant {
     }
 }
 
-/// Runs one program from its start to its end.
+/// Returns once the program is gone, because it holds the session that the next one goes on with.
+async fn end_assistant(assistant: Assistant) {
+    // If this fails, the next one may be refused, and this line says why.
+    let about = "ending the assistant's program";
+    match timeout(END_LIMIT, assistant.end()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => complain(about, format!("{why:#}")),
+        Err(_) => complain(about, "it is still there"),
+    }
+}
+
+/// Runs one program from its start to its end. Once it is replaced, nothing more is told of it.
 async fn run_program(
     launching: Launching,
     cause: u64,
     errands: UnboundedReceiver<Errand>,
     unsent: Unsent,
     reporter: Reporter,
+    replaced: &Notify,
 ) {
-    let assistant = match launching.await {
+    let launched = tokio::select! {
+        biased;
+        () = replaced.notified() => return,
+        launched = launching => launched,
+    };
+    let assistant = match launched {
         Ok(assistant) => assistant,
         Err(why) => {
             reporter.tell_down(Some(cause));
@@ -390,7 +411,10 @@ async fn run_program(
     };
 
     let mut attendant = Attendant::new(assistant, unsent, reporter);
-    let Err(end) = attendant.attend(errands).await;
+    let end = tokio::select! {
+        Err(end) = attendant.attend(errands) => end,
+        () = replaced.notified() => return end_assistant(attendant.assistant).await,
+    };
     attendant.tell_unclear_end();
     let Attendant {
         assistant,
@@ -398,9 +422,12 @@ async fn run_program(
         ..
     } = attendant;
     match end {
-        End::Gone => reporter.explain(assistant.why_it_ended().unwrap_or_default(), None),
+        End::Gone => {
+            reporter.explain(assistant.why_it_ended().unwrap_or_default(), None);
+            end_assistant(assistant).await;
+        }
         End::GivenUp(why) => {
-            drop(assistant);
+            end_assistant(assistant).await;
             reporter.tell_down(None);
             reporter.explain(why, None);
         }
@@ -410,6 +437,7 @@ async fn run_program(
 struct Program {
     errands: UnboundedSender<Errand>,
     unsent: Unsent,
+    replaced: Arc<Notify>,
     /// Owns the program, so both end together.
     task: JoinHandle<()>,
 }
@@ -417,8 +445,8 @@ struct Program {
 impl Program {
     /// Returns once nothing of it is left.
     async fn end(mut self) {
-        self.task.abort();
-        // An error only says that it was ended.
+        self.replaced.notify_one();
+        // It fails only if it panicked, and then nothing is left of it either.
         let _ = (&mut self.task).await;
     }
 }
@@ -481,6 +509,8 @@ impl Agent {
         let (errands, its_errands) = mpsc::unbounded_channel();
         let unsent = Unsent::default();
         let its_unsent = unsent.clone();
+        let replaced = Arc::new(Notify::new());
+        let is_replaced = Arc::clone(&replaced);
         let launcher = Arc::clone(&self.launcher);
         let previous = self.program.take();
         let task = tokio::spawn(async move {
@@ -488,11 +518,20 @@ impl Agent {
             if let Some(previous) = previous {
                 previous.end().await;
             }
-            run_program(launcher(cause), cause, its_errands, its_unsent, reporter).await;
+            run_program(
+                launcher(cause),
+                cause,
+                its_errands,
+                its_unsent,
+                reporter,
+                &is_replaced,
+            )
+            .await;
         });
         self.program = Some(Program {
             errands,
             unsent,
+            replaced,
             task,
         });
     }
@@ -542,7 +581,10 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    use gruve_neopi::Launch;
 
     use super::*;
 
@@ -577,6 +619,44 @@ mod tests {
         for cause in 1..=3 {
             agent.start(cause);
             assert_eq!(started.recv().await, Some(0));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_is_really_gone_before_the_next_one_starts() {
+        const PROGRAMS: u64 = 5;
+        let folder = tempfile::tempdir().unwrap();
+        let launch = Launch {
+            program: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/waiting-neopi.sh"),
+            model: None,
+            thinking: "low".to_owned(),
+            instructions: "Direct.".to_owned(),
+            working_folder: folder.path().to_owned(),
+            conversation: None,
+        };
+        let note = folder.path().join("program");
+        let is_there = move || {
+            let program = std::fs::read_to_string(&note).unwrap();
+            Path::new("/proc").join(program.trim()).exists()
+        };
+        let (starts, mut started) = mpsc::unbounded_channel();
+        let launcher: Launcher = Box::new(move |cause| {
+            // Here, because a killed program is gone before the next one could notice it.
+            starts.send(cause > 1 && is_there()).unwrap();
+            let launch = launch.clone();
+            Box::pin(async move { Assistant::launch(&launch, cause).await })
+        });
+
+        let (inbox, mut arrived) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(launcher, inbox.downgrade(), Clock::start());
+        for cause in 1..=PROGRAMS {
+            agent.start(cause);
+            assert_eq!(started.recv().await, Some(false), "start {cause}");
+            let Input::Agent(report) = arrived.recv().await.unwrap().input else {
+                panic!("nobody else tells anything");
+            };
+            let heard = agent.admit(report).unwrap();
+            assert_eq!((heard.event, heard.cause), (Event::AgentUp, Some(cause)));
         }
     }
 }
