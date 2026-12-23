@@ -62,26 +62,23 @@ def draw(stdscr: curses.window, choices: list[route_lib.RouteChoice], index: int
     title = "listener route - j/k or arrows move, h/l or shift-tab/tab jump groups, enter selects, q exits"
     stdscr.addnstr(0, 0, title, width - 1, curses.A_BOLD)
     stdscr.addnstr(1, 0, f"current: {current_choice_text()}", width - 1)
-    row = 3
+    lines: list[tuple[str, int]] = []
+    chosen = 0
     last_group = ""
     for idx, choice in enumerate(choices):
-        if row >= height - 1:
-            break
         if choice.route.group != last_group:
             last_group = choice.route.group
-            stdscr.addnstr(row, 0, last_group, width - 1, curses.A_UNDERLINE)
-            row += 1
-            if row >= height - 1:
-                break
+            lines.append((last_group, curses.A_UNDERLINE))
+        if idx == index:
+            chosen = len(lines)
         marker = ">" if idx == index else " "
-        label = f"{marker} {choice.route.name} / {choice.label}"
-        attr = curses.A_REVERSE if idx == index else curses.A_NORMAL
-        stdscr.addnstr(row, 0, label, width - 1, attr)
-        row += 1
-        if choice.description and row < height - 1:
-            desc = f"    {choice.description}"
-            stdscr.addnstr(row, 0, desc, width - 1, curses.A_DIM)
-            row += 1
+        lines.append((f"{marker} {choice.route.name} / {choice.label}", curses.A_REVERSE if idx == index else curses.A_NORMAL))
+        if choice.description:
+            lines.append((f"    {choice.description}", curses.A_DIM))
+    room = max(0, height - 4)
+    top = max(0, min(chosen - room // 2, len(lines) - room))  # The choice stays near the middle of a long list.
+    for row, (text, attr) in enumerate(lines[top : top + room], 3):
+        stdscr.addnstr(row, 0, text, width - 1, attr)
     stdscr.refresh()
 
 
