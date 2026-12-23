@@ -52,6 +52,7 @@ A moment that fits several stages counts for the first in the table, so the stag
 
 - xAI's stand-in answers after 0.65 s plus 1.7 ms per character and then sends everything at once. That was fitted to a few real requests on 2026-12-23. Real answers varied much more: the same text once took twice as long.
 - The start-up time of the real `mpv`, and the sound system after it, are not included.
+- The start-up of the dispatcher's own programs does count, so other work on the machine shows. With a load of about 8 on 20 cores, the code the budget comes from was 70 to 140 ms slower and went over it. Check on an idle machine.
 - Speech from the local voices is not measured.
 - Whether the joins between parts sound natural is for a person to judge.
 
