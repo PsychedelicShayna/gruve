@@ -10,7 +10,9 @@ from . import routes as route_lib, session
 
 def restart_if_running() -> None:
     config = session.load_config()
-    if session.running(config)[0]:
+    with session.changing(config):  # One that is being started may have read the old choice.
+        running = session.running(config)[0]
+    if running:
         session.restart(config)
 
 

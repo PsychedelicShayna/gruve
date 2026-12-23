@@ -17,6 +17,12 @@ from . import routes, session
 from ...hear import stuck
 
 
+def setUpModule():  # Also without core/python/run_tests.py: no microphone, and none of the user's own programs.
+    test = patch.dict(os.environ, GRUVE_TEST='1')
+    test.start()
+    unittest.addModuleCleanup(test.stop)
+
+
 class CueTests(unittest.TestCase):
     def played(self, path):
         config = {'sounds': {'start': str(path), 'player': 'mpv', 'player_args': ['--quiet']}}
@@ -242,7 +248,7 @@ class SessionTests(unittest.TestCase):
             talker = base / 'talker'
             talker.write_text(TALKER)
             talker.chmod(0o755)
-            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{talker}"\n')
+            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{talker}"\nsource = "stdin"\n')
             routes.set_active_route(next(r for r in routes.discover_routes() if r.route_id == 'dictation'), 'print')
             started, popen = [], subprocess.Popen
 
@@ -262,6 +268,60 @@ class SessionTests(unittest.TestCase):
             self.assertEqual((base / 'route.log').read_text(), 'hello there\n')
             self.assertEqual([process.wait(5) is not None for process in started], [True, True])
 
+    def test_other_commands_see_a_listener_that_is_still_being_started(self):
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(said), \
+                patch.dict(os.environ, EVA_EARS_HOME=directory), patch.object(session, 'START_CHECK', 1.5):
+            base = Path(directory)
+            talker = base / 'talker'
+            talker.write_text(TALKER)
+            talker.chmod(0o755)
+            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{talker}"\nsource = "stdin"\n')
+            routes.set_active_route(next(r for r in routes.discover_routes() if r.route_id == 'dictation'), 'print')
+            started, popen = [], subprocess.Popen
+
+            def track(*args, **kwargs):
+                started.append(popen(*args, **kwargs))
+                self.addCleanup(started[-1].wait)
+                self.addCleanup(started[-1].kill)
+                return started[-1]
+
+            with patch('subprocess.Popen', track):
+                first = threading.Thread(target=session.main, args=[[]])
+                first.start()
+                deadline = time.monotonic() + 10
+                while len(started) < 2 and time.monotonic() < deadline:
+                    time.sleep(.01)
+                session.main([])  # The key bounces.
+                self.assertIn('being started', said.getvalue())
+                self.assertTrue(first.is_alive())
+                for process in started:
+                    threading.Thread(target=process.wait).start()
+                session.main(['--stop'])
+                first.join(5)
+            self.assertEqual(len(started), 2)
+            self.assertIn('stopped the listener', said.getvalue())
+            self.assertEqual([process.wait(5) is not None for process in started], [True, True])
+            self.assertFalse((base / 'eva-ears.pid').exists() or (base / 'route.pid').exists())
+
+    def test_a_start_leaves_a_route_alone_that_is_still_finishing(self):
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(said), \
+                patch.dict(os.environ, EVA_EARS_HOME=directory), \
+                patch.object(routes, 'route_command', side_effect=AssertionError('it starts a new one')), \
+                subprocess.Popen(['sleep', '60'], start_new_session=True) as route:
+            self.addCleanup(route.kill)
+            config = {'daemon': {'pid_file': f'{directory}/listener.pid', 'route_pid_file': f'{directory}/route.pid',
+                                 'state_file': f'{directory}/state.toml', 'binary': shutil.which('false'), 'source': 'stdin'}}
+            session.write_pid(Path(directory) / 'route.pid', route.pid)
+            session.write_state(config, {'daemon_pid': 1, 'route_pid': route.pid, 'stop_pressed': 1})
+            try:
+                self.assertEqual(session.start(config), 0)
+                self.assertIsNone(route.poll())
+            finally:
+                route.kill()
+            self.assertIn('finishing', said.getvalue())
+
     def test_a_listener_that_cannot_start_leaves_no_route_behind(self):
         for binary, error in (('missing', FileNotFoundError), ('false', RuntimeError)):  # The second ends at once.
             with self.subTest(binary):
@@ -271,7 +331,7 @@ class SessionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, EVA_EARS_HOME=directory):
             base = Path(directory)
             (base / 'false').symlink_to(shutil.which('false'))
-            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{base / binary}"\n')
+            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{base / binary}"\nsource = "stdin"\n')
             routes.set_active_route(next(r for r in routes.discover_routes() if r.route_id == 'dictation'), 'print')
             started, popen = [], subprocess.Popen
 

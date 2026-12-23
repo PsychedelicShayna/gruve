@@ -7,6 +7,7 @@ one chosen with `gruve listen route`.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import shutil
 import signal
@@ -15,8 +16,9 @@ import subprocess
 import sys
 import time
 import tomllib
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from . import routes as route_lib
 from ...core.files import save
@@ -132,6 +134,24 @@ def write_state(config: dict[str, Any], values: dict[str, Any]) -> None:
             rendered = repr(str(value))
         lines.append(f"{key} = {rendered}")
     save(state_path(config), "\n".join(lines) + "\n")  # Another --stop may be reading it.
+
+
+@contextmanager
+def changing(config: dict[str, Any], *, wait: bool = True) -> Iterator[bool]:
+    """Keep other commands from starting the listener or changing its files meanwhile.
+
+    Without `wait` it says False if another command is doing that right now. A stop holds this only
+    while it reads or writes the files, not while the listener finishes, so another one can end that.
+    """
+    path = state_path(config).with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
 
 
 def play_sound(config: dict[str, Any], name: str) -> None:
@@ -268,12 +288,21 @@ def running(config: dict[str, Any]) -> tuple[int, int]:
 
 
 START_CHECK = 0.3  # seconds
+FINISHING = "the listener is finishing what it has recorded; --stop again ends it now"
 
 
 def start(config: dict[str, Any]) -> int:
+    with changing(config):
+        return start_now(config)
+
+
+def start_now(config: dict[str, Any]) -> int:
     daemon_pid, route_pid = running(config)
     if daemon_pid:
         print(f"the listener is already running pid={daemon_pid}")
+        return 0
+    if route_pid and "stop_pressed" in read_state(config):  # The route still has the last words to handle.
+        print(FINISHING)
         return 0
 
     route_lib.ensure_active_route()
@@ -359,9 +388,6 @@ def start(config: dict[str, Any]) -> int:
     return 0
 
 
-FINISHING = "the listener is finishing what it has recorded; --stop again ends it now"
-
-
 def pressed_again(config: dict[str, Any], state: dict[str, Any]) -> bool | None:
     """Note that --stop was pressed; says whether it was before, or None if too short ago to count."""
     now, before = int(time.monotonic() * 1000), state.get("stop_pressed")
@@ -373,24 +399,25 @@ def pressed_again(config: dict[str, Any], state: dict[str, Any]) -> bool | None:
 
 def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False) -> bool:
     """Says whether this command stopped the listener, and not another one while this one waited."""
-    daemon_pid, route_pid = running(config)
-    state = read_state(config)
+    with changing(config):  # A listener that is being started right now is stopped too.
+        daemon_pid, route_pid = running(config)
+        state = read_state(config)
+        again = pressed_again(config, state) if pressed and (daemon_pid or route_pid) else False
+        if again:
+            # Like the dictation controller's cancel: nothing more is delivered. A command that is
+            # still waiting sees from the state that it has nothing left to do.
+            write_state(config, {"daemon_pid": 0, "route_pid": 0, "muted": False})
+    ours = 0 if again else state.get("daemon_pid")
     socket = Path(str(state.get("socket") or table(config, "daemon").get("socket") or ""))
 
     def replaced() -> bool:
-        return read_state(config).get("daemon_pid") != state.get("daemon_pid")
+        return read_state(config).get("daemon_pid") != ours
 
-    again = False
-    if pressed and (daemon_pid or route_pid):
-        again = pressed_again(config, state)
-        if not again:
-            print(FINISHING, flush=True)
-        if again is None:
-            return False
+    if pressed and not again and (daemon_pid or route_pid):
+        print(FINISHING, flush=True)
+    if again is None:
+        return False
     if again:
-        # Like the dictation controller's cancel: nothing more is delivered. A command that is
-        # still waiting sees from the state that it has nothing left to do.
-        write_state(config, {"daemon_pid": 0, "route_pid": 0, "muted": False})
         for pid in filter(None, (daemon_pid, route_pid)):
             stop_process(pid, timeout=0)
         eprint("the listener was ended before it had finished; the end may be missing")
@@ -402,20 +429,15 @@ def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False) -
             if not finish_route(socket, ROUTE_LIMIT) and pid_alive(route_pid):
                 eprint("the route did not finish and was ended; the last words may be missing")
             stop_process(route_pid)
-        if replaced():  # The files may belong to a new session by now.
+    with changing(config):
+        if replaced():  # The files belong to another command or a new session by now.
             print("another command has stopped the listener")
             return False
-    for path in daemon_paths(config):
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-    if socket.name:
-        try:
-            socket.unlink()
-        except FileNotFoundError:
-            pass
-    write_state(config, {"daemon_pid": 0, "route_pid": 0, "muted": False})
+        for path in daemon_paths(config):
+            path.unlink(missing_ok=True)
+        if socket.name:
+            socket.unlink(missing_ok=True)
+        write_state(config, {"daemon_pid": 0, "route_pid": 0, "muted": False})
     if sound and (daemon_pid or route_pid):
         play_sound(config, "stop")
     print("stopped the listener" if daemon_pid or route_pid else "the listener is not running")
@@ -423,9 +445,17 @@ def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False) -
 
 
 def toggle(config: dict[str, Any]) -> int:
+    with changing(config, wait=False) as free:
+        if free:
+            return toggle_now(config)
+    print("the listener is being started or stopped")  # The key bounced, or was pressed again too soon.
+    return 0
+
+
+def toggle_now(config: dict[str, Any]) -> int:
     daemon_pid, _ = running(config)
     if not daemon_pid:
-        return start(config)
+        return start_now(config)
     state = read_state(config)
     muted = not bool(state.get("muted", False))
     os.kill(daemon_pid, signal.SIGUSR1)
