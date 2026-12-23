@@ -1,0 +1,193 @@
+//! Checks what the status line says in every situation.
+
+use crate::player::{Player, rows};
+use gruve_events::Line;
+use gruve_overlay::StatusRow;
+
+/// Plays events that are 1 s apart, and returns the status after the last of them.
+fn status_after(events: &[&str]) -> Option<String> {
+    let lines = events.iter().enumerate().map(|(index, event)| {
+        let mono_ms = 1000 * (index + 1);
+        let line = format!(
+            r#"{{"v":1,"seq":{index},"mono_ms":{mono_ms},"audio":0,"cause":null,"event":{event}}}"#
+        );
+        serde_json::from_str::<Line>(&line).expect("the event is in the format of the stream")
+    });
+    let mut player = Player::over(lines);
+    player.advance(1000 * events.len() as u64 - 1);
+
+    let status = player.frame().status?;
+    let hint = status.line.hint.unwrap_or_default();
+    Some(format!("{} {hint}", status.line.text).trim().to_owned())
+}
+
+const WAKE: &str = r#"{"type":"utt.began","utt":1,"began":{"wake":"computer"},"from":0}"#;
+const HELD: &str = r#"{"type":"held","report":{"state":"holding","note":"Nine letters."}}"#;
+
+#[track_caller]
+fn assert_status(events: &[&str], expected: &str) {
+    assert_eq!(status_after(events).as_deref(), Some(expected));
+}
+
+#[test]
+fn it_listens_until_the_first_word() {
+    let speech = r#"{"type":"speech.start","seg":1,"sample":0}"#;
+    let words = r#"{"type":"text.segment","seg":1,"rev":1,"text":"computer","last":true,"witness":"clear"}"#;
+
+    assert_status(&[WAKE, speech], "listening");
+    assert_eq!(status_after(&[WAKE, speech, words]), None);
+}
+
+#[test]
+fn it_follows_an_order() {
+    let settling = r#"{"type":"utt.stage","utt":1,"stage":"settling"}"#;
+    let checking = r#"{"type":"utt.stage","utt":1,"stage":"checking"}"#;
+    let sent = r#"{"type":"utt.stage","utt":1,"stage":"sent"}"#;
+    let done = r#"{"type":"utt.rest","utt":1,"rest":"done"}"#;
+
+    assert_status(&[WAKE, settling], "recognising");
+    assert_status(&[WAKE, settling, checking], "tidying");
+    assert_status(&[WAKE, sent], "working");
+    assert_eq!(status_after(&[WAKE, sent, done]), None);
+}
+
+#[test]
+fn it_says_whose_turn_it_is() {
+    let long = r#"{"type":"ear","state":"open_long","until_ms":600000}"#;
+    let short = r#"{"type":"ear","state":"open_short","until_ms":12000}"#;
+    let knocked = r#"{"type":"ear","state":"knocked","until_ms":600000}"#;
+
+    assert_status(&[HELD, long], "your turn Nine letters.");
+    assert_status(&[short], "anything else?");
+    assert_status(&[HELD, knocked], "waiting for you: Nine letters.");
+    assert_status(&[knocked], "waiting for you");
+}
+
+#[test]
+fn it_shows_the_exact_step_that_needs_an_answer() {
+    let harmless =
+        r#"{"type":"desk.ask","ask":1,"worker":null,"what":"open “Letters”","serious":false}"#;
+    let serious =
+        r#"{"type":"desk.ask","ask":2,"worker":null,"what":"click “Send”","serious":true}"#;
+    let gone = r#"{"type":"desk.ask_gone","ask":2}"#;
+
+    assert_status(&[harmless], "open “Letters” say: yes");
+    assert_status(&[harmless, serious], "click “Send” say: number one, do it");
+    assert_status(&[harmless, serious, gone], "open “Letters” say: yes");
+}
+
+fn line(mono_ms: u64, event: &str) -> Line {
+    let line = format!(
+        r#"{{"v":1,"seq":{mono_ms},"mono_ms":{mono_ms},"audio":0,"cause":null,"event":{event}}}"#
+    );
+    serde_json::from_str(&line).expect("the event is in the format of the stream")
+}
+
+fn serious_ask(what: &str) -> String {
+    format!(r#"{{"type":"desk.ask","ask":1,"worker":null,"what":"{what}","serious":true}}"#)
+}
+
+/// The person has to know exactly what they allow, and how.
+#[test]
+fn a_long_step_is_shown_in_full() {
+    let steps = ["Letters", "Invoices"].map(|folder| {
+        let what = "move everything from the desk and from the drawer below it, ".repeat(3);
+        format!("{what}into the folder “{folder}”")
+    });
+
+    for what in &steps {
+        let mut player = Player::over([line(1000, &serious_ask(what))]);
+        player.advance(1000);
+
+        let frame = player.frame();
+        let rows = frame.status.expect("the question is shown").rows;
+        let shown: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(shown.join("").trim_end(), what);
+        assert_eq!(rows[rows.len() - 1].hint, "say: number one, do it");
+        assert_eq!(frame.panel.status_rows, rows.len() as f32);
+        assert!(rows.iter().all(|row| row.columns() <= frame.panel.columns));
+    }
+}
+
+#[test]
+fn a_status_line_is_visible_only_where_the_panel_has_room() {
+    let long = serious_ask(&"move everything from the desk into the drawer, ".repeat(4));
+    let mut player = Player::over([
+        line(1000, r#"{"type":"run.open","open":true}"#),
+        line(3000, &long),
+        line(5000, r#"{"type":"desk.ask_gone","ask":1}"#),
+        line(7000, r#"{"type":"agent.alive"}"#),
+    ]);
+    let mut most_rows = 0;
+
+    while player.advance(16) {
+        let frame = player.frame();
+        let status = frame.status.filter(|status| status.opacity > 0.0);
+        let rows = status.map_or(Vec::new(), |status| status.rows);
+        let widest = rows.iter().map(StatusRow::columns).fold(0.0, f32::max);
+
+        // Half a row or letter less is where it begins to appear.
+        assert!(
+            rows.len() as f32 <= frame.panel.status_rows + 0.5,
+            "at {}",
+            player.now
+        );
+        assert!(widest <= frame.panel.columns + 0.5, "at {}", player.now);
+        most_rows = most_rows.max(rows.len());
+    }
+    assert!(most_rows > 1);
+}
+
+/// Two events in quick succession: the line between them is never seen, or it would flash.
+#[test]
+fn a_status_line_that_is_replaced_at_once_does_not_flash() {
+    let notice =
+        r#"{"type":"notice","text":"Your order is saved.","hint":null,"problem":"network"}"#;
+    let mut player = Player::over([
+        line(1000, r#"{"type":"run.open","open":true}"#),
+        line(3000, notice),
+        line(3001, &serious_ask("click “Send”")),
+        line(5000, r#"{"type":"agent.alive"}"#),
+    ]);
+    let mut opacity_before = 1.0;
+
+    player.advance_to(2999);
+    while player.advance(4) && player.now < 3400 {
+        let status = player.frame().status.expect("there is always a status");
+        assert_ne!(status.line.text, "Your order is saved.");
+        if status.line.text == "working" {
+            assert!(status.opacity <= opacity_before);
+            opacity_before = status.opacity;
+        }
+    }
+    assert!(opacity_before < 0.2);
+}
+
+#[test]
+fn a_problem_is_one_sentence_that_goes_after_a_while() {
+    let notice = r#"{"type":"notice","text":"The network is down. Your order is saved.","hint":"try again","problem":"network"}"#;
+    let nothing = r#"{"type":"agent.alive"}"#;
+    let mut events = vec![notice];
+    assert_status(
+        &events,
+        "The network is down. Your order is saved. say: try again",
+    );
+
+    events.extend([nothing; 9]);
+    assert_eq!(status_after(&events), None);
+}
+
+#[test]
+fn a_new_subscriber_sees_everything_at_once() {
+    let stored = include_str!("../../../../core/events/tests/examples/snapshot.jsonl");
+    let line: Line = serde_json::from_str(stored.trim()).expect("the stored example is valid");
+    let mut player = Player::over([line]);
+    player.advance(5000);
+
+    let frame = player.frame();
+    assert_eq!(rows(&frame), ["and then"]);
+    assert_eq!(
+        frame.status.map(|status| status.line.text).as_deref(),
+        Some("click \"Send\"")
+    );
+}
