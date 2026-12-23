@@ -131,7 +131,23 @@ impl Turn {
     }
 
     pub(crate) fn note_answered(&mut self) {
+    /// Takes back news that is over, unless the assistant has it already.
+    pub(crate) fn withdraw_news(&mut self, is_over: impl Fn(&News) -> bool) {
+        for prompted in self
+            .prompts
+            .iter_mut()
+            .filter(|prompted| !prompted.accepted)
+        {
+            prompted.news.retain(|news| !is_over(news));
+        }
+        self.quiet_news.retain(|news| !is_over(news));
+        self.unsent_news.retain(|news| !is_over(news));
+        self.news_is_due &= !self.unsent_news.is_empty();
+    }
+
+    /// The person knows where things stand, so nobody has to remind the assistant.
         for prompted in self.prompts.iter_mut().filter(|prompted| prompted.accepted) {
+        self.withdraw_news(|news| *news == News::Unreported);
             prompted.is_answered = true;
         }
     }

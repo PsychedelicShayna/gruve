@@ -79,12 +79,12 @@ impl Machine {
 
     /// The question is settled, so the assistant need not hear that it is open.
     fn withdraw_news_of(&mut self, ask: AskId) {
-        let news = &mut self.turn.unsent_news;
-        news.retain(|item| !matches!(item, News::Asked { ask: asked, .. } if *asked == ask));
-        self.turn.news_is_due &= !news.is_empty();
+        self.turn
+            .withdraw_news(|item| matches!(item, News::Asked { ask: asked, .. } if *asked == ask));
     }
 
     /// The worker behind them is gone or has finished, so nobody waits for the answer.
+    pub(crate) fn refuse_asks_of(&mut self, worker: WorkerId) {
         self.refuse_asks(|ask| ask.worker == Some(worker));
     }
 
@@ -95,7 +95,6 @@ impl Machine {
     }
 
     fn refuse_asks(&mut self, is_pointless: impl Fn(&Ask) -> bool) {
-    pub(crate) fn refuse_asks_of(&mut self, worker: WorkerId) {
         let asks = std::mem::take(&mut self.asks.open);
         let (pointless, open): (Vec<_>, _) = asks.into_iter().partition(is_pointless);
         self.asks.open = open;

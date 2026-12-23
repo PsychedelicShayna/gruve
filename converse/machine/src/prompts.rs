@@ -39,6 +39,11 @@ impl Prompted {
         self.order.is_none() && self.news.contains(&News::Unreported)
     }
 
+    /// News can be over before it arrives. Then nothing is left that could be sent again.
+    fn is_still_needed(&self) -> bool {
+        self.order.is_some() || !self.news.is_empty()
+    }
+
     pub(crate) fn is_awaited(&self) -> bool {
         !self.is_given_up && !self.is_done
     }
@@ -269,7 +274,7 @@ impl Machine {
         }
 
         self.clear_timer(Timer::Accept(prompt));
-        if let Some(refused) = self.take_prompt(prompt) {
+        if let Some(refused) = self.take_prompt(prompt).filter(Prompted::is_still_needed) {
             self.put_back(refused, "U23", problem);
             self.complain_not_sent(problem, true);
         }
@@ -297,9 +302,11 @@ impl Machine {
                 self.keep(utt, KeptWhy::MaybeSent);
             }
             None => {
-                if let Some(late) = self.take_prompt(prompt) {
-                    self.put_back(late, "T22", Problem::Timeout);
-                }
+                let late = self.take_prompt(prompt).filter(Prompted::is_still_needed);
+                let Some(late) = late else {
+                    return;
+                };
+                self.put_back(late, "T22", Problem::Timeout);
             }
         }
         self.complain_not_sent(Problem::Timeout, true);
