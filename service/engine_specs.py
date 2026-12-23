@@ -24,7 +24,11 @@ def engine_spec(name, configured):
         spec = {'protocol': 'jsonl', 'argv': [sys.executable, '-P', '-m', *_program(name), '--socket', '{socket}']}
     if not isinstance(spec, dict) or spec.get('protocol') not in ('jsonl', 'process'):
         raise ValueError(f'unknown engine or invalid protocol: {name}')
-    return {**spec, 'argv': [OLD_ENGINES.get(word, word) for word in argv(spec.get('argv'))]}
+    command = list(argv(spec.get('argv')))
+    if '-m' in command[:-1]:
+        module = command.index('-m') + 1
+        command[module] = OLD_ENGINES.get(command[module], command[module])
+    return {**spec, 'argv': command}
 
 
 def _program(name):

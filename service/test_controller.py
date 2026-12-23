@@ -1256,7 +1256,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         old = ['python3', '-m', 'bnuuy_stt.engines.xai', '--socket', '{socket}', '--max-seconds', '60']
         self.config['engines']['xai'] = {'protocol': 'jsonl', 'argv': old}
         self.assertEqual(self.controller.spec('xai')['argv'], ['python3', '-m', 'gruve.transcribe.cloud.xai', *old[3:]])
-        override = {'protocol': 'jsonl', 'argv': ['custom', '--language', 'de']}
+        override = {'protocol': 'jsonl', 'argv': ['custom', '--label', 'bnuuy_stt.engines.xai']}
         self.config['engines']['assemblyai'] = override
         await self.call('engine', name='assemblyai')
         self.assertEqual(self.controller.spec(), override)
