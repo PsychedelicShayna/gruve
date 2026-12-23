@@ -117,7 +117,8 @@ class SpeechScanTests(unittest.TestCase):
 
     def test_what_a_pause_predicts_is_what_stopping_in_it_keeps(self):
         pcm = np.arange(120 * 512, dtype="<i2").tobytes()
-        scores = [0] * 5 + [1] * 10 + [0] * 45 + [1] * 10 + [0] * 12 + [1] * 8 + [0] * 30
+        # Two loud frames are too short for speech, so the second pause goes on.
+        scores = [0] * 5 + [1] * 10 + [0] * 45 + [1] * 10 + [0] * 10 + [1] * 2 + [0] * 5 + [1] * 8 + [0] * 25
         self.assertEqual(len(scores), 120)
         predictions = 0
         for frames in range(1, 121):
@@ -140,7 +141,8 @@ class SpeechScanTests(unittest.TestCase):
                 self.assertLessEqual(end, frames * 512)
                 scan.close()
         # All of each pause except its first quarter second.
-        self.assertEqual(predictions, (45 - 7) + (12 - 7) + (30 - 7))
+        # The first two frames of speech could still be such a sound.
+        self.assertEqual(predictions, (45 - 7 + 2) + (17 - 7 + 2) + (25 - 7))
 
     def test_pauses_are_places_in_the_trimmed_audio_and_never_move(self):
         self.raw.write_bytes(bytes(150 * 1024))

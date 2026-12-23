@@ -72,6 +72,7 @@ class SpeechScan:
         self.inputs = _inputs(np)
         self.samples = 0
         self.quiet_start = 0
+        self.sound_start = None  # In a silence, a sound that may be too short for speech.
         self.cuts = []
         self.removed = 0
         self.ended_pauses = []
@@ -84,19 +85,21 @@ class SpeechScan:
         return self.ended_pauses + self._pause()
 
     def _pause(self) -> list:
-        if not self.quiet_start or self.samples - self.quiet_start < PAUSE:
+        end = self.samples if self.sound_start is None else self.sound_start
+        if not self.quiet_start or end - self.quiet_start < PAUSE:
             return []
         return [self.quiet_start + PADDING - self.removed]
 
     def _end_gap(self, trailing: bool):
         self.ended_pauses += self._pause()
         shortest = PADDING + 1 if trailing and self.at_pauses else MIN_GAP
-        if self.quiet_start is not None and self.samples - self.quiet_start >= shortest:
+        gap_end = self.samples if trailing else self.sound_start
+        if self.quiet_start is not None and gap_end - self.quiet_start >= shortest:
             start = self.quiet_start + (PADDING if self.quiet_start else 0)
-            end = self.samples - (0 if trailing else PADDING)
+            end = gap_end - (0 if trailing else PADDING)
             self.cuts.append((start, end))
             self.removed += end - start
-        self.quiet_start = None
+        self.quiet_start = self.sound_start = None
 
     def _infer(self, count: int):
         window = self.inputs["input"][0]
@@ -104,10 +107,17 @@ class SpeechScan:
         window[CONTEXT:] /= 32768
         probability = _predict(self.session, self.inputs)
         window[:CONTEXT] = window[-CONTEXT:]
-        if probability >= 0.15:
-            self._end_gap(trailing=False)
-        elif self.quiet_start is None:
-            self.quiet_start = self.samples
+        if probability < 0.15:
+            self.sound_start = None
+            if self.quiet_start is None:
+                self.quiet_start = self.samples
+        elif self.quiet_start is not None:
+            if self.sound_start is None:
+                self.sound_start = self.samples
+            # A breath or click after the last word must not undo the head start.
+            shortest = 3 * FRAME if self.at_pauses else FRAME
+            if self.samples + FRAME - self.sound_start >= shortest:
+                self._end_gap(trailing=False)
         self.samples += count
 
     def _read_frame(self) -> bool:
