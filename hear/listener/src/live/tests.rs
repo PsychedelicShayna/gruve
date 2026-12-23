@@ -263,19 +263,29 @@ fn turn(running: &Running, switch: Switch) {
     answer.recv().unwrap().unwrap();
 }
 
+fn next_event(running: &Running) -> Event {
+    let next = running.events.recv_timeout(Duration::from_secs(5));
+    next.unwrap().event
+}
+
+#[test]
+fn opening_a_lost_microphone_starts_it_again() {
+    let running = listen(true, stalling_recorder, |_| Ok("words".into()));
+    for _ in 0..2 {
+        turn(&running, Switch::Open);
+        assert!(matches!(next_event(&running), Event::MicUp { .. }));
+        assert!(matches!(next_event(&running), Event::MicDown { .. }));
+    }
+    running.signals.stop();
+    running.listener.join().unwrap().unwrap();
+}
+
 #[test]
 fn closing_a_lost_microphone_does_not_bring_it_back() {
     let running = listen(true, stalling_recorder, |_| Ok("words".into()));
     turn(&running, Switch::Open);
-    let next = || {
-        running
-            .events
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .event
-    };
-    assert!(matches!(next(), Event::MicUp { .. }));
-    assert!(matches!(next(), Event::MicDown { .. }));
+    assert!(matches!(next_event(&running), Event::MicUp { .. }));
+    assert!(matches!(next_event(&running), Event::MicDown { .. }));
     turn(&running, Switch::Close);
     running.signals.stop();
     running.listener.join().unwrap().unwrap();

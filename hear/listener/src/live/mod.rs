@@ -148,6 +148,10 @@ impl Listener {
                     }
                 }
                 Some(Input::Turn(Switch::Open, done)) => {
+                    // One that is lost is started again.
+                    if self.flow() == Some(Flow::Lost) {
+                        self.close_microphone()?;
+                    }
                     let opened = self.open_microphone();
                     if opened.is_err() {
                         self.publish_loss()?;
