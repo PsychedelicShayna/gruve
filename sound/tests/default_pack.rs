@@ -27,7 +27,7 @@ const AGREED: [(&str, u32, f64); 24] = [
     ("say.unclear", 500, -19.8),
     ("say.declined", 580, -19.1),
     ("say.failed", 560, -18.6),
-    ("say.cancelled", 220, -19.6),
+    ("say.cancelled", 250, -19.6),
     ("say.complete", 660, -19.4),
     ("say.attention", 320, -25.2),
 ];

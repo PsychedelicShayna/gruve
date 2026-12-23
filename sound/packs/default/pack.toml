@@ -146,7 +146,7 @@ peak_dbtp = -18.6
 # Stopped.
 [cue."say.cancelled"]
 voice = "bell"
-notes = "C5:60 F4:160"
+notes = "C5:90 F4:160"
 peak_dbtp = -19.6
 
 # Nothing is left to do.
