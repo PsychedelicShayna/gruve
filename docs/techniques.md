@@ -7,7 +7,7 @@ The dictation and speech engines these rules come from [have not been imported y
 ## Speed
 
 **1. Play the first piece while making the next.** Split text into sentence-sized lines, synthesise one, start playing, and use its playback time to prepare the next. Text-to-first-sound then depends on one line, not the whole text, and CPU use is spread out.
-Proven in `bnuuy-tts` with Kokoro and Phonon.
+Proven in `bnuuy-tts` with Kokoro and Phonon, and in the dispatcher with xAI, where later pieces grow so there are fewer joins.
 
 **2. Keep one engine resident.** Load the selected engine once and keep it between uses. Release it when another is selected, so memory holds one engine, not all of them.
 Proven in `bnuuy-tts` and in the local engines of `bnuuy-stt`.
@@ -38,7 +38,7 @@ Not followed by xAI dictation, which retries after any error.
 |---|---|---|---|---|---|
 | Kokoro | yes | yes | n/a | n/a | n/a |
 | Phonon | yes | yes | n/a | n/a | n/a |
-| xAI speech | **no**, waits for the whole file | n/a | n/a | n/a | n/a |
+| xAI speech | yes | n/a | n/a | n/a | n/a |
 | AssemblyAI, Soniox, OpenAI | n/a | n/a | **no**, silence detector loads first | yes | **silence detection only** |
 | xAI dictation | n/a | n/a | n/a | **no** | **no** |
 | Nemotron | n/a | yes | yes | n/a, runs locally | yes |
