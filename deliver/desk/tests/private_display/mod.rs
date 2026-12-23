@@ -76,8 +76,11 @@ fn start_server() -> (String, Child) {
                 return Some(false);
             }
             let owner: u32 = fs::read_to_string(&lock).ok()?.trim().parse().ok()?;
+            if owner != server.id() {
+                return Some(false);
+            }
             x11rb::connect(Some(&name)).ok()?;
-            Some(owner == server.id())
+            Some(true)
         });
         if is_ours {
             return (name, server);
