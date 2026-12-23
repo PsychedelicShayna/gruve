@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -76,7 +76,8 @@ enum Request {
     Begin(File),
     Finish,
     /// The recording would be this audio if it ended now. Needs no answer.
-    Prepare(Guess),
+    /// Empty once there is a newer guess, which also covers all complete windows.
+    Prepare(Arc<Mutex<Option<Guess>>>),
     /// Speech went on, so the last guess was wrong.
     Abandon,
     Transcribe(Vec<f32>, Splits),
@@ -98,7 +99,7 @@ fn request(line: &str, online: bool, recording: bool) -> Result<Request, ()> {
         (Some("prepare"), false, false) => Ok(File::open(path()?)
             .map_err(|_| ())
             .and_then(|raw| guess(&raw, &msg))
-            .map_or(Request::Abandon, Request::Prepare)),
+            .map_or(Request::Abandon, |guess| Request::Prepare(Arc::new(Mutex::new(Some(guess)))))),
         (Some("abandon"), false, false) => Ok(Request::Abandon),
         _ => Err(()),
     }
@@ -153,6 +154,7 @@ fn control(online: bool, wanted: Arc<AtomicU64>) -> Requests {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut recording = false;
+        let mut last = Arc::new(Mutex::new(None));
         for line in io::stdin().lock().lines() {
             let req = line
                 .map_err(|_| ())
@@ -162,9 +164,15 @@ fn control(online: bool, wanted: Arc<AtomicU64>) -> Requests {
                 return;
             }
             match &req {
-                Ok(Request::Prepare(Guess { pcm, .. }) | Request::Transcribe(pcm, _)) => {
-                    wanted.store(key(pcm), Ordering::Relaxed);
+                Ok(Request::Prepare(next)) => {
+                    if let Some(guess) = &*next.lock().unwrap() {
+                        wanted.store(key(&guess.pcm), Ordering::Relaxed);
+                    }
+                    // Each guess holds the whole recording, so keep only one waiting.
+                    last.lock().unwrap().take();
+                    last = next.clone();
                 }
+                Ok(Request::Transcribe(pcm, _)) => wanted.store(key(pcm), Ordering::Relaxed),
                 Ok(Request::Abandon) => wanted.store(0, Ordering::Relaxed),
                 _ => (),
             }
@@ -204,10 +212,15 @@ fn offline(
     let may_split = |splits: &&Splits| split || splits.each;
     for req in rx {
         match req? {
-            // Whisper is less accurate on parts of a long recording. The whole of
-            // it takes longer than most pauses, so don't try before the end.
-            Request::Prepare(guess) if !split && !guess.splits.each && guess.pcm.len() > WINDOW => (),
-            Request::Prepare(guess) => {
+            Request::Prepare(latest) => {
+                let Some(guess) = latest.lock().unwrap().take() else {
+                    continue;
+                };
+                // Whisper is less accurate on parts of a long recording. The whole of
+                // it takes longer than most pauses, so don't try before the end.
+                if !split && !guess.splits.each && guess.pcm.len() > WINDOW {
+                    continue;
+                }
                 early.guess(&guess);
                 // A failed guess costs nothing: the recording itself is decoded later.
                 let _ = transcribe(&guess.pcm, Some(&guess.splits).filter(may_split), &mut early, &decode);
@@ -336,6 +349,7 @@ mod tests {
         let Request::Prepare(guess) = prepare(json!([[1, 3], [8, 10]]), &path) else {
             panic!("expected a guess");
         };
+        let guess = guess.lock().unwrap().take().unwrap();
         assert_eq!(guess.pcm, [1.0, 2.0, 8.0, 9.0].map(|n| n / 32.0));
         assert_eq!(guess.spans, [1..3, 8..10]);
         assert_eq!(guess.splits.pauses, [2]);
