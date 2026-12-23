@@ -156,11 +156,14 @@ func (f *fixture) start(input bool) string {
 	must(f.T, os.WriteFile(config, []byte(settings), 0600))
 	cmd := f.command("-config", config)
 	cmd.Dir = work
+	// The test context is cancelled just before Cleanup callbacks. Allow the
+	// receiver to shut down and reap its fake backend before checking its exit.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	must(f.T, cmd.Start())
 	f.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
+		if err := cmd.Wait(); err != nil && !errors.Is(err, context.Canceled) {
+			f.Errorf("receiver shutdown: %v", err)
+		}
 	})
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", addr, f.tls)
@@ -226,7 +229,10 @@ func (f *fixture) pair(name string) phone {
 	}
 	ctx, cancel := context.WithTimeout(f.Context(), 5*time.Second)
 	defer cancel()
-	raw, err := exec.CommandContext(ctx, "zbarimg", "--quiet", "--raw", png).Output()
+	decoder := exec.CommandContext(ctx, "zbarimg", "--nodbus", "--quiet", "--raw", png)
+	decoder.Dir = f.dir
+	decoder.Env = []string{"HOME=" + f.dir, "TMPDIR=" + f.dir}
+	raw, err := decoder.Output()
 	must(f.T, err)
 	var offer struct {
 		Pin, Code string

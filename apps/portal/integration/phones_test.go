@@ -170,6 +170,11 @@ func TestPhoneAccess(t *testing.T) {
 	if st, _ := f.request(input, 20, a.Input, nil); st != 0 {
 		t.Fatal("rename invalidated input")
 	}
+	// Refresh both leases right before removal. Passing after ordinary
+	// sender timeout would not prove that revocation freed the sources.
+	refreshed := time.Now()
+	one(true)
+	other(true)
 	start := time.Now()
 	f.cli("-remove-phone", a.id())
 	must(t, input.SetReadDeadline(time.Now().Add(800*time.Millisecond)))
@@ -198,6 +203,9 @@ func TestPhoneAccess(t *testing.T) {
 	other(false)
 	two(true)
 	legacy(true)
+	if time.Since(refreshed) >= 2*time.Second {
+		t.Fatal("replacement did not beat the ordinary sender timeout")
+	}
 	t.Logf("both receivers rejected old grants and accepted replacements after %v", time.Since(start))
 	keep := f.connect(f.input)
 	if st, _ := f.request(keep, 16, b.Input, nil); st != 0 {
