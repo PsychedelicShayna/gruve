@@ -7,7 +7,8 @@ use std::time::Instant;
 use gruve_events::{AskId, Began, Event, Phrase};
 use gruve_judge::{Heard, Judge, Key, Service};
 
-#[tokio::main(flavor = "current_thread")]
+// Waiting for a line blocks one thread. The connection needs another.
+#[tokio::main(flavor = "multi_thread", worker_threads = 1)]
 async fn main() -> Result<(), Box<dyn Error>> {
     let judge = Judge::start(Service::new(Key::load()?)).await?;
 
