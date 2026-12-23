@@ -250,12 +250,12 @@ async fn a_call_without_a_proper_beginning_does_not_turn_the_view() {
     }
     actor.greet().await;
     assistant.say(say("show me b"));
-    actor.receive().await;
-    // The first one does not say which tool it is for, the third is never announced.
-    for (block, start) in [(0, json!({"id": "one"})), (1, json!({"id": "two", "name": "canvas_paint"}))] {
+    let prompt = actor.receive().await;
+    // The first one does not say what it is, the second gets another name, and the third is never announced.
+    for (block, start) in [(0, json!({})), (1, json!({"id": "2", "name": "canvas_paint"}))] {
         actor.update(block, json!({"type": "toolcall_start", "block": start})).await;
         actor
-            .update(block, json!({"type": "toolcall_delta", "delta": r#"{"edits":[{"op":"show","surfaces":["b"]}"#}))
+            .update(block, json!({"type": "toolcall_delta", "delta": r#"{"edits":[{"op":"show","surfaces":["b"]}]}"#}))
             .await;
         while see(&mut viewport, "stage").await["shown"][0]["id"] != "b" {}
     }
@@ -267,6 +267,8 @@ async fn a_call_without_a_proper_beginning_does_not_turn_the_view() {
         assert_eq!(actor.receive().await["isError"], false);
         assert_eq!(hub.view()[0], "a", "after {call}");
     }
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
     // What they ask for from now on comes into view again.
     assistant.say(say("now show me b"));
     actor.receive().await;

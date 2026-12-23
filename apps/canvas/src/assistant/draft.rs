@@ -89,6 +89,11 @@ impl Draft {
         &self.edits
     }
 
+    /// All arguments, once they are complete.
+    pub fn arguments(&self) -> Option<Value> {
+        serde_json::from_str(&self.text).ok()
+    }
+
     /// The surface the call names for all its edits.
     pub fn surface(&self) -> Option<&str> {
         self.surface.as_deref()
