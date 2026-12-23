@@ -71,9 +71,8 @@ pub(crate) struct Turn {
     silence: Silence,
     /// The failure of this turn has been heard.
     pub(crate) is_failure_heard: bool,
-    /// Prompts that were taken for done because the last turn ended. Their own result can still
-    /// say that somebody stopped them.
-    ended: Vec<PromptId>,
+    /// What the assistant still has to be reminded of. Empty means that nobody needs a reminder.
+    pub(crate) unreported: Vec<PromptId>,
     /// What the assistant wrote at the end of its last turn.
     last_words: String,
     /// The event for which the assistant's program was last asked whether it lives, because of a
@@ -123,11 +122,29 @@ impl Machine {
     /// The person knows where things stand, so nobody has to remind the assistant. A reminder
     /// that is on its way has nothing left to say, so nobody waits for it either.
     pub(crate) fn note_answered(&mut self) {
-        self.turn.withdraw_news(|news| *news == News::Unreported);
         for prompted in &mut self.turn.prompts {
             prompted.is_answered |= prompted.accepted;
         }
+        self.turn.unreported.clear();
+        self.withdraw_reminder();
+    }
 
+    /// Somebody stopped it, and its turn was over by then. Whoever did that needs no reminder of
+    /// it, but may need one of another order.
+    fn note_stopped(&mut self, prompt: PromptId) {
+        if let Some(stopped) = self.find_prompt(prompt).filter(|it| it.is_done) {
+            stopped.is_answered = true;
+        }
+        if self.turn.unreported.contains(&prompt) {
+            self.turn.unreported.retain(|it| *it != prompt);
+            if self.turn.unreported.is_empty() {
+                self.withdraw_reminder();
+            }
+        }
+    }
+
+    fn withdraw_reminder(&mut self) {
+        self.turn.withdraw_news(|news| *news == News::Unreported);
         let is_pointless = |prompted: &Prompted| !prompted.accepted && !prompted.is_still_needed();
         let prompts = std::mem::take(&mut self.turn.prompts);
         let (pointless, others): (Vec<_>, _) = prompts.into_iter().partition(is_pointless);
@@ -377,9 +394,14 @@ impl Machine {
         }
     }
 
+    fn needs_a_report(&self, prompted: &Prompted) -> bool {
+        let is_pointless = prompted.is_reminder() && self.turn.unreported.is_empty();
+        !prompted.is_answered && !is_pointless
+    }
+
     /// Whether the person knows where things stand, or will learn it without another reminder.
     fn is_settled(&self, over: &[Prompted]) -> bool {
-        over.iter().all(|prompted| prompted.is_answered)
+        !over.iter().any(|prompted| self.needs_a_report(prompted))
             || self.turn.is_failure_heard
             || self.turn.news_is_due
     }
@@ -392,9 +414,13 @@ impl Machine {
             self.row("T16");
         } else if !was_reminded {
             self.row("T17");
+            let unanswered = over.iter().filter(|prompted| self.needs_a_report(prompted));
+            let unanswered: Vec<_> = unanswered.map(|prompted| prompted.prompt).collect();
+            self.turn.unreported.extend(unanswered);
             self.tell(News::Unreported);
         } else {
             self.row("T18");
+            self.turn.unreported.clear();
             self.hold(Some(Report {
                 state: State::NeedsInput,
                 note: self.turn.last_words.clone(),
@@ -420,9 +446,8 @@ impl Machine {
     }
 
     pub(crate) fn prompt_done(&mut self, prompt: PromptId, error: Option<Problem>, aborted: bool) {
-        if aborted && self.turn.ended.contains(&prompt) {
-            // Whoever stopped it needs no reminder.
-            self.note_answered();
+        if aborted {
+            self.note_stopped(prompt);
         }
         let Some(prompted) = self.find_prompt(prompt) else {
             return;
@@ -458,10 +483,8 @@ impl Machine {
     /// What the turn had from its beginning is over with it, even if nobody says so.
     fn finish_orders_of_turn(&mut self) {
         let mut finished = Vec::new();
-        self.turn.ended.clear();
         for prompted in &mut self.turn.prompts {
             if prompted.is_taken_in && !prompted.is_done {
-                self.turn.ended.push(prompted.prompt);
                 prompted.is_done = true;
                 finished.extend(prompted.order);
             }

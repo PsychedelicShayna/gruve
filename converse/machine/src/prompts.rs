@@ -375,7 +375,7 @@ impl Machine {
     pub(crate) fn fail_prompts(&mut self, mut failed: Vec<Prompted>, problem: Problem) -> bool {
         failed.retain(|prompted| !prompted.is_done);
         for prompted in &mut failed {
-            if prompted.is_answered {
+            if self.turn.unreported.is_empty() {
                 prompted.news.retain(|news| *news != News::Unreported);
             }
         }

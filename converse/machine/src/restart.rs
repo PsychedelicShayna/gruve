@@ -35,6 +35,7 @@ impl Machine {
 
     /// Nobody has to be reminded of a matter that is over.
     fn forget_news(&mut self) {
+        self.turn.unreported.clear();
         self.turn.quiet_news.clear();
         self.turn.unsent_news.clear();
         self.turn.news_is_due = false;
