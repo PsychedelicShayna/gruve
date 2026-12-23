@@ -215,6 +215,30 @@ fn a_player_that_freezes_when_it_should_pause_goes_on_when_it_wakes() {
 }
 
 #[test]
+fn a_player_that_paused_late_can_be_taken_over_too() {
+    let scene = Scene::new();
+    let is_late = Manners {
+        freeze: Duration::from_millis(1500),
+        acts_first: true,
+        ..Manners::default()
+    };
+    let touched = scene.player("touched", "Playing", is_late);
+    let untouched = scene.player("untouched", "Playing", is_late);
+
+    scene.media.tell("pause");
+    wait_for_state(&touched, "Paused");
+    wait_for_state(&untouched, "Paused");
+    thread::sleep(A_WHILE);
+    touched.touch("Playing");
+    touched.touch("Paused");
+    thread::sleep(A_WHILE);
+    scene.media.tell("resume");
+    wait_for_state(&untouched, "Playing");
+    thread::sleep(A_WHILE);
+    assert_eq!(touched.calls(), ["Pause"]);
+}
+
+#[test]
 fn repeated_orders_do_no_harm() {
     let scene = Scene::new();
     let player = scene.good_player("one");

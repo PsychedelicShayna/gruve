@@ -32,6 +32,8 @@ pub struct Manners {
     pub is_silent: bool,
     /// Tells that its state changed only when it is asked, right before the answer.
     pub tells_late: bool,
+    /// Does what it is told before it answers.
+    pub acts_first: bool,
     /// Answers at once, and does what it was told only after this time.
     pub delay: Duration,
 }
@@ -103,14 +105,19 @@ impl Inside {
             self.channel.send(answer).unwrap();
             return;
         }
-        if !self.manners.is_curt {
-            self.channel.send(call.method_return()).unwrap();
-        }
-
         let state = match member.as_str() {
             "Pause" => "Paused",
             _ => "Playing",
         };
+        if self.manners.acts_first {
+            self.set_state(state);
+        }
+        if !self.manners.is_curt {
+            self.channel.send(call.method_return()).unwrap();
+        }
+        if self.manners.acts_first {
+            return;
+        }
         let _ = self.acts.send((Instant::now() + self.manners.delay, state));
     }
 
