@@ -28,6 +28,8 @@ use crate::{Frame, paint::Painter, picture::Picture};
 
 /// Between the upper edge of the monitor and the panel.
 const FROM_TOP: i32 = 48;
+/// Compared with the monitor.
+const WIDEST_PANEL: f32 = 0.95;
 /// The window comes back to the front at most this often.
 const RAISE_EVERY: Duration = Duration::from_millis(500);
 
@@ -217,6 +219,18 @@ impl X11Window {
     /// The middle of the window that has the focus.
     fn find_focus(&self) -> Result<Option<(i32, i32)>, Failure> {
         let connection = &self.connection;
+    fn find_monitors(&self) -> Result<Vec<Rect>, Failure> {
+        let found = self.connection.randr_get_monitors(self.root, true)?;
+        Ok(found.reply()?.monitors.iter().map(Rect::from).collect())
+    }
+
+    /// How many letters fit side by side on every monitor.
+    pub fn count_columns(&self) -> Result<usize, Failure> {
+        let widths = self.find_monitors()?.into_iter().map(|place| place.width);
+        let narrowest = widths.min().unwrap_or(self.monitor.width);
+        Ok(self.painter.count_columns(narrowest as f32 * WIDEST_PANEL))
+    }
+
         let property = self.atoms._NET_ACTIVE_WINDOW;
         let active = connection
             .get_property(false, self.root, property, AtomEnum::WINDOW, 0, 1)?
@@ -353,15 +367,11 @@ impl Surface for X11Window {
         let focus = self.find_focus()?;
         let pointer = self.connection.query_pointer(self.root)?.reply()?;
         let pointer = (pointer.root_x.into(), pointer.root_y.into());
-        let monitors = self
-            .connection
-            .randr_get_monitors(self.root, true)?
-            .reply()?
-            .monitors;
+        let monitors = self.find_monitors()?;
 
         // On an empty desktop, the focus may be on a helper window that is nowhere.
         let monitor_at = |(x, y)| {
-            let mut places = monitors.iter().map(Rect::from);
+            let mut places = monitors.iter().copied();
             places.find(|monitor| monitor.contains(x, y))
         };
         if let Some(monitor) = focus.and_then(monitor_at).or_else(|| monitor_at(pointer)) {

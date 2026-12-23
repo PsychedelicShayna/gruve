@@ -115,6 +115,11 @@ impl Painter {
         }
     }
 
+    /// How many letters fit into a panel of this width.
+    pub fn count_columns(&self, width: f32) -> usize {
+        ((width - 2.0 * SIDE * self.size) / self.text.advance) as usize
+    }
+
     /// Width and height of the panel in pixels.
     fn measure(&self, frame: &Frame) -> (usize, usize) {
         let panel = &frame.panel;

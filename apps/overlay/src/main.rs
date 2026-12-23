@@ -26,14 +26,15 @@ use x11rb::{
 
 const USAGE: &str = "usage: gruve-overlay play <stream.jsonl> [--font <family>] [--size <pixels>]";
 
-const COLUMNS: usize = 64;
+/// On a narrow monitor, or with big letters, there are fewer.
+const MOST_COLUMNS: usize = 64;
 const DEFAULT_FONT: &str = "monospace";
 const DEFAULT_SIZE: f32 = 21.0;
 const SIZES: RangeInclusive<f32> = 6.0..=100.0;
 const FRAME: Duration = Duration::from_micros(16_667);
-
 /// A recording can end in the middle of something. The picture may finish for this long.
 const FINISHES: Duration = Duration::from_secs(3);
+
 type Failure = Box<dyn Error + Send + Sync>;
 
 struct Options {
@@ -108,7 +109,6 @@ fn wait(happenings: &Receiver<Happening>, due: Option<Instant>) -> Option<Happen
     happenings.recv_timeout(left).ok()
 }
 
-/// Everything that is shown, and what it is shown on.
 /// When to draw next.
 struct Schedule {
     due: Option<Instant>,
@@ -140,6 +140,7 @@ impl Schedule {
     }
 }
 
+/// Everything that is shown, and what it is shown on.
 struct Show<S: Surface> {
     view: View,
     surface: S,
@@ -187,9 +188,11 @@ fn run(options: &Options) -> Result<(), Failure> {
     connection.prefetch_maximum_request_bytes();
 
     let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH)?;
+    let surface = X11Window::open(connection.clone(), screen, painter)?;
+    let columns = surface.count_columns()?.min(MOST_COLUMNS);
     let mut show = Show {
-        view: View::new(COLUMNS),
-        surface: X11Window::open(connection.clone(), screen, painter)?,
+        view: View::new(columns),
+        surface,
         clock: None,
         seed: since_1970.as_secs(),
         shown: None,
@@ -206,11 +209,11 @@ fn run(options: &Options) -> Result<(), Failure> {
         if ends.is_some_and(|ends| schedule.due.is_none() || ends <= Instant::now()) {
             return show.surface.hide();
         }
+        let raise = show.surface.next_raise();
+        let due = schedule.due.into_iter().chain(raise).chain(ends).min();
 
         let first = wait(&happenings, due);
         for happening in first.into_iter().chain(happenings.try_iter()) {
-        let raise = show.surface.next_raise();
-        let due = schedule.due.into_iter().chain(raise).chain(ends).min();
             match happening {
                 Happening::Stream(line, clock) => {
                     let now = match &line {
