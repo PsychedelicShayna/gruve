@@ -315,30 +315,54 @@ async fn a_cancelled_call_gets_no_answer() {
 #[tokio::test(start_paused = true)]
 async fn a_retry_goes_on_with_the_same_turn() {
     let (mut assistant, mut script) = assistant(None).await;
-    let retry = |delay: u64, why: &str| json!({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": delay, "errorMessage": why});
+    let failure = |why: &str, status: u64| {
+        json!({"type": "message_end", "message": {
+            "role": "assistant", "content": [], "stopReason": "error", "errorMessage": why, "errorStatus": status,
+        }})
+    };
+    let retry = |delay: f64, why: &str| json!({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": delay, "errorMessage": why});
+    let failures = [
+        // The machine gives up above ten seconds, so a fraction more must not get lost.
+        (
+            failure("Overloaded", 529),
+            retry(10_000.2, "Overloaded"),
+            10_001,
+            false,
+        ),
+        (
+            failure("You have hit your usage limit", 429),
+            retry(3_600_000.0, "You have hit your usage limit"),
+            3_600_000,
+            true,
+        ),
+        // Only the status tells the reason.
+        (
+            failure("Payment required", 402),
+            retry(2000.0, "Payment required"),
+            2000,
+            true,
+        ),
+        // Another account goes on at once.
+        (
+            failure("Payment required", 402),
+            retry(0.0, "Payment required"),
+            0,
+            false,
+        ),
+    ];
+
     script.say(json!({"type": "agent_start"})).await;
-    script.say(json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Overloaded", "errorStatus": 529}})).await;
-    script.say(agent_end(false)).await;
-    script.say(retry(2000, "529 Overloaded")).await;
-    script.say(json!({"type": "agent_start"})).await;
-    script
-        .say(retry(3_600_000, "429 You have hit your usage limit"))
-        .await;
+    let mut expected = vec![Event::TurnStarted];
+    for (failure, retry, delay_ms, usage) in failures {
+        script.say(failure).await;
+        script.say(agent_end(false)).await;
+        script.say(retry).await;
+        script.say(json!({"type": "agent_start"})).await;
+        expected.push(Event::AgentRetry { delay_ms, usage });
+    }
     script.say(message("Done.")).await;
     script.say(agent_end(true)).await;
-
-    let expected = [
-        Event::TurnStarted,
-        Event::AgentRetry {
-            delay_ms: 2000,
-            usage: false,
-        },
-        Event::AgentRetry {
-            delay_ms: 3_600_000,
-            usage: true,
-        },
-        ended("Done.", None),
-    ];
+    expected.push(ended("Done.", None));
     assert_eq!(hear_all(&mut assistant).await, expected);
 
     assistant.abort_retry().await.unwrap();
@@ -488,6 +512,8 @@ async fn a_broken_run_of_chunks_ends_the_assistant() {
         vec![whole[1].clone()],
         vec![whole[0].clone(), agent_end(true)],
         changed(1, "chunkId", json!("rpc-2")),
+        changed(0, "chunkId", json!(null)),
+        changed(0, "count", json!(0)),
         changed(1, "data", json!("?")),
         changed(0, "byteLength", json!(1_u64 << 40)),
     ];

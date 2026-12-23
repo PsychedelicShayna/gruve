@@ -18,7 +18,8 @@ pub struct Conversation {
 impl Conversation {
     /// `folder` belongs to one assistant alone. It is created if it does not exist.
     pub fn in_folder(folder: impl Into<PathBuf>) -> anyhow::Result<Self> {
-        let folder = folder.into();
+        // NeoPi runs in another folder, so a relative path would mean two places.
+        let folder = std::path::absolute(folder.into())?;
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)

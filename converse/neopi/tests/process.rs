@@ -80,6 +80,13 @@ async fn it_goes_on_with_the_noted_conversation() {
     );
 }
 
+#[test]
+fn a_relative_folder_means_one_place() {
+    let conversation = Conversation::in_folder("target/relative-session").unwrap();
+    let launch = format!("{conversation:?}");
+    assert!(launch.contains(env!("CARGO_MANIFEST_DIR")), "{launch}");
+}
+
 #[tokio::test]
 async fn a_missing_program_is_an_error() {
     let launch = Launch {

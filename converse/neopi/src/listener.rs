@@ -126,10 +126,7 @@ impl Listener {
             "agent_end" => events.extend(self.end_turn()),
             "message_end" => self.read_message(&frame["message"]),
             "message_update" => events.extend(read_update(&frame["assistantMessageEvent"])),
-            "auto_retry_start" => events.push(Event::AgentRetry {
-                delay_ms: frame["delayMs"].as_u64().unwrap_or_default(),
-                usage: is_usage_problem(None, text_of(&frame["errorMessage"])),
-            }),
+            "auto_retry_start" => events.push(self.read_retry(frame)),
             "host_tool_call" => events.push(self.read_call(frame)),
             "host_tool_cancel" => self
                 .calls
@@ -211,6 +208,21 @@ impl Listener {
             let words = text_of(&message["errorMessage"]);
             name_problem(message["errorStatus"].as_u64(), words, false)
         });
+    }
+
+    /// NeoPi will send the request again after a delay.
+    fn read_retry(&self, frame: &Value) -> Event {
+        // NeoPi varies the delay at random, so it is rarely a whole number.
+        let delay_ms = frame["delayMs"].as_f64().unwrap_or_default().ceil() as u64;
+        let failed_for_usage = self.turn.as_ref().and_then(|turn| turn.error)
+            == Some(Problem::Usage)
+            || is_usage_problem(None, text_of(&frame["errorMessage"]));
+
+        Event::AgentRetry {
+            delay_ms,
+            // Without a delay, NeoPi has found another account or model that can go on.
+            usage: failed_for_usage && delay_ms > 0,
+        }
     }
 
     fn read_call(&mut self, frame: &Value) -> Event {

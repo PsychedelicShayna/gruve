@@ -14,7 +14,7 @@ const MOST_BYTES: u64 = 64 * 1024 * 1024;
 
 /// An object of which some chunks are still missing.
 struct Unfinished {
-    chunk_id: Value,
+    chunk_id: String,
     count: u64,
     byte_length: u64,
     next_index: u64,
@@ -23,17 +23,21 @@ struct Unfinished {
 
 impl Unfinished {
     fn begin(chunk: &Value) -> anyhow::Result<Self> {
+        let chunk_id = chunk["chunkId"]
+            .as_str()
+            .context("a chunk without a name")?;
         let count = chunk["count"].as_u64().context("a chunk without a count")?;
         let byte_length = chunk["byteLength"]
             .as_u64()
             .context("a chunk without a length")?;
+        ensure!(count > 0, "an object of no chunks");
         ensure!(
             byte_length <= MOST_BYTES,
             "an object of {byte_length} bytes is too large"
         );
 
         Ok(Self {
-            chunk_id: chunk["chunkId"].clone(),
+            chunk_id: chunk_id.to_owned(),
             count,
             byte_length,
             next_index: 0,
