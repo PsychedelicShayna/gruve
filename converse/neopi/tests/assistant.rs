@@ -506,7 +506,13 @@ async fn a_broken_run_of_chunks_ends_the_assistant() {
         chunks[index][field] = value;
         chunks
     };
+    let nameless = whole.iter().cloned().map(|mut chunk| {
+        chunk["chunkId"] = json!("");
+        chunk
+    });
     let cases = [
+        nameless.collect(),
+        in_chunks(&message("Hello."), 1),
         vec![whole[0].clone(), whole[2].clone()],
         vec![whole[1].clone()],
         vec![whole[0].clone(), agent_end(true)],

@@ -30,7 +30,8 @@ impl Unfinished {
         let byte_length = chunk["byteLength"]
             .as_u64()
             .context("a chunk without a length")?;
-        ensure!(count > 0, "an object of no chunks");
+        ensure!(!chunk_id.is_empty(), "a chunk without a name");
+        ensure!(count > 1, "an object of {count} chunks");
         ensure!(
             byte_length <= MOST_BYTES,
             "an object of {byte_length} bytes is too large"
