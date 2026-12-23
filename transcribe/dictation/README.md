@@ -21,11 +21,14 @@ PYTHONPATH="$PWD/core/python" python3 -P -m gruve.transcribe.dictation --provide
 **Press Ctrl-C once to stop.** Microphone capture continues for 320 ms to
 catch a word in progress. WAV input ends at EOF or Ctrl-C. A file cannot
 supply sounds beyond its end. Without `--realtime`, file processing runs
-as fast as possible. The language defaults to English. Use `--language auto`
+as fast as possible. Use `--provider xai` for Grok or `--provider openai` for GPT-4o mini
+transcription. This trial uses the mini model for its short-clip latency. The command opens a provider connection when recording starts
+and reuses available connections for later files. Idle time sends no audio.
+The language defaults to English. xAI handles language selection itself. Use `--language auto`
 for Soniox automatic detection. AssemblyAI requires a fixed language here
 because short segments can contain too little speech for language detection.
 
-A pause of 768 ms closes the current recording even when short. After
+A pause of 320 ms closes the current recording even when short. After
 `--soft 8` seconds, 128 ms of quiet is enough. At `--hard 15` seconds the
 recorder cuts regardless, rounding down to a 16 ms frame. If speech continues,
 the next file repeats 2.4 seconds. The soft limit is at least one second

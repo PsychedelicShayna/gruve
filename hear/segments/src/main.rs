@@ -7,14 +7,15 @@ use std::error::Error;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const FRAME: u64 = FRAME_SIZE as u64;
 const RATE: u64 = SAMPLE_RATE as u64;
-const LEAD: usize = 20; // 320 ms before the first positive frame
+const LEAD: usize = 20; // 320 ms including the first positive frame
 const OVERLAP: usize = 150; // 2.4 s
 const PAUSE: u64 = 8 * FRAME;
-const REST: u64 = 48 * FRAME;
+const REST: u64 = 20 * FRAME;
 
 struct Limits {
     soft: u64,
@@ -43,12 +44,12 @@ struct Recording {
 }
 
 impl Recording {
-    fn open(id: u64, from: u64) -> Result<Self> {
+    fn open(dir: &Path, id: u64, from: u64) -> Result<Self> {
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(format!("{id}.wav"))?;
+            .open(dir.join(format!("{id}.wav")))?;
         let wav = hound::WavWriter::new(
             BufWriter::new(file),
             hound::WavSpec {
@@ -81,7 +82,12 @@ fn update(id: u64, from: u64, to: u64, state: SegmentState) -> Result<()> {
     Ok(())
 }
 
-fn record(mut input: impl Read, mut detector: impl VoiceDetector, limits: Limits) -> Result<()> {
+fn record(
+    dir: &Path,
+    mut input: impl Read,
+    mut detector: impl VoiceDetector,
+    limits: Limits,
+) -> Result<()> {
     let mut history = VecDeque::<[i16; FRAME_SIZE]>::with_capacity(OVERLAP);
     let mut active: Option<Recording> = None;
     let (mut id, mut to, mut voiced, mut next_update) = (0, 0, 0, 0);
@@ -110,7 +116,7 @@ fn record(mut input: impl Read, mut detector: impl VoiceDetector, limits: Limits
             id += 1;
             let keep = if overlap { OVERLAP } else { LEAD };
             let skip = history.len().saturating_sub(keep);
-            let mut rec = Recording::open(id, to - (history.len() - skip) as u64 * FRAME)?;
+            let mut rec = Recording::open(dir, id, to - (history.len() - skip) as u64 * FRAME)?;
             for prior in history.iter().skip(skip) {
                 rec.append(prior)?;
             }
@@ -166,6 +172,7 @@ fn main() -> Result<()> {
     let soft = args.next().ok_or("missing soft limit")?.parse()?;
     let hard = args.next().ok_or("missing hard limit")?.parse()?;
     record(
+        Path::new("."),
         io::stdin().lock(),
         Earshot::default(),
         Limits::seconds(soft, hard)?,
@@ -175,6 +182,49 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct Scripted;
+    impl VoiceDetector for Scripted {
+        fn is_speech(&mut self, frame: &[i16; FRAME_SIZE]) -> bool {
+            frame[0] != 0
+        }
+    }
+
+    #[test]
+    fn isolated_noise_then_continuous_speech_and_a_short_pause() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("gruve-segments-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let limits = Limits::seconds(1, 5)?;
+        let hard = limits.hard as usize;
+        let mut input = vec![1i16; FRAME_SIZE];
+        input.extend(vec![0; 50 * FRAME_SIZE]);
+        input.extend((0..hard + 70 * FRAME_SIZE).map(|i| (i / FRAME_SIZE + 1) as i16));
+        input.extend(vec![0; 8 * FRAME_SIZE]);
+        input.extend(vec![2; 6 * FRAME_SIZE + 17]);
+        let bytes = input
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect::<Vec<_>>();
+        record(&dir, bytes.as_slice(), Scripted, limits)?;
+        let read = |id| -> Result<Vec<i16>> {
+            Ok(hound::WavReader::open(dir.join(format!("{id}.wav")))?
+                .into_samples()
+                .collect::<std::result::Result<_, _>>()?)
+        };
+        let one = read(1)?;
+        let two = read(2)?;
+        let three = read(3)?;
+        assert_eq!(one.len(), hard);
+        assert_eq!(&one[hard - 150 * FRAME_SIZE..], &two[..150 * FRAME_SIZE]);
+        assert_eq!(&three[..8 * FRAME_SIZE], vec![0; 8 * FRAME_SIZE]);
+        assert_eq!(&three[8 * FRAME_SIZE..], vec![2; 6 * FRAME_SIZE + 17]);
+        assert!(!dir.join("4.wav").exists());
+        for id in 1..=3 {
+            std::fs::remove_file(dir.join(format!("{id}.wav")))?;
+        }
+        std::fs::remove_dir(dir)?;
+        Ok(())
+    }
+
     #[test]
     fn soft_waits_for_a_pause_and_hard_never_waits() {
         let limits = Limits::seconds(8, 15).unwrap();

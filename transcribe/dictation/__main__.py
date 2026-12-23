@@ -27,23 +27,52 @@ async def terminate(process):
     await process.wait()
 
 
-async def recognize(options, path, accept):
-    worker = await asyncio.create_subprocess_exec(
-        sys.executable, "-P", "-m", "gruve.transcribe.dictation.job",
-        options.provider, options.language, str(path), stdin=DEVNULL, stdout=PIPE,
-        env=dict(os.environ, PYTHONPATH=python_path()), start_new_session=True)
-    try:
-        async with asyncio.timeout(45):
-            words = json.loads(await worker.stdout.readline())
-            if not isinstance(words, str):
-                raise ValueError("Invalid response")
-            accept(words)
+class Workers:
+    """A ready connection for the next cut. Each busy worker owns its socket."""
+    def __init__(self, options):
+        self.options = options
+        self.idle = []
+
+    async def start(self):
+        return await asyncio.create_subprocess_exec(
+            sys.executable, "-P", "-m", "gruve.transcribe.dictation.job",
+            self.options.provider, self.options.language, stdin=PIPE, stdout=PIPE,
+            env=dict(os.environ, PYTHONPATH=python_path()), start_new_session=True)
+
+    async def __aenter__(self):
+        self.idle.append(await self.start())
+        return self
+
+    async def __aexit__(self, *_):
+        for worker in self.idle:
+            worker.stdin.close()
+        await asyncio.gather(*(worker.wait() for worker in self.idle))
+
+    async def recognize(self, options, path, accept):
+        while self.idle and self.idle[-1].returncode is not None:
+            self.idle.pop()
+        worker = self.idle.pop() if self.idle else await self.start()
+        accepted = False
         try:
-            await asyncio.wait_for(worker.wait(), 8)
-        except TimeoutError:
-            print("Provider cleanup timed out", file=sys.stderr)
-    finally:
-        await terminate(worker)
+            async with asyncio.timeout(45):
+                worker.stdin.write((json.dumps(str(path)) + "\n").encode())
+                await worker.stdin.drain()
+                words = json.loads(await worker.stdout.readline())
+                if not isinstance(words, str):
+                    raise ValueError("Invalid response")
+                accept(words)
+                accepted = True
+            # Remote deletion runs after the answer reaches the preview.
+            async with asyncio.timeout(8):
+                if await worker.stdout.readline() != b"ready\n":
+                    raise ValueError("Missing cleanup acknowledgement")
+        except BaseException as error:
+            await terminate(worker)
+            if accepted and isinstance(error, (OSError, TimeoutError, ValueError)):
+                print("Provider cleanup failed", file=sys.stderr)
+                return
+            raise
+        self.idle.append(worker)
 
 
 async def feed_wave(path, output, stop, realtime):
@@ -124,7 +153,7 @@ async def capture(options, directory, draft, stop, submit):
         await terminate(cutter)
 
 
-async def dictate(options, directory, stop, emit, request=recognize):
+async def dictate(options, directory, stop, emit, request):
     draft = Draft(emit)
     slots = asyncio.Semaphore(4)
     jobs = []
@@ -189,7 +218,8 @@ async def run(options):
             print(json.dumps(event), flush=True)
 
     try:
-        await dictate(options, directory, stop, emit)
+        async with Workers(options) as workers:
+            await dictate(options, directory, stop, emit, workers.recognize)
     except BaseException:
         print(f"Recording kept in {directory}", file=sys.stderr)
         raise
