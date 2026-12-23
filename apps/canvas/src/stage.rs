@@ -91,7 +91,7 @@ impl Surface {
     }
 
     /// The id behind an id or a call number.
-    fn resolve(&self, name: &str) -> Result<String, String> {
+    pub fn resolve(&self, name: &str) -> Result<String, String> {
         let found = match name.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) {
             Some(n) => self.things.iter().find(|t| t.n == n),
             None => self.thing(name),
@@ -101,6 +101,11 @@ impl Surface {
 
     /// Replaces call numbers by ids in every reference, and refuses references to nothing.
     fn link_up(&mut self) -> Result<(), String> {
+        self.link(true)
+    }
+
+    /// The same in the middle of a batch, where what a reference means may still be on its way if `all` is false.
+    fn link(&mut self, all: bool) -> Result<(), String> {
         for i in 0..self.things.len() {
             let kind = self.kind(&self.things[i].kind)?;
             for field in kind.fields {
@@ -109,12 +114,14 @@ impl Surface {
                     let owner = &self.things[i];
                     self.resolve(name).map_err(|e| format!("`{}` of {} `{}`: {e}", field.name, owner.kind, owner.id))
                 };
+                let known =
+                    |name: &str| if all { resolve(name) } else { resolve(name).or_else(|_| Ok(name.to_owned())) };
                 let linked = match field.kind {
-                    Type::Ref => json!(resolve(value.as_str().unwrap_or_default())?),
+                    Type::Ref => json!(known(value.as_str().unwrap_or_default())?),
                     Type::Refs => {
                         let mut ids: Vec<String> = Vec::new();
                         for name in self.things[i].list(field.name) {
-                            let id = resolve(name)?;
+                            let id = known(name)?;
                             if !ids.contains(&id) {
                                 ids.push(id);
                             }
@@ -124,9 +131,9 @@ impl Surface {
                     Type::Place => match Place::parse(value) {
                         Some(Place::Beside(id, _)) => {
                             let direction = value.as_str().unwrap_or_default().trim_end().trim_end_matches(&id);
-                            json!(format!("{direction}{}", resolve(&id)?))
+                            json!(format!("{direction}{}", known(&id)?))
                         }
-                        Some(Place::Between(a, b)) => json!(format!("between {} and {}", resolve(&a)?, resolve(&b)?)),
+                        Some(Place::Between(a, b)) => json!(format!("between {} and {}", known(&a)?, known(&b)?)),
                         _ => continue,
                     },
                     _ => continue,
@@ -137,13 +144,11 @@ impl Surface {
         Ok(())
     }
 
-    /// Removes a thing, everything anchored to it, and its name from lists.
+    /// Removes a thing, everything anchored to it, and its name from lists. References have to be linked before.
     fn remove(&mut self, id: &str) {
         let mut gone = vec![id.to_owned()];
         while let Some(id) = gone.pop() {
-            // References from the same batch may still use the number.
-            let number = self.thing(&id).map(|t| format!("#{}", t.n)).unwrap_or_default();
-            let named = |name: &str| name == id || name == number;
+            let named = |name: &str| name == id;
             self.things.retain(|t| t.id != id);
             let kinds = self.module().kinds();
             for thing in &mut self.things {
@@ -358,16 +363,22 @@ impl Stage {
                         &edit,
                         &mut surface.things[thing].props,
                     )?;
+                    surface.module().edited(surface, &id, &edit);
                 }
             }
             "remove" => {
                 let ids = take_ids(&mut edit, "id")?;
                 no_more(&op, &edit)?;
                 let ids: Vec<_> = ids.iter().map(|id| surface.resolve(id)).collect::<Result<_, _>>()?;
+                surface.link(false)?;
+                surface.module().removing(surface, &ids)?;
                 ids.iter().for_each(|id| surface.remove(id));
             }
             "tidy" => {
                 no_more(&op, &edit)?;
+                if !surface.module().tidies() {
+                    return Err(format!("a {} has nothing to arrange; change its things instead", surface.module));
+                }
                 surface.things.iter_mut().for_each(|t| t.pos = None);
             }
             "close" => {

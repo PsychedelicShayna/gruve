@@ -5,9 +5,10 @@
 
 mod board;
 mod chart;
+mod kanban;
 mod layered;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::scene::Scene;
 use crate::schema::{Field, Kind};
@@ -43,6 +44,24 @@ pub trait Module: Sync {
         Ok(())
     }
 
+    /// Whether `tidy` means anything here. If not, everything is where it is for a reason.
+    fn tidies(&self) -> bool {
+        true
+    }
+
+    /// Called right after `put` or `set` gave a thing these fields.
+    fn edited(&self, _surface: &mut Surface, _id: &str, _given: &Map<String, Value>) {}
+
+    /// The things that are elsewhere only because others made room or left some. A person `held` some of the others.
+    fn shifted<'a>(&self, _before: &Surface, _now: &'a Surface, _held: &[&str]) -> Vec<&'a str> {
+        Vec::new()
+    }
+
+    /// Called before the things with these ids are removed, and with them what cannot exist without them.
+    fn removing(&self, _surface: &mut Surface, _ids: &[String]) -> Result<(), String> {
+        Ok(())
+    }
+
     fn paint(&self, surface: &Surface) -> Scene;
 
     /// The edits a gesture stands for. A gesture that means nothing here gives none.
@@ -53,7 +72,7 @@ pub trait Module: Sync {
     }
 }
 
-pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart];
+pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban];
 
 pub fn find(name: &str) -> Option<&'static dyn Module> {
     ALL.iter().copied().find(|m| m.name() == name)

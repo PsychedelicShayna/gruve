@@ -7,8 +7,9 @@ use crate::stage::{Stage, Surface, Thing, same};
 /// Above this many changes on one surface, describing it anew is shorter and clearer.
 const MANY: usize = 8;
 
-/// The differences between the stage the assistant knows and the one there is.
-pub fn since(known: Option<&Stage>, now: &Stage) -> Vec<String> {
+/// The differences between the stage the assistant knows and the one there is. `held` are the surfaces and ids of what a
+/// person has dragged in the meantime.
+pub fn since(known: Option<&Stage>, now: &Stage, held: &[(String, String)]) -> Vec<String> {
     let Some(known) = known else {
         return vec![now.describe()];
     };
@@ -21,13 +22,16 @@ pub fn since(known: Option<&Stage>, now: &Stage) -> Vec<String> {
     for surface in &now.surfaces {
         match known.surface(&surface.id) {
             None => news.push(format!("New to you. {}", surface.describe())),
-            Some(old) => news.extend(changes(old, surface)),
+            Some(old) => {
+                let held: Vec<_> = held.iter().filter(|(on, _)| *on == surface.id).map(|(_, id)| id.as_str()).collect();
+                news.extend(changes(old, surface, &held));
+            }
         }
     }
     news
 }
 
-fn changes(old: &Surface, new: &Surface) -> Vec<String> {
+fn changes(old: &Surface, new: &Surface, held: &[&str]) -> Vec<String> {
     let on = &new.id;
     let mut changes = Vec::new();
     if (&old.title, &old.options) != (&new.title, &new.options) {
@@ -38,10 +42,14 @@ fn changes(old: &Surface, new: &Surface) -> Vec<String> {
             changes.push(format!("The person removed #{} `{}` from `{on}`.", thing.n, thing.id));
         }
     }
+    let shifted = new.module().shifted(old, new, held);
     for thing in &new.things {
         match old.thing(&thing.id) {
             Some(before) if before == thing => {}
             Some(before) if *before == Thing { pos: before.pos, ..thing.clone() } => {
+                if shifted.contains(&thing.id.as_str()) {
+                    continue;
+                }
                 let [x, y] = thing.pos.unwrap_or_default();
                 changes.push(format!("The person moved #{} `{}` on `{on}` to [{x:.0},{y:.0}].", thing.n, thing.id));
             }
@@ -131,6 +139,11 @@ fn carry(target: &mut Map<String, Value>, before: &Map<String, Value>, after: &M
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn since(known: Option<&Stage>, now: &Stage) -> Vec<String> {
+        super::since(known, now, &[])
+    }
+
     use crate::stage::tests::stage;
 
     fn board() -> Stage {
