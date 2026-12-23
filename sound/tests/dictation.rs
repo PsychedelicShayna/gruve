@@ -185,7 +185,7 @@ fn each_failure_is_heard_once_and_says_where_it_happened() {
 fn a_failure_is_heard_again_in_the_next_dictation() {
     let failed = Some("example failure");
     let broken_text = Some("speech: example");
-    let cases: [(&str, &[Step], &[Cue]); 4] = [
+    let cases: [(&str, &[Step], &[Cue]); 7] = [
         // The service clears the error for a new dictation, but not the pipeline.
         (
             "the engine, after a failed delivery",
@@ -231,6 +231,38 @@ fn a_failure_is_heard_again_in_the_next_dictation() {
             ],
             &[Cue::ErrorTranscribe, Cue::ErrorEngine],
         ),
+        (
+            "no start at all, for another reason than the failure still shown",
+            &[
+                ("error", "error", failed),
+                ("error", "error", Some("no input method")),
+                ("error", "error", Some("no input method")),
+            ],
+            &[Cue::ErrorEngine],
+        ),
+        (
+            "an engine that fails and then exits",
+            &[
+                ("starting", "idle", None),
+                ("error", "idle", failed),
+                ("error", "idle", Some("engine exited 1")),
+            ],
+            &[Cue::ErrorEngine],
+        ),
+        // The service has a start sound of its own, and that fails.
+        (
+            "the recording, after a failed delivery",
+            &[
+                ("delivering", "delivering", None),
+                ("delivering", "error", failed),
+                ("error", "error", failed),
+                ("starting", "error", None),
+                ("recording", "error", None),
+                ("recording", "error", Some("start sound failed: example")),
+                ("error", "error", failed),
+            ],
+            &[Cue::ErrorSend, Cue::Listening, Cue::ErrorEngine],
+        ),
     ];
     for (name, steps, expected) in cases {
         assert_eq!(cues_for(steps), expected, "{name}");
@@ -255,7 +287,9 @@ fn what_is_already_going_on_stays_silent() {
         ("delivering", "idle", None),
         ("error", "idle", failed),
     ];
-    assert_eq!(cues_for(&recovery), [Cue::Sent]);
+    for joined_at in 0..3 {
+        assert_eq!(cues_for(&recovery[joined_at..]), [Cue::Sent], "{joined_at}");
+    }
 }
 
 #[test]

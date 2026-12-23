@@ -53,6 +53,24 @@ impl Status {
         self.is_cleaning_up() || self.pipeline == "delivering"
     }
 
+    /// The service could not play a sound of its own. That says nothing about the dictation.
+    fn has_sound_failure(&self) -> bool {
+        self.error.as_ref().is_some_and(|why| {
+            why.starts_with("start sound failed:") || why.starts_with("stop sound failed:")
+        })
+    }
+
+    /// A start failed at once, while the service still showed the failure before it.
+    fn is_refused_start_after(&self, last: &Status) -> bool {
+        let both_failed = self.state == "error" && last.state == "error";
+        let (Some(why), Some(last_why)) = (&self.error, &last.error) else {
+            return false;
+        };
+        // An engine that failed often exits as well, which is no second failure.
+        let is_aftermath = why.starts_with("engine");
+        both_failed && why != last_why && !is_aftermath && self.is_at_rest()
+    }
+
     fn is_at_rest(&self) -> bool {
         matches!(self.state.as_str(), "idle" | "error") && !self.has_text_under_way()
     }
@@ -68,9 +86,15 @@ struct Dictation {
 }
 
 impl Dictation {
-    fn join(status: Status) -> Dictation {
+    fn join(mut status: Status) -> Dictation {
+        if status.has_sound_failure() {
+            status.error = None;
+        }
         let is_recognising = status.state == "transcribing";
-        let failure_was_told = status.state == "error" || status.has_text_failure();
+        // After a failed recording the service delivers what it has, and then repeats the error.
+        let is_recovering = status.state == "delivering" && status.error.is_some();
+        let failure_was_told =
+            status.state == "error" || status.has_text_failure() || is_recovering;
         Dictation {
             last: status,
             is_recognising,
@@ -113,7 +137,8 @@ impl Dictation {
 
     fn follow_recording(&mut self, now: &Status) -> Option<Signal> {
         if now.state == self.last.state {
-            return None;
+            let is_refused_start = now.is_refused_start_after(&self.last);
+            return is_refused_start.then_some(Signal::Play(Cue::ErrorEngine));
         }
 
         match now.state.as_str() {
@@ -143,7 +168,10 @@ impl Dictation {
         }
     }
 
-    fn follow(&mut self, now: Status) -> Vec<Signal> {
+    fn follow(&mut self, mut now: Status) -> Vec<Signal> {
+        if now.has_sound_failure() {
+            now.error = self.last.error.clone();
+        }
         let text = self.follow_text(&now);
         let recording = self.follow_recording(&now);
         self.last = now;
