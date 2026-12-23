@@ -232,3 +232,26 @@ fn a_click_off_the_screen_does_not_hit_what_is_at_the_edge() {
     assert!(panel.collect().is_empty());
     assert_eq!(window.collect().len(), 1);
 }
+
+#[test]
+fn the_wheel_does_not_turn_on_another_screen() {
+    let display = PrivateDisplay::start_with(&["-screen", "1", "1280x800x24"]);
+    let window = display.open_window("Page", 0);
+    let whole = Rectangle {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 800,
+    };
+    let elsewhere = TestWindow::open_above(&format!("{}.1", display.name), 0, whole);
+    elsewhere
+        .connection
+        .warp_pointer(x11rb::NONE, elsewhere.root, 0, 0, 0, 0, 640, 400)
+        .unwrap();
+    elsewhere.collect();
+
+    let stop = run(&mut display.desk(), r#"[{"do":"scroll","lines":2}]"#).unwrap_err();
+
+    assert!(matches!(stop, DeskStop::Refused(_)), "{stop:?}");
+    assert!(elsewhere.collect().is_empty() && window.collect().is_empty());
+}

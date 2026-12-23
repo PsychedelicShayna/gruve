@@ -44,7 +44,7 @@ pub fn wait_for<T>(what: &str, mut find: impl FnMut() -> Option<T>) -> T {
     panic!("no {what} after 10 s");
 }
 
-fn start_server() -> (String, Child) {
+fn start_server(more: &[&str]) -> (String, Child) {
     loop {
         // Far away from the numbers that people and login screens use.
         let number =
@@ -67,6 +67,7 @@ fn start_server() -> (String, Child) {
                 "tcp",
                 "-noreset",
             ])
+            .args(more)
             .stderr(Stdio::null())
             .spawn()
             .expect("the tests need Xvfb");
@@ -92,8 +93,13 @@ fn start_server() -> (String, Child) {
 
 impl PrivateDisplay {
     pub fn start() -> PrivateDisplay {
+        PrivateDisplay::start_with(&[])
+    }
+
+    /// Gives the X server more arguments.
+    pub fn start_with(more: &[&str]) -> PrivateDisplay {
         let folder = tempfile::tempdir().unwrap();
-        let (name, server) = start_server();
+        let (name, server) = start_server(more);
         let mut display = PrivateDisplay {
             name,
             folder,

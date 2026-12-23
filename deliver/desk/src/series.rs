@@ -266,8 +266,10 @@ impl<'a> Series<'a> {
         // The server keeps the pointer on the screen, where another window may be.
         let pointer = self.connection.query_pointer(self.root)?.reply()?;
         self.pointer = (pointer.root_x, pointer.root_y);
-        if self.pointer != (x, y) {
-            return Err(self.refuse_place("that place in the window is off the screen"));
+        if !pointer.same_screen || self.pointer != (x, y) {
+            return Err(
+                self.refuse_place("the mouse pointer cannot get to that place in the window")
+            );
         }
         Ok(())
     }
@@ -290,9 +292,10 @@ impl<'a> Series<'a> {
 
     /// The wheel acts on the window under the pointer, so the pointer has to be there first.
     fn scroll(&mut self, down: bool) -> Result<(), DeskStop> {
-        // The pointer may have been shaken over the edge since the start.
+        // The pointer may have been shaken over the edge since the start. A server can also have
+        // several screens with the same coordinates, and our moves do not lead from one to another.
         let pointer = self.connection.query_pointer(self.root)?.reply()?;
-        if !self.is_on_top_at(pointer.root_x, pointer.root_y)? {
+        if !pointer.same_screen || !self.is_on_top_at(pointer.root_x, pointer.root_y)? {
             let area = find_area(self.connection, self.root, self.window)?;
             let middle = (
                 area.x + area.width as i32 / 2,
