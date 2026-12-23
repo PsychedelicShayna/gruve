@@ -500,9 +500,11 @@ impl Machine {
         self.row("T21");
         let lost = self.leave_turn(|_| true);
         self.turn.agent = AgentState::Down;
-        self.fail_prompts(lost, problem);
-
-        let text = format!("{} It starts again with the next order.", describe(problem));
-        self.complain(Cue::ErrorEngine, problem, text, None);
+        let (what_follows, hint) = match self.fail_prompts(lost, problem) {
+            true => ("It is kept.", Some(TRY_AGAIN)),
+            false => ("It starts again with the next order.", None),
+        };
+        let text = format!("{} {what_follows}", describe(problem));
+        self.complain(Cue::ErrorEngine, problem, text, hint);
     }
 }

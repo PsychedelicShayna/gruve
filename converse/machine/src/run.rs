@@ -68,7 +68,7 @@ impl Machine {
             || self.turn.is_awaiting_a_prompt()
     }
 
-    /// Nobody listens for an answer yet, so the last sound was already the closing one (5.6).
+    /// Nobody listens for an answer yet, so the last sound was already the closing one.
     pub(crate) fn close_run_that_nobody_can_answer(&mut self) {
         if self.run.open && !self.is_anything_pending() {
             self.row("close.silent");

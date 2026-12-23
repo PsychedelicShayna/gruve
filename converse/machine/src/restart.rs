@@ -18,11 +18,6 @@ pub(crate) enum Fresh {
 impl Machine {
     /// Ends whatever the assistant does, and forgets what it was sent.
     fn stop_turn(&mut self) {
-        let is_busy = self.turn.is_open() || !self.turn.prompts.is_empty();
-        if !is_busy {
-            return;
-        }
-
         self.act(Effect::StopAgent);
         for prompted in self.leave_turn(|_| true) {
             self.clear_timer(Timer::Accept(prompted.prompt));

@@ -10,5 +10,5 @@
 {"at":97450,"fires":"silent","rows":["T20"],"effects":[{"effect":"probe_agent"},{"effect":"set","timer":"silent","clock":"mono","after_ms":5000}]}
 {"until":99900}
 {"at":99900,"cause":4,"event":{"type":"agent.alive"},"rows":[],"effects":[]}
-{"at":102450,"fires":"silent","rows":["T20","T21","U26","close.silent"],"effects":[{"effect":"emit","type":"utt.rest","utt":1,"rest":{"kept":{"not_sent":"agent"}}},{"effect":"cue","cue":"error.engine","trim_db":0},{"effect":"emit","type":"notice","text":"The assistant's program stopped working. It starts again with the next order.","hint":null,"problem":"agent"},{"effect":"emit","type":"run.open","open":false},{"effect":"clear","timer":"tick"}]}
+{"at":102450,"fires":"silent","rows":["T20","T21","U26","close.silent"],"effects":[{"effect":"emit","type":"utt.rest","utt":1,"rest":{"kept":{"not_sent":"agent"}}},{"effect":"cue","cue":"error.engine","trim_db":0},{"effect":"emit","type":"notice","text":"The assistant's program stopped working. It is kept.","hint":"try again","problem":"agent"},{"effect":"emit","type":"run.open","open":false},{"effect":"clear","timer":"tick"}]}
 {"until":160000}
