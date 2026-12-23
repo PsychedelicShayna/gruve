@@ -4,7 +4,7 @@
 //! forgets that, it is reminded once.
 
 use gruve_events::{
-    CallId, Cue, Effect, News, Problem, PromptId, Report, State, Timer, UttId, Words,
+    CallId, Cue, Effect, News, Problem, PromptId, Report, State, Timer, UttId, Window, Words,
 };
 
 use crate::Machine;
@@ -155,8 +155,11 @@ impl Machine {
     /// Nothing that waits for the assistant can go. It is kept, not retried by itself.
     pub(crate) fn give_up_waiting(&mut self, problem: Problem) {
         self.keep_waiting_orders(problem);
-        self.turn.news_is_due = false;
-        self.turn.news_failed_seq = self.seq;
+        if self.turn.news_is_due {
+            self.turn.news_is_due = false;
+            self.turn.news_failed_seq = self.seq;
+            self.open_window(Window::Short, None);
+        }
 
         let text = format!("{} Nothing was sent.", describe(problem));
         self.complain(Cue::ErrorEngine, problem, text, Some(TRY_AGAIN));
@@ -185,9 +188,6 @@ impl Machine {
         }
     }
 
-    fn begin_turn(&mut self) {
-        self.row("T5");
-        self.turn.agent = AgentState::Running;
     /// What was reported between the acceptance of an order and its own turn was about the order
     /// before it, and may even have closed the run.
     fn begin_with_waiting_order(&mut self) {
@@ -207,6 +207,9 @@ impl Machine {
         }
     }
 
+    fn begin_turn(&mut self) {
+        self.row("T5");
+        self.turn.agent = AgentState::Running;
         self.turn.calls.clear();
         self.turn.receipt_call = None;
         self.turn.is_retry_heard = false;
@@ -221,10 +224,10 @@ impl Machine {
             prompted.is_taken_in = prompted.accepted;
             prompted.is_answered &= prompted.is_done;
         }
+        self.begin_with_waiting_order();
 
         self.start_timer(Timer::Silent, self.limits.silent);
         self.run.active_ms = self.now_ms;
-        self.begin_with_waiting_order();
         self.start_ticking();
     }
 
@@ -434,7 +437,8 @@ impl Machine {
         }
     }
 
-    /// Whether the person knows where things stand, or will learn it without a reminder.
+    /// Whether the person knows where things stand, or will learn it without a reminder. News
+    /// that is about to be told begins another turn, which is as good as a running worker.
     fn is_settled(&self, over: &[Prompted]) -> bool {
         over.last().is_none_or(|newest| newest.is_answered)
             || self.turn.is_failure_heard

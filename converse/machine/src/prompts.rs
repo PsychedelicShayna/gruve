@@ -112,14 +112,14 @@ impl Machine {
     fn send_prompt(&mut self, order: Option<UttId>) {
         let mut news = self.take_unconfirmed_news();
         news.append(&mut self.turn.quiet_news);
-        news.append(&mut self.turn.unsent_news);
-        self.turn.news_is_due = false;
+        // News that waits for the end of a turn is not dragged into it by an order.
+        if !(self.turn.is_open() && self.turn.news_is_due) {
+            news.append(&mut self.turn.unsent_news);
+            self.turn.news_is_due = false;
+        }
 
         let mut missing = Vec::new();
         if let Some(utt) = order {
-            // The person moves on, so the reminder is pointless. An order that goes out again
-            // makes answers to its first prompt stale.
-            news.retain(|item| *item != News::Unreported);
             self.forget_prompt_of(utt);
         }
         let facts = order.and_then(|utt| self.gather_facts(utt, news.clone()));
@@ -195,12 +195,15 @@ impl Machine {
     /// From now on, answers to the prompt that carried the order are stale. News that it carried
     /// may not have arrived.
     pub(crate) fn forget_prompt_of(&mut self, utt: UttId) {
-        let mut news = self.take_unconfirmed_news();
-        news.append(&mut self.turn.quiet_news);
-        self.turn.quiet_news = news;
-        self.turn
-            .prompts
-            .retain(|prompted| prompted.order != Some(utt));
+        let prompts = std::mem::take(&mut self.turn.prompts);
+        let (forgotten, others): (Vec<_>, _) = prompts
+            .into_iter()
+            .partition(|prompted| prompted.order == Some(utt));
+        self.turn.prompts = others;
+
+        for prompted in forgotten.into_iter().filter(|prompted| !prompted.accepted) {
+            self.turn.quiet_news.splice(0..0, prompted.news);
+        }
     }
 
     pub(crate) fn prompt_accepted(&mut self, prompt: PromptId) {
