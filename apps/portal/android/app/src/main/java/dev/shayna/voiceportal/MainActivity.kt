@@ -661,6 +661,7 @@ class MainActivity : Activity() {
                     nextHealth = 0
                     return@post
                 }
+                captured.firstOrNull()?.access?.observe(answer.firstOrNull()?.accessStatus, SystemClock.elapsedRealtime())
                 results = answer
                 checkedAt = startedAt
                 if (visible) { render(); if (show) showHealth() }
@@ -819,6 +820,8 @@ class MainActivity : Activity() {
             } catch (_: javax.net.ssl.SSLPeerUnverifiedException) {
                 return setupError(serverPin, R.string.setup_bad_pin)
             }
+            if (h != savedHost() || p != prefs.getInt("port", 47225) || audio != savedToken || pin != savedPin())
+                changes.remove(StreamService.PREF_ACCESS_DENIED)
             changes.putString("host", h).putInt("port", p).putString("token", audio).putString("server_pin", pin)
         }
         val ih = inputHost.text.toString().trim()
@@ -1338,12 +1341,13 @@ class MainActivity : Activity() {
             capture.isNotEmpty() || audioConfigured(), capture.size, capture.count { it.error != null },
             capture.count { it.lastSequence != null }, age, results.map { it.output },
         )
+        val denied = state == MicStatus.OFF && prefs.getBoolean(StreamService.PREF_ACCESS_DENIED, false)
         val action = when (state) {
             MicStatus.SETUP -> "Set up"
-            MicStatus.OFF -> "Start mic"
+            MicStatus.OFF -> if (denied) "Retry mic" else "Start mic"
             else -> "Stop mic"
         }
-        val color = when (state) {
+        val color = if (denied) R.color.danger else when (state) {
             MicStatus.LIVE -> R.color.accent
             MicStatus.FAILED, MicStatus.PARTIAL -> R.color.danger
             MicStatus.OFF, MicStatus.SETUP, MicStatus.STARTING, MicStatus.CHECKING -> R.color.text
@@ -1352,12 +1356,13 @@ class MainActivity : Activity() {
         micIcon.setColorFilter(getColor(color))
         micTitle.setTextColor(getColor(color))
         micTitle.text = state.title
-        micDetail.text = state.detail
-        micDetails.contentDescription = "${state.title}. ${state.detail}. Open audio settings"
+        val detail = if (denied) "PC denied access · Check Setup" else state.detail
+        micDetail.text = detail
+        micDetails.contentDescription = "${state.title}. $detail. Open audio settings"
         if (micAction.text != action) micAction.text = action
         micAction.isActivated = capture.isNotEmpty()
         if (state == MicStatus.SETUP) toggle.text = action
-        val idle = if (state == MicStatus.OFF) idleHealth(age, baseHealth()?.audioHealthy) else state.detail
+        val idle = if (state == MicStatus.OFF && !denied) idleHealth(age, baseHealth()?.audioHealthy) else detail
         status.text = "${state.title} · $idle" + (age?.let { " · checked ${it / 1000}s ago" } ?: "")
     }
 
