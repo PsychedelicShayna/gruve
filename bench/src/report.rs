@@ -14,7 +14,8 @@ use crate::profile::{LANES, SAMPLES};
 use crate::speech::SpeechSample;
 use crate::stages::Stage;
 
-/// Stand-in delays dominate, so the budget holds across machines to within this much.
+/// Stand-in delays dominate, so the budget holds to within this much on an idle machine like the one it
+/// was measured on. Speech starts more programs and is closer to the edge; see README.
 const SLACK_MS: f64 = 60.0;
 const SLACK: f64 = 0.05;
 
