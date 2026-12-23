@@ -7,6 +7,9 @@ pub struct Stroke {
     pub closed: bool,
 }
 
+/// The largest coordinate.
+pub const FARTHEST: f32 = 1e5;
+
 /// More than this is not a sketch.
 const MAX_SEGMENTS: usize = 1500;
 
@@ -93,16 +96,22 @@ pub fn parse(data: &str) -> Option<Vec<Stroke>> {
         }
     }
     strokes.retain(|s| s.points.len() > 1);
-    let drawable = strokes.iter().flat_map(|s| &s.points).flatten().all(|v| v.abs() <= 1e5);
+    let drawable = strokes.iter().flat_map(|s| &s.points).flatten().all(|v| v.abs() <= FARTHEST);
     (!strokes.is_empty() && drawable).then_some(strokes)
 }
 
 /// The same path data drawn elsewhere. Only absolute coordinates change, so it stays as short and readable as it was.
+/// The way is rounded to tenths, which are finer than any pen, and not the coordinates, so the shape stays the same.
 pub fn moved(data: &str, by: [f32; 2]) -> Option<String> {
     let mut reader = Reader { rest: data.trim() };
     let mut text = String::new();
-    // Tenths are finer than any pen.
-    let write = |text: &mut String, number: f32| *text += &format!(" {}", (number * 10.0).round() / 10.0);
+    let by = by.map(|v| (f64::from(v) * 10.0).round() / 10.0);
+    let write = |text: &mut String, number: f32, by: f64| {
+        *text += &match by {
+            0.0 => format!(" {number}"),
+            _ => format!(" {}", ((f64::from(number) + by) * 1000.0).round() / 1000.0),
+        }
+    };
     let mut command = None;
     while !reader.rest.is_empty() {
         let first = text.is_empty();
@@ -124,19 +133,19 @@ pub fn moved(data: &str, by: [f32; 2]) -> Option<String> {
         let points = match command.to_ascii_uppercase() {
             'Z' => 0,
             'H' => {
-                write(&mut text, reader.number()? + dx);
+                write(&mut text, reader.number()?, dx);
                 0
             }
             'V' => {
-                write(&mut text, reader.number()? + dy);
+                write(&mut text, reader.number()?, dy);
                 0
             }
             'A' => {
                 for _ in 0..3 {
-                    write(&mut text, reader.number()?);
+                    write(&mut text, reader.number()?, 0.0);
                 }
                 for _ in 0..2 {
-                    write(&mut text, f32::from(u8::from(reader.flag()?)));
+                    write(&mut text, f32::from(u8::from(reader.flag()?)), 0.0);
                 }
                 1
             }
@@ -145,8 +154,8 @@ pub fn moved(data: &str, by: [f32; 2]) -> Option<String> {
             _ => 1,
         };
         for _ in 0..points {
-            write(&mut text, reader.number()? + dx);
-            write(&mut text, reader.number()? + dy);
+            write(&mut text, reader.number()?, dx);
+            write(&mut text, reader.number()?, dy);
         }
     }
     Some(text)
@@ -343,6 +352,10 @@ mod tests {
             }
         }
         assert_eq!(moved("M10 10 l5 5 Z", [1.0, 2.0]).unwrap(), "M 11 12l 5 5Z");
+        // Many small steps still add up to the same.
+        let fine = format!("M0.04 0 h{}", " 0.04".repeat(1000));
+        let there = ends(&moved(&fine, [100.0, 0.0]).unwrap())[0].clone();
+        assert!((there[0][0] - 100.04).abs() < 0.01 && (there[1000][0] - 140.04).abs() < 0.1);
     }
 
     #[test]

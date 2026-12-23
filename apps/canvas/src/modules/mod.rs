@@ -9,7 +9,7 @@ mod kanban;
 mod layered;
 mod sketch;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::scene::Scene;
 use crate::schema::{Field, Kind};
@@ -49,6 +49,12 @@ pub trait Module: Sync {
     fn tidies(&self) -> bool {
         true
     }
+
+    /// Called right after `put` or `set` gave a thing these fields.
+    fn edited(&self, _surface: &mut Surface, _id: &str, _given: &Map<String, Value>) {}
+
+    /// Called before things are removed, and with them what cannot exist without them.
+    fn removing(&self, _surface: &mut Surface) {}
 
     fn paint(&self, surface: &Surface) -> Scene;
 
@@ -91,7 +97,7 @@ Edits, in a list that applies completely or not at all:
 - {"op":"remove","id":ID or [IDS]}
 - {"op":"tidy"} arranges the surface again.
 - {"op":"show","surfaces":[IDS]} puts one or more surfaces in view.
-- {"op":"close","surface":ID} deletes a surface.
+- {"op":"close","surface":ID} deletes a surface. A new one cannot have the same id.
 Edits are for the surface that was opened before them in the list, or else for the one the call names. A single edit can name another with "surface":ID. Fields marked * are required.
 "##;
 

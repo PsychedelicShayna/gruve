@@ -63,7 +63,7 @@ fn start_with(voice: impl FnOnce(&Arc<Hub>) -> Option<Arc<Voice>>) -> (Arc<Hub>,
 }
 
 fn say(text: &str) -> Utterance {
-    Utterance { text: text.into(), pointed: vec![] }
+    Utterance { text: text.into(), pointed: vec![], view: None }
 }
 
 /// Skips to the next message of this type.
@@ -128,10 +128,10 @@ async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
 
     hub.gesture("s", "a", modules::Gesture::Move([300.0, 0.0]), false).unwrap();
     let pointed = ["a", "gone"].map(|id| Pointed { surface: "s".into(), id: id.into(), part: None }).into();
-    assistant.say(Utterance { text: "make this one red".into(), pointed });
+    assistant.say(Utterance { text: "make this one red".into(), pointed, view: None });
     assert_eq!(
         actor.receive().await["message"],
-        "[canvas]\nThe person moved #1 `a` on `s` to [300,0].\nThe person sees `s`.\nThe person points at #1 `a` on `s`.\n[/canvas]\n\
+        "[canvas]\nThe person moved #1 `a` on `s` to [300,0].\nThe person sees `s`.\nThe person points at #1 `a` on `s`.\nThe person points at something that is gone.\n[/canvas]\n\
          The person says: make this one red"
     );
 }
@@ -154,6 +154,27 @@ async fn a_wrong_call_is_explained_to_the_assistant() {
         assert_eq!(answer["isError"], true);
         assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains(problem), "{answer}");
     }
+}
+
+#[tokio::test]
+async fn a_refused_call_takes_its_draft_with_it() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    for surface in ["b", "a"] {
+        hub.edit(&[json!({"op": "open", "surface": surface, "module": "board"})]).unwrap();
+    }
+    assistant.say(say("clean up"));
+    actor.receive().await;
+    let text = r#"{"edits":[{"op":"close","surface":"a"},{"op":"tidy"}]}"#;
+    actor.update(0, json!({"type": "toolcall_start", "block": {"id": "c", "name": "canvas_paint"}})).await;
+    actor.update(0, json!({"type": "toolcall_delta", "delta": text})).await;
+    while see(&mut viewport, "stage").await["shown"][0]["id"] != "b" {}
+    let arguments: Value = serde_json::from_str(text).unwrap();
+    let call = json!({"type": "host_tool_call", "id": "c", "toolCallId": "c", "toolName": "canvas_paint", "arguments": arguments});
+    actor.send(call).await;
+    assert_eq!(actor.receive().await["isError"], true);
+    assert_eq!(see(&mut viewport, "stage").await["shown"][0]["id"], "a");
+    assert_eq!(hub.view()[0], "a");
 }
 
 #[tokio::test]
@@ -226,6 +247,78 @@ async fn two_paint_calls_in_one_answer_show_together() {
 }
 
 #[tokio::test]
+async fn a_call_without_a_proper_beginning_does_not_turn_the_view() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    for surface in ["b", "a"] {
+        hub.edit(&[json!({"op": "open", "surface": surface, "module": "board"})]).unwrap();
+    }
+    actor.greet().await;
+    assistant.say(say("show me b"));
+    let prompt = actor.receive().await;
+    // The first one does not say what it is, the second gets another name, and the third is never announced.
+    for (block, start) in [(0, json!({})), (1, json!({"id": "2", "name": "canvas_paint"}))] {
+        actor.update(block, json!({"type": "toolcall_start", "block": start})).await;
+        actor
+            .update(block, json!({"type": "toolcall_delta", "delta": r#"{"edits":[{"op":"show","surfaces":["b"]}]}"#}))
+            .await;
+        while see(&mut viewport, "stage").await["shown"][0]["id"] != "b" {}
+    }
+    hub.show(&["a".into()]).unwrap();
+    for call in ["one", "two", "three"] {
+        let arguments = json!({"edits": [{"op": "show", "surfaces": ["b"]}]});
+        let frame = json!({"type": "host_tool_call", "id": call, "toolCallId": call, "toolName": "canvas_paint", "arguments": arguments});
+        actor.send(frame).await;
+        assert_eq!(actor.receive().await["isError"], false);
+        assert_eq!(hub.view()[0], "a", "after {call}");
+    }
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    // What they ask for from now on comes into view again.
+    assistant.say(say("now show me b"));
+    actor.receive().await;
+    let arguments = json!({"edits": [{"op": "show", "surfaces": ["b"]}]});
+    actor
+        .send(json!({"type": "host_tool_call", "id": "four", "toolName": "canvas_paint", "arguments": arguments}))
+        .await;
+    actor.receive().await;
+    assert_eq!(hub.view()[0], "b");
+}
+
+#[tokio::test]
+async fn a_finished_call_replaces_its_beginning_whatever_it_was_called() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    actor.greet().await;
+    assistant.say(say("hello"));
+    actor.receive().await;
+    let note = |text: &str| json!({"kind": "note", "text": text});
+    // One that looks and does not say so yet, and two that paint, of which the end has not come through.
+    actor.update(0, json!({"type": "toolcall_start", "block": {}})).await;
+    for (block, text) in [(1, "first"), (2, "second")] {
+        let start = json!({"id": format!("early-{block}"), "name": "canvas_paint"});
+        actor.update(block, json!({"type": "toolcall_start", "block": start})).await;
+        let delta = format!(r#"{{"surface":"s","edits":[{},"#, note(text));
+        actor.update(block, json!({"type": "toolcall_delta", "delta": delta})).await;
+    }
+    let texts = |stage: &Value| {
+        let text = stage.to_string();
+        ["first", "second"].map(|word| text.matches(&format!("\"{word}\"")).count())
+    };
+    while texts(&see(&mut viewport, "stage").await) != [1, 1] {}
+    let mut call = async |tool: &str, arguments: Value| {
+        let frame = json!({"type": "host_tool_call", "id": "c", "toolName": tool, "arguments": arguments});
+        actor.send(frame).await;
+        actor.receive().await["isError"].clone()
+    };
+    assert_eq!(call("canvas_look", json!({})).await, false);
+    let wrong = json!({"surface": "s", "edits": [note("first"), {"op": "?"}]});
+    assert_eq!(call("canvas_paint", wrong).await, true);
+    assert_eq!(hub.picture().current().unwrap().things.len(), 1);
+    assert_eq!(call("canvas_paint", json!({"surface": "s", "edits": [note("second")]})).await, false);
+    assert_eq!(hub.picture().current().unwrap().things.len(), 1);
+}
+
+#[tokio::test]
 async fn words_mean_what_was_in_view_when_they_were_said() {
     let (hub, assistant, mut actor, _viewport) = start();
     for surface in ["b", "a"] {
@@ -246,7 +339,20 @@ async fn words_mean_what_was_in_view_when_they_were_said() {
     }
     let left = |surface: &str| hub.stage().surface(surface).unwrap().things.len();
     assert_eq!((left("a"), left("b")), (0, 1));
-    assert_eq!(hub.view(), ["b"]);
+    assert_eq!(hub.view()[0], "b");
+}
+
+#[tokio::test]
+async fn the_viewport_knows_best_what_was_in_view() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    let open = |surface| json!({"op": "open", "surface": surface, "module": "board"});
+    hub.edit(&[open("a"), json!({"kind": "note", "id": "n", "text": "a"})]).unwrap();
+    let view = Some(hub.view());
+    // Something else comes into view while the words are on their way.
+    hub.edit(&[open("b")]).unwrap();
+    assistant.say(Utterance { view, ..say("remove number one") });
+    assert!(actor.receive().await["message"].as_str().unwrap().contains("The person sees `a`."));
 }
 
 #[tokio::test]
@@ -314,7 +420,8 @@ async fn a_failure_is_shown_and_a_lost_assistant_is_missed_only_when_needed() {
     assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("stopped"));
     assistant.say(say("are you there"));
     assert_eq!(see(&mut viewport, "problem").await["text"], "The assistant could not start: it is gone");
-    assert_eq!(see(&mut viewport, "unsaid").await["text"], "are you there");
+    let unsaid = see(&mut viewport, "unsaid").await;
+    assert_eq!((&unsaid["text"], &unsaid["view"]), (&json!("are you there"), &json!([])));
 }
 
 /// The sentences a viewport hears, until the voice is told to be quiet.
