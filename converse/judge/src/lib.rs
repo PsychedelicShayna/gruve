@@ -10,6 +10,6 @@ mod key;
 mod service;
 
 pub use facts::{DeskStep, Earlier, Heard};
-pub use judge::{Judge, Unusable};
+pub use judge::{Dictation, Judge, Unusable};
 pub use key::{Key, KeyUnavailable};
 pub use service::Service;
