@@ -22,11 +22,14 @@ pub struct NeoPi {
     frames: Frames,
     input: Pin<Box<dyn AsyncWrite + Send>>,
     process: Option<Process>,
+    /// The optional commands that it said it knows.
+    capabilities: Vec<Value>,
     /// Why there are no more frames.
     ended: Option<String>,
 }
 
 impl NeoPi {
+    /// Needs a running Tokio, which reads the error output.
     pub fn launch(launch: &Launch) -> anyhow::Result<Self> {
         let mut child = launch
             .command()?
@@ -53,13 +56,23 @@ impl NeoPi {
             frames: Frames::new(output),
             input: Box::pin(input),
             process: None,
+            capabilities: vec![],
             ended: None,
         }
     }
 
     /// Waits until NeoPi is ready, hands it the tools, and says which events are wanted.
     pub async fn greet(&mut self, tools: Vec<Value>, events: &[&str]) -> anyhow::Result<()> {
-        while self.next_frame().await?["type"] != "ready" {}
+        let ready = loop {
+            let frame = self.next_frame().await?;
+            if frame["type"] == "ready" {
+                break frame;
+            }
+        };
+        self.capabilities = ready["capabilities"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
 
         // From here on, large frames arrive in chunks instead of being cut.
         self.request(json!({"type": "negotiate_protocol", "protocolVersion": 2}))
@@ -81,6 +94,11 @@ impl NeoPi {
         });
         self.request(filter).await?;
         Ok(())
+    }
+
+    /// Whether it knows an optional command. Only after the greeting.
+    pub fn can(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|known| known == capability)
     }
 
     /// Sends a command and waits for what it returns. Every other frame that arrives meanwhile

@@ -85,6 +85,23 @@ async fn a_refused_greeting_is_an_error() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_neopi_that_cannot_withdraw_prompts_is_refused() {
+    let (neopi, mut script) = neopi();
+    let greet = async {
+        script.say(json!({"type": "ready"})).await;
+        for kind in ["negotiate_protocol", "set_host_tools", "set_event_filter"] {
+            script.grant(kind, json!({})).await;
+        }
+    };
+    let (assistant, ()) = tokio::join!(Assistant::start(neopi, None, CAUSE), greet);
+    let why = assistant.err().unwrap().to_string();
+    assert_eq!(
+        why,
+        "this NeoPi is too old: it has no abort_and_restore_queue"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_order_interrupts_and_news_waits() {
     let (mut assistant, mut script) = assistant(None).await;
 

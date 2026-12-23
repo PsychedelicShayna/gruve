@@ -26,10 +26,6 @@ fn launch(folder: &TempDir) -> Launch {
     }
 }
 
-async fn start(launch: &Launch) -> anyhow::Result<Assistant> {
-    Assistant::start(NeoPi::launch(launch)?, launch.conversation.clone(), 1).await
-}
-
 async fn wait_for(assistant: &mut Assistant, wanted: Event) {
     let search = async { while assistant.next().await.expect("it ended").event != wanted {} };
     tokio::time::timeout(Duration::from_secs(20), search)
@@ -53,18 +49,19 @@ async fn a_fresh_conversation_survives_a_restart() {
     let folder = tempfile::tempdir().unwrap();
     let launch = launch(&folder);
 
-    let mut assistant = start(&launch).await.unwrap();
+    let mut assistant = Assistant::launch(&launch, 1).await.unwrap();
     let first = current(&launch);
     assistant.new_session(2).await.unwrap();
     wait_for(&mut assistant, Event::NewSessionDone { ok: true }).await;
     let second = current(&launch);
     assert_ne!(first, second);
 
-    let why = format!("{:#}", start(&launch).await.err().expect("it is in use"));
+    let refused = Assistant::launch(&launch, 1).await.err();
+    let why = format!("{:#}", refused.expect("it is in use"));
     assert!(why.starts_with("another NeoPi, process "), "{why}");
 
     drop(assistant);
-    let mut assistant = start(&launch).await.unwrap();
+    let mut assistant = Assistant::launch(&launch, 1).await.unwrap();
     assert_eq!(current(&launch), second);
     wait_for(&mut assistant, Event::AgentUp).await;
     assistant.stop().await.unwrap();

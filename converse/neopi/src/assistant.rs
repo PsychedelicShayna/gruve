@@ -3,13 +3,16 @@
 
 use std::collections::VecDeque;
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use gruve_events::{CallId, Event, Problem, PromptId};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::listener::{Heard, Listener, WANTED_EVENTS, find_command, name_command, name_prompt};
-use crate::{Conversation, NeoPi};
+use crate::{Conversation, Launch, NeoPi};
+
+/// The command that withdraws prompts which still wait. A plain `abort` would go on with those.
+const STOP: &str = "abort_and_restore_queue";
 
 fn remember_session(conversation: &Conversation, state: &Value) -> anyhow::Result<()> {
     let file = state["sessionFile"]
@@ -40,15 +43,23 @@ pub struct Assistant {
 }
 
 impl Assistant {
-    /// Greets NeoPi. The first event is `agent.up`. `conversation` is the one it was launched
-    /// with. Here and below, `cause` is the number of the event that led to the command, and
-    /// the answer comes back with it.
+    /// Starts NeoPi. The first event is `agent.up`. Here and below, `cause` is the number of the
+    /// event that led to the command, and the answer comes back with it.
+    ///
+    /// The methods that send something must not be dropped halfway, or NeoPi would receive half
+    /// a command.
+    pub async fn launch(launch: &Launch, cause: u64) -> anyhow::Result<Self> {
+        Self::start(NeoPi::launch(launch)?, launch.conversation.clone(), cause).await
+    }
+
+    /// Greets a NeoPi that runs already. `conversation` is the one it was launched with.
     pub async fn start(
         mut neopi: NeoPi,
         conversation: Option<Conversation>,
         cause: u64,
     ) -> anyhow::Result<Self> {
         neopi.greet(gruve_orders::tools(), &WANTED_EVENTS).await?;
+        ensure!(neopi.can(STOP), "this NeoPi is too old: it has no {STOP}");
 
         if let Some(conversation) = &conversation {
             let state = neopi.request(json!({"type": "get_state"})).await?;
@@ -88,12 +99,9 @@ impl Assistant {
             .await
     }
 
-    /// Ends the turn, together with prompts that still wait. A plain `abort` would go on with
-    /// those.
+    /// Ends the turn, together with prompts that still wait.
     pub async fn stop(&mut self) -> anyhow::Result<()> {
-        self.neopi
-            .send(&json!({"type": "abort_and_restore_queue"}))
-            .await
+        self.neopi.send(&json!({"type": STOP})).await
     }
 
     /// Gives up on a request that NeoPi would repeat later.

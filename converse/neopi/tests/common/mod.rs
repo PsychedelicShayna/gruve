@@ -46,8 +46,11 @@ impl Script {
 
     /// Everything up to the first prompt. Returns the tools and the event filter.
     pub async fn greet(&mut self) -> (Value, Value) {
-        self.say(json!({"type": "ready", "supportedProtocolVersions": [1, 2]}))
-            .await;
+        self.say(json!({
+            "type": "ready", "supportedProtocolVersions": [1, 2],
+            "capabilities": ["background_jobs", "abort_and_restore_queue"],
+        }))
+        .await;
         self.grant("negotiate_protocol", json!({"protocolVersion": 2}))
             .await;
         // Frames that nobody asked for arrive in between.
