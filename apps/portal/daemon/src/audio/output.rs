@@ -1,0 +1,147 @@
+//! Host-driven UDP delivery into the FIFO of a PipeWire module-pipe-source.
+//! The host owns the module, its demand monitor, sockets and reconnect timer.
+use super::{AudioError, MAX_PCM, SenderGate, Sessions};
+use rustix::fs::{Mode, OFlags, open};
+use rustix::io::ioctl_fionread;
+use std::fs::File;
+use std::io::{self, Write};
+use std::net::SocketAddr;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// All three calls run on the receive path and must be nonblocking. Return
+/// WouldBlock for a full pipe. Never queue frames for later playback here.
+pub trait PcmOutput {
+    fn demanded(&self) -> io::Result<bool>;
+    fn queued_bytes(&self) -> io::Result<u64>;
+    fn write_frame(&mut self, pcm: &[u8]) -> io::Result<()>;
+}
+
+/// One already provisioned PipeWire source. The callback reads cached node
+/// state. Missing nodes and monitor failures must return Err, never Ok(false).
+pub struct PipeWireFifo<D> {
+    file: File,
+    demand: D,
+}
+
+impl<D: Fn() -> io::Result<bool>> PipeWireFifo<D> {
+    /// One attempt, with no sleeps. Use only a path in the service account's
+    /// private runtime directory. Retry missing readers from the host timer.
+    pub fn open(path: &Path, demand: D) -> io::Result<Self> {
+        if !path.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let before = path.symlink_metadata()?;
+        if !before.file_type().is_fifo() || before.uid() != rustix::process::geteuid().as_raw() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let flags =
+            OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NOCTTY;
+        let file = File::from(open(path, flags, Mode::empty())?);
+        let after = file.metadata()?;
+        if !after.file_type().is_fifo()
+            || after.uid() != before.uid()
+            || after.dev() != before.dev()
+            || after.ino() != before.ino()
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Self { file, demand })
+    }
+}
+
+impl<D: Fn() -> io::Result<bool>> PcmOutput for PipeWireFifo<D> {
+    fn demanded(&self) -> io::Result<bool> {
+        (self.demand)()
+    }
+    fn queued_bytes(&self) -> io::Result<u64> {
+        Ok(ioctl_fionread(&self.file)?)
+    }
+    fn write_frame(&mut self, pcm: &[u8]) -> io::Result<()> {
+        // A frame is smaller than Linux PIPE_BUF. One nonblocking write
+        // preserves frame boundaries even when the pipe is nearly full.
+        if pcm.is_empty() || pcm.len() > MAX_PCM || !pcm.len().is_multiple_of(2) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let n = self.file.write(pcm)?;
+        if n != pcm.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Rejected(AudioError),
+    /// A competing sender, a late frame or a revoked phone.
+    Skipped,
+    Idle,
+    Dropped,
+    Written {
+        sequence: u32,
+        bytes: usize,
+    },
+}
+
+/// Keep one per UDP source, including across FIFO reconnects. A sink can
+/// be replaced independently of the active grants and foreground sender.
+pub struct Receiver<'a> {
+    sessions: &'a Sessions,
+    gate: SenderGate,
+    max_bytes: u64,
+}
+
+impl<'a> Receiver<'a> {
+    pub fn new(sessions: &'a Sessions, max_buffer: Duration) -> io::Result<Self> {
+        if !(Duration::from_millis(20)..=Duration::from_secs(2)).contains(&max_buffer) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let bytes_per_sec = 2 * u64::from(sessions.rate) * u64::from(sessions.channels);
+        let max_bytes = bytes_per_sec * max_buffer.as_nanos() as u64 / 1_000_000_000;
+        Ok(Self {
+            sessions,
+            gate: SenderGate::default(),
+            max_bytes,
+        })
+    }
+
+    /// Pass the exact datagram length. Read into at least MAX_PACKET + 1
+    /// bytes so oversized datagrams cannot be truncated into valid ones.
+    /// A sink error consumes the frame. Never retry it on a later connection.
+    pub fn receive(
+        &mut self,
+        peer: SocketAddr,
+        packet: &mut [u8],
+        now: Instant,
+        output: &mut dyn PcmOutput,
+    ) -> io::Result<Delivery> {
+        let frame = match self.sessions.open(peer.ip(), packet, now) {
+            Ok(frame) => frame,
+            Err(error) => return Ok(Delivery::Rejected(error)),
+        };
+        if !self.gate.admit(peer, &frame, now) {
+            return Ok(Delivery::Skipped);
+        }
+        if !output.demanded()? {
+            return Ok(Delivery::Idle);
+        }
+        let queued = output.queued_bytes()?;
+        if queued.saturating_add(frame.data.len() as u64) > self.max_bytes {
+            return Ok(Delivery::Dropped);
+        }
+        // The monitor and FIFO calls may race a registry refresh.
+        let Some(pcm) = frame.pcm() else {
+            return Ok(Delivery::Skipped);
+        };
+        match output.write_frame(pcm) {
+            Ok(()) => Ok(Delivery::Written {
+                sequence: frame.sequence(),
+                bytes: pcm.len(),
+            }),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Delivery::Dropped),
+            Err(e) => Err(e),
+        }
+    }
+}

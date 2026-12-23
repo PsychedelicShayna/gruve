@@ -156,3 +156,26 @@ Supply temporary PEM certificate and key paths and a test registry path
 (or `-` for legacy), then one hex-encoded disposable audio token via a pipe.
 The fixture emits one digest or rejection per datagram. It never opens
 an audio device.
+
+### Handing audio to PipeWire
+
+A host creates one `audio::output::Receiver` per UDP source, borrowing the
+same `Sessions` used for TLS grants. Pass the configured latency cap (20 ms
+through two seconds, 150 ms by default in Go). Feed it a single receive loop
+with a `MAX_PACKET + 1` byte buffer, the actual packet slice, sender address,
+monotonic time and a `PcmOutput`. Only authenticated foreground frames reach
+the output. The example uses a digest in place of a sound server.
+
+For PipeWire, the host owns module-pipe-source, the private runtime directory
+and node monitoring. Open the provisioned FIFO with `PipeWireFifo::open`.
+Supply a nonblocking callback that reads cached demand. Running means true,
+idle or suspended means false. Unknown node state or a dead monitor must be
+an error. Keep the runtime directory private to the service account. The
+adapter never removes files, unloads modules, starts commands or sets signals.
+
+Record each delivery result in the host. An idle node gets no PCM. A full
+pipe or a frame that would exceed the latency limit drops the whole frame.
+On broken pipe, discard the writer and use a host timer to retry open (Go
+retries every 50 ms for up to five seconds). Keep the receiver and grants.
+Discard datagrams while detached and resume with fresh audio. Never replay
+failed writes. If the demand monitor fails, surface the error to the host.

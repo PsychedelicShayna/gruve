@@ -234,3 +234,149 @@ fn format_and_grant_fields_match_the_android_client() {
     assert_eq!(body["channels"], 1);
     assert_eq!(body["max_pcm"], 1920);
 }
+
+#[test]
+fn fifo_delivery_respects_demand_and_latency_and_never_replays_after_reconnect() {
+    use super::output::{Delivery, PcmOutput, PipeWireFifo, Receiver};
+    use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
+    use std::cell::Cell;
+    use std::io::{self, Read};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.fifo");
+    mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+    let reader = || {
+        std::fs::File::from(
+            open(
+                &path,
+                OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .unwrap(),
+        )
+    };
+    let demand = Cell::new(Some(false));
+    let connect = || {
+        PipeWireFifo::open(&path, || {
+            demand.get().ok_or(io::ErrorKind::NotConnected.into())
+        })
+    };
+    assert!(connect().is_err());
+    let read = reader();
+    let mut sink = connect().unwrap();
+    let sessions = Sessions::new(48000, 1).unwrap();
+    let now = Instant::now();
+    let (_reg, p) = owner();
+    let grant = sessions.grant(IP, &p, now).unwrap();
+    let mut rx = Receiver::new(&sessions, Duration::from_millis(20)).unwrap();
+    let data = [42; 1920];
+    let mut send = |seq, sink: &mut dyn PcmOutput| {
+        rx.receive(
+            SocketAddr::new(IP, 54321),
+            &mut seal(&grant, seq, &data),
+            now,
+            sink,
+        )
+    };
+    assert_eq!(send(0, &mut sink).unwrap(), Delivery::Idle);
+    assert_eq!(sink.queued_bytes().unwrap(), 0);
+    demand.set(Some(true));
+    assert_eq!(
+        send(1, &mut sink).unwrap(),
+        Delivery::Written {
+            sequence: 1,
+            bytes: 1920
+        }
+    );
+    assert_eq!(send(2, &mut sink).unwrap(), Delivery::Dropped);
+    assert_eq!(sink.queued_bytes().unwrap(), 1920);
+    demand.set(None);
+    assert_eq!(
+        send(3, &mut sink).unwrap_err().kind(),
+        io::ErrorKind::NotConnected
+    );
+    demand.set(Some(true));
+    let mut first = [0; 1920];
+    (&read).read_exact(&mut first).unwrap();
+    assert!(first == data);
+    drop(read);
+    assert_eq!(
+        send(4, &mut sink).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    drop(sink);
+    let _read = reader();
+    let mut replacement = connect().unwrap();
+    assert_eq!(
+        send(4, &mut replacement).unwrap(),
+        Delivery::Rejected(AudioError::Replay)
+    );
+    assert_eq!(replacement.queued_bytes().unwrap(), 0);
+    assert_eq!(
+        send(5, &mut replacement).unwrap(),
+        Delivery::Written {
+            sequence: 5,
+            bytes: 1920
+        }
+    );
+}
+
+#[test]
+fn fifo_will_not_replace_or_write_regular_files_or_follow_symlinks() {
+    use super::output::PipeWireFifo;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fixture");
+    std::fs::write(&path, b"unchanged").unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    for p in [&path, &link] {
+        assert!(PipeWireFifo::open(p, || Ok(true)).is_err());
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"unchanged");
+}
+
+#[test]
+fn output_drops_on_would_block_and_rechecks_revocation_after_queue_probe() {
+    use super::output::{Delivery, PcmOutput, Receiver};
+    use std::{cell::RefCell, io};
+    struct SlowOutput {
+        registry: RefCell<Option<Registry>>,
+        attempts: usize,
+    }
+    impl PcmOutput for SlowOutput {
+        fn demanded(&self) -> io::Result<bool> {
+            Ok(true)
+        }
+        fn queued_bytes(&self) -> io::Result<u64> {
+            if self.attempts > 0 {
+                self.registry.borrow_mut().take();
+            }
+            Ok(0)
+        }
+        fn write_frame(&mut self, _: &[u8]) -> io::Result<()> {
+            self.attempts += 1;
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+    let (registry, permit) = owner();
+    let mut output = SlowOutput {
+        registry: RefCell::new(Some(registry)),
+        attempts: 0,
+    };
+    let table = Sessions::new(48000, 1).unwrap();
+    let mut rx = Receiver::new(&table, Duration::from_millis(150)).unwrap();
+    let now = Instant::now();
+    let grant = table.grant(IP, &permit, now).unwrap();
+    let mut send = |seq| {
+        rx.receive(
+            SocketAddr::new(IP, 54321),
+            &mut seal(&grant, seq, &[7; 960]),
+            now,
+            &mut output,
+        )
+        .unwrap()
+    };
+    assert_eq!(send(0), Delivery::Dropped);
+    assert_eq!(send(1), Delivery::Skipped);
+    assert_eq!(output.attempts, 1);
+    assert!(!permit.is_valid());
+}
