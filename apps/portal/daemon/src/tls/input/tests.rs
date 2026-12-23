@@ -17,9 +17,18 @@ struct Fake {
 }
 impl Sink for Fake {
     fn dispatch(&mut self, event: Event<'_>) -> Result<(), SinkError> {
+        let verb = |operation| match operation {
+            Operation::Press => "press",
+            Operation::Release => "release",
+            Operation::Tap => "tap",
+        };
         let name = match event {
-            Event::Button { button, .. } => format!("button {button}"),
-            Event::Key { id, modifiers, .. } => format!("key {id} {modifiers}"),
+            Event::Button { button, operation } => format!("{} button {button}", verb(operation)),
+            Event::Key {
+                id,
+                modifiers,
+                operation,
+            } => format!("{} key {id} {modifiers}", verb(operation)),
             Event::Move { x, y } => format!("move {x} {y}"),
             Event::Text(text) => format!("text {text}"),
             Event::Action(_) => "action".into(),
@@ -117,11 +126,11 @@ fn release_preserves_original_modifiers_and_taps_keep_hold() {
     assert_eq!(
         trace.events,
         [
-            "key 184 15",
-            "key 184 3",
-            "key 184 15",
-            "button 3",
-            "button 3"
+            "press key 184 15",
+            "tap key 184 3",
+            "release key 184 15",
+            "press button 3",
+            "release button 3"
         ]
     );
     assert!(trace.released.is_empty() && trace.buttons.is_empty());
@@ -167,7 +176,12 @@ fn validate_logical_events_before_dispatch() {
     let trace = log.borrow();
     assert_eq!(
         trace.events,
-        ["button 7", "move -2048 2048", "action", "button 2"]
+        [
+            "tap button 7",
+            "move -2048 2048",
+            "action",
+            "press button 2"
+        ]
     );
     assert_eq!(trace.buttons, [2]);
 }
@@ -186,6 +200,21 @@ fn text_is_bounded_by_scalar_count_and_revoked_at_a_release_barrier() {
     );
     assert_eq!(
         log.borrow().events,
-        ["text 1é🌊2", "text 1é🌊2", "text 世界", "key 1 0"]
+        ["text 1é🌊2", "text 1é🌊2", "text 世界", "press key 1 0"]
     );
+}
+
+#[test]
+fn uncertain_tap_merges_original_and_transient_modifiers_for_cleanup() {
+    let (mut session, log) = session(0, 2);
+    session.handle(key(9, 1, 1), || true).unwrap();
+    assert_eq!(
+        session.handle(key(9, 4, 0), || true),
+        Err(Reject::Sink(SinkError::Failed))
+    );
+    drop(session);
+    let trace = log.borrow();
+    assert_eq!(trace.events, ["press key 9 1", "tap key 9 4"]);
+    assert_eq!(trace.released, [(9, 5)]);
+    assert_eq!(trace.closed, 1);
 }
