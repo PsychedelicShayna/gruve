@@ -312,7 +312,7 @@ impl Stage {
         Ok(Some(id))
     }
 
-    /// Creates a surface and shows it, or changes the title and options of one that exists.
+    /// Creates a surface, or changes the title and options of one that exists. Either way it is in view afterwards.
     fn open(&mut self, id: Option<String>, mut edit: Map<String, Value>) -> Result<String, String> {
         let id = id.ok_or("`open` needs a `surface`: a short id for it")?;
         check_id(&id)?;
@@ -338,10 +338,12 @@ impl Stage {
                     things: vec![],
                     next_n: 1,
                 });
-                self.shown = vec![id.clone()];
                 self.surfaces.len() - 1
             }
         };
+        if !self.shown.contains(&id) {
+            self.shown = vec![id.clone()];
+        }
         let surface = &mut self.surfaces[index];
         if module.is_some_and(|m| m != surface.module) {
             return Err(format!("`{id}` is already a {}; open a new surface instead", surface.module));
@@ -546,6 +548,15 @@ pub mod tests {
         assert_eq!(stage.shown, ["plan", "other"]);
         let stage = stage.apply(&[json!({"op": "close"})]).unwrap().stage;
         assert_eq!(stage.shown, ["other"]);
+    }
+
+    #[test]
+    fn opening_a_surface_again_brings_it_back_for_the_edits_that_follow() {
+        let stage = board().apply(&[json!({"op": "open", "surface": "other", "module": "board"})]).unwrap().stage;
+        let edits = [json!({"op": "open", "surface": "plan"}), json!({"kind": "note", "text": "x"})];
+        let applied = stage.apply(&edits).unwrap();
+        assert_eq!(applied.stage.shown, ["plan"]);
+        assert_eq!(applied.added, [("plan".to_owned(), 5, "note-5".to_owned())]);
     }
 
     #[test]

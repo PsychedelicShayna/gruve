@@ -77,7 +77,7 @@ pub fn guide() -> String {
 const EDITS: &str = r##"The canvas holds surfaces. Each is painted by one module and holds things of the kinds that module knows. Every thing has an `id` that you choose and a number such as #3 that the person sees and says. Either one names it.
 
 Edits, in a list that applies completely or not at all:
-- {"op":"open","surface":ID,"module":NAME,"title":TEXT} creates a surface and shows it, or changes the title and options of one that exists.
+- {"op":"open","surface":ID,"module":NAME,"title":TEXT} creates a surface, or changes the title and options of one that exists, and brings it into view.
 - {"op":"put","id":ID,"kind":KIND, ...fields} adds a thing, or replaces it. `op` may be left out here.
 - {"op":"set","id":ID or [IDS], ...fields} changes only these fields. null clears one.
 - {"op":"remove","id":ID or [IDS]}
