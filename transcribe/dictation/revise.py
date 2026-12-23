@@ -85,7 +85,8 @@ def spelling(words):
             if all(len(c) == 1 and c.isalpha() for c in parts):
                 if letters and letters[0].isupper() and token.islower():
                     break
-                if item == "I" and len(letters) >= 3 and j + 1 < len(words) and len(words[j + 1]) > 2:
+                if (item == "I" and len(letters) >= 3 and j + 1 < len(words)
+                        and words[j + 1].rstrip(ENDINGS).casefold() in {"think", "mean", "guess", "believe"}):
                     break
                 letters.extend(parts)
                 if item.endswith((".", "!", "?")):
@@ -210,6 +211,8 @@ class Decisions:
         before, after = earlier.split(), later.split()[:24]
         a = before[-24:]
         if not a or not after or any(len(word) > 128 for word in a + after):
+            return
+        if not self.draft.supported(left, after):
             return
         unmatched = self.draft.cuts.get(right) == (len(self.draft.raw[left]), 0)
         join = alternative_join(a, after) if unmatched else None

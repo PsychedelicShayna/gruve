@@ -261,6 +261,7 @@ class Revisions(unittest.IsolatedAsyncioTestCase):
         from .revise import alternative_word
         for left, later, expected in [
             ("Ask Tony.", "She spells it T O N I. She lives nearby.", "Ask Toni."),
+            ("Ask Tony.", "She spells it T O N I with an I.", "Ask Toni."),
             ("Ask Mark.", "He spells it M A R C. A friend called.", "Ask Marc."),
             ("Call Allie.", "Callie spells it C A L L I E.", "Call Callie."),
             ("We need the flower.", "Flour is in the cupboard.", "We need the flour."),
@@ -285,3 +286,35 @@ class Revisions(unittest.IsolatedAsyncioTestCase):
                 continue_spelling()
             self.assertEqual(text.parts[1], "Ask Mark.")
             decision.ask.assert_not_called()
+
+    async def test_an_extra_letter_invalidates_a_punctuated_spelling(self):
+        for timing in ("first", "during", "last"):
+            decision, events = draft("Ask Mark.", "He spells it M A R.")
+            text = decision.draft
+
+            def third():
+                text.heard({"type": "segment", "id": 3, "state": "pending", "text": "",
+                            "from": 236800, "to": 247800})
+                text.answer(3, "C.")
+
+            async def answer(pair):
+                if timing == "during":
+                    third()
+                return [0, 1, 1]
+
+            decision.ask = answer
+            if timing == "first":
+                third()
+            await decision.review(2)
+            if timing == "last":
+                self.assertEqual(text.parts[1], "Ask Mar.")
+                third()
+                self.assertEqual(events[-1]["text"], "Ask Mark.")
+            self.assertEqual(text.parts[1], "Ask Mark.")
+
+    async def test_dotted_spelling_can_continue_after_the_excerpt(self):
+        decision, _ = draft("Ask Allie.", "well " * 20 + "spelled A. L. I. C. E.")
+        decision.ask = AsyncMock(return_value=[0, 1, 1])
+        await decision.review(2)
+        decision.ask.assert_not_called()
+        self.assertEqual(decision.draft.parts[1], "Ask Allie.")
