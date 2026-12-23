@@ -7,6 +7,12 @@ pub use watch::Watcher;
 mod writer;
 pub use writer::{IssueError, Issued, PhoneInfo, Roster, init, issue, list, remove, rename};
 
+/// Check the proposed label before opening an invitation. Empty requests
+/// an automatic name derived from the public ID.
+pub fn valid_registration_name(name: &str) -> bool {
+    name.is_empty() || file::valid_name(name)
+}
+
 use crate::Token;
 use file::{Snapshot, Verifiers};
 use sha2::{Digest, Sha256};
@@ -163,6 +169,9 @@ struct Inner {
 pub struct Registry(Arc<Inner>);
 
 impl Registry {
+    pub(crate) fn managed_path(&self) -> Option<&Path> {
+        self.0.path.as_deref()
+    }
     /// Explicit opt-out only. Never use this to recover from a failed open.
     pub fn legacy() -> Self {
         Self(Arc::new(Inner {
