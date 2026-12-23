@@ -31,6 +31,10 @@ func main() {
 	flag.Parse()
 	pairOption := false
 	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "pair-host" && *pairHost == "" {
+			logf("empty -pair-host, specify an address or omit the flag for discovery")
+			os.Exit(2)
+		}
 		if f.Name == "pair-host" || f.Name == "pair-port" {
 			pairOption = true
 		}
