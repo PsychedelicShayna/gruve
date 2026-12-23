@@ -62,6 +62,15 @@ fn is_from_another_program(global: &GlobalObject<&DictRef>) -> bool {
         && property(*pw::keys::NODE_NAME) != Some(OWN_STREAM)
 }
 
+/// Compares only the names of the properties. One of the values may be a title.
+fn has_link_group(properties: &DictRef) -> bool {
+    // SAFETY: both pointers are valid during the call, and the name ends with a zero.
+    let value = unsafe {
+        pw::spa::sys::spa_dict_lookup(properties.as_raw_ptr(), c"node.link-group".as_ptr())
+    };
+    !value.is_null()
+}
+
 fn follow_stream(
     registry: &Registry,
     global: &GlobalObject<&DictRef>,
@@ -77,11 +86,9 @@ fn follow_stream(
             move |info: &NodeInfoRef| {
                 // An equalizer or a loopback only passes on what it gets. Whatever plays into it
                 // has a stream of its own, and that may be GRUVE's. The list is empty in
-                // messages about something else. The values stay unread, because one of them
-                // may be a title.
+                // messages about something else.
                 if info.change_mask().contains(NodeChangeMask::PROPS) {
-                    let mut names = info.props().into_iter().flat_map(DictRef::keys);
-                    passes_on.set(names.any(|name| name == *pw::keys::NODE_LINK_GROUP));
+                    passes_on.set(info.props().is_some_and(has_link_group));
                 }
                 let state = info.as_raw().state;
                 let runs = state == pw::sys::pw_node_state_PW_NODE_STATE_RUNNING;
