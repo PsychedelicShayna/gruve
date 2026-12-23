@@ -535,6 +535,9 @@ export class SpaceView extends View {
 
     g.enable(g.CULL_FACE);
     g.useProgram(body.made);
+    // Glass that lies exactly on something would flicker, so what is behind it wins.
+    g.enable(g.POLYGON_OFFSET_FILL);
+    g.polygonOffset(1, 2);
     const from = item => Math.hypot(...add(item.center, eye, -1));
     clear.sort((a, b) => from(b) - from(a)).forEach(item => {
       // The far side first, then the near one.
@@ -543,6 +546,7 @@ export class SpaceView extends View {
       g.cullFace(g.BACK);
       drawBody(item);
     });
+    g.disable(g.POLYGON_OFFSET_FILL);
     g.depthMask(true);
     return { canvas, wide, high };
   }
