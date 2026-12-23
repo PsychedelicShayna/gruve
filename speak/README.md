@@ -48,7 +48,7 @@ gruve speak status
 gruve speak voices                      # every voice; --refresh asks xAI again
 ```
 
-`toggle` reads whichever of the selected text and the clipboard changed last. Pressing it again stops.
+`toggle` reads whichever of the selected text and the clipboard changed last. If both changed since it last looked, it takes the clipboard. Pressing it again stops.
 
 Choosing a Kokoro voice opens a card before anything changes. `Select` accepts it. Its speed (0.5 to 2.0) and initial silence (0 to 100 tokens) can be changed there, also for the voice in use; Escape discards the changes. The choice and these settings are kept in `~/.local/state/bnuuy-voice/selection.json`.
 
