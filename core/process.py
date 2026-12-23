@@ -5,6 +5,7 @@ import pwd
 import shutil
 import signal
 import subprocess
+import sys
 from pathlib import Path
 
 RECORDERS = ('arecord', 'pw-record')
@@ -22,6 +23,8 @@ def refuse_in_test(*command, source=''):
         raise RuntimeError('a test may not use the microphone')
     own = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local'  # Whatever HOME says.
     for part in command:
+        if part == sys.executable:  # Python itself may be installed there.
+            continue
         path = shutil.which(part) or part
         if any(Path(one).is_relative_to(own) for one in (path, os.path.realpath(path))):
             raise RuntimeError(f'a test may not use {path}')

@@ -260,7 +260,7 @@ signal.pause()
 def alive(pid):
     try:
         return Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0] != 'Z'
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # The second when it ends while this reads.
         return False
 
 
