@@ -82,7 +82,9 @@ impl Endpoint {
         let mut reader = magic.as_slice().chain(&mut stream);
         let mut reply = Vec::new();
         if &magic == b"VPCT" {
-            let (op, status, body) = match control::read_authorized(&mut reader, authorize) {
+            let result = control::read_authorized(&mut reader, authorize);
+            let decoded = result.is_ok();
+            let (op, status, body) = match result {
                 Err(rejected) => (rejected.op, rejected.status, None),
                 Ok((op, request, permit)) => {
                     let body = match request {
@@ -112,7 +114,19 @@ impl Endpoint {
                     }
                 }
             };
-            control::write_reply(&mut reply, op, status, body.as_deref())?;
+            // Fixed messages only. Never reflect request bytes, credentials
+            // or details of a registry failure into a protocol response.
+            let diagnostic = match (&status, op) {
+                (Status::Success, _) => None,
+                (Status::Busy, 2) => Some(r#"{"message":"audio session unavailable"}"#),
+                (Status::Disabled, 2) => Some(r#"{"message":"audio disabled"}"#),
+                (Status::Disabled, _) => Some(r#"{"message":"health disabled"}"#),
+                (Status::Unsupported, 16..=23) if decoded => {
+                    Some(r#"{"message":"input requires its separate listener"}"#)
+                }
+                _ => Some(r#"{"message":"health authentication/protocol rejected"}"#),
+            };
+            control::write_reply(&mut reply, op, status, body.as_deref().or(diagnostic))?;
         } else {
             let reason =
                 clipboard::read_authorized(&mut reader, |field| authorize(field).is_some(), false)
