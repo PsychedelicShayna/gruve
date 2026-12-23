@@ -55,6 +55,22 @@ class ClipboardSpeechTests(unittest.TestCase):
             ])
 
 
+class CueTests(unittest.TestCase):
+    def played(self, path):
+        config = {'sounds': {'start': str(path), 'player': 'mpv', 'player_args': ['--quiet']}}
+        with patch('shutil.which', return_value='/usr/bin/mpv'), patch('subprocess.Popen') as popen:
+            i3eva.play_sound(config, 'start')
+        return [call.args[0] for call in popen.call_args_list]
+
+    def test_plays_the_configured_file_and_is_silent_without_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sound = Path(directory) / 'ding.ogg'
+            self.assertEqual(self.played(sound), [])
+            self.assertEqual(self.played(''), [])
+            sound.touch()
+            self.assertEqual(self.played(sound), [['mpv', '--quiet', str(sound)]])
+
+
 class DefaultConfigTests(unittest.TestCase):
     def test_embedded_defaults_match_the_files(self):
         self.assertEqual(i3eva.DEFAULT_CONFIG_TOML, (ROOT / 'i3eva.toml').read_text())

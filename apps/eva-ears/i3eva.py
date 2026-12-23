@@ -40,6 +40,8 @@ route_log_file = "{data}/route.log"
 startup_timeout = 8.0
 
 [sounds]
+# Played when listening starts and stops. No sounds are included: put your own files here, or
+# point these at any file the player can open. A file that does not exist means no sound.
 enabled = true
 start = "{data}/sounds/start_record.mp3"
 stop = "{data}/sounds/stop_record.mp3"
@@ -164,7 +166,7 @@ def play_sound(config: dict[str, Any], name: str) -> None:
     if not bool(sounds.get("enabled", True)):
         return
     path = sound_path(config, name)
-    if not path.exists():
+    if not path.is_file():
         return
     player = str(sounds.get("player") or "mpv")
     argv = [player, *[str(item) for item in sounds.get("player_args") or []], str(path)]
