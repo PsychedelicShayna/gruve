@@ -188,20 +188,26 @@ impl Machine {
         }
     }
 
-    /// What was reported between the acceptance of an order and its own turn was about the order
-    /// before it, and may even have closed the run.
+    /// What was done and reported between the acceptance of an order and its own turn was about
+    /// the order before it, and may even have closed the run.
     fn begin_with_waiting_order(&mut self) {
-        let is_anything_new = |prompted: &Prompted| prompted.accepted && !prompted.is_done;
-        if !self.turn.prompts.iter().any(is_anything_new) {
+        let is_new = |prompted: &&Prompted| prompted.accepted && !prompted.is_done;
+        let new: Vec<_> = self.turn.prompts.iter().filter(is_new).collect();
+        if new.is_empty() {
             return;
         }
+        let orders: Vec<_> = new.iter().filter_map(|prompted| prompted.order).collect();
 
         self.open_run();
+        for utt in orders {
+            if let Some(utterance) = self.utterances.find_open(utt) {
+                utterance.has_worked = false;
+            }
+        }
         if self.turn.began_with_current_order()
             && let Some(order) = &mut self.turn.order
         {
             order.is_acknowledged = false;
-            order.is_receipt_played = false;
             order.is_spoken = false;
             order.is_reminded_to_speak = false;
         }
