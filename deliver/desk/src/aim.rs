@@ -61,7 +61,10 @@ pub(crate) fn find_area(
 
 /// The owner as the server knows it. What a window says about itself may be wrong, and inside
 /// a sandbox it usually is.
-fn find_process(connection: &RustConnection, window: u32) -> Result<Option<u32>, ReplyError> {
+pub(crate) fn find_process(
+    connection: &RustConnection,
+    window: u32,
+) -> Result<Option<u32>, ReplyError> {
     let wanted = ClientIdSpec {
         client: window,
         mask: ClientIdMask::LOCAL_CLIENT_PID,

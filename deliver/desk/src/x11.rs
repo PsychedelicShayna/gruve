@@ -98,6 +98,12 @@ impl Desk for X11Desk {
         steps: &[Step],
         stop: &AtomicBool,
     ) -> Result<Vec<Picture>, DeskStop> {
+        // Numbers of closed windows are used again, perhaps by a program nobody asked about.
+        let process = aim::find_process(&self.connection, aim.window);
+        if process.ok().flatten() != aim.process {
+            return Err(DeskStop::FocusChanged { done: 0 });
+        }
+
         let keyboard = Keyboard::read(&self.connection, self.root)?.ok_or_else(|| {
             DeskStop::Refused("a third or fourth keyboard layout is active".to_owned())
         })?;
