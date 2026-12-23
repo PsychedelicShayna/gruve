@@ -55,6 +55,8 @@ class PcmTests(unittest.TestCase):
             self.assertTrue(all(len(chunk) % 2 == 0 for chunk in chunks))
         # Anything after the declared audio is not audio.
         self.assertEqual(b''.join(xai_tts._pcm(Response(wav(b'abcd', 2) + b'LIST'))), b'ab')
+        body = wav(b'abcd', 4)
+        self.assertEqual(b''.join(xai_tts._pcm(Response(body + b'LIST', step=len(body), length=4))), b'abcd')
 
     def test_bad_bodies_fail(self):
         stereo = xai_tts._FORMAT[:2] + b'\2\0' + xai_tts._FORMAT[4:]

@@ -76,13 +76,16 @@ def _catalog() -> bytes:
     limit = 1024 * 1024
     connection = http.client.HTTPSConnection(HOST, timeout=10)
     try:
-        raw = _open(connection, _token(), "/v1/tts/voices").read(limit + 1)
+        response = _open(connection, _token(), "/v1/tts/voices")
+        raw = response.read(limit + 1)
     except (OSError, http.client.HTTPException):
         raise XaiTtsError("xAI TTS transport failed") from None
     finally:
         connection.close()
     if len(raw) > limit:
         raise XaiTtsError("xAI TTS response exceeds size limit")
+    if response.length:
+        raise XaiTtsError("xAI TTS returned an incomplete HTTP body")
     return raw
 
 
@@ -216,7 +219,8 @@ def _pcm(response) -> Iterator[bytes]:
         chunk = response.read1(65536)
         if not chunk:
             break
-    if left or odd or response.length or not total:
+    # A finite length may be followed by chunks that are not audio, so only it is checked then.
+    if left or odd or not total or (left is None and response.length):
         raise XaiTtsError("xAI TTS returned an incomplete HTTP body")
 
 
