@@ -69,6 +69,9 @@ internal class PairingClient : Closeable {
             return exchange(socket, offer, host, save)
         } catch (_: IOException) {
             return PairResult.INTERRUPTED
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return PairResult.CANCELLED
         } finally {
             pool.shutdownNow()
             close()
@@ -81,7 +84,8 @@ internal class PairingClient : Closeable {
         out.flush()
         val result = try {
             PairingProtocol.receive(DataInputStream(socket.getInputStream()), offer, host) {
-                finished.compareAndSet(false, true) && runCatching { save(it) }.getOrDefault(false)
+                if (!finished.compareAndSet(false, true)) throw IOException()
+                runCatching { save(it) }.getOrDefault(false)
             }
         } catch (_: IOException) {
             return PairResult.INTERRUPTED
