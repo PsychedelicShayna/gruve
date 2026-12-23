@@ -13,13 +13,13 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
-use crate::DeskStop;
-use crate::aim::{Atoms, find_area, find_window_in_front};
+use crate::aim::{Atoms, find_area, find_process, find_window_in_front};
 use crate::capture::{Shot, capture};
 use crate::keyboard::Chord;
 use crate::plan::{Act, TimedAct};
 use crate::server::HeldServer;
 use crate::watch::{Pressed, Watch};
+use crate::{Aim, DeskStop};
 
 /// How often to look while waiting.
 const BETWEEN_LOOKS: Duration = Duration::from_millis(5);
@@ -60,6 +60,8 @@ pub(crate) struct Series<'a> {
     /// A window that is never shown, for asking who holds keyboard and mouse.
     unseen: u32,
     window: u32,
+    /// Who owned the window when it was aimed at.
+    process: Option<u32>,
     stop: &'a AtomicBool,
     watch: Watch<'a>,
     /// Where the pointer was at the start, or where this series put it.
@@ -73,7 +75,7 @@ impl<'a> Series<'a> {
         root: u32,
         atoms: &'a Atoms,
         unseen: u32,
-        window: u32,
+        aim: &Aim,
         stop: &'a AtomicBool,
     ) -> Result<Self, DeskStop> {
         let watch = Watch::start(connection, root)?;
@@ -84,7 +86,8 @@ impl<'a> Series<'a> {
             root,
             atoms,
             unseen,
-            window,
+            window: aim.window,
+            process: aim.process,
             stop,
             watch,
             pointer: (pointer.root_x, pointer.root_y),
@@ -140,6 +143,12 @@ impl<'a> Series<'a> {
         Ok(answer.status != GrabStatus::NOT_VIEWABLE)
     }
 
+    /// The number of a closed window is used again, perhaps for a program nobody asked about.
+    fn is_same_program(&self) -> bool {
+        let process = find_process(self.connection, self.window);
+        process.ok().flatten() == self.process
+    }
+
     fn has_person_acted(&mut self) -> Result<bool, DeskStop> {
         let keys = self.connection.query_keymap()?.reply()?.keys;
         let pointer = self.connection.query_pointer(self.root)?.reply()?;
@@ -165,6 +174,7 @@ impl<'a> Series<'a> {
         let in_front = find_window_in_front(self.connection, self.root, self.atoms)?;
         let focused = self.connection.get_input_focus()?.reply()?.focus;
         if in_front != Some(self.window)
+            || !self.is_same_program()
             || !self.is_inside(focused)?
             || self.is_keyboard_taken()?
             || self.is_pointer_taken()?
