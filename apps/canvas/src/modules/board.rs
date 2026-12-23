@@ -284,6 +284,8 @@ fn settle_new(surface: &mut Surface) {
         .filter(|t| t.kind == "link")
         .map(|t| (t.text("from").to_owned(), t.text("to").to_owned()))
         .collect();
+    let labels = surface.things.iter().filter(|t| t.kind == "link").map(|t| text::width(&label(t), LABEL));
+    let widest_label = labels.fold(0.0, f32::max);
     let known_flow = flow(surface);
     let flow = known_flow.unwrap_or(Flow::Right);
 
@@ -320,7 +322,8 @@ fn settle_new(surface: &mut Surface) {
         let id = waiting.remove(i);
         let size = measure(surface.thing(&id).expect("waiting things exist")).2;
         let across = if flow == Flow::Right { [0.0, 1.0] } else { [1.0, 0.0] };
-        let rect = slide(beside(anchor, size, direction, between_ranks(flow)), across, &taken(surface, &id));
+        let rect =
+            slide(beside(anchor, size, direction, between_ranks(flow, widest_label)), across, &taken(surface, &id));
         place(surface, &id, rect.center());
     }
     if waiting.is_empty() {
@@ -339,10 +342,10 @@ fn settle_new(surface: &mut Surface) {
         let members: Vec<String> = group.into_iter().filter(|id| waiting.contains(id)).collect();
         if !members.is_empty() {
             waiting.retain(|id| !members.contains(id));
-            blocks.push(arrange(surface, &members, &links, flow));
+            blocks.push(arrange(surface, &members, &links, flow, widest_label));
         }
     }
-    blocks.extend(waiting.iter().map(|id| arrange(surface, std::slice::from_ref(id), &links, flow)));
+    blocks.extend(waiting.iter().map(|id| arrange(surface, std::slice::from_ref(id), &links, flow, widest_label)));
 
     let grouped = |block: &[(String, Rect)]| surface.things.iter().any(|t| t.list("of").any(|id| id == block[0].0));
     let frames: Vec<Rect> = blocks
@@ -371,13 +374,13 @@ fn settle_new(surface: &mut Surface) {
     let sizes: Vec<[f32; 2]> = frames.iter().map(|r| [r.w, r.h]).collect();
     // Without a flow to follow, turn downwards only if that fits a screen at a clearly larger scale.
     let scale = |flow| {
-        let centers = connected_then_loose(&sizes, &edges, flow);
+        let centers = connected_then_loose(&sizes, &edges, flow, widest_label);
         let around = Rect::around(centers.iter().zip(&sizes).map(|(c, s)| Rect::centered(*c, *s))).unwrap_or_default();
         (SCREEN[0] / around.w).min(SCREEN[1] / around.h).min(1.0)
     };
-    let flow =
-        known_flow.unwrap_or(if scale(Flow::Down) > scale(Flow::Right) * 1.1 { Flow::Down } else { Flow::Right });
-    let centers = connected_then_loose(&sizes, &edges, flow);
+    let flow = known_flow
+        .unwrap_or_else(|| if scale(Flow::Down) > scale(Flow::Right) * 1.1 { Flow::Down } else { Flow::Right });
+    let centers = connected_then_loose(&sizes, &edges, flow, widest_label);
 
     // The block goes below what is there, or to its right if that keeps the picture closer to the shape of a screen.
     let outer = Rect::around(centers.iter().zip(&sizes).map(|(c, s)| Rect::centered(*c, *s))).unwrap_or_default();
@@ -399,8 +402,13 @@ fn settle_new(surface: &mut Surface) {
 }
 
 /// Room for a link and its label. Labels are wide and low, so a downward flow needs less.
-fn between_ranks(flow: Flow) -> f32 {
-    if flow == Flow::Right { GAP * 2.0 } else { GAP * 1.3 }
+fn between_ranks(flow: Flow, label: f32) -> f32 {
+    if flow == Flow::Right { (GAP * 2.0).max(label + GAP) } else { GAP * 1.3 }
+}
+
+/// A link's label as it is painted.
+fn label(link: &Thing) -> String {
+    text::clip(link.text("label"), LABEL, 180.0)
 }
 
 fn place(surface: &mut Surface, id: &str, [x, y]: [f32; 2]) {
@@ -409,16 +417,22 @@ fn place(surface: &mut Surface, id: &str, [x, y]: [f32; 2]) {
     }
 }
 
-fn arrange(surface: &Surface, ids: &[String], links: &[(String, String)], flow: Flow) -> Vec<(String, Rect)> {
+fn arrange(
+    surface: &Surface,
+    ids: &[String],
+    links: &[(String, String)],
+    flow: Flow,
+    label: f32,
+) -> Vec<(String, Rect)> {
     let index = |id: &str| ids.iter().position(|i| i == id);
     let edges: Vec<_> = links.iter().filter_map(|(a, b)| Some((index(a)?, index(b)?))).collect();
     let sizes: Vec<_> = ids.iter().map(|id| surface.thing(id).map(|t| measure(t).2).unwrap_or_default()).collect();
-    let centers = connected_then_loose(&sizes, &edges, flow);
+    let centers = connected_then_loose(&sizes, &edges, flow, label);
     ids.iter().cloned().zip(centers.into_iter().zip(sizes).map(|(c, s)| Rect::centered(c, s))).collect()
 }
 
 /// Linked boxes in ranks, with a grid of the unlinked ones underneath.
-fn connected_then_loose(sizes: &[[f32; 2]], edges: &[(usize, usize)], flow: Flow) -> Vec<[f32; 2]> {
+fn connected_then_loose(sizes: &[[f32; 2]], edges: &[(usize, usize)], flow: Flow, label: f32) -> Vec<[f32; 2]> {
     let (linked, loose): (Vec<usize>, Vec<usize>) =
         (0..sizes.len()).partition(|i| edges.iter().any(|(a, b)| a == i || b == i));
     let mut centers = vec![[0.0; 2]; sizes.len()];
@@ -428,7 +442,7 @@ fn connected_then_loose(sizes: &[[f32; 2]], edges: &[(usize, usize)], flow: Flow
         .collect();
     let linked_sizes: Vec<_> = linked.iter().map(|&i| sizes[i]).collect();
     for (&i, center) in
-        linked.iter().zip(layered::layout(&linked_sizes, &edges, flow, [between_ranks(flow), GAP * 0.75]))
+        linked.iter().zip(layered::layout(&linked_sizes, &edges, flow, [between_ranks(flow, label), GAP * 0.75]))
     {
         centers[i] = center;
     }
@@ -568,7 +582,7 @@ fn link(thing: &Thing, from: Rect, to: Rect, flow: Flow) -> Node {
     }];
     let mut size = [44.0, 30.0];
     if !thing.text("label").is_empty() {
-        let label = text::clip(thing.text("label"), LABEL, 180.0);
+        let label = label(thing);
         size[0] = text::width(&label, LABEL) + 12.0;
         shapes.push(Shape::Text {
             at: [0.0, -LABEL.size * LEADING / 2.0],
@@ -626,6 +640,15 @@ mod tests {
         let stage = board(vec![card("a"), card("b"), card("c"), link("a", "b"), link("b", "c")]);
         assert!(rect(&stage, "a").right() < rect(&stage, "b").x && rect(&stage, "b").right() < rect(&stage, "c").x);
         assert_apart(&stage);
+    }
+
+    #[test]
+    fn a_label_fits_between_the_cards() {
+        let mut ab = link("a", "b");
+        ab["label"] = json!("requires approval");
+        let stage = board(vec![card("a"), card("b"), ab]);
+        let room = rect(&stage, "b").x - rect(&stage, "a").right();
+        assert!(room > text::width("requires approval", LABEL));
     }
 
     #[test]
