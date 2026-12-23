@@ -215,6 +215,23 @@ fn a_restart_forgets_what_was_undecided_but_not_what_the_disk_refused() {
 }
 
 #[test]
+fn an_utterance_that_begins_anew_keeps_what_it_has() {
+    let places = Places::new();
+    let mut journal = places.open();
+    let in_window = began(Began::Window(Window::Long));
+    journal.append(&numbered(1, in_window)).unwrap();
+    journal.record(UTT, &[5; 1000]).unwrap();
+    journal.keep(UTT).unwrap();
+
+    journal
+        .append(&numbered(2, began(Began::Released)))
+        .unwrap();
+    assert_eq!(journal.order(UTT).unwrap().began, Began::Released);
+    let recording = journal.recording(UTT).unwrap().unwrap();
+    assert_eq!(samples_in(&recording), [5; 1000]);
+}
+
+#[test]
 fn a_typed_order_keeps_its_words() {
     let places = Places::new();
     let mut journal = places.open();

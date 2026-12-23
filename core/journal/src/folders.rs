@@ -198,6 +198,11 @@ impl Folders {
     }
 
     fn begin(&mut self, utt: UttId, began: Began, typed: Option<String>) -> io::Result<()> {
+        // It can turn from speech in a window into a called or a released order.
+        if let Some(folder) = self.open.get_mut(&utt) {
+            folder.order.began = began;
+            return folder.save();
+        }
         let now = Timestamp::now();
         let path = self.memory.join(utt.0.to_string());
         files::make_folder(&path)?;
