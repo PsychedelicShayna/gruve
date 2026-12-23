@@ -147,13 +147,14 @@ pub enum Event {
 
     // Workers and desk
     /// The machine publishes this for every job it hands out, to a new worker or to one that goes
-    /// on, before the effect that hands it out. A job without a later `worker.done` was therefore
-    /// lost in a crash, unless the worker was stopped.
+    /// on, before the effect that hands it out. After a restart, a job that no `worker.done` covers
+    /// was lost, unless the worker was stopped. Both name as their `cause` the event that led to
+    /// the job; for `worker.done` it is the last job that the result covers.
     #[serde(rename = "worker.began")]
     WorkerBegan {
         worker: WorkerId,
         kind: Kind,
-        /// The order that the job is for.
+        /// The newest order when the job was handed out, as in `StartWorker`.
         order: UttId,
     },
     #[serde(rename = "worker.progress")]
