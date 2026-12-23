@@ -145,6 +145,8 @@ impl Session {
         fs::create_dir_all(&fragments).unwrap();
         fs::write(fragments.join("no-devices.conf"), WIREPLUMBER_CONFIG).unwrap();
 
+        // One that was killed leaves its socket behind, and nobody listens there.
+        let _ = fs::remove_file(self.path("pipewire-0"));
         let mut command = self.command("pipewire");
         command.arg("-c").arg(config);
         let pipewire = self.start(command);
