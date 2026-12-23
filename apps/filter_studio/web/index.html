@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Filter Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/studio.css">
+<script src="/studio.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <button class="iconbtn drawerbtn lib-t" id="libtoggle" aria-controls="library" aria-expanded="false" title="Step library"></button>
+  <span class="brand"><i aria-hidden="true"></i><b>Filter Studio</b></span>
+  <span class="crumb" aria-hidden="true">/</span>
+  <span class="fname" id="fname"></span>
+  <span class="fstate" id="fstate" hidden><i aria-hidden="true"></i><span></span></span>
+  <span class="sp"></span>
+  <div class="hist" role="group" aria-label="History">
+    <button id="undo" disabled></button>
+    <button id="redo" disabled></button>
+  </div>
+  <button class="ledger" id="ledger" disabled></button>
+  <button class="btn primary" id="save" disabled></button>
+  <button class="iconbtn drawerbtn insp-t" id="insptoggle" aria-controls="inspector" aria-expanded="false" title="Details"></button>
+</header>
+<main class="stage" id="stage">
+  <aside class="lib" id="library" aria-label="Step library">
+    <header>
+      <h2>Steps</h2>
+      <p>Drag onto a wire, or press Enter to add after the selected step.</p>
+      <label class="search"><span class="sr">Find a step</span><input class="in" id="libsearch" type="search" placeholder="Find a step" autocomplete="off" spellcheck="false"></label>
+    </header>
+    <div class="lbody" id="libbody"></div>
+  </aside>
+  <section class="canvas" id="canvas" tabindex="0" aria-label="Filter chain" aria-describedby="status">
+    <div class="world" id="world">
+      <svg id="wires" aria-hidden="true"></svg>
+      <div id="nodes"></div>
+      <div id="overlays"></div>
+    </div>
+    <div class="hud tl"><div class="key" id="key" aria-hidden="true"></div></div>
+    <div class="hud bl"><div class="zoom" id="zoom" role="group" aria-label="Zoom"></div></div>
+    <div class="banner" id="banner" role="alert" hidden></div>
+  </section>
+  <aside class="insp" id="inspector" aria-label="Details">
+    <div class="ibody" id="ibody"></div>
+  </aside>
+</main>
+<div class="boot" id="boot"><div><div class="spin" aria-hidden="true"></div><p>Opening filter…</p></div></div>
+<div id="layer"><div class="toasts" id="toasts" role="status" aria-live="polite"></div></div>
+<div class="sr" id="status" aria-live="polite"></div>
+</body>
+</html>
