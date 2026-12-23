@@ -1,0 +1,61 @@
+pair	proposal	scores	earlier	outcome
+1	The violin belongs to Isabelle.	[0.0,0.98,0.94]	The violin belongs to Isabel.	missed
+2	Add Zach to the roster.	[0.0,0.92,0.67]	Add Zack to the roster.	missed
+3	The architect was Phillip.	[0.0,0.97,0.89]	The architect was Philip.	missed
+4	We owe Stacey an apology.	[0.0,0.99,0.98]	We owe Stacey an apology.	exact
+5	Ask the guide for Neal.	[0.01,0.99,0.78]	Ask the guide for Neil.	missed
+6	-	-	She caught the bus to cork.	missed
+7	They finally arrived in Nice.	[0.01,0.98,0.99]	They finally arrived in Nice.	exact
+8	-	-	We bought a cottage near dover.	missed
+9	The delegation flew to hungary.	[0.01,0.98,0.96]	The delegation flew to hungary.	wrong
+10	The cruise starts in Rhodes.	[0.01,0.96,0.94]	The cruise starts in roads.	missed
+11	We need another roll of duct tape.	[0.01,0.99,0.98]	We need another roll of duct tape.	exact
+12	The band hired a bass player.	[0.0,0.98,0.98]	The band hired a bass player.	exact
+13	-	-	She took a sneak peak.	missed
+14	We found a leek in the garden.	[0.01,0.92,0.97]	We found a leek in the garden.	exact
+15	I watched the huge wave break.	[0.01,0.85,0.99]	I watched the huge wave brake.	missed
+16	The wood had a strange scent.	[0.0,0.99,0.99]	The wood had a strange scent.	exact
+17	Please check the tire pressure with a gauge.	[0.01,0.98,0.97]	Please check the tire pressure with a gauge.	exact
+18	The berry was growing on a vine.	[0.0,0.97,0.97]	The berry was growing on a vine.	exact
+19	I need a stationery supplier.	[0.01,0.99,0.99]	I need a stationery supplier.	exact
+20	That was a very long pause.	[0.0,0.99,0.98]	That was a very long pause.	exact
+21	-	-	The patch fixes a memory lick.	missed
+22	-	-	We need to sink the clocks.	missed
+23	-	-	Add a bored rate setting.	missed
+24	A race condition can cause a dead blocks.	[0.0,0.99,0.02]	A race condition can cause a dead luck.	missed
+25	Change the route of the message.	[0.0,0.34,0.64]	Change the root of the message.	missed
+26	-	-	Use a narrow brush.	missed
+27	-	-	My appointment is in August.	missed
+28	-	-	Tell them to turn left.	missed
+29	-	-	Reserve booth sixteen.	missed
+30	-	-	I read it in the morning.	missed
+31	-	-	The baker is Amy.	kept
+32	Our first choice is Chris.	[0.0,0.72,0.61]	Our first choice is Kris.	kept
+33	Invite Julie to dinner.	[0.01,0.85,0.72]	Invite Julia to dinner.	kept
+34	The first truck went to Poland.	[0.0,0.02,0.02]	The first truck went to Portland.	kept
+35	Send the draft to Rae.	[0.0,0.47,0.32]	Send the draft to Ray.	kept
+36	-	-	Two musicians are named Lee.	kept
+37	-	-	The vase has a narrow neck.	kept
+38	-	-	I lost the brass key.	kept
+39	The hoarse needs new shoes.	[0.0,0.14,0.07]	The horse needs new shoes.	kept
+40	He polished the silver metal.	[0.0,0.61,0.04]	He polished the silver medal.	kept
+41	The bare wandered through camp.	[0.0,0.08,0.03]	The bear wandered through camp.	kept
+42	The wind tore the sale.	[0.0,0.07,0.08]	The wind tore the sail.	kept
+43	-	-	Please confirm the spelling of	kept
+44	-	-	We are having trouble with	kept
+45	A good page to start is	[0.0,0.3,0.03]	A good place to start is	kept
+46	Keep the floor open until	[0.0,0.11,0.01]	Keep the door open until	kept
+47	It took us a which to	[0.0,0.1,0.01]	It took us a while to	kept
+48	-	-	The reason I mentioned the price	kept
+49	-	-	The resistor is 15 kΩ.	kept
+50	-	-	The instructions say 40 mg.	kept
+51	-	-	Select build 2.01.	kept
+52	-	-	Set the timeout to fifty seconds.	kept
+53	-	-	The gain was 5 dB.	kept
+54	-	-	Use a capital B for MB.	kept
+55	The label says Gray.	[0.01,0.73,0.53]	The label says Grey.	kept
+56	They chose the name Flynn.	[0.0,0.05,0.03]	They chose the name Finn.	kept
+57	We spell it center here.	[0.0,0.11,0.02]	We spell it centre here.	kept
+58	The brand is called Beach.	[0.0,0.03,0.01]	The brand is called Beech.	kept
+59	I wrote down the word night.	[0.01,0.92,0.56]	I wrote down the word knight.	kept
+60	-	-	Sign the envelope Jean.	kept
