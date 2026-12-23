@@ -44,42 +44,89 @@ fn filter_weights(offset: f64, cutoff: f64, half_length: usize) -> Vec<f32> {
     weights.iter().map(|weight| (weight / sum) as f32).collect()
 }
 
-pub fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if from == to {
-        return samples.to_vec();
+/// Converts sound that arrives in parts.
+pub struct Resampler {
+    /// Input samples to go forward per output sample, as a fraction: `step / filters.len()`.
+    step: usize,
+    /// One filter for each position between two input samples.
+    filters: Vec<Vec<f32>>,
+    /// Input that later output still needs, beginning with silence.
+    input: Vec<f32>,
+    /// Where the next output sample lies in `input`, in units of `1 / filters.len()`.
+    position: usize,
+    samples_in: usize,
+    samples_out: usize,
+}
+
+impl Resampler {
+    pub fn new(from: u32, to: u32) -> Resampler {
+        let (from, to) = (from as usize, to as usize);
+        let divisor = greatest_common_divisor(from, to);
+        let (step, phases) = (from / divisor, to / divisor);
+
+        // Going down, remove what the lower rate cannot hold.
+        let cutoff = if to >= from {
+            1.0
+        } else {
+            0.95 * to as f64 / from as f64
+        };
+        let half_length = (REACH / cutoff).ceil() as usize;
+        Resampler {
+            step,
+            filters: (0..phases)
+                .map(|phase| filter_weights(phase as f64 / phases as f64, cutoff, half_length))
+                .collect(),
+            input: vec![0.0; half_length - 1],
+            position: 0,
+            samples_in: 0,
+            samples_out: 0,
+        }
     }
 
-    let (from, to) = (from as usize, to as usize);
-    let divisor = greatest_common_divisor(from, to);
-    let (step, phases) = (from / divisor, to / divisor);
+    pub fn convert(&mut self, samples: &[f32]) -> Vec<f32> {
+        self.samples_in += samples.len();
+        self.input.extend_from_slice(samples);
 
-    // Going down, remove what the lower rate cannot hold.
-    let cutoff = if to > from {
-        1.0
-    } else {
-        0.95 * to as f64 / from as f64
-    };
-    let half_length = (REACH / cutoff).ceil() as usize;
-    let filters: Vec<Vec<f32>> = (0..phases)
-        .map(|phase| filter_weights(phase as f64 / phases as f64, cutoff, half_length))
-        .collect();
+        let phases = self.filters.len();
+        let mut output = Vec::with_capacity(samples.len() * phases / self.step + 1);
+        loop {
+            let filter = &self.filters[self.position % phases];
+            let first = self.position / phases;
+            let Some(input) = self.input.get(first..first + filter.len()) else {
+                break;
+            };
+            output.push(
+                filter
+                    .iter()
+                    .zip(input)
+                    .map(|(weight, sample)| weight * sample)
+                    .sum(),
+            );
+            self.position += self.step;
+        }
 
-    let output_length = (samples.len() * phases).div_ceil(step);
-    (0..output_length)
-        .map(|index| {
-            let position = index * step;
-            let filter = &filters[position % phases];
-            let newest = position / phases + half_length;
-            filter
-                .iter()
-                .enumerate()
-                .filter_map(|(tap, weight)| {
-                    let input = (newest + tap).checked_sub(2 * half_length - 1)?;
-                    Some(weight * samples.get(input)?)
-                })
-                .sum()
-        })
-        .collect()
+        let used = (self.position / phases).min(self.input.len());
+        self.input.drain(..used);
+        self.position -= used * phases;
+        self.samples_out += output.len();
+        output
+    }
+
+    /// The end of the sound, which had to wait for what might follow.
+    pub fn finish(&mut self) -> Vec<f32> {
+        let expected = (self.samples_in * self.filters.len()).div_ceil(self.step);
+        let missing = expected - self.samples_out;
+        let mut rest = self.convert(&vec![0.0; self.filters[0].len()]);
+        rest.truncate(missing);
+        rest
+    }
+}
+
+pub fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
+    let mut resampler = Resampler::new(from, to);
+    let mut output = resampler.convert(samples);
+    output.extend(resampler.finish());
+    output
 }
 
 #[cfg(test)]
@@ -114,5 +161,23 @@ mod tests {
             .iter()
             .fold(0f32, |peak, sample| peak.max(sample.abs()));
         assert!(loudest < 0.001, "{loudest}");
+    }
+
+    #[test]
+    fn parts_of_any_size_give_the_same_as_the_whole() {
+        let whole = sine(700.0, 22_050);
+        let mut resampler = Resampler::new(22_050, 48_000);
+        let mut output = Vec::new();
+        let mut rest = whole.as_slice();
+        for size in [1, 2, 500, 0, 3, 1024].into_iter().cycle() {
+            let (part, later) = rest.split_at(size.min(rest.len()));
+            output.extend(resampler.convert(part));
+            rest = later;
+            if rest.is_empty() {
+                break;
+            }
+        }
+        output.extend(resampler.finish());
+        assert_eq!(output, resample(&whole, 22_050, 48_000));
     }
 }
