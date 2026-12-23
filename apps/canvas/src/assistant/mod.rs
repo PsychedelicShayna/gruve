@@ -124,8 +124,8 @@ impl Assistant {
 /// Carries out words that need no assistant, so they work without one and while it is busy or still starting. Returns
 /// whether these were such words. Stopping is not among them, because only the conversation knows what to stop.
 ///
-/// `page` is the viewport where they were said. Without one, a viewport that talks live hangs up, and none begins to.
-pub fn at_once(hub: &Hub, text: &str, page: Option<&Page>) -> bool {
+/// `pages` are the viewports that these words are for, if they are about talking live.
+pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
     let Some(action) = instant::find(text).filter(|action| *action != Action::Stop) else { return false };
     hub.tell(json!({"type": "heard", "text": text.trim()}));
     let moved = match action {
@@ -135,13 +135,12 @@ pub fn at_once(hub: &Hub, text: &str, page: Option<&Page>) -> bool {
             hub.tell(json!({"type": "do", "what": what}));
             true
         }
-        // Any other window would open its microphone, too, or close one that is not its own.
+        // Both go the same way, or a viewport could hear them in the wrong order and open its microphone at the end.
         Action::Call | Action::HangUp => {
             let what = json!({"type": "do", "what": if action == Action::Call { "call" } else { "hang-up" }});
-            match page {
-                Some(page) => page.tell(&what),
-                None if action == Action::HangUp => hub.tell(what),
-                None => hub.tell(json!({"type": "problem", "text": "There is no window that could listen."})),
+            pages.iter().for_each(|page| page.tell(&what));
+            if pages.is_empty() && action == Action::Call {
+                hub.tell(json!({"type": "problem", "text": "There is no window that could listen."}));
             }
             true
         }

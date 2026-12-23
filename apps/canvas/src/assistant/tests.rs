@@ -1,5 +1,6 @@
 //! The whole conversation against an assistant that is played by the test, over the real protocol.
 
+use std::slice;
 use std::sync::Mutex;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf, duplex, split};
@@ -446,13 +447,13 @@ fn instant_words_need_no_assistant() {
     let hub = Hub::open(None).unwrap();
     let mut viewport = hub.watch().1;
     let mut next = || serde_json::from_str::<Value>(&viewport.try_recv().unwrap()).unwrap();
-    assert!(at_once(&hub, "show the numbers", None));
+    assert!(at_once(&hub, "show the numbers", &[]));
     assert_eq!(next()["type"], "heard");
     assert_eq!(next()["what"], "numbers");
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
-    assert!(at_once(&hub, "Undo that.", None));
+    assert!(at_once(&hub, "Undo that.", &[]));
     assert!(hub.stage().surfaces.is_empty());
-    assert!(!at_once(&hub, "stop", None) && !at_once(&hub, "hello", None));
+    assert!(!at_once(&hub, "stop", &[]) && !at_once(&hub, "hello", &[]));
 }
 
 #[tokio::test]
@@ -953,13 +954,13 @@ fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
     let (page, mut own) = Page::new();
     let mut broadcast = || serde_json::from_str::<Value>(&viewports.try_recv().unwrap()).unwrap();
     for (words, what) in [("Talk to me.", "call"), ("Hang up.", "hang-up")] {
-        assert!(at_once(&hub, words, Some(&page)));
+        assert!(at_once(&hub, words, slice::from_ref(&page)));
         assert_eq!(broadcast()["type"], "heard");
         assert_eq!(serde_json::from_str::<Value>(&own.try_recv().unwrap()).unwrap()["what"], what);
     }
-    // From elsewhere: whoever talks can hang up, and nobody begins.
-    assert!(at_once(&hub, "hang up", None));
-    assert_eq!((broadcast()["type"].take(), broadcast()["what"].take()), (json!("heard"), json!("hang-up")));
-    assert!(is_call("talk to me") && at_once(&hub, "talk to me", None));
+    assert!(at_once(&hub, "hang up", &[]));
+    assert_eq!(broadcast()["type"], "heard");
+    assert!(is_call("talk to me") && at_once(&hub, "talk to me", &[]));
     assert_eq!((broadcast()["type"].take(), broadcast()["type"].take()), (json!("heard"), json!("problem")));
 }
+        // Always on this way and never on the other, or the one said last could arrive first.

@@ -231,7 +231,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     }
                     // They are talking already.
                     Some(Action::Call) | None => {}
-                    Some(_) => drop(at_once(&self.hub, text, None)),
+                    Some(_) => drop(at_once(&self.hub, text, &[])),
                 }
             }
             Live::Transcript { person: false, turn, text, done } => {
