@@ -35,7 +35,7 @@ Ctrl-C or SIGTERM ends it. Everything recorded until then is still transcribed, 
 
 SIGUSR1 mutes and unmutes it. Muting in the middle of a phrase discards that whole phrase, also the words before the mute. This is deliberate: someone who mutes to say something private should not find the start of it transcribed. A phrase has ended after about a second of silence, and phrases that ended before the mute are still transcribed.
 
-`gruve-listen systemd install --enable --start` runs it as a user service, and `gruve-listen systemd print` shows the unit first. `gruve-listen completions fish` prints completions for a shell.
+`gruve-listen systemd install --enable --start` runs it as a user service, and `gruve-listen systemd print` shows the unit first. The service needs a program that is already listening on its socket, or it fails and tries again. `gruve listen` is something else: it starts a listener of its own together with a program that receives the phrases. If you have an always-on listener from before GRUVE, disable it first, because both would use the microphone, and rename its folder to `~/.local/share/gruve/listener`, because the service looks only there. `gruve-listen completions fish` prints completions for a shell.
 
 ## Check it
 

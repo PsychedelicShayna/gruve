@@ -109,8 +109,10 @@ fn unit_text(args: &SystemdInstallArgs) -> Result<String> {
         .join(" ");
 
     // The service does not get these from the shell, and would look in another folder without them.
+    let models = args.models_dir.is_none().then_some("GRUVE_LISTENER_MODELS");
     let environment = ["GRUVE_LISTENER_HOME", "XDG_DATA_HOME"]
-        .iter()
+        .into_iter()
+        .chain(models)
         .filter_map(|name| Some((name, env::var(name).ok().filter(|value| !value.is_empty())?)))
         .map(|(name, value)| {
             format!(
