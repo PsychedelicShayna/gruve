@@ -1,0 +1,293 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func requirePhone(t *testing.T, r *phoneRegistry, token, legacy string, input bool) *phonePermit {
+	t.Helper()
+	p, ok := r.authorize(tok(token), tok(legacy), input)
+	if !ok || p == nil || !p.valid() {
+		t.Fatal("valid phone rejected")
+	}
+	return p
+}
+
+func waitRevoked(t *testing.T, p *phonePermit) {
+	t.Helper()
+	select {
+	case <-p.ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("access still active after registry change")
+	}
+}
+
+func TestPhoneRevocationAcrossSources(t *testing.T) {
+	cfg := testPhoneConfig(t)
+	first, audio, keys, err := issuePhone(&cfg, "First", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, other, _, err := issuePhone(&cfg, "Second", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var affected, remaining, shared []*phonePermit
+	for range 5 {
+		r, stop, err := watchPhones(cfg.PhonesFile, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+		p := requirePhone(t, r, audio, cfg.Token, false)
+		if requirePhone(t, r, keys, fixtureInputToken, true) != p {
+			t.Fatal("different owners for the same phone")
+		}
+		if _, ok := r.authorize(tok(keys), tok(cfg.Token), false); ok {
+			t.Fatal("input granted audio")
+		}
+		if _, ok := r.authorize(tok(audio), tok(fixtureInputToken), true); ok {
+			t.Fatal("audio granted input")
+		}
+		affected = append(affected, p)
+		remaining = append(remaining, requirePhone(t, r, other, cfg.Token, false))
+		shared = append(shared, requirePhone(t, r, cfg.Token, cfg.Token, false))
+	}
+	if err := managePhones(cfg.PhonesFile, "remove-phone", first, "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range affected {
+		waitRevoked(t, p)
+		if !shared[i].valid() || !remaining[i].valid() {
+			t.Fatal("unrelated credential revoked")
+		}
+	}
+	if err := managePhones(cfg.PhonesFile, "retire-shared", "", "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range shared {
+		waitRevoked(t, p)
+		if !remaining[i].valid() {
+			t.Fatal("retiring shared credentials dropped paired phone")
+		}
+	}
+}
+
+func TestPhoneAudioRotationBehindOneIP(t *testing.T) {
+	cfg := testPhoneConfig(t)
+	var sessions audioSessions
+	r, stop, err := watchPhones(cfg.PhonesFile, sessions.purgeRevoked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	first, audio, _, err := issuePhone(&cfg, "First", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, other, _, err := issuePhone(&cfg, "Second", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5000}
+	a := requirePhone(t, r, audio, cfg.Token, false)
+	b := requirePhone(t, r, other, cfg.Token, false)
+	shared := requirePhone(t, r, cfg.Token, cfg.Token, false)
+	when := time.Now()
+	grant := func(p *phonePermit) audioGrant {
+		g, err := sessions.grantFor(p, remoteIP(peer), &cfg, when)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	check := func(g audioGrant, seq uint32, owner *phonePermit) {
+		t.Helper()
+		f, err := sessions.open(testSeal(t, g, seq, []byte{1, 2}), peer, cfg.Rate, cfg.Channels, when)
+		if owner == nil && err == nil || owner != nil && (err != nil || f.owner != owner) {
+			t.Fatal("wrong audio authorization")
+		}
+	}
+	old, sibling, legacy := grant(a), grant(b), grant(shared)
+	check(old, 0, a)
+	check(sibling, 0, b)
+	check(legacy, 0, shared)
+	newer := grant(a)
+	check(newer, 0, a)
+	check(old, 1, nil)
+	if err := managePhones(cfg.PhonesFile, "name-phone", first, "Renamed", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if requirePhone(t, r, audio, cfg.Token, false) != a {
+		t.Fatal("rename disrupted live audio")
+	}
+	pending := grant(a)
+	if err := managePhones(cfg.PhonesFile, "remove-phone", first, "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	waitRevoked(t, a)
+	check(newer, 1, nil)
+	check(pending, 1, nil)
+	check(sibling, 1, b)
+	check(legacy, 1, shared)
+	if _, err := sessions.grantFor(a, remoteIP(peer), &cfg, when); err == nil {
+		t.Fatal("grant issued with revoked authorization")
+	}
+}
+
+func TestPhoneRegistryFailureDisablesSharedAndPaired(t *testing.T) {
+	cfg := testPhoneConfig(t)
+	_, audio, _, err := issuePhone(&cfg, "First", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, stop, err := watchPhones(cfg.PhonesFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	p := requirePhone(t, r, audio, cfg.Token, false)
+	shared := requirePhone(t, r, cfg.Token, cfg.Token, false)
+	if err := os.Remove(cfg.PhonesFile); err != nil {
+		t.Fatal(err)
+	}
+	waitRevoked(t, p)
+	waitRevoked(t, shared)
+	for _, token := range []string{cfg.Token, audio} {
+		if _, ok := r.authorize(tok(token), tok(cfg.Token), false); ok {
+			t.Fatal("missing registry accepted credentials")
+		}
+	}
+	if _, _, err := watchPhones(cfg.PhonesFile, nil); err == nil {
+		t.Fatal("started with missing registry")
+	}
+}
+
+func TestPhoneClipboardRevokedDuringBody(t *testing.T) {
+	cfg := testPhoneConfig(t)
+	id, audio, _, err := issuePhone(&cfg, "First", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, calls, _ := fakeDesktop(&cfg, "xclip", "xdotool")
+	s := serverFor(&cfg, d, cfg.Token)
+	r, stop, err := watchPhones(cfg.PhonesFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	s.phones = r
+	p := requirePhone(t, r, audio, cfg.Token, false)
+	request := frameBytes(t, pasteCtrlV, audio, "synthetic")
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	defer reader.Close()
+	done := make(chan byte, 1)
+	go func() { status, _ := s.process(reader); done <- status }()
+	if _, err := writer.Write(request[:clipHeaderLen+1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := managePhones(cfg.PhonesFile, "remove-phone", id, "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	waitRevoked(t, p)
+	if _, err := writer.Write(request[clipHeaderLen+1:]); err != nil {
+		t.Fatal(err)
+	}
+	if <-done != clipAuth || len(*calls) != 0 {
+		t.Fatal("revoked clipboard request had desktop effects")
+	}
+	input := bytes.NewReader(request)
+	if status, _ := s.process(input); status != clipAuth || input.Len() != len(request)-clipHeaderLen {
+		t.Fatal("revoked credential read the body")
+	}
+}
+
+// Use injected X11 tools to force a blocked TEXT, queued motion and a held
+// button in a regular headless test. No desktop or display server is used.
+func TestPhoneRevocationCancelsTypingAndReleasesButton(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("PORTAL_MARKER", filepath.Join(dir, "released"))
+	for tool, script := range map[string]string{
+		"xmodmap": `echo 'keycode 37 = Control_L
+keycode 64 = Alt_L
+keycode 50 = Shift_L
+keycode 133 = Super_L'`,
+		"xdotool": `if [ "$1" != "-" ]; then printf '%s' "$*" > "$PORTAL_MARKER"; exit; fi
+while IFS= read -r action; do
+  case "$action" in
+    type*) : > "$PORTAL_MARKER.typing"; read -r more || exit ;;
+    mousemove*) : > "$PORTAL_MARKER.moved" ;;
+  esac
+done`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, tool), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := testPhoneConfig(t)
+	cfg.InputAllow = []string{"127.0.0.1"}
+	cfg.InputToken = fixtureInputToken
+	id, _, keys, err := issuePhone(&cfg, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dt, _, _ := fakeDesktop(&cfg)
+	dt.look = func(name string) (string, bool) { return filepath.Join(dir, name), name == "xdotool" }
+	control := serverFor(&cfg, dt, cfg.Token)
+	r, stop, err := watchPhones(cfg.PhonesFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	control.phones = r
+	server := newInputServer(control)
+	ln, err := testTLSListen(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.close()
+	defer ln.Close()
+	go server.serve(ln)
+	c, err := testTLSDial(t, ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	send := func(op byte, data []byte) {
+		if _, err := c.Write(portalFrame(op, keys, data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(portalOpen, nil)
+	if status, _ := portalResponse(t, c, portalOpen); status != clipOK {
+		t.Fatal("phone input denied")
+	}
+	send(portalButton, []byte{1, 1})
+	if status, _ := portalResponse(t, c, portalButton); status != clipOK {
+		t.Fatal("button not held")
+	}
+	send(portalText, bytes.Repeat([]byte("x"), 2048))
+	send(portalMove, []byte{0, 1, 0, 1})
+	marker := os.Getenv("PORTAL_MARKER")
+	waitInputFile(t, marker+".typing", nil)
+	if err := managePhones(cfg.PhonesFile, "remove-phone", id, "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+		t.Fatal("revoked input connection still active")
+	}
+	waitInputFile(t, marker, []byte("mouseup 1"))
+	if _, err := os.Stat(marker + ".moved"); !os.IsNotExist(err) {
+		t.Fatal("queued motion dispatched after revocation")
+	}
+}

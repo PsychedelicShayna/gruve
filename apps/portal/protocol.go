@@ -19,6 +19,7 @@ var (
 )
 
 type frame struct {
+	owner   *phonePermit
 	seq     uint32
 	payload []byte
 	session [16]byte

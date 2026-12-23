@@ -24,6 +24,7 @@ type clipServer struct {
 	logf     func(format string, args ...any)
 	health   *healthState
 	sessions audioSessions
+	phones   *phoneRegistry
 
 	mu   sync.Mutex    // one set+paste at a time, in arrival order
 	slot chan struct{} // limits concurrent connections
@@ -68,13 +69,21 @@ func (s *clipServer) handle(c net.Conn) {
 		return
 	}
 	if string(magic) == "VPCT" {
-		q, status := readPortal(r, s.token)
+		var owner *phonePermit
+		q, status := readPortalAuth(r, func(got [tokenLen]byte) bool {
+			var ok bool
+			owner, ok = s.phones.authorize(got, s.token, false)
+			return ok
+		})
+		if !owner.valid() {
+			status = clipAuth
+		}
 		if status != clipOK {
 			portalError(c, q.op, status, "health authentication/protocol rejected")
 			return
 		}
 		if q.op == portalAudio {
-			grant, err := s.sessions.grant(remoteIP(c.RemoteAddr()), s.cfg, time.Now())
+			grant, err := s.sessions.grantFor(owner, remoteIP(c.RemoteAddr()), s.cfg, time.Now())
 			if err != nil {
 				portalError(c, q.op, clipBusy, "audio session unavailable")
 				return
@@ -117,7 +126,8 @@ func (s *clipServer) process(r io.Reader) (byte, string) {
 	if err != nil {
 		return statusFor(err), "rejected: " + err.Error()
 	}
-	if err := h.checkToken(s.token); err != nil {
+	owner, ok := s.phones.authorize(h.token, s.token, false)
+	if !ok {
 		return clipAuth, "rejected"
 	}
 	if !s.cfg.Clipboard {
@@ -134,12 +144,12 @@ func (s *clipServer) process(r io.Reader) (byte, string) {
 	if method == pasteDefault {
 		method = s.cfg.PasteMethod
 	}
-	return s.apply(method, text)
+	return s.applyFor(owner, method, text)
 }
 
 // apply sets the clipboard and then pastes, holding the lock so two phones
 // (or two taps) cannot interleave one request's set with another's paste.
-func (s *clipServer) apply(method pasteMethod, text []byte) (byte, string) {
+func (s *clipServer) applyFor(owner *phonePermit, method pasteMethod, text []byte) (byte, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -148,9 +158,15 @@ func (s *clipServer) apply(method pasteMethod, text []byte) (byte, string) {
 		s.logf("clipboard: %v", err)
 		return clipSetFailed, "set failed"
 	}
+	if !owner.valid() {
+		return clipAuth, "rejected"
+	}
 	if err := s.dt.setClipboard(sess, text); err != nil {
 		s.logf("clipboard: set on %s: %v", sess.kind, err)
 		return clipSetFailed, "set failed"
+	}
+	if !owner.valid() {
+		return clipAuth, "rejected"
 	}
 	if err := s.dt.paste(sess, method, text); err != nil {
 		s.logf("clipboard: paste %s on %s: %v", method, sess.kind, err)

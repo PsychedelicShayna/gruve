@@ -90,6 +90,12 @@ func main() {
 		return
 	}
 	if *checkConfig {
+		if cfg.PhonesFile != "" {
+			if _, err := readPhones(cfg.PhonesFile); err != nil {
+				logf("%v", err)
+				os.Exit(2)
+			}
+		}
 		pin := sha256.Sum256(tlsConfig.Certificates[0].Leaf.RawSubjectPublicKeyInfo)
 		fmt.Printf("configuration valid; server_pin=%x\n", pin)
 		return
@@ -99,6 +105,13 @@ func main() {
 		cfg.Clipboard = true
 	}
 	control := newClipServer(&cfg, token, newDesktop(&cfg))
+	phones, stopPhones, err := watchPhones(cfg.PhonesFile, control.sessions.purgeRevoked)
+	if err != nil {
+		logf("%v", err)
+		os.Exit(2)
+	}
+	defer stopPhones()
+	control.phones = phones
 	stopKeys := control.sessions.maintain()
 	defer stopKeys()
 	var controlReady bool
@@ -220,6 +233,7 @@ func run(conn net.PacketConn, src *pipeSource, cfg *config, sessions *audioSessi
 		peer        netip.AddrPort
 		peerText    string
 		lastSession [16]byte
+		owner       *phonePermit
 		lastSeen    time.Time
 		lastSeq     uint32
 		st          stats
@@ -263,14 +277,14 @@ func run(conn net.PacketConn, src *pipeSource, cfg *config, sessions *audioSessi
 		}
 		endpoint := udp.AddrPort()
 		from := netip.AddrPortFrom(endpoint.Addr().Unmap(), endpoint.Port())
-		if from != peer {
-			if now.Sub(lastSeen) < peerTimeout {
+		if from != peer || owner != fr.owner {
+			if owner.valid() && now.Sub(lastSeen) < peerTimeout {
 				st.rejected++
 				health.count("rejected")
 				continue
 			}
 			logf("stream from %s", from)
-			peer, peerText = from, from.String()
+			peer, peerText, owner = from, from.String(), fr.owner
 		}
 		if fr.session != lastSession {
 			lastSeq, lastSession = fr.seq, fr.session
@@ -306,6 +320,9 @@ func run(conn net.PacketConn, src *pipeSource, cfg *config, sessions *audioSessi
 		if q+len(fr.payload) > maxBuffered {
 			st.dropped++
 			health.count("dropped")
+			continue
+		}
+		if !fr.owner.valid() {
 			continue
 		}
 		ok, err := src.write(fr.payload)

@@ -47,6 +47,12 @@ type portalRequest struct {
 
 // Read the fixed header and authenticate before reading any operation body.
 func readPortal(r io.Reader, token [32]byte) (portalRequest, byte) {
+	return readPortalAuth(r, func(got [tokenLen]byte) bool {
+		return subtle.ConstantTimeCompare(got[:], token[:]) == 1
+	})
+}
+
+func readPortalAuth(r io.Reader, check func([tokenLen]byte) bool) (portalRequest, byte) {
 	var h [44]byte
 	var q portalRequest
 	if _, err := io.ReadFull(r, h[:]); err != nil {
@@ -59,7 +65,7 @@ func readPortal(r io.Reader, token [32]byte) (portalRequest, byte) {
 	if h[4] != 1 {
 		return q, portalUnsupported
 	}
-	if subtle.ConstantTimeCompare(h[12:44], token[:]) != 1 {
+	if !check([tokenLen]byte(h[12:44])) {
 		return q, clipAuth
 	}
 	n := binary.BigEndian.Uint32(h[8:12])
