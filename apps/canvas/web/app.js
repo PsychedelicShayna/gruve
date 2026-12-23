@@ -7,8 +7,6 @@ const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 const views = new Map();
 let shown = [], surfaces = [];
-/** What is in view, to send along with words: another surface can take over an id. */
-let seen = [];
 let numbers = 0, numbersAim = 0, numbersKept = false;
 let drawing = false, last = 0;
 
@@ -72,11 +70,10 @@ function notice(text, duration) {
 function update(message) {
   const now = performance.now();
   shown = message.shown.map(s => s.id);
-  seen = message.shown.map(({ id, born }) => ({ surface: id, born }));
   surfaces = message.surfaces;
   for (const id of views.keys()) if (!shown.includes(id)) views.delete(id);
-  for (const { id, born, scene } of message.shown) {
-    if (views.get(id)?.born !== born) views.set(id, Object.assign(new View(id), { born }));
+  for (const { id, scene } of message.shown) {
+    if (!views.has(id)) views.set(id, new View(id));
     views.get(id).update(scene, now, message.live);
   }
   $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
@@ -232,7 +229,7 @@ talk.start({
   resized: arrange,
   say(text) {
     const pointed = [...views.values()].flatMap(view => [...view.pointed].map(id => ({ surface: view.id, id })));
-    return send({ type: 'say', text, pointed, view: seen });
+    return send({ type: 'say', text, pointed, view: shown });
   },
   /** Escape stops the assistant, or else takes back what was pointed at. */
   escape(busy) {

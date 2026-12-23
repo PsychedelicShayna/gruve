@@ -170,7 +170,7 @@ async fn a_refused_call_takes_its_draft_with_it() {
     actor.send(call).await;
     assert_eq!(actor.receive().await["isError"], true);
     assert_eq!(see(&mut viewport, "stage").await["shown"][0]["id"], "a");
-    assert_eq!(hub.view()[0].surface, "a");
+    assert_eq!(hub.view()[0], "a");
 }
 
 #[tokio::test]
@@ -265,7 +265,7 @@ async fn a_call_without_a_proper_beginning_does_not_turn_the_view() {
         let frame = json!({"type": "host_tool_call", "id": call, "toolCallId": call, "toolName": "canvas_paint", "arguments": arguments});
         actor.send(frame).await;
         assert_eq!(actor.receive().await["isError"], false);
-        assert_eq!(hub.view()[0].surface, "a", "after {call}");
+        assert_eq!(hub.view()[0], "a", "after {call}");
     }
     // What they ask for from now on comes into view again.
     assistant.say(say("now show me b"));
@@ -275,7 +275,7 @@ async fn a_call_without_a_proper_beginning_does_not_turn_the_view() {
         .send(json!({"type": "host_tool_call", "id": "four", "toolName": "canvas_paint", "arguments": arguments}))
         .await;
     actor.receive().await;
-    assert_eq!(hub.view()[0].surface, "b");
+    assert_eq!(hub.view()[0], "b");
 }
 
 #[tokio::test]
@@ -299,7 +299,7 @@ async fn words_mean_what_was_in_view_when_they_were_said() {
     }
     let left = |surface: &str| hub.stage().surface(surface).unwrap().things.len();
     assert_eq!((left("a"), left("b")), (0, 1));
-    assert_eq!(hub.view()[0].surface, "b");
+    assert_eq!(hub.view()[0], "b");
 }
 
 #[tokio::test]
@@ -311,18 +311,8 @@ async fn the_viewport_knows_best_what_was_in_view() {
     let view = Some(hub.view());
     // Something else comes into view while the words are on their way.
     hub.edit(&[open("b")]).unwrap();
-    assistant.say(Utterance { view: view.clone(), ..say("remove number one") });
+    assistant.say(Utterance { view, ..say("remove number one") });
     assert!(actor.receive().await["message"].as_str().unwrap().contains("The person sees `a`."));
-    // Now it is even another surface of the same name.
-    hub.edit(&[json!({"op": "close", "surface": "a"}), open("a"), json!({"kind": "note", "id": "n", "text": "x"})])
-        .unwrap();
-    let pointed = vec![Pointed { surface: "a".into(), id: "n".into() }];
-    assistant.say(Utterance { pointed, view, ..say("remove this") });
-    let message = actor.receive().await["message"].as_str().unwrap().to_owned();
-    assert!(
-        message.contains("What is called `a` now is another one.\nThe person points at something that is gone."),
-        "{message}"
-    );
 }
 
 #[tokio::test]

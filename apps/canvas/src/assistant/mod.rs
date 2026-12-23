@@ -13,7 +13,6 @@ use tokio::sync::mpsc;
 
 use crate::hub::{Hub, Written};
 use crate::modules;
-use crate::stage::Seen;
 use draft::Draft;
 use instant::Action;
 pub use neopi::Launch;
@@ -27,7 +26,7 @@ pub struct Utterance {
     pub pointed: Vec<Pointed>,
     /// The surfaces they had in view. Only the viewport they used knows this for sure; without one it is what is in view
     /// when the words arrive.
-    pub view: Option<Vec<Seen>>,
+    pub view: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -39,7 +38,7 @@ pub struct Pointed {
 #[derive(Debug)]
 enum Ask {
     /// What was said, and the surfaces in view at that moment.
-    Say(Utterance, Vec<Seen>),
+    Say(Utterance, Vec<String>),
     Stop,
 }
 
@@ -226,7 +225,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hub.tell(json!({"type": "problem", "text": problem}));
     }
 
-    async fn say(&mut self, utterance: Utterance, view: Vec<Seen>) {
+    async fn say(&mut self, utterance: Utterance, view: Vec<String>) {
         let text = utterance.text.trim();
         if instant::find(text) == Some(Action::Stop) {
             return self.stop().await;
@@ -245,14 +244,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     }
 
     /// What happened on the canvas since the assistant last knew, and what the person has in view and points at.
-    fn context(&self, view: &[Seen], pointed: &[Pointed]) -> String {
+    fn context(&self, view: &[String], pointed: &[Pointed]) -> String {
         let mut news = self.hub.news(view);
         let stage = self.hub.picture();
         for Pointed { surface, id } in pointed {
-            // A surface that took over the id can have a thing of the same id, too.
-            let replaced = view.iter().any(|seen| seen.surface == *surface && !stage.has(seen));
-            let thing = stage.surface(surface).filter(|_| !replaced).and_then(|s| s.thing(id));
-            news.push(match thing {
+            news.push(match stage.surface(surface).and_then(|s| s.thing(id)) {
                 Some(thing) => format!("The person points at #{} `{id}` on `{surface}`.", thing.n),
                 None => "The person points at something that is gone.".into(),
             });
