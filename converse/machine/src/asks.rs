@@ -4,13 +4,14 @@ use gruve_events::{AskId, Cue, Effect, News, Problem, State, UttId, Window, Work
 
 use crate::Machine;
 use crate::notices::describe;
+use crate::workers::Worker;
 
 #[derive(Debug)]
 pub(crate) struct Ask {
     pub(crate) ask: AskId,
     pub(crate) what: String,
     pub(crate) serious: bool,
-    /// The order behind the step.
+    /// The order behind the step, if it is certain.
     order: Option<UttId>,
 }
 
@@ -39,15 +40,16 @@ impl Machine {
         }
 
         self.row("ask.open");
-        let order = match worker {
-            Some(id) => self
-                .workers
-                .iter()
-                .find(|worker| worker.id == id && worker.is_running())
-                .map(|worker| worker.order),
-            None => self.turn.order.as_ref().map(|order| order.utt),
+        let current = self.turn.order.as_ref().map(|order| order.utt);
+        let running = self
+            .workers
+            .iter()
+            .find(|running| Some(running.id) == worker && running.is_running());
+        let (is_wanted, order) = match worker {
+            Some(_) => (running.is_some(), running.and_then(Worker::find_order)),
+            None => (current.is_some(), current),
         };
-        if order.is_none() {
+        if !is_wanted {
             self.act(Effect::AnswerAsk { ask, allow: false });
             return;
         }

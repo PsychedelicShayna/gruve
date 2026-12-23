@@ -10,16 +10,21 @@ use crate::Machine;
 const BEGINNING: usize = 200;
 
 #[derive(Debug)]
+struct Job {
+    /// The event that gave it.
+    seq: u64,
+    order: UttId,
+}
+
+#[derive(Debug)]
 pub(crate) struct Worker {
     pub(crate) id: WorkerId,
     pub(crate) kind: Kind,
-    /// The order it last got work for.
-    pub(crate) order: UttId,
     /// Its latest progress.
     pub(crate) line: String,
-    /// The events that gave it work it has not finished. A result names the one it answers, so
-    /// a result that crosses with more work does not end that work.
-    jobs: Vec<u64>,
+    /// The work it has not finished. A result names the job it answers, so a result that
+    /// crosses with more work does not end that work.
+    jobs: Vec<Job>,
     /// When it last finished everything.
     finished_ms: u64,
     /// It was sent in an earlier conversation.
@@ -31,6 +36,15 @@ pub(crate) struct Worker {
 impl Worker {
     pub(crate) fn is_running(&self) -> bool {
         !self.jobs.is_empty()
+    }
+
+    /// The order it works for. It is not known while jobs for several orders overlap.
+    pub(crate) fn find_order(&self) -> Option<UttId> {
+        let order = self.jobs.first()?.order;
+        self.jobs
+            .iter()
+            .all(|job| job.order == order)
+            .then_some(order)
     }
 }
 
@@ -110,8 +124,7 @@ impl Machine {
             let Some(known) = self.find_worker(id) else {
                 return Err(format!("There is no worker {}.", worker_name(id)));
             };
-            known.jobs.push(seq);
-            known.order = order;
+            known.jobs.push(Job { seq, order });
             self.act(Effect::TellWorker {
                 worker: id,
                 task,
@@ -130,9 +143,8 @@ impl Machine {
         self.workers.push(Worker {
             id,
             kind,
-            order,
             line: String::new(),
-            jobs: vec![seq],
+            jobs: vec![Job { seq, order }],
             finished_ms: 0,
             is_from_before: false,
             aloud: None,
@@ -253,11 +265,12 @@ impl Machine {
         let Some(worker) = self.find_worker(id) else {
             return;
         };
-        let Some(finished) = cause.filter(|job| worker.jobs.contains(job)) else {
+        let Some(finished) = cause.filter(|seq| worker.jobs.iter().any(|job| job.seq == *seq))
+        else {
             return;
         };
 
-        worker.jobs.retain(|job| *job > finished);
+        worker.jobs.retain(|job| job.seq > finished);
         worker.finished_ms = now_ms;
         if let Some(aloud) = aloud {
             worker.aloud = Some(aloud.to_owned());
