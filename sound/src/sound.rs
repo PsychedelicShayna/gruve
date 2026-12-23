@@ -64,15 +64,18 @@ impl Sound {
 
     /// Queues a cue. `trim_db` is added to its own level.
     pub fn cue(&self, cue: Cue, trim_db: i8) {
-        self.send(Order::Play {
-            cue,
-            gain: decibels_to_gain(f64::from(trim_db)),
-        });
+        let gain = decibels_to_gain(f64::from(trim_db));
+        let mut orders = self.orders.lock().unwrap();
+        // The last place is kept for "stop". It is needed only if the speaker takes nothing.
+        if orders.slots() > 1 {
+            let _ = orders.push(Order::Play { cue, gain });
+        }
     }
 
     /// Silences everything, forgets what waits, and plays the sound for "stopped".
     pub fn stop(&self) {
-        self.send(Order::Stop);
+        // Full only if another "stop" is still waiting there.
+        let _ = self.orders.lock().unwrap().push(Order::Stop);
     }
 
     /// Reports each cue once it has been heard to its end. A cue that is stopped is not reported.
@@ -83,10 +86,5 @@ impl Sound {
     /// False once the speaker is lost, for example because PipeWire was restarted.
     pub fn is_open(&self) -> bool {
         self.speaker.as_ref().is_none_or(Speaker::is_open)
-    }
-
-    fn send(&self, order: Order) {
-        // Full only if the speaker has taken nothing for dozens of cues. More would not help.
-        let _ = self.orders.lock().unwrap().push(order);
     }
 }

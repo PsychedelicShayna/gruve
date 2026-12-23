@@ -105,7 +105,8 @@ pub struct Mixer {
 impl Mixer {
     /// The mixer, the way to give it orders, and what it reports back.
     pub fn new(pack: &Pack) -> (Mixer, Producer<Order>, Consumer<Played>) {
-        let (order_sender, orders) = RingBuffer::new(QUEUE_LENGTH);
+        // One place more, so that "stop" always fits.
+        let (order_sender, orders) = RingBuffer::new(QUEUE_LENGTH + 1);
         let (played, played_receiver) = RingBuffer::new(QUEUE_LENGTH);
         let mixer = Mixer {
             sounds: Cue::ALL.map(|cue| (cue, pack.sound(cue).clone())).into(),

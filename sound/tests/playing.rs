@@ -190,3 +190,12 @@ fn a_silent_cue_ends_at_once_and_delays_nothing() {
     room.wait(ms(500));
     assert_eq!(room.heard(), [(Cue::Listening, 0, 0), (Cue::Sent, 0, 325)]);
 }
+
+#[test]
+fn stop_works_even_if_nothing_was_taken_for_a_long_time() {
+    let room = open_room(&Pack::built_in());
+    room.play(&[Cue::Sent; 100]);
+    room.sound.stop();
+    room.wait(ms(1000));
+    assert_eq!(room.heard(), [(CANCELLED, 0, 250)]);
+}
