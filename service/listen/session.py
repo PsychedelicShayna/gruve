@@ -180,6 +180,18 @@ def stop_process(pid: int, *, timeout: float = 3.0, listener: bool = False) -> b
     return False
 
 
+def stop_child(proc: subprocess.Popen[str] | None) -> None:
+    """End a program that we started ourselves."""
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=2)
+
+
 def wait_for_socket(path: Path, route_proc: subprocess.Popen[str], timeout: float) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -273,49 +285,50 @@ def start(config: dict[str, Any]) -> int:
             env=env,
         )
 
+    daemon_proc: subprocess.Popen[str] | None = None
     try:
         wait_for_socket(socket_path, route_proc, float(daemon.get("startup_timeout") or 8.0))
-    except Exception:
-        stop_process(route_proc.pid)
-        raise
+        binary = str(daemon.get("binary") or installed("gruve-listen", "eva-ears"))
+        daemon_cmd = [
+            binary,
+            "--config",
+            str(daemon.get("config") or listener_settings()),
+            "--source",
+            str(daemon.get("source") or "mic"),
+            "--output",
+            f"unix:{socket_path}",
+            "--format",
+            str(daemon.get("format") or "jsonl"),
+        ]
+        with daemon_log.open("a", encoding="utf-8") as log:
+            daemon_proc = subprocess.Popen(
+                daemon_cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                text=True,
+                start_new_session=True,
+                env=env,
+            )
 
-    binary = str(daemon.get("binary") or installed("gruve-listen", "eva-ears"))
-    daemon_cmd = [
-        binary,
-        "--config",
-        str(daemon.get("config") or listener_settings()),
-        "--source",
-        str(daemon.get("source") or "mic"),
-        "--output",
-        f"unix:{socket_path}",
-        "--format",
-        str(daemon.get("format") or "jsonl"),
-    ]
-    with daemon_log.open("a", encoding="utf-8") as log:
-        daemon_proc = subprocess.Popen(
-            daemon_cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            text=True,
-            start_new_session=True,
-            env=env,
+        daemon_pid_file, route_pid_file = daemon_paths(config)
+        write_pid(daemon_pid_file, daemon_proc.pid)
+        write_pid(route_pid_file, route_proc.pid)
+        write_state(
+            config,
+            {
+                "daemon_pid": daemon_proc.pid,
+                "route_pid": route_proc.pid,
+                "muted": False,
+                "route": route.route_id,
+                "preset": preset,
+                "socket": str(socket_path),
+            },
         )
-
-    daemon_pid_file, route_pid_file = daemon_paths(config)
-    write_pid(daemon_pid_file, daemon_proc.pid)
-    write_pid(route_pid_file, route_proc.pid)
-    write_state(
-        config,
-        {
-            "daemon_pid": daemon_proc.pid,
-            "route_pid": route_proc.pid,
-            "muted": False,
-            "route": route.route_id,
-            "preset": preset,
-            "socket": str(socket_path),
-        },
-    )
+    except BaseException:  # Until both are written down, nothing else can find and stop them.
+        stop_child(daemon_proc)
+        stop_child(route_proc)
+        raise
     play_sound(config, "start")
     print(f"started the listener pid={daemon_proc.pid} route={route.route_id}:{preset}")
     return 0

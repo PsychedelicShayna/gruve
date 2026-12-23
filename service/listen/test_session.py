@@ -254,6 +254,21 @@ class SessionTests(unittest.TestCase):
             self.assertEqual((base / 'route.log').read_text(), 'hello there\n')
             self.assertEqual([process.wait(5) is not None for process in started], [True, True])
 
+    def test_a_listener_that_cannot_start_leaves_no_route_behind(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, EVA_EARS_HOME=directory):
+            base = Path(directory)
+            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{base}/missing"\n')
+            routes.set_active_route(next(r for r in routes.discover_routes() if r.route_id == 'dictation'), 'print')
+            started, popen = [], subprocess.Popen
+
+            def track(*args, **kwargs):
+                started.append(popen(*args, **kwargs))
+                return started[-1]
+
+            with patch('subprocess.Popen', track), self.assertRaises(FileNotFoundError):
+                session.main(['--start'])
+            self.assertEqual([process.returncode is not None for process in started], [True])
+
 
 if __name__ == '__main__':
     unittest.main()

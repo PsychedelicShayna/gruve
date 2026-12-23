@@ -1,6 +1,7 @@
 """Talking with an agent and with a model, both stand-ins."""
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from . import acp, agent, chat
+from .pager import launch
 
 AGENT = '''
 import json, sys
@@ -66,6 +68,18 @@ class AgentTests(unittest.TestCase):
         calling.start()
         calling.join(10)
         self.assertEqual(failures, ['initialize: the agent has ended', 'the agent has ended'])
+
+    def test_a_fallback_route_that_never_gets_ready_is_ended(self):
+        started, popen = [], subprocess.Popen
+
+        def track(*args, **kwargs):
+            started.append(popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=subprocess.DEVNULL))
+            return started[-1]
+
+        with patch('subprocess.Popen', track), patch.object(launch, 'wait_for_socket', side_effect=TimeoutError), \
+                self.assertRaises(TimeoutError):
+            launch.start_fallback('dictation:print', self.settings.with_suffix('.sock'))
+        self.assertIsNotNone(started[0].returncode)
 
 
 class ChatTests(unittest.TestCase):
