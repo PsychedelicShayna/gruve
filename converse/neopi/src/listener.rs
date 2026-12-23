@@ -11,7 +11,7 @@ use tokio::time::Instant;
 use crate::problems::{is_usage_problem, name_problem, name_prompt_problem};
 
 /// The events that are read here. NeoPi sends no others.
-pub const WANTED_EVENTS: [&str; 9] = [
+pub const WANTED_EVENTS: [&str; 10] = [
     "agent_start",
     "agent_end",
     "message_update",
@@ -21,6 +21,7 @@ pub const WANTED_EVENTS: [&str; 9] = [
     "auto_retry_start",
     "auto_retry_end",
     "retry_fallback_applied",
+    "notice",
 ];
 
 const BETWEEN_SIGNS_OF_LIFE: Duration = Duration::from_secs(1);
@@ -63,6 +64,9 @@ struct Turn {
     /// The text of its newest message.
     text: String,
     error: Option<Problem>,
+    /// NeoPi has a spending limit of its own. A turn that reaches it looks as if somebody had
+    /// stopped it, and only a notice tells the difference.
+    is_over_cost_cap: bool,
 }
 
 #[derive(Default)]
@@ -126,6 +130,7 @@ impl Listener {
             "agent_end" => events.extend(self.end_turn()),
             "message_end" => self.read_message(&frame["message"]),
             "message_update" => events.extend(read_update(&frame["assistantMessageEvent"])),
+            "notice" => self.read_notice(frame),
             "auto_retry_start" => events.push(self.read_retry(frame)),
             "host_tool_call" => events.push(self.read_call(frame)),
             "host_tool_cancel" => self
@@ -139,8 +144,15 @@ impl Listener {
 
     /// A new session abandons a turn without a word.
     pub fn end_turn(&mut self) -> Option<Event> {
-        let Turn { text, error } = self.turn.take()?;
-        Some(Event::TurnEnded { text, error })
+        let turn = self.turn.take()?;
+        let error = match turn.is_over_cost_cap {
+            true => Some(Problem::Usage),
+            false => turn.error,
+        };
+        Some(Event::TurnEnded {
+            text: turn.text,
+            error,
+        })
     }
 
     fn begin_turn(&mut self) -> Option<Event> {
@@ -208,6 +220,16 @@ impl Listener {
             let words = text_of(&message["errorMessage"]);
             name_problem(message["errorStatus"].as_u64(), words, false)
         });
+    }
+
+    /// The same source also warns before the limit is reached.
+    fn read_notice(&mut self, frame: &Value) {
+        if let Some(turn) = &mut self.turn
+            && frame["source"] == "cost-gate"
+            && frame["level"] == "error"
+        {
+            turn.is_over_cost_cap = true;
+        }
     }
 
     /// NeoPi will send the request again after a delay.

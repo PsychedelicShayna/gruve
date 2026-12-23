@@ -381,6 +381,22 @@ async fn a_failed_turn_says_why() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_turn_that_reaches_the_cost_cap_fails_for_usage() {
+    for (level, error) in [("error", Some(Problem::Usage)), ("warning", None)] {
+        let (mut assistant, mut script) = assistant(None).await;
+        script.say(json!({"type": "agent_start"})).await;
+        script.say(json!({"type": "notice", "level": level, "message": "Cost cap", "source": "cost-gate"})).await;
+        // NeoPi ends such a turn as if somebody had stopped it.
+        script.say(json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "aborted"}})).await;
+        script.say(agent_end(true)).await;
+        assert_eq!(
+            hear_all(&mut assistant).await,
+            [Event::TurnStarted, ended("", error)]
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_new_session_is_done_once_its_file_is_noted() {
     let folder = tempfile::tempdir().unwrap();
     let conversation = Conversation::in_folder(folder.path()).unwrap();
