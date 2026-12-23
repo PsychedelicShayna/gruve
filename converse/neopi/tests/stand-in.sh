@@ -20,6 +20,11 @@ case "$*" in
     done
     echo '{"type":"ready"}'
     ;;
+*"--model settings"*)
+    echo "PI_AUTO_QA=$PI_AUTO_QA" >&2
+    while [ "$1" != --config ]; do shift; done
+    cat "$2" >&2
+    ;;
 *"--model patient"*)
     echo "{\"type\":\"ready\",\"pid\":$$}"
     exec sleep 20

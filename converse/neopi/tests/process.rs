@@ -93,6 +93,14 @@ async fn it_has_only_our_tools_and_does_not_outlive_us() {
 }
 
 #[tokio::test]
+async fn it_gets_settings_of_its_own() {
+    assert_eq!(
+        last_words(&launch("settings", None)).await,
+        "PI_AUTO_QA=0\nretry:\n  maxRetries: 2"
+    );
+}
+
+#[tokio::test]
 async fn it_goes_on_with_the_noted_conversation() {
     let folder = tempfile::tempdir().unwrap();
     let conversation = Conversation::in_folder(folder.path().join("session")).unwrap();
