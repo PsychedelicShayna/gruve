@@ -30,7 +30,7 @@ target/release/gruve-sound learn
 | `error.send` | could not deliver the text |
 | `error.action` | could not carry out a command that takes the place of delivery |
 
-An engine that delivers while you speak, such as Eva Ears, has no `engine.transcribing`: the microphone closes silently.
+An engine that delivers while you speak, such as Parakeet Live, has no `engine.transcribing`: the microphone closes silently.
 
 It only reads the state that the service publishes on its control socket, and changes nothing there. It waits when the service is not running and comes back after a restart. If the service uses another socket, name it with `--socket`.
 
