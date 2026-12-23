@@ -207,6 +207,8 @@ func TestPhoneAccess(t *testing.T) {
 	}
 	f.control(primary, 1, "shared-fixture", 2)
 	f.control(f.input, 16, sharedInput, 2)
+	// Authenticate against the secondary too, so its fallback watcher need not win a race.
+	f.control(secondary, 1, "shared-fixture", 2)
 	legacy(false)
 	two(true)
 	final := f.cli("-list-phones")
