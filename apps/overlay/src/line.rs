@@ -102,11 +102,17 @@ impl Letter {
         self.known_from() <= now
     }
 
-    /// Where it is on its way, and how visible. Over a longer way it fades instead of flying,
-    /// because flying words would cross others.
-    pub fn standing(&self, now: u64) -> (Place, f32) {
+    /// Whether it glides to its place. Over a longer way it fades instead of flying, because
+    /// flying words would cross others.
+    fn is_near(&self) -> bool {
         let way = self.place.column - self.was.column;
-        if self.was.row == self.place.row && way.abs() <= LONGEST_GLIDE {
+        self.was.row == self.place.row && way.abs() <= LONGEST_GLIDE
+    }
+
+    /// Where it is on its way, and how visible.
+    pub fn standing(&self, now: u64) -> (Place, f32) {
+        if self.is_near() {
+            let way = self.place.column - self.was.column;
             let column = self.was.column + way * eased(now, self.moved_at, GLIDE_MS);
             return (
                 Place {
@@ -122,6 +128,13 @@ impl Letter {
             return (self.was, 1.0 - passed(now, self.moved_at, LEAVING_MS));
         }
         (self.place, passed(now, arrives_at, APPEARING_MS))
+    }
+
+    /// The place it is fading from.
+    fn leaves(&self, now: u64) -> Option<Place> {
+        let is_visible = self.letter != ' ' && self.is_known(now);
+        let is_leaving = !self.is_near() && now < self.moved_at + LEAVING_MS;
+        (is_visible && is_leaving).then_some(self.was)
     }
 
     fn move_to(&mut self, place: Place, now: u64) {
@@ -360,6 +373,25 @@ impl Line {
             *begin = piece.end_at(here, now);
             Some((piece, here))
         })
+    }
+
+    /// The last cell from which a known letter is fading. Up to there, unknown letters wait.
+    pub fn leaves_until(&self, now: u64) -> Option<f32> {
+        let moved = self
+            .pieces
+            .iter()
+            .flat_map(|piece| &piece.letters)
+            .filter_map(|letter| letter.leaves(now));
+        let removed = self
+            .leaving
+            .iter()
+            .filter(|gone| now < gone.since + LEAVING_MS)
+            .map(|gone| gone.place);
+
+        moved
+            .chain(removed)
+            .map(|place| (place.row * self.columns) as f32 + place.column)
+            .reduce(f32::max)
     }
 
     /// Forgets the oldest pieces.

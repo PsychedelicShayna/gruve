@@ -206,6 +206,32 @@ fn the_underline_waits_when_a_text_grows_during_its_reveal() {
     }
 }
 
+/// The beginning goes, so the last words move far while new ones are still unknown.
+#[test]
+fn unknown_letters_wait_until_the_words_before_them_have_left() {
+    let mut player = speech(
+        1000,
+        &[
+            (2250, 1, "please call Sam", Witness::Clear),
+            (2500, 2, "call Sam tomorrow", Witness::Clear),
+        ],
+    );
+
+    player.advance_to(2500);
+    while player.now < 3500 {
+        player.advance(FRAME_MS);
+        check_underline(&player);
+
+        let glyphs = player.frame().glyphs;
+        for unknown in glyphs.iter().filter(|glyph| is_unknown(glyph)) {
+            let is_free = |known: &&Glyph| (known.column - unknown.column).abs() >= 1.0;
+            let mut known = glyphs.iter().filter(|glyph| !is_unknown(glyph));
+            assert!(known.all(|known| is_free(&known)), "at {}", player.now);
+        }
+    }
+    assert_eq!(text_of(&player.frame()), "call Sam tomorrow");
+}
+
 #[test]
 fn everything_stays_inside_the_panel() {
     for name in STREAMS {

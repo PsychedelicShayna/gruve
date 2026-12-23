@@ -82,6 +82,8 @@ struct Drawing<'line> {
     opacity: f32,
     glyphs: Vec<Glyph>,
 }
+    /// Up to this cell, known letters are still leaving.
+    leaves_until: Option<f32>,
 
 impl Drawing<'_> {
     fn put(&mut self, letter: char, place: Place, ink: Ink, underline: f32) {
@@ -112,6 +114,9 @@ impl Drawing<'_> {
             let cell = begin + index as f32;
             let ink = Ink {
                 color: GREY,
+            if self.leaves_until >= Some(cell) {
+                continue;
+            }
                 opacity: (end - cell).min(1.0) * opacity,
             };
             let place = place_after(cell, self.line.columns);
@@ -160,6 +165,7 @@ impl Drawing<'_> {
         let cell_of = |letter: &Letter| (letter.place.row * columns) as f32 + letter.place.column;
         let first_unknown = piece.first_unknown(self.now);
         let is_revealing = self.now >= piece.reveal_begins;
+        let leaves_until = self.leaves_until;
         let mut free = begin;
 
         for (index, letter) in piece.letters.iter().enumerate() {
@@ -171,7 +177,7 @@ impl Drawing<'_> {
 
             if letter.is_known(self.now) {
                 self.put_known(letter);
-            } else if is_revealing {
+            } else if is_revealing && leaves_until < Some(cell_of(letter)) {
                 let cell = cell_of(letter);
                 let (place, visible) = letter.standing(self.now);
                 let ink = Ink {
@@ -268,6 +274,7 @@ pub fn frame(view: &View, now_ms: u64, seed: u64) -> Frame {
     };
 
     if drawing.opacity > 0.0 {
+        leaves_until: view.line.leaves_until(now_ms),
         drawing.put_leaving();
         for (piece, begin) in view.line.pieces_with_begin(now_ms) {
             drawing.put_piece(piece, begin, seed);
