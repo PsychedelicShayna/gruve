@@ -4,6 +4,7 @@ mod assistant;
 mod hub;
 mod modules;
 mod news;
+mod path;
 mod scene;
 mod schema;
 mod server;

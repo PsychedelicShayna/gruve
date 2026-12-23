@@ -3,6 +3,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::path;
+
 /// Palette names the painter knows in every theme.
 pub const COLORS: &[&str] = &["ink", "rose", "coral", "amber", "leaf", "teal", "sky", "violet", "orchid"];
 
@@ -19,6 +21,10 @@ pub enum Type {
     /// A point, or a place described by its neighbours.
     Place,
     Number,
+    /// A width and a height.
+    Size,
+    /// SVG path data.
+    Outline,
     /// A list of words that are not ids. One word may stand alone.
     Texts,
     /// Numbers by label, in the order given. Given again, it changes the labels it names, and `null` removes one.
@@ -143,6 +149,15 @@ fn check(kind: Type, value: &Value) -> Result<Value, String> {
             _ => Err(format!("one of {}", names.join(", "))),
         },
         Type::Number => amount(value).ok_or_else(|| "a number".into()),
+        Type::Size => {
+            let sides = value.as_array().filter(|s| s.len() == 2);
+            let fits = |s: &Value| s.as_f64().is_some_and(|n| (1.0..=10_000.0).contains(&n));
+            sides.filter(|s| s.iter().all(fits)).map(|s| json!(s)).ok_or_else(|| "[width, height]".into())
+        }
+        Type::Outline => match value.as_str().and_then(path::parse) {
+            Some(_) => Ok(value.clone()),
+            None => Err("SVG path data such as \"M10 80 L60 20 Q90 0 120 80 Z\"".into()),
+        },
         Type::Texts => match value {
             Value::String(_) => Ok(json!([value])),
             Value::Array(items) if items.iter().all(Value::is_string) => Ok(value.clone()),
