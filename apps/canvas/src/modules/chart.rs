@@ -420,6 +420,24 @@ impl<'a> Plot<'a> {
         high > VALUE.size * LEADING && wide > text::width(written, VALUE) + 8.0
     }
 
+    /// Where the value of a bar is written, as the distance of its middle from the tip, and in which color. That is
+    /// outside the bar, unless the line of a goal would run through it there.
+    fn beside_the_tip(&self, value: f64, written: &str, size: f32, gap: f32) -> (f32, &'static str) {
+        let away = if value < 0.0 { -1.0 } else { 1.0 };
+        let goals = self.goals.iter().filter_map(|g| g.props.get("value")?.as_f64());
+        let mut goals: Vec<f32> = goals.map(|g| (self.reach(g) - self.reach(value)) * away).collect();
+        goals.sort_by(f32::total_cmp);
+        let clear = |middle: f32| goals.iter().all(|g| (g - middle).abs() > size / 2.0 + 1.0);
+        let (outside, inside) = (gap + size / 2.0, -gap - size / 2.0);
+        if !clear(outside) && self.has_room(value, written) && clear(inside) {
+            return (inside, "on-color");
+        }
+        // Without room in the bar, it goes past the lines that are in the way.
+        let past =
+            goals.iter().fold(outside, |at, g| if (g - at).abs() > size / 2.0 + 1.0 { at } else { g + inside.abs() });
+        (past, "ink")
+    }
+
     /// The distance of a value from the low end of the scale.
     fn reach(&self, value: f64) -> f32 {
         ((value - self.low) / (self.high - self.low)) as f32 * self.height
@@ -588,13 +606,11 @@ impl<'a> Plot<'a> {
                         shapes.push(Shape::text(at, vec![written], VALUE, LEADING, "on-color").centered());
                     }
                 } else if self.written {
-                    let at = match (self.lying, value < 0.0) {
-                        (true, false) => [rect.right() + 10.0 + wide / 2.0, -high / 2.0],
-                        (true, true) => [rect.x - 10.0 - wide / 2.0, -high / 2.0],
-                        (false, false) => [0.0, rect.y - high - 4.0],
-                        (false, true) => [0.0, rect.bottom() + 4.0],
-                    };
-                    shapes.push(Shape::text(at, vec![written], VALUE, LEADING, "ink").centered());
+                    let (size, gap) = if self.lying { (wide, 10.0) } else { (high, 4.0) };
+                    let (out, ink) = self.beside_the_tip(value, &written, size, gap);
+                    let middle = if forward < 0.0 { first - out } else { first + long + out };
+                    let at = if self.lying { [middle, -high / 2.0] } else { [0.0, middle - high / 2.0] };
+                    shapes.push(Shape::text(at, vec![written], VALUE, LEADING, ink).centered());
                 }
                 let enter = if self.lying { Enter::Reach } else { Enter::Rise };
                 nodes.push(part(series.thing, label, base, rect, enter, shapes));
@@ -1395,6 +1411,31 @@ mod tests {
         assert!(stage.apply(&[json!({"op": "set", "id": "sold", "values": {"0": null, "one more": 1}})]).is_ok());
         let error = stage.apply(&[json!({"kind": "goal", "value": 1e16})]).unwrap_err();
         assert!(error.contains("between -1e15 and 1e15"), "{error}");
+    }
+
+    #[test]
+    fn no_goal_runs_through_a_written_value() {
+        // Bars with and without room for their values, and goals close above them; up, down and lying.
+        for (sign, name) in
+            [(1, ""), (-1, ""), (1, " of the year after the next one"), (-1, " of the year after the next one")]
+        {
+            let labels = ["May", "June", "July"].map(|month| format!("{month}{name}"));
+            let values: serde_json::Map<_, _> =
+                labels.iter().cloned().zip([96, 4, 60].map(|v| json!(v * sign))).collect();
+            let goals = [("a", 100), ("b", 8), ("c", 14)]
+                .map(|(id, value)| json!({"kind": "goal", "id": id, "value": value * sign}));
+            let stage = chart(json!({}), [vec![sold(values.into())], goals.to_vec()].concat());
+            let lying = !name.is_empty();
+            let across = usize::from(!lying);
+            let lines = ["a", "b", "c"].map(|id| node(&stage, id).at[across]);
+            for label in &labels {
+                let bar = node(&stage, &format!("sold {label}"));
+                let Shape::Text { at, lines: text, .. } = &bar.shapes[1] else { panic!("no value") };
+                let size = if lying { text::width(&text[0], VALUE) } else { VALUE.size * LEADING };
+                let from = bar.at[across] + at[across] - if lying { size / 2.0 } else { 0.0 };
+                assert!(lines.iter().all(|l| *l < from || *l > from + size), "{label} {sign}: {from} {size} {lines:?}");
+            }
+        }
     }
 
     #[test]
