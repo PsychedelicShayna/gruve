@@ -578,6 +578,9 @@ fn connected_then_loose(sizes: &[[f32; 2]], edges: &[(usize, usize)], flow: Flow
     let widest = loose.iter().map(|&i| sizes[i][0]).fold(1.0, f32::max);
     let width = ranks.map_or(0.0, |r| r.w).max((area * SCREEN[0] / SCREEN[1]).sqrt());
     let columns = (((width + GAP) / (widest + GAP * 0.6)).round() as usize).clamp(1, 8);
+    // One row less wide is better than a single thing left over in the last row.
+    let columns =
+        if columns > 2 && loose.len() > columns && loose.len() % columns == 1 { columns - 1 } else { columns };
     let left = ranks.map_or(0.0, |r| r.x);
     let mut top = ranks.map_or(0.0, |r| r.bottom() + GAP * 1.4);
     for row in loose.chunks(columns) {
