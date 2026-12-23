@@ -1,0 +1,353 @@
+// Draws scenes and animates from one to the next. It knows shapes, never what they mean, so every module looks and
+// moves alike without any code here.
+import { color, css } from './palette.js';
+
+const FONTS = { body: 'Figtree, system-ui, sans-serif' };
+const MOVE = 520, ENTER = 480, LEAVE = 240, STAGGER = 55;
+
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const lerpAll = (a, b, t) => a.map((v, i) => lerp(v, b[i], t));
+const glide = t => 1 - (1 - t) ** 4;
+const overshoot = t => 1 + 2.2 * (t - 1) ** 3 + 1.2 * (t - 1) ** 2;
+
+/** A shape between two shapes, or null when one has to fade into the other. Colours become numbers on the way. */
+function between(a, b, t) {
+  if (!a || a.shape !== b.shape) return null;
+  const paint = key => (a[key] && b[key] ? lerpAll(rgba(a[key]), rgba(b[key]), t) : b[key]);
+  if (b.shape === 'rect') {
+    if (!a.fill !== !b.fill || !a.stroke !== !b.stroke) return null;
+    return { ...b, rect: lerpAll(a.rect, b.rect, t), r: lerp(a.r, b.r, t), fill: paint('fill'), stroke: paint('stroke') };
+  }
+  if (b.shape === 'curve') {
+    if (a.points.length !== b.points.length || a.dashed !== b.dashed) return null;
+    return { ...b, points: b.points.map((p, i) => lerpAll(a.points[i], p, t)), width: lerp(a.width, b.width, t), stroke: paint('stroke') };
+  }
+  if (b.shape === 'text') {
+    if (a.lines.join('\n') !== b.lines.join('\n') || a.weight !== b.weight || a.align !== b.align) return null;
+    return { ...b, at: lerpAll(a.at, b.at, t), size: lerp(a.size, b.size, t), fill: paint('fill') };
+  }
+  return null;
+}
+
+const rgba = paint => (typeof paint === 'string' ? color(paint) : paint);
+
+/** The first part of a chain of cubic curves, up to `t` of its length in segments. */
+function partOf(points, t) {
+  const segments = (points.length - 1) / 3;
+  const whole = Math.min(segments - 1, Math.floor(t * segments)), rest = t * segments - whole;
+  const kept = points.slice(0, whole * 3 + 1);
+  const [a, b, c, d] = points.slice(whole * 3, whole * 3 + 4);
+  const ab = lerpAll(a, b, rest), bc = lerpAll(b, c, rest), cd = lerpAll(c, d, rest);
+  const abc = lerpAll(ab, bc, rest), bcd = lerpAll(bc, cd, rest);
+  return [...kept, ab, abc, lerpAll(abc, bcd, rest)];
+}
+
+/** One node on its way from where it was to where it belongs. */
+class Actor {
+  constructor(node, start, still) {
+    this.node = node;
+    this.from = null;
+    this.start = start;
+    this.length = still ? 0 : ENTER;
+    this.leaving = false;
+  }
+
+  /** Aims for a new version of the node, from wherever it is right now. */
+  become(node, now, still) {
+    const unchanged = !this.leaving && JSON.stringify(node) === JSON.stringify(this.node);
+    if (unchanged) return;
+    this.from = this.pose(now);
+    this.node = node;
+    this.start = now;
+    this.length = still ? 0 : MOVE;
+    this.leaving = false;
+  }
+
+  leave(now, still) {
+    if (this.leaving) return;
+    this.from = this.pose(now);
+    this.start = now;
+    this.length = still ? 0 : LEAVE;
+    this.leaving = true;
+  }
+
+  done(now) {
+    return now >= this.start + this.length;
+  }
+
+  pose(now) {
+    const { node, from } = this;
+    const t = this.length ? clamp((now - this.start) / this.length, 0, 1) : now >= this.start ? 1 : 0;
+    if (this.leaving) return { ...from, alpha: from.alpha * (1 - t), scale: from.scale * lerp(1, 0.94, t) };
+    if (from) {
+      const e = glide(t);
+      const shapes = [];
+      node.shapes.forEach((shape, i) => {
+        const old = from.shapes[i];
+        const mixed = t < 1 ? between(old?.shape, shape, e) : shape;
+        if (mixed) return shapes.push({ shape: mixed, alpha: lerp(old && t < 1 ? old.alpha : 1, 1, e) });
+        if (old) shapes.push({ shape: old.shape, alpha: old.alpha * (1 - e) });
+        shapes.push({ shape, alpha: e });
+      });
+      if (t < 1) for (const old of from.shapes.slice(node.shapes.length)) shapes.push({ shape: old.shape, alpha: old.alpha * (1 - e) });
+      return { at: lerpAll(from.at, node.at, e), alpha: lerp(from.alpha, 1, e), scale: lerp(from.scale, 1, e), drawn: lerp(from.drawn, 1, e), shapes };
+    }
+    const shapes = node.shapes.map(shape => ({ shape, alpha: 1 }));
+    const pop = node.enter === 'pop';
+    return { at: node.at, alpha: clamp(t * 2.5, 0, 1), scale: pop ? lerp(0.8, 1, overshoot(t)) : 1, drawn: node.enter === 'draw' ? glide(t) : 1, shapes };
+  }
+}
+
+/** One surface in its frame on the screen, with its own camera. */
+export class View {
+  constructor(id) {
+    this.id = id;
+    this.actors = new Map();
+    this.camera = null;        // { x, y, zoom }: the point in the middle of the frame, and pixels per unit
+    this.aim = null;
+    this.frame = null;         // [x, y, w, h] on the screen
+    this.frameAim = null;
+    this.free = false;         // the person moved the camera, so it stays where they put it
+    this.bounds = [0, 0, 0, 0];
+  }
+
+  update(scene, now, live) {
+    const seen = new Set();
+    let arrivals = 0;
+    for (const node of scene.nodes) {
+      seen.add(node.key);
+      const actor = this.actors.get(node.key);
+      if (actor) actor.become(node, now, live || still.matches);
+      else this.actors.set(node.key, new Actor(node, still.matches ? now : now + Math.min(arrivals++ * STAGGER, 900), still.matches));
+    }
+    for (const [key, actor] of this.actors) if (!seen.has(key)) actor.leave(now, still.matches);
+    // The scene's order is the drawing order; what is leaving goes underneath.
+    const order = new Map(scene.nodes.map((node, i) => [node.key, i]));
+    this.actors = new Map([...this.actors].sort(([a], [b]) => (order.get(a) ?? -1) - (order.get(b) ?? -1)));
+    this.bounds = scene.bounds;
+    this.dots = scene.dots;
+    if (!this.free && !live) this.fit();
+  }
+
+  place(frame) {
+    this.frameAim = frame;
+    this.frame ??= frame;
+    if (!this.free) this.fit();
+  }
+
+  /** Brings everything into view. */
+  fit() {
+    this.free = false;
+    if (!this.frameAim) return;
+    const [, , w, h] = this.frameAim, [x, y, bw, bh] = this.bounds;
+    const [top, side, bottom] = [84, 44, 96];
+    const zoom = clamp(Math.min((w - 2 * side) / Math.max(bw, 1), (h - top - bottom) / Math.max(bh, 1)), 0.05, 1.3);
+    this.aim = { x: x + bw / 2, y: y + bh / 2 + (bottom - top) / 2 / zoom, zoom };
+    this.camera ??= { ...this.aim };
+  }
+
+  pan(dx, dy) {
+    this.free = true;
+    const { zoom } = this.camera;
+    this.aim = { ...this.camera, x: this.camera.x - dx / zoom, y: this.camera.y - dy / zoom };
+    this.camera = { ...this.aim };
+  }
+
+  zoom(factor, sx, sy) {
+    this.free = true;
+    const [x, y] = this.toSurface(sx, sy, this.aim);
+    const zoom = clamp(this.aim.zoom * factor, 0.05, 6);
+    const [fx, fy, fw, fh] = this.frame;
+    this.aim = { zoom, x: x - (sx - fx - fw / 2) / zoom, y: y - (sy - fy - fh / 2) / zoom };
+  }
+
+  toSurface(sx, sy, camera = this.camera) {
+    const [fx, fy, fw, fh] = this.frame;
+    return [(sx - fx - fw / 2) / camera.zoom + camera.x, (sy - fy - fh / 2) / camera.zoom + camera.y];
+  }
+
+  /** The topmost thing under a point on the screen. */
+  hit(sx, sy) {
+    const [x, y] = this.toSurface(sx, sy);
+    let found = null;
+    for (const { node, leaving } of this.actors.values()) {
+      const [ax, ay, w, h] = node.area;
+      const [dx, dy] = [x - node.at[0] - ax, y - node.at[1] - ay];
+      if (!leaving && node.thing && dx >= 0 && dy >= 0 && dx <= w && dy <= h) found = node;
+    }
+    return found;
+  }
+
+  /** Draws the surface. Returns whether anything is still moving. */
+  draw(ctx, now, elapsed, look) {
+    const ease = still.matches ? 1 : 1 - Math.exp(-elapsed / 110);
+    let moving = false;
+    const follow = (value, aim, slack) => {
+      if (Math.abs(aim - value) < slack || ease === 1) return aim;
+      moving = true;
+      return lerp(value, aim, ease);
+    };
+    this.frame = this.frame.map((v, i) => follow(v, this.frameAim[i], 0.4));
+    const { camera, aim } = this;
+    camera.zoom = follow(camera.zoom, aim.zoom, aim.zoom * 0.0008);
+    camera.x = follow(camera.x, aim.x, 0.25 / aim.zoom);
+    camera.y = follow(camera.y, aim.y, 0.25 / aim.zoom);
+
+    const [fx, fy, fw, fh] = this.frame;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(fx, fy, fw, fh);
+    ctx.clip();
+    if (this.dots) this.drawDots(ctx);
+    ctx.translate(fx + fw / 2, fy + fh / 2);
+    ctx.scale(camera.zoom, camera.zoom);
+    ctx.translate(-camera.x, -camera.y);
+    const corner = this.toSurface(fx, fy), margin = 80;
+    const seen = [corner[0] - margin, corner[1] - margin, corner[0] + fw / camera.zoom + margin, corner[1] + fh / camera.zoom + margin];
+    for (const [key, actor] of this.actors) {
+      const ended = actor.done(now);
+      if (ended && actor.leaving) { this.actors.delete(key); continue; }
+      if (!ended) moving = true;
+      if (now < actor.start && !actor.from) continue;
+      const pose = actor.pose(now);
+      if (ended && !inSight(actor.node, seen)) continue;
+      drawPose(ctx, pose, look.pixels * camera.zoom);
+    }
+    if (look.numbers > 0.01) {
+      for (const { node, leaving } of this.actors.values()) if (node.n && !leaving) drawNumber(ctx, node, look.numbers, camera.zoom);
+    }
+    ctx.restore();
+    return moving;
+  }
+
+  drawDots(ctx) {
+    const [fx, fy, fw, fh] = this.frame;
+    let step = 32 * this.camera.zoom;
+    while (step < 22) step *= 2;
+    const [ox, oy] = [fx + fw / 2 - this.camera.x * this.camera.zoom, fy + fh / 2 - this.camera.y * this.camera.zoom];
+    ctx.fillStyle = css(color('ink/9'));
+    ctx.beginPath();
+    for (let x = fx + ((((ox - fx) % step) + step) % step); x < fx + fw; x += step) {
+      for (let y = fy + ((((oy - fy) % step) + step) % step); y < fy + fh; y += step) ctx.rect(x - 0.8, y - 0.8, 1.6, 1.6);
+    }
+    ctx.fill();
+  }
+}
+
+/** Strokes are part of what a node covers, and a link reaches further than the area that reacts to a pointer. */
+function inSight(node, [left, top, right, bottom]) {
+  const [ax, ay, w, h] = node.area, [x, y] = node.at;
+  const box = [x + ax, y + ay, x + ax + w, y + ay + h];
+  for (const shape of node.shapes) {
+    for (const [px, py] of shape.points || []) {
+      box[0] = Math.min(box[0], x + px); box[1] = Math.min(box[1], y + py);
+      box[2] = Math.max(box[2], x + px); box[3] = Math.max(box[3], y + py);
+    }
+  }
+  return box[2] > left && box[0] < right && box[3] > top && box[1] < bottom;
+}
+
+function drawPose(ctx, { at, alpha, scale, drawn, shapes }, pixels) {
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.translate(...at);
+  ctx.scale(scale, scale);
+  for (const item of shapes) {
+    ctx.globalAlpha = alpha * item.alpha;
+    DRAW[item.shape.shape](ctx, item.shape, drawn, pixels);
+  }
+  ctx.restore();
+}
+
+const DRAW = {
+  rect(ctx, { rect: [x, y, w, h], r, fill, stroke, width, lift }, _drawn, pixels) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, Math.max(0, Math.min(r, w / 2, h / 2)));
+    if (fill) {
+      if (lift) {
+        // Shadows ignore the camera, so they are scaled by hand.
+        ctx.shadowColor = 'rgba(8,4,16,.28)';
+        ctx.shadowBlur = 26 * pixels;
+        ctx.shadowOffsetY = 9 * pixels;
+      }
+      ctx.fillStyle = css(rgba(fill));
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+    }
+    if (stroke) {
+      ctx.strokeStyle = css(rgba(stroke));
+      ctx.lineWidth = width;
+      ctx.stroke();
+    }
+  },
+
+  curve(ctx, { points, stroke, width, dashed, heads }, drawn) {
+    const part = drawn < 1 ? partOf(points, Math.max(drawn, 0.001)) : points;
+    ctx.strokeStyle = ctx.fillStyle = css(rgba(stroke));
+    ctx.lineWidth = width;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.setLineDash(dashed ? [width * 3, width * 3.2] : []);
+    ctx.beginPath();
+    ctx.moveTo(...part[0]);
+    for (let i = 1; i < part.length; i += 3) ctx.bezierCurveTo(...part[i], ...part[i + 1], ...part[i + 2]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (heads[1]) arrow(ctx, part.at(-1), part.at(-2), width);
+    if (heads[0]) arrow(ctx, part[0], part[1], width);
+  },
+
+  text(ctx, { at: [x, y], lines, size, leading, weight, font, fill, align, halo }) {
+    ctx.font = `${weight} ${size}px ${FONTS[font]}`;
+    ctx.textAlign = align;
+    ctx.textBaseline = 'alphabetic';
+    lines.forEach((line, i) => {
+      const base = y + (i + 0.5) * size * leading + size * 0.35;
+      if (halo) {
+        ctx.strokeStyle = css(rgba(halo));
+        ctx.lineWidth = size * 0.55;
+        ctx.lineJoin = 'round';
+        ctx.strokeText(line, x, base);
+      }
+      ctx.fillStyle = css(rgba(fill));
+      ctx.fillText(line, x, base);
+    });
+  },
+};
+
+function arrow(ctx, [x, y], [bx, by], width) {
+  const angle = Math.atan2(y - by, x - bx), long = 5 + width * 2.6;
+  ctx.beginPath();
+  for (const side of [-1, 1]) {
+    ctx.moveTo(x, y);
+    ctx.lineTo(x - long * Math.cos(angle + side * 0.5), y - long * Math.sin(angle + side * 0.5));
+  }
+  ctx.stroke();
+}
+
+/** The number a person says to mean this thing. It keeps its size on the screen at any zoom. */
+function drawNumber(ctx, node, alpha, zoom) {
+  // A link has no corner to sit on, so its number is smaller and rests just above the middle.
+  const link = node.shapes[0].shape === 'curve', [ax, ay] = node.area;
+  ctx.save();
+  ctx.translate(node.at[0] + (link ? 0 : ax + 4), node.at[1] + (link ? ay : ay + 2));
+  ctx.scale(1 / zoom, 1 / zoom);
+  ctx.globalAlpha = alpha;
+  ctx.font = `700 ${link ? 12 : 15}px ${FONTS.body}`;
+  const text = String(node.n), high = link ? 19 : 26, wide = Math.max(high, ctx.measureText(text).width + high * 0.55);
+  ctx.beginPath();
+  ctx.roundRect(-wide / 2, -high / 2, wide, high, high / 2);
+  ctx.fillStyle = css(color(link ? 'canvas' : 'ink'));
+  ctx.fill();
+  if (link) {
+    ctx.strokeStyle = css(color('ink/50'));
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+  ctx.fillStyle = css(color(link ? 'ink' : 'canvas'));
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(text, 0, link ? 4.2 : 5.3);
+  ctx.restore();
+}
