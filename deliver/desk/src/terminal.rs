@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn a_program_that_cannot_be_looked_into_may_be_a_terminal() {
         assert!(look_into(None).is_running);
-        // The first process belongs to the system, and ordinary programs cannot look into it.
-        assert!(look_into(Some(1)).is_running);
+        // No process has this number.
+        assert!(look_into(Some(u32::MAX)).is_running);
     }
 }
