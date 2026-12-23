@@ -2,7 +2,7 @@
 
 A viewport a voice assistant can paint on while you talk to it. You say what you mean; it draws, and you change the drawing by asking.
 
-![A board with numbered cards, links and notes](docs/board.png)
+![A board that was drawn while the assistant explained how a letter travels abroad](docs/talk.png)
 
 ```sh
 cargo run --release      # http://127.0.0.1:8790
