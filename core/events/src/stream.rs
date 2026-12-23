@@ -111,6 +111,7 @@ pub struct RunningWorker {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Speaking {
     pub speech: SpeechId,
+    /// Counted from 1.
     pub sentence: u16,
     pub of: u16,
 }

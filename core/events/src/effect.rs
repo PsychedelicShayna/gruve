@@ -100,7 +100,8 @@ pub enum Effect {
     },
     /// Let go of every key and button.
     ReleaseDesk,
-    /// `fallback` uses the local voice. `from` is the sentence to begin with.
+    /// `fallback` uses the local voice. `from` is the sentence to begin with,
+    /// counted from 1.
     Speak {
         speech: SpeechId,
         text: String,

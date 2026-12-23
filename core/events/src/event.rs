@@ -169,6 +169,8 @@ pub enum Event {
     // Speech and sound
     #[serde(rename = "voice.first")]
     VoiceFirst { speech: SpeechId },
+    /// Sent when a sentence begins, and again every second while its sound advances, so that a
+    /// long sentence does not look like a stalled voice. `index` counts from 1.
     #[serde(rename = "voice.sentence")]
     VoiceSentence {
         speech: SpeechId,

@@ -27,7 +27,7 @@ pub struct OrderFacts {
     pub workers: Vec<WorkerId>,
     /// The last run closed because nobody answered.
     pub closed_unanswered: bool,
-    /// Speech was stopped at this sentence, of so many.
+    /// Speech was stopped at this sentence, counted from 1, of so many.
     pub speech_stopped: Option<(u16, u16)>,
     /// Earlier orders that did not arrive.
     pub missing: Vec<UttId>,
