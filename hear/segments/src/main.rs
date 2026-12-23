@@ -86,6 +86,7 @@ fn record(mut input: impl Read, mut detector: impl VoiceDetector, limits: Limits
     let mut active: Option<Recording> = None;
     let (mut id, mut to, mut voiced, mut next_update) = (0, 0, 0, 0);
     let mut overlap = false;
+    let mut onset = 0u8;
     loop {
         let mut bytes = [0; FRAME_SIZE * 2];
         let mut count = 0;
@@ -102,7 +103,10 @@ fn record(mut input: impl Read, mut detector: impl VoiceDetector, limits: Limits
         let end = count < bytes.len();
         let frame = std::array::from_fn(|i| i16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]));
         let speech = count > 0 && detector.is_speech(&frame);
-        if speech && active.is_none() {
+        // An isolated positive frame need not be speech. A forced cut
+        // already has a confirmed onset, so its continuation opens at once.
+        onset = if speech { onset.saturating_add(1) } else { 0 };
+        if active.is_none() && speech && (overlap || onset >= 2) {
             id += 1;
             let keep = if overlap { OVERLAP } else { LEAD };
             let skip = history.len().saturating_sub(keep);
@@ -142,7 +146,10 @@ fn record(mut input: impl Read, mut detector: impl VoiceDetector, limits: Limits
                 update(id, from, to, SegmentState::Pending)?;
                 overlap = quiet < PAUSE;
                 if !overlap {
-                    history.clear();
+                    // Keep only quiet frames for the next onset. They
+                    // can include a consonant that the detector missed.
+                    let keep = LEAD.min((quiet / FRAME) as usize);
+                    history.drain(..history.len().saturating_sub(keep));
                 }
             } else {
                 active = Some(rec);
