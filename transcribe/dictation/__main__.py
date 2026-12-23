@@ -16,6 +16,7 @@ import wave
 from ...core.paths import python_path, state_home
 from .compose import Draft
 from .job import PROVIDERS
+from .preview import window
 
 CUTTER = Path(__file__).resolve().parents[2] / "hear/segments/target/release/gruve-segments"
 
@@ -178,10 +179,18 @@ async def dictate(options, directory, stop, emit, request):
         jobs.append(asyncio.create_task(transcribe(number, answered)))
 
     try:
+        captured = False
         try:
             await capture(options, directory, draft, stop, submit)
+            captured = True
         finally:
             await asyncio.gather(*(reply.wait() for reply in replies))
+            if not captured:
+                # An external preview must not submit the prefix that arrived
+                # before a capture error, even if every closed file succeeded.
+                end = max((entry["to"] for entry in draft.pending.values()), default=0)
+                emit({"type": "segment", "id": max(draft.pending, default=0) + 1,
+                      "from": end, "to": end, "state": "pending", "text": ""})
             draft.finish()
         text = draft.transcript()
         if not options.events:
@@ -213,13 +222,16 @@ async def run(options):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(dir=root)).resolve()
 
-    def emit(event):
-        if options.events:
-            print(json.dumps(event), flush=True)
-
     try:
-        async with Workers(options) as workers:
-            await dictate(options, directory, stop, emit, workers.recognize)
+        with window() if options.overlay else contextlib.nullcontext() as preview:
+            def emit(event):
+                if preview:
+                    preview.update(event)
+                if options.events:
+                    print(json.dumps(event), flush=True)
+
+            async with Workers(options) as workers:
+                await dictate(options, directory, stop, emit, workers.recognize)
     except BaseException:
         print(f"Recording kept in {directory}", file=sys.stderr)
         raise
@@ -236,6 +248,7 @@ def main():
     parser.add_argument("--language", default="en")
     parser.add_argument("--soft", type=int, default=8, help="Prefer a pause after this many seconds")
     parser.add_argument("--hard", type=int, default=15, help="Maximum batch seconds (5 to 30)")
+    parser.add_argument("--overlay", action="store_true", help="Show a revisable X11 preview")
     parser.add_argument("--events", action="store_true", help="Print preview JSON lines instead of final text")
     options = parser.parse_args()
     if options.provider == "assemblyai" and options.language == "auto":
