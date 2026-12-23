@@ -66,3 +66,57 @@ class SpokenCorrections(unittest.TestCase):
             for i in order:
                 text.answer(i + 1, pieces[i])
             self.assertEqual(text.transcript(), "Book for Wednesday.")
+
+    def test_questions_and_punctuated_clip_boundaries(self):
+        for pieces, expected in [
+            (["Can we meet Tuesday, no, Wednesday?"], "Can we meet Wednesday?"),
+            (["Book for Tuesday.", "No.", "Wednesday."], "Book for Wednesday."),
+            (["Tuesday, I mean.", "Wednesday."], "Wednesday."),
+            (["Tuesday, no, Wednesday at three."], "Wednesday at three."),
+            (["Tuesday,", "no,", "I", "mean", "Wednesday."], "Wednesday."),
+            (["May, no, March."], "March."),
+        ]:
+            for order in permutations(range(len(pieces))):
+                self.assertEqual(record(pieces, order, enabled=True)[0], expected)
+
+    def test_preserve_negation_verbs_and_new_clauses(self):
+        for sentence in [
+            "The meeting is not on Tuesday. No, Wednesday.",
+            "We can't do Monday, no, Friday.",
+            "Never on Sunday, no, Monday.",
+            "Instead of May, make that April.",
+            "Rather than March, I mean June.",
+            "We work Tuesday. No, Wednesday is my day off.",
+            "Let's do Tuesday, no, Wednesday works better.",
+            "When I say Tuesday I mean Wednesday.",
+            "On Monday make that Friday report a priority.",
+            "We work Tuesday no Wednesday morning shifts.",
+            "We may make that March deadline.",
+            "You may. No, March is better.",
+            "We march, no, April.",
+            "In June, no, may.",
+            "In June, no, march.",
+        ]:
+            with self.subTest(sentence=sentence):
+                self.assertEqual(record([sentence], enabled=True)[0], sentence)
+
+    def test_late_context_restores_the_entire_phrase(self):
+        for pieces in [
+            ["The meeting is not", "on Tuesday.", "No, Wednesday."],
+            ["We don’t", "work Tuesday,", "no,", "I mean", "Wednesday."],
+            ["We work Tuesday.", "No,", "Wednesday", "is my day off."],
+            ["On Monday", "make that", "Friday", "report a priority."],
+        ]:
+            for order in permutations(range(len(pieces))):
+                self.assertEqual(record(pieces, order, enabled=True)[0], " ".join(pieces))
+
+    def test_new_local_correction_withdraws_unsupported_judge_edit(self):
+        draft = Draft(lambda _: None, resolve_corrections=True)
+        for i in range(1, 4):
+            draft.heard(dict(id=i, state="pending", to=i * 16000, **{"from": (i-1) * 16000}))
+        draft.answer(1, "Meet Sam.")
+        draft.answer(2, "Tuesday,")
+        draft.revise(1, "Meet Pam.", ["Tuesday,"])
+        self.assertEqual(draft.parts[1], "Meet Pam.")
+        draft.answer(3, "no, Wednesday.")
+        self.assertEqual(draft.transcript(), "Meet Sam. Wednesday.")

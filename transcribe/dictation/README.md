@@ -102,8 +102,12 @@ By default GRUVE keeps both parts of “Tuesday, no, Wednesday” even with
 independent option runs locally, with no extra service or sign-in.
 
 The rule recognizes a weekday followed by another weekday, or a month
-followed by another month, with “no”, “I mean”, “make that” or “no, make
-that” between them. It works inside one result and across adjacent results.
-It relies on English words and punctuation, so an ambiguous negation
-can be misread. Names, quantities and general rewrites remain outside this
-rule. Without the switch the original wording stays in the transcript.
+followed by another month. The cues are “no”, “I mean”, “make that”,
+“no, I mean” and “no, make that”. The old and new words can be in one
+result or up to four segment boundaries apart. For “I mean” and “make
+that” alone, GRUVE looks for punctuation or a clip boundary before the cue.
+
+The rule relies on English wording, capitalization and punctuation. It
+skips likely negations and new clauses, which can also leave a real
+correction unresolved. Ambiguous speech can still be misread. Names,
+quantities and general rewrites remain outside this rule.
