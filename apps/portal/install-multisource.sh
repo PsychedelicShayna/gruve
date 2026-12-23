@@ -24,7 +24,7 @@ base_port=47225
 
 [ -x "$bin" ] || { echo "$bin not found; run ./build.sh and ./install.sh first" >&2; exit 1; }
 "$bin" -config "$cfg_dir/config" -check-config
-transport_lines=$(grep -E '^[[:space:]]*(token|tls_cert|tls_key)[[:space:]]*=' "$cfg_dir/config")
+transport_lines=$(grep -E '^[[:space:]]*(token|tls_cert|tls_key|phones_file)[[:space:]]*=' "$cfg_dir/config")
 
 # index name enum
 while read -r i name enum; do
