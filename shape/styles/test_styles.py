@@ -69,6 +69,12 @@ class StyleTests(unittest.TestCase):
         self.assertEqual(read(f'data: {do}', '', 'event:response.completed',
                               f'data: {json.dumps({"response": {"output": output}})}', ''), 'Do never delete it.')
 
+    def test_refuses_an_answer_with_a_part_that_has_no_text(self):
+        blocks = [{'type': 'output_text', 'text': text} for text in ('Do ', None, 'delete it.')]
+        end = {'type': 'response.completed', 'response': {'output': [{'type': 'message', 'content': blocks}]}}
+        with self.assertRaisesRegex(RuntimeError, 'has no text'):
+            xai.read_stream(f'data: {json.dumps(event)}'.encode() for event in (delta('Do never delete it.'), end))
+
     def test_knows_the_end_of_an_answer(self):
         def read(*events):
             def lines():
