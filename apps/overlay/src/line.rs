@@ -239,6 +239,8 @@ pub struct Piece {
     reveal_ends: u64,
     /// When it goes away, because it has no words.
     fades_at: Option<u64>,
+    /// Whether the words after it have closed its gap.
+    is_gap_closed: bool,
     /// Unknown letters that were too many are gone by then.
     shrinks_until: u64,
 
@@ -267,6 +269,7 @@ impl Piece {
             reveal_begins: 0,
             reveal_ends: 0,
             fades_at: None,
+            is_gap_closed: false,
             shrinks_until: 0,
             end: None,
             grown_when_known: 0.0,
@@ -303,6 +306,7 @@ impl Piece {
         if is_speech && self.has_faded(now) {
             // It began as a noise, but goes on as speech.
             self.fades_at = None;
+            self.is_gap_closed = false;
             self.grown = FIRST_LETTERS;
             self.growing_since = None;
         }
@@ -391,6 +395,7 @@ impl Piece {
         self.growing_since = is_speaking.then_some(now);
         self.grown_when_known = self.grown;
         self.fades_at = None;
+        self.is_gap_closed = false;
         self.has_failed = false;
 
         // In a pause the text covers everything. While somebody speaks, more is coming.
@@ -706,9 +711,12 @@ impl Line {
     pub fn pass_time(&mut self, now: u64) {
         let mut has_changed = false;
         for piece in self.pieces.iter_mut().filter(|piece| piece.has_faded(now)) {
-            has_changed = true;
             if !piece.is_unwritten() {
                 piece.keep_only_words(now);
+                has_changed = true;
+            } else if !piece.is_gap_closed {
+                piece.is_gap_closed = true;
+                has_changed = true;
             }
         }
 

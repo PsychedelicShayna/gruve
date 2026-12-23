@@ -660,6 +660,30 @@ fn a_piece_that_failed_comes_back_only_with_a_text() {
 }
 
 #[test]
+fn words_of_an_open_piece_stay_in_their_dictation() {
+    let (seg, sample, prob) = (SegId(1), 0, 0.9);
+    let mut lines = vec![
+        event(1000, Event::Dictation { active: true }),
+        event(1000, Event::SpeechStart { seg, sample }),
+        event(1900, Event::SpeechLevel { seg, sample, prob }),
+        event(1950, text(1, 1, "old words")),
+        event(2000, Event::Dictation { active: false }),
+        // At once, so the piece has not been silent for long.
+        event(2200, Event::Dictation { active: true }),
+        event(20_000, Event::AgentAlive),
+    ];
+    lines.extend(piece(2, 2300, 1000));
+    lines.push(event(4000, text(2, 1, "new")));
+    let mut player = play(lines);
+
+    while player.now < 6000 {
+        player.advance(FRAME_MS);
+    }
+    assert_eq!(text_of(&player.frame()), "new");
+    assert_eq!(player.view.next_change(player.now), None);
+}
+
+#[test]
 fn a_level_after_the_delivery_does_not_open_the_next_dictation() {
     let (seg, sample, prob) = (SegId(1), 0, 0.9);
     let mut player = play(vec![
@@ -681,7 +705,7 @@ fn a_level_after_the_delivery_does_not_open_the_next_dictation() {
 #[test]
 fn words_close_the_gap_of_a_piece_without_a_text() {
     let problem = Problem::Recognition;
-    for (failed, gone_by) in [(true, 6000), (false, 11_500)] {
+    for (failed, gone_by) in [(true, 5850), (false, 11_350)] {
         let mut lines = vec![event(1000, Event::Dictation { active: true })];
         lines.extend(piece(1, 1000, 1500));
         lines.extend(piece(2, 2900, 1000));
@@ -700,6 +724,7 @@ fn words_close_the_gap_of_a_piece_without_a_text() {
         let frame = player.frame();
         assert_eq!(text_of(&frame), "good night");
         assert_eq!(frame.glyphs[0].column, 0.0);
+        assert_eq!(player.view.next_change(player.now), None);
     }
 }
 
