@@ -442,29 +442,31 @@ function drawRing(ctx, node, zoom) {
 
 /** The number a person says to mean this thing. It keeps its size on the screen at any zoom. */
 function drawNumber(ctx, node, alpha, zoom) {
-  // A link has no corner to sit on, so its number is smaller and rests just above the middle.
-  const [first] = node.shapes, link = first?.shape === 'curve', [ax, ay, , tall] = node.area;
+  // A link has no corner to sit on, so its number is smaller and rests just above the middle. Neither have bare words, and
+  // it would cover how they begin, so it follows them.
+  const { shapes, area: [ax, ay, broad, tall] } = node;
+  const words = shapes.every(({ shape }) => shape === 'curve' || shape === 'text')
+    && shapes.some(({ shape, at, align }) => shape === 'text' && align !== 'center' && at[0] - ax < 1);
+  const link = shapes[0]?.shape === 'curve', small = link || words;
   ctx.save();
-  ctx.font = `700 ${link ? 12 : 15}px ${FONTS.body}`;
-  const text = String(node.n), high = link ? 19 : 26, wide = Math.max(high, ctx.measureText(text).width + high * 0.55);
-  // Bare words have no corner either, and it would cover how they begin, so it goes before them.
-  const [x, y] = link ? [0, ay - 5 / zoom]
-    : first?.shape === 'text' && first.at[0] - ax < 1 ? [ax - (wide / 2 + 4) / zoom, ay + Math.min(tall / 2, 16)] : [ax + 4, ay + 2];
+  ctx.font = `700 ${small ? 12 : 15}px ${FONTS.body}`;
+  const text = String(node.n), high = small ? 19 : 26, wide = Math.max(high, ctx.measureText(text).width + high * 0.55);
+  const [x, y] = words ? [ax + broad + (wide / 2 + 5) / zoom, ay + tall / 2] : link ? [0, ay - 5 / zoom] : [ax + 4, ay + 2];
   ctx.translate(node.at[0] + x, node.at[1] + y);
   ctx.scale(1 / zoom, 1 / zoom);
   ctx.globalAlpha = alpha;
   ctx.beginPath();
   ctx.roundRect(-wide / 2, -high / 2, wide, high, high / 2);
-  ctx.fillStyle = css(color(link ? 'canvas' : 'ink'));
+  ctx.fillStyle = css(color(small ? 'canvas' : 'ink'));
   ctx.fill();
-  if (link) {
+  if (small) {
     ctx.strokeStyle = css(color('ink/50'));
     ctx.lineWidth = 1.2;
     ctx.stroke();
   }
-  ctx.fillStyle = css(color(link ? 'ink' : 'canvas'));
+  ctx.fillStyle = css(color(small ? 'ink' : 'canvas'));
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
-  ctx.fillText(text, 0, link ? 4.2 : 5.3);
+  ctx.fillText(text, 0, small ? 4.2 : 5.3);
   ctx.restore();
 }
