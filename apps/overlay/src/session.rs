@@ -23,9 +23,14 @@ pub fn watch(sender: Sender<Happening>) -> Option<bool> {
     let (bus, locked) = subscribe(sender.clone()).ok()?;
     thread::spawn(move || {
         while bus.process(Duration::from_secs(3600)).is_ok() {}
-        let _ = sender.send(Happening::Locked(true));
+        monitor_lost(&sender);
     });
     Some(locked)
+}
+
+fn monitor_lost(sender: &Sender<Happening>) {
+    let _ = sender.send(Happening::Locked(true));
+    eprintln!("gruve-overlay: lost the session lock monitor. Restart the overlay after unlocking.");
 }
 
 fn subscribe(sender: Sender<Happening>) -> Result<(Connection, bool), dbus::Error> {
@@ -38,7 +43,7 @@ fn subscribe(sender: Sender<Happening>) -> Result<(Connection, bool), dbus::Erro
         owner,
         move |(name, old, _): (String, String, String), _, _| {
             if name == LOGIN && !old.is_empty() {
-                let _ = lost.send(Happening::Locked(true));
+                monitor_lost(&lost);
             }
             true
         },
