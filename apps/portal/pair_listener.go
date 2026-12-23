@@ -36,7 +36,10 @@ func (o *pairOffer) hosts(explicit string, local []netip.Addr) ([]netip.Addr, er
 	var hosts []netip.Addr
 	for _, addr := range local {
 		addr = addr.Unmap()
-		matches := host == "" || addr == bind || bind.IsUnspecified() && bind.Is4() == addr.Is4()
+		// The service uses Go's "tcp" and "udp", not family-specific
+		// networks. On dual-stack Linux both wildcard spellings can bind
+		// both families. Concrete binds must still match exactly.
+		matches := host == "" || bind.IsUnspecified() || addr == bind
 		if !matches || addr.Zone() != "" || !(addr.IsGlobalUnicast() || explicit != "" && addr.IsLoopback()) {
 			if explicit != "" {
 				return nil, errors.New("pairing address is unusable or outside the audio listener")
@@ -129,12 +132,26 @@ func (o *pairOffer) listen(hosts []netip.Addr, port int, config *tls.Config) (pa
 
 // Shut down all losing handshakes as soon as the winning phone acknowledges.
 // One shared connection limit bounds work across all advertised routes.
-func (o *pairOffer) serve(ctx context.Context, listeners pairListeners) (pairResult, error) {
+func (o *pairOffer) serve(ctx context.Context, listeners pairListeners) (result pairResult, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	defer func() { cancel(); listeners.close(); wg.Wait() }()
 	slots := make(chan struct{}, 16)
 	results := make(chan pairResult, 1)
+	defer func() {
+		cancel()
+		listeners.close()
+		wg.Wait()
+		// Cancellation or a failed route can race the single winning
+		// claim. Once all workers have stopped, prefer its actual outcome
+		// over a generic error that might prompt an unsafe retry.
+		if err != nil {
+			select {
+			case final := <-results:
+				result, err = final, nil
+			default:
+			}
+		}
+	}()
 	failed := make(chan struct{}, len(listeners))
 	for _, ln := range listeners {
 		wg.Go(func() {

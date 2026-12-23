@@ -63,6 +63,10 @@ addresses and port in this example.
 ./out/voiceportald -pair -pair-host 192.0.2.10,2001:db8::10 -pair-port 49000
 ```
 
+The command binds every selected address before showing the QR. If a
+discovered address disappears or the port is occupied on one interface,
+retry with a stable address using `-pair-host` or choose another port.
+
 The PNG is owner-only and removed on exit, including Ctrl+C. The command
 stops after one redemption, five incorrect attempts or 90 seconds. Run it
 again for a fresh invitation. If an older phone has no scanner, manual
