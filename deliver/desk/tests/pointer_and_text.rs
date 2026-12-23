@@ -255,3 +255,38 @@ fn the_wheel_does_not_turn_on_another_screen() {
     assert!(matches!(stop, DeskStop::Refused(_)), "{stop:?}");
     assert!(elsewhere.collect().is_empty() && window.collect().is_empty());
 }
+
+#[test]
+fn a_click_whose_release_is_held_back_is_no_success() {
+    let display = PrivateDisplay::start();
+    let window = display.open_window("Page", 0);
+    let connection = &window.connection;
+    connection
+        .grab_button(
+            false,
+            window.root,
+            EventMask::BUTTON_PRESS,
+            GrabMode::SYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            x11rb::NONE,
+            ButtonIndex::M2,
+            ModMask::ANY,
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let stop = run(
+        &mut display.desk(),
+        r#"[{"do":"click","x":50,"y":50,"button":2}]"#,
+    );
+    connection
+        .allow_events(Allow::ASYNC_POINTER, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+
+    assert!(matches!(stop, Err(DeskStop::Failed(_))), "{stop:?}");
+    assert!(!window.is_anything_held());
+}

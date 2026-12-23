@@ -313,12 +313,15 @@ impl<'a> Series<'a> {
         while start.elapsed() < LONGEST_CLICK {
             let state = self.connection.query_pointer(self.root)?.reply()?.mask;
             if !has_any(state, &BUTTONS) {
-                break;
+                return Ok(());
             }
             self.look_once_more()?;
             std::thread::sleep(Duration::from_millis(1));
         }
-        Ok(())
+        Err(DeskStop::Failed(format!(
+            "after {} presses, another program held back the release of the mouse button",
+            self.done
+        )))
     }
 
     fn perform(&mut self, act: &Act) -> Result<(), DeskStop> {
