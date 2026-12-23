@@ -68,12 +68,11 @@ fn explain_startup_error(line: &str) -> Option<String> {
     }
 
     Some(match error["code"].as_str() {
-        Some("session_in_use") => {
-            format!(
-                "another NeoPi, process {}, holds this conversation",
-                error["pid"]
-            )
-        }
+        // Zero means that the holder is not known.
+        Some("session_in_use") => match error["pid"].as_u64() {
+            None | Some(0) => "another NeoPi holds this conversation".to_owned(),
+            Some(pid) => format!("another NeoPi, process {pid}, holds this conversation"),
+        },
         _ => format!("NeoPi could not start: {line}"),
     })
 }

@@ -29,6 +29,17 @@ async fn last_words(launch: &Launch) -> String {
 async fn a_conversation_held_by_another_process_is_named() {
     let why = last_words(&launch("locked", None)).await;
     assert_eq!(why, "another NeoPi, process 4242, holds this conversation");
+
+    let why = last_words(&launch("held", None)).await;
+    assert_eq!(why, "another NeoPi holds this conversation");
+}
+
+#[tokio::test]
+async fn an_end_without_last_words_is_still_named() {
+    assert_eq!(
+        last_words(&launch("silent", None)).await,
+        "the output ended"
+    );
 }
 
 #[tokio::test]

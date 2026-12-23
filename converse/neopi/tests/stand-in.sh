@@ -6,6 +6,11 @@ case "$*" in
     echo '{"type":"startup_error","code":"session_in_use","pid":4242,"sessionFile":"/nowhere/first.jsonl"}' >&2
     exit 1
     ;;
+*"--model held"*)
+    echo '{"type":"startup_error","code":"session_in_use","pid":0}' >&2
+    exit 1
+    ;;
+*"--model silent"*) ;;
 *"--model talkative"*)
     # More than a pipe holds. Without a reader, this never gets to the next line.
     i=0

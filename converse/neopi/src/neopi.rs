@@ -121,9 +121,13 @@ impl NeoPi {
         }
 
         let ended = anyhow!(self.ended.clone().unwrap_or_default());
-        Err(match &mut self.process {
-            Some(process) => ended.context(process.last_words.explain().await),
-            None => ended,
+        let last_words = match &mut self.process {
+            Some(process) => process.last_words.explain().await,
+            None => String::new(),
+        };
+        Err(match last_words.is_empty() {
+            true => ended,
+            false => ended.context(last_words),
         })
     }
 }
