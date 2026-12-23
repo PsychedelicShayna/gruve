@@ -18,13 +18,13 @@ This is an 11-second excerpt from John F. Kennedy's inaugural address of 20 Janu
 | `negative/silence.wav`, `negative/noise.wav`, `negative/melody.wav` | no transcribed speech |
 | `hard/trailing-off.wav` | the last four words survive although the voice fades |
 | `hard/over-noise.wav` | the last four words survive over hiss |
-| `hard/start-stop.wav` | at least two segments, one on each side of a pause |
+| `hard/start-stop.wav` | at least two segments, from two sentences with a pause between them |
 
 The speech needs `espeak-ng`. Without it those clips are reported as skipped. Synthetic speech is easier than a real voice in a real room, so it does not replace the next group.
 
 **Your own recordings**
 
-Set `EVA_FIXTURES_DIR` to a folder outside the repository with the same layout: `known/*.wav` and `hard/*.wav` with a matching `.txt`, and `negative/*.wav` for sounds that must not be transcribed. Without it, this group is reported as skipped. A clip may repeat its sentence.
+Set `EVA_FIXTURES_DIR` to a folder outside the repository with the same layout: `known/*.wav` and `hard/*.wav` with a matching `.txt`, and `negative/*.wav` for sounds that must not be transcribed. `hard/start-stop.wav` needs no `.txt`; only its segments are counted. Without the folder, this group is reported as skipped. A `known` clip may repeat its sentence.
 
 ## Matching
 

@@ -84,8 +84,6 @@ def speech_count(segs):
               if s.get("label","speech") == "speech" and s.get("text","").strip())
 
 results = []  # (name, status, detail)   status in PASS/FAIL/SKIP
-def record(n, ok, detail=""): results.append((n, "PASS" if ok else "FAIL", detail))
-def skip(n, detail): results.append((n, "SKIP", detail))
 
 # --- generated clips ---------------------------------------------------------
 
@@ -158,49 +156,39 @@ def generate_speech(root, espeak):
 
 # --- checks ------------------------------------------------------------------
 
-def check(binary, folder, origin):
-    clips = glob.glob(f"{folder}/*/*.wav")
-    with ThreadPoolExecutor(JOBS) as pool:
-        heard = dict(zip(clips, pool.map(lambda clip: run(binary, clip), clips)))
-
-    # known/*.wav -> transcript ~ sibling .txt
-    for wav in sorted(glob.glob(f"{folder}/known/*.wav")):
-        txt = wav[:-4] + ".txt"
-        name = f"{origin}/known/{os.path.basename(wav)}"
-        if not os.path.isfile(txt):
-            skip(name, "no expected .txt"); continue
-        segs, err = heard[wav]
-        if err: record(name, False, err); continue
+def judge(binary, wav, repeats):
+    """(status, detail) for one clip. Its folder says what is expected of it."""
+    kind, name = wav.split(os.sep)[-2:]
+    if kind not in ("known", "negative", "hard"):
+        return "FAIL", f"unknown group {kind!r}; use known, negative or hard"
+    counted = kind == "hard" and name == "start-stop.wav"
+    txt = wav[:-4] + ".txt"
+    if kind != "negative" and not counted and not os.path.isfile(txt):
+        return "SKIP", "no expected .txt"
+    segs, err = run(binary, wav)
+    if err: return "FAIL", err
+    n, got = speech_count(segs), speech_text(segs)
+    if kind == "negative":
+        ok, detail = n == 0, f"{n} speech segment(s) (must be 0)"
+    elif counted:
+        ok, detail = n >= 2, f"{n} segments across pauses (expect >=2)"
+    else:
         exp = open(txt).read().strip()
-        e = wer_rep(exp, speech_text(segs))
-        record(name, e <= WER_THRESHOLD, f"WER={e:.2f} got={speech_text(segs)!r}")
-
-    # negative/*.wav -> ZERO transcribed speech segments
-    for wav in sorted(glob.glob(f"{folder}/negative/*.wav")):
-        name = f"{origin}/negative/{os.path.basename(wav)}"
-        segs, err = heard[wav]
-        if err: record(name, False, err); continue
-        n = speech_count(segs)
-        record(name, n == 0, f"{n} speech segment(s) (must be 0)")
-
-    # hard cases
-    for wav, kind in [("trailing-off", "tail"), ("start-stop", "count"), ("over-noise", "tail")]:
-        path = f"{folder}/hard/{wav}.wav"
-        name = f"{origin}/hard/{wav}.wav"
-        if not os.path.isfile(path): continue
-        segs, err = heard[path]
-        if err: record(name, False, err); continue
-        if kind == "count":
-            c = speech_count(segs)
-            record(name, c >= 2, f"{c} segments across pauses (expect >=2)")
-        else:
-            txt = path[:-4] + ".txt"
-            if not os.path.isfile(txt): skip(name, "no expected .txt"); continue
-            exp = open(txt).read().strip()
-            got = speech_text(segs)
-            # tail test: the LAST few expected words must survive (no clipping)
+        if kind == "known":
+            e = (wer_rep if repeats else wer)(exp, got)
+            ok, detail = e <= WER_THRESHOLD, f"WER={e:.2f} got={got!r}"
+        else:  # the LAST few expected words must survive (no clipping)
             tail = " ".join(normalize(exp).split()[-4:])
-            record(name, tail and tail in normalize(got), f"tail={tail!r} got={got!r}")
+            ok, detail = bool(tail) and tail in normalize(got), f"tail={tail!r} got={got!r}"
+    return "PASS" if ok else "FAIL", detail
+
+def check(binary, folder, origin, repeats=False):
+    """Judge every clip in folder. Returns how many there were."""
+    clips = sorted(glob.glob(os.path.join(glob.escape(folder), "*", "*.wav")))
+    with ThreadPoolExecutor(JOBS) as pool:
+        for clip, (status, detail) in zip(clips, pool.map(lambda c: judge(binary, c, repeats), clips)):
+            results.append((f"{origin}/{'/'.join(clip.split(os.sep)[-2:])}", status, detail))
+    return len(clips)
 
 def main():
     binary = find_binary()
@@ -218,12 +206,12 @@ def main():
         generate_sounds(folder)
         espeak = shutil.which("espeak-ng")
         if espeak: generate_speech(folder, espeak)
-        else: skip("generated speech", "espeak-ng is not installed")
+        else: results.append(("generated speech", "SKIP", "espeak-ng is not installed"))
         check(binary, folder, "generated")
     local = os.environ.get("EVA_FIXTURES_DIR")
-    if not local: skip("local recordings", "EVA_FIXTURES_DIR is not set")
-    elif not glob.glob(f"{local}/*/*.wav"): record("local recordings", False, f"no clips in {local}/*/")
-    else: check(binary, local, "local")
+    if not local: results.append(("local recordings", "SKIP", "EVA_FIXTURES_DIR is not set"))
+    elif not check(binary, local, "local", repeats=True):
+        results.append(("local recordings", "FAIL", f"no clips in {os.path.join(local, '*')}"))
 
     # report
     print(f"{'CLIP':<34} RESULT  DETAIL")

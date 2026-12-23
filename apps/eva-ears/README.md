@@ -35,10 +35,13 @@ cargo build --release
 ```sh
 cargo test
 python3 -m unittest discover -s tests
-./verify.sh target/release/eva-ears
+EVA_MODELS_DIR=~/.local/share/eva-ears/models ./verify.sh target/release/eva-ears
 ```
 
-`verify.sh` needs the models and runs real clips through the binary. Most are
+The scripts and their tests need Python 3.11 or newer and the `requests` package.
+
+`verify.sh` runs real clips through the binary and needs the models. It looks for
+them in `models/` beside itself unless `EVA_MODELS_DIR` is set. Most are
 generated with `espeak-ng`; [`fixtures/README.md`](fixtures/README.md) lists them
 and says how to add your own recordings.
 
