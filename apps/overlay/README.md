@@ -7,7 +7,8 @@ While somebody speaks, a line of grey random letters grows: something is being s
 - A correction changes only the letters that differ. The words after them glide into place.
 - A cough, a hum or the voice of a video fades away.
 - At most three rows are visible. Older ones move out at the top.
-- A small line below says what is happening, and what can be said next.
+- A small line below says what is happening, and what can be said next. A step that waits for permission is shown in full.
+- For the first 50 sounds, a word beside it says what the sound means. The count begins anew with the program.
 
 The overlay only reads the [conversation events](../../core/events). It can influence nothing.
 
@@ -18,6 +19,7 @@ The overlay only reads the [conversation events](../../core/events). It can infl
 | File | What |
 |---|---|
 | `view.rs` | the events, the status line, when things come and go |
+| `status.rs` | what the status line and the names of the sounds say |
 | `line.rs`, `wrap.rs` | the pieces of speech and the place of every letter |
 | `matching.rs` | which letters survive a correction |
 | `unknown.rs` | the grey letters |
