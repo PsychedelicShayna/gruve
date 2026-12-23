@@ -216,6 +216,9 @@ impl Report {
                 slips.push(format!("{scenario}: not measured"));
                 continue;
             };
+            for cost in now.keys().filter(|c| !limit.contains_key(*c)) {
+                slips.push(format!("{scenario}: no limit for {}", wording(cost)));
+            }
             for (cost, &limit) in limit {
                 let Some(&now) = now.get(cost) else {
                     slips.push(format!("{scenario}: no {}", wording(cost)));
@@ -297,8 +300,11 @@ mod tests {
         let stall = stall.check(&path, None).unwrap().len();
         let slips = [report(1050.0, 50.0, 100), report(1070.0, 0.0, 100), report(1000.0, 70.0, 100), report(1000.0, 0.0, 101)]
             .map(|r| r.check(&path, None).unwrap().len());
+        fs::write(&path, r#"{"speech/page": {"characters": 100, "gaps_ms": 0}}"#).unwrap();
+        let unlimited = report(1000.0, 0.0, 100).check(&path, None).unwrap().len();
         fs::remove_file(&path).unwrap();
         assert_eq!(slips, [0, 1, 1, 1]);
+        assert_eq!(unlimited, 1, "a cost without a limit is not a pass");
         assert_eq!(stall, 1, "one late part is not averaged away");
     }
 }
