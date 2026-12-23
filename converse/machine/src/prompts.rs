@@ -229,6 +229,13 @@ impl Machine {
         // Stopping also ends other attempts that nobody has confirmed. What they answer now would
         // be about the stop. News that did not arrive with them goes alone.
         self.act(Effect::StopAgent);
+        for prompted in std::mem::take(&mut self.turn.prompts) {
+            self.clear_timer(Timer::Accept(prompted.prompt));
+            if !prompted.accepted && !prompted.news.is_empty() {
+                self.turn.unsent_news.splice(0..0, prompted.news);
+                self.turn.news_is_due = true;
+            }
+        }
         true
     }
 

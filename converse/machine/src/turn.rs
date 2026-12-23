@@ -71,6 +71,9 @@ pub(crate) struct Turn {
     silence: Silence,
     /// The failure of this turn has been heard.
     pub(crate) is_failure_heard: bool,
+    /// Prompts that were taken for done because the last turn ended. Their own result can still
+    /// say that somebody stopped them.
+    ended: Vec<PromptId>,
     /// What the assistant wrote at the end of its last turn.
     last_words: String,
     /// The event for which the assistant's program was last asked whether it lives, because of a
@@ -117,9 +120,6 @@ impl Machine {
         });
     }
 
-    // Starting the assistant
-
-    pub(crate) fn wake_agent(&mut self) {
     /// The person knows where things stand, so nobody has to remind the assistant. A reminder
     /// that is on its way has nothing left to say, so nobody waits for it either.
     pub(crate) fn note_answered(&mut self) {
@@ -137,6 +137,9 @@ impl Machine {
         }
     }
 
+    // Starting the assistant
+
+    pub(crate) fn wake_agent(&mut self) {
         self.row("T1");
         self.turn.agent = AgentState::Starting;
         self.act(Effect::StartAgent);
@@ -414,6 +417,10 @@ impl Machine {
     }
 
     pub(crate) fn prompt_done(&mut self, prompt: PromptId, error: Option<Problem>, aborted: bool) {
+        if aborted && self.turn.ended.contains(&prompt) {
+            // Whoever stopped it needs no reminder.
+            self.note_answered();
+        }
         let Some(prompted) = self.find_prompt(prompt) else {
             return;
         };
@@ -448,8 +455,10 @@ impl Machine {
     /// What the turn had from its beginning is over with it, even if nobody says so.
     fn finish_orders_of_turn(&mut self) {
         let mut finished = Vec::new();
+        self.turn.ended.clear();
         for prompted in &mut self.turn.prompts {
             if prompted.is_taken_in && !prompted.is_done {
+                self.turn.ended.push(prompted.prompt);
                 prompted.is_done = true;
                 finished.extend(prompted.order);
             }
