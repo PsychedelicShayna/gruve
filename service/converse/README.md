@@ -34,6 +34,8 @@ If the disk is full, orders go on and a notice says that they are not saved.
 
 The numbers of events and orders begin at 1, so every start needs an empty journal. This ends when the machine can restore itself.
 
+What the machine then does to restore itself has no event that asked for it, so it goes into the journal without a `cause`. A `worker.done` without a `cause` means that the worker was lost in the restart.
+
 ```sh
 cargo test
 ```
