@@ -409,7 +409,7 @@ class MainActivity : Activity() {
         if (next != Screen.INPUT) stopRepeat()
         if (next != Screen.INPUT) keyboardPanel.hideKeyboard()
         if (next == Screen.SETUP) fillSetupFields()
-        if (next == Screen.CLIPBOARD) refreshClipboardState()
+        if (next == Screen.CLIPBOARD) refreshClipboardState() else clipText = null
         applyImmersive()
         render()
     }
@@ -604,7 +604,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------- clipboard
 
     private fun refreshClipboardState() {
-        clipText = if (hasWindowFocus()) ClipboardActions.readClipboard(this) else null
+        clipText = if (screen == Screen.CLIPBOARD && hasWindowFocus()) ClipboardActions.readClipboard(this) else null
         renderClipboard()
     }
 
