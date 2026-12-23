@@ -34,12 +34,10 @@ use self::{
     speech_detector::{Heard, SpeechDetector},
 };
 use crate::{
-    aed::FireRedAed,
     cli::LiveArgs,
     config::{CaptureConfig, Config},
     signals::SignalsState,
     source::{self, Chunk, Source},
-    traits::{Aed, Label},
 };
 
 /// A microphone that delivers nothing for this long counts as lost.
@@ -313,19 +311,13 @@ impl Listener {
     }
 }
 
-/// Loads the models that turn speech into text. Sound without words gives an empty text.
+/// Sound without words gives an empty text. The classifier of the other mode is left out: it threw
+/// away a short "no", and let most coughs through that Parakeet takes for a word.
 fn load_recogniser(
     config: &Config,
 ) -> Result<impl FnMut(&[i16]) -> Result<String> + Send + 'static> {
-    let models_dir = config.resolve_models_dir();
-    let mut parakeet = Parakeet::start_loading(&models_dir, &config.asr)?;
-    let mut classifier = FireRedAed::new(&models_dir, &config.aed, &config.vad)?;
-    Ok(move |pcm: &[i16]| {
-        if classifier.classify(pcm)? != Label::Speech {
-            return Ok(String::new());
-        }
-        Ok(parakeet.transcribe(pcm)?.trim().to_string())
-    })
+    let mut parakeet = Parakeet::start_loading(&config.resolve_models_dir(), &config.asr)?;
+    Ok(move |pcm: &[i16]| Ok(parakeet.transcribe(pcm)?.trim().to_string()))
 }
 
 pub fn run(args: LiveArgs) -> Result<()> {
