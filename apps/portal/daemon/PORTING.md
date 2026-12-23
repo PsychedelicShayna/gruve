@@ -244,11 +244,43 @@ once the host has verified the desktop is safe. Holds can
 include an uncertain click or press, even on a busy response. Release
 only physical inputs known to be owned by the adapter,
 including any transient downs inside the adapter. Never replay actions.
-The library cannot recover from a killed process, panic abort or a hung
-adapter. A real desktop integration needs an independent owner that can
-observe worker loss and release held inputs before another session starts.
+In-process cleanup alone cannot handle a killed receiver. Use a separate
+owner for the physical sink. A hung or killed owner still needs host recovery.
 
 `input_probe` uses a synthetic sink and ephemeral IPv4 loopback. It accepts
 temporary certificate, key and test registry paths, then reads one test
 input token from a private pipe. Its output reports the port and logical
 release counts only. No platform input tools are invoked.
+
+### Independent input ownership
+
+For each approved OPEN, the host can create a fresh private
+`UnixStream::pair()`. Give one end to `input::guard::GuardClient::connect`
+in the receiver. The other end goes to `input::guard::serve` in a separate
+process that owns the real sink and survives receiver loss. Run the owner
+in an independent unit or scope, outside the receiver's group shutdown.
+A child killed alongside its parent cannot release anything. Drop unused
+descriptor copies in both processes. Keep the same allow-list on both ends.
+Never accept an external connection for this channel. It has no separate
+authentication and carries private text. The host creates, supervises and
+reaps processes. This library installs no signal handlers.
+
+Each operation uses the VPCT opcode and body with a one-byte local length
+(up to 64 bytes). No phone credential is sent. A single status byte confirms
+completion. The receiver waits up to two seconds for each acknowledgment.
+The owner's health check, dispatch and any cleanup together must finish
+well within that two-second budget. A receiver lost during dispatch may
+cause a reply error even if cleanup succeeded. Reconcile on every error.
+Idle checks renew the guard lease. A seven-second read timeout also bounds
+inactivity when another process accidentally keeps a descriptor open.
+The owner independently tracks uncertain holds before dispatch, including
+the original modifiers. CLOSE and dispatch failure are acknowledged only
+after cleanup. EOF, partial messages, malformed requests and timeout also
+trigger cleanup. A missing acknowledgement is never retried.
+
+The host must prevent overlapping owners across restarts, confirm the prior
+owner completed successfully and reconcile any uncertain state before
+allowing another session. This protects against loss of the receiver while
+the owner and desktop survive. It cannot repair a crashed or hung desktop
+adapter. The test uses a separate disposable receiver process and a fake
+sink. No desktop commands or real key events are needed.

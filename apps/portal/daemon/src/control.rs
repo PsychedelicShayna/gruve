@@ -106,7 +106,7 @@ fn fixed<const N: usize>(reader: &mut impl Read, len: usize) -> Result<[u8; N], 
     Ok(data)
 }
 
-fn read_body(reader: &mut impl Read, op: u8, len: usize) -> Result<Request, Status> {
+pub(crate) fn read_body(reader: &mut impl Read, op: u8, len: usize) -> Result<Request, Status> {
     use Status::{Malformed, TooLarge, Unsupported};
 
     Ok(match op {
