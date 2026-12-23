@@ -219,13 +219,15 @@ impl Machine {
     }
 
     /// Makes sure that the assistant never works on the order. One that is on its way can only be
-    /// taken back by stopping the assistant, so that is only done while it has nothing else.
+    /// taken back by stopping the assistant, so that is only done while nobody waits for
+    /// anything else from it.
     pub(crate) fn take_back(&mut self, utt: UttId) -> bool {
         let is_its_own = |prompted: &Prompted| prompted.order == Some(utt);
         if !self.turn.prompts.iter().any(is_its_own) {
             return true;
         }
-        if self.turn.is_open() || !self.turn.prompts.iter().all(is_its_own) {
+        let is_in_the_way = |prompted: &Prompted| !is_its_own(prompted) && prompted.is_awaited();
+        if self.turn.is_open() || self.turn.prompts.iter().any(is_in_the_way) {
             return false;
         }
 
