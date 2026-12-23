@@ -101,12 +101,14 @@ impl Machine {
 
     pub(crate) fn open_fresh_conversation(&mut self) {
         self.turn.fresh = Fresh::Opening;
+        self.turn.fresh_seq = Some(self.seq);
         self.act(Effect::NewSession);
         self.start_timer(Timer::NewSession, self.limits.new_session);
     }
 
     pub(crate) fn fresh_conversation_done(&mut self, ok: bool) {
-        if self.turn.fresh != Fresh::Opening {
+        // An answer about an earlier attempt says nothing about this one.
+        if self.turn.fresh != Fresh::Opening || self.cause != self.turn.fresh_seq {
             return;
         }
         if !ok {

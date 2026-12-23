@@ -249,8 +249,7 @@ impl Machine {
         let Some(worker) = self.find_worker(id) else {
             return;
         };
-        let newest_job = worker.jobs.last().copied();
-        let Some(finished) = cause.or(newest_job).filter(|job| worker.jobs.contains(job)) else {
+        let Some(finished) = cause.filter(|job| worker.jobs.contains(job)) else {
             return;
         };
 

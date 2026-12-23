@@ -58,6 +58,8 @@ pub(crate) struct Turn {
     /// Opening a fresh conversation has failed once.
     pub(crate) fresh_failed: bool,
     pub(crate) prompts: Vec<Prompted>,
+    /// The event for which it was last asked to open.
+    pub(crate) fresh_seq: Option<u64>,
     pub(crate) order: Option<CurrentOrder>,
 
     /// News the assistant is woken for.
