@@ -99,6 +99,14 @@ fn a_broken_cue_keeps_its_old_sound_and_is_mentioned_once() {
 }
 
 #[test]
+fn an_assistant_cue_may_last_longer_than_an_engine_cue() {
+    let entry = "voice = \"bell\"\nnotes = \"D4:2500\"\npeak_dbtp = -25";
+    let pack = load_cues(&format!("[cue.\"say.yes\"]\n{entry}"));
+    assert_eq!(pack.complaints(), [] as [&str; 0]);
+    assert_eq!(pack.sound(Cue::Say(State::Yes)).len(), 120_000);
+}
+
+#[test]
 fn an_unknown_cue_is_mentioned() {
     let pack = load_cues("[cue.\"engine.sneeze\"]\nsilent = true");
     assert_eq!(pack.complaints().len(), 1);
@@ -141,13 +149,15 @@ fn a_pack_can_extend_another_folder() {
     );
     write_pack(&packs.path().join("below"), &below);
     let above = format!(
-        "{HEADER}extends = \"../below\"\n{}",
-        cue("engine.sent", 200)
+        "{HEADER}extends = \"../below\"\n{}{}",
+        cue("engine.sent", 200),
+        cue("engine.kept", 0)
     );
     write_pack(&packs.path().join("above"), &above);
 
     let pack = Pack::load(&packs.path().join("above")).unwrap();
-    assert_eq!(pack.complaints(), [] as [&str; 0]);
+    assert_eq!(pack.complaints().len(), 1);
+    assert!(pack.complaints()[0].contains("engine.kept"));
     assert_eq!(pack.sound(Cue::Sent).len(), 9600);
     assert_eq!(pack.sound(Cue::Kept).len(), 4800);
     assert_eq!(pack.sound(Cue::Closed), Pack::built_in().sound(Cue::Closed));

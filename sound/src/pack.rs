@@ -19,7 +19,7 @@ use crate::score::{Part, parse_score};
 use crate::voice::{Voice, render_score};
 
 const BUILT_IN: &str = include_str!("../packs/default/pack.toml");
-/// Below this range, a sound could not be heard and nobody would notice an error.
+/// Quieter, and nobody would notice an error. Louder, and other sound has no room beside it.
 const PEAK_RANGE_DBTP: RangeInclusive<f64> = -60.0..=-2.0;
 
 #[derive(Deserialize)]
@@ -27,6 +27,7 @@ const PEAK_RANGE_DBTP: RangeInclusive<f64> = -60.0..=-2.0;
 struct PackFile {
     format: u32,
     name: String,
+    // A pack may state these two. Only the test that guards this repository reads them.
     #[serde(default, rename = "license")]
     _license: Option<String>,
     #[serde(default, rename = "publishable")]
@@ -71,7 +72,7 @@ impl Pack {
         nothing.covered_by(file, Path::new(""))
     }
 
-    /// Fails only if there is no readable `pack.toml`. See [`Pack::complaints`] for the rest.
+    /// Fails only if there is no usable `pack.toml`. See [`Pack::complaints`] for the rest.
     pub fn load(folder: &Path) -> Result<Pack> {
         load_unless_seen(folder, &mut Vec::new())
     }
@@ -98,13 +99,15 @@ impl Pack {
         };
 
         // A pack that extends another is expected to leave cues out.
-        let missing: Vec<&str> = Cue::ALL
-            .iter()
-            .map(|cue| cue.name())
-            .filter(|name| file.extends.is_none() && !file.cue.contains_key(*name))
-            .collect();
-        if !missing.is_empty() {
-            self.complain(&file.name, format!("no sound for {}", missing.join(", ")));
+        if file.extends.is_none() {
+            let missing: Vec<&str> = Cue::ALL
+                .iter()
+                .map(|cue| cue.name())
+                .filter(|name| !file.cue.contains_key(*name))
+                .collect();
+            if !missing.is_empty() {
+                self.complain(&file.name, format!("no sound for {}", missing.join(", ")));
+            }
         }
 
         for (cue_name, entry) in file.cue {
@@ -146,7 +149,10 @@ fn longest_seconds(cue: Cue) -> u32 {
 }
 
 fn is_error(cue: Cue) -> bool {
-    cue.name().starts_with("error.")
+    matches!(
+        cue,
+        Cue::ErrorTranscribe | Cue::ErrorSend | Cue::ErrorAction | Cue::ErrorEngine
+    )
 }
 
 fn render_notes(cue: Cue, voice: Voice, notes: &str, peak_dbtp: f64) -> Result<Vec<f32>> {
@@ -159,7 +165,7 @@ fn render_notes(cue: Cue, voice: Voice, notes: &str, peak_dbtp: f64) -> Result<V
     );
     ensure!(
         PEAK_RANGE_DBTP.contains(&peak_dbtp),
-        "peak_dbtp must be between -60 and -2"
+        "peak_dbtp must lie in {PEAK_RANGE_DBTP:?}"
     );
 
     let mut samples = render_score(voice, &score);
@@ -222,7 +228,7 @@ fn render_file(cue: Cue, file: &str, trim_db: f64, root: &Path) -> Result<Vec<f3
     let peak = true_peak(&samples);
     ensure!(
         PEAK_RANGE_DBTP.contains(&peak),
-        "{file} peaks at {peak:.1} dBTP; choose trim_db so that it is between -60 and -2"
+        "{file} peaks at {peak:.1} dBTP; choose trim_db so that it lies in {PEAK_RANGE_DBTP:?}"
     );
     Ok(samples)
 }
