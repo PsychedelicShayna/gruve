@@ -9,9 +9,10 @@ use crate::Token;
 use file::{Snapshot, Verifiers};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Condvar, Mutex,
+    Arc, Condvar, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
@@ -55,7 +56,7 @@ pub enum Scope {
 struct Generation {
     id: Option<String>,
     valid: AtomicBool,
-    wait: Mutex<()>,
+    wait: Mutex<Vec<Weak<TcpStream>>>,
     revoked: Condvar,
 }
 
@@ -69,7 +70,7 @@ impl Permit {
         Self(Arc::new(Generation {
             id,
             valid: AtomicBool::new(true),
-            wait: Mutex::new(()),
+            wait: Mutex::default(),
             revoked: Condvar::new(),
         }))
     }
@@ -98,9 +99,24 @@ impl Permit {
         self.0.id.as_deref()
     }
 
+    // Keep only weak handles. Aborted sessions cannot keep an fd alive
+    // or accidentally close a new connection reusing its descriptor.
+    pub(crate) fn interrupt_on_revoke(&self, socket: &Arc<TcpStream>) -> bool {
+        let mut handles = self.0.wait.lock().unwrap();
+        if !self.is_valid() {
+            return false;
+        }
+        handles.retain(|h| h.strong_count() != 0);
+        handles.push(Arc::downgrade(socket));
+        true
+    }
+
     fn revoke(&self) {
-        let _guard = self.0.wait.lock().unwrap();
+        let mut handles = self.0.wait.lock().unwrap();
         self.0.valid.store(false, Ordering::Release);
+        for socket in handles.drain(..).filter_map(|h| h.upgrade()) {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
         self.0.revoked.notify_all();
     }
 }

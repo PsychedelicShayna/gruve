@@ -189,3 +189,5 @@ pub use pairing::{Credentials, Offer, Outcome};
 
 #[cfg(test)]
 mod tests;
+
+pub mod input;

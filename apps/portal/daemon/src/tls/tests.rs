@@ -327,3 +327,5 @@ fn deadline_applies_to_every_fragment_even_with_buffered_data() {
     );
     assert_eq!(io.write(b"x").unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
+
+mod input_connection;
