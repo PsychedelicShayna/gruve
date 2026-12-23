@@ -141,7 +141,15 @@ impl Folders {
                 order.stage = *stage;
                 order.rest = None;
             }
-            Event::UttRest { rest, .. } => order.rest = Some(*rest),
+            Event::UttRest { rest, .. } => {
+                order.rest = Some(*rest);
+                if let Some(recording) = &mut folder.recording {
+                    recording.write_down()?;
+                }
+                // It can rest for days, so close its files. They open again when needed.
+                folder.recording = None;
+                folder.heard = None;
+            }
             Event::TextWhole { text, .. } => order.whole = Some(text.clone()),
             Event::Shaped { text, .. } => order.cleaned = Some(text.clone()),
             _ => {}
