@@ -16,7 +16,7 @@ Run `gruve daemon` in a terminal or as a service. It starts **idle** and never r
 
 Settings, recordings and models still live in folders called `bnuuy-stt`, the name dictation had before it became part of GRUVE. That is temporary: running installations depend on it.
 
-`gruve status` shows the current state once, `gruve subscribe` every change. In it, `connected` describes the engine's speech connection, not whether a status bar is attached. The status bar indicator is described in `apps/bar/`. The control socket also accepts `{"command":"engines"}` for the ordered list of engines and the current one, and `{"command":"engine-cycle","step":1}` or step `-1` to change it.
+`gruve status` shows the current state once, `gruve subscribe` every change. In it, `connected` describes the engine's speech connection, not whether a status bar is attached. [`apps/bar/i3blocks.conf`](../apps/bar/i3blocks.conf) sets up the status bar and explains its clicks. The control socket also accepts `{"command":"engines"}` for the ordered list of engines and the current one, and `{"command":"engine-cycle","step":1}` or step `-1` to change it.
 
 ## Activation and selection
 

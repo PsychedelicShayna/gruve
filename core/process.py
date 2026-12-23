@@ -21,7 +21,7 @@ def argv(value):
 
 
 async def run(command, text, timeout=60, cwd=None):
-    import asyncio  # Not above: it takes 30 ms to load, and every key press starts a command that needs none of it.
+    import asyncio  # Not above: loading it takes about 20 ms, and every key press starts a command that needs none of it.
     proc = await asyncio.create_subprocess_exec(*argv(command), stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True, cwd=cwd)
     try:
