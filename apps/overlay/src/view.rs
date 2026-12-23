@@ -227,10 +227,12 @@ impl View {
         })
     }
 
-    /// Begins a line with what was heard since the audio sample `from`.
+    /// Begins a line with what was heard since the audio sample `from`. A piece that still goes
+    /// on moves along, even if it was in the line before.
     fn begin_line(&mut self, from: u64, now: u64) {
         let newest = self.line.newest().max(self.unclaimed.newest());
         self.left_behind = self.left_behind.max(newest);
+        self.unclaimed.append(self.line.take_open(), now);
 
         let line = self.unclaimed.take_since(from, now);
         let before = std::mem::replace(&mut self.line, line);
@@ -355,10 +357,7 @@ impl View {
 
         self.dictating = active;
         if active {
-            // Only a piece that still goes on belongs to the dictation, also when an utterance
-            // has taken it already.
-            let open = self.line.take_open();
-            self.unclaimed.append(open, now);
+            // Only a piece that still goes on belongs to the dictation.
             self.begin_line(u64::MAX, now);
             self.utt = None;
             self.stage = None;
