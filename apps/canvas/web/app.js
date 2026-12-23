@@ -274,8 +274,12 @@ function look() {
 
 voice.start({ began: () => talk.wake(), hushed: () => talk.hushed(), blocked: () => notice('Press any key to hear the voice.', 7000) });
 
-/** Other words are about what is in view now, and not about what was pointed at then. */
-function edited() {
+/**
+ * The person has changed the words to `text`. As long as those that came back stand in it as they were, they keep their
+ * meaning. Other words are about what is in view now, and not about what was pointed at then.
+ */
+function edited(text) {
+  if (returned.isIn(text)) return;
   if (returned.any) unpoint();
   returned.forget();
   wake();
@@ -333,7 +337,7 @@ addEventListener('keydown', event => {
     const step = event.shiftKey ? surfaces.length - 1 : 1;
     const at = surfaces.findIndex(s => s.id === shown[0]);
     // Words that came back are about what was in view, together with what they pointed at.
-    if (send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] })) edited();
+    if (send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] })) edited('');
   }
 });
 

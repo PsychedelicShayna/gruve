@@ -185,16 +185,11 @@ test('Escape first stops the voice, also when it is only on its way or its words
   expect(voice.busy).toBe(true);
 });
 
-test('whoever changes the words hears of it, and whoever only moves in them or adds to them does not', () => {
+test('whoever changes the words is heard, and whoever only moves in them is not', () => {
   const before = edits;
   words.tell('keydown', { key: 'ArrowLeft' });
   expect(edits).toBe(before);
   type('x');
-  type('y');
-  expect(edits).toBe(before);
-  words.tell('beforeinput');
-  words.value = 'x';
-  words.tell('input', { inputType: 'deleteContentBackward', data: null });
   expect(edits).toBe(before + 1);
   words.tell('keydown', { key: 'Escape' });
   expect([edits, words.value]).toEqual([before + 2, '']);
