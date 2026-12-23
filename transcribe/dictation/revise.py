@@ -3,6 +3,7 @@ import asyncio
 from difflib import SequenceMatcher
 import json
 from pathlib import Path
+import re
 import sys
 
 JUDGE = Path(__file__).resolve().parents[2] / "converse/judge/target/release/gruve-joins"
@@ -72,21 +73,28 @@ def candidates(words):
             yield i, plain, plain.casefold()
 
 
-def spelling(words):
+def spelling(words, truncated):
     """Read explicitly introduced letters like 'spelled A N N E'."""
     for i, word in enumerate(words):
-        if word.casefold().rstrip(":,") not in {"spells", "spelled", "spelling"}:
+        if word.casefold().rstrip(":,") not in {"spells", "spelled", "spelt", "spelling"}:
             continue
         letters = []
-        for item in words[i + 1:]:
+        for j, item in enumerate(words[i + 1:], i + 1):
             token = item.rstrip(ENDINGS)
-            parts = token.split("-")
+            parts = re.split(r"[-.,]", token)
             if all(len(c) == 1 and c.isalpha() for c in parts):
+                if letters and letters[0].isupper() and token.islower():
+                    break
+                if token == "I" and len(letters) >= 3 and j + 1 < len(words) and len(words[j + 1]) > 2:
+                    break
                 letters.extend(parts)
-                if token != item:
+                if item.endswith(("!", "?")):
                     break
             elif letters or token.casefold() not in {"his", "her", "name", "it", "is"}:
                 break
+        else:
+            if truncated:
+                return None
         if 3 <= len(letters) <= 20:
             return "".join(letters).casefold()
     return None
@@ -98,17 +106,17 @@ def readings(words, i, term):
     if i + 1 >= len(words) or len(term) > 5 or not words[i].isalpha():
         return
     tail = words[i + 1].rstrip(ENDINGS)
-    if 2 <= len(tail) <= 8 and tail.isalpha() and not quantity(tail):
+    if 3 <= len(tail) <= 8 and tail.isalpha() and not quantity(tail) and tail.casefold() not in COMMON:
         yield term + tail.casefold(), 2
 
 
-def alternative_word(left, right):
+def alternative_word(left, right, *, truncated=False):
     """Propose only a word heard or explicitly spelled in the later excerpt."""
     best = None
-    spelled = spelling(right)
+    spelled = spelling(right, truncated)
     later = list(candidates(right))
     if spelled and not quantity(spelled):
-        later.append((None, spelled.title(), spelled))
+        later.append((None, spelled, spelled))
     for i, original, term in candidates(left):
         # Do not expand one half of a split word while leaving the other
         # half in place, even when punctuation prevents a combined edit.
@@ -118,13 +126,15 @@ def alternative_word(left, right):
             for j, replacement, other in later:
                 if term == other or term + "s" == other or other + "s" == term:
                     continue
-                if size == 1 and other in (preceding + term, term + following):
-                    continue
-                if size == 2 and (not replacement[0].isupper() or piece[0] != other[0]
-                                  or piece[-1] != other[-1] or abs(len(piece) - len(other)) > 1):
+                if size == 1 and len(other) > len(term):
+                    if other.startswith(term) and len(following) >= 2 and other.endswith(following[-2:]):
+                        continue
+                    if other.endswith(term) and preceding and other.startswith(preceding[0]):
+                        continue
+                if size == 2 and (piece != other or not replacement[0].isupper()):
                     continue
                 similarity = SequenceMatcher(None, piece, other).ratio()
-                if similarity < (0.80 if size == 2 else 0.60):
+                if similarity < 0.60:
                     continue
                 # Prefer an explicit spelling, then a name within a sentence.
                 rank = similarity + (0.35 if spelled == other else 0)
@@ -137,10 +147,15 @@ def alternative_word(left, right):
     _, i, j, size, original, replacement = best
     if original[0].isupper():
         replacement = replacement[0].upper() + replacement[1:]
-    elif (j is not None and len(replacement) > 3 and replacement.istitle()
-          and (j == 0 or right[j - 1].endswith((".", "!", "?")))
-          and (i == 0 or left[i - 1].casefold() not in {"at", "to", "in", "from", "near"})):
-        replacement = replacement.lower()
+    elif j is not None and replacement.istitle() and replacement.casefold() != spelled:
+        onset = j == 0 or right[j - 1].endswith((".", "!", "?"))
+        previous = left[i - 1].casefold() if i else ""
+        destination = (previous == "to" and i >= 2 and left[i - 2].casefold() in
+                       {"way", "flight", "train", "trip", "drove", "flying", "going", "travel"})
+        location = (destination or previous in {"at", "in", "from", "near"}
+                    or [word.casefold() for word in right[j + 1:j + 3]] == ["is", "in"])
+        if onset and not location and replacement not in {"Git", "Python", "Docker"}:
+            replacement = replacement.lower()
     final = left[i + size - 1]
     return left[:i] + [replacement + final[len(final.rstrip(ENDINGS)):]] + left[i + size:]
 
@@ -182,13 +197,14 @@ class Decisions:
     async def review(self, right):
         left = right - 1
         earlier, later = self.draft.parts[left], self.draft.parts[right]
-        before, after = earlier.split(), later.split()[:24]
+        before, following = earlier.split(), later.split()
+        after = following[:24]
         a = before[-24:]
         if not a or not after or any(len(word) > 128 for word in a + after):
             return
         unmatched = self.draft.cuts.get(right) == (len(self.draft.raw[left]), 0)
         join = alternative_join(a, after) if unmatched else None
-        correction = alternative_word(a, after)
+        correction = alternative_word(a, after, truncated=len(following) > 24)
         if join is None and correction is None:
             return
         pair = {"earlier": " ".join(a), "later": " ".join(after),

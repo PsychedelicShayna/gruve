@@ -232,3 +232,27 @@ class Revisions(unittest.IsolatedAsyncioTestCase):
             ("Ask Mark.", "M A R C."),
         ]:
             self.assertIsNone(alternative_word(left.split(), right.split()))
+
+    async def test_proposals_preserve_grammar_and_use_evidence_for_capitals(self):
+        from .revise import alternative_word
+        for earlier, later, expected in [
+            ("Meet Alan in Paris.", "Alain spells it A L A I N.", "Meet Alain in Paris."),
+            ("On the way to cans.", "Cannes hosts a festival.", "On the way to Cannes."),
+            ("I want to right a letter.", "Write it by hand.", "I want to write a letter."),
+            ("The son was setting.", "Sun sets at nine today.", "The sun was setting."),
+            ("We need to site the paper.", "That is spelled C I T E.", "We need to cite the paper."),
+            ("Ask mark.", "Marc spells it M A R C.", "Ask Marc."),
+            ("Call Mark.", "He spelt it M, A, R, C.", "Call Marc."),
+            ("Call Mark.", "He spells it M.A.R.C.", "Call Marc."),
+            ("Call Mark.", "He spells it M A R C I think.", "Call Marc."),
+        ]:
+            with self.subTest(earlier=earlier, later=later):
+                self.assertEqual(alternative_word(earlier.split(), later.split()), expected.split())
+        self.assertIsNone(alternative_word("Ask if Dan is coming.".split(), "Denis said yes.".split()))
+
+    async def test_no_partial_spelling_when_excerpt_ends_mid_name(self):
+        decision, _ = draft("Ask Allie.", "well " * 20 + "spelled A L I C E.")
+        decision.ask = AsyncMock(return_value=[0, 1, 1])
+        await decision.review(2)
+        decision.ask.assert_not_called()
+        self.assertEqual(decision.draft.parts[1], "Ask Allie.")
