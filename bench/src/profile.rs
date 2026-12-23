@@ -29,8 +29,10 @@ impl Profile {
     }
 }
 
-/// The budget holds for this many samples: another number ends recognition at other moments.
-pub const SAMPLES: usize = 6;
+/// The budget holds for these two: another number of samples ends recognition at other moments,
+/// and another number of lanes changes how many dictations come first after a start.
+pub const SAMPLES: usize = 12;
+pub const LANES: usize = 6;
 
 pub const UPLINK_MBIT: u32 = 40;
 

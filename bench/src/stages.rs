@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use crate::stand_in::Log;
+use crate::stand_in::{Connection, Log};
 
 /// Where a moment of waiting goes. When several things happen at once the first in this order
 /// takes it: recognition cannot be hurried, so time that overlaps it was not lost to anything else.
@@ -44,13 +44,18 @@ impl Stage {
 
 type Span = (Stage, Instant, Instant);
 
+/// When the client began to connect. `accept` returns after a trip and a half: SYN, SYN-ACK, ACK.
+pub fn opened(connection: &Connection, rtt: Duration) -> Instant {
+    connection.accepted - rtt - rtt / 2
+}
+
 /// The stand-in only sees arrivals. One way takes half a round trip, so the client's side of each
-/// event is that much earlier or later. `accept` returns after a trip and a half: SYN, SYN-ACK, ACK.
+/// event is that much earlier or later.
 fn spans(log: &Log, rtt: Duration) -> Vec<Span> {
     let half = rtt / 2;
     let mut spans = Vec::new();
     for c in &log.connections {
-        spans.push((Stage::Connecting, c.accepted - rtt - half, c.secured.unwrap_or(c.accepted) - half));
+        spans.push((Stage::Connecting, opened(c, rtt), c.secured.unwrap_or(c.accepted) - half));
     }
     for r in &log.requests {
         if r.audio {
@@ -86,7 +91,7 @@ pub fn split(stop: Instant, closed: Instant, end: Instant, log: &Log, rtt: Durat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stand_in::{Connection, Job, Request};
+    use crate::stand_in::{Job, Request};
 
     fn request(at: impl Fn(u64) -> Instant, times: [u64; 3], audio: bool) -> Request {
         Request { first_byte: at(times[0]), body_end: at(times[1]), replied: at(times[2]), bytes: 0, audio }

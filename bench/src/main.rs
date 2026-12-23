@@ -22,7 +22,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 const USAGE: &str = "usage:
   gruve-bench dictation --variant NAME=ENGINES_STT_DIR [--variant ...] --silero MODEL --out RESULT.json
-                        [--python PYTHON] [--clips DIR] [--samples 6] [--lanes 3] [--only SCENARIO]
+                        [--python PYTHON] [--clips DIR] [--samples 12] [--lanes 6] [--only SCENARIO]
   gruve-bench show RESULT.json
   gruve-bench check RESULT.json --budget BUDGET.json [--variant NAME]
   gruve-bench tighten RESULT.json --budget BUDGET.json [--variant NAME]";
@@ -69,7 +69,7 @@ fn dictation(args: impl Iterator<Item = String>) -> Result<ExitCode> {
         return Err(format!("--variant is required\n{USAGE}").into());
     }
     let samples: usize = options.one("samples").map_or(Ok(profile::SAMPLES), str::parse)?;
-    let lanes: usize = options.one("lanes").unwrap_or("3").parse()?;
+    let lanes: usize = options.one("lanes").map_or(Ok(profile::LANES), str::parse)?;
     if samples == 0 || lanes == 0 {
         return Err("--samples and --lanes must be at least 1".into());
     }
@@ -80,6 +80,7 @@ fn dictation(args: impl Iterator<Item = String>) -> Result<ExitCode> {
         // Engines run from their own directory. Links stay, because a virtual environment is found by them.
         python = std::path::absolute(python)?;
     }
+    let out = options.one("out")?;
     let only: Vec<&str> = options.all("only").collect();
 
     let mut running = Vec::new();
@@ -114,7 +115,7 @@ fn dictation(args: impl Iterator<Item = String>) -> Result<ExitCode> {
     }
     results.sort_by(|a, b| (&a.scenario, &a.variant, a.index).cmp(&(&b.scenario, &b.variant, b.index)));
     let report = Report { machine: report::machine(&python), uplink_mbit: profile::UPLINK_MBIT, samples: results };
-    fs::write(options.one("out")?, serde_json::to_string_pretty(&report)? + "\n")?;
+    fs::write(out, serde_json::to_string_pretty(&report)? + "\n")?;
     print!("{}", report.table());
     Ok(ExitCode::SUCCESS)
 }

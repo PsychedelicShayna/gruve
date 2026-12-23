@@ -108,7 +108,7 @@ impl Lane {
                     stop_to_text_ms: ms(d.stop_pressed, d.delivered),
                     stages: stages::split(d.stop_pressed, d.mic_closed, d.delivered, &log, rtt),
                     connections_after_stop: log.connections.iter()
-                        .filter(|c| c.accepted > d.stop_pressed && c.accepted < d.delivered).count(),
+                        .filter(|c| stages::opened(c, rtt) > d.stop_pressed && c.accepted < d.delivered).count(),
                     requests_after_stop: log.requests.iter().filter(waited).count(),
                     bytes_sent: log.requests.iter().map(|r| r.bytes).sum(),
                 });

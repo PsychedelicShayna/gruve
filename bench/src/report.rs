@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::lane::Sample;
-use crate::profile::SAMPLES;
+use crate::profile::{LANES, SAMPLES};
 use crate::stages::Stage;
 
 /// Stand-in delays dominate, so the budget holds across machines to within this much.
@@ -50,9 +50,9 @@ fn mean(values: &[f64]) -> (f64, f64) {
     if values.len() < 2 {
         return (mean, f64::NAN);
     }
-    // Student's t for 1..=10 degrees of freedom; close enough to the normal value beyond that.
-    const T: [f64; 10] = [12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23];
-    let t = T.get(values.len() - 2).copied().unwrap_or(2.0);
+    // Student's t for 1..=11 degrees of freedom, and a value close enough beyond that.
+    const T: [f64; 11] = [12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.20];
+    let t = T.get(values.len() - 2).copied().unwrap_or(2.1);
     let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0);
     (mean, t * (variance / n).sqrt())
 }
@@ -129,8 +129,10 @@ impl Report {
             if variant.is_some_and(|v| v != name) {
                 continue;
             }
-            if group.len() != SAMPLES {
-                return Err(format!("{scenario}: {} samples; the budget holds for {SAMPLES}", group.len()).into());
+            let mut indices: Vec<_> = group.iter().map(|s| s.index).collect();
+            indices.sort();
+            if !indices.into_iter().eq(0..SAMPLES) || group.iter().filter(|s| s.cold).count() != LANES {
+                return Err(format!("{scenario}: the budget needs {SAMPLES} samples from {LANES} lanes").into());
             }
             let limit = Limit {
                 overhead_ms: average(&group, Sample::overhead_ms).0.round(),
@@ -169,6 +171,9 @@ impl Report {
                 slips.push(format!("{scenario}: {} bytes sent; the budget is {}", now.bytes_sent, limit.bytes_sent));
             }
         }
+        for scenario in actual.keys().filter(|s| !budget.contains_key(*s)) {
+            slips.push(format!("{scenario}: not in the budget"));
+        }
         Ok(slips)
     }
 
@@ -193,11 +198,11 @@ mod tests {
     fn report(overhead: f64, connections: usize, bytes: usize) -> Report {
         let stages = Stage::ALL.iter().map(|s| (s.name().to_owned(), if *s == Stage::Recognising { 500.0 } else { 0.0 }));
         let sample = Sample {
-            scenario: "soniox/short".into(), variant: "head".into(), index: 0, cold: true, audio_ms: 4000.0,
+            scenario: "soniox/short".into(), variant: "head".into(), index: 0, cold: true,
             start_to_mic_ms: 100.0, stop_to_text_ms: 500.0 + overhead, stages: stages.collect(),
             connections_after_stop: connections, requests_after_stop: 4, bytes_sent: bytes,
         };
-        Report { machine: BTreeMap::new(), uplink_mbit: 40, samples: vec![sample; SAMPLES] }
+        Report { machine: BTreeMap::new(), uplink_mbit: 40, samples: (0..SAMPLES).map(|index| Sample { index, cold: index < LANES, ..sample.clone() }).collect() }
     }
 
     #[test]
@@ -216,7 +221,7 @@ mod tests {
         let short = short.check(&path, None);
         fs::remove_file(&path).unwrap();
         assert_eq!(counts, [0, 1, 1, 1]);
-        assert_eq!(missing, 1, "a scenario that was not measured is not a pass");
+        assert_eq!(missing, 2, "a scenario without a measurement or without a limit is not a pass");
         assert!(short.is_err(), "fewer samples end recognition at other moments");
     }
 }
