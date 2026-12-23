@@ -1,11 +1,16 @@
 //! How NeoPi is started.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use tokio::process::Command;
 
 use crate::Conversation;
+
+/// Settings for this process alone, which come before the person's own. By default NeoPi repeats a
+/// request ten times. While the connection is lost, that takes minutes in which the person hears
+/// nothing.
+pub(crate) const SETTINGS: &str = "retry:\n  maxRetries: 2\n";
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -22,7 +27,8 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub(crate) fn command(&self) -> anyhow::Result<Command> {
+    /// `settings` is a file with [`SETTINGS`].
+    pub(crate) fn command(&self, settings: &Path) -> anyhow::Result<Command> {
         let mut command = Command::new(&self.program);
         command.args(["--mode", "rpc", "--exit-with-parent"]);
 
@@ -31,6 +37,7 @@ impl Launch {
         command.args(["--no-tools", "--approval-mode", "yolo"]);
         command.args(["--no-title", "--no-lsp", "--no-mcp", "--no-extensions"]);
         command.args(["--no-skills", "--no-rules", "--no-context-files"]);
+        command.arg("--config").arg(settings);
 
         match &self.conversation {
             None => {

@@ -2,16 +2,18 @@
 //! per line. The protocol is described in NeoPi's `docs/rpc.md`.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::pin::Pin;
 
 use anyhow::{Context, anyhow, bail, ensure};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::time::Instant;
 
-use crate::Launch;
 use crate::frames::Frames;
+use crate::launch::{Launch, SETTINGS};
 use crate::stderr::LastWords;
 
 struct Process {
@@ -19,6 +21,8 @@ struct Process {
     /// Kills the process when dropped, so that the next one can have its session at once.
     /// The newest message may then be missing from the session.
     _child: Child,
+    /// NeoPi watches the settings in it for as long as it runs.
+    _settings: TempDir,
 }
 
 /// The names in a list of tools, for comparing and for reading.
@@ -45,8 +49,12 @@ impl NeoPi {
             "there is no folder {}",
             launch.working_folder.display()
         );
+        let settings = tempfile::tempdir().context("making room for the settings")?;
+        let settings_file = settings.path().join("settings.yml");
+        fs::write(&settings_file, SETTINGS).context("writing the settings")?;
+
         let mut child = launch
-            .command()?
+            .command(&settings_file)?
             .spawn()
             .with_context(|| format!("starting {}", launch.program.display()))?;
         let output = child.stdout.take().context("no output")?;
@@ -57,6 +65,7 @@ impl NeoPi {
         neopi.process = Some(Process {
             last_words: LastWords::listen(errors),
             _child: child,
+            _settings: settings,
         });
         Ok(neopi)
     }
