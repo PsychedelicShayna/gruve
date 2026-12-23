@@ -111,24 +111,26 @@ impl Turn {
         })
     }
 
-    /// The order that work and questions of this moment surely belong to: the turn began with it,
-    /// and knows no other. One that still waits makes everything uncertain.
+    /// The order that work and questions of this moment surely belong to: the turn began with it
+    /// alone, and knows no other. News it began with can be about an earlier order.
     pub(crate) fn find_certain_order(&self) -> Option<UttId> {
-        let mut orders = self
+        let mut known = self
             .prompts
             .iter()
             .filter(|prompted| prompted.accepted && (prompted.is_taken_in || !prompted.is_done))
-            .filter(|prompted| prompted.order.is_some());
-        match (orders.next(), orders.next()) {
+            .filter(|prompted| prompted.order.is_some() || prompted.is_taken_in);
+        match (known.next(), known.next()) {
             (Some(only), None) if only.is_taken_in => only.order,
             _ => None,
         }
     }
 
+    /// Whether the turn knows an order. One that is not accepted has not reached it.
     pub(crate) fn has_an_order(&self) -> bool {
         self.prompts
             .iter()
-            .any(|prompted| prompted.order.is_some() && (prompted.is_taken_in || !prompted.is_done))
+            .filter(|prompted| prompted.accepted && (prompted.is_taken_in || !prompted.is_done))
+            .any(|prompted| prompted.order.is_some())
     }
 
     /// Takes back news that is over, unless the assistant has it already.
