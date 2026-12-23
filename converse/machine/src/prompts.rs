@@ -376,7 +376,8 @@ impl Machine {
         }
     }
 
-    /// Whether anything is kept because of it. What is already done cannot fail any more.
+    /// Whether anything is kept because of it. What is already done cannot fail any more, and what
+    /// was given up is kept already.
     pub(crate) fn fail_prompts(&mut self, mut failed: Vec<Prompted>, problem: Problem) -> bool {
         failed.retain(|prompted| !prompted.is_done);
         for prompted in &mut failed {
@@ -385,7 +386,7 @@ impl Machine {
             }
         }
         failed.retain(Prompted::is_still_needed);
-        let is_anything_kept = !failed.is_empty();
+        let is_anything_kept = failed.iter().any(|prompted| !prompted.is_given_up);
         for prompted in failed {
             self.put_back(prompted, "U26", problem);
         }
