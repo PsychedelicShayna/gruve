@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::files;
 use crate::recording::Recording;
 
-pub const RECORDING: &str = "audio.wav";
+const RECORDING: &str = "audio.wav";
 const ORDER: &str = "order.json";
 const HEARD: &str = "heard.jsonl";
 
@@ -190,6 +190,18 @@ impl Folders {
             .as_mut()
             .expect("opened above")
             .add(samples)
+    }
+
+    /// The recording's path, once every sample so far is in the file.
+    pub fn recording(&mut self, utt: UttId) -> io::Result<Option<PathBuf>> {
+        let Some(folder) = self.open.get_mut(&utt) else {
+            return Ok(None);
+        };
+        if let Some(recording) = &mut folder.recording {
+            recording.write_down()?;
+        }
+        let path = folder.path.join(RECORDING);
+        Ok(path.exists().then_some(path))
     }
 
     /// Moves the folder from memory to disk.

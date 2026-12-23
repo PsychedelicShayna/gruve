@@ -118,10 +118,9 @@ impl Journal {
         self.folders.order(utt)
     }
 
-    /// The recording as a WAV file, if anything was recorded.
-    pub fn recording(&self, utt: UttId) -> Option<PathBuf> {
-        let recording = self.folders.path(utt)?.join(folders::RECORDING);
-        recording.exists().then_some(recording)
+    /// The recording so far as a WAV file, if anything was recorded.
+    pub fn recording(&mut self, utt: UttId) -> io::Result<Option<PathBuf>> {
+        self.folders.recording(utt)
     }
 
     /// Removes what is old. Orders that were not carried out always stay.

@@ -169,7 +169,7 @@ fn overheard_words_never_reach_the_disk() {
 
     journal.forget(UTT).unwrap();
     assert!(!all_text_in(places.runtime.path()).contains("secret"));
-    assert!(journal.recording(UTT).is_none());
+    assert!(journal.recording(UTT).unwrap().is_none());
 }
 
 #[test]
@@ -182,13 +182,8 @@ fn keeping_an_order_moves_all_of_it_and_the_recording_goes_on() {
     journal.record(UTT, &[1; 1000]).unwrap();
     journal.keep(UTT).unwrap();
     journal.record(UTT, &[2; 1000]).unwrap();
-    let ended = Event::UttEnded {
-        utt: UTT,
-        ending: gruve_events::Ending::NoWords,
-    };
-    journal.append(&numbered(2, ended)).unwrap();
 
-    let recording = journal.recording(UTT).unwrap();
+    let recording = journal.recording(UTT).unwrap().unwrap();
     assert!(recording.starts_with(places.state.path()));
     assert_eq!(samples_in(&recording), [[1; 1000], [2; 1000]].concat());
     assert_eq!(
@@ -278,9 +273,9 @@ fn a_crash_loses_at_most_one_second() {
     recorder.kill().unwrap();
     recorder.wait().unwrap();
 
-    let journal =
+    let mut journal =
         Journal::open(&folder.path().join("state"), &folder.path().join("runtime")).unwrap();
-    let saved = samples_in(&journal.recording(UTT).unwrap()).len();
+    let saved = samples_in(&journal.recording(UTT).unwrap().unwrap()).len();
     assert!(
         saved + SAMPLE_RATE as usize >= recorded * TENTH,
         "{saved} samples saved"
