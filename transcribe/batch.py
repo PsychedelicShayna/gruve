@@ -5,13 +5,14 @@ stdout: matching id and state recording/transcribing/stopped, or error.
 Stop acknowledges finalized capture before transcription, with "ended": true
 if the recorder had already exited by itself; later unsolicited
 completion reports idle/error and cumulative emitted_segments for draining.
-With --segments, local engines also report state recording, type segment, with
+With --segments, Parakeet and Whisper also report state recording, type segment, with
 start_ms, end_ms, text, final and failed at each pause. Times count from the
 first recorded sample. Unless final, a later segment with the same start
 replaces it. Sound without words has an empty text. If failed, it is tried
 again at the next pause. With --segments=each, every pause of half a second
 makes a segment final and the next one starts after it; otherwise segments grow
-to about 20 s. Nothing goes to the socket before stop, and nothing more is
+to about 20 s, or with Whisper to 28 s, after which it reports nothing more.
+Nothing goes to the socket before stop, and nothing more is
 reported after it.
 Shutdown discards an unfinished recording. Losing the controller (EOF or a
 signal) keeps its raw PCM in the recordings directory.
