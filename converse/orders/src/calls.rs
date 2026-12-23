@@ -4,7 +4,7 @@
 use gruve_events::{Kind, Outcome, Purpose, Report, State, Step, Tool, WorkerId};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::schema::{check, without_nulls};
 use crate::{result_tool, tools};
@@ -98,18 +98,35 @@ fn read_speak(arguments: SpeakArguments) -> Result<Tool, String> {
     }
 }
 
-fn read_steps(steps: Vec<Value>) -> Result<Vec<Step>, String> {
-    steps
+fn read_step(index: usize, written: Value) -> Result<Step, String> {
+    let step: Step = serde_json::from_value(written.clone())
+        .map_err(|why| format!("`steps[{index}]`: {why}."))?;
+
+    // The schema allows every field in every step. One that its kind of step does not have
+    // would be ignored, and something else would happen than was asked for.
+    let known = json!(step);
+    let surplus = written
+        .as_object()
         .into_iter()
-        .enumerate()
-        .map(|(index, step)| {
-            serde_json::from_value(step).map_err(|why| format!("`steps[{index}]`: {why}."))
-        })
-        .collect()
+        .flat_map(|fields| fields.keys())
+        .find(|name| known.get(name).is_none());
+
+    match surplus {
+        Some(name) => Err(format!(
+            "`steps[{index}]`: {} has no `{name}`.",
+            known["do"]
+        )),
+        None => Ok(step),
+    }
 }
 
 fn read_delegate(arguments: DelegateArguments) -> Result<Tool, String> {
-    let steps = read_steps(arguments.steps)?;
+    let steps: Vec<_> = arguments
+        .steps
+        .into_iter()
+        .enumerate()
+        .map(|(index, step)| read_step(index, step))
+        .collect::<Result<_, _>>()?;
     let worker = read_worker(arguments.worker)?;
     let folder = rm_blank(arguments.folder);
     let has_task = !is_blank(&arguments.task);
@@ -117,6 +134,10 @@ fn read_delegate(arguments: DelegateArguments) -> Result<Tool, String> {
 
     if arguments.stop && is_new {
         return Err("Name the `worker` to stop.".to_owned());
+    }
+
+    if arguments.stop && !steps.is_empty() {
+        return Err("A call can stop a worker or give `steps`, not both.".to_owned());
     }
 
     if !arguments.stop && !has_task && steps.is_empty() {
@@ -168,9 +189,14 @@ pub fn read_call(name: &str, arguments: &Value) -> Tool {
     })
 }
 
-/// Reads a worker's call of `result`.
+/// Reads a worker's call of `result`. The error is a sentence for the worker.
 pub fn read_result(arguments: &Value) -> Result<WorkerResult, String> {
-    let arguments: ResultArguments = read_checked(arguments, &result_tool()["parameters"])?;
+    let arguments: ResultArguments = read_checked(arguments, &result_tool()["parameters"])
+        .map_err(|why| format!("{why} Correct the call and repeat it."))?;
+
+    if is_blank(&arguments.report) {
+        return Err("`report` is empty. Say what you found, or why it failed.".to_owned());
+    }
 
     let outcome = match arguments.outcome.as_str() {
         "done" => Outcome::Finished,

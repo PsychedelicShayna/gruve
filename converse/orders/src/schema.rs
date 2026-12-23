@@ -17,18 +17,6 @@ pub fn without_nulls(value: &Value) -> Value {
     }
 }
 
-/// `path` names the value in the sentence, for example `steps[0].times`.
-pub fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
-    match schema["type"].as_str() {
-        Some("object") => check_object(value, schema, path),
-        Some("array") => check_array(value, schema, path),
-        Some("string") => check_string(value, schema, path),
-        Some("integer") => check_integer(value, schema, path),
-        Some("boolean") if !value.is_boolean() => Err(format!("`{path}` must be true or false.")),
-        _ => Ok(()),
-    }
-}
-
 fn check_object(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
     let Some(fields) = value.as_object() else {
         return Err(match path {
@@ -108,4 +96,16 @@ fn check_integer(value: &Value, schema: &Value, path: &str) -> Result<(), String
     }
 
     Ok(())
+}
+
+/// `path` names the value in the sentence, for example `steps[0].times`.
+pub fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
+    match schema["type"].as_str() {
+        Some("object") => check_object(value, schema, path),
+        Some("array") => check_array(value, schema, path),
+        Some("string") => check_string(value, schema, path),
+        Some("integer") => check_integer(value, schema, path),
+        Some("boolean") if !value.is_boolean() => Err(format!("`{path}` must be true or false.")),
+        _ => Ok(()),
+    }
 }

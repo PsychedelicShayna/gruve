@@ -16,7 +16,8 @@ pub fn speaking(characters: usize, purpose: Purpose) -> String {
         Purpose::Answer | Purpose::Question => "Their reply, if any, arrives as your next message.",
     };
 
-    format!("Speaking, about {seconds} seconds. End your turn. {afterwards}")
+    let unit = if seconds == 1 { "second" } else { "seconds" };
+    format!("Speaking, about {seconds} {unit}. End your turn. {afterwards}")
 }
 
 pub fn worker_started(worker: WorkerId) -> String {

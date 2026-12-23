@@ -277,6 +277,16 @@ fn a_bad_call_is_explained() {
             json!({"task": "", "worker": "w1", "stop": "yes"}),
             "`stop` must be true or false.",
         ),
+        (
+            "delegate",
+            step(json!({"do": "click", "x": 1, "y": 1, "times": 2})),
+            "`steps[1]`: \"click\" has no `times`.",
+        ),
+        (
+            "delegate",
+            json!({"task": "", "worker": "w1", "stop": true, "steps": [{"do": "picture"}]}),
+            "A call can stop a worker or give `steps`, not both.",
+        ),
         ("shell", json!({}), "There is no tool called `shell`."),
     ];
     for (name, arguments, why) in cases {
@@ -310,7 +320,13 @@ fn a_worker_hands_in_its_result() {
     let too_long = json!({"outcome": "done", "report": "Ready.", "aloud": "a".repeat(60_001)});
     assert_eq!(
         read_result(&too_long).unwrap_err(),
-        "`aloud` may have at most 60000 characters."
+        "`aloud` may have at most 60000 characters. Correct the call and repeat it."
+    );
+
+    let silent = json!({"outcome": "failed", "report": " "});
+    assert_eq!(
+        read_result(&silent).unwrap_err(),
+        "`report` is empty. Say what you found, or why it failed."
     );
 }
 
@@ -322,7 +338,7 @@ fn calls_are_answered_in_words() {
     );
     assert_eq!(
         speaking(1, Purpose::Answer),
-        "Speaking, about 1 seconds. End your turn. \
+        "Speaking, about 1 second. End your turn. \
          Their reply, if any, arrives as your next message."
     );
     assert_eq!(
