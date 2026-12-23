@@ -4,6 +4,8 @@
 mod file;
 mod watch;
 pub use watch::Watcher;
+mod writer;
+pub use writer::{IssueError, Issued, PhoneInfo, Roster, init, issue, list, remove, rename};
 
 use crate::Token;
 use file::{Snapshot, Verifiers};
