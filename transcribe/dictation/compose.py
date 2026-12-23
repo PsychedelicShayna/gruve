@@ -39,6 +39,7 @@ class Draft:
         self.raw = {}
         self.cuts = {}
         self.parts = {}
+        self.revisions = {}
 
     def heard(self, event):
         if event["state"] == "pending":
@@ -56,15 +57,44 @@ class Draft:
             if index in self.raw:
                 self.refresh(index)
 
-    def refresh(self, index):
+    def original(self, index):
         words = self.raw[index]
         start = self.cuts.get(index, (0, 0))[1]
         end = self.cuts.get(index + 1, (len(words), 0))[0]
-        text = " ".join(words[start:end] if start <= end else words)
-        if self.parts.get(index) != text:
-            state = "corrected" if index in self.parts else "text"
-            self.parts[index] = text
-            self.emit(dict(self.pending[index], state=state, text=text))
+        return " ".join(words[start:end] if start <= end else words)
+
+    def refresh(self, index):
+        text = self.original(index)
+        if index in self.revisions:
+            previous, revised, _ = self.revisions[index]
+            if text == previous:
+                text = revised
+            else:
+                del self.revisions[index]
+        if self.parts.get(index) == text:
+            return
+        state = "corrected" if index in self.parts else "text"
+        self.parts[index] = text
+        self.emit(dict(self.pending[index], state=state, text=text))
+        # A join needs only the copied phrase. A contextual edit depends on
+        # the whole excerpt. A later cut outside that evidence is harmless.
+        while index - 1 in self.revisions:
+            _, _, support = self.revisions[index - 1]
+            if self.supported(index - 1, support):
+                break
+            index -= 1
+            del self.revisions[index]
+            self.parts[index] = self.original(index)
+            self.emit(dict(self.pending[index], state="corrected", text=self.parts[index]))
+
+    def supported(self, index, support):
+        return self.parts[index + 1].split()[:len(support)] == support
+
+    def revise(self, index, text, support):
+        if not self.supported(index, support):
+            return  # An out-of-order result changed the evidence in flight.
+        self.revisions[index] = (self.original(index), text, support)
+        self.refresh(index)
 
     def finish(self):
         self.emit({"type": "done"})

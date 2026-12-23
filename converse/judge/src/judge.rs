@@ -16,6 +16,17 @@ fn read_questions(text: &'static str) -> &'static RawValue {
     serde_json::from_str(text).expect("the questions are valid JSON")
 }
 
+/// A bounded preview around one dictation boundary. The recorder already
+/// knows whether audio overlaps. No proposal means no change is available.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Dictation {
+    pub earlier: String,
+    pub later: String,
+    pub current: String,
+    pub proposed_join: Option<String>,
+    pub proposed_correction: Option<String>,
+}
+
 /// A decision model that has shown that it answers in degrees.
 pub struct Judge {
     connection: Connection,
@@ -59,6 +70,15 @@ impl Judge {
             },
             Err(problem) => Event::JudgeFailed { ask, problem },
         }
+    }
+
+    /// Probabilities of a better join, a change of meaning, and a better
+    /// earlier reading. The caller decides whether a proposal may replace text.
+    pub async fn dictation(&self, pair: &Dictation) -> Result<[f64; 3], Problem> {
+        let questions = read_questions(include_str!("../questions/dictation.json"));
+        self.connection
+            .ask(pair, questions, ["join", "context", "correct"])
+            .await
     }
 
     /// How likely it is that the person asked for exactly this step.
