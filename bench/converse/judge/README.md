@@ -42,24 +42,35 @@ Every sentence was asked three times, so 174 answers stand for 58 sentences.
 
 | Question | Threshold | On the final sentences |
 |---|---|---|
-| `complete` | 0.90 | **11 of 174 cut short**, 260 of 263 finished ones ended. Too many |
-| | 0.99 | none of 174 cut short, 206 of 263 ended. The rest wait for an end phrase or 10 seconds |
-| `for_us`, in a window | 0.50 | 2 of 123 answers would send words meant for others, none of ours is held back |
-| `for_us`, after a wake phrase | 0.20 | no order held back, but 13 of 15 answers let a mistaken wake through |
-| | 0.30 | 5 of 15 let one through; 3 of 260 hold ours back |
-| `needs_speech` | 0.30 and 0.70 | none on the wrong side, 8 of 263 in between |
+| `complete` | 0.90 | **11 of 174 cut short**, 259 of 264 finished ones ended. Too many |
+| | 0.99 | none of 174 cut short, 206 of 264 ended. The other 58 have to end in another way |
+| `for_us`, in a window | 0.50 | 1 of 123 answers would send words meant for others, none of ours is held back |
+| `for_us`, after a wake phrase | 0.20 | no order held back, but 12 of 15 answers let a mistaken wake through |
+| | 0.30 | 7 of 15 let one through, 2 of 261 hold ours back |
+| | 0.50 | 1 of 15 lets one through, 10 of 261 hold ours back |
+| `needs_speech` | 0.30 and 0.70 | none on the wrong side, 7 of 264 in between |
 | Yes-or-no follow-ups | 0.50 and 0.70 | none of 54 held back, none said to require speech |
 
-Half of the answers take 0.22 s or less, and 9 of 10 at most 0.28 s. **Now and then the service is slow:** 1 of 576 questions got no answer, and in a bad moment 4 of 81 took longer than the limit of 1.5 s. A plain script without the judge saw the same. What happens without an answer is therefore a case for every day.
+Half of the answers took 0.22 s or less, and 9 of 10 at most 0.26 s, with three questions at a time on one connection. The computer that asked was half busy (load 5 to 19 on 20 cores). **Now and then the service is slow:** in a bad moment, 4 of 81 answers took longer than the limit of 1.5 s. A plain script without the judge saw the same. What happens without an answer is therefore a case for every day.
 
-**What `complete` gets wrong** are sentences that sound finished and are not: "I want to dictate a letter." Real thinking pauses ("Give me a second to.") are rarely a problem. The length of the silence, which the judge is told, made no difference on the practice sentences.
+**What `complete` gets wrong at 0.90** are four of 58 unfinished sentences. Two only announce something: "I want to dictate a letter." Two are thinking pauses that could pass for an order: "Show me the ones that are."
 
-**One wording was changed.** The question `for_us` now says that anybody may be talking in a window, and that after a wake phrase the assistant was just named. Measured on the same final sentences, the old wording let 23 of 123 answers send words meant for others at 0.50. The new one had 1 or 2 in three measurements. Two other wordings of `for_us` and two of `complete` were tried, on the practice sentences only. Those of `complete` did no more than a higher threshold does.
+**One wording was changed.** The question `for_us` now says that anybody may be talking in a window, and that after a wake phrase the assistant was just named. The old wording was measured once on the same final sentences, the new one four times:
+
+| Answers | Old | New |
+|---|---|---|
+| Words meant for others sent, in a window at 0.50 | 23 of 123 | 1 or 2 |
+| Orders held back after a wake phrase at 0.50 | 22 of 261 | 9 to 11 |
+| Mistaken wakes let through at 0.20 | 9 of 15 | 10 to 13 |
+
+Two other wordings of `for_us` and two of `complete` were tried, on the practice sentences only. Those of `complete` did no more than a higher threshold does.
 
 **Be careful with these numbers.**
 
 - One author invented all sentences, a sixth of the unfinished ones were chosen to be hard, and nobody spoke them.
-- Two final sentences were replaced after the first measurement, because one could also read them as finished. With them, 16 to 18 of 174 were cut short at 0.90, and 1 or 2 at 0.99.
-- The same measurement repeated gives slightly different counts.
+- Two final sentences were replaced after the first measurements, because one could also read them as finished. With them, 16 to 18 of 174 were cut short at 0.90, and 1 or 2 at 0.99.
+- The same measurement repeated gives slightly different counts. Only the last one is stored.
+- Nobody else talks in a `continuation` here, so overheard speech right after an ending was not measured.
+- The program always says that 1.2 seconds were silent. On the practice sentences, 0.5 and 3 seconds gave the same picture; those runs are not stored.
 
 The log of real endings decides whether the judge may end what you say.
