@@ -186,13 +186,18 @@ test('where a link leads is not said, and means nothing', () => {
   for (const [text, lit] of [
     ['The [map](https://garden.example) is here.', 'a'],
     ['The [map](https://garden.example/a "Garden") and the garden.', 'ab'],
+    ['The [map](https://example.org/path_(more)/garden) is here.', 'a'],
+    ['The [map](https://example.org/a_(b_(c))/garden) and the garden.', 'ab'],
+    ['The [map](https://example.org/a_(b/garden) is here.\nThe garden is, too.', 'ab'],
     ['See https://example.org/garden?map=1 for the map.', 'a'],
+    ['See https://example.org/path_(more)/garden for the map.', 'a'],
+    ['The map (https://example.org/path) of the garden.', 'ab'],
     ['It is at https://garden.example.', 'b'],
     ['A list[0](garden) is no link.', 'b'],
   ]) {
     expect([text, keys(text, things)]).toEqual([text, lit]);
     // While it is being written, too.
-    if (lit === 'a' && text.startsWith('The')) for (let end = 1; end < text.length; end++) expect(keys(text.slice(0, end), things)).not.toContain('b');
+    if (lit === 'a' && /^The \[/.test(text)) for (let end = 1; end < text.length; end++) expect(keys(text.slice(0, end), things)).not.toContain('b');
   }
   const [{ from, to }] = known(things)('A [link](https://garden.example/map) to the map.');
   expect([from, to]).toEqual([44, 47]);
