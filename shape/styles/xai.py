@@ -26,16 +26,18 @@ def whole_text(response: dict[str, Any]) -> str:
 
 
 def read_stream(lines) -> tuple[str, str]:
-    """The text and the id of a streamed response."""
+    """The text and the id of a streamed response. Part of an answer is no answer: it might be pasted or carried out."""
     kind = response_id = ""
     parts: list[str] = []
     response: dict[str, Any] = {}
+    whole = False
     for line in lines:
         if line and line.startswith("event: "):
             kind = line[7:].strip()
         if not line or not line.startswith("data: "):
             continue
         if line[6:] == "[DONE]":
+            whole = True
             break
         try:
             event = json.loads(line[6:])
@@ -46,11 +48,15 @@ def read_stream(lines) -> tuple[str, str]:
         what = event.get("type") or kind
         if what == "response.output_text.delta" and isinstance(event.get("delta"), str):
             parts.append(event["delta"])
-        elif what in ("response.completed", "response.incomplete") and isinstance(event.get("response"), dict):
-            response = event["response"]
+        elif what == "response.completed" and isinstance(event.get("response"), dict):
+            response, whole = event["response"], True
             response_id = str(response.get("id") or "")
+        elif what == "response.incomplete":
+            raise RuntimeError(f"the model stopped before the end of its answer: {event.get('response')}")
         elif what in ("response.failed", "error"):
             raise RuntimeError(str(event.get("message") or event))
+    if not whole:
+        raise RuntimeError("the connection ended before the end of the answer")
     return "".join(parts).strip() or whole_text(response), response_id
 
 

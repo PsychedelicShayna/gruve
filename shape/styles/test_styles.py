@@ -48,6 +48,12 @@ class StyleTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'too long'):
             self.rewrite({'type': 'error', 'message': 'too long'})
 
+    def test_delivers_no_part_of_an_answer(self):
+        with self.assertRaisesRegex(RuntimeError, 'max_output_tokens'):
+            self.rewrite(delta('Delete the'), {'type': 'response.incomplete', 'response': {'incomplete_details': {'reason': 'max_output_tokens'}}})
+        with self.assertRaisesRegex(RuntimeError, 'connection ended'):
+            xai.read_stream([f'data: {json.dumps(delta("Delete the"))}'])
+
     def test_uses_our_own_sign_in_without_a_key(self):
         with patch.dict(os.environ), patch.object(xai, 'access_token', return_value='own'):
             os.environ.pop('XAI_API_KEY', None)
