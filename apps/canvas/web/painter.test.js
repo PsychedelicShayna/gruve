@@ -41,3 +41,17 @@ test('a ring is drawn as long as any of it is in view', () => {
   view.draw(ctx, 1e6, 16, { numbers: 0, pixels: 1 });
   expect(arcs).toBeGreaterThan(0);
 });
+
+test('while a slice moves, it is meant where it is drawn', () => {
+  const slice = from => ({ ...card('slice', 0), area: [0, 0, 1, 1], shapes: [{ shape: 'arc', inner: 40, outer: 60, from, sweep: 0.5, fill: 'sky' }] });
+  const view = show([slice(0)]);
+  view.update({ nodes: [slice(3)], bounds: [-200, -100, 400, 200] }, 0);
+  Object.assign(view.actors.get('slice'), { start: performance.now(), length: 1e9 });
+  const around = view => Array.from({ length: 64 }, (_, i) => {
+    const angle = ((i + 0.5) / 64) * Math.PI * 2;
+    return view.hit(200 + 50 * Math.sin(angle), 100 - 50 * Math.cos(angle))?.thing;
+  });
+  const before = around(show([slice(0)]));
+  expect(before).toContain('slice');
+  expect(around(view)).toEqual(before);
+});

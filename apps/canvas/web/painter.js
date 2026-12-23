@@ -217,9 +217,10 @@ export class View {
     for (const actor of this.actors.values()) {
       const { node, leaving } = actor, [ax, ay, w, h] = node.area;
       // Where it is painted, which is not yet where it belongs while it glides.
-      const at = actor.done(now) ? node.at : actor.pose(now).at;
+      const pose = actor.done(now) ? null : actor.pose(now), at = pose?.at ?? node.at;
+      const shapes = pose ? pose.shapes.map(item => item.shape) : node.shapes;
       const [dx, dy] = [x - at[0] - ax, y - at[1] - ay];
-      if (leaving || !node.thing || !((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || node.shapes.some(s => onArc(s, x - at[0], y - at[1])))) continue;
+      if (leaving || !node.thing || !((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || shapes.some(s => onArc(s, x - at[0], y - at[1])))) continue;
       const distance = Math.hypot(dx - w / 2, dy - h / 2);
       const alike = found?.part != null && node.part != null && found.area[2] === w && found.area[3] === h;
       if (alike && distance > away) continue;
