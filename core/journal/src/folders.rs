@@ -298,9 +298,12 @@ impl Folders {
 
     /// Moves the folder from memory to disk.
     pub fn keep(&mut self, utt: UttId) -> io::Result<()> {
-        let Some(folder) = self.open.get(&utt).filter(|folder| !folder.on_disk) else {
-            return Ok(());
+        let Some(folder) = self.open.get(&utt) else {
+            return Err(io::ErrorKind::NotFound.into());
         };
+        if folder.on_disk {
+            return Ok(());
+        }
         let kept = self.place_on_disk(&folder.order);
         let folder = self.open.get_mut(&utt).expect("found above");
         if let Some(recording) = &mut folder.recording {

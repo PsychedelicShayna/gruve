@@ -12,7 +12,7 @@ use gruve_events::{
     Began, Ending, Envelope, Event, Phrase, Problem, Rest, SegId, Stage, UttId, VERSION, Window,
     Witness,
 };
-use gruve_journal::{Journal, SAMPLE_RATE};
+use gruve_journal::{Journal, SAMPLE_RATE, Tidied};
 
 const UTT: UttId = UttId(7);
 const SEG: SegId = SegId(3);
@@ -311,6 +311,29 @@ fn samples_that_the_header_misses_are_found_again() {
 
     let recording = places.open().recording(UTT).unwrap().unwrap();
     assert_eq!(samples_in(&recording), [5; 2000]);
+}
+
+#[test]
+fn a_finished_order_goes_after_a_week_and_its_log_a_day_later() {
+    let places = Places::new();
+    let mut journal = places.open();
+    assert!(journal.keep(UTT).is_err(), "nothing has begun yet");
+    journal.append(&numbered(1, began(Began::Key))).unwrap();
+    journal.keep(UTT).unwrap();
+    let done = Event::UttRest {
+        utt: UTT,
+        rest: Rest::Done,
+    };
+    journal.append(&numbered(2, done)).unwrap();
+
+    let after = |days: i64| jiff::Timestamp::now() + jiff::SignedDuration::from_hours(days * 24);
+    assert_eq!(journal.tidy(after(6)).unwrap(), Default::default());
+    let removed = Tidied {
+        orders: 1,
+        log_days: 1,
+    };
+    assert_eq!(journal.tidy(after(10)).unwrap(), removed);
+    assert_eq!(places.open().history().unwrap(), []);
 }
 
 #[test]

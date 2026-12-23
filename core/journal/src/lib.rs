@@ -115,7 +115,8 @@ impl Journal {
         self.folders.record(utt, samples)
     }
 
-    /// The utterance is meant for the assistant: from now on it is on disk.
+    /// The utterance is meant for the assistant: from now on it is on disk. If the disk refuses
+    /// it, it goes on in memory and [`Journal::tidy`] tries again.
     pub fn keep(&mut self, utt: UttId) -> io::Result<()> {
         self.folders.keep(utt)
     }
