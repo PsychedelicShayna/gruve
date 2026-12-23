@@ -121,5 +121,10 @@ mod tests {
 
         let now = Timestamp::UNIX_EPOCH + SignedDuration::from_hours(100 * 24);
         assert_eq!(find_removable(&orders, now), [UttId(2)]);
+
+        // What goes because of its age makes room, whatever its place in the list.
+        let expired = order(5, Some(Rest::Done), 8);
+        let orders = [&first, &second, &expired].map(|order| (order, 200_000_000));
+        assert_eq!(find_removable(&orders, now), [UttId(5)]);
     }
 }
