@@ -73,9 +73,14 @@ func (f *fixture) clipboard(addr, token string, want byte) {
 	}
 }
 
+type totals struct {
+	Received uint64 `json:"received_total,string"`
+	Rejected uint64 `json:"rejected_total,string"`
+}
+
 // Send only silence through the real VPRT receiver. The mock source has no
 // consumer. Query a different, still trusted client to observe acceptance.
-func (f *fixture) stream(addr, token, observer string) func(accepted bool) {
+func (f *fixture) stream(addr, token, observer string, want *totals) func(accepted bool) {
 	f.Helper()
 	var grant struct {
 		ID     string `json:"session_id"`
@@ -92,22 +97,13 @@ func (f *fixture) stream(addr, token, observer string) func(accepted bool) {
 	must(f.T, err)
 	f.Cleanup(func() { udp.Close() })
 	var seq uint32
-	count := func(accepted bool) uint64 {
-		var health struct {
-			Audio struct {
-				Received uint64 `json:"received_total,string"`
-				Rejected uint64 `json:"rejected_total,string"`
-			}
-		}
-		must(f.T, json.Unmarshal(f.control(addr, 1, observer, 0), &health))
-		if accepted {
-			return health.Audio.Received
-		}
-		return health.Audio.Rejected
-	}
 	return func(accepted bool) {
 		f.Helper()
-		before := count(accepted)
+		if accepted {
+			want.Received++
+		} else {
+			want.Rejected++
+		}
 		seq++
 		header := make([]byte, 32)
 		copy(header, "VPRT")
@@ -118,8 +114,15 @@ func (f *fixture) stream(addr, token, observer string) func(accepted bool) {
 		nonce := append(decode(grant.Prefix), header[12:16]...)
 		_, err = udp.Write(aead.Seal(header, nonce, make([]byte, 1920), header))
 		must(f.T, err)
+		// Authorization itself refreshes the registry. Give the datagram
+		// time to reach the receiver before asking about its counters.
+		if !accepted {
+			time.Sleep(30 * time.Millisecond)
+		}
 		for until := time.Now().Add(500 * time.Millisecond); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
-			if count(accepted) == before+1 {
+			var health struct{ Audio totals }
+			must(f.T, json.Unmarshal(f.control(addr, 1, observer, 0), &health))
+			if health.Audio == *want {
 				return
 			}
 		}
@@ -150,10 +153,11 @@ func TestPhoneAccess(t *testing.T) {
 	}
 	// A and B share the same IP. Their grants must coexist even if a different
 	// phone owns the single active microphone at the moment.
-	one := f.stream(primary, a.Token, b.Token)
-	two := f.stream(primary, b.Token, b.Token)
-	other := f.stream(secondary, a.Token, b.Token)
-	legacy := f.stream(secondary, "shared-fixture", b.Token)
+	var first, second totals
+	one := f.stream(primary, a.Token, b.Token, &first)
+	two := f.stream(primary, b.Token, b.Token, &first)
+	other := f.stream(secondary, a.Token, b.Token, &second)
+	legacy := f.stream(secondary, "shared-fixture", b.Token, &second)
 	one(true)
 	other(true)
 	f.clipboard(primary, a.Token, 3) // Disabled, after authentication.
@@ -178,6 +182,10 @@ func TestPhoneAccess(t *testing.T) {
 	start := time.Now()
 	f.cli("-remove-phone", a.id())
 	f.checkDisconnect(input, start)
+	// Leave the secondary idle for one fallback watcher interval plus
+	// scheduling slack. No control request can trigger its reload first.
+	time.Sleep(350 * time.Millisecond)
+	other(false)
 	for _, address := range []string{primary, secondary} {
 		f.control(address, 1, a.Token, 2)
 		f.control(address, 2, a.Token, 2)
@@ -186,7 +194,6 @@ func TestPhoneAccess(t *testing.T) {
 	f.clipboard(primary, a.Token, 2)
 	f.control(f.input, 16, a.Input, 2)
 	one(false)
-	other(false)
 	two(true)
 	legacy(true)
 	if time.Since(refreshed) >= 2*time.Second {
@@ -236,6 +243,9 @@ func (f *fixture) reopen(token string) net.Conn {
 		c := f.connect(f.input)
 		st, _ := f.request(c, 16, token, nil)
 		if st == 0 {
+			if time.Now().After(until) {
+				f.Fatal("controller takeover exceeded 500 ms")
+			}
 			return c
 		}
 		c.Close()
