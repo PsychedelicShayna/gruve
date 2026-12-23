@@ -2,7 +2,7 @@
 use gruve_judge::{Judge, Key, Service};
 use std::io::{self, BufRead, Write};
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main(worker_threads = 1)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let judge = Judge::start(Service::new(Key::load()?)).await?;
     for line in io::stdin().lock().lines() {

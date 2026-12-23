@@ -57,21 +57,35 @@ class Draft:
             if index in self.raw:
                 self.refresh(index)
 
-    def refresh(self, index):
+    def original(self, index):
         words = self.raw[index]
         start = self.cuts.get(index, (0, 0))[1]
         end = self.cuts.get(index + 1, (len(words), 0))[0]
-        text = " ".join(words[start:end] if start <= end else words)
-        previous, revised = self.revisions.get(index, (None, None))
-        if text == previous:
-            text = revised
-        if self.parts.get(index) != text:
-            state = "corrected" if index in self.parts else "text"
-            self.parts[index] = text
-            self.emit(dict(self.pending[index], state=state, text=text))
+        return " ".join(words[start:end] if start <= end else words)
+
+    def refresh(self, index):
+        text = self.original(index)
+        if index in self.revisions:
+            previous, revised = self.revisions[index]
+            if text == previous:
+                text = revised
+            else:
+                del self.revisions[index]
+        if self.parts.get(index) == text:
+            return
+        state = "corrected" if index in self.parts else "text"
+        self.parts[index] = text
+        self.emit(dict(self.pending[index], state=state, text=text))
+        # Each edit depends on the words immediately to its right. If those
+        # change, restore the original, including in any dependent edits.
+        while index - 1 in self.revisions:
+            index -= 1
+            del self.revisions[index]
+            self.parts[index] = self.original(index)
+            self.emit(dict(self.pending[index], state="corrected", text=self.parts[index]))
 
     def revise(self, index, text):
-        self.revisions[index] = (self.parts[index], text)
+        self.revisions[index] = (self.original(index), text)
         self.refresh(index)
 
     def finish(self):

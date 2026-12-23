@@ -5,14 +5,19 @@ import json
 from pathlib import Path
 import sys
 
-from .compose import key
-
 JUDGE = Path(__file__).resolve().parents[2] / "converse/judge/target/release/gruve-joins"
+
+
+def join_key(word):
+    # Ignore sentence capitalization and punctuation only for ordinary words.
+    # Amounts, units and identifiers must agree exactly.
+    plain = word.rstrip(".,!?;:")
+    return plain.casefold() if plain.isalpha() else word
 
 
 def alternative_join(left, right):
     """Match an overlap with one different reading between intact anchors."""
-    a, b = list(map(key, left)), list(map(key, right))
+    a, b = list(map(join_key, left)), list(map(join_key, right))
     for size in range(min(16, len(a), len(b)), 2, -1):
         pairs = list(zip(a[-size:], b[:size]))
         if not pairs[0][0] or not pairs[-1][0]:
@@ -27,29 +32,36 @@ def alternative_join(left, right):
     return None
 
 
+# These frequent near-matches tend to outrank names and misheard nouns.
+COMMON = frozenset("that this these those then them there their they what when where with have from some more".split())
+
+
+def candidates(words):
+    for i, word in enumerate(words):
+        plain = word.rstrip(".,!?;:")
+        if plain.isalpha() and 4 <= len(plain) <= 40 and plain.casefold() not in COMMON:
+            yield i, plain, plain.casefold()
+
+
 def alternative_word(left, right):
     """Only propose a spelling the recognizer itself heard in later context."""
     best = None
-    for i, original in enumerate(left):
-        term = key(original)
-        if not term.isalpha() or not 4 <= len(term) <= 40:
-            continue
-        for word in right:
-            other = key(word)
-            if not other.isalpha() or not 4 <= len(other) <= 40 or term == other:
+    later = list(candidates(right))
+    for i, original, term in candidates(left):
+        for j, replacement, other in later:
+            if term == other or term + "s" == other or other + "s" == term:
                 continue
             similarity = SequenceMatcher(None, term, other).ratio()
             if similarity >= 0.6 and (best is None or similarity > best[0]):
-                best = similarity, i, word.strip(".,!?;:")
+                best = similarity, i, j, original, replacement
     if best is None:
         return None
-    _, index, replacement = best
-    original = left[index].rstrip(".,!?;:")
-    if not replacement.isalpha() or not original.isalpha():
-        return None
-    if left[index][0].isupper():
+    _, i, j, original, replacement = best
+    if original[0].isupper():
         replacement = replacement[0].upper() + replacement[1:]
-    return left[:index] + [replacement + left[index][len(original):]] + left[index+1:]
+    elif replacement.istitle() and (j == 0 or right[j-1].endswith((".", "!", "?"))):
+        replacement = replacement.lower()
+    return left[:i] + [replacement + left[i][len(original):]] + left[i+1:]
 
 
 class Decisions:

@@ -83,3 +83,46 @@ class Revisions(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(decision.close(), 1)
         self.assertIsNotNone(decision.process.returncode)
         self.assertEqual(decision.draft.transcript(), "Water the ferns. Those firms across the road.")
+
+    async def test_rank_only_usable_words_and_keep_mid_sentence_case(self):
+        for earlier, later in [
+            ("That's why we water the firms.", "That way the ferns grow."),
+            ("That is why we water the firms.", "That's how the ferns grow."),
+            ("These tests water the firms.", "Ferns grow in this test."),
+        ]:
+            decision, _ = draft(earlier, later)
+            decision.ask = AsyncMock(return_value=[0, 1, 1])
+            await decision.review(2)
+            self.assertEqual(decision.draft.parts[1], earlier.replace("firms", "ferns"))
+
+    async def test_changed_support_restores_the_original_before_or_after_a_decision(self):
+        for before in (True, False):
+            decision, events = draft("I photographed the plain.", "Look at the plane")
+            text = decision.draft
+
+            def third():
+                text.heard({"type": "segment", "id": 3, "state": "pending", "text": "",
+                            "from": 198400, "to": 316800})
+                text.answer(3, "Look at the planet Mars.")
+
+            async def reply(pair):
+                if before:
+                    third()
+                return [0, 1, 1]
+
+            decision.ask = reply
+            await decision.review(2)
+            if not before:
+                self.assertEqual(text.parts[1], "I photographed the plane.")
+                third()
+                changes = [e["text"] for e in events if e["state"] == "corrected" and e["id"] == 1]
+                self.assertEqual(changes, ["I photographed the plane.", "I photographed the plain."])
+            self.assertEqual(text.transcript(), "I photographed the plain. Look at the planet Mars.")
+
+    async def test_join_cannot_hide_a_changed_quantity(self):
+        left = "We paid 1.50 for yellow firms today"
+        right = "We paid 150 for yellow ferns today"
+        decision, _ = draft(left, right, overlap=True)
+        decision.ask = AsyncMock(return_value=[1, 0, 0])
+        await decision.review(2)
+        self.assertEqual(decision.draft.transcript(), left + " " + right)
