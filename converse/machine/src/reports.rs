@@ -97,7 +97,7 @@ impl Machine {
         self.row("T9");
         self.row(name_row(state));
         if !matches!(state, State::Received | State::Progress) {
-            self.turn.note_answered();
+            self.note_answered();
         }
         if matches!(state, State::Declined | State::Failed) {
             self.last_bad = None;

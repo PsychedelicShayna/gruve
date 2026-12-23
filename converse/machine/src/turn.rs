@@ -106,14 +106,6 @@ impl Turn {
         self.unsent_news.retain(|news| !is_over(news));
         self.news_is_due &= !self.unsent_news.is_empty();
     }
-
-    /// The person knows where things stand, so nobody has to remind the assistant.
-    pub(crate) fn note_answered(&mut self) {
-        self.withdraw_news(|news| *news == News::Unreported);
-        for prompted in self.prompts.iter_mut().filter(|prompted| prompted.accepted) {
-            prompted.is_answered = true;
-        }
-    }
 }
 
 impl Machine {
@@ -128,6 +120,23 @@ impl Machine {
     // Starting the assistant
 
     pub(crate) fn wake_agent(&mut self) {
+    /// The person knows where things stand, so nobody has to remind the assistant. A reminder
+    /// that is on its way has nothing left to say, so nobody waits for it either.
+    pub(crate) fn note_answered(&mut self) {
+        self.turn.withdraw_news(|news| *news == News::Unreported);
+        for prompted in &mut self.turn.prompts {
+            prompted.is_answered |= prompted.accepted;
+        }
+
+        let is_pointless = |prompted: &Prompted| !prompted.accepted && !prompted.is_still_needed();
+        let prompts = std::mem::take(&mut self.turn.prompts);
+        let (pointless, others): (Vec<_>, _) = prompts.into_iter().partition(is_pointless);
+        self.turn.prompts = others;
+        for prompted in pointless {
+            self.clear_timer(Timer::Accept(prompted.prompt));
+        }
+    }
+
         self.row("T1");
         self.turn.agent = AgentState::Starting;
         self.act(Effect::StartAgent);
