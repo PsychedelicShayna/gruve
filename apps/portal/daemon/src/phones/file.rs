@@ -1,4 +1,4 @@
-//! Read the Go writer's canonical v1 registry without following final symlinks.
+//! Read the canonical v1 registry without following final symlinks.
 use super::RegistryError::{self, Invalid, Unsafe};
 use regex::Regex;
 use rustix::fs::{Mode, OFlags, open, openat};

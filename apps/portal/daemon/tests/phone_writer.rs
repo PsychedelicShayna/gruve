@@ -1,6 +1,8 @@
 #![cfg(target_os = "linux")]
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rustix::fs::{FlockOperation, flock};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, Permissions},
     os::unix::fs::{PermissionsExt, symlink},
@@ -33,7 +35,19 @@ fn credentials_are_scoped_and_not_persisted() {
     let b = phones::issue(&path, "Téléphone 🎤", "shared", None).unwrap();
     assert!(b.input.is_none());
     assert!(a.audio.starts_with("vp1_") && a.audio.len() == 32);
-    assert!(a.id.len() == 16 && a.id.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(URL_SAFE_NO_PAD.decode(&a.audio[4..]).unwrap().len(), 21);
+    let id = Sha256::new()
+        .chain_update(b"voiceportal-phone-id-v1:")
+        .chain_update(&a.audio)
+        .finalize();
+    assert_eq!(a.id, &format!("{id:x}")[..16]);
+    let key = a.input.as_ref().unwrap();
+    assert!(
+        key.len() == 32
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
     assert_eq!(phones::init(&path), Err(IssueError::Exists));
     let file = fs::read_to_string(&path).unwrap();
     let info = phones::list(&path).unwrap();
@@ -55,6 +69,14 @@ fn credentials_are_scoped_and_not_persisted() {
     assert!(
         reg.authorize(Scope::Audio, input.as_bytes().try_into().unwrap(), &shared)
             .is_none()
+    );
+    assert!(
+        reg.authorize(
+            Scope::Input,
+            a.audio.as_bytes().try_into().unwrap(),
+            &shared
+        )
+        .is_none()
     );
     let keep = grant(&reg, Scope::Audio, &b.audio);
     phones::rename(&path, &a.id, "Desk").unwrap();
@@ -133,7 +155,7 @@ fn shared_policy_survives_edits_and_writers_serialize() {
 // Requires only Go's offline management commands. Never give the child a
 // service configuration or make a connection to a running receiver.
 #[test]
-#[ignore = "set PORTAL_GO_REFERENCE to a Go receiver with -init-phones and -list-phones"]
+#[ignore = "set PORTAL_GO_REFERENCE as described in REGISTRY-WRITES.md"]
 fn go_and_rust_edit_the_same_file() {
     let bin = std::env::var_os("PORTAL_GO_REFERENCE").expect("set PORTAL_GO_REFERENCE");
     assert!(Path::new(&bin).is_absolute());
@@ -141,8 +163,8 @@ fn go_and_rust_edit_the_same_file() {
     let path = tmp.path().join("phones.json");
     let config = tmp.path().join("config");
     fs::write(&config, format!("phones_file={}\n", path.display())).unwrap();
-    let run = |args: &[&str]| {
-        let output = Command::new(&bin)
+    let invoke = |args: &[&str]| {
+        Command::new(&bin)
             .env_clear()
             .env("HOME", tmp.path())
             .current_dir(tmp.path())
@@ -150,7 +172,10 @@ fn go_and_rust_edit_the_same_file() {
             .arg(&config)
             .args(args)
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let run = |args: &[&str]| {
+        let output = invoke(args);
         assert!(output.status.success(), "Go administration failed");
         output.stdout
     };
@@ -165,6 +190,12 @@ fn go_and_rust_edit_the_same_file() {
     compare();
     let reg = Registry::open(&path).unwrap();
     let old = grant(&reg, Scope::Audio, &a.audio);
+    let lock = File::open(tmp.path()).unwrap();
+    flock(&lock, FlockOperation::LockExclusive).unwrap();
+    let unchanged = fs::read(&path).unwrap();
+    assert!(!invoke(&["-name-phone", &a.id, "Locked"]).status.success());
+    assert!(fs::read(&path).unwrap() == unchanged);
+    drop(lock);
     run(&["-name-phone", &a.id, "Renamed"]);
     assert!(old.same_generation(&grant(&reg, Scope::Input, a.input.as_ref().unwrap())));
     compare();
@@ -173,6 +204,17 @@ fn go_and_rust_edit_the_same_file() {
     assert!(!old.is_valid());
     phones::remove(&path, &b.id).unwrap();
     compare();
+    let next = tmp.path().join("second.json");
+    phones::init(&next).unwrap();
+    fs::write(&config, format!("phones_file={}\n", next.display())).unwrap();
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&run(&["-list-phones"])).unwrap()
+            == serde_json::to_value(phones::list(&next).unwrap()).unwrap()
+    );
+    let c = phones::issue(&next, "New", "shared", None).unwrap();
+    phones::rename(&next, &c.id, "After").unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&run(&["-list-phones"])).unwrap();
+    assert_eq!(listed["phones"][0]["name"], "After");
 }
 
 #[test]

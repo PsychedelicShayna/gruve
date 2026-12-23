@@ -52,9 +52,11 @@ pub enum IssueError {
     NotFound,
     Full,
     Collision,
-    /// Publication succeeded but directory sync failed. Check the roster
-    /// before trying again. Do not send credentials on this path.
-    Unconfirmed,
+    /// Publication succeeded but cleanup or directory sync failed.
+    /// An issuance includes its public ID for reconciling the roster.
+    Unconfirmed {
+        issued_id: Option<String>,
+    },
 }
 
 impl fmt::Display for IssueError {
@@ -67,7 +69,7 @@ impl fmt::Display for IssueError {
             Self::NotFound => "unknown phone ID",
             Self::Full => "phone registry full",
             Self::Collision => "credential collision",
-            Self::Unconfirmed => "registry update unconfirmed, check the phone list",
+            Self::Unconfirmed { .. } => "registry update unconfirmed, check the phone list",
         })
     }
 }
@@ -152,8 +154,9 @@ fn change<T>(
     let mut f = File::from(openat(&dir, temp.as_str(), flags, mode)?);
     let publish = (|| -> Result<(), IssueError> {
         fchmod(&f, mode)?;
-        serde_json::to_writer(&mut f, &book).map_err(|_| RegistryError::Unavailable)?;
-        f.write_all(b"\n")?;
+        let mut bytes = serde_json::to_vec(&book).map_err(|_| RegistryError::Unavailable)?;
+        bytes.push(b'\n');
+        f.write_all(&bytes)?;
         f.sync_all()?;
         if create {
             match linkat(&dir, temp.as_str(), &dir, name, AtFlags::empty()) {
@@ -165,14 +168,12 @@ fn change<T>(
         }
         Ok(())
     })();
-    if create || publish.is_err() {
-        let cleaned = unlinkat(&dir, temp.as_str(), AtFlags::empty());
-        publish?;
-        if cleaned.is_err() {
-            return Err(IssueError::Unconfirmed);
-        }
+    let cleanup_failed =
+        (create || publish.is_err()) && unlinkat(&dir, temp.as_str(), AtFlags::empty()).is_err();
+    publish?;
+    if dir.sync_all().is_err() || cleanup_failed {
+        return Err(IssueError::Unconfirmed { issued_id: None });
     }
-    dir.sync_all().map_err(|_| IssueError::Unconfirmed)?;
     Ok(value)
 }
 
@@ -211,9 +212,13 @@ pub fn issue(
         return Err(IssueError::Collision);
     }
     let id = hash("id", &audio)[..16].to_owned();
+    let issued_id = id.clone();
     change(path, false, |book| {
         if book.phones.len() >= file::MAX_PHONES {
             return Err(IssueError::Full);
+        }
+        if book.phones.iter().any(|phone| phone.id == id) {
+            return Err(IssueError::Collision);
         }
         book.phones.push(Phone {
             name: if name.is_empty() {
@@ -226,6 +231,12 @@ pub fn issue(
             input_verifier: input.as_ref().map(|key| hash("input", key)),
         });
         Ok(Issued { id, audio, input })
+    })
+    .map_err(|error| match error {
+        IssueError::Unconfirmed { .. } => IssueError::Unconfirmed {
+            issued_id: Some(issued_id),
+        },
+        other => other,
     })
 }
 

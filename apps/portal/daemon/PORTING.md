@@ -57,14 +57,14 @@ writes, and close on failure. A partial reply makes delivery uncertain.
 
 ## Phone registry on Linux
 
-`phones::Registry::open` reads the private v1 JSON written by Go. The
+`phones::Registry::open` reads the private v1 JSON written by Go or Rust. The
 absolute, normalized path must name a regular file owned by the service
 account with mode 0600. Its immediate parent must belong to the same
 account and prohibit group and other writes. Use a trusted directory tree.
 The final directory and file may not be symlinks. The read limit is 256 KiB
 and the registry can contain up to 128 phones.
 
-This reader targets canonical files from the Go writer. Hand-edited files
+This reader targets canonical files from both writers. Hand-edited files
 are not interchangeable. Rust rejects duplicate JSON keys, case variants
 of field names and unpaired surrogate escapes that Go may accept. Both
 reject positional arrays. Label checks follow Go 1.26's Unicode 15.0
@@ -89,3 +89,5 @@ scopes for that phone. Restoring a file cannot revive an invalidated permit.
 The `phone_probe` Cargo example is a development fixture. Use only temporary
 registries and synthetic credentials. It reads test commands from stdin and
 prints opaque handle numbers and public IDs. It has no listening socket.
+
+See [registry writes](REGISTRY-WRITES.md) for the host API and Go interoperability test.

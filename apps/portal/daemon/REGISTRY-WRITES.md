@@ -16,8 +16,10 @@ The directory lock is the same advisory lock used by Go. Updates use the
 checked directory descriptor for reads, temporary creation and publication.
 The writer syncs the new private file before replacing the old one, then syncs
 the directory. Lock acquisition may wait one second, so run edits outside any
-audio or UI callback. If the update is unconfirmed or the phone misses its
-reply, inspect `list` for a stale registration before retrying. `rename` and
+audio or UI callback. If an issuance is unconfirmed, use the
+public ID in `IssueError::Unconfirmed` to reconcile the entry with `list`.
+If the phone misses its reply, use the ID returned by `issue`. Names may
+repeat, so check the ID before removing a stale registration. `rename` and
 `remove` use public IDs. None of these operations changes the shared access
 policy.
 
