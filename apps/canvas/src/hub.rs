@@ -37,6 +37,8 @@ struct State {
     /// The person turned to another surface and spoke while the assistant was busy. Until it is done, nobody can tell
     /// which of the two it means when it names none.
     unsure: bool,
+    /// Surfaces of which the assistant only heard the name, because they were out of view when it was told everything.
+    untold: Vec<String>,
     /// What the assistant is doing.
     mood: &'static str,
 }
@@ -78,7 +80,7 @@ impl State {
     /// The assistant's edits on the current stage. One that names no surface means the first in the view the assistant
     /// knows, even if the person has looked elsewhere since. Their view then only changes if the edits say so.
     fn imagine(&self, edits: &[Value]) -> Result<Applied, String> {
-        let before_turning = edits.iter().take_while(|edit| !turns(std::slice::from_ref(edit)));
+        let before_turning = edits.iter().take_while(|edit| !self.decides(edit));
         if self.unsure
             && let Some(i) = before_turning.map(|edit| &edit["surface"]).position(Value::is_null)
         {
@@ -106,6 +108,17 @@ impl State {
             }
         }
         Ok(applied)
+    }
+
+    /// Whether it is clear after this edit which surface is the first in view. Opening one that is in view already
+    /// leaves the order as it is.
+    fn decides(&self, edit: &Value) -> bool {
+        let in_view = |id: &str| self.known.as_ref().is_some_and(|known| known.shown.iter().any(|shown| shown == id));
+        match edit["op"].as_str() {
+            Some("show") => true,
+            Some("open") => edit["surface"].as_str().is_some_and(|id| !in_view(id)),
+            _ => false,
+        }
     }
 }
 
@@ -172,6 +185,7 @@ impl Hub {
             known.shown.clone_from(&state.stage.shown);
         }
         state.unsure = false;
+        state.untold.retain(|id| !state.stage.shown.contains(id));
         state.stage.describe()
     }
 
@@ -193,7 +207,16 @@ impl Hub {
         let turned = state.known.as_ref().is_some_and(|known| known.shown != state.stage.shown);
         state.unsure = busy && (state.unsure || turned);
         let known = state.known.replace(state.stage.clone());
-        news::since(known.as_ref(), &state.stage)
+        let mut news = news::since(known.as_ref(), &state.stage);
+        let hidden = |id: &String| !state.stage.shown.contains(id);
+        if known.is_none() {
+            state.untold = state.stage.surfaces.iter().map(|s| s.id.clone()).filter(hidden).collect();
+        } else {
+            let seen = state.stage.in_view().filter(|s| state.untold.contains(&s.id));
+            news.extend(seen.map(|s| format!("As it is now: {}", s.describe())));
+            state.untold.retain(hidden);
+        }
+        news
     }
 
     /// For an assistant that has seen nothing yet, or may have missed something.
@@ -207,6 +230,7 @@ impl Hub {
         let mut state = self.state();
         let drafted = state.draft.take().is_some();
         let before = state.stage.clone();
+        let decided = edits.iter().any(|edit| state.decides(edit));
         let result = state.imagine(edits).map(|applied| self.apply(&mut state, applied));
         if result.is_err() && drafted {
             // Take back what was shown too early.
@@ -216,7 +240,7 @@ impl Hub {
             let mut known = news::learn(known, &before, &state.stage);
             if result.is_ok() && turns(edits) {
                 known.shown.clone_from(&state.stage.shown);
-                state.unsure = false;
+                state.unsure &= !decided;
             }
             state.known = Some(known);
         }
@@ -519,6 +543,17 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_surface_is_told_when_it_comes_into_view() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+        assert!(!hub.news(false).concat().contains("note text:\"a\""));
+        assert!(hub.news(false).is_empty());
+        hub.show(&["s".into()]).unwrap();
+        assert!(hub.news(false).concat().contains("note text:\"a\""));
+        assert!(hub.news(false).is_empty());
+    }
+
+    #[test]
     fn a_busy_assistant_has_to_name_the_surface_after_the_person_turned_and_spoke() {
         let hub = hub();
         hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
@@ -532,6 +567,13 @@ mod tests {
         assert_eq!(hub.stage(), before);
         hub.paint(&[json!({"op": "remove", "surface": "t", "id": "a"})]).unwrap();
         assert_eq!(hub.stage().shown, ["s"]);
+        // Opening what is in view already does not say which of several comes first.
+        hub.show(&["s".into(), "t".into()]).unwrap();
+        hub.news(true);
+        let open = json!({"op": "open", "surface": "t", "title": "T"});
+        assert!(hub.paint(&[open.clone(), json!({"op": "remove", "id": "a"})]).is_err());
+        hub.paint(&[open]).unwrap();
+        assert!(hub.paint(&[json!({"op": "remove", "id": "a"})]).is_err());
         // With the next words everyone agrees again.
         hub.news(false);
         hub.paint(&[json!({"op": "remove", "id": "a"})]).unwrap();
