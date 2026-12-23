@@ -38,9 +38,9 @@ const TEXT_IS_OVERDUE_MS: u64 = 8000;
 /// A piece without words fades away in this time.
 pub const NOISE_FADES_MS: u64 = 300;
 /// A letter that was taken out of the text fades away in this time.
-pub const LEAVING_MS: u64 = 180;
-/// A letter that was put into the text appears in this time.
-pub const APPEARING_MS: u64 = 220;
+pub const LEAVING_MS: u64 = 110;
+/// A letter that was put into the text appears in this time, after the others have left.
+pub const APPEARING_MS: u64 = GLIDE_MS - LEAVING_MS;
 /// A letter glides at most this many columns.
 const LONGEST_GLIDE: f32 = 4.0;
 /// The green of a settled letter turns into white, and its underline fades.
@@ -100,11 +100,9 @@ impl Letter {
     /// Where it is on its way, and how visible. Over a longer way it fades instead of flying,
     /// because flying words would cross others.
     pub fn standing(&self, now: u64) -> (Place, f32) {
-        let done = eased(now, self.moved_at, GLIDE_MS);
-
         let way = self.place.column - self.was.column;
         if self.was.row == self.place.row && way.abs() <= LONGEST_GLIDE {
-            let column = self.was.column + way * done;
+            let column = self.was.column + way * eased(now, self.moved_at, GLIDE_MS);
             return (
                 Place {
                     column,
@@ -113,10 +111,12 @@ impl Letter {
                 1.0,
             );
         }
-        if done < 0.5 {
-            return (self.was, 1.0 - 2.0 * done);
+
+        let arrives_at = self.moved_at + LEAVING_MS;
+        if now < arrives_at {
+            return (self.was, 1.0 - passed(now, self.moved_at, LEAVING_MS));
         }
-        (self.place, 2.0 * done - 1.0)
+        (self.place, passed(now, arrives_at, APPEARING_MS))
     }
 
     fn move_to(&mut self, place: Place, now: u64) {
@@ -595,7 +595,7 @@ impl Line {
                     Arrival::Settles { at, underlined }
                 } else {
                     Arrival::Appears {
-                        at: now + LEAVING_MS / 2,
+                        at: now + LEAVING_MS,
                     }
                 };
                 Letter::new(*letter, arrival)
@@ -619,7 +619,7 @@ impl Line {
             .map(|(letter, _)| letter)
             .collect();
         self.let_go(gone, now);
-        self.settled_at = self.settled_at.max(now + LEAVING_MS / 2 + APPEARING_MS);
+        self.settled_at = self.settled_at.max(now + LEAVING_MS + APPEARING_MS);
     }
 
     /// Replaces the whole line by its cleaned text. Pieces do not matter any more.
@@ -654,7 +654,7 @@ impl Line {
             for letter in &mut self.pieces[0].letters {
                 if matches!(letter.arrival, Arrival::Settles { at, .. } if at > now) {
                     letter.arrival = Arrival::Appears {
-                        at: now + LEAVING_MS / 2,
+                        at: now + LEAVING_MS,
                     };
                 }
             }
