@@ -19,14 +19,14 @@ export const talk = {
   start(given) {
     handlers = given;
     const words = $('words');
-    words.addEventListener('input', () => typed(words.value !== ''));
+    words.addEventListener('input', event => {
+      typed(words.value !== '');
+      if (dictated(event)) burn();
+    });
     words.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && !event.isComposing) {
-        const text = words.value.trim();
-        words.value = '';
-        typed(false);
-        if (text) handlers.say(text);
-      }
+      if (MODIFIERS.includes(event.key)) return;
+      snuff();
+      if (event.key === 'Enter' && !event.isComposing) send();
       if (event.key === 'Escape') {
         if (words.value === '') handlers.escape();
         words.value = '';
@@ -38,6 +38,11 @@ export const talk = {
     addEventListener('focus', focus);
     focus();
     requestAnimationFrame(wave);
+  },
+
+  /** Gives the person more time before dictated words are sent, because they are still doing something. */
+  linger() {
+    if (fuse) burn();
   },
 
   /** How much of the window's bottom the conversation takes. Short replies do not change it, so the picture keeps still. */
@@ -64,6 +69,46 @@ export const talk = {
     if (asleep) { asleep = false; requestAnimationFrame(wave); }
   },
 };
+
+function send() {
+  snuff();
+  const words = $('words'), text = words.value.trim();
+  words.value = '';
+  typed(false);
+  if (text) handlers.say(text);
+}
+
+// ---------- dictation ----------
+// Dictated words are sent by themselves after a moment, so that nobody has to reach for a key. A line that burns down
+// shows how long that moment is, and any key stops it, to correct the words first.
+const MODIFIERS = ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph'];
+let fuse = 0, burst = '', lastInput = 0;
+
+/** Whether words came from a dictation program: all at once, or faster than anyone types, with a space at the end. */
+function dictated({ inputType, data, timeStamp }) {
+  const quick = timeStamp - lastInput < 30;
+  lastInput = timeStamp;
+  burst = quick ? burst + (data ?? '') : data ?? '';
+  if (!/\S\s$/.test($('words').value)) return false;
+  // A key that is held down is quick too, but always the same.
+  return inputType === 'insertFromPaste' || new Set(burst).size > 3;
+}
+
+function burn() {
+  snuff();
+  const count = $('words').value.trim().split(/\s+/).length, duration = 500 + Math.min(count * 60, 900);
+  $('talk').style.setProperty('--burn', `${duration}ms`);
+  // Reading a size makes the browser notice that the animation begins again.
+  void $('fuse').offsetWidth;
+  $('talk').classList.add('sending');
+  fuse = setTimeout(send, duration);
+}
+
+function snuff() {
+  clearTimeout(fuse);
+  fuse = 0;
+  $('talk').classList.remove('sending');
+}
 
 /** Shows a text of the assistant. With `at`, only the words before that place have been said. */
 function say(text, at = text.length) {

@@ -191,6 +191,7 @@ for (const name of ['pointerup', 'pointercancel']) {
 function point({ view, key }) {
   if (!key) views.forEach(v => v.pointed.clear());
   else if (!view.pointed.delete(key)) view.pointed.add(key);
+  talk.linger();
   wake();
 }
 

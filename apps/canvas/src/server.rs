@@ -34,6 +34,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/live", get(live))
         .route("/edit", post(edit))
         .route("/look", get(look))
+        .route("/say", post(say))
         .route("/guide", get(async || modules::guide()))
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
@@ -108,6 +109,17 @@ async fn edit(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
 /// The canvas in the words the assistant gets.
 async fn look(State(app): State<Arc<App>>) -> String {
     app.hub.stage().describe()
+}
+
+/// Words from somewhere else than a viewport, such as a dictation program.
+async fn say(State(app): State<Arc<App>>, Json(utterance): Json<Utterance>) -> Response {
+    match &app.assistant {
+        Some(assistant) => {
+            assistant.say(utterance);
+            StatusCode::ACCEPTED.into_response()
+        }
+        None => (StatusCode::SERVICE_UNAVAILABLE, NO_ASSISTANT).into_response(),
+    }
 }
 
 const NO_ASSISTANT: &str = "There is no assistant. Install NeoPi and start the canvas again.";
