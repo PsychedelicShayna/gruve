@@ -3,7 +3,6 @@ package dev.shayna.voiceportal
 import android.content.SharedPreferences
 import java.security.MessageDigest
 
-internal const val PAIRED_PHONE_ID = "paired_phone_id"
 private val phoneToken = Regex("vp1_[A-Za-z0-9_-]{28}")
 
 /** Public display label only. Never use this to authenticate or infer a grant of access. */
@@ -14,6 +13,10 @@ internal fun pairedPhoneId(token: String): String? {
     return id.take(8).joinToString("") { "%02x".format(it) }
 }
 
+// Earlier builds already store the same issued token. Avoid a separate ID preference
+// that would be absent after upgrades or stale after manual edits.
+internal fun SharedPreferences.savedPhoneId() = pairedPhoneId(getString("token", "").orEmpty())
+
 /** Commit before sending VPA1. Pairing never authorizes recording. */
 internal fun savePair(prefs: SharedPreferences, profile: PairProfile): Boolean {
     if (StreamService.streamers.isNotEmpty()) return false
@@ -23,7 +26,6 @@ internal fun savePair(prefs: SharedPreferences, profile: PairProfile): Boolean {
         .putInt("port", profile.port)
         .putString("server_pin", profile.pin)
         .putString("token", profile.token)
-        .putString(PAIRED_PHONE_ID, pairedPhoneId(profile.token))
         .putBoolean(StreamService.PREF_VOICE_ENABLED, false)
     if (profile.inputPort != null && profile.inputToken != null) {
         edit.putString("input_host", profile.host)
@@ -39,7 +41,7 @@ internal fun savePair(prefs: SharedPreferences, profile: PairProfile): Boolean {
 
     // SharedPreferences updates its in-memory map even when the disk write fails.
     val rollback = prefs.edit()
-    for (key in listOf(PAIRED_PHONE_ID, "host", "port", "server_pin", "token", StreamService.PREF_VOICE_ENABLED,
+    for (key in listOf("host", "port", "server_pin", "token", StreamService.PREF_VOICE_ENABLED,
         "input_host", "input_port", "input_token", "source_choice")) {
         when (val value = old[key]) {
             is String -> rollback.putString(key, value)

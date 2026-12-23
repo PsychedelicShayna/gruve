@@ -750,7 +750,7 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(this, PairActivity::class.java), REQUEST_PAIR)
         }
         if (!hasProfile()) return scan()
-        val previous = prefs.getString(PAIRED_PHONE_ID, null)
+        val previous = prefs.savedPhoneId()
         val notice = if (previous == null) "" else getString(R.string.phone_replace, previous)
         AlertDialog.Builder(this)
             .setTitle("Replace this PC?")
@@ -773,7 +773,7 @@ class MainActivity : Activity() {
 
     /** Refill on entry. A rotation restores the in-memory draft after this step. */
     private fun fillSetupFields() {
-        val phoneId = prefs.getString(PAIRED_PHONE_ID, null)
+        val phoneId = prefs.savedPhoneId()
         findViewById<TextView>(R.id.setup_phone_id).apply {
             visibility = if (phoneId == null) View.GONE else View.VISIBLE
             text = phoneId?.let { getString(R.string.phone_id, it) }
@@ -819,7 +819,6 @@ class MainActivity : Activity() {
             } catch (_: javax.net.ssl.SSLPeerUnverifiedException) {
                 return setupError(serverPin, R.string.setup_bad_pin)
             }
-            if (audio != savedToken || pin != savedPin()) changes.remove(PAIRED_PHONE_ID)
             changes.putString("host", h).putInt("port", p).putString("token", audio).putString("server_pin", pin)
         }
         val ih = inputHost.text.toString().trim()
@@ -839,6 +838,13 @@ class MainActivity : Activity() {
         Toast.makeText(this, R.string.setup_saved, Toast.LENGTH_SHORT).show()
         showScreen(Screen.INPUT)
         autoStartVoice(requestPermission = true)
+        if (audio != savedToken) pairedPhoneId(savedToken)?.let { previous ->
+            AlertDialog.Builder(this)
+                .setTitle(R.string.phone_changed)
+                .setMessage(getString(R.string.phone_remove, previous))
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
+        }
     }
 
     private fun savedHost() = prefs.getString("host", "").orEmpty().trim()
