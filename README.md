@@ -2,21 +2,21 @@
 
 The Grand Unified Voice Engine: dictation, speech and voice control for a Linux desktop, in one repository. What makes one engine fast or reliable is written down and applied to the others.
 
-**The stack is still being moved in.** The dictation and speech engines are the main parts still missing.
+**The stack is still being moved in.** The local voices and the listener are the main parts still missing.
 
 | Path | Role | State |
 |---|---|---|
 | [`apps/bar`](apps/bar) | i3blocks speech indicator and dictation engine selector | here |
-| `engines/stt` | speech to text | not here yet; older version in the [`bnuuy-stt`](bnuuy-stt) submodule |
+| [`service`](service), [`core`](core), [`hear`](hear), [`transcribe`](transcribe), [`shape`](shape), [`deliver`](deliver) | dictation: the `gruve` command, recording, speech to text, changing the text and pasting it | here |
 | `engines/tts` | text to speech | not here yet; older version in the [`bnuuy-tts`](bnuuy-tts) submodule |
-| [`engines/dispatch`](engines/dispatch) | chooses which voice speaks | here |
+| [`speak/dispatch`](speak/dispatch) | chooses which voice speaks | here |
 | [`sound`](sound) | short sounds for dictation and conversation | here |
 | [`link`](link), [`apps/phone`](apps/phone) | phone microphone and input, and the phone's app | here; the Go receiver is being replaced by Rust |
 | `apps/eva-ears` | wake word and conversation listening | not here yet |
 | [`archive/whiteboard`](archive/whiteboard) | the original voice whiteboard | here, for reference only |
 | [`apps/canvas`](apps/canvas) | its replacement: a viewport for a voice assistant to paint on | here; the assistant is not connected yet |
 
-The two submodules are private and will be removed when their code is imported. They are also older than the status bar block: selecting an engine from the bar and the Phonon voice need the versions still to come.
+The remaining submodule is private and will be removed when its code is imported. It is older than the status bar: the Phonon voice needs the version still to come.
 
 ## Documentation
 
