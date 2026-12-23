@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+root = Path(__file__).resolve().parents[1]
+stt = root / 'source/bnuuy-stt'
+if not stt.is_dir(): stt = root.parent / 'bnuuy-stt'
+paths = [str(root), str(stt)]
+if os.environ.get('PYTHONPATH'): paths.append(os.environ['PYTHONPATH'])
+os.environ['PYTHONPATH'] = os.pathsep.join(paths)
+os.execv(sys.executable, [sys.executable, '-m', 'bnuuy_voice', *sys.argv[1:]])
