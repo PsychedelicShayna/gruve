@@ -9,8 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use gruve_events::{
-    Began, Ending, Envelope, Event, Phrase, Problem, Rest, SegId, Stage, UttId, VERSION, Window,
-    Witness,
+    Began, Ending, Envelope, Event, Kind, Phrase, Problem, Rest, SegId, Stage, UttId, VERSION,
+    Window, Witness, WorkerId,
 };
 use gruve_journal::{Journal, SAMPLE_RATE, Tidied};
 
@@ -128,6 +128,24 @@ fn an_order_and_everything_about_it_comes_back_in_order() {
     let order = journal.order(UTT).unwrap();
     assert_eq!(order.segments[&SEG], "water the plants");
     assert_eq!(order.rest, Some(Rest::Done));
+}
+
+#[test]
+fn a_job_without_an_end_can_be_found_after_a_restart() {
+    let places = Places::new();
+    let handed_out = numbered(
+        1,
+        Event::WorkerBegan {
+            worker: WorkerId(4),
+            kind: Kind::Scout,
+            order: UTT,
+        },
+    );
+    let mut journal = places.open();
+    journal.append(&handed_out).unwrap();
+    drop(journal);
+
+    assert_eq!(places.open().history().unwrap(), [handed_out]);
 }
 
 #[test]
