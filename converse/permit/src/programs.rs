@@ -51,7 +51,7 @@ const SECRET_NAMES: [&str; 12] = [
 ];
 
 /// "term" alone would be too short: Mattermost is no terminal.
-const TERMINAL_PARTS: [&str; 12] = [
+const TERMINAL_PARTS: [&str; 17] = [
     "terminal",
     "terminator",
     "terminology",
@@ -59,6 +59,11 @@ const TERMINAL_PARTS: [&str; 12] = [
     "xterm",
     "wezterm",
     "retro-term",
+    "cosmic-term",
+    "electerm",
+    "termius",
+    "waveterm",
+    "mlterm",
     "rxvt",
     "konsole",
     "ghostty",
@@ -66,15 +71,18 @@ const TERMINAL_PARTS: [&str; 12] = [
     "blackbox",
 ];
 
-const TERMINAL_NAMES: [&str; 17] = [
+const TERMINAL_NAMES: [&str; 20] = [
     "alacritty",
+    "aterm",
     "contour",
+    "eterm",
     "guake",
     "hyper",
     "kgx",
     "kitty",
     "org.gnome.console",
     "org.gnome.ptyxis",
+    "pterm",
     "ptyxis",
     "putty",
     "rio",
