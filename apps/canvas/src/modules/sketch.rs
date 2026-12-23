@@ -15,6 +15,9 @@ use crate::text::{self, Font, Style};
 
 const LEADING: f32 = 1.15;
 const GAP: f32 = 36.0;
+/// The room between an arrow and what it connects, and the least length of one.
+const CLEAR: f32 = 12.0;
+const SHORTEST: f32 = 28.0;
 /// The distance between the lines of a scribbled fill.
 const HATCH: f32 = 9.0;
 
@@ -233,11 +236,11 @@ fn extent(thing: &Thing) -> ([f32; 2], Option<[f32; 2]>) {
             let around = bounds(&path::parse(thing.text("d")).unwrap_or_default());
             ([around.w, around.h], Some(around.center()))
         }
-        "text" => (written(thing, 520.0).1, None),
+        "text" => (written(thing).1, None),
         _ => match thing.props.get("size").and_then(Value::as_array).map(Vec::as_slice) {
             Some([w, h]) => ([w, h].map(|v| v.as_f64().unwrap_or_default() as f32), None),
             _ => {
-                let [w, h] = written(thing, 260.0).1;
+                let [w, h] = written(thing).1;
                 // An ellipse around a text has to be wider than the text.
                 let roomy = if thing.kind == "oval" { 1.35 } else { 1.0 };
                 ([(w * roomy + 52.0).max(90.0), (h * roomy + 40.0).max(70.0)], None)
@@ -252,12 +255,20 @@ fn bounds(strokes: &[Stroke]) -> Rect {
 }
 
 /// The lines of a text and the room they take.
-fn written(thing: &Thing, widest: f32) -> (Vec<String>, [f32; 2], Style) {
+fn written(thing: &Thing) -> (Vec<String>, [f32; 2], Style) {
     let size = thing.props.get("height").and_then(Value::as_f64).map_or(28.0, |h| h.clamp(12.0, 160.0) as f32);
     let size = if thing.kind == "text" { size } else { 25.0 };
     let style = Style { font: Font::Hand, size, weight: 400 };
+    let given = thing.props.get("size").and_then(|size| size[0].as_f64()).map(|w| w as f32);
+    let widest = match (thing.kind.as_str(), given) {
+        ("text", _) => (size * 12.0).max(520.0),
+        // An ellipse has less room above and below its middle.
+        ("oval", Some(wide)) => (wide * 0.75).max(40.0),
+        (_, Some(wide)) => (wide - 24.0).max(40.0),
+        _ => 300.0,
+    };
     let words = thing.text("text");
-    let lines = if words.trim().is_empty() { vec![] } else { text::wrap(words, style, widest.max(size * 12.0)) };
+    let lines = if words.trim().is_empty() { vec![] } else { text::wrap(words, style, widest) };
     let wide = lines.iter().map(|l| text::width(l, style)).fold(0.0, f32::max);
     let high = lines.len() as f32 * size * LEADING;
     (lines, [wide, high], style)
@@ -310,21 +321,19 @@ fn drawn(thing: &Thing) -> Option<Node> {
         }
     }
     let color = ink(thing);
-    let mut curves = Vec::new();
-    for s in &strokes {
+    let ends = thing.text("arrow");
+    for (i, s) in strokes.iter().enumerate() {
+        let mut curve = stroke(hand.trace(s), &color, pen(thing));
+        if let Shape::Curve { heads, .. } = &mut curve {
+            *heads = [ends == "both" && i == 0, matches!(ends, "both" | "end") && i + 1 == strokes.len()];
+        }
+        shapes.push(curve);
         // The second time over makes it look drawn. A thick pen covers its own tracks.
-        curves.push(stroke(hand.trace(s), &color, pen(thing)));
         if pen(thing) < 5.0 {
-            curves.push(stroke(hand.trace(s), &format!("{color}/70"), pen(thing) * 0.7));
+            shapes.push(stroke(hand.trace(s), &format!("{color}/70"), pen(thing) * 0.7));
         }
     }
-    if let Some(Shape::Curve { heads, .. }) = curves.first_mut() {
-        *heads = [thing.text("arrow") == "both", matches!(thing.text("arrow"), "both" | "end")];
-    }
-    shapes.extend(curves);
-    let room = if thing.kind == "text" { 520.0 } else { size[0] - 24.0 };
-    let (lines, [_, high], style) =
-        written(thing, if thing.props.contains_key("size") { room.max(40.0) } else { 260.0f32.max(room) });
+    let (lines, [_, high], style) = written(thing);
     if !lines.is_empty() {
         let mut text =
             Shape::text([0.0, -high / 2.0], lines, style, LEADING, if thing.kind == "text" { &color } else { "ink" })
@@ -351,18 +360,28 @@ fn stroke(points: Vec<[f32; 2]>, color: &str, width: f32) -> Shape {
 fn arrow(surface: &Surface, thing: &Thing) -> Option<Node> {
     let end = |field: &str| {
         let thing = surface.thing(thing.text(field))?;
-        Some((Rect::centered(thing.pos?, extent(thing).0).grow(12.0), thing.kind == "oval"))
+        Some((Rect::centered(thing.pos?, extent(thing).0), thing.kind == "oval"))
     };
     let ((from, from_round), (to, to_round)) = (end("from")?, end("to")?);
-    let (a, b) = (from.center(), to.center());
-    // From border to border along the line between the centres.
-    let border = |r: Rect, round: bool, towards_: [f32; 2]| {
-        let [dx, dy] = [towards_[0] - r.center()[0], towards_[1] - r.center()[1]];
-        let (x, y) = ((dx / (r.w / 2.0)).abs(), (dy / (r.h / 2.0)).abs());
+    let (a, mut b) = (from.center(), to.center());
+    if a == b {
+        // There is no way from one to the other, but the arrow has to be somewhere.
+        b[0] += 1.0;
+    }
+    let far = (b[0] - a[0]).hypot(b[1] - a[1]);
+    // How far it is from the centre to the border on the line between the centres.
+    let border = |r: Rect, round: bool| {
+        let (x, y) = (((b[0] - a[0]) / (r.w / 2.0)).abs(), ((b[1] - a[1]) / (r.h / 2.0)).abs());
         let away = if round { x.hypot(y) } else { x.max(y) };
-        towards(r.center(), towards_, if away > 1.0 { 1.0 / away } else { 0.45 })
+        far * if away > 1.0 { 1.0 / away } else { 0.45 }
     };
-    let (start, end) = (border(from, from_round, b), border(to, to_round, a));
+    let (mut first, mut last) = (border(from, from_round) + CLEAR, far - border(to, to_round) - CLEAR);
+    if last - first < SHORTEST {
+        // Between neighbours it reaches over their borders, so that it can be seen and points the right way.
+        let middle = (first + last) / 2.0;
+        (first, last) = (middle - SHORTEST / 2.0, middle + SHORTEST / 2.0);
+    }
+    let (start, end) = (towards(a, b, first / far), towards(a, b, last / far));
     let mut hand = Hand::new(&thing.id);
     let bow = [end[1] - start[1], start[0] - end[0]].map(|v| v * (0.06 + 0.06 * hand.next()));
     let bent = |t: f32| {
@@ -377,7 +396,7 @@ fn arrow(surface: &Surface, thing: &Thing) -> Option<Node> {
     if let Shape::Curve { heads, .. } = &mut shapes[0] {
         heads[1] = true;
     }
-    let (lines, [wide, high], style) = written(thing, 260.0);
+    let (lines, [wide, high], style) = written(thing);
     let area = Rect::centered([0.0, 0.0], [wide.max(44.0), high.max(34.0)]);
     if !lines.is_empty() {
         let text = Shape::text([0.0, -high / 2.0], lines, style, LEADING, color).centered();
@@ -600,6 +619,20 @@ mod tests {
     }
 
     #[test]
+    fn an_arrow_between_neighbours_points_the_right_way() {
+        for (x, w) in [(110, 100), (101, 100), (40, 100), (30, 20), (0, 20)] {
+            let stage = sketch(json!([
+                {"kind": "box", "id": "a", "at": [0, 0], "size": [100, 100]},
+                {"kind": "box", "id": "b", "at": [x, 0], "size": [w, w]},
+                {"kind": "arrow", "id": "ab", "from": "a", "to": "b"},
+            ]));
+            let node = node(&stage, "ab");
+            let Shape::Curve { points, .. } = &node.shapes[0] else { panic!("no line") };
+            assert!((points[3][0] - points[0][0] - 28.0).abs() < 0.1, "{x}: {points:?}");
+        }
+    }
+
+    #[test]
     fn places_count_in_any_order() {
         // The part is older than what it is on.
         let stage = sketch(json!([
@@ -650,6 +683,33 @@ mod tests {
             );
         }
         assert!(refused(json!([{"op": "set", "id": "name", "at": [100001, 0]}])).contains("too far"));
+    }
+
+    #[test]
+    fn words_keep_to_the_width_of_their_box() {
+        let words = "one two three four five";
+        let stage = sketch(json!([
+            {"kind": "box", "id": "narrow", "text": words, "size": [100, 150]},
+            {"kind": "box", "id": "free", "text": words},
+        ]));
+        let widest = |id: &str| {
+            let text = node(&stage, id).shapes.into_iter().find_map(|s| match s {
+                Shape::Text { lines, .. } => Some(lines),
+                _ => None,
+            });
+            let style = Style { font: Font::Hand, size: 25.0, weight: 400 };
+            text.unwrap().iter().map(|l| text::width(l, style)).fold(0.0, f32::max)
+        };
+        assert!(widest("narrow") <= 76.0 && widest("free") > 100.0);
+    }
+
+    #[test]
+    fn a_path_with_several_strokes_has_its_arrow_at_the_end() {
+        let stage = sketch(json!([{"kind": "path", "id": "p", "d": "M0 0 H100 M200 0 H300", "arrow": "both"}]));
+        let shapes = node(&stage, "p").shapes.into_iter();
+        let heads: Vec<_> =
+            shapes.filter_map(|s| if let Shape::Curve { heads, .. } = s { Some(heads) } else { None }).collect();
+        assert_eq!(heads, [[true, false], [false; 2], [false, true], [false; 2]]);
     }
 
     #[test]
