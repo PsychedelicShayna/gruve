@@ -159,14 +159,25 @@ impl Listeners {
                 self.quiet = quiet.unwrap_or(self.quiet + long);
             }
             Sound::Ends => {
-                let unheard = Duration::from_secs_f64((self.quiet - PAUSE).max(0.0));
-                self.until = self.until.and_then(|until| until.checked_sub(unheard));
+                self.drop_silence((self.quiet - PAUSE).max(0.0));
                 self.quiet = 0.0;
             }
             _ => {}
         }
         self.unheard.push_back((self.until.unwrap_or(now), sound.clone()));
         self.put(sound);
+    }
+
+    /// Takes so many seconds, which nobody plays, from the end of the sentence.
+    fn drop_silence(&mut self, mut quiet: f64) {
+        self.until = self.until.and_then(|until| until.checked_sub(Duration::from_secs_f64(quiet)));
+        for (at, sound) in self.unheard.iter_mut().rev() {
+            let (Sound::Samples(samples), Some(until)) = (sound, self.until) else { break };
+            let left = (length(samples).0 - quiet).max(0.0);
+            quiet -= length(samples).0 - left;
+            samples.truncate((left * BYTES_PER_SECOND / 4.0).round() as usize * 4);
+            *at = until.min(*at);
+        }
     }
 
     /// Forgets what has been heard by now.
@@ -473,7 +484,30 @@ mod tests {
         let left = length(samples).0;
         assert!((0.8..=1.0).contains(&left), "{left}");
         assert!((9..=10).contains(&sentence.from), "{}", sentence.from);
+        // Silence at its end that nobody plays does not count, and the next sentence is where the page has it.
+        let (ears, one, two) = (Ears::default(), Arc::new(Ear::default()), Arc::new(Ear::default()));
+        ears.stand_by(&one);
+        let round = ears.expect();
+        ears.expect();
+        let Sound::Samples(loud) = seconds(0.4) else { panic!() };
+        ears.send(round, Sound::Begins(words("Loud, then nothing.")));
+        ears.send(round, Sound::Samples([&loud[..], &vec![0; 96_000]].concat().into()));
+        ears.end(round);
+        ears.send(round, Sound::Begins(words("The second one.")));
+        ears.send(round, seconds(1.5));
+        ears.end(round);
+        all_of(&one);
+        std::thread::sleep(Duration::from_millis(1250));
+        ears.listen(&two, true);
+        let [Sound::Comes, Sound::Begins(sentence), Sound::Samples(samples), Sound::Ends, ..] = &all_of(&two)[..]
+        else {
+            panic!()
+        };
+        assert!(sentence.text == "The second one." && (3..=6).contains(&sentence.from), "{sentence:?}");
+        let left = length(samples).0;
+        assert!((0.95..=1.1).contains(&left), "{left}");
         // One that has not even taken it gets all of it, however late it is.
+        let two = Arc::new(Ear::default());
         let (ears, one) = (Ears::default(), Arc::new(Ear::default()));
         ears.stand_by(&one);
         let round = ears.expect();
