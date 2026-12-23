@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The deck, identical in both orientations: arrows in the top row (hjkl order),
+  tmux row, menu + inline speed, sticky modifier row next to the pad.
+  Every operation exists exactly once; heights come from @dimen/key_h.
+-->
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <LinearLayout
+        android:id="@+id/arrow_row"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/key_h"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/arrow_left"
+            style="@style/Key.Arrow"
+            android:contentDescription="Left arrow"
+            android:text="@string/arrow_left" />
+
+        <Button
+            android:id="@+id/arrow_down"
+            style="@style/Key.Arrow"
+            android:layout_marginStart="@dimen/gap"
+            android:contentDescription="Down arrow"
+            android:text="@string/arrow_down" />
+
+        <Button
+            android:id="@+id/arrow_up"
+            style="@style/Key.Arrow"
+            android:layout_marginStart="@dimen/gap"
+            android:contentDescription="Up arrow"
+            android:text="@string/arrow_up" />
+
+        <Button
+            android:id="@+id/arrow_right"
+            style="@style/Key.Arrow"
+            android:layout_marginStart="@dimen/gap"
+            android:contentDescription="Right arrow"
+            android:text="@string/arrow_right" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/tmux_row"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/key_h"
+        android:layout_marginTop="@dimen/gap"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/tmux_prefix"
+            style="@style/Key"
+            android:contentDescription="tmux prefix"
+            android:textColor="@color/accent" />
+
+        <Button
+            android:id="@+id/pane_previous"
+            style="@style/Key"
+            android:layout_marginStart="@dimen/gap"
+            android:contentDescription="Previous tmux pane" />
+
+        <Button
+            android:id="@+id/pane_next"
+            style="@style/Key"
+            android:layout_marginStart="@dimen/gap"
+            android:contentDescription="Next tmux pane" />
+
+        <Button
+            android:id="@+id/aux_toggle"
+            style="@style/Key"
+            android:layout_marginStart="@dimen/gap"
+            android:contentDescription="Show or hide the auxiliary keys"
+            android:text="@string/aux" />
+    </LinearLayout>
+
+    <!-- Menu + inline speed; landscape stacks the label so the slider keeps its width. -->
+    <include layout="@layout/speed_row" />
+
+    <LinearLayout
+        android:id="@+id/modifiers"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/key_h"
+        android:layout_marginTop="@dimen/gap"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/mod_ctrl"
+            style="@style/Key"
+            android:contentDescription="Sticky Ctrl for the next key"
+            android:text="Ctrl" />
+
+        <Button
+            android:id="@+id/mod_alt"
+            style="@style/Key"
+            android:layout_marginStart="@dimen/gap"
+            android:contentDescription="Sticky Alt for the next key"
+            android:text="Alt" />
+
+        <Button
+            android:id="@+id/mod_shift"
+            style="@style/Key"
+            android:layout_marginStart="@dimen/gap"
+            android:contentDescription="Sticky Shift for the next key"
+            android:text="Shift" />
+
+        <Button
+            android:id="@+id/mod_super"
+            style="@style/Key"
+            android:layout_marginStart="@dimen/gap"
+            android:contentDescription="Sticky Super for the next key"
+            android:text="Super" />
+    </LinearLayout>
+</merge>

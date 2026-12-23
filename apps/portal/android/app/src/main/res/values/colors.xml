@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The OLED palette the app already used, named once. -->
+<resources>
+    <color name="bg">#000000</color>
+    <color name="surface">#050505</color>
+    <color name="text">#E6E6E6</color>
+    <color name="text_dim">#A8A8A8</color>
+    <color name="text_faint">#707070</color>
+    <color name="accent">#8CCFA3</color>
+    <color name="accent_dim">#668CCFA3</color>
+    <color name="outline">#4DFFFFFF</color>
+    <color name="key_pressed">#1A241D</color>
+    <color name="key_selected">#2A4A36</color>
+    <color name="zone_fill">#121814</color>
+    <color name="strip_fill">#0A0F0C</color>
+    <color name="warn">#F0C878</color>
+    <color name="danger">#F0907A</color>
+</resources>
