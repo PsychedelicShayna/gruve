@@ -149,6 +149,27 @@ fn report(segment: Segment) {
     let _ = writeln!(io::stdout().lock(), "{line}");
 }
 
+/// Says which audio matters now, and drops a waiting guess that no longer does.
+fn note(req: &Request, wanted: &AtomicU64, last: &mut Arc<Mutex<Option<Guess>>>) {
+    match req {
+        Request::Prepare(next) => {
+            if let Some(guess) = &*next.lock().unwrap() {
+                wanted.store(key(&guess.pcm), Ordering::Relaxed);
+            }
+            // Each guess holds the whole recording, so keep only one waiting.
+            last.lock().unwrap().take();
+            *last = next.clone();
+        }
+        Request::Transcribe(pcm, _) => {
+            wanted.store(key(pcm), Ordering::Relaxed);
+            // Trying a guess first would take time that the caller did not allow for.
+            last.lock().unwrap().take();
+        }
+        Request::Abandon => wanted.store(0, Ordering::Relaxed),
+        _ => (),
+    }
+}
+
 fn control(online: bool, wanted: Arc<AtomicU64>) -> Requests {
     // Unbounded, so a request is seen while an outdated guess is being decoded.
     let (tx, rx) = mpsc::channel();
@@ -163,18 +184,8 @@ fn control(online: bool, wanted: Arc<AtomicU64>) -> Requests {
             if recording && reply("started", None).is_err() {
                 return;
             }
-            match &req {
-                Ok(Request::Prepare(next)) => {
-                    if let Some(guess) = &*next.lock().unwrap() {
-                        wanted.store(key(&guess.pcm), Ordering::Relaxed);
-                    }
-                    // Each guess holds the whole recording, so keep only one waiting.
-                    last.lock().unwrap().take();
-                    last = next.clone();
-                }
-                Ok(Request::Transcribe(pcm, _)) => wanted.store(key(pcm), Ordering::Relaxed),
-                Ok(Request::Abandon) => wanted.store(0, Ordering::Relaxed),
-                _ => (),
+            if let Ok(req) = &req {
+                note(req, &wanted, &mut last);
             }
             let failed = req.is_err();
             if tx.send(req).is_err() || failed {
@@ -360,6 +371,25 @@ mod tests {
         }
         std::fs::remove_file(&path).unwrap();
         assert!(matches!(prepare(json!([[1, 3]]), &path), Request::Abandon));
+    }
+
+    #[test]
+    fn a_waiting_guess_is_dropped_by_a_newer_one_and_by_the_recording() {
+        let wanted = AtomicU64::new(0);
+        let mut last = Arc::new(Mutex::new(None));
+        let waiting = |pcm: &[f32]| {
+            let guess = Guess { pcm: pcm.to_vec(), spans: vec![], splits: Splits::default(), report: false };
+            Arc::new(Mutex::new(Some(guess)))
+        };
+        let (old, new) = (waiting(&[1.0]), waiting(&[1.0, 2.0]));
+        note(&Request::Prepare(old.clone()), &wanted, &mut last);
+        assert!(old.lock().unwrap().is_some());
+        note(&Request::Prepare(new.clone()), &wanted, &mut last);
+        assert!(old.lock().unwrap().is_none() && new.lock().unwrap().is_some());
+        let recording = Request::Transcribe(vec![1.0, 2.0], Splits::default());
+        note(&recording, &wanted, &mut last);
+        assert!(new.lock().unwrap().is_none());
+        assert_eq!(wanted.load(Ordering::Relaxed), key(&[1.0, 2.0]));
     }
 
     fn wav(rate: u32) -> Vec<u8> {
