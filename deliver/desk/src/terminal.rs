@@ -21,14 +21,18 @@ pub(crate) struct Terminal {
     pub(crate) asks_password: bool,
 }
 
-/// The parent of a process, unless the process has ended and only waits to be cleared away.
-fn parent_of(process: u32) -> Option<u32> {
+/// The state of a process and its parent.
+fn read_status(process: u32) -> Option<(String, u32)> {
     let stat = fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
     // The name before this may contain anything.
     let (_, after_name) = stat.rsplit_once(')')?;
     let mut fields = after_name.split_whitespace();
-    let has_ended = fields.next()? == "Z";
-    fields.next()?.parse().ok().filter(|_| !has_ended)
+    Some((fields.next()?.to_owned(), fields.next()?.parse().ok()?))
+}
+
+/// Whether a process is gone, or only waits to be cleared away. The system closes it off then.
+fn has_ended(process: u32) -> bool {
+    read_status(process).is_none_or(|(state, _)| state == "Z")
 }
 
 /// The process and everything it started. An editor runs its shell in a helper process.
@@ -40,7 +44,7 @@ fn family_of(process: u32) -> Vec<u32> {
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .filter_map(|child| Some((child, parent_of(child)?)))
+        .filter_map(|child| Some((child, read_status(child)?.1)))
         .collect();
 
     while let Some(parent) = family.get(next).copied() {
@@ -56,30 +60,34 @@ fn family_of(process: u32) -> Vec<u32> {
     family
 }
 
-/// The numbers of the pseudo-terminals whose outer end this process holds. It is an error if
-/// nobody may look.
-fn terminals_held_by(process: u32) -> std::io::Result<Vec<u32>> {
-    let descriptors = fs::read_dir(format!("/proc/{process}/fd"))?;
+fn find_number(process: u32, descriptor: &str) -> Option<u32> {
+    fs::read_to_string(format!("/proc/{process}/fdinfo/{descriptor}"))
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("tty-index:"))?
+        .trim()
+        .parse()
+        .ok()
+}
 
-    Ok(descriptors
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let target = fs::read_link(entry.path()).ok()?;
-            let is_outer_end =
-                target == Path::new("/dev/ptmx") || target == Path::new("/dev/pts/ptmx");
-            if !is_outer_end {
-                return None;
-            }
+/// The pseudo-terminals whose outer end this process holds, by number if that can be read. It
+/// is an error if nobody may look.
+fn terminals_held_by(process: u32) -> std::io::Result<Vec<Option<u32>>> {
+    let mut terminals = Vec::new();
 
-            let descriptor = entry.file_name().into_string().ok()?;
-            let details =
-                fs::read_to_string(format!("/proc/{process}/fdinfo/{descriptor}")).ok()?;
-            let number = details
-                .lines()
-                .find_map(|line| line.strip_prefix("tty-index:"))?;
-            number.trim().parse().ok()
-        })
-        .collect())
+    for entry in fs::read_dir(format!("/proc/{process}/fd"))? {
+        let descriptor = entry?;
+        let target = match fs::read_link(descriptor.path()) {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue, // Closed meanwhile.
+            target => target?,
+        };
+        if target == Path::new("/dev/ptmx") || target == Path::new("/dev/pts/ptmx") {
+            let name = descriptor.file_name();
+            terminals.push(name.to_str().and_then(|name| find_number(process, name)));
+        }
+    }
+
+    Ok(terminals)
 }
 
 fn is_reading_unseen(number: u32) -> bool {
@@ -101,12 +109,11 @@ pub(crate) fn look_into(process: Option<u32>) -> Terminal {
 
     for member in process.map(family_of).unwrap_or_default() {
         match terminals_held_by(member) {
-            Ok(numbers) => {
-                found.is_running |= !numbers.is_empty();
-                found.asks_password |= numbers.into_iter().any(is_reading_unseen);
+            Ok(terminals) => {
+                found.is_running |= !terminals.is_empty();
+                found.asks_password |= terminals.into_iter().flatten().any(is_reading_unseen);
             }
-            // A helper that has ended meanwhile was no terminal.
-            Err(error) if error.kind() == ErrorKind::NotFound && Some(member) != process => {}
+            Err(_) if Some(member) != process && has_ended(member) => {}
             Err(_) => found.is_running = true,
         }
     }
@@ -133,7 +140,7 @@ mod tests {
     fn a_helper_that_cannot_be_looked_into_may_be_a_terminal() {
         let own = Some(std::process::id());
         let mut ended = Command::new("true").spawn().unwrap();
-        while parent_of(ended.id()).is_some() {
+        while !has_ended(ended.id()) {
             std::thread::yield_now();
         }
         assert!(!look_into(own).is_running);
@@ -149,14 +156,16 @@ mod tests {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o111)).unwrap();
         let mut helper = Command::new(&program).arg("60").spawn().unwrap();
         // The system closes it off a moment after the start.
-        let is_found = (0..200).any(|_| {
+        let is_closed_off = (0..200).any(|_| {
             std::thread::sleep(Duration::from_millis(5));
-            look_into(own).is_running
+            fs::read_dir(format!("/proc/{}/fd", helper.id())).is_err()
         });
+        let found = look_into(own);
         helper.kill().unwrap();
         helper.wait().unwrap();
         ended.wait().unwrap();
 
-        assert!(is_found);
+        assert!(is_closed_off, "this test does not work as root");
+        assert!(found.is_running);
     }
 }
