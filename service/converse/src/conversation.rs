@@ -20,7 +20,7 @@ use gruve_orders::{Surroundings, render};
 use gruve_sound::meaning;
 use tokio::sync::mpsc;
 
-use crate::agent::{Agent, Errand, Launcher, Report};
+use crate::agent::{Agent, Errand, Launcher};
 use crate::clock::Clock;
 use crate::complain::complain;
 use crate::handle::{Arrived, Input, Start};
@@ -99,11 +99,12 @@ impl Conversation {
     pub fn new(journal: Journal, launcher: Launcher, speaker: Speaker) -> (Conversation, Handle) {
         let (sender, inputs) = mpsc::unbounded_channel();
         let clock = Clock::start();
+        let agent = Agent::new(launcher, sender.downgrade(), clock);
         let end = Arc::default();
         let handle = Handle::new(sender, clock, Arc::clone(&end));
         let conversation = Conversation {
             machine: Machine::new(Limits::default()),
-            agent: Agent::new(launcher, clock),
+            agent,
             speaker,
             journal,
             stream: Stream::new(),
@@ -306,6 +307,11 @@ impl Conversation {
                 let seq = self.take(event, None);
                 let _ = number.send(seq);
             }
+            Input::Agent(report) => {
+                if let Some(heard) = self.agent.admit(report) {
+                    self.take(heard.event, heard.cause);
+                }
+            }
             Input::Subscribe { after, start } => {
                 let missed = after.map(|after| self.stream.find_missed(after));
                 let _ = start.send(Start {
@@ -328,8 +334,8 @@ impl Conversation {
 
     /// Runs until somebody ends it, or until nobody has a handle any more.
     ///
-    /// Inputs and timers are taken in the order in which they came, however long the loop was
-    /// busy.
+    /// What people and the assistant's program say is taken in the order in which it came, and so
+    /// are timers, however long the loop was busy.
     pub async fn run(mut self) {
         loop {
             tokio::select! {
@@ -340,10 +346,6 @@ impl Conversation {
                     if !self.take_input(input) {
                         break;
                     }
-                }
-                Report { heard, at_ms, .. } = self.agent.next() => {
-                    self.fire_due_timers(at_ms);
-                    self.take(heard.event, heard.cause);
                 }
                 played = self.speaker.next() => {
                     self.fire_due_timers(self.clock.now_ms());

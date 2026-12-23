@@ -8,12 +8,11 @@ use std::time::Duration;
 use gruve_converse::Launcher;
 use gruve_neopi::{Assistant, NeoPi};
 use serde_json::{Value, json};
-use tokio::io::{
-    AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf, duplex,
-    split,
-};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, duplex};
 use tokio::time::{Instant, sleep, sleep_until};
 
+/// More than any usual command.
+const PIPE_SIZE: usize = 1 << 20;
 /// A model needs a moment for everything, and so does the end of a turn.
 const PACE: Duration = Duration::from_secs(1);
 
@@ -25,8 +24,14 @@ pub enum Act {
     Delegate(&'static str),
     /// The provider refuses, with this status and message.
     Fail(u64, &'static str),
+    /// The connection to the provider is lost. Only the result of the prompt says so clearly.
+    LoseConnection,
     /// Nothing more happens until somebody stops it.
     Stall,
+    /// The program hangs. It reads nothing more, but its pipes stay open.
+    Hang,
+    /// It closes the pipe for commands, and goes on otherwise.
+    StopListening,
     /// The program ends.
     Die,
 }
@@ -50,6 +55,10 @@ pub struct Script {
     pub answers: Vec<String>,
     pub programs: usize,
     pub fresh_conversations: usize,
+    /// Told to stop, it says yes and goes on.
+    pub ignores_stops: bool,
+    /// The next program that is asked for a fresh conversation ends after this long instead.
+    pub dies_opening: Option<Duration>,
 }
 
 pub type Shared = Arc<Mutex<Script>>;
@@ -62,8 +71,8 @@ struct Turn {
 
 struct Program {
     script: Shared,
-    commands: Lines<BufReader<ReadHalf<DuplexStream>>>,
-    frames: WriteHalf<DuplexStream>,
+    commands: Lines<BufReader<DuplexStream>>,
+    frames: DuplexStream,
     turn: Option<Turn>,
     late: Option<(Instant, Turn)>,
     calls: usize,
@@ -142,7 +151,20 @@ impl Program {
                 self.say_message("error", "", error.clone()).await;
                 self.end_turn("error", error).await;
             }
+            Some(Act::LoseConnection) => {
+                let words = "Connection error.";
+                self.say_message("error", "", json!({"message": words}))
+                    .await;
+                self.end_turn("error", json!({"message": words, "retryable": true}))
+                    .await;
+            }
             Some(Act::Stall) => {}
+            Some(Act::Hang) => std::future::pending().await,
+            Some(Act::StopListening) => {
+                let (closed, _) = duplex(1);
+                self.commands = BufReader::new(closed).lines();
+                std::future::pending().await
+            }
             Some(Act::Die) => return false,
             None => {
                 self.say_message("stop", "That is all.", Value::Null).await;
@@ -200,11 +222,18 @@ impl Program {
             }
             "abort_and_restore_queue" => {
                 sleep(PACE).await;
-                self.end_turn("aborted", Value::Null).await;
+                if !self.script.lock().unwrap().ignores_stops {
+                    self.end_turn("aborted", Value::Null).await;
+                }
                 self.grant(command, json!({"steering": [], "followUp": []}))
                     .await;
             }
             "new_session" => {
+                let dies_after = self.script.lock().unwrap().dies_opening.take();
+                if let Some(dies_after) = dies_after {
+                    sleep(dies_after).await;
+                    return false;
+                }
                 self.script.lock().unwrap().fresh_conversations += 1;
                 self.grant(command, json!({"cancelled": false})).await;
             }
@@ -238,9 +267,8 @@ impl Program {
 
 fn start_program(script: Shared) -> NeoPi {
     script.lock().unwrap().programs += 1;
-    let (ours, theirs) = duplex(1 << 20);
-    let (output, input) = split(ours);
-    let (commands, frames) = split(theirs);
+    let (input, commands) = duplex(PIPE_SIZE);
+    let (frames, output) = duplex(PIPE_SIZE);
     let program = Program {
         script,
         commands: BufReader::new(commands).lines(),

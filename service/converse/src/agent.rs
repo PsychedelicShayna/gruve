@@ -1,27 +1,45 @@
 //! The assistant's program, as the machine needs it.
 //!
-//! The machine expects three things that NeoPi does not promise. Nothing of a stopped turn may
-//! arrive once the next prompt is under way. A program that is replaced must not report its
-//! end. And why a program ended is worth a sentence, which only its error output knows.
+//! The machine expects things that NeoPi does not promise. Nothing of a stopped turn may arrive
+//! once the next prompt is under way. A program that is replaced must not report its end. One that
+//! no longer does what it is told has to count as gone. And why a program ended is worth a
+//! sentence, which only its error output knows.
 
 use std::collections::{HashSet, VecDeque};
+use std::convert::Infallible;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gruve_events::{CallId, Event, Problem, PromptId};
 use gruve_neopi::{Assistant, Delivery, Heard};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::task::AbortHandle;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, WeakUnboundedSender};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::clock::Clock;
-use crate::complain::complain;
+use crate::handle::{Arrived, Input};
+
+/// NeoPi ends a stopped turn within about a second. Until then the next prompt waits, so this is
+/// less than the machine waits for its acceptance.
+const STOP_LIMIT: Duration = Duration::from_secs(10);
+/// A command is short, so NeoPi takes it at once.
+const WRITE_LIMIT: Duration = Duration::from_secs(5);
+/// A program that takes no more commands is usually gone, and its output says so in a moment.
+const LAST_WORDS_LIMIT: Duration = Duration::from_secs(1);
+/// NeoPi writes the result of a prompt right behind the end of its turn.
+const RESULT_LIMIT: Duration = Duration::from_secs(1);
 
 /// The most characters of the program's own explanation that are shown.
 const EXPLANATION_LIMIT: usize = 300;
 
+/// What a tool call of a stopped turn gets for an answer.
+const STOPPED: &str = "This turn was stopped. End your turn.";
+
 type Launching = Pin<Box<dyn Future<Output = anyhow::Result<Assistant>> + Send>>;
 
 /// Starts the program. The number is that of the event that led to it.
-pub type Launcher = Box<dyn Fn(u64) -> Launching + Send>;
+pub type Launcher = Box<dyn Fn(u64) -> Launching + Send + Sync>;
 
 /// Something to do for the program. `cause` is the event that led to it.
 pub enum Errand {
@@ -52,9 +70,11 @@ impl Errand {
     }
 }
 
+/// Something that a program told. [`Agent::admit`] says whether it still counts.
 pub struct Report {
-    pub heard: Heard,
-    pub at_ms: u64,
+    heard: Heard,
+    /// Which program it was, counted from the first.
+    program: u32,
     /// How many stops were complete at that time.
     stops: u32,
 }
@@ -83,8 +103,8 @@ impl Unfinished {
     }
 }
 
-async fn run_errand(assistant: &mut Assistant, errand: Errand) {
-    let sent = match errand {
+async fn run_errand(assistant: &mut Assistant, errand: Errand) -> anyhow::Result<()> {
+    match errand {
         Errand::Prompt {
             prompt,
             message,
@@ -96,118 +116,265 @@ async fn run_errand(assistant: &mut Assistant, errand: Errand) {
         Errand::NewSession { cause } => assistant.new_session(cause).await,
         Errand::Answer { call, text, error } => assistant.answer(&call, &text, error).await,
         Errand::Stop => assistant.stop().await,
-    };
-    if let Err(why) = sent {
-        // The program is gone. Its end is reported when its output closes.
-        complain("the assistant", format!("{why:#}"));
     }
 }
 
-/// Why the program ended, in its own words.
-fn explain(why: &str, cause: Option<u64>) -> Heard {
-    let why: String = why.chars().take(EXPLANATION_LIMIT).collect();
-    Heard {
-        event: Event::Notice {
+async fn wait_until(moment: Option<Instant>) {
+    match moment {
+        Some(moment) => sleep_until(moment).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Puts what one program tells among everything else that arrives.
+struct Reporter {
+    /// Weak, because a conversation that nobody can reach any more has to end.
+    inbox: WeakUnboundedSender<Arrived>,
+    clock: Clock,
+    program: u32,
+    stops: u32,
+}
+
+impl Reporter {
+    fn tell(&self, heard: Heard) {
+        let Some(inbox) = self.inbox.upgrade() else {
+            return;
+        };
+        let report = Report {
+            heard,
+            program: self.program,
+            stops: self.stops,
+        };
+        // If this fails, the conversation is over.
+        let _ = inbox.send(Arrived {
+            input: Input::Agent(report),
+            at_ms: self.clock.now_ms(),
+        });
+    }
+
+    fn tell_down(&self, cause: Option<u64>) {
+        let event = Event::AgentDown {
+            problem: Problem::Agent,
+        };
+        self.tell(Heard { event, cause });
+    }
+
+    /// Why the program ended, in its own words if it had any.
+    fn explain(&self, why: &str, cause: Option<u64>) {
+        let why: String = why.chars().take(EXPLANATION_LIMIT).collect();
+        let event = Event::Notice {
             text: format!("The assistant's program ended: {why}"),
             hint: None,
             problem: Some(Problem::Agent),
-        },
-        cause,
+        };
+        self.tell(Heard { event, cause });
+    }
+}
+
+/// Why a program is not attended to any longer.
+enum End {
+    /// It has told so itself.
+    Gone,
+    GivenUp(&'static str),
+}
+
+/// Looks after one program that runs.
+struct Attendant {
+    assistant: Assistant,
+    reporter: Reporter,
+    unfinished: Unfinished,
+    stops_under_way: u32,
+    stopped_by: Option<Instant>,
+    /// What begins something new waits until the stopped turn has ended.
+    held_back: VecDeque<Errand>,
+    /// The end of a turn that failed for no clear reason. The result of its prompt may know more.
+    unclear_end: Option<(Heard, Instant)>,
+}
+
+impl Attendant {
+    fn new(assistant: Assistant, reporter: Reporter) -> Attendant {
+        Attendant {
+            assistant,
+            reporter,
+            unfinished: Unfinished::default(),
+            stops_under_way: 0,
+            stopped_by: None,
+            held_back: VecDeque::new(),
+            unclear_end: None,
+        }
+    }
+
+    fn tell_unclear_end(&mut self) {
+        if let Some((end, _)) = self.unclear_end.take() {
+            self.reporter.tell(end);
+        }
+    }
+
+    /// Passes on what the program told. If a turn failed, its end waits for the reason.
+    fn pass_on(&mut self, heard: Heard) {
+        match &heard.event {
+            Event::TurnEnded {
+                error: Some(Problem::Agent),
+                ..
+            } if !self.unfinished.prompts.is_empty() => {
+                self.unclear_end = Some((heard, Instant::now() + RESULT_LIMIT));
+                return;
+            }
+            Event::PromptDone {
+                error: Some(reason),
+                ..
+            } => {
+                if let Some((Heard { event, .. }, _)) = &mut self.unclear_end
+                    && let Event::TurnEnded { error, .. } = event
+                {
+                    *error = Some(*reason);
+                }
+                self.tell_unclear_end();
+            }
+            // It can come between the two.
+            Event::AgentAlive => {}
+            _ => self.tell_unclear_end(),
+        }
+        self.reporter.tell(heard);
+    }
+
+    async fn hear_last_words(&mut self) -> End {
+        let listening = async {
+            while let Some(heard) = self.assistant.next().await {
+                self.pass_on(heard);
+            }
+        };
+        match timeout(LAST_WORDS_LIMIT, listening).await {
+            Ok(()) => End::Gone,
+            Err(_) => End::GivenUp("it takes no more commands."),
+        }
+    }
+
+    /// After a command that was not written completely, no other may follow.
+    async fn write(&mut self, errand: Errand) -> Result<(), End> {
+        match timeout(WRITE_LIMIT, run_errand(&mut self.assistant, errand)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(self.hear_last_words().await),
+            Err(_) => Err(End::GivenUp("it takes no more commands.")),
+        }
+    }
+
+    async fn obey(&mut self, errand: Errand) -> Result<(), End> {
+        if self.stops_under_way > 0 && errand.begins_something_new() {
+            self.held_back.push_back(errand);
+            return Ok(());
+        }
+        match &errand {
+            Errand::Prompt { prompt, .. } => {
+                self.unfinished.prompts.insert(*prompt);
+            }
+            Errand::Stop => {
+                self.stops_under_way += 1;
+                self.stopped_by = Some(Instant::now() + STOP_LIMIT);
+                // A prompt that was not sent yet is stopped by never sending it.
+                self.held_back
+                    .retain(|errand| !matches!(errand, Errand::Prompt { .. }));
+            }
+            _ => {}
+        }
+        self.write(errand).await
+    }
+
+    async fn hear(&mut self, heard: Heard) -> Result<(), End> {
+        self.unfinished.follow(&heard.event);
+        let is_start = heard.event == Event::TurnStarted;
+        self.pass_on(heard);
+
+        // NeoPi had not begun with the prompt when it was told to stop.
+        if is_start && self.stops_under_way > 0 {
+            self.write(Errand::Stop).await?;
+        }
+        Ok(())
+    }
+
+    /// Goes on with what was held back, once nothing of the stopped turn is left.
+    async fn go_on_after_stop(&mut self) -> Result<(), End> {
+        if self.stops_under_way == 0 || !self.unfinished.is_empty() {
+            return Ok(());
+        }
+        self.reporter.stops += self.stops_under_way;
+        self.stops_under_way = 0;
+        self.stopped_by = None;
+        for errand in std::mem::take(&mut self.held_back) {
+            self.obey(errand).await?;
+        }
+        Ok(())
+    }
+
+    async fn attend(&mut self, mut errands: UnboundedReceiver<Errand>) -> Result<Infallible, End> {
+        loop {
+            let unclear_until = self.unclear_end.as_ref().map(|(_, moment)| *moment);
+            tokio::select! {
+                Some(errand) = errands.recv() => self.obey(errand).await?,
+                heard = self.assistant.next() => match heard {
+                    Some(heard) => self.hear(heard).await?,
+                    None => return Err(End::Gone),
+                },
+                () = wait_until(unclear_until) => self.tell_unclear_end(),
+                () = wait_until(self.stopped_by) => {
+                    return Err(End::GivenUp("it did not stop when it was told to."));
+                }
+            }
+            self.go_on_after_stop().await?;
+        }
     }
 }
 
 /// Runs one program from its start to its end.
-async fn attend(
+async fn run_program(
     launching: Launching,
     cause: u64,
-    mut errands: UnboundedReceiver<Errand>,
-    reports: UnboundedSender<Report>,
-    clock: Clock,
+    errands: UnboundedReceiver<Errand>,
+    reporter: Reporter,
 ) {
-    let mut stops = 0;
-    // If nobody listens any more, this task is about to be ended.
-    let report = |heard, stops| {
-        let at_ms = clock.now_ms();
-        let _ = reports.send(Report {
-            heard,
-            at_ms,
-            stops,
-        });
-    };
-
-    let mut assistant = match launching.await {
+    let assistant = match launching.await {
         Ok(assistant) => assistant,
         Err(why) => {
-            let down = Event::AgentDown {
-                problem: Problem::Agent,
-            };
-            report(
-                Heard {
-                    event: down,
-                    cause: Some(cause),
-                },
-                stops,
-            );
-            report(explain(&format!("{why:#}"), Some(cause)), stops);
+            reporter.tell_down(Some(cause));
+            reporter.explain(&format!("{why:#}"), Some(cause));
             return;
         }
     };
 
-    let mut unfinished = Unfinished::default();
-    let mut stops_under_way = 0;
-    let mut held_back = VecDeque::new();
-    loop {
-        tokio::select! {
-            Some(errand) = errands.recv() => {
-                if stops_under_way > 0 && errand.begins_something_new() {
-                    held_back.push_back(errand);
-                    continue;
-                }
-                match &errand {
-                    Errand::Prompt { prompt, .. } => {
-                        unfinished.prompts.insert(*prompt);
-                    }
-                    Errand::Stop => {
-                        stops_under_way += 1;
-                        // A prompt that was not sent yet is stopped by never sending it.
-                        held_back.retain(|errand| !matches!(errand, Errand::Prompt { .. }));
-                    }
-                    _ => {}
-                }
-                run_errand(&mut assistant, errand).await;
-            }
-            heard = assistant.next() => {
-                let Some(heard) = heard else {
-                    let why = assistant.why_it_ended().unwrap_or_default();
-                    report(explain(why, None), stops);
-                    return;
-                };
-                unfinished.follow(&heard.event);
-                report(heard, stops);
-            }
-        }
-
-        if stops_under_way > 0 && unfinished.is_empty() {
-            stops += stops_under_way;
-            stops_under_way = 0;
-            for errand in held_back.drain(..) {
-                if let Errand::Prompt { prompt, .. } = &errand {
-                    unfinished.prompts.insert(*prompt);
-                }
-                run_errand(&mut assistant, errand).await;
-            }
+    let mut attendant = Attendant::new(assistant, reporter);
+    let Err(end) = attendant.attend(errands).await;
+    attendant.tell_unclear_end();
+    let Attendant {
+        assistant,
+        reporter,
+        ..
+    } = attendant;
+    match end {
+        End::Gone => reporter.explain(assistant.why_it_ended().unwrap_or_default(), None),
+        End::GivenUp(why) => {
+            drop(assistant);
+            reporter.tell_down(None);
+            reporter.explain(why, None);
         }
     }
 }
 
 struct Program {
     errands: UnboundedSender<Errand>,
-    reports: UnboundedReceiver<Report>,
-    task: AbortHandle,
+    /// Owns the program, so both end together.
+    task: JoinHandle<()>,
+}
+
+impl Program {
+    /// Returns once nothing of it is left.
+    async fn end(mut self) {
+        self.task.abort();
+        // An error only says that it was ended.
+        let _ = (&mut self.task).await;
+    }
 }
 
 impl Drop for Program {
-    /// Ends the program as well, because the task owns it.
     fn drop(&mut self) {
         self.task.abort();
     }
@@ -228,42 +395,51 @@ fn belongs_to_a_turn(event: &Event) -> bool {
 }
 
 pub struct Agent {
-    launcher: Launcher,
+    launcher: Arc<Launcher>,
+    inbox: WeakUnboundedSender<Arrived>,
     clock: Clock,
     program: Option<Program>,
-    /// How often this program was told to stop.
+    /// How many were started.
+    programs: u32,
+    /// How often this one was told to stop.
     stops: u32,
 }
 
 impl Agent {
-    pub fn new(launcher: Launcher, clock: Clock) -> Agent {
+    /// What the program tells arrives in `inbox`.
+    pub fn new(launcher: Launcher, inbox: WeakUnboundedSender<Arrived>, clock: Clock) -> Agent {
         Agent {
-            launcher,
+            launcher: Arc::new(launcher),
+            inbox,
             clock,
             program: None,
+            programs: 0,
             stops: 0,
         }
     }
 
     /// Replaces a program that still runs. Nothing more is heard of that one.
     pub fn start(&mut self, cause: u64) {
-        let (errands, its_errands) = mpsc::unbounded_channel();
-        let (its_reports, reports) = mpsc::unbounded_channel();
-        self.program = None;
+        self.programs += 1;
         self.stops = 0;
+        let reporter = Reporter {
+            inbox: self.inbox.clone(),
+            clock: self.clock,
+            program: self.programs,
+            stops: 0,
+        };
 
-        let task = attend(
-            (self.launcher)(cause),
-            cause,
-            its_errands,
-            its_reports,
-            self.clock,
-        );
-        self.program = Some(Program {
-            errands,
-            reports,
-            task: tokio::spawn(task).abort_handle(),
+        let (errands, its_errands) = mpsc::unbounded_channel();
+        let launcher = Arc::clone(&self.launcher);
+        let previous = self.program.take();
+        let task = tokio::spawn(async move {
+            // It holds the session that this one goes on with.
+            if let Some(previous) = previous {
+                previous.end().await;
+            }
+            run_program(launcher(cause), cause, its_errands, reporter).await;
         });
+        self.program = Some(Program { errands, task });
     }
 
     /// Without a program nothing happens. The machine waits for each answer only so long.
@@ -276,18 +452,65 @@ impl Agent {
         }
     }
 
-    /// The next thing that the program reports. May be dropped halfway.
-    pub async fn next(&mut self) -> Report {
-        loop {
-            let Some(program) = &mut self.program else {
-                return std::future::pending().await;
-            };
-            match program.reports.recv().await {
-                Some(report)
-                    if report.stops < self.stops && belongs_to_a_turn(&report.heard.event) => {}
-                Some(report) => return report,
-                None => self.program = None,
+    /// Returns what was heard if it still counts. Ask only when everything that came before it
+    /// is done, because that may have stopped the turn or replaced the program.
+    pub fn admit(&mut self, report: Report) -> Option<Heard> {
+        if report.program != self.programs {
+            return None;
+        }
+        if report.stops == self.stops || !belongs_to_a_turn(&report.heard.event) {
+            return Some(report.heard);
+        }
+
+        // NeoPi would wait for the answer, and the turn would never end.
+        if let Event::ToolCall { call, .. } = report.heard.event {
+            self.send(Errand::Answer {
+                call,
+                text: STOPPED.to_owned(),
+                error: true,
+            });
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    /// Counts as a program that runs for as long as it exists.
+    struct Presence(Arc<AtomicU32>);
+
+    impl Drop for Presence {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_starts_when_the_one_before_it_is_gone() {
+        let running = Arc::new(AtomicU32::new(0));
+        let (starts, mut started) = mpsc::unbounded_channel();
+        let launcher: Launcher = Box::new({
+            let running = Arc::clone(&running);
+            move |_| {
+                let others = running.fetch_add(1, Ordering::Relaxed);
+                starts.send(others).unwrap();
+                let presence = Presence(Arc::clone(&running));
+                Box::pin(async move {
+                    let _presence = presence;
+                    std::future::pending().await
+                })
             }
+        });
+
+        let (inbox, _arrived) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(launcher, inbox.downgrade(), Clock::start());
+        for cause in 1..=3 {
+            agent.start(cause);
+            assert_eq!(started.recv().await, Some(0));
         }
     }
 }
