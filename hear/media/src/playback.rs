@@ -77,12 +77,11 @@ fn follow_stream(
             move |info: &NodeInfoRef| {
                 // An equalizer or a loopback only passes on what it gets. Whatever plays into it
                 // has a stream of its own, and that may be GRUVE's. The list is empty in
-                // messages about something else.
+                // messages about something else. The values stay unread, because one of them
+                // may be a title.
                 if info.change_mask().contains(NodeChangeMask::PROPS) {
-                    let group = info
-                        .props()
-                        .and_then(|it| it.get(*pw::keys::NODE_LINK_GROUP));
-                    passes_on.set(group.is_some());
+                    let mut names = info.props().into_iter().flat_map(DictRef::keys);
+                    passes_on.set(names.any(|name| name == *pw::keys::NODE_LINK_GROUP));
                 }
                 let state = info.as_raw().state;
                 let runs = state == pw::sys::pw_node_state_PW_NODE_STATE_RUNNING;
