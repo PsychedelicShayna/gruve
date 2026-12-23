@@ -228,6 +228,13 @@ function look() {
   wake();
 }
 
+/** Other words, or the same ones said anew, are about what is in view now, and not about what was pointed at then. */
+function edited() {
+  if (returned) views.forEach(view => view.pointed.clear());
+  returned = null;
+  wake();
+}
+
 talk.start({
   changed: look,
   resized: arrange,
@@ -238,12 +245,7 @@ talk.start({
     returned = null;
     return true;
   },
-  // Other words, or the same ones said anew, are about what is in view now, and not about what was pointed at then.
-  edited() {
-    if (returned) views.forEach(view => view.pointed.clear());
-    returned = null;
-    wake();
-  },
+  edited,
   /** Escape stops the assistant, or else takes back what was pointed at. */
   escape(busy) {
     if (!busy && [...views.values()].some(view => view.pointed.size)) point({});
@@ -258,10 +260,12 @@ addEventListener('keydown', event => {
   }
   if (event.key === 'Tab') {
     event.preventDefault();
-    returned = null;
+    if (surfaces.length < 2) return;
+    // Words that came back are about what was in view, together with what they pointed at.
+    edited();
     const step = event.shiftKey ? surfaces.length - 1 : 1;
     const at = surfaces.findIndex(s => s.id === shown[0]);
-    if (surfaces.length > 1) send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] });
+    send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] });
   }
 });
 
