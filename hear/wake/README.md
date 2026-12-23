@@ -1,0 +1,44 @@
+# Wake words
+
+Hears "computer" and "number one" in samples that you pass in. It opens no microphone, writes no file, and never repeats what it heard, not even in an error.
+
+**Nothing uses it yet.** It has only been measured on files, never with a microphone in a room.
+
+```rust
+let mut spotter = Spotter::load(folder, &Model::default())?;
+for spotted in spotter.hear(position, samples) {
+    // spotted.phrase, spotted.noticed_at
+}
+```
+
+- Samples are 16-bit, 16 kHz, one channel. `position` counts them. If it jumps, listening starts afresh.
+- `noticed_at` lies shortly after the phrase.
+- It hears the words, not whether you meant them: "my computer is slow" counts. It is also tuned to notice too much rather than too little. So a hit is a reason to check, not a wake.
+
+## The model
+
+[`sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`](https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models), Apache 2.0, runs on one thread of the processor. It is not in this repository:
+
+```sh
+archive=sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2
+curl -LO https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$archive
+echo "68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6  $archive" | sha256sum -c
+mkdir model && tar -xjf $archive -C model --strip-components=1
+```
+
+It knows the words by their sounds. The pronunciations are in [`src/spotter.rs`](src/spotter.rs), several for each phrase, because people in London, Edinburgh and Chicago say "computer" differently.
+
+[How well it hears, and which other models were tried](../../bench/converse/wake/README.md).
+
+## Building
+
+`sherpa-onnx` brings its own ONNX Runtime. Its build script downloads both as finished libraries, 25 MB, from the project's release page **and does not check them**. To build only from a file you have checked:
+
+```sh
+archive=sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2
+curl -LO https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/$archive
+echo "26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed  $archive" | sha256sum -c
+SHERPA_ONNX_ARCHIVE_DIR=$PWD cargo test --locked
+```
+
+If the same program also uses the `ort` crate, both run on the ONNX Runtime from this archive. The measuring program does that with Parakeet.

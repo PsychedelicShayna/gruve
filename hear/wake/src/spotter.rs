@@ -56,6 +56,44 @@ pub struct Model<Label = Phrase> {
     pub pause: u8,
 }
 
+/// Each phrase as people in different places say it, in the units of the chosen model: with a soft
+/// "t" as in America, and with the vowels and the silent "r" of England.
+const PRONUNCIATIONS: [(Phrase, &str); 10] = [
+    (Phrase::Computer, "K AH0 M P Y UW1 T ER0"),
+    (Phrase::Computer, "K AH0 M P Y UW1 T AH0"),
+    (Phrase::Computer, "K AH0 M P Y UW1 D ER0"),
+    (Phrase::Computer, "K AH1 M P Y UW1 T ER0"),
+    (Phrase::Computer, "K AH0 M P UW1 T ER0"),
+    (Phrase::NumberOne, "N AH1 M B ER0 W AH1 N"),
+    (Phrase::NumberOne, "N AH1 M B AH0 W AH1 N"),
+    (Phrase::NumberOne, "N AH1 M B ER0 W AA1 N"),
+    (Phrase::NumberOne, "N AH1 M B AH0 W AA1 N"),
+    (Phrase::NumberOne, "N AH1 M B ER0 W AO1 N"),
+];
+
+impl Default for Model {
+    /// The model and the settings that were measured in `bench/converse/wake`. The README says
+    /// where the files come from.
+    fn default() -> Self {
+        Self {
+            encoder: "encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx".into(),
+            decoder: "decoder-epoch-13-avg-2-chunk-16-left-64.onnx".into(),
+            joiner: "joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx".into(),
+            sounds: PRONUNCIATIONS
+                .iter()
+                .map(|(phrase, units)| Sound {
+                    phrase: *phrase,
+                    units: units.to_string(),
+                    threshold: 0.02,
+                })
+                .collect(),
+            eagerness: 1.5,
+            paths: 32,
+            pause: 0,
+        }
+    }
+}
+
 /// The list as sherpa-onnx reads it, one line per sound. Each is named by its place in the list.
 fn build_keyword_list<Label>(sounds: &[Sound<Label>]) -> String {
     sounds
@@ -147,5 +185,16 @@ impl<Label: Copy> Spotter<Label> {
             }
         }
         spotted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_model_is_an_error() {
+        let answer = Spotter::load(Path::new("/nowhere"), &Model::default());
+        assert!(answer.is_err());
     }
 }
