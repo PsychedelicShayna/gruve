@@ -1,6 +1,7 @@
 //! The local web server: the viewport's files, its live connection, and a door for scripts.
 
 use std::path::PathBuf;
+use std::slice;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -48,8 +49,12 @@ impl Pages {
         pages.push(page.clone());
     }
 
-    fn last_used(&self) -> Option<Page> {
-        self.all().last().cloned()
+    /// Who does what these words from elsewhere say about talking live. Only one microphone may open, that of the viewport
+    /// that was used last, and whichever is open closes.
+    fn meant(&self, text: &str) -> Vec<Page> {
+        let pages = self.all();
+        let first = if assistant::is_call(text) { pages.len().saturating_sub(1) } else { 0 };
+        pages[first..].to_vec()
     }
 }
 
@@ -140,10 +145,9 @@ async fn look(State(app): State<Arc<App>>) -> String {
 
 /// Words from somewhere else than a viewport, such as a dictation program.
 async fn say(State(app): State<Arc<App>>, Json(utterance): Json<Utterance>) -> Response {
-    // Only one microphone may open, and any page that has one open may close it.
-    let page = if assistant::is_call(&utterance.text) { app.pages.last_used() } else { None };
+    let pages = app.pages.meant(&utterance.text);
     match &app.assistant {
-        _ if assistant::at_once(&app.hub, &utterance.text, page.as_ref()) => StatusCode::ACCEPTED.into_response(),
+        _ if assistant::at_once(&app.hub, &utterance.text, &pages) => StatusCode::ACCEPTED.into_response(),
         Some(assistant) => {
             assistant.say(utterance);
             StatusCode::ACCEPTED.into_response()
@@ -307,7 +311,9 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
     // The viewport has gone quiet for whatever was asked. This was nothing that ends what is being said.
     let goes_on = || app.voice.iter().for_each(|voice| voice.answer(ear, true));
     match message {
-        FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text, Some(back)) => goes_on(),
+        FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text, slice::from_ref(back)) => {
+            goes_on()
+        }
         FromViewport::Say(utterance) => match assistant() {
             Ok(_) if utterance.text.trim().is_empty() => goes_on(),
             Ok(assistant) => assistant.say_from(utterance, Some(ear.clone())),
@@ -389,13 +395,35 @@ mod tests {
         handle(&app, &call, &mut None, &Arc::default(), &one).unwrap();
         let over: Value = serde_json::from_str(&own.try_recv().unwrap()).unwrap();
         assert_eq!((&over["is"], &over["call"], &over["problem"]), (&json!("over"), &json!(3), &json!(NO_ASSISTANT)));
-        // Words from elsewhere reach the window that was used last, as long as it is open.
+        // Words from elsewhere open the microphone of the window that was used last, as long as there is one.
+        let last_used = |page: &Page| matches!(&app.pages.meant("talk to me")[..], [only] if only.is(page));
         app.pages.uses(&other);
-        assert!(app.pages.last_used().unwrap().is(&other));
+        assert!(last_used(&other));
         handle(&app, &json!({"type": "hangup", "call": 3}).to_string(), &mut None, &Arc::default(), &one).unwrap_err();
-        assert!(app.pages.last_used().unwrap().is(&one));
+        assert!(last_used(&one));
         drop(own);
-        assert!(app.pages.last_used().unwrap().is(&other));
+        assert!(last_used(&other));
+    }
+
+    #[test]
+    fn whoever_says_to_hang_up_last_is_not_listened_to() {
+        let (hub, pages) = (Hub::open(None).unwrap(), Pages::default());
+        let ((one, mut own), (other, mut others)) = (Page::new(), Page::new());
+        for page in [&one, &other] {
+            pages.uses(page);
+        }
+        for words in ["talk to me", "hang up"] {
+            assert!(assistant::at_once(&hub, words, &pages.meant(words)));
+        }
+        // Both come the same way, so a page that is behind does them in this order, too.
+        let told = |page: &mut mpsc::Receiver<Arc<str>>| -> Vec<Value> {
+            let messages = std::iter::from_fn(|| page.try_recv().ok());
+            messages.map(|message| serde_json::from_str::<Value>(&message).unwrap()["what"].take()).collect()
+        };
+        assert_eq!(
+            (told(&mut own), told(&mut others)),
+            (vec![json!("hang-up")], vec![json!("call"), json!("hang-up")])
+        );
     }
 
     #[test]

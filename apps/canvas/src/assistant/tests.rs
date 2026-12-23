@@ -1,5 +1,6 @@
 //! The whole conversation against an assistant that is played by the test, over the real protocol.
 
+use std::slice;
 use std::sync::Mutex;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf, duplex, split};
@@ -520,13 +521,13 @@ fn instant_words_need_no_assistant() {
     let hub = Hub::open(None).unwrap();
     let mut viewport = hub.watch().1;
     let mut next = || serde_json::from_str::<Value>(&viewport.try_recv().unwrap()).unwrap();
-    assert!(at_once(&hub, "show the numbers", None));
+    assert!(at_once(&hub, "show the numbers", &[]));
     assert_eq!(next()["type"], "heard");
     assert_eq!(next()["what"], "numbers");
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
-    assert!(at_once(&hub, "Undo that.", None));
+    assert!(at_once(&hub, "Undo that.", &[]));
     assert!(hub.stage().surfaces.is_empty());
-    assert!(!at_once(&hub, "stop", None) && !at_once(&hub, "hello", None));
+    assert!(!at_once(&hub, "stop", &[]) && !at_once(&hub, "hello", &[]));
 }
 
 #[tokio::test]
@@ -816,6 +817,66 @@ async fn live_commands_are_carried_out_once() {
 }
 
 #[tokio::test]
+async fn mute_ends_a_live_conversation() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    let (_page, mut own) = call_up(&assistant, &mut actor).await;
+    // It is unmuted already.
+    actor.transcript("user", 1, "Unmute.", true).await;
+    actor.transcript("user", 2, "Mute.", true).await;
+    assert_eq!(told(&mut own).await["is"], "over");
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    // The setting of the other voice stays as it is.
+    while let Ok(message) = viewport.try_recv() {
+        assert!(!message.contains(r#""type":"do""#), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_outlives_the_live_conversation_is_said_once_and_whole() {
+    let ear = Arc::new(Ear::default());
+    let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
+    let (_hub, assistant, mut actor, mut viewport) = start_with(|hub| {
+        let voice = Voice::start(hub.clone(), ["sh", "-c", silent].map(String::from).into());
+        voice.stand_by(&ear);
+        Some(Arc::new(voice))
+    });
+    actor.greet().await;
+    let (page, _own) = call_up(&assistant, &mut actor).await;
+    actor.delegate("Draw a house").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    actor.update(0, json!({"type": "text_delta", "delta": "The house is red. The do"})).await;
+    // By the answer to this it has read the words above.
+    actor.call_tool(LOOK, json!({})).await;
+    assistant.hang_up(page, None);
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    actor.update(0, json!({"type": "text_delta", "delta": "or is blue."})).await;
+    actor.update(0, json!({"type": "text_end", "content": "The house is red. The door is blue."})).await;
+    actor.end().await;
+    let mut shown = vec![];
+    loop {
+        let message: Value = serde_json::from_str(&viewport.recv().await.unwrap()).unwrap();
+        match message["type"].as_str() {
+            Some("say") => shown.push(message["text"].as_str().unwrap().to_owned()),
+            Some("mood") if message["mood"] == "idle" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(shown, ["The house is red. The door is blue."; 2]);
+    let mut said = vec![];
+    while said.len() < 2 {
+        if let Sound::Begins(sentence) = tokio::time::timeout(Duration::from_secs(5), ear.next()).await.unwrap() {
+            said.push(sentence.text);
+        }
+    }
+    assert_eq!(said, ["The house is red.", "The door is blue."]);
+    let more = tokio::time::timeout(Duration::from_millis(200), async {
+        while !matches!(ear.next().await, Sound::Begins(_)) {}
+    });
+    assert!(more.await.is_err(), "something was said twice");
+}
+
+#[tokio::test]
 async fn only_one_viewport_talks_live_at_a_time() {
     let (_hub, assistant, mut actor, _viewport) = start();
     actor.greet().await;
@@ -1027,13 +1088,13 @@ fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
     let (page, mut own) = Page::new();
     let mut broadcast = || serde_json::from_str::<Value>(&viewports.try_recv().unwrap()).unwrap();
     for (words, what) in [("Talk to me.", "call"), ("Hang up.", "hang-up")] {
-        assert!(at_once(&hub, words, Some(&page)));
+        assert!(at_once(&hub, words, slice::from_ref(&page)));
         assert_eq!(broadcast()["type"], "heard");
+        // Always on this way and never on the other, or the one said last could arrive first.
         assert_eq!(serde_json::from_str::<Value>(&own.try_recv().unwrap()).unwrap()["what"], what);
     }
-    // From elsewhere: whoever talks can hang up, and nobody begins.
-    assert!(at_once(&hub, "hang up", None));
-    assert_eq!((broadcast()["type"].take(), broadcast()["what"].take()), (json!("heard"), json!("hang-up")));
-    assert!(is_call("talk to me") && at_once(&hub, "talk to me", None));
+    assert!(at_once(&hub, "hang up", &[]));
+    assert_eq!(broadcast()["type"], "heard");
+    assert!(is_call("talk to me") && at_once(&hub, "talk to me", &[]));
     assert_eq!((broadcast()["type"].take(), broadcast()["type"].take()), (json!("heard"), json!("problem")));
 }

@@ -70,7 +70,8 @@ const DO = {
   fit: () => { shown.forEach(id => views.get(id).fit()); wake(); },
   light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
   aloud: () => { voice.turn(true); notice('Voice on', 1500); },
-  silent: () => { voice.turn(false); notice('Voice off', 1500); },
+  // Whoever says "mute" to the live voice wants it to be quiet, and not to go on listening.
+  silent: () => { if (live.state !== 'off') return live.hangUp(); voice.turn(false); notice('Voice off', 1500); },
   // A page that nobody looks at must not open the microphone.
   call: () => { if (document.visibilityState === 'visible') live.call(); },
   'hang-up': () => live.hangUp(),
@@ -295,6 +296,7 @@ live.start({
     button.lastElementChild.textContent = { off: '', calling: 'Connecting', on: 'Listening' }[state];
     button.setAttribute('aria-label', state === 'off' ? 'Talk' : 'Stop listening');
     button.setAttribute('aria-pressed', String(state !== 'off'));
+    if (state === 'off') talk.ended();
     talk.wake();
   },
 });

@@ -124,8 +124,8 @@ impl Assistant {
 /// Carries out words that need no assistant, so they work without one and while it is busy or still starting. Returns
 /// whether these were such words. Stopping is not among them, because only the conversation knows what to stop.
 ///
-/// `page` is the viewport where they were said. Without one, a viewport that talks live hangs up, and none begins to.
-pub fn at_once(hub: &Hub, text: &str, page: Option<&Page>) -> bool {
+/// `pages` are the viewports that these words are for, if they are about talking live.
+pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
     let Some(action) = instant::find(text).filter(|action| *action != Action::Stop) else { return false };
     hub.tell(json!({"type": "heard", "text": text.trim()}));
     let moved = match action {
@@ -135,13 +135,12 @@ pub fn at_once(hub: &Hub, text: &str, page: Option<&Page>) -> bool {
             hub.tell(json!({"type": "do", "what": what}));
             true
         }
-        // Any other window would open its microphone, too, or close one that is not its own.
+        // Both go the same way, or a viewport could hear them in the wrong order and open its microphone at the end.
         Action::Call | Action::HangUp => {
             let what = json!({"type": "do", "what": if action == Action::Call { "call" } else { "hang-up" }});
-            match page {
-                Some(page) => page.tell(&what),
-                None if action == Action::HangUp => hub.tell(what),
-                None => hub.tell(json!({"type": "problem", "text": "There is no window that could listen."})),
+            pages.iter().for_each(|page| page.tell(&what));
+            if pages.is_empty() && action == Action::Call {
+                hub.tell(json!({"type": "problem", "text": "There is no window that could listen."}));
             }
             true
         }
@@ -194,6 +193,7 @@ struct Line {
     sentences: Sentences,
     /// The person has spoken since it began, so it is only shown and no longer said.
     interrupted: bool,
+    shown: bool,
 }
 
 /// A paint call, by its place in the answer and by the assistant's name for it.
@@ -421,9 +421,17 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             self.line = None;
             self.hush();
         }
-        let interrupted = self.unaware;
+        let (interrupted, told) = (self.unaware, self.told_live());
         let line = self.line.get_or_insert_with(|| Line { block, interrupted, ..Line::default() });
         line.text = text;
+        if told {
+            // If the person hangs up before its end, it is shown and said from its beginning.
+            if done {
+                self.line = None;
+            }
+            return;
+        }
+        line.shown = true;
         let voice = self.voice.as_ref().filter(|_| !line.interrupted && !self.phone.busy());
         self.hub
             .say(json!({"type": "say", "line": line.block, "text": line.text, "done": done, "aloud": voice.is_some()}));
@@ -438,7 +446,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// Drops whatever was only half painted or half said.
     fn settle(&mut self) {
         self.drafts.clear();
-        if let Some(line) = self.line.take() {
+        if let Some(line) = self.line.take().filter(|line| line.shown) {
             let aloud = self.voice.is_some() && !line.interrupted;
             self.hub.say(json!({"type": "say", "line": line.block, "text": line.text, "done": true, "aloud": aloud}));
         }
@@ -479,16 +487,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             _ if self.stopped > 0 => {}
             Event::Say { block, delta } => {
                 self.feel(Mood::Speaking);
-                if self.told_live() {
-                    return;
-                }
                 let so_far = self.line.as_ref().filter(|line| line.block == block).map_or("", |line| &line.text);
                 self.speak(block, format!("{so_far}{delta}"), false);
             }
             Event::Said { block, text } => {
-                if !self.told_live() {
-                    self.speak(block, text, true);
-                }
+                self.speak(block, text, true);
                 self.feel(Mood::Thinking);
             }
             Event::CallBegins { block, call, tool } => {
