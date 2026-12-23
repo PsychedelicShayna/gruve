@@ -204,6 +204,11 @@ export class View {
     return actor && !actor.leaving && { id: actor.node.thing, part: actor.node.part };
   }
 
+  /** Points at a thing, or at a part of one. */
+  pointAt(id, part) {
+    for (const [key, { node, leaving }] of this.actors) if (!leaving && node.thing === id && (node.part ?? null) === (part ?? null)) this.pointed.add(key);
+  }
+
   /** The topmost thing under a point on the screen. */
   hit(sx, sy) {
     const [x, y] = this.toSurface(sx, sy);
