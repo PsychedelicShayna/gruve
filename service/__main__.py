@@ -20,7 +20,6 @@ def main():
     for name in ('daemon', 'start', 'stop', 'toggle', 'status', 'subscribe'):
         sub.add_parser(name)
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
-    sub.add_parser('bar', help='i3blocks persistent block: left click opens the config folder, right click cycles the input method, scroll cycles presets, middle click configures')
     sub.add_parser('configure', help='rofi picker for the engine, input method and preset')
     sub.add_parser('filters', help='Manage dictation filters and generate or edit stages with a prompt')
     method = sub.add_parser('input', help='Show or select the active input method')
@@ -58,10 +57,6 @@ def main():
             asyncio.run(Controller(load_config(args.config), args.runtime, args.state, home.root).serve())
         elif args.command == 'subscribe':
             subscribe(args.runtime)
-        elif args.command == 'bar':
-            from ..apps.bar.indicator import Bar
-            Bar(args.runtime, home, [sys.executable, '-P', '-m', 'gruve.service', '--runtime', str(args.runtime),
-                                     '--config', str(args.config), 'configure']).run()
         elif args.command == 'configure':
             from ..apps.bar.picker import configure
             configure(home, args.runtime)

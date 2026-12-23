@@ -42,16 +42,6 @@ class Home(Presets, InputMethods):
         self.ensure()
         return Pipeline(self.preset(), self.stages(), self.resolve_input())
 
-    def cycle(self, kind, step=1):
-        if kind == 'input':
-            names, current, select = self.input_names(), self.input_method(), self.select_input
-        else:
-            names, current, select = [None, *self.preset_names()], self.preset(), self.select_preset
-        if not names:
-            return
-        index = names.index(current) if current in names else -step
-        select(names[(index + step) % len(names)])
-
 
 async def deliver(pipeline, text, publish):
     """Run the preset stages then the input method; returns a warning or None."""
