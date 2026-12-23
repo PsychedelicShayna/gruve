@@ -633,8 +633,16 @@ fn link(thing: &Thing, from: Rect, to: Rect, flow: Flow) -> Node {
     if !thing.text("label").is_empty() {
         let label = label(thing);
         size[0] = text::width(&label, LABEL) + 12.0;
+        let high = LABEL.size * LEADING;
+        let covered = Rect::centered(middle, [size[0], high]);
+        // Cards are painted over links. Where they stand too close for the label, it goes above them.
+        let top = if axis == 0 && (covered.overlaps(&from) || covered.overlaps(&to)) {
+            from.y.min(to.y) - high - 6.0 - middle[1]
+        } else {
+            -high / 2.0
+        };
         shapes.push(Shape::Text {
-            at: [0.0, -LABEL.size * LEADING / 2.0],
+            at: [0.0, top],
             lines: vec![label],
             size: LABEL.size,
             leading: LEADING,
@@ -698,6 +706,17 @@ mod tests {
         let stage = board(vec![card("a"), card("b"), ab]);
         let room = rect(&stage, "b").x - rect(&stage, "a").right();
         assert!(room > text::width("requires approval", LABEL));
+    }
+
+    #[test]
+    fn a_label_between_cards_that_stand_close_goes_above_them() {
+        let mut ab = link("a", "b");
+        ab["label"] = json!("requires approval");
+        let stage = board(vec![card("a"), card("b")]).apply(&[ab]).unwrap().stage;
+        let scene = Board.paint(stage.current().unwrap());
+        let node = scene.nodes.iter().find(|n| n.key == "a-b").unwrap();
+        let Some(Shape::Text { at, .. }) = node.shapes.last() else { panic!("no label") };
+        assert!(node.at[1] + at[1] + LABEL.size * LEADING < rect(&stage, "a").y);
     }
 
     #[test]
