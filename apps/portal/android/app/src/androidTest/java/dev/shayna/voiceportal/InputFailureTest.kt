@@ -12,7 +12,8 @@ class InputFailureTest : AndroidTestCase() {
         val detail = "example.invalid:51006"
         assertEquals("PC not found · Retrying…", inputFailure(UnknownHostException(detail)))
         assertEquals("Input offline · Retrying…", inputFailure(ConnectException(detail)))
-        assertEquals("PC rejected input\n≡ › Setup", inputFailure(InputRejected()))
+        assertEquals("PC rejected input\n≡ › Setup", inputFailure(InputRejected(2)))
+        assertEquals("PC input busy\nRetrying…", inputFailure(InputRejected(7)))
         val timeout = SSLHandshakeException(detail).apply { initCause(SocketTimeoutException(detail)) }
         val pin = SSLHandshakeException(detail).apply { initCause(CertificateException(detail)) }
         assertEquals("PC timed out · Retrying…", inputFailure(timeout))

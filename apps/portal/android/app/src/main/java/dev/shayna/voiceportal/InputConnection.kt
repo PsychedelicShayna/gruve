@@ -9,13 +9,14 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLPeerUnverifiedException
 
-internal class InputRejected : Exception()
+internal class InputRejected(val status: Int) : Exception()
 
 /** Raw socket exceptions can contain addresses, ports and network names. */
 internal fun inputFailure(error: Exception): String {
     val causes = generateSequence<Throwable>(error) { it.cause }.take(8).toList()
     return when {
         causes.any { it is CertificateException || it is SSLPeerUnverifiedException } -> "Check PC identity\n≡ › Setup"
+        error is InputRejected && error.status == 7 -> "PC input busy\nRetrying…"
         error is InputRejected -> "PC rejected input\n≡ › Setup"
         error is UnknownHostException -> "PC not found · Retrying…"
         causes.any { it is SocketTimeoutException } -> "PC timed out · Retrying…"
@@ -57,7 +58,7 @@ class InputConnection(private val pin: String, @Volatile var report: (Boolean, S
                             try {
                                 PortalProtocol.send(s.getOutputStream(), op, token, data)
                                 val reply = PortalProtocol.reply(input, op)
-                                if (reply.status != 0) throw InputRejected()
+                                if (reply.status != 0) throw InputRejected(reply.status)
                             } finally {
                                 s.soTimeout = 2_000
                             }
@@ -94,7 +95,8 @@ class InputConnection(private val pin: String, @Volatile var report: (Boolean, S
                                         }
                                         output.flush()
                                         repeat(index - start) {
-                                            if (PortalProtocol.reply(input, PortalProtocol.KEY).status != 0) throw InputRejected()
+                                            val reply = PortalProtocol.reply(input, PortalProtocol.KEY)
+                                            if (reply.status != 0) throw InputRejected(reply.status)
                                         }
                                     }
                                 }
