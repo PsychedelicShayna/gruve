@@ -90,3 +90,16 @@ a likely change of meaning (at least 0.90) and a likely replacement
 The draft accepts revisions only while recognition is underway. A late
 decision cannot hold up Stop, so the final pair may keep its deterministic
 join. This also happens when the service is unavailable or its queue fills.
+
+## Spoken changes of mind
+
+By default GRUVE keeps both parts of “Tuesday, no, Wednesday” even with
+`--judge`. Add `--resolve-corrections` to keep just “Wednesday”. This
+independent option runs locally, with no extra service or sign-in.
+
+The rule recognizes a weekday followed by another weekday, or a month
+followed by another month, with “no”, “I mean”, “make that” or “no, make
+that” between them. It works inside one result and across adjacent results.
+It relies on English words and punctuation, so an ambiguous negation
+can be misread. Names, quantities and general rewrites remain outside this
+rule. Without the switch the original wording stays in the transcript.

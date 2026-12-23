@@ -157,7 +157,7 @@ async def capture(options, directory, draft, stop, submit):
 
 
 async def dictate(options, directory, stop, emit, request):
-    draft = Draft(emit)
+    draft = Draft(emit, resolve_corrections=getattr(options, "resolve_corrections", False))
     decisions = Decisions(draft) if getattr(options, "judge", False) else None
     slots = asyncio.Semaphore(4)
     jobs = []
@@ -255,6 +255,8 @@ def main():
     parser.add_argument("--language", default="en")
     parser.add_argument("--soft", type=int, default=8, help="Prefer a pause after this many seconds")
     parser.add_argument("--hard", type=int, default=15, help="Maximum batch seconds (5 to 30)")
+    parser.add_argument("--resolve-corrections", action="store_true",
+                        help="Keep the corrected weekday or month after an explicit spoken correction")
     parser.add_argument("--judge", action="store_true", help="Ask Jev on OpenRouter about adjoining text")
     parser.add_argument("--overlay", action="store_true", help="Show a revisable X11 preview")
     parser.add_argument("--events", action="store_true", help="Print preview JSON lines instead of final text")
