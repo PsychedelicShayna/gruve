@@ -48,6 +48,9 @@ impl Thing {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Surface {
     pub id: String,
+    /// Tells it from other surfaces that had or will have the same id. 0 until `Stage::register`.
+    #[serde(skip)]
+    pub born: u64,
     pub module: String,
     pub title: String,
     pub options: Map<String, Value>,
@@ -178,8 +181,16 @@ fn plain(value: &Value) -> String {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
     pub surfaces: Vec<Surface>,
-    /// The surfaces in view, in reading order. The first one is current: edits that name no surface go there.
+    /// The surfaces in view, in reading order. The first one is current: edits go there if they name no surface and
+    /// none was opened before them.
     pub shown: Vec<String>,
+}
+
+/// A surface that a person saw. Its id alone does not tell which one it was, because another can take over the id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Seen {
+    pub surface: String,
+    pub born: u64,
 }
 
 /// The result of a batch of edits.
@@ -209,6 +220,16 @@ impl Stage {
 
     pub fn surface(&self, id: &str) -> Option<&Surface> {
         self.surfaces.iter().find(|s| s.id == id)
+    }
+
+    /// Whether a surface that was seen is still there, and not only its id.
+    pub fn has(&self, seen: &Seen) -> bool {
+        self.surface(&seen.surface).is_some_and(|s| s.born == seen.born)
+    }
+
+    /// Gives the surfaces that are new an identity. `born` must not have been used for others of the same id.
+    pub fn register(&mut self, born: u64) {
+        self.surfaces.iter_mut().filter(|s| s.born == 0).for_each(|s| s.born = born);
     }
 
     /// The surfaces a person sees.
@@ -245,9 +266,15 @@ impl Stage {
     pub fn apply(&self, edits: &[Value]) -> Result<Applied, String> {
         let mut stage = self.clone();
         let mut touched: Vec<String> = Vec::new();
+        // What was opened last is what the edits after it are about, even if something else stands first in view.
+        let mut opened = None;
         for (i, edit) in edits.iter().enumerate() {
-            let surface =
-                stage.edit(edit).map_err(|e| format!("Edit {} is wrong: {e}. Nothing was changed.", i + 1))?;
+            let surface = stage
+                .edit(edit, opened.as_ref())
+                .map_err(|e| format!("Edit {} is wrong: {e}. Nothing was changed.", i + 1))?;
+            if edit["op"] == "open" {
+                opened = surface.clone();
+            }
             touched.extend(surface.filter(|id| !touched.contains(id)));
         }
         let mut added = Vec::new();
@@ -264,8 +291,8 @@ impl Stage {
         Ok(Applied { stage, added })
     }
 
-    /// Applies one edit and returns the surface whose things it changed.
-    fn edit(&mut self, edit: &Value) -> Result<Option<String>, String> {
+    /// Applies one edit and returns the surface whose things it changed. Unless the edit names one, that is `opened`.
+    fn edit(&mut self, edit: &Value, opened: Option<&String>) -> Result<Option<String>, String> {
         let mut edit = edit.as_object().ok_or("an edit is an object such as {\"op\":\"put\", ...}")?.clone();
         // `put` is by far the most common edit, so it may be left out.
         let op = take_text(&mut edit, "op")?.unwrap_or_else(|| "put".into());
@@ -291,6 +318,7 @@ impl Stage {
             return Err("`close` needs a `surface`, because it deletes it".into());
         }
         let id = named
+            .or_else(|| opened.cloned())
             .or_else(|| self.current().map(|s| s.id.clone()))
             .ok_or("nothing is open yet; start with {\"op\":\"open\", ...}")?;
         let missing = self.no_surface(&id);
@@ -355,6 +383,7 @@ impl Stage {
                 let title = title.clone().unwrap_or_default();
                 self.surfaces.push(Surface {
                     id: id.clone(),
+                    born: 0,
                     module,
                     title,
                     options: Map::new(),
@@ -580,6 +609,11 @@ pub mod tests {
         let edits = [json!({"op": "open", "surface": "plan"}), json!({"kind": "note", "text": "x"})];
         let applied = stage.apply(&edits).unwrap();
         assert_eq!(applied.stage.shown, ["plan"]);
+        assert_eq!(applied.added, [("plan".to_owned(), 5, "note-5".to_owned())]);
+        // The same holds when it is in view already, but not first.
+        let both = stage.apply(&[json!({"op": "show", "surfaces": ["other", "plan"]})]).unwrap().stage;
+        let applied = both.apply(&edits).unwrap();
+        assert_eq!(applied.stage.shown, ["other", "plan"]);
         assert_eq!(applied.added, [("plan".to_owned(), 5, "note-5".to_owned())]);
     }
 
