@@ -142,7 +142,9 @@ impl Module for Board {
             Some(link(t, from, to, route(from, to, flow, &others, twin)))
         }));
         nodes.extend(areas.iter().filter(|(t, _)| is_box(t)).map(|(t, r)| boxed(t, *r)));
-        let bounds = Rect::around(areas.iter().map(|(_, r)| *r)).unwrap_or_default();
+        // A link in a bow has its middle, where its number and label are, outside the boxes.
+        let middles = nodes.iter().map(|n| Rect::centered(n.at, [n.area.w, n.area.h]));
+        let bounds = Rect::around(areas.iter().map(|(_, r)| *r).chain(middles)).unwrap_or_default();
         Scene { bounds, dots: true, nodes }
     }
 }
@@ -360,11 +362,13 @@ fn settle_new(surface: &mut Surface) {
         .map(|t| (t.text("from").to_owned(), t.text("to").to_owned()))
         .collect();
     let waiting = surface.things.iter().filter(is_waiting).map(|t| t.id.clone());
-    let (remarks, mut waiting): (Vec<_>, Vec<_>) = waiting.partition(|id| is_remark(surface, id, &links));
+    let (mut remarks, mut waiting): (Vec<_>, Vec<_>) = waiting.partition(|id| is_remark(surface, id, &links));
     settle_linked(surface, &mut waiting, &links);
     settle_block(surface, waiting, &links);
     // Remarks come last, when what they are about has its place.
-    settle_linked(surface, &mut { remarks }, &links);
+    settle_linked(surface, &mut remarks, &links);
+    // Some are about something without a place, such as an empty group.
+    settle_block(surface, remarks, &links);
 }
 
 /// A note linked to something that is not a note is a remark about it, not a step in the flow.
@@ -698,7 +702,6 @@ fn group(thing: &Thing, area: Rect) -> Node {
     node(thing, area, Enter::Fade, shapes)
 }
 
-/// A curve that leaves one box and enters the other at the sides that face each other.
 /// The curve of a link: from side to side along the flow, or in a bow if something stands in the way or `aside` asks for it.
 fn route(from: Rect, to: Rect, flow: Flow, others: &[Rect], aside: bool) -> [[f32; 2]; 4] {
     let (a, b) = (from.center(), to.center());
@@ -1099,6 +1102,27 @@ mod tests {
             board(vec![card("a"), card("b"), link("a", "b"), json!({"kind": "group", "id": "g", "of": ["a", "b"]})]);
         let stage = stage.apply(&[card("c"), link("a", "c")]).unwrap().stage;
         assert!(rect(&stage, "c").x > rect(&stage, "g").right());
+    }
+
+    #[test]
+    fn a_note_about_something_without_a_place_still_gets_one() {
+        let stage = board(vec![card("a"), json!({"kind": "group", "id": "g", "of": ["a"]})]);
+        let edits =
+            [json!({"op": "remove", "id": "a"}), json!({"kind": "note", "id": "n", "text": "n"}), link("n", "g")];
+        let stage = stage.apply(&edits).unwrap().stage;
+        assert!(stage.current().unwrap().thing("n").unwrap().pos.is_some());
+    }
+
+    #[test]
+    fn a_link_in_a_bow_is_inside_the_picture() {
+        let at = |id: &str, x: f32| json!({"kind": "card", "id": id, "title": id, "at": [x, 0]});
+        let stage = board(vec![at("a", 0.0), at("b", 400.0), at("c", 800.0), link("a", "c")]);
+        let scene = Board.paint(stage.current().unwrap());
+        let link = scene.nodes.iter().find(|n| n.key == "a-c").unwrap();
+        assert!(!rect(&stage, "b").contains(link.at));
+        let [w, h] = [link.area.w, link.area.h];
+        let around = scene.bounds.union(&Rect::centered(link.at, [w, h]));
+        assert_eq!((around.y, around.h), (scene.bounds.y, scene.bounds.h));
     }
 
     #[test]

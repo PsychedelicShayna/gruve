@@ -16,7 +16,8 @@ impl Sentences {
     /// The sentences that are complete now. `whole` when nothing will follow, so that the rest counts as one too.
     pub fn next(&mut self, line: &str, text: &str, whole: bool) -> Vec<Sentence> {
         let mut found = vec![];
-        while let Some(length) = end(&text[self.done..], whole) {
+        // The finished text can differ from the one that was streamed. What was said already cannot be taken back.
+        while let Some(length) = text.get(self.done..).and_then(|rest| end(rest, whole)) {
             let piece = &text[self.done..self.done + length];
             let from = self.done_utf16;
             self.done += length;
@@ -103,6 +104,14 @@ mod tests {
         let rest = sentences.next("l", "Tom is done. The candles", true);
         assert_eq!(rest, [Sentence { line: "l".into(), from: 13, to: 24, text: "The candles".into() }]);
         assert!(sentences.next("l", "Tom is done. The candles", true).is_empty());
+    }
+
+    #[test]
+    fn a_text_that_became_shorter_has_nothing_more_to_say() {
+        let mut sentences = Sentences::default();
+        assert_eq!(sentences.next("l", "Tom is done. Really. A", false).len(), 2);
+        assert!(sentences.next("l", "Tom is done.", true).is_empty());
+        assert!(sentences.next("l", "Tom is done. Reaé", true).is_empty());
     }
 
     #[test]
