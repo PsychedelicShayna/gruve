@@ -69,6 +69,20 @@ class StyleTests(unittest.TestCase):
         self.assertEqual(read(f'data: {do}', '', 'event:response.completed',
                               f'data: {json.dumps({"response": {"output": output}})}', ''), 'Do never delete it.')
 
+    def test_knows_the_end_of_an_answer(self):
+        def read(*events):
+            def lines():
+                for event in events:
+                    yield f'data: {json.dumps(event)}'.encode()
+                raise OSError('read on after the end')
+            return xai.read_stream(lines())
+
+        for kind in 'response.completed', 'response.done':
+            self.assertEqual(read(delta('Hello.'), {'type': kind, 'response': {'id': 'r', 'status': 'completed'}}), ('Hello.', 'r'))
+        for event in ({'type': 'response.completed', 'response': {'status': 'incomplete'}}, {'error': {'message': 'overloaded'}}):
+            with self.subTest(event), self.assertRaises(RuntimeError):
+                read(delta('Delete the'), event)
+
     def test_an_answer_may_contain_a_line_separator(self):
         answer = xai.requests.Response()
         answer.status_code = 200
