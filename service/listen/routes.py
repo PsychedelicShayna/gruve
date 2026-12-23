@@ -136,10 +136,10 @@ def route_choices(routes: list[Route] | None = None) -> list[RouteChoice]:
 
 
 def find_choice(spec: str, choices: list[RouteChoice]) -> RouteChoice:
-    """The choice named "route:preset", or the first preset of "route"."""
+    """The choice named "route:preset", or the first preset of "route". A route without presets fits any."""
     route_id, _, preset = spec.partition(":")
     for choice in choices:
-        if choice.route.route_id == route_id and preset in ("", choice.preset):
+        if choice.route.route_id == route_id and (preset in ("", choice.preset) or not choice.route.presets):
             return choice
     available = ", ".join(f"{c.route.route_id}:{c.preset}" for c in choices)
     raise KeyError(f"no route {spec!r}; available: {available}")
@@ -163,9 +163,16 @@ def read_active_route() -> tuple[Route, str]:
 
 
 def ensure_active_route(default_route: str = "dictation", default_preset: str = "paste") -> None:
-    if active_link().exists():
+    link = active_link()
+    if link.exists():
         return
     routes = discover_routes()
+    if link.is_symlink():  # The choice was made in a checkout that has been moved or removed.
+        target = link.readlink()
+        name = target.stem if target.stem != "route" else target.parent.name
+        if found := next((route for route in routes if route.route_id == name), None):
+            return set_active_route(found, read_active_preset())
+        print(f"the chosen route {target} is gone; using {default_route}:{default_preset}", file=sys.stderr, flush=True)
     if not routes:
         raise RuntimeError(f"no routes found in {routes_dir()}")
     selected = next((route for route in routes if route.route_id == default_route), routes[0])
