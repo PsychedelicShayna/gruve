@@ -286,4 +286,57 @@ mod tests {
         schedule.draw_soon();
         assert_eq!(schedule.due, Some(now + FRAME));
     }
+
+    #[derive(Default)]
+    struct Counter {
+        followed: u32,
+        drawn: u32,
+    }
+
+    impl Surface for Counter {
+        fn follow_focus(&mut self) -> Result<(), Failure> {
+            self.followed += 1;
+            Ok(())
+        }
+
+        fn draw(&mut self, _: &Frame) -> Result<(), Failure> {
+            self.drawn += 1;
+            Ok(())
+        }
+
+        fn hide(&mut self) -> Result<(), Failure> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_new_line_follows_the_person_even_if_it_looks_the_same() {
+        let mut show = Show {
+            view: View::new(MOST_COLUMNS),
+            surface: Counter::default(),
+            clock: None,
+            seed: 0,
+            shown: None,
+            lines_shown: 0,
+        };
+        let mut happens = |mono_ms: u64, event: &str| {
+            let line = format!(
+                r#"{{"v":1,"seq":1,"mono_ms":{mono_ms},"audio":0,"cause":null,"event":{event}}}"#
+            );
+            follow(line.as_bytes(), |line, _| {
+                show.view.follow(&line, mono_ms);
+                true
+            })
+            .expect("the event is valid");
+            // Much later, when everything stands still.
+            show.draw_at(mono_ms + 5000).expect("nothing can fail");
+            (show.surface.followed, show.surface.drawn)
+        };
+
+        let ask = r#"{"type":"desk.ask","ask":1,"worker":null,"what":"open it","serious":true}"#;
+        let began = r#"{"type":"utt.began","utt":1,"began":"key","from":0}"#;
+        assert_eq!(happens(1000, ask), (1, 1));
+        assert_eq!(happens(10_000, r#"{"type":"agent.alive"}"#), (1, 1));
+        assert_eq!(happens(20_000, began), (2, 2));
+    }
 }
