@@ -7,14 +7,17 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use gruve_desk::{Desk, X11Desk};
+use gruve_desk::{Aim, Desk, DeskStop, Picture, X11Desk};
+use gruve_events::Step;
 use tempfile::TempDir;
 use x11rb::connection::Connection;
+use x11rb::protocol::Event;
 use x11rb::protocol::xproto::*;
+use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -123,7 +126,7 @@ impl PrivateDisplay {
     }
 
     pub fn desk(&self) -> X11Desk {
-        X11Desk::open(&self.name).unwrap()
+        X11Desk::open(&self.name, self.folder.path().to_owned()).unwrap()
     }
 
     /// Opens a window in one colour, and waits until it is in front.
@@ -146,10 +149,30 @@ impl Drop for PrivateDisplay {
     }
 }
 
+/// Runs steps in the window in front, with nobody asking to stop.
+pub fn run(desk: &mut X11Desk, steps: &str) -> Result<Vec<Picture>, DeskStop> {
+    let aim = desk.aim().unwrap();
+    run_in(desk, &aim, steps)
+}
+
+pub fn run_in(desk: &mut X11Desk, aim: &Aim, steps: &str) -> Result<Vec<Picture>, DeskStop> {
+    let steps: Vec<Step> = serde_json::from_str(steps).unwrap();
+    desk.run(aim, &steps, &AtomicBool::new(false))
+}
+
+/// What reached a window. Times are the server's, in milliseconds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reached {
+    Key { name: String, text: char, time: u32 },
+    KeyUp,
+    Button { button: u8, x: i16, y: i16 },
+}
+
 pub struct TestWindow {
     pub connection: RustConnection,
     pub root: u32,
     pub id: u32,
+    drawing: u32,
 }
 
 impl TestWindow {
@@ -163,6 +186,7 @@ impl TestWindow {
         let (connection, screen) = x11rb::connect(Some(display)).unwrap();
         let root = connection.setup().roots[screen].root;
         let id = connection.generate_id().unwrap();
+        let drawing = connection.generate_id().unwrap();
         let look = CreateWindowAux::new()
             .background_pixel(colour)
             .override_redirect(u32::from(floats_above))
@@ -193,6 +217,9 @@ impl TestWindow {
                 names.as_bytes(),
             )
             .unwrap();
+        connection
+            .create_gc(drawing, id, &CreateGCAux::new())
+            .unwrap();
         connection.map_window(id).unwrap();
         connection.sync().unwrap();
 
@@ -200,6 +227,7 @@ impl TestWindow {
             connection,
             root,
             id,
+            drawing,
         }
     }
 
@@ -211,5 +239,123 @@ impl TestWindow {
             height: 300,
         };
         TestWindow::create(display, class, colour, area, false)
+    }
+
+    /// A window that lies on top without taking the focus, like a notification.
+    pub fn open_above(display: &str, colour: u32, area: Rectangle) -> TestWindow {
+        TestWindow::create(display, "Above", colour, area, true)
+    }
+
+    pub fn paint(&self, colour: u32) {
+        let whole = Rectangle {
+            x: 0,
+            y: 0,
+            width: 4000,
+            height: 4000,
+        };
+        self.connection
+            .change_gc(self.drawing, &ChangeGCAux::new().foreground(colour))
+            .unwrap();
+        self.connection
+            .poly_fill_rectangle(self.id, self.drawing, &[whole])
+            .unwrap();
+        self.connection.sync().unwrap();
+    }
+
+    /// Everything that has reached this window since the last call.
+    pub fn collect(&self) -> Vec<Reached> {
+        self.connection.sync().unwrap();
+        let setup = self.connection.setup();
+        let count = setup.max_keycode - setup.min_keycode + 1;
+        let mapping = self
+            .connection
+            .get_keyboard_mapping(setup.min_keycode, count)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let mut reached = Vec::new();
+
+        while let Some(event) = self.connection.poll_for_event().unwrap() {
+            match event {
+                Event::KeyPress(event) => {
+                    let row = usize::from(event.detail - setup.min_keycode)
+                        * usize::from(mapping.keysyms_per_keycode);
+                    let shift = usize::from(event.state.contains(KeyButMask::SHIFT));
+                    let altgr = 4 * usize::from(event.state.contains(KeyButMask::MOD5));
+                    let keysym = xkeysym::Keysym::new(mapping.keysyms[row + shift + altgr]);
+                    reached.push(Reached::Key {
+                        name: keysym.name().unwrap_or_default().replace("XK_", ""),
+                        text: keysym.key_char().unwrap_or('\0'),
+                        time: event.time,
+                    });
+                }
+                Event::KeyRelease(_) => reached.push(Reached::KeyUp),
+                Event::ButtonPress(event) => reached.push(Reached::Button {
+                    button: event.detail,
+                    x: event.event_x,
+                    y: event.event_y,
+                }),
+                _ => {}
+            }
+        }
+
+        reached
+    }
+
+    /// The times at which `wanted` was pressed.
+    pub fn times_of(&self, wanted: &str) -> Vec<u32> {
+        let reached = self.collect();
+        reached
+            .into_iter()
+            .filter_map(|event| match event {
+                Reached::Key { name, time, .. } if name == wanted => Some(time),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether any key or button is down on this display.
+    pub fn is_anything_held(&self) -> bool {
+        let keys = self
+            .connection
+            .query_keymap()
+            .unwrap()
+            .reply()
+            .unwrap()
+            .keys;
+        let state = self
+            .connection
+            .query_pointer(self.root)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .mask;
+        keys.iter().any(|held| *held != 0) || u16::from(state) & 0x1fff != 0
+    }
+
+    /// Acts like another program that presses keys or moves the mouse, or, with a device
+    /// other than 0, like that keyboard itself.
+    pub fn fake(&self, kind: u8, detail: u8, x: i16, y: i16, device: u8) {
+        self.connection
+            .xtest_fake_input(kind, detail, 0, self.root, x, y, device)
+            .unwrap();
+        self.connection.sync().unwrap();
+    }
+
+    pub fn keycode_of(&self, wanted: xkeysym::Keysym) -> u8 {
+        let setup = self.connection.setup();
+        let count = setup.max_keycode - setup.min_keycode + 1;
+        let mapping = self
+            .connection
+            .get_keyboard_mapping(setup.min_keycode, count)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let place = mapping
+            .keysyms
+            .iter()
+            .position(|keysym| *keysym == wanted.raw())
+            .unwrap();
+        setup.min_keycode + (place / usize::from(mapping.keysyms_per_keycode)) as u8
     }
 }

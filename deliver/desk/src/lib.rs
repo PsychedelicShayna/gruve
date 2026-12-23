@@ -1,17 +1,41 @@
-//! Acts in the window in front of the person. This is the only part of GRUVE that touches the
-//! desktop. So far it only tells which window is in front, and what is known about it.
+//! Acts in the window in front of the person: presses keys, types, clicks and takes pictures.
+//!
+//! This is the only part of GRUVE that touches the desktop. It performs a series of steps with
+//! exact timing in one window, the *aim*, and gives up as soon as that window is no longer in
+//! front, the person uses the keyboard or the mouse, or somebody sets the stop flag.
+//!
+//! It does not judge whether a step is allowed. That is decided before, in `gruve-permit`.
 
 mod aim;
+mod capture;
+mod encode;
+mod keyboard;
+mod plan;
+mod series;
+mod server;
 mod terminal;
+mod watch;
 mod x11;
 
 use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+use gruve_events::Step;
 
 pub use x11::X11Desk;
 
 pub trait Desk {
     /// The window in front, or `None` if there is none.
     fn aim(&self) -> Option<Aim>;
+
+    /// Performs `steps` in the aimed window. It never brings that window to the front.
+    fn run(
+        &mut self,
+        aim: &Aim,
+        steps: &[Step],
+        stop: &AtomicBool,
+    ) -> Result<Vec<Picture>, DeskStop>;
 }
 
 /// A window, and what is known about it. Everything describes the moment it was looked at;
@@ -40,6 +64,23 @@ pub struct Area {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+/// The aimed window at one moment.
+#[derive(Clone, Debug)]
+pub struct Picture {
+    /// The full picture on disk.
+    pub png: PathBuf,
+    /// A copy for the model, at most 700 kB.
+    pub jpeg: Vec<u8>,
+    /// Size of the window. Clicks are counted in these pixels.
+    pub width: u32,
+    pub height: u32,
+    /// How many window pixels one pixel of the JPEG stands for, in each direction.
+    pub jpeg_shrunk: u32,
+    /// False if something covered part of the window, or part of it was off the screen. Those
+    /// parts are grey.
+    pub complete: bool,
 }
 
 /// Why a series ended early. `done` counts the presses made before: keys, typed characters,
@@ -95,6 +136,8 @@ macro_rules! counts_as_failed {
 }
 
 counts_as_failed!(
+    std::io::Error,
+    image::ImageError,
     x11rb::errors::ConnectError,
     x11rb::errors::ConnectionError,
     x11rb::errors::ReplyError,

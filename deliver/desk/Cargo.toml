@@ -2,15 +2,23 @@
 name = "gruve-desk"
 version = "0.1.0"
 edition = "2024"
-description = "Acts in the window in front of the person"
+description = "Presses keys and takes pictures in one window, and stops when the person takes over"
 publish = false
 
 [dependencies]
+gruve-events = { path = "../../core/events" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rustix = { version = "1", features = ["fs", "termios"] }
-x11rb = { version = "0.14", features = ["res"] }
+x11rb = { version = "0.14", features = ["composite", "res", "shape", "xinput", "xtest"] }
+xkeysym = "0.2"
 
 [dev-dependencies]
+serde_json = "1"
 tempfile = "3"
+
+# Otherwise the tests wait long for pictures to be encoded.
+[profile.dev]
+opt-level = 1
 
 # Self-contained until the root workspace resolves without private dependencies.
 [workspace]
