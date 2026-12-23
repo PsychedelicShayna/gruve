@@ -49,6 +49,8 @@ class Workers:
         await asyncio.gather(*(worker.wait() for worker in self.idle))
 
     async def recognize(self, options, path, accept):
+        while self.idle and self.idle[-1].returncode is not None:
+            self.idle.pop()
         worker = self.idle.pop() if self.idle else await self.start()
         accepted = False
         try:
