@@ -131,6 +131,34 @@ fn spoken_in(events: &[Envelope]) -> UttId {
     }
 }
 
+#[test]
+fn a_crash_right_after_typing_loses_nothing() {
+    let places = Places::new();
+    let typed = Event::Typed {
+        text: "feed the fish".into(),
+    };
+    let mut began = numbered(
+        2,
+        Event::UttBegan {
+            utt: UTT,
+            began: Began::Typed,
+            from: 0,
+        },
+    );
+    began.cause = Some(1);
+    let written = [numbered(1, typed), began];
+
+    let mut journal = places.open();
+    for envelope in &written {
+        journal.append(envelope).unwrap();
+    }
+    drop(journal);
+
+    let journal = places.open();
+    assert_eq!(journal.history().unwrap(), written);
+    assert!(journal.folder(UTT).is_some(), "it must be on disk now");
+}
+
 fn after_days(days: i64) -> jiff::Timestamp {
     jiff::Timestamp::now() + jiff::SignedDuration::from_hours(days * 24)
 }

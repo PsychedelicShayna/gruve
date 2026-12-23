@@ -217,7 +217,8 @@ impl Folders {
         let order = Order {
             utt,
             began,
-            for_us: false,
+            // Typed words were not overheard, so not even a crash right now may lose them.
+            for_us: typed.is_some(),
             ending: None,
             stage: Stage::Collecting,
             rest: None,

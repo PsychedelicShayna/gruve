@@ -98,9 +98,10 @@ impl Journal {
                 logged
             }
             Home::LogAndWords => {
-                let written = self.words.append(envelope);
-                self.log.append(&without_words(envelope))?;
-                written
+                // The log first: a restart can do without the words, but not without the event.
+                let logged = self.log.append(&without_words(envelope));
+                self.words.append(envelope)?;
+                logged
             }
             Home::Typed => {
                 let logged = self.log.append(&without_words(envelope));
