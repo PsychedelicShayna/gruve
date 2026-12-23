@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::modules::Gesture;
+use crate::news;
 use crate::stage::Stage;
 
 /// Undo steps kept. A step is a small document, so this is about memory only in extreme cases.
@@ -26,6 +27,12 @@ struct State {
     future: Vec<Stage>,
     /// A drag is under way: its steps so far are one change.
     dragging: bool,
+    /// Edits the assistant is still writing, and the stage with those that already work. Never saved.
+    draft: Option<(Vec<Value>, Stage)>,
+    /// The stage as the assistant knows it, or `None` if it knows nothing yet.
+    known: Option<Stage>,
+    /// What the assistant is doing.
+    mood: &'static str,
 }
 
 impl State {
@@ -39,13 +46,11 @@ impl State {
 
     /// What a viewport needs to draw everything.
     fn message(&self) -> Arc<str> {
-        let shown = self
-            .stage
-            .shown
-            .iter()
-            .filter_map(|id| self.stage.surface(id))
+        let stage = self.draft.as_ref().map_or(&self.stage, |(_, stage)| stage);
+        let shown = stage
+            .in_view()
             .map(|s| json!({"id": s.id, "module": s.module, "title": s.title, "scene": s.module().paint(s)}));
-        let all = self.stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
+        let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
         json!({
             "type": "stage",
             // The pointer is in charge during a drag, so the painter follows it instead of gliding after it.
@@ -56,6 +61,18 @@ impl State {
         .to_string()
         .into()
     }
+
+    /// Shows as many of the edits as already work, on top of the current stage.
+    fn redraft(&mut self, edits: Vec<Value>) {
+        // The last edit may name something that is yet to come, and then the picture before it is the best there is.
+        let stage = self.stage.apply(&edits).map(|a| a.stage).ok();
+        let stage = stage.or_else(|| self.draft.take().map(|(_, stage)| stage));
+        self.draft = stage.map(|stage| (edits, stage));
+    }
+}
+
+fn mood_message(mood: &str) -> Arc<str> {
+    json!({"type": "mood", "mood": mood}).to_string().into()
 }
 
 impl Hub {
@@ -70,30 +87,87 @@ impl Hub {
             }
             _ => Stage::default(),
         };
-        Ok(Self { state: Mutex::new(State { stage, ..State::default() }), viewports: broadcast::channel(64).0, file })
+        Ok(Self {
+            state: Mutex::new(State { stage, mood: "away", ..State::default() }),
+            viewports: broadcast::channel(64).0,
+            file,
+        })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The picture as it is now, and everything that follows.
-    pub fn watch(&self) -> (Arc<str>, broadcast::Receiver<Arc<str>>) {
+    /// The picture and the assistant's mood as they are now, and everything that follows.
+    pub fn watch(&self) -> (Vec<Arc<str>>, broadcast::Receiver<Arc<str>>) {
         let state = self.state();
-        (state.message(), self.viewports.subscribe())
+        (vec![state.message(), mood_message(state.mood)], self.viewports.subscribe())
+    }
+
+    /// Sends something that is not part of the canvas to every viewport.
+    pub fn tell(&self, message: Value) {
+        let _ = self.viewports.send(message.to_string().into());
+    }
+
+    pub fn set_mood(&self, mood: &'static str) {
+        self.state().mood = mood;
+        let _ = self.viewports.send(mood_message(mood));
     }
 
     pub fn stage(&self) -> Stage {
         self.state().stage.clone()
     }
 
-    /// Applies a batch and reports, in words, what the assistant needs to know about it.
-    pub fn edit(&self, edits: &[Value]) -> Result<String, String> {
+    /// Shows edits that the assistant is still writing, or stops showing them.
+    pub fn draft(&self, edits: Option<&[Value]>) {
         let mut state = self.state();
+        match edits {
+            Some(edits) => state.redraft(edits.to_vec()),
+            None if state.draft.take().is_none() => return,
+            None => {}
+        }
+        let _ = self.viewports.send(state.message());
+    }
+
+    /// Everything the assistant should hear about since it last did. After that it counts as known.
+    pub fn news(&self) -> Vec<String> {
+        let state = &mut *self.state();
+        let known = state.known.replace(state.stage.clone());
+        news::since(known.as_ref(), &state.stage)
+    }
+
+    /// For a new assistant, which has seen nothing yet.
+    pub fn forget_known(&self) {
+        self.state().known = None;
+    }
+
+    /// Applies a batch that the assistant wrote, in place of its draft. It knows what it wrote, so this is no news to it.
+    pub fn paint(&self, edits: &[Value]) -> Result<String, String> {
+        let mut state = self.state();
+        let drafted = state.draft.take().is_some();
+        let before = state.stage.clone();
+        let result = self.apply(&mut state, edits);
+        if result.is_err() && drafted {
+            // Take back what was shown too early.
+            let _ = self.viewports.send(state.message());
+        }
+        if let Some(known) = &state.known {
+            state.known = Some(news::learn(known, &before, &state.stage));
+        }
+        result
+    }
+
+    /// Applies a batch from anyone else.
+    pub fn edit(&self, edits: &[Value]) -> Result<String, String> {
+        self.apply(&mut self.state(), edits)
+    }
+
+    /// Applies a batch and reports, in words, what the assistant needs to know about it.
+    fn apply(&self, state: &mut State, edits: &[Value]) -> Result<String, String> {
         let applied = state.stage.apply(edits)?;
         state.dragging = false;
         state.advance(applied.stage);
-        self.publish(&state);
+        self.publish(state);
         let added: Vec<_> = applied.added.iter().map(|(_, n, id)| format!("#{n} {id}")).collect();
         Ok(if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) })
     }
@@ -113,6 +187,9 @@ impl Hub {
             state.advance(next);
         }
         state.dragging = live;
+        if let Some((edits, _)) = state.draft.take() {
+            state.redraft(edits);
+        }
         self.publish(&state);
         Ok(())
     }
@@ -198,9 +275,26 @@ mod tests {
     fn viewports_hear_about_every_change() {
         let hub = hub();
         let (now, mut later) = hub.watch();
-        assert!(now.contains("\"thing\":\"a\""));
+        assert!(now[0].contains("\"thing\":\"a\""));
         assert_eq!(hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap(), "Done. New: #2 b.");
         assert!(later.try_recv().unwrap().contains("\"thing\":\"b\""));
+    }
+
+    #[test]
+    fn a_draft_is_shown_but_neither_kept_nor_undone() {
+        let hub = hub();
+        let (_, mut later) = hub.watch();
+        let edits =
+            [json!({"kind": "note", "id": "b", "text": "b"}), json!({"kind": "link", "from": "a", "to": "soon"})];
+        hub.draft(Some(&edits[..1]));
+        assert!(later.try_recv().unwrap().contains("\"thing\":\"b\""));
+        // An edit that cannot work yet leaves the last good picture.
+        hub.draft(Some(&edits));
+        assert!(later.try_recv().unwrap().contains("\"thing\":\"b\""));
+        assert!(hub.stage().current().unwrap().thing("b").is_none());
+        assert!(hub.paint(&edits).is_err());
+        assert!(!later.try_recv().unwrap().contains("\"thing\":\"b\""));
+        assert!(hub.step(true) && !hub.step(true));
     }
 
     #[test]

@@ -14,11 +14,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::assistant::{Assistant, Utterance};
 use crate::hub::Hub;
 use crate::modules::{self, Gesture};
 
 pub struct App {
-    pub hub: Hub,
+    pub hub: Arc<Hub>,
+    /// Without one, the canvas can still be used by hand.
+    pub assistant: Option<Assistant>,
     /// Serves the viewport's files from here instead of from the binary, to work on them without rebuilding.
     pub web: Option<PathBuf>,
 }
@@ -80,6 +83,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "app.js" "text/javascript; charset=utf-8"
     "painter.js" "text/javascript; charset=utf-8"
     "palette.js" "text/javascript; charset=utf-8"
+    "talk.js" "text/javascript; charset=utf-8"
     "fonts/Figtree.ttf" "font/ttf"
     "fonts/Newsreader.ttf" "font/ttf"
 };
@@ -96,17 +100,17 @@ async fn edit(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
     }
 }
 
-/// The surfaces in view, in the words the assistant gets.
+/// The canvas in the words the assistant gets.
 async fn look(State(app): State<Arc<App>>) -> String {
-    let stage = app.hub.stage();
-    let shown: Vec<_> = stage.shown.iter().filter_map(|id| stage.surface(id)).map(|s| s.describe()).collect();
-    if shown.is_empty() { "The canvas is empty.".into() } else { shown.join("\n\n") }
+    app.hub.stage().describe()
 }
 
 /// What a viewport sends.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum FromViewport {
+    Say(Utterance),
+    Stop,
     /// A thing was dragged. `live` while the pointer is still down.
     Move {
         surface: String,
@@ -126,28 +130,24 @@ async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respons
 }
 
 async fn serve_viewport(app: Arc<App>, mut socket: WebSocket) {
-    let (first, mut changes) = app.hub.watch();
-    let mut next = Some(first);
+    let (mut next, mut changes) = app.hub.watch();
     loop {
-        if let Some(message) = next.take()
-            && socket.send(Message::Text(message.to_string().into())).await.is_err()
-        {
-            return;
+        for message in next.drain(..) {
+            if socket.send(Message::Text(message.to_string().into())).await.is_err() {
+                return;
+            }
         }
         tokio::select! {
             change = changes.recv() => match change {
-                Ok(message) => next = Some(message),
-                // Every message is a whole picture, so a slow viewport can skip to the present.
-                Err(RecvError::Lagged(_)) => {
-                    let (now, later) = app.hub.watch();
-                    (next, changes) = (Some(now), later);
-                }
+                Ok(message) => next.push(message),
+                // Every picture is a whole one, so a slow viewport can skip to the present.
+                Err(RecvError::Lagged(_)) => (next, changes) = app.hub.watch(),
                 Err(RecvError::Closed) => return,
             },
             heard = socket.recv() => match heard {
                 Some(Ok(Message::Text(text))) => {
                     if let Err(problem) = handle(&app, &text) {
-                        next = Some(json!({"type": "problem", "text": problem}).to_string().into());
+                        next.push(json!({"type": "problem", "text": problem}).to_string().into());
                     }
                 }
                 Some(Ok(_)) => {}
@@ -158,12 +158,16 @@ async fn serve_viewport(app: Arc<App>, mut socket: WebSocket) {
 }
 
 fn handle(app: &App, text: &str) -> Result<(), String> {
+    let assistant = || app.assistant.as_ref().ok_or("There is no assistant. Install NeoPi and start the canvas again.");
     match serde_json::from_str(text).map_err(|e| e.to_string())? {
-        FromViewport::Move { surface, id, to, live } => app.hub.gesture(&surface, &id, Gesture::Move(to), live),
-        FromViewport::Undo => app.hub.step(true).then_some(()).ok_or_else(|| "Nothing to undo.".into()),
-        FromViewport::Redo => app.hub.step(false).then_some(()).ok_or_else(|| "Nothing to redo.".into()),
-        FromViewport::Show { surfaces } => app.hub.edit(&[json!({"op": "show", "surfaces": surfaces})]).map(drop),
+        FromViewport::Say(utterance) => assistant()?.say(utterance),
+        FromViewport::Stop => assistant()?.stop(),
+        FromViewport::Move { surface, id, to, live } => app.hub.gesture(&surface, &id, Gesture::Move(to), live)?,
+        FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,
+        FromViewport::Redo => app.hub.step(false).then_some(()).ok_or("Nothing to redo.")?,
+        FromViewport::Show { surfaces } => app.hub.edit(&[json!({"op": "show", "surfaces": surfaces})]).map(drop)?,
     }
+    Ok(())
 }
 
 #[cfg(test)]

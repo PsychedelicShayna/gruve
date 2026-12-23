@@ -1,18 +1,19 @@
 // The viewport: keeps the connection, gives every shown surface a frame, and turns pointer and keys into messages.
 import { color, css, setTheme } from './palette.js';
 import { View } from './painter.js';
+import { talk } from './talk.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 const views = new Map();
 let shown = [], surfaces = [];
-let numbers = 0, numbersAim = 0;
+let numbers = 0, numbersAim = 0, numbersKept = false;
 let drawing = false, last = 0;
 
 // ---------- theme ----------
 const prefersLight = matchMedia('(prefers-color-scheme: light)');
-let theme = localStorage.getItem('theme') || (prefersLight.matches ? 'light' : 'dark');
-setTheme(theme);
+const wear = theme => { setTheme(theme); wake(); };
+setTheme(localStorage.getItem('theme') || (prefersLight.matches ? 'light' : 'dark'));
 
 // ---------- connection ----------
 let socket, retry = 400;
@@ -22,7 +23,9 @@ function connect() {
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.type === 'stage') update(message);
-    if (message.type === 'problem') notice(message.text, 5000);
+    if (message.type === 'problem') notice(message.text, 7000);
+    if (message.type === 'do') DO[message.what]?.();
+    talk.hear(message);
   };
   socket.onclose = () => {
     notice('The canvas is not running. Reconnecting…');
@@ -30,6 +33,16 @@ function connect() {
     retry = Math.min(retry * 1.6, 5000);
   };
 }
+
+/** What a viewport does by itself when it is told in a word. */
+const DO = {
+  numbers: () => { numbersKept = true; look(); },
+  'no-numbers': () => { numbersKept = false; look(); },
+  fit: () => { shown.forEach(id => views.get(id).fit()); wake(); },
+  light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
+  dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
+};
+
 const send = message => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
 
 let noticeTimer;
@@ -51,6 +64,7 @@ function update(message) {
     views.get(id).update(scene, now, message.live);
   }
   $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
+  for (const view of views.values()) for (const id of view.pointed) if (!view.has(id)) view.pointed.delete(id);
   $('welcome').classList.toggle('on', message.shown.every(s => !s.title && !s.scene.nodes.length));
   document.title = message.shown[0]?.title ? `${message.shown[0].title} · GRUVE Canvas` : 'GRUVE Canvas';
   arrange();
@@ -69,7 +83,8 @@ function frames(count, w, h) {
 function arrange() {
   const all = frames(shown.length, innerWidth, innerHeight);
   shown.forEach((id, i) => {
-    views.get(id).place(all[i]);
+    const [, y, , h] = all[i];
+    views.get(id).place(all[i], y + h < innerHeight ? 44 : talk.height());
     const title = $('titles').children[i];
     title.style.transform = `translate(${all[i][0]}px, ${all[i][1]}px)`;
     title.classList.toggle('small', shown.length > 1);
@@ -125,7 +140,7 @@ canvas.addEventListener('pointerdown', event => {
   canvas.setPointerCapture(event.pointerId);
   const node = event.button === 0 ? view.hit(event.clientX, event.clientY) : null;
   const [x, y] = view.toSurface(event.clientX, event.clientY);
-  held = { view, x: event.clientX, y: event.clientY, moved: false, node: node?.drag ? node : null, grip: node && [x - node.at[0], y - node.at[1]] };
+  held = { view, x: event.clientX, y: event.clientY, moved: false, thing: node?.thing, node: node?.drag ? node : null, grip: node && [x - node.at[0], y - node.at[1]] };
 });
 
 canvas.addEventListener('pointermove', event => {
@@ -156,9 +171,17 @@ function moveHeld(event, live) {
 for (const name of ['pointerup', 'pointercancel']) {
   canvas.addEventListener(name, event => {
     if (held?.moved && held.node) moveHeld(event, false);
+    else if (held && !held.moved && event.type === 'pointerup') point(held);
     held = null;
     canvas.classList.remove('grabbing');
   });
+}
+
+/** A click points at a thing, so that "this" has a meaning. Another click takes it back. */
+function point({ view, thing }) {
+  if (!thing) views.forEach(v => v.pointed.clear());
+  else if (!view.pointed.delete(thing)) view.pointed.add(thing);
+  wake();
 }
 
 canvas.addEventListener('wheel', event => {
@@ -175,27 +198,39 @@ canvas.addEventListener('dblclick', event => {
   wake();
 });
 
-// ---------- keys ----------
+// ---------- words ----------
+/** The numbers show as long as the person is putting something into words, which is when they are needed. */
+function look() {
+  numbersAim = numbersKept || talk.typing ? 1 : 0;
+  wake();
+}
+
+talk.start({
+  changed: look,
+  resized: arrange,
+  say(text) {
+    const pointed = [...views.values()].flatMap(view => [...view.pointed].map(id => ({ surface: view.id, id })));
+    views.forEach(view => view.pointed.clear());
+    send({ type: 'say', text, pointed });
+  },
+  /** Escape goes back one step at a time: first what was pointed at, then what the assistant is doing. */
+  escape() {
+    if ([...views.values()].some(view => view.pointed.size)) point({});
+    else send({ type: 'stop' });
+  },
+});
+
 addEventListener('keydown', event => {
-  const key = event.key.toLowerCase();
-  if (event.ctrlKey || event.metaKey) {
-    if (key === 'z') { event.preventDefault(); send({ type: event.shiftKey ? 'redo' : 'undo' }); }
-    return;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !talk.typing) {
+    event.preventDefault();
+    send({ type: event.shiftKey ? 'redo' : 'undo' });
   }
-  if (key === 'n') numbersAim = 1 - numbersAim;
-  if (key === 'f') shown.forEach(id => views.get(id).fit());
-  if (key === 't') {
-    theme = theme === 'dark' ? 'light' : 'dark';
-    localStorage.setItem('theme', theme);
-    setTheme(theme);
-  }
-  if (key === 'tab' && surfaces.length > 1) {
+  if (event.key === 'Tab') {
     event.preventDefault();
     const step = event.shiftKey ? surfaces.length - 1 : 1;
     const at = surfaces.findIndex(s => s.id === shown[0]);
-    send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] });
+    if (surfaces.length > 1) send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] });
   }
-  wake();
 });
 
 addEventListener('resize', arrange);

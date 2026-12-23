@@ -142,14 +142,15 @@ impl Surface {
 
     /// The surface in words: what the assistant sees.
     pub fn describe(&self) -> String {
+        let things = self.things.iter().map(|t| format!("\n{}", self.describe_thing(t)));
+        self.describe_head() + &things.collect::<String>()
+    }
+
+    pub fn describe_head(&self) -> String {
         let mut text =
             format!("Surface `{}`: {} \"{}\", {} things", self.id, self.module, self.title, self.things.len());
         for (name, value) in &self.options {
             text += &format!(", {name} {}", plain(value));
-        }
-        for thing in &self.things {
-            text += "\n";
-            text += &self.describe_thing(thing);
         }
         text
     }
@@ -204,6 +205,25 @@ impl Stage {
 
     pub fn surface(&self, id: &str) -> Option<&Surface> {
         self.surfaces.iter().find(|s| s.id == id)
+    }
+
+    /// The surfaces a person sees.
+    pub fn in_view(&self) -> impl Iterator<Item = &Surface> {
+        self.shown.iter().filter_map(|id| self.surface(id))
+    }
+
+    /// The surfaces in view, and the names of the others.
+    pub fn describe(&self) -> String {
+        if self.surfaces.is_empty() {
+            return "The canvas is empty.".into();
+        }
+        let mut parts: Vec<String> = self.in_view().map(Surface::describe).collect();
+        let hidden = self.surfaces.iter().filter(|s| !self.shown.contains(&s.id));
+        let hidden: Vec<_> = hidden.map(|s| format!("`{}` ({} \"{}\")", s.id, s.module, s.title)).collect();
+        if !hidden.is_empty() {
+            parts.push(format!("Not in view: {}", hidden.join(", ")));
+        }
+        parts.join("\n\n")
     }
 
     pub fn current(&self) -> Option<&Surface> {
