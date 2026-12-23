@@ -31,12 +31,14 @@ pub struct Window<'a> {
     pub focus: Focus,
 }
 
-fn classify_key(key: &str, focus: Focus) -> Class {
+fn classify_key(key: &str, times: u8, focus: Focus) -> Class {
     let writes = focus != Focus::Unknown && keys::is_arrow_or_space(key);
+    // The first Return loads a page, so a second one would land there.
+    let opens_address = key == "Return" && times == 1 && focus == Focus::AddressBar;
 
     if keys::is_moving(key) && !writes {
         Class::Free
-    } else if writes || keys::is_ordinary(key) || (key == "Return" && focus == Focus::AddressBar) {
+    } else if writes || keys::is_ordinary(key) || opens_address {
         Class::Named
     } else {
         Class::Confirm
@@ -51,17 +53,13 @@ pub fn classify(step: &Step, window: &Window) -> Class {
         return Class::Never;
     }
 
-    if matches!(step, Step::Wait { .. }) {
-        return Class::Free;
-    }
-
     if window.runs_terminal || programs::is_terminal(window) || is_nameless {
         return Class::Confirm;
     }
 
     match step {
         Step::Wait { .. } | Step::Picture | Step::Scroll { .. } => Class::Free,
-        Step::Key { key, .. } => classify_key(key, window.focus),
+        Step::Key { key, times, .. } => classify_key(key, *times, window.focus),
         // A line break sends the message in many programs, and a tab leaves the field.
         Step::Text { text } if text.contains(char::is_control) => Class::Confirm,
         Step::Text { .. } => Class::Named,
@@ -74,7 +72,9 @@ pub fn classify(step: &Step, window: &Window) -> Class {
 /// `asked_for` is `None` if the judge gave no answer.
 pub fn settle(class: Class, asked_for: Option<f32>) -> Class {
     match class {
-        Class::Named if asked_for.is_some_and(|sure| sure >= ASKED_FOR) => Class::Free,
+        Class::Named if asked_for.is_some_and(|sure| (ASKED_FOR..=1.0).contains(&sure)) => {
+            Class::Free
+        }
         Class::Named => Class::Confirm,
         settled => settled,
     }

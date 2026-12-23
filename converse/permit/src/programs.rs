@@ -7,7 +7,7 @@
 use crate::Window;
 
 /// Password managers, password prompts and lock screens.
-const SECRET_PARTS: [&str; 19] = [
+const SECRET_PARTS: [&str; 20] = [
     // Password managers.
     "keepass",
     "bitwarden",
@@ -27,12 +27,13 @@ const SECRET_PARTS: [&str; 19] = [
     "policykit",
     "askpass",
     "gcr-prompter",
+    "sddm-greeter",
     // Lock screens.
     "screensaver",
     "screenlocker",
 ];
 
-const SECRET_NAMES: [&str; 13] = [
+const SECRET_NAMES: [&str; 12] = [
     "gksu",
     "gksudo",
     "kdesu",
@@ -45,7 +46,6 @@ const SECRET_NAMES: [&str; 13] = [
     "xsecurelock",
     "swaylock",
     "light-locker",
-    "sddm-greeter",
 ];
 
 /// Most terminals carry "term" in their name. A program that only happens to do so costs one

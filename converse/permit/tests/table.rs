@@ -133,7 +133,13 @@ fn return_is_lighter_only_in_a_known_address_bar() {
         ..BROWSER
     };
 
-    check(&address_bar, &[(key("Return"), Named)]);
+    let twice = Step::Key {
+        key: "Return".to_owned(),
+        times: 2,
+        gap_ms: 50,
+    };
+
+    check(&address_bar, &[(key("Return"), Named), (twice, Confirm)]);
     check(&text_field, &[(key("Return"), Confirm)]);
 }
 
@@ -184,9 +190,7 @@ fn everything_in_a_terminal_is_confirmed() {
         .chain([&known_by_process, &editor_with_shell])
     {
         for step in one_of_each() {
-            let is_wait = matches!(step, Step::Wait { .. });
-            let class = if is_wait { Free } else { Confirm };
-            check(window, &[(step, class)]);
+            check(window, &[(step, Confirm)]);
         }
     }
 }
@@ -199,10 +203,9 @@ fn a_window_without_any_name_is_confirmed() {
         ..BROWSER
     };
 
-    check(
-        &nameless,
-        &[(key("Left"), Confirm), (Step::Picture, Confirm)],
-    );
+    for step in one_of_each() {
+        check(&nameless, &[(step, Confirm)]);
+    }
 }
 
 #[test]
@@ -220,6 +223,7 @@ fn nothing_is_allowed_near_a_password() {
         "ssh-askpass",
         "gcr-prompter",
         "lxqt-sudo",
+        "sddm-greeter-qt",
         // Lock screens.
         "i3lock",
         "XScreenSaver",
@@ -258,6 +262,7 @@ fn the_judge_can_only_settle_what_the_person_may_have_named() {
     assert_eq!(settle(Named, Some(0.90)), Free);
     assert_eq!(settle(Named, Some(0.89)), Confirm);
     assert_eq!(settle(Named, Some(f32::NAN)), Confirm);
+    assert_eq!(settle(Named, Some(90.0)), Confirm);
     assert_eq!(settle(Named, None), Confirm);
 
     for class in [Free, Confirm, Never] {
