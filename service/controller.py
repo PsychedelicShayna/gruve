@@ -12,6 +12,7 @@ from .engine_specs import engine_spec
 from .pipeline import Home, deliver
 from ..core.engines import engine_names
 from ..core.process import processor_time, recorders, run
+from ..hear.stuck import Watch
 
 
 # Long enough for xAI Capture.stop to SIGINT and finalize the WAV (it waits
@@ -20,12 +21,6 @@ ENGINE_ERROR_STOP_TIMEOUT = 10
 # For a listener whose recorder can't be seen: it sends a cut-off phrase only as its last
 # act and then closes the connection, about 0.1 s later.
 LIVE_ACTION_WAIT = 1
-# After Stop, the listener works through everything it recorded. Measured with a backlog of about
-# 50 s on a shared core, a healthy one was silent for up to 34 s between phrases but never
-# went half a second without using the processor, also while loading its model. It took up
-# to about three times the backlog.
-LISTENER_STALL = 15
-LISTENER_LIMIT = 600
 
 
 class SpeechMissing(RuntimeError):
@@ -426,8 +421,7 @@ class Controller:
     async def _wait_listener(self, proc, session):
         """Wait while the listener works through its backlog; says why if it has to be ended."""
         now = asyncio.get_running_loop().time
-        started = changed = now()
-        seen = None
+        watch = Watch()
         while True:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(proc.wait(), .25)
@@ -435,13 +429,8 @@ class Controller:
             if self.state['state'] != 'transcribing' and (not session.recorders or session.recorder_lost()):
                 await self.publish(state='transcribing')
             # Phrases can be far apart. Any line counts, so it could report progress itself.
-            progress = processor_time(proc.pid), session.lines
-            if progress != seen:
-                seen, changed = progress, now()
-            if now() - changed >= LISTENER_STALL:
-                return f'made no progress for {LISTENER_STALL} s after Stop'
-            if now() - started >= LISTENER_LIMIT:
-                return f'was still not finished {LISTENER_LIMIT} s after Stop'
+            if reason := watch.stuck((processor_time(proc.pid), session.lines)):
+                return reason
             if self.shutdown_deadline is not None and now() >= self.shutdown_deadline:
                 return 'was still not finished at shutdown'
 
