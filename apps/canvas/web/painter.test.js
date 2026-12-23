@@ -30,10 +30,36 @@ test('of things that lie on each other, the one on top is meant', () => {
   expect(view.hit(200, 100).thing).toBe('above');
 });
 
+test('light goes with a thing that moves, and shows on the thinnest line', () => {
+  const rects = [], strokes = [];
+  const ctx = new Proxy({}, { get: (_, name) => ({ roundRect: (...at) => rects.push(at), stroke: () => strokes.push(1) })[name] || (() => {}), set: () => true });
+  const filled = x => ({ ...card('a', x), shapes: [{ shape: 'rect', rect: [-50, -20, 100, 40], r: 4, fill: 'sky', stroke: 'canvas', width: 1 }] });
+  const view = show([filled(0)]);
+  // In the middle of its way, colours are numbers.
+  view.update({ nodes: [filled(30)], bounds: [-200, -100, 400, 200] }, performance.now());
+  Object.assign(view.actors.get('a'), { start: performance.now() - 1e8, length: 1e9 });
+  view.light('a');
+  view.draw(ctx, performance.now() + 200, 16, { numbers: 0, pixels: 1 });
+  expect(rects.length).toBeGreaterThan(1);
+
+  for (const [w, h] of [[100, 0], [0, 100], [10, 0]]) {
+    [rects.length, strokes.length] = [0, 0];
+    const points = [[-w / 2, -h / 2], [0, 0], [0, 0], [w / 2, h / 2]];
+    const line = show([{ key: 'l', thing: 'l', traced: true, at: [0, 0], area: [-w / 2, -h / 2, w, h], shapes: [{ shape: 'curve', points, stroke: 'ink', width: 2, heads: [false, false] }] }]);
+    line.light('l');
+    line.draw(ctx, performance.now() + 200, 16, { numbers: 0, pixels: 1 });
+    // The line itself is drawn once, and more often if it shines. What is short gets a lamp.
+    expect(strokes.length > 1 || rects.some(([, , wide]) => wide >= 10)).toBe(true);
+  }
+});
+
 test('a thing without a name can be meant by its number only', () => {
   const view = show([{ ...card('moon', 0), n: 1 }, { ...card('moon-ocean', 100), n: 2 }]);
   view.names = { moon: '' };
   expect(view.things().map(({ n, id }) => [n, id])).toEqual([[1, 'moon'], [2, '']]);
+  // Also if it is called like something that every object has.
+  const odd = show([{ ...card('constructor', 0), n: 1 }]);
+  expect(odd.things()[0]).toMatchObject({ name: undefined, id: '' });
 });
 
 const path = (thing, corners, filled) => {

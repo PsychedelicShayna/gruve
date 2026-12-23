@@ -13,19 +13,31 @@ const PLACES = new Set('column list card task board chart bar slice line group b
 /** After "May", these say that it is no month. */
 const PEOPLE = new Set('i we you he she it they this that the a'.split(' '));
 
-/** The words of a text in a comparable form, each with where it is and how it is written. */
+/** One number or word. A comma between digits is part of a number only if thousands follow it: "1,200", but "1,2 and 3". */
+const WORD = /#?(?:\d{1,3}(?:,\d{3})+(?![\d,])(?:\.\d+)?|\d+(?:\.\d+)*|[\p{L}\p{N}]+(?:['’]\p{L}+)?)/gu;
+/** Between two words, this begins something new. */
+const STOP = /[.!?…:;\n]/;
+
+/** The words of a text in a comparable form, each with where it is, how it is written, and what is between it and the last. */
 function words(text) {
-  return [...text.matchAll(/#?(?:\d+(?:[.,]\d+)*|[\p{L}\p{N}]+(?:['’]\p{L}+)?)/gu)].map(({ 0: whole, index }) => {
+  let end = 0;
+  return [...text.matchAll(WORD)].map(({ 0: whole, index }) => {
+    const gap = text.slice(end, index);
+    end = index + whole.length;
     // "Tom's" is Tom, but "we've" is not "we".
     const [, bare, tail] = whole.match(/^(.*?)(?:['’](\p{L}+))?$/u);
     const owns = tail?.toLowerCase() === 's' && !COMMON.has(plain(bare));
     const word = owns || !tail ? bare : whole;
-    return { word: plain(word), as: word, short: Boolean(tail) && !owns, from: index, to: index + whole.length };
+    return { word: plain(word), as: word, short: Boolean(tail) && !owns, gap, from: index, to: end };
   });
 }
 
+function bared(word) {
+  return word.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/['’]/g, '');
+}
+
 function plain(word) {
-  const bare = word.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/['’]/g, '');
+  const bare = bared(word);
   if (DATES.includes(bare)) return bare.slice(0, 3);
   // Good enough to match "candle" with "candles".
   return bare.length > 3 ? bare.replace(/(?<!s)s$/, '') : bare;
@@ -33,6 +45,8 @@ function plain(word) {
 
 const DAYS = new Set(DATES.map(plain));
 const capital = word => /^\p{Lu}/u.test(word);
+/** Whether a word that is still being written can become this one of a name. */
+const becomes = (part, { word, as }) => bared(as).startsWith(bared(part)) || (DAYS.has(word) && DATES.some(day => plain(day) === word && day.startsWith(bared(part))));
 /** Years are names. Smaller numbers are mostly just numbers. */
 const amount = word => /^\d/.test(word) && !/^\d{4}$/.test(word);
 const vague = ({ word, short }) => short || COMMON.has(word) || amount(word) || word.length < 2;
@@ -69,12 +83,15 @@ export function known(things) {
 
 function find(text, things, whole, owners) {
   const said = words(text), found = [];
+  // Without anything after it, the last word may not be whole yet.
+  const partial = said.length > 0 && said.at(-1).to === text.length ? said.length - 1 : -1;
   const starts = at => at === 0 || /[.!?…:\n]/.test(text.slice(said[at - 1].to, said[at].from));
   const quoted = (at, end) => /["'“„‘«*`]$/.test(text.slice(0, said[at].from)) && /^["'”“’»*`]/.test(text.slice(said[end - 1].to));
   const add = (all, at, end, open = false) => all.forEach(i => {
     const { surface, key } = things[i], last = found.findLast(m => m.i === i);
-    // "The green candles" is one mention of the thing, not two.
-    if (last && at - last.end <= 1) Object.assign(last, { to: said[end - 1].to, end, open });
+    // "The green candles" is one mention of the thing, not two, unless something else was said in between.
+    const same = last && at - last.end <= 1 && found.at(-1).end <= last.end && !said.slice(last.end, at + 1).some(({ gap }) => STOP.test(gap));
+    if (same) Object.assign(last, { to: said[end - 1].to, end, open });
     else found.push({ i, surface, key, from: said[at].from, to: said[end - 1].to, end, open });
   });
 
@@ -91,20 +108,26 @@ function find(text, things, whole, owners) {
   };
 
   for (let at = 0; at < said.length;) {
-    const number = numbered(said, at, text);
+    const number = numbered(said, at, text, partial);
     if (number) {
       // Every surface counts for itself. If several have this number, it is the one that was talked about, or the first.
       const all = things.flatMap((thing, i) => (thing.n === number.n ? [i] : []));
       const surfaces = [...new Set(all.map(i => things[i].surface))], latest = found.at(-1)?.surface;
       const surface = surfaces.includes(latest) ? latest : surfaces[0];
-      add(all.filter(i => things[i].surface === surface), at, number.end, number.open && number.end === said.length);
+      add(all.filter(i => things[i].surface === surface), at, number.end, number.open);
       at = number.end;
       continue;
     }
     const names = whole.get(said[at].word) || [];
-    const fits = names.find(({ name }) => name.every(({ word }, k) => said[at + k]?.word === word) && meant(name, at));
-    // A longer name may be on its way.
-    const longer = names.some(({ name }) => at + name.length > said.length && said.slice(at).every(({ word }, k) => word === name[k].word));
+    // A new sentence is no part of a name, unless the name has such a mark itself, like "Dr. Moon".
+    const joined = (name, k) => k === 0 || !STOP.test(said[at + k].gap) || STOP.test(name[k].gap);
+    const fits = names.find(({ name }) => name.every(({ word }, k) => said[at + k]?.word === word && joined(name, k)) && meant(name, at));
+    // A longer name may be on its way, also in the middle of a word.
+    const longer = !STOP.test(text.slice(said.at(-1).to)) && names.some(({ name }) => {
+      const rest = said.slice(at), last = partial - at;
+      return rest.length <= name.length && (rest.length < name.length || last >= 0) &&
+        rest.every(({ word, as }, k) => (word === name[k].word || (k === last && becomes(as, name[k]))) && joined(name, k));
+    });
     if (fits) {
       add(fits.things, at, at + fits.name.length, longer);
       at += fits.name.length;
@@ -117,19 +140,32 @@ function find(text, things, whole, owners) {
   return found.map(({ surface, key, from, to, open }) => ({ surface, key, from, to, open }));
 }
 
-/** The number of a thing, if one is said here: "#3", "number 3", "number twenty-one", or one more after "numbers 3 and". */
-function numbered(said, at, text) {
+const LARGE = ['hundred', 'thousand', 'million'];
+/** Between the words of one number, and between a number and what makes it a larger one, there is only this. */
+const CLOSE = /^[\s\u2010-\u2013-]*$/;
+
+/**
+ * The number of a thing, if one is said here: "#3", "number 3", "number twenty-one", or one more after "numbers 3 and".
+ * It is `open` while what comes next could still make it another one.
+ */
+function numbered(said, at, text, partial) {
   const { word } = said[at];
   if (/^#\d+$/.test(word)) return { n: Number(word.slice(1)), end: at + 1 };
+  const stops = i => /[.!?…\n]/.test(said[i].gap);
+  if (at === 0 || stops(at)) return null;
   let before = at - 1;
   // Back over the list to the word that says what it is a list of.
-  while (before > 0 && (said[before].word === 'and' || said[before].word === 'or' || value(said, before))) before--;
-  const list = said[before] && /^numbers$/i.test(said[before].as);
-  if (!list && said[at - 1]?.word !== 'number') return null;
+  while (before > 0 && !stops(before) && (said[before].word === 'and' || said[before].word === 'or' || value(said, before))) before--;
+  const list = /^numbers$/i.test(said[before].as);
+  if (!list && said[at - 1].word !== 'number') return null;
   const found = value(said, at);
-  // "Number one hundred" is not number one.
-  if (!found || /^(hundred|thousand|million)$/.test(said[found.end]?.word) || /^-?\d/.test(text.slice(said[found.end - 1].to))) return null;
-  return found;
+  if (!found) return null;
+  const next = said[found.end], after = text.slice(said[found.end - 1].to);
+  // "Number one hundred" is not number one, and neither is "number 1.5".
+  if ((next && CLOSE.test(next.gap) && LARGE.includes(next.word)) || (list ? /^\.\d/ : /^[-.,]\d/).test(after)) return null;
+  const more = found.tens ? [...NUMBERS.slice(1, 10), ...LARGE] : LARGE;
+  const grows = next && found.end === partial && CLOSE.test(next.gap) && more.some(name => name.startsWith(bared(next.as)));
+  return { ...found, open: Boolean(grows) || (!next && CLOSE.test(after)) };
 }
 
 function value(said, at) {
@@ -138,8 +174,8 @@ function value(said, at) {
   // "Sixes" is plain "sixe", so nothing but the numbers themselves is in these lists.
   if (NUMBERS.includes(word)) return { n: NUMBERS.indexOf(word), end: at + 1 };
   if (!TENS.includes(word)) return null;
-  const ones = NUMBERS.indexOf(said[at + 1]?.word), joined = ones > 0 && ones < 10;
-  return { n: (TENS.indexOf(word) + 2) * 10 + (joined ? ones : 0), open: !joined, end: at + (joined ? 2 : 1) };
+  const next = said[at + 1], ones = next && CLOSE.test(next.gap) ? NUMBERS.indexOf(next.word) : -1, joined = ones > 0 && ones < 10;
+  return { n: (TENS.indexOf(word) + 2) * 10 + (joined ? ones : 0), tens: !joined, end: at + (joined ? 2 : 1) };
 }
 
 /** Follows texts while they are said and calls `light(mention)` once for every mention, when its last word begins. */

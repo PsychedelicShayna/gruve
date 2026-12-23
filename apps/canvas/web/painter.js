@@ -212,7 +212,7 @@ export class View {
     const nodes = [...this.actors.values()].filter(({ node, leaving }) => node.thing && !leaving).map(actor => actor.node);
     // Without a name it can only be meant by its number.
     return nodes.map(({ key, n, thing, part }) => {
-      const name = part ?? this.names[thing];
+      const name = part ?? (Object.hasOwn(this.names, thing) ? this.names[thing] : undefined);
       return { surface: this.id, key, n, name, id: part === undefined && name !== undefined ? thing : '' };
     });
   }
@@ -363,10 +363,11 @@ function drawPose(ctx, { at, alpha, scale, drawn, shapes }, pixels) {
 
 /** Light behind a node, in its shape and colour. */
 function drawGlow(ctx, { area: [x, y, w, h] }, pose, glow, pixels) {
-  const paints = pose.shapes.flatMap(({ shape }) => [shape.stroke, shape.fill]).filter(paint => paint && !paint.startsWith('canvas'));
+  const paints = pose.shapes.flatMap(({ shape }) => [shape.stroke, shape.fill]).filter(paint => paint && !(typeof paint === 'string' && paint.startsWith('canvas')));
   // What is tiny, or has no shape of its own such as one value of a line, is a small light where it is.
-  if (w * h < 1600 || !pose.shapes.length) {
-    const r = Math.min(w, h) / 3;
+  // A long line is not tiny, however thin it is.
+  if ((w * h < 1600 && Math.max(w, h) < 80) || !pose.shapes.length) {
+    const r = Math.max(Math.min(w, h) / 3, 5);
     pose = { ...pose, alpha: pose.alpha * glow * 0.6, shapes: [{ shape: { shape: 'rect', rect: [x + w / 2 - r, y + h / 2 - r, r * 2, r * 2], r, fill: paints[0] || 'ink' }, alpha: 1 }] };
   }
   // What lies on a filled shape would only blur it. Lines and letters shine together.
