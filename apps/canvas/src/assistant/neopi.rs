@@ -226,6 +226,11 @@ impl NeoPi {
         self.write(&json!({"type": "host_tool_result", "id": call, "result": content, "isError": is_error}))
     }
 
+    /// Whether it is busy with words from a live conversation.
+    pub fn answers_live(&self) -> bool {
+        self.spoken
+    }
+
     /// The next thing the assistant does, or `None` once it is gone.
     pub async fn next(&mut self) -> Option<Event> {
         loop {

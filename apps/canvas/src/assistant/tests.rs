@@ -855,6 +855,25 @@ async fn a_spoken_command_never_reaches_the_next_call() {
 }
 
 #[tokio::test]
+async fn typed_words_are_answered_in_writing_once_the_live_ones_are() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    let (_page, _own) = call_up(&assistant, &mut actor).await;
+    actor.delegate("Draw a house").await;
+    actor.update(0, json!({"type": "text_end", "content": "Here is a house."})).await;
+    assistant.say(say("And what is the time?"));
+    let prompt = actor.receive().await;
+    // The live words are answered, and only then the assistant begins with the others.
+    actor.send(json!({"type": "agent_end", "messages": [], "isTerminal": false, "yielded": true})).await;
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    actor.update(1, json!({"type": "text_end", "content": "It is noon."})).await;
+    // What answers the live words is told by the live voice and not shown twice.
+    assert_eq!(see(&mut viewport, "say").await["text"], "It is noon.");
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
 async fn a_viewport_that_missed_something_starts_afresh() {
     let (page, mut own) = Page::new();
     (0..100).for_each(|_| page.tell(&json!({})));

@@ -540,11 +540,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.open = self.open.saturating_sub(1);
         self.stopped = self.stopped.saturating_sub(1);
         self.missed |= problem.is_some();
+        // The live voice tells only what answers live words, and what they were about is of no use to others.
+        if !self.neopi.as_ref().is_some_and(NeoPi::answers_live) {
+            (self.spoken, self.untold) = (false, None);
+        }
         // Words that were refused never reached it.
         self.unheard = self.unheard.min(self.open);
         if self.open == 0 {
             (self.unheard, self.unaware) = (0, false);
-            (self.spoken, self.untold) = (false, None);
             // Not earlier, because another prompt may still go by what is known.
             if std::mem::take(&mut self.missed) {
                 self.hub.forget_known();
