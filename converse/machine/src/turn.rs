@@ -231,6 +231,7 @@ impl Machine {
         self.stop_awaiting_a_turn();
         let mut is_begun = false;
         for prompted in &mut self.turn.prompts {
+            prompted.was_done_before = prompted.is_done;
             // Whether the turn also reads the ones behind it is only known from their own results.
             prompted.is_taken_in = prompted.accepted && !prompted.is_done && !is_begun;
             is_begun |= prompted.is_taken_in;
@@ -400,14 +401,14 @@ impl Machine {
     }
 
     /// One failure often reaches several prompts and the turn itself. It is heard once, unless
-    /// it reaches a prompt that was accepted since.
+    /// it reaches a prompt that was accepted since. It says nothing about an earlier turn.
     fn fail_in_turn(&mut self, failed: Vec<Prompted>, problem: Problem) {
         let is_new = failed.iter().any(|prompted| !prompted.is_failure_heard);
         let is_kept = self.fail_prompts(failed, problem);
         if is_new || !self.turn.is_failure_heard {
             self.turn.is_failure_heard = true;
             for prompted in &mut self.turn.prompts {
-                prompted.is_failure_heard |= prompted.accepted;
+                prompted.is_failure_heard |= prompted.accepted && !prompted.was_done_before;
             }
             self.complain_not_sent(problem, is_kept);
         }

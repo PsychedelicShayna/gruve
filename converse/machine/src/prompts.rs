@@ -35,6 +35,8 @@ pub(crate) struct Prompted {
     /// The assistant had it when a failure was heard.
     pub(crate) is_failure_heard: bool,
     pub(crate) is_done: bool,
+    /// It was done when the running turn began.
+    pub(crate) was_done_before: bool,
     /// The assistant did more than report while it had this.
     pub(crate) has_worked: bool,
 }
@@ -153,6 +155,7 @@ impl Machine {
             is_answered: false,
             is_failure_heard: false,
             is_done: false,
+            was_done_before: false,
             has_worked: false,
         });
         self.act(Effect::Prompt { prompt, body });
