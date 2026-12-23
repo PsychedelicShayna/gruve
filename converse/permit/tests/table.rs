@@ -175,6 +175,10 @@ fn everything_in_a_terminal_is_confirmed() {
         "st-256color",
         "org.kde.yakuake",
         "PuTTY",
+        "pterm",
+        "Eterm",
+        "mlterm",
+        "Termius",
     ];
     let terminals = known_by_class.map(|class| Window { class, ..BROWSER });
     let known_by_process = Window {
