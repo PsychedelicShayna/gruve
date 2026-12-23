@@ -284,3 +284,35 @@ allowing another session. This protects against loss of the receiver while
 the owner and desktop survive. It cannot repair a crashed or hung desktop
 adapter. The test uses a separate disposable receiver process and a fake
 sink. No desktop commands or real key events are needed.
+
+## VPCL host adapter on Linux
+
+Opt in with `Endpoint::serve_control_with_clipboard`. VPCT still shares
+the audio listener. The existing control entry points keep VPCL disabled.
+Use the audio credential for VPCL. After the initial magic, the remaining
+header and body have ten seconds. The final status write has five seconds.
+Bound accepted workers in the host and keep the registry watcher active.
+
+Share one `clipboard::Service` per desktop. Choose a concrete default paste
+method and supply a synchronous `clipboard::Backend`. A request reads at
+most 1 MiB of NUL-free UTF-8. Under one transaction lock the receiver
+rechecks the permit, copies, then performs the selected chord or types
+the text. Typing is limited to 4096 bytes after copying. Every group of
+at most 32 Unicode scalar values gets a new permit check. The receiver
+stops starting groups after 30 seconds. A running command may finish.
+A denied request before copying returns status 2. Failed copy returns 5.
+After a successful copy, canceled or failed paste returns 6. Never retry
+an uncertain paste automatically.
+
+The host should run each input command through `Service::try_input` and
+use `Service::release_input` for release-only cleanup. Never re-enter this
+service from a callback. Releases bypass the clipboard transaction lock
+and take priority at a completed command boundary. They can run during
+copy, so copy must never synthesize input. Bound copy to ten seconds and
+each physical group, input command and release to two seconds in the
+adapter. A blocking host callback cannot be interrupted by a socket timer.
+Both the host and backend must keep clipboard contents out of diagnostics.
+
+`clipboard_probe` is a single-connection-at-a-time private fixture. A pipe
+drives synthetic copy and paste callbacks and reports operation counts
+only. It has no system clipboard integration.
