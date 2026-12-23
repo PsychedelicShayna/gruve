@@ -149,6 +149,24 @@ impl Sink for GuardClient {
     }
 }
 
+// Share one lease across all fragments and interrupted reads. Restarting
+// the full timeout on every signal can otherwise keep stale holds alive.
+struct CommandReader<'a> {
+    socket: &'a UnixStream,
+    until: Instant,
+}
+
+impl Read for CommandReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.socket.set_read_timeout(Some(left))?;
+        self.socket.read(buf)
+    }
+}
+
 /// Run in a host-supervised process that outlives the receiver. The sink
 /// must use bounded calls. EOF, timeout, malformed input and dispatch failure
 /// all run release before returning. An Err requires host reconciliation.
@@ -158,22 +176,27 @@ pub fn serve(mut socket: UnixStream, sink: Box<dyn Sink>) -> io::Result<()> {
         holds: Holds::default(),
         closed: false,
     };
-    socket.set_read_timeout(Some(LEASE))?;
     socket.set_write_timeout(Some(ACK))?;
     loop {
         let mut header = [0; 2];
-        match socket.read(&mut header[..1]) {
-            Ok(0) => return session.close(),
-            Ok(_) => (),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
+        let mut reader = CommandReader {
+            socket: &socket,
+            until: Instant::now() + LEASE,
+        };
+        loop {
+            match reader.read(&mut header[..1]) {
+                Ok(0) => return session.close(),
+                Ok(_) => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
         }
-        socket.read_exact(&mut header[1..])?;
+        reader.read_exact(&mut header[1..])?;
         let [op, len] = header;
         if !(17..=23).contains(&op) || len as usize > MAX_BODY {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let request = control::read_body(&mut socket, op, len as usize)
+        let request = control::read_body(&mut reader, op, len as usize)
             .map_err(|_| io::ErrorKind::InvalidData)?;
         if request == Request::Close {
             session.close()?;
@@ -199,4 +222,21 @@ pub fn serve(mut socket: UnixStream, sink: Box<dyn Sink>) -> io::Result<()> {
         }
         socket.write_all(&[0])?;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn incomplete_command_cannot_extend_its_lease() {
+    let (mut client, owner) = UnixStream::pair().unwrap();
+    client.write_all(&[19, 4]).unwrap();
+    let mut reader = CommandReader {
+        socket: &owner,
+        until: Instant::now() + LEASE,
+    };
+    reader.read_exact(&mut [0]).unwrap();
+    reader.until = Instant::now();
+    assert_eq!(
+        reader.read(&mut [0]).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
 }
