@@ -38,10 +38,14 @@ fn changes(old: &Surface, new: &Surface) -> Vec<String> {
             changes.push(format!("The person removed #{} `{}` from `{on}`.", thing.n, thing.id));
         }
     }
+    let shifted = new.module().shifted(old, new);
     for thing in &new.things {
         match old.thing(&thing.id) {
             Some(before) if before == thing => {}
             Some(before) if *before == Thing { pos: before.pos, ..thing.clone() } => {
+                if shifted.contains(&thing.id.as_str()) {
+                    continue;
+                }
                 let [x, y] = thing.pos.unwrap_or_default();
                 changes.push(format!("The person moved #{} `{}` on `{on}` to [{x:.0},{y:.0}].", thing.n, thing.id));
             }

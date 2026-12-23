@@ -52,6 +52,11 @@ pub trait Module: Sync {
     /// Called right after `put` or `set` gave a thing these fields.
     fn edited(&self, _surface: &mut Surface, _id: &str, _given: &Map<String, Value>) {}
 
+    /// The things that are elsewhere only because others made room or left some.
+    fn shifted<'a>(&self, _before: &Surface, _now: &'a Surface) -> Vec<&'a str> {
+        Vec::new()
+    }
+
     /// Called before the things with these ids are removed, and with them what cannot exist without them.
     fn removing(&self, _surface: &mut Surface, _ids: &[String]) -> Result<(), String> {
         Ok(())
