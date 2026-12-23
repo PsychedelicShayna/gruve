@@ -54,8 +54,11 @@ fn read_private(folder: &Path, name: &str) -> Option<Vec<u8>> {
 fn decode(encoded: &[u8]) -> Option<String> {
     let once = STANDARD.decode(encoded).ok()?;
     let key = String::from_utf8(STANDARD.decode(once).ok()?).ok()?;
-    let is_plausible = !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_graphic());
-    is_plausible.then_some(key)
+    // A sign-in that was stored whole, as JSON, is no key.
+    let is_key = !key.is_empty()
+        && !key.starts_with(['{', '[', '"'])
+        && key.bytes().all(|byte| byte.is_ascii_graphic());
+    is_key.then_some(key)
 }
 
 /// A key for the service. It cannot be printed.
@@ -156,6 +159,7 @@ mod tests {
             b"".to_vec(),
             b"invented-key".to_vec(),
             encode_twice("two words"),
+            encode_twice(r#"{"key":"invented-key"}"#),
         ] {
             assert!(Key::load_from(store(&contents).path()).is_err());
         }
