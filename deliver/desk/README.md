@@ -21,7 +21,7 @@ It checks every 5 ms while it waits, and again in the same uninterrupted moment 
 - `gap_ms` counts from press to press, and `wait` from the last press or picture.
 - `text` types what the current keyboard layout can type, and refuses the whole series otherwise.
 - `scroll` counts turns of the wheel; positive is down. `click` counts window pixels from the top left corner. Both leave the pointer where they used it.
-- A series has at most 50 key presses and clicks, and takes at most 60 s. Whatever can be refused is refused before the first press.
+- A series has at most 50 key presses and clicks, and at most 60 s of planned time. Text and wheel have limits of their own: 2000 characters and 50 turns in one step. Whatever can be refused is refused before the first press.
 
 **Pictures** show the aimed window and nothing else. The PNG goes to disk, readable by you only. The JPEG for the model has at most 700 kB; `jpeg_shrunk` tells by how much its sides were divided.
 
