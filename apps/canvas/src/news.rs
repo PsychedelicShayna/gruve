@@ -1,5 +1,7 @@
 //! What changed on the canvas behind the assistant's back, in words.
 
+use serde_json::{Map, Value};
+
 use crate::stage::{Stage, Surface};
 
 /// Above this many changes on one surface, describing it anew is shorter and clearer.
@@ -68,20 +70,32 @@ pub fn learn(known: &Stage, before: &Stage, after: &Stage) -> Stage {
         if previous == Some(surface) {
             continue;
         }
-        let Some(target) = learned.surfaces.iter_mut().find(|s| s.id == surface.id) else {
+        let target = learned.surfaces.iter_mut().find(|s| s.id == surface.id);
+        let (Some(target), Some(previous)) = (target, previous) else {
+            learned.surfaces.retain(|s| s.id != surface.id);
             learned.surfaces.push(surface.clone());
             continue;
         };
-        target.title.clone_from(&surface.title);
-        target.options.clone_from(&surface.options);
-        target.things.retain(|t| surface.thing(&t.id).is_some() || previous.is_none_or(|p| p.thing(&t.id).is_none()));
+        if previous.title != surface.title {
+            target.title.clone_from(&surface.title);
+        }
+        carry(&mut target.options, &previous.options, &surface.options);
+        target.things.retain(|t| surface.thing(&t.id).is_some() || previous.thing(&t.id).is_none());
         for thing in &surface.things {
-            if previous.and_then(|p| p.thing(&thing.id)) == Some(thing) {
+            let earlier = previous.thing(&thing.id);
+            if earlier == Some(thing) {
                 continue;
             }
-            match target.things.iter_mut().find(|t| t.id == thing.id) {
-                Some(old) => old.clone_from(thing),
-                None => target.things.push(thing.clone()),
+            match (target.things.iter_mut().find(|t| t.id == thing.id), earlier) {
+                // The person may have changed something else about it, such as its place.
+                (Some(old), Some(earlier)) if (&old.kind, old.n) == (&thing.kind, thing.n) => {
+                    carry(&mut old.props, &earlier.props, &thing.props);
+                    if earlier.pos != thing.pos {
+                        old.pos = thing.pos;
+                    }
+                }
+                (Some(old), _) => old.clone_from(thing),
+                (None, _) => target.things.push(thing.clone()),
             }
         }
     }
@@ -89,6 +103,16 @@ pub fn learn(known: &Stage, before: &Stage, after: &Stage) -> Stage {
         learned.shown.clone_from(&after.shown);
     }
     learned
+}
+
+/// Repeats on `target` what changed from `before` to `after`.
+fn carry(target: &mut Map<String, Value>, before: &Map<String, Value>, after: &Map<String, Value>) {
+    for key in before.keys().chain(after.keys()).filter(|key| before.get(*key) != after.get(*key)) {
+        match after.get(key) {
+            Some(value) => drop(target.insert(key.clone(), value.clone())),
+            None => drop(target.shift_remove(key)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -148,6 +172,10 @@ mod tests {
         let painted = after(&painted, json!({"op": "remove", "id": "b"}));
         let known = learn(&known, &moved_by_person, &painted);
         assert_eq!(since(Some(&known), &painted), ["The person moved #1 `a` on `s` to [900,0]."]);
+        // Also if the assistant changes something else about the same thing.
+        let coloured = after(&painted, json!({"op": "set", "id": "a", "color": "sky"}));
+        let known = learn(&known, &painted, &coloured);
+        assert_eq!(since(Some(&known), &coloured), ["The person moved #1 `a` on `s` to [900,0]."]);
     }
 
     #[test]
