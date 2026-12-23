@@ -35,7 +35,7 @@ gruve listen route --set dictation:paste    # a route and one of its presets
 | `agent` | Sends it to a coding agent, in one session that stays open. The answers go to `route.log`. |
 | `agent-pager` | Shows an agent at work in a window that you direct by voice. While the window is hidden, speech is pasted. |
 
-`rewrite`, `chat` and `agent:terminal` send the text to xAI. They use the key in `XAI_API_KEY`, or otherwise the sign-in that is described in [dictation.md](dictation.md). They need the Python package `requests`. To try a style without the listener:
+`rewrite`, `chat` and `agent:terminal` send the text to xAI. They use the key in `XAI_API_KEY`, or otherwise the sign-in that is described in [dictation.md](dictation.md). xAI keeps a chat so that it can go on; the other two ask it to keep nothing. All three need the Python package `requests`. To try a style without the listener:
 
 ```sh
 PYTHONPATH=core/python python3 -m gruve.shape.styles.rewrite --style narikiri --text 'I walk in and wave hello'
@@ -49,6 +49,10 @@ PYTHONPATH=core/python python3 -m gruve.shape.styles.rewrite --style narikiri --
 argv = ["opencode", "acp"]   # any program that speaks the Agent Client Protocol
 cwd = "~"
 ```
+
+If your agent needs more than eight seconds to start, raise `startup_timeout` in `i3eva.toml` (see [Settings](#settings)).
+
+`agent:terminal-plain` writes spoken symbols without understanding them, so "cat slash tmp" becomes `cat/tmp`. `agent:terminal` has a model work out what was meant.
 
 `agent-pager` also needs its own program: `go build -o ~/.local/bin/gruve-pager ./converse/pager`. It opens an Alacritty window and understands:
 

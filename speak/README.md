@@ -11,7 +11,7 @@ Reads text aloud. Two programs work together:
 make -C speak install
 make -C speak models
 install -Dm644 speak/gruve-voices.service ~/.config/systemd/user/gruve-voices.service
-install -Dm644 speak/config.example.toml ~/.config/bnuuy-tts/config.toml   # if you have none
+mkdir -p ~/.config/bnuuy-tts && cp --no-clobber speak/config.example.toml ~/.config/bnuuy-tts/config.toml
 python3 speak/dispatch/install-source.py            # the gruve command and its service
 ```
 
