@@ -100,11 +100,13 @@ impl Module for Sketch {
 
     /// A path is where its data says. Drawn anew, it goes there, wherever else the things around it go.
     fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>) {
-        if given.contains_key("d")
+        if (given.contains_key("d") || given.contains_key("at"))
             // `null` clears where it was, which is just what drawing it anew does.
             && given.get("at").is_none_or(Value::is_null)
             && let Some(thing) = surface.things.iter_mut().find(|t| t.id == id)
             && let Some(own) = extent(thing).1
+            // It may also have been drawn anew by an edit before this one.
+            && (given.contains_key("d") || thing.pos.is_some_and(|pos| pos != own))
         {
             thing.props.insert("at".into(), json!(own));
         }
@@ -680,6 +682,15 @@ mod tests {
         let both = json!({"op": "set", "id": "roof", "d": "M0 0 L10 0 L10 20 Z", "at": [410, 215]});
         let moved = house().apply(&[both]).unwrap().stage;
         assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[410.0, 215.0], [410.0, 210.0]]);
+        // The place can also be cleared by an edit of its own.
+        let drawn = json!({"op": "set", "id": "roof", "d": "M0 0 L10 0 L10 20 Z"});
+        let cleared = json!({"op": "set", "id": "roof", "at": null});
+        let moved = house().apply(&[drawn, cleared.clone()]).unwrap().stage;
+        assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[5.0, 10.0], [5.0, 5.0]]);
+        // By itself that says nothing about a path, which still goes with the house.
+        let goes = json!({"op": "set", "id": "house", "at": [500, 400]});
+        let moved = house().apply(&[cleared, goes]).unwrap().stage;
+        assert_eq!(pos(&moved, "roof")[0] - pos(&house(), "roof")[0], 500.0 - pos(&house(), "house")[0]);
     }
 
     #[test]
