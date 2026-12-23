@@ -16,7 +16,7 @@ const PEOPLE = new Set('i we you he she it they this that the a'.split(' '));
 /** One number or word. A comma between digits is part of a number only if thousands follow it: "1,200", but "1,2 and 3". */
 const WORD = /#?(?:\d{1,3}(?:,\d{3})+(?!,?\d)(?:\.\d+)?|\d+(?:\.\d+)*|[\p{L}\p{N}]+(?:['’]\p{L}+)?)/gu;
 /** The end of a text that can be the beginning of such a number. */
-const LARGE_PART = /(?<![\p{L}\p{N}.,])\d{1,3}(?:,\d{3})*,\d{1,2}$/u;
+const LARGE_PART = /(?<![\p{L}\p{N}]|\d\.)\d{1,3}(?:,\d{3})*,\d{1,2}$/u;
 /** Between two words, this begins something new. */
 const STOP = /[.!?…:;\n]/;
 

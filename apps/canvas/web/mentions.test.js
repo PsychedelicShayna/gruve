@@ -163,7 +163,7 @@ test('letter by letter, exactly that lights up which the finished text is about'
   alike(named('St.', 'St. Louis'), ['Go to St. Louis.', 'Go to St. *Louis*.', 'Go to St. Mark.', 'Go to St.']);
   alike(named('Green Tea', 'Green Tea: Latte'), ['We chose Green Tea: Latte.', 'We chose Green Tea: hot.', 'Green Tea. Latte.']);
   alike(named('York', 'New York. A Guide'), ['Read New York. A Guide.', 'Read New York. A map.', 'York. A Guide.']);
-  alike(named('Budget', 'Budget 1,200'), ['Budget 1,200.', 'Budget 1,200 and more.', 'Budget 1,2 and 3.', 'Budget 1,20.', 'Budget 1,2.']);
+  alike(named('Budget', 'Budget 1,200'), ['Budget 1,200.', 'Budget 1,200 and more.', 'Budget,1,200, ', 'Budget 1,2 and 3.', 'Budget 1,20.', 'Budget 1,2.']);
   alike(named('Budget', 'Budget 1,200,000 for May'), ['Budget 1,200,000 for May.', 'Budget 1,200,000.', 'Budget 1,200.']);
   alike(named('Budget', 'Budget 1'), ['Budget 1,200.', 'Budget 1.5.', 'Budget 1, then 2.', 'Budget 1.', 'Budget 1']);
   alike(named('May'), ['May *I* ask?', 'May **we** use it?', '**May** I?', '*May* was warm.', 'May *is* warm.']);
