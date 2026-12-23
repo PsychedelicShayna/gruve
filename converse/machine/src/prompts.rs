@@ -3,8 +3,8 @@
 //! Nothing that was sent is lost: an order that fails is kept, and news leads the next prompt.
 
 use gruve_events::{
-    Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId, Window,
-    Words,
+    Cue, Effect, KeptWhy, News, OrderFacts, Outcome, Problem, PromptId, Prompting, Timer, UttId,
+    Window, Words,
 };
 
 use crate::Machine;
@@ -211,6 +211,37 @@ impl Machine {
             self.clear_timer(Timer::Accept(prompted.prompt));
             self.turn.quiet_news.splice(0..0, prompted.news);
         }
+    }
+
+    /// Makes sure that the assistant never works on the order. One that is on its way can only be
+    /// taken back by stopping the assistant, so that is only done while it has nothing else.
+    pub(crate) fn take_back(&mut self, utt: UttId) -> bool {
+        let is_its_own = |prompted: &Prompted| prompted.order == Some(utt);
+        if !self.turn.prompts.iter().any(is_its_own) {
+            return true;
+        }
+        if self.turn.is_open() || !self.turn.prompts.iter().all(is_its_own) {
+            return false;
+        }
+
+        self.forget_prompt_of(utt);
+        self.act(Effect::StopAgent);
+        true
+    }
+
+    /// The order that was to bring them along is dropped, so what workers found is told alone.
+    pub(crate) fn tell_results_alone(&mut self) {
+        let is_result = |news: &News| {
+            matches!(
+                news,
+                News::Worker { outcome, from_before: false, .. } if *outcome != Outcome::Stopped
+            )
+        };
+        let quiet_news = std::mem::take(&mut self.turn.quiet_news);
+        let (results, others): (Vec<_>, _) = quiet_news.into_iter().partition(is_result);
+        self.turn.quiet_news = others;
+        self.turn.news_is_due |= !results.is_empty();
+        self.turn.unsent_news.splice(0..0, results);
     }
 
     pub(crate) fn prompt_accepted(&mut self, prompt: PromptId) {

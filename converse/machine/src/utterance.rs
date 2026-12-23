@@ -192,23 +192,50 @@ impl Machine {
         }
     }
 
-    /// Takes back the newest order that is not out yet.
-    pub(crate) fn never_mind(&mut self) {
-        let newest = self
-            .utterances
-            .open
-            .iter()
-            .rfind(|open| open.stage != Stage::Sent)
-            .map(|open| open.utt);
-        let Some(utt) = newest else {
-            self.play(Cue::Say(State::No));
-            return;
-        };
+    /// The newest order that the assistant has not confirmed. One that was given up counts too,
+    /// because it can still be accepted.
+    fn find_unconfirmed_order(&self) -> Option<UttId> {
+        let mut open = self.utterances.open.iter();
+        let mut prompts = self.turn.prompts.iter();
+        open.rfind(|open| open.stage != Stage::Sent)
+            .map(|open| open.utt)
+            .or_else(|| prompts.rfind(|prompted| prompted.is_given_up)?.order)
+    }
 
+    pub(crate) fn never_mind(&mut self) {
+        match self.find_unconfirmed_order() {
+            Some(utt) => {
+                self.cancel_order(utt);
+            }
+            None => self.play(Cue::Say(State::No)),
+        }
+    }
+
+    /// "Cancelled" is a promise, so it is only said when the assistant can no longer begin with
+    /// the order. Returns whether that is so.
+    fn cancel_order(&mut self, utt: UttId) -> bool {
         self.row("U30");
-        self.forget_prompt_of(utt);
-        self.take_to_rest(utt, Rest::Dropped);
+        if !self.take_back(utt) {
+            self.play(Cue::Say(State::No));
+            self.notify_with_hint("It is already on its way to the assistant.", "stop");
+            return false;
+        }
+
+        if self.take_to_rest(utt, Rest::Dropped).is_none() {
+            self.utterances
+                .kept
+                .retain(|kept| kept.utterance.utt != utt);
+            self.emit(Event::UttRest {
+                utt,
+                rest: Rest::Dropped,
+            });
+        }
+        self.tell_results_alone();
+        if !self.utterances.any_unsent() && !self.turn.news_is_due {
+            self.stop_waiting_for_start();
+        }
         self.play(Cue::Say(State::Cancelled));
+        true
     }
 
     /// "Yes" and "no" are commands only while a question about the desktop is open. What cannot
@@ -381,17 +408,9 @@ impl Machine {
 
         if send {
             self.send_again(place);
-            return;
+        } else if self.cancel_order(utt) {
+            self.act(Effect::DropAudio { utt });
         }
-        self.row("U30");
-        self.utterances.kept.remove(place);
-        self.forget_prompt_of(utt);
-        self.emit(Event::UttRest {
-            utt,
-            rest: Rest::Dropped,
-        });
-        self.act(Effect::DropAudio { utt });
-        self.play(Cue::Say(State::Cancelled));
     }
 
     /// Sends the newest thing that did not get through: an order, or news.

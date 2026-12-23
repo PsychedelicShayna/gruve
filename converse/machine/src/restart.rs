@@ -34,7 +34,7 @@ impl Machine {
 
     /// Nobody waits for the program any more, so it may fail unheard. The next order starts it
     /// with the full time.
-    fn stop_waiting_for_start(&mut self) {
+    pub(crate) fn stop_waiting_for_start(&mut self) {
         if self.turn.agent == AgentState::Starting {
             self.turn.agent = AgentState::Down;
             self.clear_timer(Timer::Start);
