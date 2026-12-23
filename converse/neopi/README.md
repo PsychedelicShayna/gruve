@@ -20,9 +20,9 @@ npi-nightly --mode rpc --exit-with-parent --no-tools --approval-mode yolo --no-t
   --model <model> --thinking <effort> --system-prompt <text>
 ```
 
-Most tests play NeoPi's part and need nothing installed. Two start the real program in a temporary folder. They call no model and cost nothing:
+Most tests play NeoPi's part and need nothing installed. Three start the real program in a temporary folder. They call no model and cost nothing. One of them stands in for the provider and lets requests fail, which takes less than a minute:
 
 ```sh
 cargo test
-NEOPI=npi-nightly cargo test --test real -- --ignored
+NEOPI=npi-nightly cargo test --test real --test failures -- --ignored
 ```
