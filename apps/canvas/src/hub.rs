@@ -10,7 +10,7 @@ use tokio::sync::broadcast;
 
 use crate::modules::Gesture;
 use crate::news;
-use crate::stage::Stage;
+use crate::stage::{Applied, Stage};
 
 /// Undo steps kept. A step is a small document, so this is about memory only in extreme cases.
 const HISTORY: usize = 200;
@@ -68,10 +68,37 @@ impl State {
     /// Shows as many of the edits as already work, on top of the current stage.
     fn redraft(&mut self, edits: Vec<Value>) {
         // The last edit may name something that is yet to come, and then the picture before it is the best there is.
-        let stage = self.stage.apply(&edits).map(|a| a.stage).ok();
-        let stage = stage.or_else(|| self.draft.take().map(|(_, stage)| stage));
+        let stage = (0..=edits.len()).rev().find_map(|n| self.imagine(&edits[..n]).ok()).map(|a| a.stage);
         self.draft = stage.map(|stage| (edits, stage));
     }
+
+    /// The assistant's edits on the current stage. One that names no surface means the first in the view the assistant
+    /// knows, even if the person has looked elsewhere since. Their view then only changes if the edits say so.
+    fn imagine(&self, edits: &[Value]) -> Result<Applied, String> {
+        let Some(known) = self.known.as_ref().filter(|known| known.shown != self.stage.shown) else {
+            return self.stage.apply(edits);
+        };
+        let mut seen = self.stage.clone();
+        seen.shown.clone_from(&known.shown);
+        if seen.current().is_none() {
+            seen.shown.clear();
+        }
+        seen.shown.retain(|id| self.stage.surface(id).is_some());
+        let mut applied = seen.apply(edits)?;
+        if !turns(edits) {
+            let mut shown = self.stage.shown.clone();
+            shown.retain(|id| applied.stage.surface(id).is_some());
+            if !shown.is_empty() {
+                applied.stage.shown = shown;
+            }
+        }
+        Ok(applied)
+    }
+}
+
+/// Whether these edits bring something into view.
+fn turns(edits: &[Value]) -> bool {
+    edits.iter().any(|edit| matches!(edit["op"].as_str(), Some("open" | "show")))
 }
 
 fn mood_message(mood: &str) -> Arc<str> {
@@ -119,6 +146,21 @@ impl Hub {
         self.state().stage.clone()
     }
 
+    /// What the person sees: the stage with the edits that are still being written.
+    pub fn picture(&self) -> Stage {
+        let state = self.state();
+        state.draft.as_ref().map_or(&state.stage, |(_, stage)| stage).clone()
+    }
+
+    /// The canvas in words for the assistant, which from then on knows what is in view.
+    pub fn look(&self) -> String {
+        let state = &mut *self.state();
+        if let Some(known) = &mut state.known {
+            known.shown.clone_from(&state.stage.shown);
+        }
+        state.stage.describe()
+    }
+
     /// Shows edits that the assistant is still writing, or stops showing them.
     pub fn draft(&self, edits: Option<&[Value]>) {
         let mut state = self.state();
@@ -147,25 +189,30 @@ impl Hub {
         let mut state = self.state();
         let drafted = state.draft.take().is_some();
         let before = state.stage.clone();
-        let result = self.apply(&mut state, edits);
+        let result = state.imagine(edits).map(|applied| self.apply(&mut state, applied));
         if result.is_err() && drafted {
             // Take back what was shown too early.
             let _ = self.viewports.send(state.message());
         }
         if let Some(known) = &state.known {
-            state.known = Some(news::learn(known, &before, &state.stage));
+            let mut known = news::learn(known, &before, &state.stage);
+            if result.is_ok() && turns(edits) {
+                known.shown.clone_from(&state.stage.shown);
+            }
+            state.known = Some(known);
         }
         result
     }
 
     /// Applies a batch from anyone else.
     pub fn edit(&self, edits: &[Value]) -> Result<String, String> {
-        self.apply(&mut self.state(), edits)
+        let mut state = self.state();
+        let applied = state.stage.apply(edits)?;
+        Ok(self.apply(&mut state, applied))
     }
 
-    /// Applies a batch and reports, in words, what the assistant needs to know about it.
-    fn apply(&self, state: &mut State, edits: &[Value]) -> Result<String, String> {
-        let applied = state.stage.apply(edits)?;
+    /// Takes over an applied batch and reports, in words, what the assistant needs to know about it.
+    fn apply(&self, state: &mut State, applied: Applied) -> String {
         state.dragging = None;
         // An edit that changes nothing is not a step, and must not take away what can be redone.
         if applied.stage != state.stage {
@@ -179,14 +226,14 @@ impl Hub {
         };
         let added: Vec<_> = applied.added.iter().map(name).collect();
         let done = if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) };
-        Ok(saved.map_or_else(|problem| format!("{done} {problem}"), |()| done.clone()))
+        saved.map_or_else(|problem| format!("{done} {problem}"), |()| done.clone())
     }
 
     /// Puts surfaces in view. Looking around is not a change, so it leaves undo and redo alone.
     pub fn show(&self, surfaces: &[String]) -> Result<(), String> {
         let mut state = self.state();
         state.stage = state.stage.apply(&[json!({"op": "show", "surfaces": surfaces})])?.stage;
-        let _ = self.publish(&state);
+        let _ = self.publish(&mut state);
         Ok(())
     }
 
@@ -214,11 +261,8 @@ impl Hub {
             state.advance(next);
         }
         state.dragging = target.filter(|_| live);
-        if let Some((edits, _)) = state.draft.take() {
-            state.redraft(edits);
-        }
         // The viewports are told about a problem with saving, so the gesture itself has worked.
-        let _ = self.publish(&state);
+        let _ = self.publish(&mut state);
         Ok(())
     }
 
@@ -227,7 +271,7 @@ impl Hub {
         let mut state = self.state();
         if state.dragging.as_ref().is_some_and(|(s, i)| s == surface && i == id) {
             state.dragging = None;
-            let _ = self.publish(&state);
+            let _ = self.publish(&mut state);
         }
     }
 
@@ -245,7 +289,11 @@ impl Hub {
     }
 
     /// Tells the viewports and saves. The change stands even if it cannot be saved, but then everyone hears about it.
-    fn publish(&self, state: &State) -> Result<(), String> {
+    fn publish(&self, state: &mut State) -> Result<(), String> {
+        // What is being written goes on top of what there is now.
+        if let Some((edits, _)) = state.draft.take() {
+            state.redraft(edits);
+        }
         // Nobody watching is fine.
         let _ = self.viewports.send(state.message());
         if state.dragging.is_some() {
@@ -414,6 +462,41 @@ mod tests {
         assert!(hub.paint(&edits).is_err());
         assert!(!later.try_recv().unwrap().contains("\"thing\":\"b\""));
         assert!(hub.step(true) && !hub.step(true));
+    }
+
+    #[test]
+    fn a_draft_follows_what_the_person_changes_meanwhile() {
+        let hub = hub();
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        hub.draft(Some(&[json!({"kind": "note", "id": "c", "text": "c"})]));
+        assert!(hub.step(true));
+        let picture = hub.picture();
+        let has = |id| picture.current().unwrap().thing(id).is_some();
+        assert!(has("a") && !has("b") && has("c"));
+    }
+
+    #[test]
+    fn looking_elsewhere_does_not_redirect_what_the_assistant_paints() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+        hub.edit(&[json!({"kind": "note", "id": "a", "text": "another"})]).unwrap();
+        hub.news();
+        hub.show(&["s".into()]).unwrap();
+        let has = |stage: &Stage, surface: &str| stage.surface(surface).unwrap().thing("a").is_some();
+        let edits = [json!({"op": "remove", "id": "a"})];
+        hub.draft(Some(&edits));
+        assert!(has(&hub.picture(), "s") && !has(&hub.picture(), "t"));
+        hub.paint(&edits).unwrap();
+        assert!(has(&hub.stage(), "s") && !has(&hub.stage(), "t"));
+        assert_eq!(hub.stage().shown, ["s"]);
+        // Once it has looked, or has turned to a surface itself, it means that one.
+        hub.look();
+        hub.paint(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        assert!(hub.stage().surface("s").unwrap().thing("b").is_some());
+        hub.show(&["t".into()]).unwrap();
+        hub.paint(&[json!({"op": "show", "surfaces": ["t"]})]).unwrap();
+        hub.paint(&[json!({"kind": "note", "id": "c", "text": "c"})]).unwrap();
+        assert!(hub.stage().surface("t").unwrap().thing("c").is_some());
     }
 
     #[test]

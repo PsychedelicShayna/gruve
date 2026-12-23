@@ -183,7 +183,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// What happened on the canvas since the assistant last knew, and what the person points at.
     fn context(&self, pointed: &[Pointed]) -> String {
         let mut news = self.hub.news();
-        let stage = self.hub.stage();
+        let stage = self.hub.picture();
         for Pointed { surface, id } in pointed {
             if let Some(surface) = stage.surface(surface)
                 && let Some(thing) = surface.thing(id)
@@ -291,15 +291,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 let edits = arguments["edits"].as_array().ok_or("`edits` must be a list of edits")?;
                 self.hub.paint(edits)
             }
-            LOOK => {
-                let stage = self.hub.stage();
-                match arguments["surface"].as_str() {
-                    Some(id) => {
-                        stage.surface(id).map(|s| s.describe()).ok_or_else(|| format!("there is no surface `{id}`"))
-                    }
-                    None => Ok(stage.describe()),
+            LOOK => match arguments["surface"].as_str() {
+                Some(id) => {
+                    let stage = self.hub.stage();
+                    stage.surface(id).map(|s| s.describe()).ok_or_else(|| format!("there is no surface `{id}`"))
                 }
-            }
+                None => Ok(self.hub.look()),
+            },
             _ => Err(format!("there is no tool `{tool}`")),
         }
     }
