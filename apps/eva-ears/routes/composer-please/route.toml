@@ -1,0 +1,23 @@
+[route]
+id = "composer-please"
+name = "Composer Please"
+order = 1
+group = "meta router"
+description = "Voice UI for a please-style Composer ACP pager. Speak, queue, execute, interrupt, and hide without touching the keyboard."
+entry = "main.py"
+
+[arguments]
+config = "{routes}/composer-please/config.toml"
+binary = "{routes}/composer-please/composer-please"
+fallback_route = "dictation:paste"
+forever = true
+
+[presets.default]
+name = "Composer Please"
+description = "Composer ACP pager with dictation:paste fallback while hidden."
+fallback_route = "dictation:paste"
+
+[presets.no-fallback]
+name = "Composer Please Only"
+description = "Ignore ordinary speech while hidden; only Composer Please commands wake the pager."
+fallback_route = ""

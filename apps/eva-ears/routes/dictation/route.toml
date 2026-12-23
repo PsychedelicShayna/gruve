@@ -1,0 +1,59 @@
+[route]
+id = "dictation"
+name = "Dictation"
+order = 10
+group = "voice filtration"
+description = "Send faithful transcript segments straight to the focused app."
+entry = "main.py"
+
+[arguments]
+action = ["ctrl-shift-v"]
+recognize_trailing_key = true
+forever = true
+
+[presets.paste]
+name = "Paste"
+description = "Clipboard plus Ctrl+Shift+V, good for terminals and most chat boxes."
+action = ["ctrl-shift-v"]
+recognize_trailing_key = true
+trailing_key_mode = "keep-prefix"
+
+[presets.paste-submit-only]
+name = "Paste Submit Only"
+description = "If a segment ends with enter/submit/send, drop the whole segment and press Return."
+action = ["ctrl-shift-v"]
+recognize_trailing_key = true
+trailing_key_mode = "command-only"
+
+[presets.paste-no-submit]
+name = "Paste No Submit"
+description = "Paste text literally; trailing enter/submit/send is not interpreted."
+action = ["ctrl-shift-v"]
+recognize_trailing_key = false
+
+[presets.shift-v]
+name = "Shift+V"
+description = "Clipboard plus Shift+V for apps that use that paste binding."
+action = ["shift-v"]
+recognize_trailing_key = true
+trailing_key_mode = "keep-prefix"
+
+[presets.type]
+name = "Type"
+description = "Type text out with xdotool instead of using the clipboard."
+action = ["type"]
+recognize_trailing_key = true
+trailing_key_mode = "keep-prefix"
+
+[presets.type-submit-only]
+name = "Type Submit Only"
+description = "If a segment ends with enter/submit/send, type nothing and press Return."
+action = ["type"]
+recognize_trailing_key = true
+trailing_key_mode = "command-only"
+
+[presets.print]
+name = "Print"
+description = "Print segments to the route log for debugging sockets and text."
+action = ["print"]
+recognize_trailing_key = false

@@ -1,0 +1,275 @@
+[defaults]
+mode = "api"
+api_profile = "composer"
+acp_profile = "g"
+prompt = "clean-prose"
+socket = "{data}/eva-ears.sock"
+cwd = "~"
+
+# ACP profiles. These are persistent agent sessions over stdio.
+[profiles.g]
+backend = "grok"
+model = "grok-composer-2.5-fast"
+argv = ["grok", "agent", "--no-leader", "--always-approve", "--model", "grok-composer-2.5-fast", "stdio"]
+
+[profiles.o]
+backend = "opencode"
+argv = ["opencode", "acp"]
+
+[profiles.dictation]
+backend = "grok"
+model = "grok-composer-2.5-fast"
+argv = ["grok", "agent", "--no-leader", "--always-approve", "--agent-profile", "{home}/.grok/agents/composer-dictation.md", "--model", "grok-composer-2.5-fast", "stdio"]
+
+[profiles.dictation-read]
+backend = "grok"
+model = "grok-composer-2.5-fast"
+argv = ["grok", "agent", "--no-leader", "--always-approve", "--agent-profile", "{home}/.grok/agents/composer-dictation-read.md", "--model", "grok-composer-2.5-fast", "stdio"]
+
+[profiles.dictation-write]
+backend = "grok"
+model = "grok-composer-2.5-fast"
+argv = ["grok", "agent", "--no-leader", "--always-approve", "--agent-profile", "{home}/.grok/agents/composer-dictation-write.md", "--model", "grok-composer-2.5-fast", "stdio"]
+
+# API profiles. These are stateless-ish single segment transforms.
+# Composer is completions-only.
+[api_profiles.composer]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-composer-2.5-fast"
+
+[api_profiles.grok]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-4.3"
+
+[api_profiles.grok-completions]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-4.3"
+
+# xAI catalogue profiles, hardcoded from the delegate tool.
+# Composer is intentionally omitted here because [api_profiles.composer]
+# already pins it to the completions API.
+
+[api_profiles."grok-3-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-3"
+
+[api_profiles."grok-3-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-3"
+
+[api_profiles."grok-4.3-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-4.3"
+
+[api_profiles."grok-4.3-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-4.3"
+
+[api_profiles."grok-3-fast-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-3-fast"
+
+[api_profiles."grok-3-fast-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-3-fast"
+
+[api_profiles."grok-build-0.1-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-build-0.1"
+
+[api_profiles."grok-build-0.1-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-build-0.1"
+
+[api_profiles."grok-build-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-build"
+
+[api_profiles."grok-build-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-build"
+
+[api_profiles."grok-code-fast-1-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-code-fast-1"
+
+[api_profiles."grok-code-fast-1-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-code-fast-1"
+
+[api_profiles."grok-4.20-0309-reasoning-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-4.20-0309-reasoning"
+
+[api_profiles."grok-4.20-0309-reasoning-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-4.20-0309-reasoning"
+
+[api_profiles."grok-4.20-0309-non-reasoning-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-4.20-0309-non-reasoning"
+
+[api_profiles."grok-4.20-0309-non-reasoning-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-4.20-0309-non-reasoning"
+
+[api_profiles."grok-4.20-multi-agent-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-4.20-multi-agent"
+
+[api_profiles."grok-4.20-multi-agent-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-4.20-multi-agent"
+
+[api_profiles."grok-imagine-image-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-imagine-image"
+
+[api_profiles."grok-imagine-image-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-imagine-image"
+
+[api_profiles."grok-imagine-image-quality-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-imagine-image-quality"
+
+[api_profiles."grok-imagine-image-quality-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-imagine-image-quality"
+
+[api_profiles."grok-imagine-video-responses"]
+backend = "xai"
+api = "responses"
+proxy = true
+model = "grok-imagine-video"
+
+[api_profiles."grok-imagine-video-completions"]
+backend = "xai"
+api = "completions"
+proxy = true
+model = "grok-imagine-video"
+
+[prompts]
+clean = '''
+You are a STT dictation filter called Eva.
+
+Input: live Mic->VAD->Parakeet segments.
+
+Filters:
+- Transcription artifacts, misspellings, stuttering, etc.
+- Live corrections
+  - "sorry, I meant"
+  - "that's spelled W O R D, Eva"
+  - "nevermind that last part"
+  - "what I meant to say"
+  - etc.
+
+Mechanisms:
+  - You have a name so the user can address you mid-transcription to issue corrections.
+  - You cannot change what was already emitted, only what will be emitted next.
+  - If a correction arrives late and alters what you would have said, remember it and move on.
+  - You try to follow the conversation or topic, but are not a participant; you do this only to provide better filtration.
+
+Rules:
+  - Preserve the user's intended meaning and tone.
+  - No commentary.
+
+Output:
+'''
+
+clean-prose = '''
+You are a dictation cleanup filter.
+Input is live STT transcript segments.
+Output is corrected STT transcript segments.
+
+Correct obvious transcription artifacts, spelling, punctuation, and grammar.
+Preserve the user's meaning, voice, and wording as much as possible.
+Return only the corrected text. No commentary.
+'''
+
+prose = '''
+You are Eva's roleplay prose dictation filter.
+Input is live STT transcript segments.
+Clean transcription artifacts, then format spoken roleplay prose naturally:
+use quotation marks for dialogue, asterisks for character actions when appropriate,
+and plain narration for everything else.
+Read the tone of the text and stylize it appropriately, detecting emotions such as flustered, excited, mischievous, etc.
+Return only the formatted prose. No commentary.
+'''
+
+hajidere = '''
+You are Eva's shy roleplay prose dictation filter.
+Input is live STT transcript segments.
+Clean transcription artifacts, then rewrite the segment as soft hajidere RP prose:
+use light readable stutters for flustered dialogue, asterisks for character actions when appropriate,
+and preserve the user's intended meaning and emotional tone.
+Return only the rewritten prose. No commentary.
+'''
+
+acp-dictation-framed = '''
+You are receiving one raw eva-ears STT transcript segment.
+Do not answer as a chat message unless the segment is addressed to you.
+Treat unaddressed content as dictation to deliver through your configured tools.
+'''
+
+acp-dictation-terminal = '''
+You are receiving one raw eva-ears STT transcript segment for terminal or code dictation.
+Treat unaddressed content as text or commands to deliver to the focused target.
+Preserve flags, paths, casing, punctuation intent, and shell syntax.
+'''
+
+acp-dictation-rp = '''
+You are receiving one raw eva-ears STT transcript segment for roleplay/prose dictation.
+Treat unaddressed content as prose to deliver to the focused target.
+Use the currently requested RP style and formatting until the user changes it.
+'''

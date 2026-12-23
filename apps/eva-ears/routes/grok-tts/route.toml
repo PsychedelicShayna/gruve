@@ -1,0 +1,36 @@
+[route]
+id = "grok-tts"
+name = "Grok TTS Chat"
+order = 60
+group = "talk to grok endpoint"
+description = "Talk to Grok 4.3 responses and hear replies through bnuuy clipboard TTS."
+entry = "main.py"
+
+[arguments]
+model = "grok-4.3"
+proxy = true
+submit_mode = "keyword"
+chain = "server"
+forever = true
+
+[presets.chat-submit]
+name = "Chat Submit"
+description = "Buffer speech until a trailing enter/submit/send, then ask Grok 4.3 and speak the answer."
+submit_mode = "keyword"
+
+[presets.chat-immediate]
+name = "Chat Immediate"
+description = "Send every speech segment directly to Grok 4.3 and speak each answer."
+submit_mode = "immediate"
+
+[presets.intent-submit]
+name = "Intent Submit"
+description = "Buffer until submit, rewrite the intended message first, then ask Grok 4.3 and speak the answer."
+submit_mode = "keyword"
+intent_first = true
+
+[presets.intent-immediate]
+name = "Intent Immediate"
+description = "Rewrite each segment into intended text first, then ask Grok 4.3 and speak the answer."
+submit_mode = "immediate"
+intent_first = true

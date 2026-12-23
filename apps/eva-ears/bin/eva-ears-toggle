@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APP_DIR="${EVA_EARS_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/eva-ears}"
+exec "$APP_DIR/i3eva.py" "$@"

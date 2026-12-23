@@ -1,0 +1,91 @@
+[route]
+id = "acp-dictation"
+name = "ACP Dictation"
+order = 90
+group = "acp computer use"
+description = "Send raw eva-ears transcript segments to Composer dictation ACP profiles."
+entry = "main.py"
+
+[arguments]
+cwd = "{home}"
+argv = "grok agent --no-leader --always-approve --agent-profile {home}/.grok/agents/composer-dictation.md --model grok-composer-2.5-fast stdio"
+prompt_prefix = ""
+prompt_suffix = ""
+
+[presets.bash-raw]
+name = "Bash Raw"
+description = "composer-dictation: bash only; send raw transcript segments with no per-segment wrapper."
+argv = "grok agent --no-leader --always-approve --agent-profile {home}/.grok/agents/composer-dictation.md --model grok-composer-2.5-fast stdio"
+prompt_prefix = ""
+
+[presets.read-raw]
+name = "Read Raw"
+description = "composer-dictation-read: bash plus read-only file tools; raw transcript."
+argv = "grok agent --no-leader --always-approve --agent-profile {home}/.grok/agents/composer-dictation-read.md --model grok-composer-2.5-fast stdio"
+prompt_prefix = ""
+
+[presets.write-raw]
+name = "Write Raw"
+description = "composer-dictation-write: bash plus read/write tools; raw transcript."
+argv = "grok agent --no-leader --always-approve --agent-profile {home}/.grok/agents/composer-dictation-write.md --model grok-composer-2.5-fast stdio"
+prompt_prefix = ""
+
+[presets.bash-prompted]
+name = "Bash Prompted"
+description = "Bash-only agent with a light per-segment transcript frame."
+argv = "grok agent --no-leader --always-approve --agent-profile {home}/.grok/agents/composer-dictation.md --model grok-composer-2.5-fast stdio"
+prompt_prefix = '''
+Raw eva-ears transcript segment follows. Treat unaddressed text as dictation to deliver; treat "Composer, ..." as control for you.
+
+Segment:
+'''
+
+[presets.read-prompted]
+name = "Read Prompted"
+description = "Read-only agent with a light per-segment transcript frame."
+argv = "grok agent --no-leader --always-approve --agent-profile {home}/.grok/agents/composer-dictation-read.md --model grok-composer-2.5-fast stdio"
+prompt_prefix = '''
+Raw eva-ears transcript segment follows. Treat unaddressed text as dictation to deliver; use read-only context only when asked.
+
+Segment:
+'''
+
+[presets.write-prompted]
+name = "Write Prompted"
+description = "Read/write agent with a light per-segment transcript frame."
+argv = "grok agent --no-leader --always-approve --agent-profile {home}/.grok/agents/composer-dictation-write.md --model grok-composer-2.5-fast stdio"
+prompt_prefix = '''
+Raw eva-ears transcript segment follows. Treat unaddressed text as dictation unless the user clearly asked for file edits.
+
+Segment:
+'''
+
+[presets.terminal]
+name = "Terminal"
+description = "Bash-only dictation tuned for terminal commands, flags, paths, and code-ish input."
+argv = "grok agent --no-leader --always-approve --agent-profile {home}/.grok/agents/composer-dictation.md --model grok-composer-2.5-fast stdio"
+prompt_prefix = '''
+Raw eva-ears transcript segment for terminal/code dictation follows. Preserve flags, paths, symbols, and casing intent. Use xdotool/clipboard to deliver it.
+
+Segment:
+'''
+
+[presets.rp]
+name = "RP Prose"
+description = "Bash-only dictation tuned for roleplay/prose output styles that can be changed by voice."
+argv = "grok agent --no-leader --always-approve --agent-profile {home}/.grok/agents/composer-dictation.md --model grok-composer-2.5-fast stdio"
+prompt_prefix = '''
+Raw eva-ears transcript segment for prose/RP dictation follows. Apply the current requested prose style unless the user addresses Composer to change it.
+
+Segment:
+'''
+
+[presets.tts-feedback]
+name = "TTS Feedback"
+description = "Bash-only dictation, but biased to use bnuuy clipboard TTS for brief confirmations when asked what it heard."
+argv = "grok agent --no-leader --always-approve --agent-profile {home}/.grok/agents/composer-dictation.md --model grok-composer-2.5-fast stdio"
+prompt_prefix = '''
+Raw eva-ears transcript segment follows. Act as dictation. If the user asks what you heard, asks for readback, or asks for TTS feedback, use bnuuy clipboard TTS.
+
+Segment:
+'''

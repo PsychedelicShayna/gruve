@@ -1,0 +1,33 @@
+[route]
+id = "grok-acp"
+name = "Grok ACP"
+order = 100
+group = "acp computer use"
+description = "Send transcript segments into a persistent Grok ACP stdio session."
+entry = "main.py"
+
+[arguments]
+config = "{data}/recipes/eva-models.toml"
+mode = "acp"
+profile = "g"
+prompt = "clean"
+cwd = "{home}"
+forever = true
+
+[presets.grok-composer]
+name = "Composer ACP"
+description = "Grok ACP using grok-composer-2.5-fast."
+profile = "g"
+prompt = "clean"
+
+[presets.grok-prose]
+name = "Composer ACP Prose"
+description = "Clean dictated RP prose, then send it to Grok ACP."
+profile = "g"
+prompt = "prose"
+
+[presets.opencode]
+name = "OpenCode ACP"
+description = "Send cleaned speech into the opencode ACP profile."
+profile = "o"
+prompt = "clean"

@@ -1,0 +1,19 @@
+[agent]
+client_name = "eva-composer-please"
+cwd = "{home}"
+argv = [
+  "grok",
+  "agent",
+  "--no-leader",
+  "--always-approve",
+  "--model",
+  "grok-composer-2.5-fast",
+  "stdio",
+]
+
+[window]
+alacritty = "alacritty"
+title = "eva composer please"
+
+[state]
+dir = "{data}/composer-please"

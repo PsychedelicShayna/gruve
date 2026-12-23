@@ -1,0 +1,67 @@
+[route]
+id = "api-desktop"
+name = "API To Desktop"
+order = 20
+group = "voice filtration"
+description = "Rewrite transcript segments through an xAI API profile, then paste/type them."
+entry = "main.py"
+
+[arguments]
+config = "{data}/recipes/eva-models.toml"
+mode = "api"
+profile = "composer"
+prompt = "clean-prose"
+action = ["ctrl-shift-v"]
+recognize_trailing_key = true
+forever = true
+
+[presets.clean-paste]
+name = "Clean Paste"
+description = "Composer completions cleans dictation, then Ctrl+Shift+V pastes it."
+profile = "composer"
+prompt = "clean-prose"
+action = ["ctrl-shift-v"]
+recognize_trailing_key = true
+trailing_key_mode = "keep-prefix"
+
+[presets.clean-paste-submit-only]
+name = "Clean Submit Only"
+description = "Clean dictation; if output ends with enter/submit/send, press only Return."
+profile = "composer"
+prompt = "clean-prose"
+action = ["ctrl-shift-v"]
+recognize_trailing_key = true
+trailing_key_mode = "command-only"
+
+[presets.clean-paste-no-submit]
+name = "Clean No Submit"
+description = "Clean dictation and paste it literally; no trailing key interpretation."
+profile = "composer"
+prompt = "clean-prose"
+action = ["ctrl-shift-v"]
+recognize_trailing_key = false
+
+[presets.prose-rp]
+name = "Prose RP"
+description = "Composer completions formats dictated roleplay prose."
+profile = "composer"
+prompt = "prose"
+action = ["ctrl-shift-v"]
+recognize_trailing_key = false
+
+[presets.hajidere]
+name = "Hajidere"
+description = "Composer completions formats shy RP prose with light stutters and actions."
+profile = "composer"
+prompt = "hajidere"
+action = ["ctrl-shift-v"]
+recognize_trailing_key = false
+
+[presets.grok43-clean]
+name = "Grok 4.3 Clean"
+description = "Grok 4.3 responses cleans dictation, then pastes it."
+profile = "grok-4.3-responses"
+prompt = "clean-prose"
+action = ["ctrl-shift-v"]
+recognize_trailing_key = true
+trailing_key_mode = "keep-prefix"

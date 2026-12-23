@@ -1,0 +1,32 @@
+[route]
+id = "terminal-grok-acp"
+name = "Terminal To Grok ACP"
+order = 110
+group = "acp computer use"
+description = "Normalize terminal speech, infer intent through xAI, then send it into Grok ACP."
+entry = "main.py"
+
+[arguments]
+api = "completions"
+api_model = "grok-composer-2.5-fast"
+proxy = true
+acp_argv = "grok agent --no-leader --always-approve --model grok-composer-2.5-fast stdio"
+cwd = "{home}"
+forever = true
+
+[presets.composer-to-grok]
+name = "Composer Intent"
+description = "Composer completions rewrites rough terminal speech into a Grok ACP instruction."
+api = "completions"
+api_model = "grok-composer-2.5-fast"
+
+[presets.grok43-responses]
+name = "Grok 4.3 Responses"
+description = "Grok 4.3 responses rewrites terminal speech before sending it to Grok ACP."
+api = "responses"
+api_model = "grok-4.3"
+
+[presets.raw-normalized]
+name = "Raw Normalized"
+description = "Skip API rewrite; send Python-normalized transcript directly to Grok ACP."
+skip_api = true
