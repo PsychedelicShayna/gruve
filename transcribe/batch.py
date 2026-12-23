@@ -1,0 +1,235 @@
+"""Explicit start/stop capture, disk-backed WAV, batch STT, Unix JSONL output.
+
+stdin: {"command":"start"|"stop"|"shutdown","id":"..."}
+stdout: matching id and state recording/transcribing/stopped, or error.
+Stop acknowledges finalized capture before transcription, with "ended": true
+if the recorder had already exited by itself; later unsolicited
+completion reports idle/error and cumulative emitted_segments for draining.
+Shutdown discards an unfinished recording. Losing the controller (EOF or a
+signal) keeps its raw PCM in the recordings directory.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import sys
+
+from ..hear.recorder import Capture
+from ..hear.recordings import retained_path
+
+
+def emit(state: str, command_id=None, **fields):
+    message = {"state": state, **fields}
+    if command_id is not None:
+        message["id"] = command_id
+    print(json.dumps(message, ensure_ascii=False), flush=True)
+
+
+class RecordingCleanup(contextlib.ExitStack):
+    def __init__(self, workdir: Path):
+        super().__init__()
+        self.workdir = workdir
+
+
+class Recording:
+    """One capture and its credentials, scan, and post-completion cleanup."""
+
+    def __init__(self, args, provider):
+        self.key = provider.preflight()
+        self.scan = None
+        self.untrimmed = None  # Why silence could not be removed.
+        self.link = None
+        # The microphone opens before anything slow, or the first words are lost.
+        self.capture = Capture(args.backend, args.device, args.max_seconds)
+        self.cleanup = RecordingCleanup(self.capture.workdir)
+        self.cleanup.callback(self.capture.close)
+        try:
+            connect = getattr(provider, "connect", None)
+            if connect is not None:
+                # Entered first, so it closes last: remote deletions still use it.
+                self.link = self.cleanup.enter_context(connect())
+            if provider.TRIM_SILENCE:
+                try:
+                    from ..hear import vad
+                    self.scan = vad.SpeechScan(self.capture.raw, vad.load_session())
+                    self.cleanup.callback(self.scan.close)
+                except Exception as error:
+                    self.untrimmed = str(error)
+            begin = getattr(provider, "begin_capture", None)
+            if begin is not None:
+                begin(self.capture.raw)
+        except BaseException:
+            try:
+                self.stop()
+            finally:
+                self.close()
+            raise
+
+    def stop(self) -> tuple[Path, int]:
+        try:
+            return self.capture.stop()
+        except Exception as error:
+            if self.capture.final_path is None:
+                raise
+            if self.scan is not None:
+                self.scan.close()
+            retained = retained_path(self.capture.final_path)
+            raise RuntimeError(f"{error}; recording retained at {retained}") from error
+
+    def speech(self, audio: Path) -> Path | None:
+        """Audio to send: without long silences, uncut if those can't be removed."""
+        if self.scan is None:
+            return audio
+        try:
+            return self.scan.finish(audio)
+        except Exception as error:
+            # Only an optimisation; it must not cost the dictation.
+            self.untrimmed = str(error)
+            return audio
+
+    def close(self):
+        try:
+            self.cleanup.close()
+        except Exception:
+            # Never turn a delivered completion into a second command reply.
+            print("Recording cleanup failed", file=sys.stderr, flush=True)
+
+
+def serve(args, provider) -> int:
+    recording = None
+    emitted_segments = 0
+    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    peer.settimeout(10)
+
+    def finish_capture(command_id=None):
+        nonlocal recording, emitted_segments
+        finished, recording = recording, None
+        audio = None
+        completion_pending = command_id is None
+        try:
+            if completion_pending:
+                finished.capture.preserve()  # The controller may be gone already.
+                emit("transcribing", type="status")
+            audio, duration = finished.stop()
+            if command_id is not None:
+                emit("transcribing", command_id, **({"ended": True} if finished.capture.ended else {}))
+                completion_pending = True
+            prepared = finished.speech(audio)
+            text = ""
+            if prepared is not None:
+                text = provider.transcribe_recording(
+                    prepared, args.timeout, finished.key, finished.cleanup, args.language
+                ).strip()
+            if text:
+                peer.sendall((json.dumps({"text": text, "start_ms": 0, "end_ms": duration, "label": "speech"}, ensure_ascii=False) + "\n").encode())
+                emitted_segments += 1
+            warning = {}
+            if finished.untrimmed is not None:
+                warning["warning"] = f"silence not removed, sent the uncut recording: {finished.untrimmed}"
+            emit("idle", type="completion", emitted_segments=emitted_segments, **warning)
+        except Exception as error:
+            message = str(error)
+            if audio is not None:
+                message += f"; recording retained at {retained_path(audio)}"
+            if completion_pending:
+                emit("error", type="completion", error=message, emitted_segments=emitted_segments)
+            else:
+                emit("error", command_id, error=message)
+        finally:
+            finished.close()
+
+    try:
+        peer.connect(args.socket)
+        emit("idle")
+        pending = b""
+        while True:
+            if recording is not None:
+                if recording.capture.process.poll() is not None:
+                    finish_capture()
+                else:
+                    if recording.link is not None:
+                        recording.link.refresh()
+                    if recording.scan is not None:
+                        recording.scan.advance()
+            ready, _, _ = select.select([sys.stdin.fileno()], [], [], 0.2)
+            if not ready:
+                continue
+            chunk = os.read(sys.stdin.fileno(), 4096)
+            if not chunk:
+                return 0
+            pending += chunk
+            if len(pending) > 65536:
+                raise RuntimeError("Control input exceeds 64 KiB")
+            while b"\n" in pending:
+                line, pending = pending.split(b"\n", 1)
+                command_id = None
+                try:
+                    request = json.loads(line)
+                    if not isinstance(request, dict) or not isinstance(request.get("id"), str):
+                        raise ValueError("Each command requires a string id")
+                    command_id = request["id"]
+                    command = request.get("command")
+                    if command == "start":
+                        if recording is not None:
+                            raise ValueError("Already recording")
+                        recording = Recording(args, provider)
+                        emit("recording", command_id)
+                    elif command == "stop":
+                        if recording is None:
+                            # A natural cap may finish while stop is queued on stdin.
+                            emit("idle", command_id, emitted_segments=emitted_segments)
+                        else:
+                            finish_capture(command_id)
+                    elif command == "shutdown":
+                        if recording is not None:
+                            recording.close()
+                            recording = None
+                        emit("stopped", command_id)
+                        return 0
+                    else:
+                        raise ValueError("Unknown command; expected start, stop, or shutdown")
+                except Exception as error:
+                    emit("error", command_id, error=str(error))
+    finally:
+        if recording is not None:
+            recording.capture.preserve()
+            recording.close()
+        peer.close()
+
+
+def main(provider, *, models=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--socket", required=True)
+    parser.add_argument("--backend", choices=("auto", "pw-record", "arecord"), default="auto")
+    parser.add_argument("--device", help="PipeWire target name/serial or ALSA device")
+    parser.add_argument("--max-seconds", type=int, default=0,
+                        help="Optional capture cap in seconds; 0 (default) means unlimited")
+    parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--language", choices=("en", "es", "de", "auto"), default="en")
+    if models is not None:
+        parser.add_argument("--model", choices=models, required=True)
+    args = parser.parse_args()
+    if not (args.max_seconds == 0 or 1 <= args.max_seconds <= 1209600) or not 0 < args.timeout <= 600:
+        parser.error("max-seconds must be 0 (unlimited) or 1..1209600 and timeout must be >0..600")
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        if models is not None:
+            provider = provider(args.model, args.language)
+        with contextlib.ExitStack() as cleanup:
+            close = getattr(provider, "close", None)
+            if close is not None:
+                cleanup.callback(close)
+            return serve(args, provider)
+    except KeyboardInterrupt:
+        return 130
+    except Exception as error:
+        emit("error", error=str(error))
+        return 1
