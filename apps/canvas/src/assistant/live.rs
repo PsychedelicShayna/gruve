@@ -10,16 +10,37 @@ use super::instant::{self, Action};
 use super::neopi::{Live, NeoPi};
 use super::{Conversation, Mood, Pointed, at_once};
 
-/// The way back to the viewport that called.
-pub type Caller = mpsc::Sender<Arc<str>>;
+/// The way back to one viewport.
+pub type Page = mpsc::Sender<Arc<str>>;
 
-fn tell(caller: &Caller, message: Value) {
+pub fn tell(page: &Page, message: &Value) {
     // One that is so far behind is about to be cut off anyway.
-    let _ = caller.try_send(message.to_string().into());
+    let _ = page.try_send(message.to_string().into());
 }
 
-fn over(caller: &Caller, problem: Option<&str>) {
-    tell(caller, json!({"type": "live", "is": "over", "problem": problem}));
+/// A viewport that called, and which of its calls this is. It can hang up and call again before it hears how the last one
+/// went, and must not take that for news about the new one.
+#[derive(Clone, Debug)]
+pub struct Caller {
+    pub page: Page,
+    pub call: u64,
+}
+
+impl Caller {
+    fn tell(&self, is: &str, more: Value) {
+        let mut message = more;
+        (message["type"], message["is"], message["call"]) = (json!("live"), json!(is), json!(self.call));
+        tell(&self.page, &message);
+    }
+
+    fn over(&self, problem: Option<&str>) {
+        self.tell("over", json!({"problem": problem}));
+    }
+}
+
+/// Tells a viewport why it cannot talk.
+pub fn refuse(caller: &Caller, problem: &str) {
+    caller.over(Some(problem));
 }
 
 /// There is one live conversation at most.
@@ -35,7 +56,7 @@ pub enum Phone {
     },
     /// Until the last one is over, the next has to wait.
     Ending {
-        next: Option<(String, Caller)>,
+        next: Option<(String, Vec<Pointed>, Caller)>,
     },
 }
 
@@ -44,15 +65,16 @@ impl Phone {
         matches!(self, Phone::Busy { .. })
     }
 
-    pub fn tell(&self, message: Value) {
+    /// What the voice is saying is not wanted any more.
+    pub fn quiet(&self) {
         if let Phone::Busy { caller, .. } = self {
-            tell(caller, message);
+            caller.tell("quiet", json!({}));
         }
     }
 
-    pub fn point(&mut self, at: Vec<Pointed>, by: &Caller) {
-        if let Phone::Busy { caller, pointed, .. } = self
-            && caller.same_channel(by)
+    pub fn point(&mut self, at: Vec<Pointed>, by: &Page) {
+        if let Phone::Busy { caller, pointed, .. } | Phone::Ending { next: Some((_, pointed, caller)) } = self
+            && caller.page.same_channel(by)
         {
             *pointed = at;
         }
@@ -60,26 +82,26 @@ impl Phone {
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
-    pub(super) async fn call_up(&mut self, offer: String, by: Caller) {
+    pub(super) async fn call_up(&mut self, offer: String, pointed: Vec<Pointed>, by: Caller) {
         match &mut self.phone {
-            Phone::Busy { caller, .. } if !caller.same_channel(&by) => {
-                return over(&by, Some("You are already talking in another window."));
+            Phone::Busy { caller, .. } if !caller.page.same_channel(&by.page) => {
+                return refuse(&by, "You are already talking in another window.");
             }
             Phone::Busy { .. } => {
                 self.end_call();
-                self.phone = Phone::Ending { next: Some((offer, by)) };
+                self.phone = Phone::Ending { next: Some((offer, pointed, by)) };
                 return;
             }
             Phone::Ending { next } => {
-                if let Some((_, other)) = next.replace((offer, by)).filter(|(_, other)| !other.is_closed()) {
-                    over(&other, None);
+                if let Some((.., other)) = next.replace((offer, pointed, by)) {
+                    other.over(None);
                 }
                 return;
             }
             Phone::Free => {}
         }
         if !self.wake().await {
-            return over(&by, None);
+            return by.over(None);
         }
         // Two voices at once would talk over each other.
         self.hush();
@@ -89,20 +111,20 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let Some(neopi) = &mut self.neopi else { return };
         match neopi.call(&offer) {
             Ok(call) => {
-                self.phone = Phone::Busy { caller: by, call, pointed: vec![], turn: None, view: self.hub.view() };
+                self.phone = Phone::Busy { caller: by, call, pointed, turn: None, view: self.hub.view() };
             }
             Err(error) => {
-                over(&by, None);
+                by.over(None);
                 self.check(Err(error));
             }
         }
     }
 
     /// The caller has ended it on its side already, or is gone.
-    pub(super) fn hang_up(&mut self, by: &Caller) {
+    pub(super) fn hang_up(&mut self, by: &Page) {
         match &mut self.phone {
-            Phone::Busy { caller, .. } if caller.same_channel(by) => self.end_call(),
-            Phone::Ending { next } => drop(next.take_if(|(_, caller)| caller.same_channel(by))),
+            Phone::Busy { caller, .. } if caller.page.same_channel(by) => self.end_call(),
+            Phone::Ending { next } => drop(next.take_if(|(.., caller)| caller.page.same_channel(by))),
             _ => {}
         }
     }
@@ -118,7 +140,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// There is no assistant any more, and with it no live conversation.
     pub(super) fn cut_off(&mut self) {
         match std::mem::replace(&mut self.phone, Phone::Free) {
-            Phone::Busy { caller, .. } | Phone::Ending { next: Some((_, caller)) } => over(&caller, None),
+            Phone::Busy { caller, .. } | Phone::Ending { next: Some((.., caller)) } => caller.over(None),
             _ => {}
         }
     }
@@ -126,9 +148,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     pub(super) async fn live(&mut self, event: Live) {
         if event == Live::Free {
             if let Phone::Ending { next } = std::mem::replace(&mut self.phone, Phone::Free)
-                && let Some((offer, caller)) = next
+                && let Some((offer, pointed, caller)) = next
             {
-                self.call_up(offer, caller).await;
+                self.call_up(offer, pointed, caller).await;
             }
             return;
         }
@@ -136,14 +158,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let Phone::Busy { caller, call: current, turn: last, view, .. } = &mut self.phone else { return };
         match event {
             Live::Answer { call, .. } if call != *current => {}
-            Live::Answer { sdp: Ok(sdp), .. } => tell(caller, json!({"type": "live", "is": "answer", "sdp": sdp})),
+            Live::Answer { sdp: Ok(sdp), .. } => caller.tell("answer", json!({"sdp": sdp})),
             Live::Answer { sdp: Err(problem), .. } => {
-                over(caller, Some(&format!("The live voice could not be reached: {problem}")));
+                caller.over(Some(&format!("The live voice could not be reached: {problem}")));
                 self.end_call();
             }
             Live::Ends { problem } => {
                 let problem = problem.map(|problem| format!("The live voice ended: {problem}"));
-                over(caller, problem.as_deref());
+                caller.over(problem.as_deref());
                 self.end_call();
             }
             Live::Transcript { person: true, turn, text, done } => {
@@ -152,12 +174,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
                 let text = text.trim();
                 if !text.is_empty() {
-                    self.hub.tell(json!({"type": "heard", "text": text, "live": turn}));
+                    // Every conversation counts its turns from the start.
+                    self.hub.tell(json!({"type": "heard", "text": text, "live": format!("{current}-{turn}")}));
                 }
                 if done && instant::find(text) == Some(Action::Stop) {
                     self.stop(None);
                 } else if done {
-                    at_once(&self.hub, text);
+                    at_once(&self.hub, text, Some(&caller.page));
                 }
             }
             Live::Transcript { person: false, turn, text, done } => {
@@ -196,7 +219,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let (view, pointed) = match &mut self.phone {
             Phone::Busy { caller, pointed, view, .. } => {
                 if !pointed.is_empty() {
-                    tell(caller, json!({"type": "live", "is": "taken"}));
+                    caller.tell("taken", json!({}));
                 }
                 (view.clone(), std::mem::take(pointed))
             }

@@ -19,8 +19,8 @@ use crate::stage::Thing;
 use crate::voice::{Ear, Sentences, Voice};
 use draft::Draft;
 use instant::Action;
-pub use live::Caller;
 use live::Phone;
+pub use live::{Caller, Page, refuse};
 pub use neopi::Launch;
 use neopi::{Event, NeoPi, Tool};
 
@@ -35,7 +35,7 @@ pub struct Utterance {
     pub view: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Pointed {
     pub surface: String,
     pub id: String,
@@ -48,11 +48,11 @@ enum Ask {
     /// What was said, the surfaces in view at that moment, and who is told when the voice has fallen silent for it.
     Say(Utterance, Vec<String>, Option<Arc<Ear>>),
     Stop(Option<Arc<Ear>>),
-    /// A viewport offers a connection for a live conversation.
-    Call(String, Caller),
-    HangUp(Caller),
+    /// A viewport offers a connection for a live conversation, with what the person already points at.
+    Call(String, Vec<Pointed>, Caller),
+    HangUp(Page),
     /// What the person points at while they talk live. That replaces what they pointed at before.
-    Point(Vec<Pointed>, Caller),
+    Point(Vec<Pointed>, Page),
 }
 
 /// The way into the conversation. It runs until this is dropped.
@@ -100,23 +100,25 @@ impl Assistant {
     }
 
     /// Begins a live conversation. The caller hears how that goes.
-    pub fn call(&self, offer: String, caller: Caller) {
-        let _ = self.asks.send(Ask::Call(offer, caller));
+    pub fn call(&self, offer: String, pointed: Vec<Pointed>, caller: Caller) {
+        let _ = self.asks.send(Ask::Call(offer, pointed, caller));
     }
 
-    /// Ends the live conversation, if it is this caller's.
-    pub fn hang_up(&self, caller: Caller) {
-        let _ = self.asks.send(Ask::HangUp(caller));
+    /// Ends the live conversation, if it is this viewport's.
+    pub fn hang_up(&self, page: Page) {
+        let _ = self.asks.send(Ask::HangUp(page));
     }
 
-    pub fn point(&self, pointed: Vec<Pointed>, caller: Caller) {
-        let _ = self.asks.send(Ask::Point(pointed, caller));
+    pub fn point(&self, pointed: Vec<Pointed>, page: Page) {
+        let _ = self.asks.send(Ask::Point(pointed, page));
     }
 }
 
 /// Carries out words that need no assistant, so they work without one and while it is busy or still starting. Returns
 /// whether these were such words. Stopping is not among them, because only the conversation knows what to stop.
-pub fn at_once(hub: &Hub, text: &str) -> bool {
+///
+/// `page` is the viewport where they were said. Without one, a viewport that talks live hangs up, and none begins to.
+pub fn at_once(hub: &Hub, text: &str, page: Option<&Page>) -> bool {
     let Some(action) = instant::find(text).filter(|action| *action != Action::Stop) else { return false };
     hub.tell(json!({"type": "heard", "text": text.trim()}));
     let moved = match action {
@@ -126,12 +128,27 @@ pub fn at_once(hub: &Hub, text: &str) -> bool {
             hub.tell(json!({"type": "do", "what": what}));
             true
         }
+        // Any other window would open its microphone, too, or close one that is not its own.
+        Action::Call | Action::HangUp => {
+            let what = json!({"type": "do", "what": if action == Action::Call { "call" } else { "hang-up" }});
+            match page {
+                Some(page) => live::tell(page, &what),
+                None if action == Action::HangUp => hub.tell(what),
+                None => hub.tell(json!({"type": "problem", "text": "There is no window that could listen."})),
+            }
+            true
+        }
         Action::Stop => unreachable!("filtered above"),
     };
     if !moved {
         hub.tell(json!({"type": "problem", "text": "There is nothing further that way."}));
     }
     true
+}
+
+/// Whether these words open a microphone. That takes a viewport which does it.
+pub fn is_call(text: &str) -> bool {
+    instant::find(text) == Some(Action::Call)
 }
 
 /// Gives words back to the viewport that nobody could take, so that they need not be said again.
@@ -241,9 +258,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 ask = asks.recv() => match ask {
                     Some(Ask::Say(utterance, view, ear)) => self.say(utterance, view, ear).await,
                     Some(Ask::Stop(ear)) => self.stop(ear),
-                    Some(Ask::Call(offer, caller)) => self.call_up(offer, caller).await,
-                    Some(Ask::HangUp(caller)) => self.hang_up(&caller),
-                    Some(Ask::Point(pointed, caller)) => self.phone.point(pointed, &caller),
+                    Some(Ask::Call(offer, pointed, caller)) => self.call_up(offer, pointed, caller).await,
+                    Some(Ask::HangUp(page)) => self.hang_up(&page),
+                    Some(Ask::Point(pointed, page)) => self.phone.point(pointed, &page),
                     None => return,
                 },
                 event = next_event(&mut self.neopi) => match event {
@@ -347,7 +364,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         // First, because the assistant may take its time. From here on nothing it still says counts.
         self.stopped = self.open;
         self.hush();
-        self.phone.tell(json!({"type": "live", "is": "quiet"}));
+        self.phone.quiet();
         self.answer(ear);
         if self.open > 0
             && let Some(neopi) = &mut self.neopi

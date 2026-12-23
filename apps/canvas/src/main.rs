@@ -108,7 +108,7 @@ async fn main() -> anyhow::Result<()> {
     });
     let voice = options.voice.map(|command| Arc::new(Voice::start(hub.clone(), command)));
     let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), launch));
-    let app = Arc::new(server::App { hub, assistant, voice, web: options.web });
+    let app = Arc::new(server::App { hub, assistant, voice, web: options.web, pages: server::Pages::default() });
     println!("GRUVE Canvas: http://{}", listener.local_addr()?);
     let stop = async {
         let _ = tokio::signal::ctrl_c().await;

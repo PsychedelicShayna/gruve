@@ -33,13 +33,12 @@ function connect() {
     if (data instanceof ArrayBuffer) return voice.play(data);
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
-    if (message.type === 'live' && message.is === 'taken') return unpoint();
     if (message.type === 'live') return live.hear(message);
     if (message.type === 'stage') update(message);
     if (message.type === 'problem') notice(message.text, 7000);
     if (message.type === 'do') DO[message.what]?.();
     // The assistant has them now. Words that act by themselves leave them.
-    if (message.taken) views.forEach(view => view.pointed.clear());
+    if (message.taken) unpoint();
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid' && talk.takeBack(message.text)) {
       views.forEach(view => view.pointed.clear());
@@ -51,7 +50,7 @@ function connect() {
   };
   socket.onclose = () => {
     voice.lost();
-    live.over();
+    live.lost();
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
@@ -104,7 +103,7 @@ function update(message) {
   listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
   for (const view of views.values()) for (const key of view.pointed) if (!view.meaning(key)) view.pointed.delete(key);
-  pointLive();
+  live.point(pointed());
   $('welcome').classList.toggle('on', message.shown.every(s => !s.title && !s.scene.nodes.length));
   document.title = message.shown[0]?.title ? `${message.shown[0].title} · GRUVE Canvas` : 'GRUVE Canvas';
   arrange();
@@ -231,26 +230,17 @@ function point({ view, key }) {
   if (!key) views.forEach(v => v.pointed.clear());
   else if (!view.pointed.delete(key)) view.pointed.add(key);
   talk.linger();
-  pointLive();
+  live.point(pointed());
   wake();
 }
 
 /** What the person points at, in the words of the server. */
 const pointed = () => [...views.values()].flatMap(view => [...view.pointed].map(key => ({ surface: view.id, ...view.meaning(key) })));
 
-/** In a live conversation nobody sends the words, so the server has to know at any time what "this" is. */
-let told = '[]';
-function pointLive() {
-  if (live.state === 'off') { told = '[]'; return; }
-  const now = JSON.stringify(pointed());
-  if (now !== told && send({ type: 'point', pointed: JSON.parse(now) })) told = now;
-}
-
 /** The assistant has been told what this was. */
 function unpoint() {
   views.forEach(view => view.pointed.clear());
-  // The server has forgotten it already.
-  told = '[]';
+  live.point(pointed());
   wake();
 }
 
@@ -287,6 +277,8 @@ function edited() {
 live.start({
   send,
   problem: text => notice(text, 7000),
+  pointed,
+  taken: unpoint,
   changed() {
     const button = $('call'), { state } = live;
     button.hidden = !live.there;
@@ -295,8 +287,6 @@ live.start({
     button.lastElementChild.textContent = { off: '', calling: 'Connecting', on: 'Listening' }[state];
     button.setAttribute('aria-label', state === 'off' ? 'Talk' : 'Stop listening');
     button.setAttribute('aria-pressed', String(state !== 'off'));
-    // What was pointed at before the conversation counts as well.
-    pointLive();
     talk.wake();
   },
 });
