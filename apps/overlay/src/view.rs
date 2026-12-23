@@ -436,7 +436,8 @@ impl View {
     }
 
     fn has_text_at(&self, now: u64) -> bool {
-        !self.line.is_empty() && self.text_until.is_none_or(|until| now < until)
+        let ends = [self.text_until, self.line.gone_at()];
+        ends.into_iter().flatten().all(|end| now < end)
     }
 
     /// Plans what will be seen from now on if no other event comes.
@@ -483,6 +484,7 @@ impl View {
     fn move_panel(&mut self, now: u64, has_text: bool, status: Option<&StatusLine>, moment: u64) {
         let sound = self.sound.filter(|sound| moment < sound.until);
         let is_visible = has_text || status.is_some() || sound.is_some();
+            self.line.gone_at(),
         self.opacity
             .go(now, f32::from(is_visible), moment, GLIDE_MS);
         if !is_visible {

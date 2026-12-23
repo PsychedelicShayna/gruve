@@ -226,8 +226,16 @@ impl Piece {
     }
 
     fn hear(&mut self, prob: f32, now: u64) {
+        let is_speech = prob >= SPEECH_PROBABILITY;
+        if is_speech && self.has_faded(now) {
+            // It began as a noise, but goes on as speech.
+            self.fades_at = None;
+            self.grown = FIRST_LETTERS;
+            self.growing_since = None;
+        }
+
         self.grown = self.grown_at(now);
-        self.growing_since = (prob >= SPEECH_PROBABILITY).then_some(now);
+        self.growing_since = is_speech.then_some(now);
     }
 
     fn finish(&mut self, to: u64, now: u64) {
@@ -277,7 +285,7 @@ impl Piece {
 
         self.end = Some(Motion::resting(self.end_at(begin, now)));
         self.grown = self.grown_at(now).ceil();
-        self.growing_since = self.growing_since.map(|_| now);
+        self.growing_since = is_speaking.then_some(now);
         self.grown_when_known = self.grown;
         self.fades_at = None;
 
@@ -355,8 +363,16 @@ impl Line {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.pieces.is_empty()
+    /// When the last of it has faded away, if there are no words and none are expected.
+    pub fn gone_at(&self) -> Option<u64> {
+        self.pieces.iter().try_fold(0, |latest, piece| {
+            let fades_at = piece.fades_at.filter(|_| piece.is_unwritten())?;
+            Some(latest.max(fades_at + NOISE_FADES_MS))
+        })
+    }
+
+    pub fn newest(&self) -> Option<SegId> {
+        self.pieces.iter().map(|piece| piece.seg).max()
     }
 
     pub fn has_words(&self) -> bool {
@@ -698,7 +714,7 @@ impl Line {
 
     /// Replaces the whole line by its cleaned text. Pieces do not matter any more.
     pub fn clean_up(&mut self, text: &str, now: u64) {
-        let Some(last) = self.pieces.iter().map(|piece| piece.seg).max() else {
+        let Some(last) = self.newest() else {
             return;
         };
 

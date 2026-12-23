@@ -544,6 +544,9 @@ fn noise_and_echo_fade_away() {
 
         player.advance_to(3050);
         assert!(player.frame().glyphs.is_empty(), "{text:?}");
+        // An empty panel would say nothing.
+        player.advance_to(3400);
+        assert_eq!(player.frame().panel.opacity, 0.0, "{text:?}");
     }
 }
 
