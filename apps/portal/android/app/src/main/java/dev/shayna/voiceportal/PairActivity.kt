@@ -16,6 +16,8 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.concurrent.thread
 
+private const val STATE_REDEMPTION = "pair_redemption"
+
 /** Retain the exchange across rotations without saving a QR, profile or camera frame in a Bundle. */
 private class PairSession {
     var result: PairResult? = null
@@ -59,7 +61,7 @@ private class PairSession {
 
     fun cancel() {
         val connection = client ?: return
-        thread(name = "Close pairing") { connection.close() }
+        if (connection.cancel()) thread(name = "Close pairing") { connection.close() }
     }
 }
 
@@ -84,17 +86,21 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
         back.setOnClickListener { leave() }
         val retained = lastNonConfigurationInstance as? PairSession
         session = retained ?: PairSession()
-        if (state != null && retained == null) {
-            // A process restart loses the in-memory exchange. Return to the saved profile.
-            Toast.makeText(this, "Pairing interrupted. Check your saved connection.", Toast.LENGTH_LONG).show()
-            if (!getSharedPreferences("settings", MODE_PRIVATE).getString("token", "").isNullOrEmpty())
-                setResult(RESULT_OK)
+        if (retained == null && state?.getBoolean(STATE_REDEMPTION) == true) {
+            // A token may belong to the previous PC. Only a live session can confirm a save.
+            Toast.makeText(this, "Pairing closed. Check your saved connection.", Toast.LENGTH_LONG).show()
             finish()
             return
         }
         session.notify = { render() }
         if (state == null && !allowed()) askCamera()
         render()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // A background exchange can finish after Android takes this snapshot.
+        if (session.running || saved) outState.putBoolean(STATE_REDEMPTION, true)
     }
 
     override fun onRetainNonConfigurationInstance(): Any = session
@@ -175,10 +181,10 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
                 message("Paired with your PC", "$access Your mic is off.$receipt$label")
             }
             session.running -> message("Connecting…", "Checking the PC identity and saving your connection.")
-            result == PairResult.UNREACHABLE -> message("Couldn’t reach the PC", "Keep the code open. Check the network and allow the pairing port through the PC firewall.")
-            result == PairResult.IDENTITY -> message("PC identity didn’t match", "No code sent. Check the address and scan a new code from your PC.")
+            result == PairResult.UNREACHABLE -> message("Couldn’t reach the PC", "Check your network and the PC firewall. If the code expired, create a new one.")
+            result == PairResult.IDENTITY -> message("PC identity not verified", "No code sent. Check the time on both devices and scan a fresh code from your PC.")
             result == PairResult.EXPIRED -> message("Code expired", "Run voiceportald -pair again and scan within 90 seconds.")
-            result == PairResult.USED -> message("Already paired with this code", "Each code works once. Create a new one on your PC.")
+            result == PairResult.USED -> message("Code already used", "Another device may have used this code. Check access on your PC before creating a new one.")
             result == PairResult.INVALID_CODE -> message("Code not recognized", "Scan the QR shown by voiceportald -pair on your PC.")
             result == PairResult.INVALID_REPLY -> message("Unexpected reply", "Check your Voice Portal version and create a new code.")
             result == PairResult.SAVE_FAILED -> message("Couldn’t save the connection", "Stop streaming and check available storage. Then create a new code.")
