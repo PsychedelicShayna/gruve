@@ -15,7 +15,7 @@ Every folder is named for what it does.
 | [`converse`](converse) | conversations with a model or a coding agent |
 | [`sound`](sound) | plays sound; `speak` uses the same player |
 | [`speak`](speak/README.md) | text to speech, with local voices and xAI |
-| [`link`](link/README.md) | connects a phone: microphone, clipboard and input |
+| [`link`](link/README.md) | connects a phone: microphone, clipboard and input; `gruve pair` adds one |
 | [`apps`](apps) | what you look at: status bar, phone app, filter studio |
 | [`bench`](bench/README.md) | measures the delay from a key press to text or sound |
 | [`archive`](archive) | the original voice whiteboard, for reference only |
@@ -29,7 +29,7 @@ Still to come: `apps/overlay`, for an assistant that needs no hands.
 - [Speaking](speak/README.md): have selected text read aloud
 - [Phone](link/README.md): use a phone as the microphone
 
-`gruve --help`, `gruve listen --help` and `gruve speak --help` list the commands.
+`gruve --help`, `gruve listen --help`, `gruve speak --help` and `gruve pair --help` list the commands.
 
 **Some names on disk are older than GRUVE**, for example `~/.config/bnuuy-stt`. They are temporary. Running installations depend on them, so they change in one planned step, not one by one.
 

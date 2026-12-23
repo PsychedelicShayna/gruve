@@ -46,12 +46,15 @@ pw-record --target voiceportal speech.wav   # or: parecord -d voiceportal speech
 
 ### Pair a phone
 
-With the base service running, build the current binary with `./build.sh`.
-In a private terminal run the following command from `apps/portal`.
+With the base service installed and running, run this in a private terminal.
 
 ```sh
-./out/voiceportald -pair
+gruve pair
 ```
+
+`gruve pair` starts the installed receiver, which is still called
+`voiceportald`, with `-pair`. `gruve link` passes any other option to it.
+For example, `gruve link -check-config` prints the server pin.
 
 Scan the QR in Voice Portal within 90 seconds. If your terminal is too small,
 open the temporary PNG at the printed path. **Keep both images private.**
@@ -63,17 +66,17 @@ the desktop reports an unconfirmed delivery.
 The command uses the base service's existing configuration and TLS identity.
 It opens a separate TCP port on up to eight matching local addresses and
 leaves the running service alone. It prioritizes addresses configured for
-input. Use `-config` for a nonstandard configuration file. To choose specific
+input. Use `--config` for a nonstandard configuration file. To choose specific
 interfaces or a port that your firewall permits, replace the documentation
 addresses and port in this example.
 
 ```sh
-./out/voiceportald -pair -pair-host 192.0.2.10,2001:db8::10 -pair-port 49000
+gruve pair --host 192.0.2.10,2001:db8::10 --port 49000
 ```
 
 The command binds every selected address before showing the QR. If a
 discovered address disappears or the port is occupied on one interface,
-retry with a stable address using `-pair-host` or choose another port.
+retry with a stable address using `--host` or choose another port.
 
 The PNG is owner-only and removed on exit, including Ctrl+C. The command
 stops after one redemption, five incorrect attempts or 90 seconds. Run it
@@ -92,7 +95,7 @@ command together. Leave the current tokens in the configuration for migration.
    private directory if needed and refuses to overwrite an existing file.
 
    ```sh
-   ./out/voiceportald -init-phones "$HOME/.config/voiceportald/phones.json"
+   gruve link -init-phones "$HOME/.config/voiceportald/phones.json"
    ```
 
 2. Set `phones_file` to that same **absolute path** in the base and every
@@ -107,14 +110,14 @@ command together. Leave the current tokens in the configuration for migration.
    corresponding command.
 
    ```sh
-   ./out/voiceportald -pair -pair-name "Desk phone"
-   ./out/voiceportald -list-phones
-   ./out/voiceportald -name-phone 0123456789abcdef "Travel phone"
-   ./out/voiceportald -remove-phone 0123456789abcdef
+   gruve pair --name "Desk phone"
+   gruve link -list-phones
+   gruve link -name-phone 0123456789abcdef "Travel phone"
+   gruve link -remove-phone 0123456789abcdef
    ```
 
 4. After checking audio and input on the phones you want to keep, run
-   `./out/voiceportald -retire-shared`. This disables **all** shared
+   `gruve link -retire-shared`. This disables **all** shared
    credentials on services using the registry, including active sessions.
    At least one registered phone is required. There is no undo command.
    You can still pair new phones from the computer.
@@ -241,7 +244,7 @@ export ANDROID_HOME=~/Android/Sdk JAVA_HOME=/usr/lib/jvm/java-17-openjdk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Run `voiceportald -pair` on the PC and tap **Scan PC code** on the phone.
+Run `gruve pair` on the PC and tap **Scan PC code** on the phone.
 Camera access is requested only when you choose to scan. Pairing saves
 the verified connection with the microphone off. To enter settings by hand,
 open **Setup** and supply the PC address, audio port, token and verified
