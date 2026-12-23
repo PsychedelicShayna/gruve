@@ -216,7 +216,7 @@ impl Machine {
 
     // The turn
 
-    fn stop_awaiting_a_turn(&mut self) {
+    pub(crate) fn stop_awaiting_a_turn(&mut self) {
         let prompts: Vec<_> = self.turn.prompts.iter().map(|it| it.prompt).collect();
         for prompt in prompts {
             self.clear_timer(Timer::First(prompt));
@@ -351,7 +351,16 @@ impl Machine {
 
     pub(crate) fn turn_did_not_start(&mut self) {
         self.row("T6");
-        self.give_up_turn();
+        let is_missed = |prompted: &Prompted| prompted.accepted && prompted.is_awaited();
+        if self.turn.prompts.iter().any(is_missed) {
+            return self.give_up_turn();
+        }
+
+        // Nobody waited for this turn. An order that is on its way still gets its own.
+        if !self.turn.is_awaiting_a_prompt() {
+            self.act(Effect::StopAgent);
+        }
+        self.conclude();
     }
 
     pub(crate) fn turn_went_silent(&mut self) {

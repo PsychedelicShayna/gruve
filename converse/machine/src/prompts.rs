@@ -292,13 +292,21 @@ impl Machine {
             kept.is_mentioned |= missing.contains(&kept.utterance.utt);
         }
 
-        if self.turn.agent == AgentState::Idle {
-            self.row("T4");
-            self.await_turn_of(prompt);
+        let is_awaited = |prompted: &&Prompted| prompted.accepted && prompted.is_awaited();
+        let awaited = self.turn.prompts.iter().filter(is_awaited).count();
+        match self.turn.agent {
+            AgentState::Idle => {
+                self.row("T4");
+                self.await_turn_of(prompt);
+            }
+            // Nobody waited for the turn before it, so it does not have to share that time.
+            AgentState::Asked if awaited == 1 => self.await_turn_of(prompt),
+            _ => {}
         }
     }
 
     pub(crate) fn await_turn_of(&mut self, prompt: PromptId) {
+        self.stop_awaiting_a_turn();
         self.turn.agent = AgentState::Asked;
         self.start_timer(Timer::First(prompt), self.limits.first);
     }
