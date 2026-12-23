@@ -1,11 +1,12 @@
-//! The `gruve-sound` program: hear the cues and learn them.
+//! The `gruve-sound` program: hear the cues, learn them, or let them follow your dictation.
 
+mod follow;
 mod learn;
 mod player;
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use gruve_sound::{Cue, Pack};
@@ -31,6 +32,12 @@ enum Command {
     },
     /// Hear every cue with its meaning, then guess them in a short quiz
     Learn,
+    /// Play a cue for each stage of a dictation, until stopped
+    Follow {
+        /// Control socket of the dictation service [default: the one of the running service]
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
 }
 
 fn cue_parser() -> impl TypedValueParser<Value = Cue> {
@@ -48,6 +55,11 @@ fn load_pack(folder: Option<PathBuf>) -> Result<Pack> {
     Ok(pack)
 }
 
+fn find_dictation_socket() -> Result<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
+    Ok(PathBuf::from(runtime).join("bnuuy-stt/control.sock"))
+}
+
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
     let pack = load_pack(arguments.pack)?;
@@ -58,5 +70,9 @@ fn main() -> Result<()> {
             cues.into_iter().try_for_each(|cue| player.play(cue))
         }
         Command::Learn => learn::learn(&pack),
+        Command::Follow { socket } => {
+            let socket = socket.map_or_else(find_dictation_socket, Ok)?;
+            follow::follow(socket, &pack)
+        }
     }
 }
