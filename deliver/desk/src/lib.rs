@@ -9,6 +9,7 @@
 mod aim;
 mod capture;
 mod encode;
+mod foreign;
 mod keyboard;
 mod plan;
 mod series;
@@ -39,7 +40,8 @@ pub trait Desk {
 }
 
 /// A window, and what is known about it. Everything describes the moment it was looked at;
-/// a password prompt can appear in a terminal later.
+/// a password prompt can appear in a terminal later. The names and the title are what others
+/// chose, as one line of at most 120 characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Aim {
     pub window: u32,

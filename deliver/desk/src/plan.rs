@@ -6,6 +6,7 @@ use std::time::Duration;
 use gruve_events::Step;
 
 use crate::DeskStop;
+use crate::foreign::make_one_short_line;
 use crate::keyboard::{Chord, Keyboard};
 
 const MOST_PRESSES: usize = 50;
@@ -50,6 +51,7 @@ fn split_step(step: &Step, keyboard: &Keyboard) -> Result<(Vec<Act>, Duration), 
     match step {
         Step::Key { key, times, gap_ms } => {
             let Some(chord) = keyboard.chord_for_name(key) else {
+                let key = make_one_short_line(key);
                 return refused(format!("this keyboard has no key {key:?}"));
             };
             let is_letter = key.chars().count() == 1 && key.chars().all(char::is_alphabetic);

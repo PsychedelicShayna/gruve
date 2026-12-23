@@ -8,6 +8,7 @@ use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt};
 use x11rb::rust_connection::RustConnection;
 
+use crate::foreign::make_one_short_line;
 use crate::terminal;
 use crate::{Aim, Area};
 
@@ -119,11 +120,11 @@ pub(crate) fn describe_window_in_front(
     Ok(Some(Aim {
         window,
         process,
-        program: program.unwrap_or_default().trim_end().to_owned(),
+        program: make_one_short_line(&program.unwrap_or_default()),
         class: class
-            .map(|class| String::from_utf8_lossy(class.class()).into_owned())
+            .map(|class| make_one_short_line(&String::from_utf8_lossy(class.class())))
             .unwrap_or_default(),
-        title: find_title(connection, window, atoms)?,
+        title: make_one_short_line(&find_title(connection, window, atoms)?),
         area: find_area(connection, root, window)?,
         runs_terminal: terminal.is_running,
         asks_password: terminal.asks_password,
