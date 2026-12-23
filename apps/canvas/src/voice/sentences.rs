@@ -57,7 +57,7 @@ fn end(text: &str, whole: bool) -> Option<usize> {
                 if close.ends_with(DENSE) {
                     !next.is_some_and(|next| CLOSING.contains(&next))
                 } else if next.is_some_and(char::is_whitespace) {
-                    match finishes(close, text[after..].trim_start().chars().next()) {
+                    match finishes(close, &text[after..], whole) {
                         Some(ends) => ends,
                         // That depends on what follows.
                         None if !whole => return None,
@@ -90,8 +90,16 @@ fn is_mark(c: char) -> bool {
     matches!(c, '.' | '!' | '?' | '…' | '।' | '॥' | '؟' | '۔')
 }
 
-/// Whether text that is followed by a space and `next` is a whole sentence. `None` if `next` would have to be known.
-fn finishes(text: &str, next: Option<char>) -> Option<bool> {
+/// Words that begin a sentence much more often than they are part of a name.
+const STARTS: &[&str] = &[
+    "a", "after", "all", "also", "an", "and", "are", "as", "at", "but", "can", "do", "for", "from", "he", "here",
+    "how", "however", "i", "if", "in", "is", "it", "its", "let", "my", "no", "not", "now", "on", "one", "our",
+    "please", "she", "so", "some", "that", "the", "their", "then", "there", "these", "they", "this", "those", "to",
+    "we", "what", "when", "where", "which", "who", "why", "with", "yes", "you", "your",
+];
+
+/// Whether text is a whole sentence when `rest` follows it after a space. `None` if more of that would have to be known.
+fn finishes(text: &str, rest: &str, whole: bool) -> Option<bool> {
     let Some(before) = text.strip_suffix(is_mark) else { return Some(false) };
     if !text.ends_with('.') {
         return Some(true);
@@ -99,7 +107,15 @@ fn finishes(text: &str, next: Option<char>) -> Option<bool> {
     let word = before.rsplit(|c: char| c.is_whitespace() || c == '(').next().unwrap_or_default();
     // "e.g.", "U.S." and the like can stand at the end, too.
     if word.contains('.') && word.split('.').all(|part| part.chars().count() == 1) {
-        return next.map(|next| !next.is_lowercase() && !matches!(word.to_ascii_lowercase().as_str(), "e.g" | "i.e"));
+        if matches!(word.to_ascii_lowercase().as_str(), "e.g" | "i.e") {
+            return Some(false);
+        }
+        // "The U.S. Navy" goes on, and "the U.S. The" does not. Not to pause is the smaller mistake.
+        let rest = rest.trim_start();
+        let next = rest.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’').next().unwrap_or_default();
+        let known = whole || next.len() < rest.len();
+        let starts = || STARTS.contains(&next.split(['\'', '’']).next().unwrap_or_default().to_lowercase().as_str());
+        return known.then(|| !next.starts_with(char::is_lowercase) && (next.is_empty() || starts()));
     }
     let short = SHORT.iter().any(|s| word.eq_ignore_ascii_case(s));
     // A single letter is an initial, and a lone number begins an item of a list.
@@ -110,7 +126,7 @@ fn finishes(text: &str, next: Option<char>) -> Option<bool> {
 
 /// What an engine should read: one line, without the marks that are only meant for the eye.
 fn speakable(text: &str) -> String {
-    let text = without_addresses(text);
+    let text = without_tags(&without_addresses(text));
     let mut spoken = String::new();
     let letters: Vec<char> = text.chars().collect();
     for (i, &c) in letters.iter().enumerate() {
@@ -121,8 +137,13 @@ fn speakable(text: &str) -> String {
             '#' if after.is_some_and(|c| c.is_ascii_digit()) => spoken.push_str("number "),
             // In a name it separates words, and between numbers these are signs. Elsewhere they are marks.
             '_' if between(char::is_alphanumeric) => spoken.push(' '),
-            '*' | '<' | '>' | '|' | '~' if between(char::is_whitespace) && !spoken.trim().is_empty() => spoken.push(c),
-            '*' | '_' | '`' | '#' | '~' | '|' | '<' | '>' => {}
+            // Between spaces and between letters nothing can be marked, so these are signs that mean something.
+            '*' | '|' | '~' if between(char::is_whitespace) && !spoken.trim().is_empty() => spoken.push(c),
+            '*' | '|' if between(char::is_alphanumeric) => spoken.push(c),
+            '~' if after.is_some_and(|c| c.is_ascii_digit()) && before != Some('~') => spoken.push_str("about "),
+            // At the beginning of a line it marks a quotation.
+            '>' if spoken.trim().is_empty() => {}
+            '*' | '_' | '`' | '#' | '~' | '|' => {}
             '’' | '‘' => spoken.push('\''),
             '“' | '”' => spoken.push('"'),
             c if c.is_whitespace() || c.is_control() => spoken.push(' '),
@@ -131,6 +152,58 @@ fn speakable(text: &str) -> String {
         }
     }
     spoken.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The text without the tags of HTML. Everything else between such brackets is a comparison.
+fn without_tags(text: &str) -> String {
+    const TAGS: &[&str] = &[
+        "a",
+        "b",
+        "blockquote",
+        "br",
+        "code",
+        "details",
+        "div",
+        "em",
+        "h1",
+        "h2",
+        "h3",
+        "hr",
+        "i",
+        "img",
+        "kbd",
+        "li",
+        "mark",
+        "ol",
+        "p",
+        "pre",
+        "s",
+        "small",
+        "span",
+        "strong",
+        "sub",
+        "summary",
+        "sup",
+        "table",
+        "td",
+        "th",
+        "tr",
+        "u",
+        "ul",
+    ];
+    let (mut found, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find('<') {
+        let after = &rest[at + 1..];
+        let tag = after.find('>').filter(|end| {
+            let inside = after[..*end].trim_matches('/').trim_end();
+            let (name, more) = inside.split_once(' ').unwrap_or((inside, ""));
+            TAGS.contains(&name.to_ascii_lowercase().as_str()) && (more.is_empty() || more.contains("=\""))
+        });
+        found.push_str(&rest[..at]);
+        found.push_str(if tag.is_some() { "" } else { "<" });
+        rest = tag.map_or(after, |end| &after[end + 1..]);
+    }
+    found + rest
 }
 
 /// Arrows, symbols and emoji, with what joins and colours them.
@@ -154,12 +227,23 @@ fn without_addresses(text: &str) -> String {
             found.push_str(marks);
             rest = &after[all..];
         } else {
-            match before.rfind('[') {
+            // Directly after a letter it is a place in a list: `f[i](x)`. In `code` nothing is a link.
+            let link = |open: &usize| {
+                let ahead = found.clone() + &before[..*open];
+                !ahead.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ')' || c == ']')
+                    && ahead.matches('`').count().is_multiple_of(2)
+            };
+            match before.rfind('[').filter(link) {
+                None => {
+                    found.push_str(before);
+                    found.push_str("](");
+                    rest = after;
+                    continue;
+                }
                 Some(open) => {
                     found.push_str(&before[..open]);
                     found.push_str(&before[open + 1..]);
                 }
-                None => found.push_str(before),
             }
             rest = after.find(')').map_or("", |end| &after[end + 1..]);
         }
@@ -228,6 +312,13 @@ mod tests {
             ("It is at https://a.example/get_x?y=1. Bye.", vec!["It is at a.example.", "Bye."]),
             ("* One _small_ thing", vec!["One small thing"]),
             ("👩‍💻 → ok ❤️", vec!["ok"]),
+            ("If 3<4, then 2*3 is 6.", vec!["If 3<4, then 2*3 is 6."]),
+            ("I used `if (x<=y)`.", vec!["I used if (x<=y)."]),
+            ("If a<b and c>d, stop.", vec!["If a<b and c>d, stop."]),
+            ("Here x = f[i](foo). Then `g[a](b)`.", vec!["Here x = f[i](foo).", "Then g[a](b)."]),
+            ("<b>Bold</b> and <a href=\"x\">a link</a><br/>.", vec!["Bold and a link."]),
+            ("> Quoted **words**, ~~old~~ and ~5 more.", vec!["Quoted words, old and about 5 more."]),
+            ("Dr. Chen joined the U.S. Navy. She left.", vec!["Dr. Chen joined the U.S. Navy.", "She left."]),
         ] {
             assert_eq!(cut(text), spoken, "{text}");
         }
