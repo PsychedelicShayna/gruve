@@ -14,6 +14,7 @@ implementation.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import closing
 import http.client
 import json
 import os
@@ -219,21 +220,23 @@ def _pcm(response) -> Iterator[bytes]:
         raise XaiTtsError("xAI TTS returned an incomplete HTTP body")
 
 
-def _fetch(token: str, text: str, voice: str, output: queue.Queue) -> None:
-    connection = http.client.HTTPSConnection(HOST, timeout=900)
+def _fetch(token: str, text: str, voice: str, output: queue.Queue) -> bool:
+    """Put the samples in output, then None or the error. Tells whether all of them arrived."""
     try:
-        for chunk in _pcm(_open(connection, token, "/v1/tts", {
-            "text": text, "voice_id": voice, "language": "auto",
-            "output_format": {"codec": "wav", "sample_rate": RATE},
-        })):
-            output.put(chunk)
-        output.put(None)
+        with closing(http.client.HTTPSConnection(HOST, timeout=900)) as connection:
+            for chunk in _pcm(_open(connection, token, "/v1/tts", {
+                "text": text, "voice_id": voice, "language": "auto",
+                "output_format": {"codec": "wav", "sample_rate": RATE},
+            })):
+                output.put(chunk)
     except XaiTtsError as error:
         output.put(error)
     except Exception:
         output.put(XaiTtsError("xAI TTS transport failed"))
-    finally:
-        connection.close()
+    else:
+        output.put(None)
+        return True
+    return False
 
 
 def stream(text: str, voice: str) -> Iterator[bytes]:
@@ -256,7 +259,8 @@ def stream(text: str, voice: str) -> Iterator[bytes]:
                 piece, output = waiting.pop(0)
             except IndexError:
                 return
-            _fetch(token, piece, voice, output)
+            if not _fetch(token, piece, voice, output):
+                waiting.clear()  # Playback ends at this piece, so later ones would be paid for unheard.
 
     # Daemon threads: a cancelled or failed worker must not linger for its requests.
     for _ in range(min(PARALLEL, len(waiting))):

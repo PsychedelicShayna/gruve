@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -99,6 +100,39 @@ class StreamTests(unittest.TestCase):
             self.assertEqual(next(audio), b'ok')
             with self.assertRaisesRegex(xai_tts.XaiTtsError, '^xAI TTS transport failed$'):
                 list(audio)
+
+    def test_nothing_more_is_requested_after_a_failure(self):
+        pieces, asked, release = xai_tts.pieces(PAGE), [], threading.Event()
+        self.assertGreater(len(pieces), 3)
+        self.addCleanup(release.set)
+
+        def answer(connection, token, path, payload):
+            asked.append(payload['text'])
+            if payload['text'] == pieces[0]:
+                self.assertTrue(release.wait(10))
+                return Response(wav(b'ok'))
+            raise ConnectionResetError
+
+        with patch.object(xai_tts, '_open', side_effect=answer):
+            before = set(threading.enumerate())
+            audio, heard = xai_tts.stream(PAGE, 'ara'), []
+            reader = threading.Thread(target=lambda: heard.append(next(audio)))
+            reader.start()
+            while len(asked) < 2:
+                time.sleep(0.01)
+            # The failing thread leaves; the other still waits for the first piece.
+            for thread in set(threading.enumerate()) - before - {reader}:
+                thread.join(0.3)
+            release.set()
+            reader.join(10)
+            with self.assertRaises(xai_tts.XaiTtsError):
+                list(audio)
+        self.assertEqual((heard, sorted(asked)), ([b'ok'], sorted(pieces[:2])))
+
+    def test_a_connection_that_cannot_be_made_is_reported(self):
+        xai_tts.http.client.HTTPSConnection.side_effect = OSError('private detail')
+        with self.assertRaisesRegex(xai_tts.XaiTtsError, '^xAI TTS transport failed$'):
+            list(xai_tts.stream('Text.', 'ara'))
 
 
 class PlayTests(unittest.TestCase):
