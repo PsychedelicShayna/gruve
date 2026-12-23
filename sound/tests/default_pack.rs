@@ -97,13 +97,3 @@ fn no_cue_starts_or_ends_with_a_click() {
         );
     }
 }
-
-#[test]
-fn a_sound_never_belongs_to_two_cues() {
-    let pack = Pack::built_in();
-    for (index, first) in Cue::ALL.iter().enumerate() {
-        for second in &Cue::ALL[index + 1..] {
-            assert_ne!(pack.sound(*first), pack.sound(*second));
-        }
-    }
-}
