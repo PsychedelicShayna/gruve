@@ -192,16 +192,17 @@ done
 		t.Fatal(err)
 	}
 	checkPCM("next")
-	// Half a second of sound is still in the pipe when synthesis is done. A toggle has to stop
+	// Half a second of sound is still to be heard when synthesis is done. A toggle has to stop
 	// it, not start again.
 	fresh.Text = "Tail."
-	if err := d.speak(fresh); err != nil {
+	go func() { result <- d.speak(fresh) }()
+	checkPCM(strings.Repeat("\x00", 3*16384))
+	if err := <-result; err != nil {
 		t.Fatal(err)
 	}
 	if !daemonBusy(d.Status()) {
 		t.Fatal("idle while the last sound is still playing")
 	}
-	checkPCM(strings.Repeat("\x00", 3*16384))
 	d.Stop(false)
 	if daemonBusy(d.Status()) {
 		t.Fatal("busy after it was stopped")
