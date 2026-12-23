@@ -16,6 +16,15 @@ class CaptureAccessTest : AndroidTestCase() {
         assertFalse(CaptureAccess(3001, individual = true).denied)
     }
 
+    fun testLateBaseReplyBelongsOnlyToItsOriginalCapture() {
+        val original = CaptureAccess(0, individual = true)
+        val pending = original::observe
+        val replacement = CaptureAccess(1000, individual = true)
+        pending(2, 1500)
+        assertTrue(original.denied)
+        assertFalse(replacement.denied)
+    }
+
     fun testSharedProfilesKeepExistingCapturePolicy() {
         val access = CaptureAccess(0, individual = isPhoneToken("shared-fixture"))
         access.observe(2, 100)

@@ -655,7 +655,17 @@ class MainActivity : Activity() {
         Thread({
             val pool = Executors.newFixedThreadPool(targets.size.coerceIn(1, 5))
             val answer = try {
-                pool.invokeAll(targets.map { java.util.concurrent.Callable { Doctor.check(it) } }).map { it.get() }
+                pool.invokeAll(targets.mapIndexed { index, target ->
+                    java.util.concurrent.Callable {
+                        val result = Doctor.check(target)
+                        // Report the base reply to its capture as soon as it arrives.
+                        // An input-only save invalidates the UI, not this mic check.
+                        if (index == 0 && captured.isNotEmpty()) handler.post {
+                            captured.first().access.observe(result.accessStatus, SystemClock.elapsedRealtime())
+                        }
+                        result
+                    }
+                }).map { it.get() }
             } finally { pool.shutdown() }
             handler.post {
                 healthBusy = false
@@ -663,7 +673,6 @@ class MainActivity : Activity() {
                     nextHealth = 0
                     return@post
                 }
-                captured.firstOrNull()?.access?.observe(answer.firstOrNull()?.accessStatus, SystemClock.elapsedRealtime())
                 results = answer
                 checkedAt = startedAt
                 if (visible) { render(); if (show) showHealth() }
