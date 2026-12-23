@@ -16,9 +16,28 @@ pub fn append(text: &mut String, segment: &str) {
     }
 }
 
-/// `pauses` are positions in the recording, of which `samples` begins at `start`.
-fn window_len(samples: &[f32], start: usize, pauses: &[usize]) -> usize {
-    let pause = pauses.iter().find(|&&at| at >= start + ENOUGH);
+/// Where a recording may be split.
+#[derive(Default)]
+pub struct Splits {
+    /// Positions in the recording, in samples.
+    pub pauses: Vec<usize>,
+    /// Split at every pause, so that each stretch of speech gets its own text.
+    pub each: bool,
+}
+
+impl Splits {
+    fn enough(&self) -> usize {
+        if self.each {
+            1
+        } else {
+            ENOUGH
+        }
+    }
+}
+
+/// `samples` begin at `start` in the recording.
+fn window_len(samples: &[f32], start: usize, splits: &Splits) -> usize {
+    let pause = splits.pauses.iter().find(|&&at| at >= start + splits.enough());
     if let Some(at) = pause.filter(|&&at| at <= start + samples.len().min(WINDOW)) {
         return at - start;
     }
@@ -45,40 +64,50 @@ pub type Stop<'a> = &'a dyn Fn() -> bool;
 
 /// Transcribes a recording, reusing what is already decoded.
 ///
-/// With `pauses` it is split into windows. Without, `decode` gets it whole.
+/// With `splits` it is split into windows. Without, `decode` gets it whole.
 ///
 /// Returns None if the audio was a guess that turned out wrong. `decode` may
 /// return None once its second argument says that its text is not needed.
 pub fn transcribe(
     mut samples: &[f32],
-    pauses: Option<&[usize]>,
+    splits: Option<&Splits>,
     early: &mut Early,
     decode: impl Fn(&[f32], Stop) -> Result<Option<String>, ()>,
 ) -> Result<Option<String>, ()> {
     let mut text = String::new();
-    let mut end = 0;
+    let (mut end, mut failed) = (0, false);
     while !samples.is_empty() {
-        let len = pauses.map_or(samples.len(), |pauses| window_len(samples, end, pauses));
+        let len = splits.map_or(samples.len(), |splits| window_len(samples, end, splits));
         let (window, remaining) = samples.split_at(len);
         samples = remaining;
         let start = end;
         end += window.len();
         // Every window but the last stays as it is however long speech goes on.
-        let at_pause = pauses.is_some_and(|pauses| pauses.contains(&end));
-        let is_final = !remaining.is_empty() || at_pause && window.len() >= ENOUGH;
+        let closed = |splits: &Splits| window.len() >= splits.enough() && splits.pauses.contains(&end);
+        let is_final = !remaining.is_empty() || splits.is_some_and(closed);
         let window_key = key(window);
         if early.get(window_key).is_none() {
             let stop = || !is_final && early.outdated();
             if stop() {
                 return Ok(None);
             }
-            let Some(segment) = decode(window, &stop)? else {
-                return Ok(None);
-            };
-            early.keep(window_key, &segment);
+            match decode(window, &stop) {
+                Ok(Some(segment)) => early.keep(window_key, &segment),
+                Ok(None) => return Ok(None),
+                // It is tried again at the next pause and at the end.
+                Err(()) if early.is_guess() => {
+                    early.report_failure(start..end);
+                    failed = true;
+                    continue;
+                }
+                Err(()) => return Err(()),
+            }
         }
         early.report(window_key, start..end, is_final);
         append(&mut text, early.get(window_key).ok_or(())?);
+    }
+    if failed {
+        return Err(());
     }
     Ok(Some(text))
 }
@@ -88,9 +117,9 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
-    use crate::early::Guess;
+    use crate::early::{Guess, Segment};
 
     #[test]
     fn speaking_on_drops_only_the_unfinished_window() {
@@ -103,18 +132,18 @@ mod tests {
             decoded.borrow_mut().push(window.len() / RATE);
             Ok((!stop()).then(|| window[0].to_string()))
         };
-        let pauses = vec![21 * RATE];
-        let guess = Guess { pcm, pauses, spans: vec![], report: false };
+        let splits = Splits { pauses: vec![21 * RATE], each: false };
+        let guess = Guess { pcm, splits, spans: vec![], report: false };
         early.guess(&guess);
         // Nothing wants this guess any more, but its first window is complete.
-        assert_eq!(transcribe(&guess.pcm, Some(&guess.pauses), &mut early, decode), Ok(None));
+        assert_eq!(transcribe(&guess.pcm, Some(&guess.splits), &mut early, decode), Ok(None));
         assert_eq!(decoded.take(), [21]);
         wanted.store(key(&guess.pcm), Ordering::Relaxed);
         let text = Ok(Some("0.5 0.25".to_owned()));
-        assert_eq!(transcribe(&guess.pcm, Some(&guess.pauses), &mut early, decode), text);
+        assert_eq!(transcribe(&guess.pcm, Some(&guess.splits), &mut early, decode), text);
         assert_eq!(decoded.take(), [1]);
         early.required();
-        assert_eq!(transcribe(&guess.pcm, Some(&guess.pauses), &mut early, decode), text);
+        assert_eq!(transcribe(&guess.pcm, Some(&guess.splits), &mut early, decode), text);
         assert_eq!(decoded.take(), [0; 0]);
         // A model that gets recordings whole finds nothing it can reuse.
         let whole = Ok(Some("0.5".to_owned()));
@@ -123,18 +152,51 @@ mod tests {
     }
 
     #[test]
+    fn every_closed_segment_is_reported_also_empty_or_failed_ones() {
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let log = reported.clone();
+        let report = move |s: Segment| {
+            let ms = |at: u64| at * 1000 / RATE as u64;
+            log.lock().unwrap().push((ms(s.start), ms(s.end), s.text.to_owned(), s.is_final, s.failed));
+        };
+        let mut early = Early::new(Arc::new(AtomicU64::new(0)), Box::new(report));
+        // One second each of speech, a cough, something that fails, and speech again.
+        let pcm: Vec<f32> = [1.0, 0.0, -1.0, 2.0].iter().flat_map(|&v| vec![v; RATE]).collect();
+        let splits = Splits { pauses: vec![RATE, 2 * RATE, 3 * RATE], each: true };
+        let spans = vec![0..2 * RATE as u64, 3 * RATE as u64..5 * RATE as u64];
+        early.guess(&Guess { pcm: pcm.clone(), splits, spans, report: true });
+        let decode = |window: &[f32], _: Stop| match window[0] {
+            -1.0 => Err(()),
+            0.0 => Ok(Some(String::new())),
+            v => Ok(Some(v.to_string())),
+        };
+        let splits = Splits { pauses: vec![RATE, 2 * RATE, 3 * RATE, 4 * RATE], each: true };
+        assert_eq!(transcribe(&pcm, Some(&splits), &mut early, decode), Err(()));
+        assert_eq!(
+            *reported.lock().unwrap(),
+            [
+                (0, 1000, "1".into(), true, false),
+                (1000, 2000, String::new(), true, false),
+                (3000, 4000, String::new(), false, true),
+                (4000, 5000, "2".into(), true, false),
+            ]
+        );
+    }
+
+    #[test]
     fn split_only_long_windows_at_the_quietest_midpoint() {
         let mut samples = vec![0.5; WINDOW + 1];
         samples[..24 * RATE].fill(0.0);
         samples[27 * RATE..27 * RATE + RATE / 10].fill(-0.01);
-        assert_eq!(window_len(&samples[..WINDOW], 0, &[]), WINDOW);
-        assert_eq!(window_len(&samples, 0, &[]), 27 * RATE + RATE / 20);
+        assert_eq!(window_len(&samples[..WINDOW], 0, &Splits::default()), WINDOW);
+        assert_eq!(window_len(&samples, 0, &Splits::default()), 27 * RATE + RATE / 20);
     }
 
     #[test]
     fn a_long_enough_window_ends_at_the_next_pause() {
         let samples = vec![0.5; WINDOW + 1];
-        let len = |start, pauses: &[usize]| window_len(&samples[..25 * RATE], start, pauses);
+        let splits = |pauses: &[usize], each| Splits { pauses: pauses.to_vec(), each };
+        let len = |start, pauses: &[usize]| window_len(&samples[..25 * RATE], start, &splits(pauses, false));
         assert_eq!(len(0, &[4 * RATE, 21 * RATE, 24 * RATE]), 21 * RATE);
         // Positions count from the start of the recording.
         assert_eq!(len(4 * RATE, &[4 * RATE, 21 * RATE, 24 * RATE]), 20 * RATE);
@@ -142,7 +204,12 @@ mod tests {
         assert_eq!(len(0, &[25 * RATE]), 25 * RATE);
         assert_eq!(len(0, &[4 * RATE]), 25 * RATE);
         // A pause beyond the longest window changes nothing.
-        assert_eq!(window_len(&samples, 0, &[WINDOW + 1]), window_len(&samples, 0, &[]));
+        let unsplit = window_len(&samples, 0, &Splits::default());
+        assert_eq!(window_len(&samples, 0, &splits(&[WINDOW + 1], false)), unsplit);
+        // On request every pause ends a window, but only one that has begun.
+        let each = splits(&[4 * RATE, 6 * RATE], true);
+        assert_eq!(window_len(&samples, 0, &each), 4 * RATE);
+        assert_eq!(window_len(&samples, 4 * RATE, &each), 2 * RATE);
     }
 
     #[test]

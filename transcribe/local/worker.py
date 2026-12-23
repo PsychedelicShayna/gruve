@@ -37,6 +37,7 @@ class LocalProvider:
         self.ready = False
         self.started = False
         self.pauses = []  # Where the next recording may be split; used once.
+        self.each = False  # Split at every pause, also in the full text.
         self.on_segment = None  # Called with each segment's text while recording.
         # Warm up before the runner advertises idle. Installation errors belong
         # to start, so an unprovisioned engine can still be switched away from.
@@ -137,7 +138,7 @@ class LocalProvider:
         """
         request = {"command": "abandon"} if spans is None else {
             "command": "prepare", "path": str(raw), "spans": spans, "pauses": pauses,
-            "report": self.on_segment is not None}
+            "each": self.each, "report": self.on_segment is not None}
         # A dead worker is reported when the recording is transcribed.
         with contextlib.suppress(OSError):
             self.worker.stdin.write((json.dumps(request, ensure_ascii=False) + "\n").encode())
@@ -167,7 +168,8 @@ class LocalProvider:
         except (OSError, EOFError, wave.Error, ZeroDivisionError):
             raise RuntimeError(f"{self.model}: WAV read failed") from None
         pauses, self.pauses = self.pauses, []
-        return self._exchange("transcribe", timeout * windows, command="transcribe", path=str(path), pauses=pauses)
+        return self._exchange("transcribe", timeout * windows, command="transcribe", path=str(path),
+                              pauses=pauses, each=self.each)
 
 
 def _verify(model: str) -> None:

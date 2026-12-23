@@ -18,7 +18,7 @@ use hound::{SampleFormat, WavReader};
 use serde_json::{json, Value};
 
 use early::{key, Early, Guess, Segment};
-use windows::{transcribe, Stop, WINDOW};
+use windows::{transcribe, Splits, Stop, WINDOW};
 
 const NEMOTRON: &str = "nemotron-streaming-en-0.6b";
 const PARAKEET: &str = "parakeet-tdt-0.6b-v3";
@@ -79,7 +79,7 @@ enum Request {
     Prepare(Guess),
     /// Speech went on, so the last guess was wrong.
     Abandon,
-    Transcribe(Vec<f32>, Vec<usize>),
+    Transcribe(Vec<f32>, Splits),
 }
 
 type Requests = Receiver<Result<Request, ()>>;
@@ -92,7 +92,7 @@ fn request(line: &str, online: bool, recording: bool) -> Result<Request, ()> {
         (Some("finish"), true, true) => Ok(Request::Finish),
         (Some("transcribe"), false, false) => {
             let wav = WavReader::open(path()?).map_err(|_| ())?;
-            Ok(Request::Transcribe(samples(wav)?, pauses(&msg)?))
+            Ok(Request::Transcribe(samples(wav)?, splits(&msg)?))
         }
         // Only a head start: the capture may already be gone, and that is no error.
         (Some("prepare"), false, false) => Ok(File::open(path()?)
@@ -104,11 +104,12 @@ fn request(line: &str, online: bool, recording: bool) -> Result<Request, ()> {
     }
 }
 
-fn pauses(msg: &Value) -> Result<Vec<usize>, ()> {
-    let Some(pauses) = msg["pauses"].as_array() else {
-        return Ok(Vec::new());
-    };
-    pauses.iter().map(|at| at.as_u64().map(|at| at as usize).ok_or(())).collect()
+fn splits(msg: &Value) -> Result<Splits, ()> {
+    let pauses = msg["pauses"].as_array().into_iter().flatten();
+    Ok(Splits {
+        pauses: pauses.map(|at| at.as_u64().map(|at| at as usize).ok_or(())).collect::<Result<_, _>>()?,
+        each: msg["each"].as_bool().unwrap_or(false),
+    })
 }
 
 /// Reads the given parts of a raw recording that is still growing.
@@ -129,8 +130,8 @@ fn guess(raw: &File, msg: &Value) -> Result<Guess, ()> {
         );
     }
     let report = msg["report"].as_bool().unwrap_or(false);
-    let pauses = pauses(msg)?;
-    Ok(Guess { pcm, pauses, spans, report })
+    let splits = splits(msg)?;
+    Ok(Guess { pcm, splits, spans, report })
 }
 
 fn report(segment: Segment) {
@@ -141,6 +142,7 @@ fn report(segment: Segment) {
         "end_ms": ms(segment.end),
         "text": segment.text.trim(),
         "final": segment.is_final,
+        "failed": segment.failed,
     });
     // If nobody reads this, the reply to the recording itself will fail too.
     let _ = writeln!(io::stdout().lock(), "{line}");
@@ -199,20 +201,21 @@ fn offline(
 ) -> Result<(), ()> {
     reply("ready", None)?;
     let mut early = Early::new(wanted, Box::new(report));
+    let may_split = |splits: &&Splits| split || splits.each;
     for req in rx {
         match req? {
             // Whisper is less accurate on parts of a long recording. The whole of
             // it takes longer than most pauses, so don't try before the end.
-            Request::Prepare(guess) if !split && guess.pcm.len() > WINDOW => (),
+            Request::Prepare(guess) if !split && !guess.splits.each && guess.pcm.len() > WINDOW => (),
             Request::Prepare(guess) => {
                 early.guess(&guess);
                 // A failed guess costs nothing: the recording itself is decoded later.
-                let _ = transcribe(&guess.pcm, split.then_some(&guess.pauses[..]), &mut early, &decode);
+                let _ = transcribe(&guess.pcm, Some(&guess.splits).filter(may_split), &mut early, &decode);
             }
             Request::Abandon => (),
-            Request::Transcribe(pcm, pauses) => {
+            Request::Transcribe(pcm, splits) => {
                 early.required();
-                let text = transcribe(&pcm, split.then_some(&pauses[..]), &mut early, &decode)?.ok_or(())?;
+                let text = transcribe(&pcm, Some(&splits).filter(may_split), &mut early, &decode)?.ok_or(())?;
                 reply("done", Some(&text))?;
                 early.clear();
             }
@@ -327,7 +330,7 @@ mod tests {
         let pcm: Vec<u8> = (0..10i16).flat_map(|n| (n * 1024).to_le_bytes()).collect();
         std::fs::write(&path, pcm).unwrap();
         let prepare = |spans: Value, path: &Path| {
-            let line = json!({"command": "prepare", "path": path, "spans": spans, "pauses": [2], "report": true});
+            let line = json!({"command": "prepare", "path": path, "spans": spans, "pauses": [2], "each": true, "report": true});
             request(&line.to_string(), false, false).unwrap()
         };
         let Request::Prepare(guess) = prepare(json!([[1, 3], [8, 10]]), &path) else {
@@ -335,7 +338,8 @@ mod tests {
         };
         assert_eq!(guess.pcm, [1.0, 2.0, 8.0, 9.0].map(|n| n / 32.0));
         assert_eq!(guess.spans, [1..3, 8..10]);
-        assert_eq!(guess.pauses, [2]);
+        assert_eq!(guess.splits.pauses, [2]);
+        assert!(guess.splits.each);
         assert!(guess.report);
         for spans in [json!([[8, 11]]), json!([[3, 1]]), json!(null), json!([["a", 1]])] {
             assert!(matches!(prepare(spans, &path), Request::Abandon));

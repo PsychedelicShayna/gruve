@@ -6,8 +6,13 @@ Stop acknowledges finalized capture before transcription, with "ended": true
 if the recorder had already exited by itself; later unsolicited
 completion reports idle/error and cumulative emitted_segments for draining.
 With --segments, local engines also report state recording, type segment, with
-start_ms, end_ms, text and final at each pause. Unless final, a later segment
-with the same start replaces it. Nothing goes to the socket before stop.
+start_ms, end_ms, text, final and failed at each pause. Times count from the
+first recorded sample. Unless final, a later segment with the same start
+replaces it. Sound without words has an empty text. If failed, it is tried
+again at the next pause. With --segments=each, every pause of half a second
+makes a segment final and the next one starts after it; otherwise segments grow
+to about 20 s. Nothing goes to the socket before stop, and nothing more is
+reported after it.
 Shutdown discards an unfinished recording. Losing the controller (EOF or a
 signal) keeps its raw PCM in the recordings directory.
 """
@@ -239,7 +244,7 @@ def main(provider, *, models=None) -> int:
     parser.add_argument("--language", choices=("en", "es", "de", "auto"), default="en")
     if models is not None:
         parser.add_argument("--model", choices=models, required=True)
-        parser.add_argument("--segments", action="store_true",
+        parser.add_argument("--segments", nargs="?", const="growing", choices=("growing", "each"),
                             help="Report text at each pause while recording; the full text still comes after stop")
     args = parser.parse_args()
     if not (args.max_seconds == 0 or 1 <= args.max_seconds <= 1209600) or not 0 < args.timeout <= 600:
@@ -250,6 +255,7 @@ def main(provider, *, models=None) -> int:
     try:
         if models is not None:
             provider = provider(args.model, args.language)
+            provider.each = args.segments == "each"
             if args.segments:
                 provider.on_segment = lambda segment: emit("recording", type="segment", **segment)
         with contextlib.ExitStack() as cleanup:

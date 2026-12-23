@@ -4,6 +4,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::windows::Splits;
+
 /// Identifies audio by its exact samples. Never 0, which stands for no audio.
 pub fn key(samples: &[f32]) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -16,8 +18,8 @@ pub fn key(samples: &[f32]) -> u64 {
 /// What the recording would be if it ended now.
 pub struct Guess {
     pub pcm: Vec<f32>,
-    /// Where windows may end, in samples of `pcm`.
-    pub pauses: Vec<usize>,
+    /// Where `pcm` may be split.
+    pub splits: Splits,
     /// The parts of the recording that `pcm` was joined from, in samples.
     pub spans: Vec<Range<u64>>,
     /// Whether to report the text of each segment as it becomes known.
@@ -33,6 +35,8 @@ pub struct Segment<'a> {
     pub text: &'a str,
     /// Otherwise a later segment with the same start replaces this one.
     pub is_final: bool,
+    /// It could not be transcribed. A later segment replaces this one if that works.
+    pub failed: bool,
 }
 
 type Report = Box<dyn Fn(Segment)>;
@@ -126,7 +130,24 @@ impl Early {
             end: position(&self.spans, samples.end as u64, true),
             text: &decoded.text,
             is_final,
+            failed: false,
         });
+    }
+
+    pub fn is_guess(&self) -> bool {
+        self.guess.is_some()
+    }
+
+    pub fn report_failure(&self, samples: Range<usize>) {
+        if !self.spans.is_empty() {
+            (self.report)(Segment {
+                start: position(&self.spans, samples.start as u64, false),
+                end: position(&self.spans, samples.end as u64, true),
+                text: "",
+                is_final: false,
+                failed: true,
+            });
+        }
     }
 }
 
@@ -160,7 +181,7 @@ mod tests {
     #[test]
     fn a_guess_is_outdated_once_other_audio_is_wanted_but_the_recording_never() {
         let (mut early, wanted, _) = early();
-        let guess = Guess { pcm: vec![0.5], pauses: vec![], spans: vec![], report: false };
+        let guess = Guess { pcm: vec![0.5], splits: Splits::default(), spans: vec![], report: false };
         wanted.store(key(&guess.pcm), Ordering::Relaxed);
         early.guess(&guess);
         assert!(!early.outdated());
@@ -176,7 +197,7 @@ mod tests {
         // Samples 100 to 200 were silence and left out.
         let mut guess = Guess {
             pcm: vec![0.5; 100],
-            pauses: vec![],
+            splits: Splits::default(),
             spans: vec![10..100, 200..210],
             report: false,
         };
