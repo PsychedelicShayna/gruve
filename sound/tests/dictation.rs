@@ -120,7 +120,7 @@ fn raw_text_after_a_failed_clean_up_is_heard_as_such() {
 #[test]
 fn each_failure_is_heard_once_and_says_where_it_happened() {
     let failed = Some("example failure");
-    let cases: [(&str, &[Step], &[Cue]); 9] = [
+    let cases: [(&str, &[Step], &[Cue]); 10] = [
         (
             "the engine does not start",
             &[IDLE, ("starting", "idle", None), ("error", "idle", failed)],
@@ -194,6 +194,17 @@ fn each_failure_is_heard_once_and_says_where_it_happened() {
                 ("error", "idle", Some("connection closed")),
             ],
             &[Cue::ErrorSend, Cue::Sent, Cue::ErrorEngine],
+        ),
+        (
+            "two phrases do not arrive, for different reasons",
+            &[
+                ("connected", "delivering", None),
+                ("connected", "error", failed),
+                ("connected", "error", Some("no input method")),
+                ("delivering", "error", Some("no input method")),
+                ("error", "error", Some("no input method")),
+            ],
+            &[Cue::ErrorSend, Cue::ErrorSend],
         ),
         (
             "one phrase does not arrive, then the rest cannot be recognised",

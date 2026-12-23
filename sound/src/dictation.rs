@@ -102,10 +102,10 @@ impl Dictation {
 
     fn follow_text(&mut self, now: &Status) -> Vec<Cue> {
         let is_first_failure = self.last.pipeline != "error";
-        // Without a change of the state, or it is the recording that failed.
-        let is_failure_after_cleared_one =
-            self.last.error.is_none() && now.state == self.last.state;
-        if now.has_text_failure() && (is_first_failure || is_failure_after_cleared_one) {
+        // With a change of the state, it is the recording that failed.
+        let is_another_failure =
+            now.state == self.last.state && now.state != "error" && now.error != self.last.error;
+        if now.has_text_failure() && (is_first_failure || is_another_failure) {
             self.told_failure = now.error.clone();
             let is_recognition = now
                 .error
