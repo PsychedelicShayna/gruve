@@ -1,10 +1,20 @@
 //! Shows speech on screen while it is being recognised.
 //!
 //! While somebody speaks, a line of grey random letters grows. When the words of a piece are
-//! known, its letters settle into them from left to right.
+//! known, its letters settle into them from left to right. [`View`] follows the events of a
+//! conversation, and [`frame`] draws it at any moment. Neither has a clock, a window or a
+//! way to answer: the overlay only watches.
 
+mod frame;
 mod line;
 mod matching;
 mod motion;
+mod status;
 mod unknown;
+mod view;
 mod wrap;
+
+pub use frame::{Frame, GREEN, GREY, Glyph, Ink, Panel, ShownSound, ShownStatus, WHITE, frame};
+pub use line::VISIBLE_ROWS;
+pub use status::{STATUS_SIZE, StatusLine, Tone, part_columns};
+pub use view::View;

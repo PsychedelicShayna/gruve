@@ -1,0 +1,494 @@
+//! What the overlay knows: everything it needs to draw any moment, built from the events.
+//!
+//! A change is planned when its event arrives. That includes what will happen later without
+//! another event, such as a message that disappears after a while.
+
+use gruve_events::{
+    AskId, EarState, Event, Line as StreamLine, Report, Rest, SegId, Snapshot, Stage, UttId,
+    Witness,
+};
+
+use crate::{
+    line::Line,
+    motion::{GLIDE_MS, Motion},
+    status::{StatusLine, Tone, describe_sound, part_columns},
+};
+
+/// Speech that belongs to no utterance yet. A wake word may claim the last few pieces.
+const UNCLAIMED_PIECES: usize = 8;
+
+const NOTICE_MS: u64 = 8000;
+const PARKED_MS: u64 = 6000;
+/// Finished text stays this long after its last letter has settled.
+const FINISHED_MS: u64 = 600;
+const SOUND_NAME_MS: u64 = 1500;
+/// Afterwards the sounds are familiar.
+const NAMED_SOUNDS: u32 = 50;
+
+const TEXT_FADES_MS: u64 = 140;
+const PARKED_OPACITY: f32 = 0.5;
+
+#[derive(Clone, Debug)]
+struct Notice {
+    status: StatusLine,
+    until: u64,
+}
+
+/// The meaning of the sound that was just heard.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SoundName {
+    pub name: &'static str,
+    pub since: u64,
+    pub until: u64,
+}
+
+/// Everything the overlay knows about the conversation.
+#[derive(Clone, Debug)]
+pub struct View {
+    pub(crate) line: Line,
+    unclaimed: Line,
+    utt: Option<UttId>,
+    stage: Option<Stage>,
+    is_parked: bool,
+    dictating: bool,
+    /// When the text goes, once that is known.
+    text_until: Option<u64>,
+
+    ear: EarState,
+    window: Option<(u64, u64)>,
+    held: Option<Report>,
+    asks: Vec<(AskId, StatusLine)>,
+    run_open: bool,
+    notice: Option<Notice>,
+    pub(crate) sound: Option<SoundName>,
+    sounds_heard: u32,
+    lines_begun: u32,
+
+    // The plan of what is seen: the status lines with their beginnings, and the panel.
+    statuses: Vec<(u64, Option<StatusLine>)>,
+    pub(crate) opacity: Motion,
+    pub(crate) text_opacity: Motion,
+    pub(crate) columns: Motion,
+    /// 1 with room for text, 0 for the status line alone.
+    pub(crate) text_room: Motion,
+}
+
+impl View {
+    /// A view with lines of this many letters, on which nothing has happened yet.
+    pub fn new(columns: usize) -> View {
+        View {
+            line: Line::new(columns),
+            unclaimed: Line::new(columns),
+            utt: None,
+            stage: None,
+            is_parked: false,
+            dictating: false,
+            text_until: None,
+            ear: EarState::Asleep,
+            window: None,
+            held: None,
+            asks: Vec::new(),
+            run_open: false,
+            notice: None,
+            sound: None,
+            sounds_heard: 0,
+            lines_begun: 0,
+            statuses: vec![(0, None)],
+            opacity: Motion::resting(0.0),
+            text_opacity: Motion::resting(0.0),
+            columns: Motion::resting(columns as f32),
+            text_room: Motion::resting(0.0),
+        }
+    }
+
+    /// Takes in the next line of the stream. `now_ms` is on the clock of the stream.
+    pub fn follow(&mut self, line: &StreamLine, now_ms: u64) {
+        match line {
+            StreamLine::Event(envelope) => self.take_in(&envelope.event, now_ms),
+            StreamLine::Snapshot { snapshot, .. } => self.start_over(snapshot, now_ms),
+        }
+        self.plan(now_ms);
+    }
+
+    /// How many lines have begun so far. With each, the picture goes to where the person is.
+    pub fn lines_begun(&self) -> u32 {
+        self.lines_begun
+    }
+
+    /// When the picture changes next: `now_ms` while something moves, `None` if it stays as it
+    /// is until another event.
+    pub fn next_change(&self, now_ms: u64) -> Option<u64> {
+        let motions = [
+            &self.opacity,
+            &self.text_opacity,
+            &self.columns,
+            &self.text_room,
+        ];
+        let text = (self.text_opacity.at(now_ms) > 0.0)
+            .then(|| self.line.next_change(now_ms))
+            .flatten();
+
+        motions
+            .into_iter()
+            .filter_map(|motion| motion.next_change(now_ms))
+            .chain(text)
+            .chain(self.next_status_change(now_ms))
+            .chain(self.next_sound_change(now_ms))
+            .min()
+    }
+
+    fn next_status_change(&self, now: u64) -> Option<u64> {
+        let (_, begins, status) = self.status_at(now);
+        let is_changing = begins > 0 && now < begins + 2 * STATUS_FADES_MS;
+        let is_closing = status
+            .and_then(|status| status.closes)
+            .is_some_and(|(_, end)| now < end);
+        if is_changing || is_closing {
+            return Some(now);
+        }
+
+        self.statuses
+            .iter()
+            .map(|(begins, _)| *begins)
+            .find(|begins| *begins > now)
+    }
+
+    fn next_sound_change(&self, now: u64) -> Option<u64> {
+        let sound = self.sound.filter(|sound| now < sound.until)?;
+        let fades_from = sound.until - STATUS_FADES_MS;
+        let stands = now >= sound.since + STATUS_FADES_MS && now < fades_from;
+        Some(if stands { fades_from } else { now })
+    }
+
+    /// The status line before this moment, when it changed, and the present one.
+    pub(crate) fn status_at(&self, now: u64) -> (Option<&StatusLine>, u64, Option<&StatusLine>) {
+        let index = self
+            .statuses
+            .iter()
+            .rposition(|(begins, _)| *begins <= now)
+            .unwrap_or(0);
+        let (begins, present) = &self.statuses[index];
+        let before = self.statuses[..index].last();
+
+        (
+            before.and_then(|(_, status)| status.as_ref()),
+            *begins,
+            present.as_ref(),
+        )
+    }
+
+    fn is_collecting(&self) -> bool {
+        self.dictating || self.stage == Some(Stage::Collecting)
+    }
+
+    fn line_of(&mut self, seg: SegId) -> &mut Line {
+        let is_shown = self.line.contains(seg);
+        let is_new = !self.unclaimed.contains(seg);
+
+        if is_shown || (is_new && self.is_collecting()) {
+            &mut self.line
+        } else {
+            &mut self.unclaimed
+        }
+    }
+
+    fn begin_line(&mut self, line: Line, now: u64) {
+        let before = std::mem::replace(&mut self.line, line);
+        if self.text_opacity.at(now) > 0.0 {
+            self.line.leaving = before.into_leaving(now);
+        }
+
+        self.lines_begun += 1;
+        self.is_parked = false;
+        self.text_until = None;
+        self.notice = None;
+    }
+
+    /// Lets the text go when everything in it has settled, and `after_ms` have passed.
+    fn end_line(&mut self, after_ms: u64, now: u64) {
+        let settled = self.line.words_settle_at().max(now);
+        self.text_until.get_or_insert(settled + after_ms);
+    }
+
+    fn take_in(&mut self, event: &Event, now: u64) {
+        match event {
+            Event::SpeechStart { seg, .. } => {
+                self.line_of(*seg).start(*seg, now);
+                self.unclaimed.keep_newest(UNCLAIMED_PIECES);
+            }
+            Event::SpeechLevel { seg, prob, .. } => self.line_of(*seg).hear(*seg, *prob, now),
+            Event::SpeechEnd { seg, to, .. } => self.line_of(*seg).finish(*seg, *to, now),
+            Event::TextSegment {
+                seg,
+                rev,
+                text,
+                witness,
+                ..
+            } => {
+                let is_echo = *witness == Witness::Echo;
+                self.line_of(*seg).write(*seg, *rev, text, is_echo, now);
+            }
+            Event::Shaped { utt, text } if self.utt == Some(*utt) => self.line.clean_up(text, now),
+            Event::Dictation { active } => self.dictate(*active, now),
+
+            Event::UttBegan { utt, from, .. } => {
+                let line = self.unclaimed.take_since(*from, now);
+                self.begin_line(line, now);
+                self.utt = Some(*utt);
+                self.stage = Some(Stage::Collecting);
+            }
+            Event::UttReopened { utt } if self.utt == Some(*utt) => {
+                let heard = std::mem::take(&mut self.unclaimed.pieces);
+                self.line.append(heard, now);
+                self.stage = Some(Stage::Collecting);
+                self.text_until = None;
+            }
+            Event::UttStage { utt, stage } if self.utt == Some(*utt) => self.reach(*stage, now),
+            Event::UttRest { utt, rest } => self.rest(*utt, *rest, now),
+
+            Event::Ear { state, until_ms } => {
+                self.ear = *state;
+                self.window = until_ms.map(|until| (now, until));
+            }
+            Event::Held { report } => self.held = report.clone(),
+            Event::RunOpen { open } => self.run_open = *open,
+            Event::DeskAsk {
+                ask, what, serious, ..
+            } => self.asks.push((*ask, describe_ask(what, *serious))),
+            Event::DeskAskGone { ask } | Event::DeskDone { ask, .. } => {
+                self.asks.retain(|(open, _)| open != ask);
+            }
+            Event::Notice {
+                text,
+                hint,
+                problem,
+            } => {
+                let tone = match problem {
+                    Some(_) => Tone::Broken,
+                    None => Tone::Calm,
+                };
+                let mut status = StatusLine::new(tone, text);
+                status.hint = hint.as_ref().map(|hint| format!("say: {hint}"));
+                let until = now + NOTICE_MS;
+                self.notice = Some(Notice { status, until });
+            }
+            Event::CuePlayed { cue } if self.sounds_heard < NAMED_SOUNDS => {
+                self.sounds_heard += 1;
+                self.sound = Some(SoundName {
+                    name: describe_sound(*cue),
+                    since: now,
+                    until: now + SOUND_NAME_MS,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn dictate(&mut self, active: bool, now: u64) {
+        if active == self.dictating {
+            return;
+        }
+
+        self.dictating = active;
+        if active {
+            self.begin_line(Line::new(self.line.columns), now);
+            self.utt = None;
+            self.stage = None;
+        } else {
+            self.line.give_up_unknown(now);
+            self.end_line(FINISHED_MS, now);
+        }
+    }
+
+    fn reach(&mut self, stage: Stage, now: u64) {
+        self.stage = Some(stage);
+        match stage {
+            Stage::Collecting | Stage::Settling => {}
+            Stage::Checking => self.line.give_up_unknown(now),
+            Stage::Sending => {}
+            Stage::Sent => self.end_line(FINISHED_MS, now),
+        }
+        if stage != Stage::Sent {
+            self.text_until = None;
+            self.is_parked = false;
+        }
+    }
+
+    fn rest(&mut self, utt: UttId, rest: Rest, now: u64) {
+        if let (Rest::Kept(_), Some(notice)) = (rest, &mut self.notice) {
+            // It is saved, so the message is less bad than it sounds.
+            notice.status.tone = Tone::Waiting;
+        }
+        if self.utt != Some(utt) {
+            return;
+        }
+
+        self.stage = None;
+        self.is_parked = rest == Rest::Parked;
+        match rest {
+            Rest::Done | Rest::Kept(_) => self.end_line(FINISHED_MS, now),
+            Rest::Parked => self.end_line(PARKED_MS, now),
+            Rest::Dropped | Rest::Empty => self.end_line(0, now),
+        }
+    }
+
+    fn start_over(&mut self, snapshot: &Snapshot, now: u64) {
+        let sounds_heard = self.sounds_heard;
+        *self = View::new(self.line.columns);
+        self.sounds_heard = sounds_heard;
+
+        self.ear = snapshot.ear;
+        self.window = snapshot.window_until_ms.map(|until| (now, until));
+        self.held = snapshot.held.clone();
+        self.run_open = snapshot.run_open;
+        self.asks = snapshot
+            .asks
+            .iter()
+            .map(|open| (open.ask, describe_ask(&open.what, open.serious)))
+            .collect();
+
+        let Some(newest) = snapshot.utterances.last() else {
+            if let Some(parked) = snapshot.parked.last() {
+                self.line.write(SegId(0), 0, &parked.text, false, now);
+                self.utt = Some(parked.utt);
+                self.rest(parked.utt, Rest::Parked, now);
+            }
+            return;
+        };
+        for segment in &newest.segments {
+            self.line
+                .write(segment.seg, segment.rev, &segment.text, false, now);
+        }
+        self.utt = Some(newest.utt);
+        self.reach(newest.stage, now);
+    }
+
+    fn describe_situation(&self, has_text: bool, now: u64) -> Option<StatusLine> {
+        if let Some((_, ask)) = self.asks.last() {
+            return Some(ask.clone());
+        }
+        if let Some(notice) = self.notice.as_ref().filter(|notice| now < notice.until) {
+            return Some(notice.status.clone());
+        }
+        if self.is_parked && has_text {
+            let status = StatusLine::new(Tone::Waiting, "not sent");
+            return Some(status.with_hint("say: that was for you"));
+        }
+
+        let note = self.held.as_ref().map_or("", |held| held.note.as_str());
+        match self.stage {
+            Some(Stage::Collecting) if self.line.has_words() => return None,
+            Some(Stage::Collecting) => {
+                return Some(StatusLine::new(Tone::Listening, "listening"));
+            }
+            Some(Stage::Settling) => return Some(StatusLine::new(Tone::Calm, "recognising")),
+            Some(Stage::Checking) => return Some(StatusLine::new(Tone::Calm, "tidying")),
+            Some(Stage::Sending) => return Some(StatusLine::new(Tone::Calm, "sending")),
+            Some(Stage::Sent) | None => {}
+        }
+
+        match self.ear {
+            EarState::Knocked => {
+                let text = format!("waiting for you: {note}");
+                Some(StatusLine::new(Tone::Waiting, text))
+            }
+            EarState::OpenLong => {
+                let mut status = StatusLine::new(Tone::Listening, "your turn");
+                status.hint = Some(note.to_owned()).filter(|note| !note.is_empty());
+                status.is_outlined = true;
+                Some(status)
+            }
+            EarState::OpenShort => {
+                let mut status = StatusLine::new(Tone::Listening, "anything else?");
+                status.closes = self.window;
+                Some(status)
+            }
+            _ if self.run_open || self.stage == Some(Stage::Sent) => {
+                Some(StatusLine::new(Tone::Calm, "working"))
+            }
+            _ => None,
+        }
+    }
+
+    fn has_text_at(&self, now: u64) -> bool {
+        !self.line.is_empty() && self.text_until.is_none_or(|until| now < until)
+    }
+
+    /// Plans what will be seen from now on if no other event comes.
+    fn plan(&mut self, now: u64) {
+        let ends = [
+            self.text_until,
+            self.notice.as_ref().map(|notice| notice.until),
+            self.sound.map(|sound| sound.until),
+        ];
+        let later = ends.into_iter().flatten().filter(|end| *end > now);
+        let mut moments: Vec<u64> = later.chain([now]).collect();
+        moments.sort_unstable();
+
+        // A plan for later is replaced. Of the past, two lines may still be seen: the present
+        // one, and the one that is fading.
+        self.statuses.retain(|(begins, _)| *begins < now);
+        let past = self.statuses.len().saturating_sub(2);
+        self.statuses.drain(..past);
+
+        for moment in moments {
+            let has_text = self.has_text_at(moment);
+            let status = self.describe_situation(has_text, moment);
+            self.move_panel(has_text, status.as_ref(), moment);
+
+            if self.statuses.last().is_none_or(|(_, last)| *last != status) {
+                self.statuses.push((moment, status));
+            }
+        }
+    }
+
+    fn move_panel(&mut self, has_text: bool, status: Option<&StatusLine>, moment: u64) {
+        let sound = self.sound.filter(|sound| moment < sound.until);
+        let is_visible = has_text || status.is_some() || sound.is_some();
+        self.opacity.go(f32::from(is_visible), moment, GLIDE_MS);
+        if !is_visible {
+            // It keeps its shape while it fades.
+            self.text_opacity.go(0.0, moment, GLIDE_MS);
+            return;
+        }
+
+        // What is not seen yet takes its shape at once instead of growing into it.
+        let was_visible = self.opacity.at(moment) > 0.0;
+        let lasts = if was_visible { GLIDE_MS } else { 0 };
+        let columns = if has_text {
+            self.line.columns as f32
+        } else {
+            status.map_or(0.0, StatusLine::columns)
+                + sound.map_or(0.0, |sound| part_columns(sound.name))
+        };
+        let text_opacity = match (has_text, self.is_parked) {
+            (false, _) => 0.0,
+            (true, true) => PARKED_OPACITY,
+            (true, false) => 1.0,
+        };
+
+        // The panel closes behind the text and opens before it, so that it never cuts letters.
+        let (panel_waits, text_waits) = match (was_visible, has_text) {
+            (false, _) => (0, 0),
+            (true, false) => (TEXT_FADES_MS, 0),
+            (true, true) => (0, TEXT_FADES_MS),
+        };
+        self.columns.go(columns, moment + panel_waits, lasts);
+        self.text_room
+            .go(f32::from(has_text), moment + panel_waits, lasts);
+        self.text_opacity
+            .go(text_opacity, moment + text_waits, lasts.min(TEXT_FADES_MS));
+    }
+}
+
+/// How long a status line takes to go, and then the next one to come.
+pub(crate) const STATUS_FADES_MS: u64 = 120;
+
+fn describe_ask(what: &str, serious: bool) -> StatusLine {
+    let answer = if serious {
+        "say: number one, do it"
+    } else {
+        "say: yes"
+    };
+    StatusLine::new(Tone::Waiting, what).with_hint(answer)
+}

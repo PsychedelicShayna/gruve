@@ -1,0 +1,275 @@
+//! The picture of one moment.
+
+use crate::{
+    line::{
+        APPEARING_MS, Arrival, LEAVING_MS, Letter, Line, Piece, SETTLED_MS, UNDERLINE_FADES_MS,
+        VISIBLE_ROWS,
+    },
+    motion::passed,
+    status::StatusLine,
+    unknown::Unknown,
+    view::{STATUS_FADES_MS, View},
+    wrap::{Place, place_after},
+};
+
+pub const GREY: [u8; 3] = [0x8a, 0x8f, 0x98];
+pub const GREEN: [u8; 3] = [0x4c, 0xc3, 0x8a];
+pub const WHITE: [u8; 3] = [0xec, 0xee, 0xf2];
+
+/// A colour, and how much it covers what is behind it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ink {
+    pub color: [u8; 3],
+    pub opacity: f32,
+}
+
+/// One letter. Column and row count from the top left of the panel; they are fractions while
+/// the letter moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glyph {
+    pub letter: char,
+    pub column: f32,
+    pub row: f32,
+    pub ink: Ink,
+    /// How visible the green line below it is.
+    pub underline: f32,
+}
+
+/// What everything stands on, measured in letters and rows of text. The status line needs
+/// room below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Panel {
+    pub columns: f32,
+    pub rows: f32,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownStatus {
+    pub line: StatusLine,
+    pub opacity: f32,
+    /// How much of a short period for an answer is left, from 1 to 0.
+    pub time_left: Option<f32>,
+}
+
+/// What the sound that was just heard means.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownSound {
+    pub name: &'static str,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub panel: Panel,
+    pub glyphs: Vec<Glyph>,
+    pub status: Option<ShownStatus>,
+    pub sound: Option<ShownSound>,
+}
+
+fn blended(from: [u8; 3], to: [u8; 3], share: f32) -> [u8; 3] {
+    std::array::from_fn(|part| {
+        let (from, to) = (f32::from(from[part]), f32::from(to[part]));
+        (from + (to - from) * share).round() as u8
+    })
+}
+
+/// Collects the letters of a line that are inside the panel.
+struct Drawing<'line> {
+    line: &'line Line,
+    now: u64,
+    top: f32,
+    opacity: f32,
+    glyphs: Vec<Glyph>,
+}
+
+impl Drawing<'_> {
+    fn put(&mut self, letter: char, place: Place, ink: Ink, underline: f32) {
+        let row = place.row as f32 - self.top;
+        let last_row = VISIBLE_ROWS as f32 - 1.0;
+        // Rows that leave or enter fade at the edge.
+        let inside = (1.0 + row).min(1.0 + last_row - row).clamp(0.0, 1.0);
+        let opacity = ink.opacity * inside * self.opacity;
+        let is_visible = opacity > 0.0 && (letter != ' ' || underline > 0.0);
+
+        if is_visible && place.column < self.line.columns as f32 {
+            self.glyphs.push(Glyph {
+                letter,
+                column: place.column,
+                row,
+                ink: Ink { opacity, ..ink },
+                underline: underline * inside * self.opacity,
+            });
+        }
+    }
+
+    /// Draws unknown letters from one cell up to another. The last one appears gradually.
+    fn put_unknown(&mut self, unknown: Unknown, first: usize, cells: (f32, f32), opacity: f32) {
+        let (begin, end) = cells;
+        let count = (end - begin).max(0.0).ceil() as usize;
+
+        for index in 0..count {
+            let cell = begin + index as f32;
+            let ink = Ink {
+                color: GREY,
+                opacity: (end - cell).min(1.0) * opacity,
+            };
+            let place = place_after(cell, self.line.columns);
+            // A space at the start of a row would look like an indent.
+            let letter = if place.column < 1.0 {
+                unknown.mark(first + index)
+            } else {
+                unknown.letter(first + index)
+            };
+            self.put(letter, place, ink, 0.0);
+        }
+    }
+
+    fn put_known(&mut self, letter: &Letter) {
+        let (place, visible) = letter.standing(self.now);
+        let (color, opacity, underline) = match letter.arrival {
+            Arrival::Settles { at, underlined } => {
+                let settled = passed(self.now, at, SETTLED_MS);
+                let underline = if self.now < underlined {
+                    0.0
+                } else {
+                    1.0 - passed(self.now, underlined, UNDERLINE_FADES_MS)
+                };
+                (blended(GREEN, WHITE, settled), 1.0, underline)
+            }
+            Arrival::Appears { at } => (WHITE, passed(self.now, at, APPEARING_MS), 0.0),
+        };
+
+        let ink = Ink {
+            color,
+            opacity: opacity * visible,
+        };
+        self.put(letter.letter, place, ink, underline * visible);
+    }
+
+    fn put_piece(&mut self, piece: &Piece, begin: f32, seed: u64) {
+        let unknown = Unknown::new(seed, piece.seg, self.now);
+        let (begin, end) = piece.unknown_cells(begin, self.now);
+
+        if piece.letters.is_empty() {
+            self.put_unknown(unknown, 0, (begin, end), piece.unfaded(self.now));
+            return;
+        }
+
+        let columns = self.line.columns;
+        let cell_of = |letter: &Letter| (letter.place.row * columns) as f32 + letter.place.column;
+        let first_unknown = piece.first_unknown(self.now);
+        let is_revealing = self.now >= piece.reveal_begins;
+        let mut free = begin;
+
+        for (index, letter) in piece.letters.iter().enumerate() {
+            // The underline ends with the last word of a row, not with the space after it.
+            let next_row = piece.letters.get(index + 1).map(|next| next.place.row);
+            if letter.letter == ' ' && next_row != Some(letter.place.row) {
+                continue;
+            }
+
+            if letter.is_known(self.now) {
+                self.put_known(letter);
+            } else if is_revealing {
+                let cell = cell_of(letter);
+                let (place, visible) = letter.standing(self.now);
+                let ink = Ink {
+                    color: GREY,
+                    opacity: (end - cell).clamp(0.0, 1.0) * visible,
+                };
+                self.put(unknown.letter(index), place, ink, 0.0);
+            }
+
+            if is_revealing || index < first_unknown {
+                free = cell_of(letter) + 1.0;
+            }
+        }
+
+        if !piece.has_unknown_letters(self.now) {
+            return;
+        }
+
+        // Before its turn, a piece with a text still looks as if it had none.
+        let first = if is_revealing {
+            piece.letters.len()
+        } else {
+            first_unknown
+        };
+        self.put_unknown(unknown, first, (free, end), 1.0);
+    }
+
+    fn put_leaving(&mut self) {
+        for gone in &self.line.leaving {
+            let ink = Ink {
+                color: WHITE,
+                opacity: 1.0 - passed(self.now, gone.since, LEAVING_MS),
+            };
+            self.put(gone.letter, gone.place, ink, 0.0);
+        }
+    }
+}
+
+fn draw_status(view: &View, now: u64) -> Option<ShownStatus> {
+    let (before, begins, present) = view.status_at(now);
+
+    // The line before goes first, then the present one comes.
+    let is_going = begins > 0 && now < begins + STATUS_FADES_MS && before.is_some();
+    let (status, opacity) = if is_going {
+        (before?, 1.0 - passed(now, begins, STATUS_FADES_MS))
+    } else {
+        let comes = begins + before.map_or(0, |_| STATUS_FADES_MS);
+        (present?, passed(now, comes, STATUS_FADES_MS))
+    };
+    let time_left = status.closes.map(|(begins, ends)| {
+        let lasts = ends.saturating_sub(begins).max(1);
+        1.0 - passed(now, begins, lasts)
+    });
+
+    Some(ShownStatus {
+        line: status.clone(),
+        opacity,
+        time_left,
+    })
+}
+
+fn draw_sound(view: &View, now: u64) -> Option<ShownSound> {
+    let sound = view.sound.filter(|sound| now < sound.until)?;
+    let comes = passed(now, sound.since, STATUS_FADES_MS);
+    let goes = passed(now, sound.until - STATUS_FADES_MS, STATUS_FADES_MS);
+
+    Some(ShownSound {
+        name: sound.name,
+        opacity: comes.min(1.0 - goes),
+    })
+}
+
+/// Draws one moment. The same input always gives the same picture. `seed` chooses the letters
+/// of speech that is not recognised yet.
+pub fn frame(view: &View, now_ms: u64, seed: u64) -> Frame {
+    let mut drawing = Drawing {
+        line: &view.line,
+        now: now_ms,
+        top: view.line.top.at(now_ms),
+        opacity: view.text_opacity.at(now_ms),
+        glyphs: Vec::new(),
+    };
+
+    if drawing.opacity > 0.0 {
+        drawing.put_leaving();
+        for (piece, begin) in view.line.pieces_with_begin(now_ms) {
+            drawing.put_piece(piece, begin, seed);
+        }
+    }
+
+    Frame {
+        panel: Panel {
+            columns: view.columns.at(now_ms),
+            rows: view.line.rows.at(now_ms) * view.text_room.at(now_ms),
+            opacity: view.opacity.at(now_ms),
+        },
+        glyphs: drawing.glyphs,
+        status: draw_status(view, now_ms),
+        sound: draw_sound(view, now_ms),
+    }
+}
