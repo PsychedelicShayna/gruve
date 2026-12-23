@@ -6,9 +6,8 @@
 
 set -euo pipefail
 
-data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
-kokoro_dir="${BNUUY_KOKORO_ROOT:-$data_home/kokoros}"
-# The daemon looks for Phonon here and does not read XDG_DATA_HOME.
+# The service looks in these folders and does not read XDG_DATA_HOME.
+kokoro_dir="${BNUUY_KOKORO_ROOT:-$HOME/.local/share/kokoros}"
 phonon_dir="$HOME/.local/share/bnuuy-tts/phonon-31m-en"
 
 kokoro_url="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
