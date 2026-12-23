@@ -43,7 +43,7 @@ class AudioKeys(private val host: String, private val port: Int, private val tok
 
     fun start() {
         val first = renew()
-        worker = Thread({
+        val thread = Thread({
             try {
                 renewAudio(first, { closed }, renew = ::renew)
             } catch (e: Exception) {
@@ -52,7 +52,12 @@ class AudioKeys(private val host: String, private val port: Int, private val tok
                     current = null
                 }
             }
-        }, "voiceportal-audio-keys").also { it.start() }
+        }, "voiceportal-audio-keys")
+        synchronized(this) {
+            if (closed) return
+            worker = thread
+            thread.start()
+        }
     }
 
     @Synchronized fun close() {
