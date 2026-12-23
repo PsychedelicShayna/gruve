@@ -182,6 +182,16 @@ fn brings_into_view(edit: &Value) -> bool {
     matches!(edit["op"].as_str(), Some("open" | "show"))
 }
 
+/// What a viewport hears if a batch does nothing but say from where a scene is seen or that it turns. The scene may be set
+/// to that already and only a person has moved it since, and then nothing else would tell. Among other edits it says
+/// nothing new, and the scene stays as the person left it.
+fn aimed(edits: &[Value]) -> Option<Value> {
+    let [edit] = edits else { return None };
+    let side = edit.get("view").is_some();
+    let asks = edit["op"] == "open" && (side || edit["turn"] == "yes");
+    asks.then(|| json!({"type": "aim", "surface": edit["surface"], "side": side}))
+}
+
 fn mood_message(mood: &str) -> Arc<str> {
     json!({"type": "mood", "mood": mood}).to_string().into()
 }
@@ -363,6 +373,9 @@ impl Hub {
                 }
                 let stays = written.call <= state.turned && written.edits.iter().any(brings_into_view);
                 let mut report = self.apply(&mut state, applied);
+                if let Some(aim) = aimed(&written.edits) {
+                    let _ = self.viewports.send(aim.to_string().into());
+                }
                 let picture = state.draft.as_ref().map_or(&state.stage, |(_, stage)| stage);
                 if stays && state.chosen.iter().all(|id| picture.surface(id).is_some()) {
                     report +=
@@ -1188,6 +1201,29 @@ mod tests {
         let _two = Hub::open(Some(folder.join("a.v2"))).unwrap();
         assert_eq!(std::fs::read_to_string(folder.join("a.v1.lock")).unwrap(), "precious");
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn asking_again_for_what_a_scene_is_set_to_reaches_the_viewports() {
+        let hub = Hub::open(None).unwrap();
+        let scene = |edit: Value| {
+            let mut all = json!({"op": "open", "surface": "s"});
+            all.as_object_mut().unwrap().extend(edit.as_object().unwrap().clone());
+            all
+        };
+        hub.edit(&[scene(json!({"module": "space", "turn": "yes", "view": "front"}))]).unwrap();
+        let mut later = hub.watch().1;
+        let mut heard = |edits: &[Value]| {
+            hub.paint(&written(hub.begin(), edits), vec![]).unwrap();
+            let messages = std::iter::from_fn(|| later.try_recv().ok());
+            messages.map(|message| serde_json::from_str::<Value>(&message).unwrap()).find(|m| m["type"] == "aim")
+        };
+        let aim = |side: bool| Some(json!({"type": "aim", "surface": "s", "side": side}));
+        assert_eq!(heard(&[scene(json!({"turn": "yes"}))]), aim(false));
+        assert_eq!(heard(&[scene(json!({"turn": "yes", "view": "front"}))]), aim(true));
+        // This is about something else, and must not take away what the person has turned to.
+        assert_eq!(heard(&[scene(json!({"title": "House"}))]), None);
+        assert_eq!(heard(&[scene(json!({"turn": "yes"})), json!({"op": "open", "surface": "s", "title": "A"})]), None);
     }
 
     #[test]

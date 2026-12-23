@@ -228,6 +228,18 @@ test('asked to turn, a scene that was turned by hand begins to', () => {
   expect(view.free).toBe(true);
 });
 
+test('asked again for what it is set to, a scene that was turned by hand does it', () => {
+  const view = show([['a', solid('box', [0, 0, 0], [4, 1, 1])]]);
+  view.space.turn = true;
+  view.pan(100, 0);
+  const { yaw } = view.aim;
+  view.aimed({ side: false });
+  expect([view.free, view.turning, view.aim.yaw]).toEqual([false, true, yaw]);
+  view.pan(100, 0);
+  view.aimed({ side: true });
+  expect([view.free, view.turning, view.aim.yaw]).toEqual([false, false, view.space.view[0]]);
+});
+
 test('glass inside other glass is layered by what it is, not by the box around it', () => {
   const glass = { fill: 'sky/30' };
   const view = show([['outer', solid('ball', [0, 0, 0], 4, glass)], ['inner', solid('cylinder', [0, 0, 0], [3.6, 1, 3.6], glass)]]);

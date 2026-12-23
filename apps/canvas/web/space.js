@@ -377,6 +377,12 @@ export class SpaceView extends View {
     super.update({ ...scene, nodes }, now, live);
   }
 
+  /** The assistant was asked for the side it is set to, or to go on turning. A person may have moved it since it was set. */
+  aimed({ side }) {
+    this.turning = !side;
+    this.fit();
+  }
+
   /** Brings everything into view, from where the scene wants to be seen or from where it has turned to. */
   fit() {
     this.free = false;
