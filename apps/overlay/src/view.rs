@@ -441,7 +441,10 @@ impl View {
 
         match self.ear {
             EarState::Knocked => {
-                let text = format!("waiting for you: {note}");
+                let text = match note {
+                    "" => "waiting for you".to_owned(),
+                    note => format!("waiting for you: {note}"),
+                };
                 Some(StatusLine::new(Tone::Waiting, text))
             }
             EarState::OpenLong => {

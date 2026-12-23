@@ -60,6 +60,7 @@ fn it_says_whose_turn_it_is() {
     assert_status(&[HELD, long], "your turn Nine letters.");
     assert_status(&[short], "anything else?");
     assert_status(&[HELD, knocked], "waiting for you: Nine letters.");
+    assert_status(&[knocked], "waiting for you");
 }
 
 #[test]
