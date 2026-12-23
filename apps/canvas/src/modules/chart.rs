@@ -22,6 +22,8 @@ const LEADING: f32 = 1.35;
 /// The plot of an upright chart, in canvas units. A chart with few bars is narrower.
 const WIDE: f32 = 1100.0;
 const HIGH: f32 = 440.0;
+/// How far below a dip of a line its value is written.
+const BELOW: f32 = 14.0;
 /// The longest bar of a lying chart.
 const LONG: f32 = 760.0;
 /// Up to this many values are written out. Beyond that, a scale with grid lines is easier to read.
@@ -547,6 +549,13 @@ impl<'a> Plot<'a> {
         // What is written under a bar that goes down has its place first.
         let down = self.written && self.series.iter().any(|s| s.is_bar() && s.values.iter().any(|(_, v)| *v < 0.0));
         let top = self.height + 14.0 + if down && !self.stacked { VALUE.size * LEADING } else { 0.0 };
+        // And so has what is written under a dip.
+        let dips = self.series.iter().filter(|s| !s.is_bar()).flat_map(|series| {
+            let (course, labels) = (self.course(series), self.known(series).map(|(label, _)| label));
+            let written = labels.enumerate().filter(|(i, l)| self.is_written(series, l) && dips(&course, *i));
+            written.map(|(i, _)| course[i][1] + BELOW + VALUE.size * LEADING + 4.0).collect::<Vec<_>>()
+        });
+        let top = dips.fold(top, f32::max);
         let mut free_from = f32::MIN;
         let mut nodes = Vec::new();
         for (i, label) in self.labels.iter().enumerate() {
@@ -625,6 +634,16 @@ impl<'a> Plot<'a> {
         known.map(|(i, v)| self.at(self.along(i), self.reach(v))).collect()
     }
 
+    /// The labels that a series has values for, with those values.
+    fn known(&self, series: &Series) -> impl Iterator<Item = (&'a str, f64)> {
+        self.labels.iter().zip(&series.row).filter_map(|(label, value)| Some((*label, (*value)?)))
+    }
+
+    /// Whether the value of a line is written at this label.
+    fn is_written(&self, series: &Series, label: &str) -> bool {
+        self.written || series.stands_out(label)
+    }
+
     /// What is under the lines of areas, behind the bars.
     fn areas(&self) -> Vec<Node> {
         let base = self.at(0.0, self.reach(self.low.max(0.0)))[1];
@@ -664,9 +683,8 @@ impl<'a> Plot<'a> {
         let high = VALUE.size * LEADING;
         let mut nodes = Vec::new();
         for series in self.series.iter().filter(|s| !s.is_bar()) {
-            let known: Vec<_> = self.labels.iter().zip(&series.row).filter_map(|(l, v)| Some((*l, (*v)?))).collect();
             let course = self.course(series);
-            for (i, ((label, value), at)) in known.into_iter().zip(&course).enumerate() {
+            for (i, ((label, value), at)) in self.known(series).zip(&course).enumerate() {
                 let chosen = series.stands_out(label);
                 let mut shapes = Vec::new();
                 if course.len() <= FEW || chosen {
@@ -680,11 +698,9 @@ impl<'a> Plot<'a> {
                         lift: false,
                     });
                 }
-                if self.written || chosen {
+                if self.is_written(series, label) {
                     // Below a dip and above everything else, where the line does not run.
-                    let dip = [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|n| course.get(n));
-                    let dip = course.len() > 1 && dip.clone().all(|n| n[1] < at[1] - 1.0);
-                    let top = if dip { 14.0 } else { -high - 12.0 };
+                    let top = if dips(&course, i) { BELOW } else { -high - 12.0 };
                     let written = self.write(value);
                     let text = Shape::text([0.0, top], vec![written], VALUE, LEADING, "ink").centered();
                     shapes.push(text.with_halo("canvas"));
@@ -752,10 +768,12 @@ impl<'a> Plot<'a> {
             if self.lying {
                 let text = text::clip(note.text("text"), NOTE, 420.0);
                 let wide = text::width(&text, NOTE);
-                let at = [
-                    end[0] + 10.0 + if self.stacked { 0.0 } else { text::width(&self.write(most), VALUE) + 16.0 },
-                    end[1],
-                ];
+                let first =
+                    end[0] + 10.0 + if self.stacked { 0.0 } else { text::width(&self.write(most), VALUE) + 16.0 };
+                // Another note about the same label stands behind the earlier ones.
+                let row = placed.iter().filter(|r| r.y == end[1]);
+                let at = [row.map(|r| r.right() + 28.0).fold(first, f32::max), end[1]];
+                placed.push(Rect::new(at[0], at[1], wide, high));
                 let text = Shape::text([0.0, -high / 2.0], vec![text], NOTE, LEADING, color);
                 nodes.push(whole(note, at, Rect::new(0.0, -high / 2.0, wide, high), Enter::Fade, vec![text]));
                 continue;
@@ -824,6 +842,12 @@ fn nothing_yet(surface: &Surface) -> Vec<Node> {
     rows.collect()
 }
 
+/// Whether a line comes down to this point from both sides.
+fn dips(course: &[[f32; 2]], i: usize) -> bool {
+    let mut beside = [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|n| course.get(n));
+    course.len() > 1 && beside.all(|n| n[1] < course[i][1] - 1.0)
+}
+
 /// Donuts side by side, each with a list of its slices.
 fn donuts(surface: &Surface) -> Vec<Node> {
     let unit = surface.options.get("unit").and_then(|v| v.as_str()).unwrap_or_default();
@@ -880,13 +904,15 @@ fn donuts(surface: &Surface) -> Vec<Node> {
             let area = Rect::new(x, y - high / 2.0, end - x, high);
             nodes.push(part(thing, label, center, area, Enter::Draw, shapes));
             right = right.max(end);
+            let mut beside = end + 36.0;
             for note in notes.iter().filter(|n| n.text("on") == *label) {
                 let lines = text::clip(note.text("text"), NOTE, 320.0);
                 let color = ink(if note.text("color").is_empty() { "ink" } else { note.text("color") });
                 let area = Rect::new(0.0, -high / 2.0, text::width(&lines, NOTE), high);
                 let text = Shape::text([0.0, -high / 2.0], vec![lines], NOTE, LEADING, color);
-                let at = [center[0] + end + 28.0, y];
-                right = right.max(end + 28.0 + area.w);
+                let at = [center[0] + beside, y];
+                right = right.max(beside + area.w);
+                beside += area.w + 36.0;
                 let mut node = whole(note, at, area, Enter::Fade, vec![text]);
                 // Two donuts can have the label, and then the note stands beside both.
                 if nodes.iter().any(|n| n.key == node.key) {
@@ -1411,6 +1437,32 @@ mod tests {
         assert!(stage.apply(&[json!({"op": "set", "id": "sold", "values": {"0": null, "one more": 1}})]).is_ok());
         let error = stage.apply(&[json!({"kind": "goal", "value": 1e16})]).unwrap_err();
         assert!(error.contains("between -1e15 and 1e15"), "{error}");
+    }
+
+    #[test]
+    fn a_value_under_a_dip_keeps_clear_of_the_labels() {
+        let mut line = sold(json!({"January": 12, "February": 0, "March": 20}));
+        line["as"] = json!("line");
+        let stage = chart(json!({}), vec![line]);
+        let low = node(&stage, "sold February");
+        let Some(Shape::Text { at, .. }) = low.shapes.last() else { panic!("no value") };
+        assert!(low.at[1] + at[1] + VALUE.size * LEADING <= node(&stage, " label February").at[1]);
+    }
+
+    #[test]
+    fn two_notes_about_one_label_stand_beside_each_other() {
+        let long = |name: &str| format!("{name} of the year after the next one");
+        for (look, name) in [("donut", String::from("March")), ("bar", long("March"))] {
+            let mut sold = sold(json!({&name: 3, long("April"): 4, long("May"): 5}));
+            sold["as"] = json!(look);
+            let note = |id: &str| json!({"kind": "note", "id": id, "on": name, "text": "a remark"});
+            let stage = chart(json!({}), vec![sold, note("a"), note("b")]);
+            let [a, b] = ["a", "b"].map(|id| {
+                let node = node(&stage, id);
+                Rect { x: node.area.x + node.at[0], y: node.area.y + node.at[1], ..node.area }
+            });
+            assert!(!a.overlaps(&b), "{look}: {a:?} {b:?}");
+        }
     }
 
     #[test]
