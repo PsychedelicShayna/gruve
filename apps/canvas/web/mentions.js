@@ -15,6 +15,8 @@ const PEOPLE = new Set('i we you he she it they this that the a'.split(' '));
 
 /** One number or word. A comma between digits is part of a number only if thousands follow it: "1,200", but "1,2 and 3". */
 const WORD = /#?(?:\d{1,3}(?:,\d{3})+(?!,?\d)(?:\.\d+)?|\d+(?:\.\d+)*|[\p{L}\p{N}]+(?:['’]\p{L}+)?)/gu;
+/** The end of a text that can be the beginning of such a number. */
+const LARGE_PART = /(?<![\p{L}\p{N}.,])\d{1,3}(?:,\d{3})*,\d{1,2}$/u;
 /** Between two words, this begins something new. */
 const STOP = /[.!?…:;\n]/;
 
@@ -85,6 +87,9 @@ function find(text, things, whole, owners) {
   const said = words(text), found = [];
   // Without anything after it, the last word may not be whole yet.
   const partial = said.length > 0 && said.at(-1).to === text.length ? said.length - 1 : -1;
+  // A large number that is only half there, such as "1,2" of "1,200", looks like two, but can still become one word.
+  const half = text.match(LARGE_PART), first = half ? said.findIndex(({ from }) => from === half.index) : -1;
+  const ahead = first < 0 ? said : [...said.slice(0, first), { ...said[first], word: half[0], as: half[0], to: text.length }];
   const starts = at => at === 0 || /[.!?…:\n]/.test(text.slice(said[at - 1].to, said[at].from));
   const quoted = (at, end) => /["'“„‘«*`]$/.test(text.slice(0, said[at].from)) && /^["'”“’»*`]/.test(text.slice(said[end - 1].to));
   const add = (all, at, end, open = false) => all.forEach(i => {
@@ -130,8 +135,8 @@ function find(text, things, whole, owners) {
     // A longer name may be on its way, also in the middle of a word.
     const after = text.slice(said.at(-1).to);
     const longer = names.some(({ name }) => {
-      const rest = said.slice(at), last = rest.length - 1, next = name[last + 1];
-      if (last >= name.length) return false;
+      const rest = ahead.slice(at), last = rest.length - 1, next = name[last + 1];
+      if (last < 0 || last >= name.length) return false;
       // "Release 1." can become "Release 1.5", and "St." can become "St. Louis", but "Tea." is no "Tea Time".
       const grows = after === '' ? rest[last].word === name[last].word || becomes(rest[last].as, name[last]) : bared(name[last].as).startsWith(bared(rest[last].as + after));
       const goes = next && rest[last].word === name[last].word && (!STOP.test(after) || STOP.test(next.gap));
