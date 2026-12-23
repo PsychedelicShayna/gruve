@@ -175,7 +175,7 @@ fn handle(app: &App, text: &str, held: &mut Option<(String, String)>) -> Result<
         }
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or_else(|| "Nothing to undo.".into()),
         FromViewport::Redo => app.hub.step(false).then_some(()).ok_or_else(|| "Nothing to redo.".into()),
-        FromViewport::Show { surfaces } => app.hub.edit(&[json!({"op": "show", "surfaces": surfaces})]).map(drop),
+        FromViewport::Show { surfaces } => app.hub.show(&surfaces),
     }
 }
 

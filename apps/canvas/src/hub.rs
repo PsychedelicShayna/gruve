@@ -104,11 +104,22 @@ impl Hub {
         Ok(saved.map_or_else(|problem| format!("{done} {problem}"), |()| done.clone()))
     }
 
+    /// Puts surfaces in view. Looking around is not a change, so it leaves undo and redo alone.
+    pub fn show(&self, surfaces: &[String]) -> Result<(), String> {
+        let mut state = self.state();
+        state.stage = state.stage.apply(&[json!({"op": "show", "surfaces": surfaces})])?.stage;
+        let _ = self.publish(&state);
+        Ok(())
+    }
+
     /// Applies what a person did with a pointer. While `live`, later steps replace earlier ones in the same undo step.
     pub fn gesture(&self, surface: &str, id: &str, gesture: Gesture, live: bool) -> Result<(), String> {
         let mut state = self.state();
         let target = state.stage.surface(surface).ok_or("that surface is gone")?;
         let mut edits = target.module().gesture(target, id, gesture);
+        if edits.is_empty() {
+            return Ok(());
+        }
         for edit in &mut edits {
             edit["surface"] = json!(surface);
         }
@@ -241,6 +252,18 @@ mod tests {
         assert!(hub.step(true));
         assert!(!hub.step(true));
         assert!(hub.stage().surfaces.is_empty());
+    }
+
+    #[test]
+    fn looking_at_another_surface_keeps_what_can_be_redone() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        hub.step(true);
+        hub.show(&["s".into()]).unwrap();
+        assert_eq!(hub.stage().shown, ["s"]);
+        assert!(hub.step(false));
+        assert!(hub.stage().surface("t").unwrap().thing("b").is_some());
     }
 
     #[test]
