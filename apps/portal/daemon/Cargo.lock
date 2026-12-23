@@ -440,6 +440,7 @@ version = "0.1.0"
 dependencies = [
  "rcgen",
  "regex",
+ "ring",
  "rustix 1.1.6",
  "rustls",
  "serde",
@@ -447,6 +448,7 @@ dependencies = [
  "sha2",
  "subtle",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
