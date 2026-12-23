@@ -70,7 +70,7 @@ func TestPairInvitationAndPrivateImage(t *testing.T) {
 	defer output.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := pairCommand(ctx, o.cfg, server, "127.0.0.1", 0, output); !errors.Is(err, context.Canceled) {
+	if err := pairCommand(ctx, o.cfg, server, "127.0.0.1", 0, "", output); !errors.Is(err, context.Canceled) {
 		t.Fatal("ignored cancellation")
 	}
 	files, err := filepath.Glob(filepath.Join(dir, "voiceportal-*.png"))

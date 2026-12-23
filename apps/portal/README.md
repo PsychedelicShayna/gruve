@@ -69,6 +69,59 @@ again for a fresh invitation. If an older phone has no scanner, manual
 setup remains available. See [the pairing protocol](PAIRING.md) for the
 exchange and receipt rules.
 
+### Give each phone its own access
+
+With no `phones_file`, pairing still hands out the existing shared credentials.
+Anyone who already knows them can keep using them until you retire them.
+To remove individual phones, upgrade **all** source services and the pairing
+command together. Leave the current tokens in the configuration for migration.
+
+1. As the service user, initialize a registry once. The command creates the
+   private directory if needed and refuses to overwrite an existing file.
+
+   ```sh
+   ./out/voiceportald -init-phones "$HOME/.config/voiceportald/phones.json"
+   ```
+
+2. Set `phones_file` to that same **absolute path** in the base and every
+   source config. Expand `$HOME` yourself. Only share a registry among
+   services intended to accept the same phones. Validate each configuration
+   with `-config PATH -check-config`, then restart the upgraded services once
+   when you can interrupt audio. A source running the old code still accepts
+   shared credentials and cannot honor removal.
+3. Pair each phone again. The optional name is local to the computer. Match
+   the ID printed after pairing to the JSON list. Use the real ID in place
+   of the example below. To change a name or revoke a phone, run the
+   corresponding command.
+
+   ```sh
+   ./out/voiceportald -pair -pair-name "Desk phone"
+   ./out/voiceportald -list-phones
+   ./out/voiceportald -name-phone 0123456789abcdef "Travel phone"
+   ./out/voiceportald -remove-phone 0123456789abcdef
+   ```
+
+4. After checking audio and input on the phones you want to keep, run
+   `./out/voiceportald -retire-shared`. This disables **all** shared
+   credentials on services using the registry, including active sessions.
+   At least one registered phone is required. There is no undo command.
+   You can still pair new phones from the computer.
+
+Each scan creates a new entry, even if the same device scans again.
+Remove stale entries, including any unconfirmed delivery. The list shows
+whether the phone received an input credential. The usual input address
+and allow-list checks still apply.
+
+The registry holds names and credential verifiers. Keep it private, owned by
+the service user and mode 0600. Keep its directory writable only by that user.
+Use the commands to edit it. Services watch for replacements and also recheck
+every 250 ms. Removal drops audio grants and shuts down active input, including
+held-button cleanup. Events already delivered to the desktop cannot be undone.
+If a configured file becomes unreadable, services drop access until it is
+restored. Restoring stale files can restore revoked access. Removing the
+configuration key or rolling back to an old binary can enable shared access
+again.
+
 ### Configuration
 
 `~/.config/voiceportald/config`, `key=value`. Networking requires `token`,
@@ -77,6 +130,7 @@ exchange and receipt rules.
 | key            | default                     | meaning                                             |
 |----------------|-----------------------------|-----------------------------------------------------|
 | `listen`       | `:47225`                    | encrypted UDP audio and TLS control bind; restrict interfaces/firewall as appropriate |
+| `phones_file`  | *(unset)*                   | absolute path to the shared private phone registry |
 | `token`        | *(required)*                | audio-key/health/clipboard token, 1–32 UTF-8 bytes, transmitted only inside TLS |
 | `tls_cert`     | *(required)*                | PEM server certificate, shared by all five source instances |
 | `tls_key`      | *(required)*                | PEM private key, regular owner-only file; generated as mode 0600 |

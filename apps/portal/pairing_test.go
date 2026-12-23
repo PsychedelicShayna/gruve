@@ -257,3 +257,43 @@ func TestPairRefusesAmbiguousCredentials(t *testing.T) {
 		t.Fatal("reused input token")
 	}
 }
+
+func TestPairManagedPhone(t *testing.T) {
+	cfg := testPhoneConfig(t)
+	cfg.Input = true
+	cfg.InputToken = fixtureInputToken
+	cfg.InputListen = []string{"127.0.0.1:49501"}
+	cfg.InputAllow = []string{"127.0.0.1"}
+	for _, input := range []bool{true, false} {
+		if !input {
+			cfg.InputAllow = []string{"192.0.2.1"}
+		}
+		o := testPairOffer(t, cfg)
+		o.name = "Blue"
+		reply, result := roundTripPair(t, o, pairRequest(o), "VPA1")
+		if reply.Status != "ok" || reply.Token == o.cfg.Token || !strings.HasPrefix(reply.Token, "vp1_") || o.phoneID != phoneHash("id", reply.Token)[:16] {
+			t.Fatal("pairing did not issue an individual credential")
+		}
+		b, err := readPhones(cfg.PhonesFile)
+		if err != nil || len(b.Phones) == 0 {
+			t.Fatal("no registered phone")
+		}
+		p := b.Phones[len(b.Phones)-1]
+		if p.ID != o.phoneID || p.Name != o.name || p.Audio != phoneHash("audio", reply.Token) {
+			t.Fatal("wrong record")
+		}
+		if input {
+			if result != pairMicInput || reply.InputToken == cfg.InputToken || p.Input != phoneHash("input", reply.InputToken) {
+				t.Fatal("missing individual input grant")
+			}
+		} else if result != pairMic || reply.InputToken != "" || p.Input != "" {
+			t.Fatal("issued input outside allow-list")
+		}
+	}
+	o := testPairOffer(t, cfg)
+	o.cfg.PhonesFile += ".missing"
+	reply, result := roundTripPair(t, o, pairRequest(o), "")
+	if reply.Status != "invalid" || result != pairStoreFailed || o.phoneID != "" {
+		t.Fatal("registry failure fell back to shared credentials")
+	}
+}

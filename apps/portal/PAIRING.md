@@ -47,3 +47,20 @@ The first redemption, 90 seconds elapsed or five incorrect full requests
 end the offer across **all** addresses. A phone that claims the offer just
 before expiry still gets the full receipt window. A closed listener may yield a
 connection error instead of a rejection. Generate a fresh invitation to retry.
+
+## Individual credentials
+
+A configured phone registry changes credential issuance only. The QR and the
+reply fields stay the same. A successful claim records the phone before the
+reply is sent. A storage failure rejects the claim. A lost receipt leaves the
+entry in place because the phone may already have saved its credentials.
+
+The generated audio token is the ASCII prefix `vp1_` followed by 21 random
+bytes encoded as 28 unpadded Base64URL characters. When issued, the input
+token is a separate 16 random bytes encoded as 32 lowercase hex characters.
+Both fit the existing 32-byte authentication fields exactly.
+
+To match a managed pairing on screen, take the first 16 lowercase hexadecimal
+characters of SHA-256 over the ASCII string `voiceportal-phone-id-v1:`
+followed immediately by the complete generated audio token. Use the ID for
+display only. Never derive or display an ID for manually entered credentials.

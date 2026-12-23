@@ -83,7 +83,14 @@ func savePairPNG(code *qr.Code) (string, error) {
 	return f.Name(), nil
 }
 
-func pairCommand(ctx context.Context, cfg *config, server *tls.Config, explicit string, port int, out *os.File) (err error) {
+func pairCommand(ctx context.Context, cfg *config, server *tls.Config, explicit string, port int, name string, out *os.File) (err error) {
+	if cfg.PhonesFile != "" {
+		if _, err := readPhones(cfg.PhonesFile); err != nil {
+			return err
+		}
+	} else if name != "" {
+		return errNoPhones
+	}
 	var local []netip.Addr
 	if explicit == "" {
 		local, err = localPairAddresses()
@@ -95,6 +102,7 @@ func pairCommand(ctx context.Context, cfg *config, server *tls.Config, explicit 
 	if err != nil {
 		return err
 	}
+	o.name = name
 	hosts, err := o.hosts(explicit, local)
 	if err != nil {
 		return err
@@ -128,6 +136,9 @@ func pairCommand(ctx context.Context, cfg *config, server *tls.Config, explicit 
 	if cfg.Input {
 		access += ", input on allowed routes"
 	}
+	if cfg.PhonesFile == "" {
+		access += " (shared credentials, no individual removal)"
+	}
 	result, err := func() (pairResult, error) {
 		if pairTerminal(out) {
 			io.WriteString(out, "\x1b[?1049h\x1b[2J\x1b[H")
@@ -139,10 +150,15 @@ func pairCommand(ctx context.Context, cfg *config, server *tls.Config, explicit 
 		}
 		return o.serve(ctx, listeners)
 	}()
+	if o.phoneID != "" {
+		fmt.Fprintln(out, "Phone ID", o.phoneID)
+	}
 	if err != nil {
 		return err
 	}
 	switch result {
+	case pairStoreFailed:
+		return errors.New("could not register phone, check the registry and available space before retrying")
 	case pairLocked:
 		return errors.New("too many incorrect attempts, generate a fresh QR")
 	case pairUnconfirmed:
