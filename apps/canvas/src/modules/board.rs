@@ -96,9 +96,14 @@ impl Module for Board {
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
         for thing in &surface.things {
             for (field, id) in [("from", thing.text("from")), ("to", thing.text("to"))] {
-                if surface.thing(id).is_some_and(|t| t.kind == "link") {
+                if surface.thing(id).is_some_and(is_link) {
                     return Err(format!("`{field}` of link `{}` cannot be another link", thing.id));
                 }
+            }
+            let place = thing.props.get("at").and_then(Place::parse);
+            let beside = place.iter().flat_map(Place::neighbours).find(|id| surface.thing(id).is_some_and(is_link));
+            if let Some(id) = beside {
+                return Err(format!("`at` of `{}` cannot name link `{id}`; name one of the things it joins", thing.id));
             }
             if let Some(id) = thing.list("of").find(|id| surface.thing(id).is_some_and(|t| !is_box(t))) {
                 return Err(format!("group `{}` cannot hold `{id}`; groups hold cards, notes and headings", thing.id));
@@ -131,6 +136,10 @@ impl Module for Board {
         let bounds = Rect::around(areas.iter().map(|(_, r)| *r)).unwrap_or_default();
         Scene { bounds, dots: true, nodes }
     }
+}
+
+fn is_link(thing: &Thing) -> bool {
+    thing.kind == "link"
 }
 
 /// Whether a thing takes up room of its own.
@@ -250,7 +259,12 @@ fn settle_asked(surface: &mut Surface) {
             Some(Place::Point(point)) => point,
             Some(Place::Beside(id, direction)) => {
                 let across = if direction[0] == 0.0 { [1.0, 0.0] } else { [0.0, 1.0] };
-                slide(beside(around(&id), size, direction, GAP), across, &taken(surface, &thing.id)).center()
+                // Past the border of the neighbour's group first, or the way around it would lead to another side.
+                let holds = |t: &&Thing, id: &str| t.list("of").any(|member| member == id);
+                let groups = surface.things.iter().filter(|t| holds(t, &id) && !holds(t, &thing.id));
+                let borders: Vec<Rect> = groups.filter_map(|t| area(surface, t)).collect();
+                let start = slide(beside(around(&id), size, direction, GAP), direction, &borders);
+                slide(start, across, &taken(surface, &thing.id)).center()
             }
             Some(Place::Between(a, b)) => {
                 let ([ax, ay], [bx, by]) = (around(&a).center(), around(&b).center());
@@ -766,6 +780,27 @@ mod tests {
         let (b, c) = (rect(&stage, "b"), rect(&stage, "c"));
         assert!(c.y > b.bottom() && c.center()[0] == b.center()[0]);
         assert_apart(&stage);
+    }
+
+    #[test]
+    fn a_place_beside_a_member_of_a_group_is_on_the_side_that_was_asked_for() {
+        let stage = board(vec![card("a"), json!({"kind": "group", "id": "g", "title": "Group", "of": ["a"]})]);
+        let put = |at: &str| {
+            let note = json!({"kind": "note", "id": "n", "text": "n", "at": at});
+            rect(&stage.apply(&[note]).unwrap().stage, "n")
+        };
+        let (a, g) = (rect(&stage, "a").center(), rect(&stage, "g"));
+        let (below, right) = (put("below a"), put("right of a"));
+        assert!(below.y > g.bottom() && below.center()[0] == a[0]);
+        assert!(right.x > g.right() && right.center()[1] == a[1]);
+        assert!(put("above a").bottom() < g.y && put("left of a").right() < g.x);
+    }
+
+    #[test]
+    fn a_place_beside_a_link_is_refused() {
+        let stage = board(vec![card("a"), card("b"), link("a", "b")]);
+        let error = stage.apply(&[json!({"op": "set", "id": "a", "at": "below #3"})]).unwrap_err();
+        assert!(error.contains("cannot name link `a-b`"), "{error}");
     }
 
     #[test]
