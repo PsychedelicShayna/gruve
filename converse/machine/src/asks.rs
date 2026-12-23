@@ -40,14 +40,13 @@ impl Machine {
         }
 
         self.row("ask.open");
-        let current = self.turn.order.as_ref().map(|order| order.utt);
         let running = self
             .workers
             .iter()
             .find(|running| Some(running.id) == worker && running.is_running());
         let (is_wanted, order) = match worker {
             Some(_) => (running.is_some(), running.and_then(Worker::find_order)),
-            None => (current.is_some(), current),
+            None => (self.turn.order.is_some(), self.turn.find_certain_order()),
         };
         if !is_wanted {
             self.act(Effect::AnswerAsk { ask, allow: false });

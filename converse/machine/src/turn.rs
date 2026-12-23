@@ -110,6 +110,19 @@ impl Turn {
         })
     }
 
+    /// The order that work and questions of this moment surely belong to. While the newest order
+    /// waits for its own turn, they can just as well belong to the one before it.
+    pub(crate) fn find_certain_order(&self) -> Option<UttId> {
+        let newest = self.order.as_ref()?.utt;
+        let still_waits = self.prompts.iter().any(|prompted| {
+            prompted.order == Some(newest)
+                && prompted.accepted
+                && !prompted.is_taken_in
+                && !prompted.is_done
+        });
+        (!still_waits).then_some(newest)
+    }
+
     pub(crate) fn note_answered(&mut self) {
         for prompted in self.prompts.iter_mut().filter(|prompted| prompted.accepted) {
             prompted.is_answered = true;
@@ -203,7 +216,6 @@ impl Machine {
             if let Some(utterance) = self.utterances.find_open(utt) {
                 utterance.has_worked = false;
             }
-            self.take_jobs_from(utt);
         }
         if self.turn.began_with_current_order()
             && let Some(order) = &mut self.turn.order

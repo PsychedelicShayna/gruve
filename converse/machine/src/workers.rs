@@ -117,7 +117,10 @@ impl Machine {
             ));
         }
 
-        let seq = self.seq;
+        let job = Job {
+            seq: self.seq,
+            order: self.turn.find_certain_order(),
+        };
         let task = task.to_owned();
         let steps = steps.to_vec();
 
@@ -125,10 +128,7 @@ impl Machine {
             let Some(known) = self.find_worker(id) else {
                 return Err(format!("There is no worker {}.", worker_name(id)));
             };
-            known.jobs.push(Job {
-                seq,
-                order: Some(order),
-            });
+            known.jobs.push(job);
             self.act(Effect::TellWorker {
                 worker: id,
                 task,
@@ -148,10 +148,7 @@ impl Machine {
             id,
             kind,
             line: String::new(),
-            jobs: vec![Job {
-                seq,
-                order: Some(order),
-            }],
+            jobs: vec![job],
             finished_ms: 0,
             is_from_before: false,
             aloud: None,
@@ -230,15 +227,6 @@ impl Machine {
             true,
         );
         true
-    }
-
-    /// The order only waited when this work was handed out, so it was another one's.
-    pub(crate) fn take_jobs_from(&mut self, order: UttId) {
-        for job in self.workers.iter_mut().flat_map(|worker| &mut worker.jobs) {
-            if job.order == Some(order) {
-                job.order = None;
-            }
-        }
     }
 
     /// From now on nobody can say that the order did nothing.
