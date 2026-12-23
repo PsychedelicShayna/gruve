@@ -24,6 +24,40 @@ cargo run --release -- play streams/one-order.jsonl
 
 The panel appears at the top of the monitor where you are working. Clicks and keys go to the windows below, and the focus stays where it is. The program ends with the recording, at most three seconds after its last event.
 
+## Feed it from another program
+
+Any program can show speech with it. It writes [conversation events](../../core/events) as one JSON line each, when they happen, and nothing else of GRUVE has to run:
+
+```sh
+your-program | gruve-overlay play -
+```
+
+Six kinds of event are enough. In this example the text of a piece of speech comes and is corrected, a second piece fails, and the whole is delivered while a third one has just begun:
+
+```json
+{"v":1,"seq":1,"mono_ms":1000,"audio":0,"cause":null,"event":{"type":"dictation","active":true}}
+{"v":1,"seq":2,"mono_ms":1000,"audio":0,"cause":null,"event":{"type":"speech.start","seg":1,"sample":0}}
+{"v":1,"seq":3,"mono_ms":1100,"audio":0,"cause":null,"event":{"type":"speech.level","seg":1,"sample":1600,"prob":0.9}}
+{"v":1,"seq":4,"mono_ms":2000,"audio":0,"cause":null,"event":{"type":"speech.end","seg":1,"from":0,"to":16000}}
+{"v":1,"seq":5,"mono_ms":2700,"audio":0,"cause":null,"event":{"type":"text.segment","seg":1,"rev":1,"text":"Water the firms.","last":true,"witness":"clear"}}
+{"v":1,"seq":6,"mono_ms":3600,"audio":0,"cause":null,"event":{"type":"text.segment","seg":1,"rev":2,"text":"Water the ferns.","last":true,"witness":"clear"}}
+{"v":1,"seq":7,"mono_ms":4000,"audio":0,"cause":null,"event":{"type":"speech.start","seg":2,"sample":48000}}
+{"v":1,"seq":8,"mono_ms":4800,"audio":0,"cause":null,"event":{"type":"speech.end","seg":2,"from":48000,"to":60800}}
+{"v":1,"seq":9,"mono_ms":5500,"audio":0,"cause":null,"event":{"type":"text.failed","seg":2,"problem":"recognition"}}
+{"v":1,"seq":10,"mono_ms":6500,"audio":0,"cause":null,"event":{"type":"speech.start","seg":3,"sample":88000}}
+{"v":1,"seq":11,"mono_ms":7000,"audio":0,"cause":null,"event":{"type":"dictation","active":false}}
+```
+
+- `mono_ms` is the time in milliseconds on any steady clock. The first line sets it, so start the overlay before that line, or everything is shown late.
+- `speech.level` makes the grey letters grow. Send about ten a second while somebody speaks, and none after `speech.end`. Without levels, a piece may stay hidden until its text comes.
+- `sample`, `from` and `to` count samples of the recording. For dictation they may all be 0.
+- Pieces are numbered in the order of speech (`seg`). The numbers go on across dictations: while the overlay runs, none is used twice, or the second piece is not shown.
+- Texts may come in any order, also while a piece is still being spoken. `text` is always the whole text of the piece, and a higher `rev` replaces it.
+- After `text.failed`, the grey letters of the piece fade away. Words that were there already stay. Without any answer, the grey letters fade eight seconds after `speech.end`.
+- When the levels show at most 0.15 seconds of speech in a piece, it is taken for a click. It fades as soon as a later piece gets its text.
+- `"active":false` says that the text was delivered. Everything disappears soon after that, even if a piece is still open, and does not come back with the next dictation.
+- Write out every line at once, not in blocks. The program ends when its input ends.
+
 ## How it works
 
 `View` follows the events and plans what they change. `frame(view, now_ms, seed)` draws any moment of it, and gives the same picture for the same input. There is no clock and no window in either, so every moment can be tested. `View::next_change` tells when the picture changes next; until then there is nothing to do.
@@ -49,7 +83,7 @@ The program around it knows the time and the screen:
 
 It draws at most 60 times a second, sends only the pixels that changed, and sleeps while nothing moves. Whoever wants to show the pictures somewhere else than on X11 implements `Surface`.
 
-A live connection is read like a file, but nothing opens one yet. A recording begins at its first event; the clock of a live connection has to be the monotonic clock of the computer, so that a snapshot has a time too.
+A file and the input from another program are read the same way, and the first event sets the clock. A connection to the conversation machine does not exist yet. It begins with a snapshot, which has no time of its own, so its clock has to be the monotonic clock of the computer.
 
 ## Example streams
 
