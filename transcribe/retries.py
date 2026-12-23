@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import time
 
-from ..core.paths import state_home
+from ..core.paths import DICTATION, state_home
 
 # Providers share capped backoff and the operator's pause/resume flag.
 RETRY_BASE_DELAY = 2.0
@@ -15,7 +15,7 @@ RETRY_AFTER_MAX = 120
 
 
 def retry_paused_file() -> Path:
-    return state_home() / "bnuuy-stt/retry-paused"
+    return state_home() / DICTATION / "retry-paused"
 
 
 def retry_paused() -> bool:

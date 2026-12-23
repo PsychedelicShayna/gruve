@@ -9,12 +9,14 @@ from pathlib import Path
 import tempfile
 import time
 
+from ..paths import DICTATION, data_home
+
 # Decodes sign-ins that are already stored. Changing it makes them unreadable.
 _KEY = b"bnuuy-stt-obfuscation-v1"
 
 
 def auth_path() -> Path:
-    return Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "bnuuy-stt/auth.json"
+    return data_home() / DICTATION / "auth.json"
 
 
 @contextlib.contextmanager

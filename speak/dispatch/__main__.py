@@ -17,7 +17,7 @@ import warnings
 
 from .voice_card import choose_local_voice, validate_tweaks
 from ..cloud import xai
-from ...core.paths import python_path
+from ...core.paths import SPEECH, python_path, runtime_folder, state_home
 from ...core.process import installed
 
 PHONON = 'local:phonon-31m'
@@ -316,8 +316,8 @@ def _run():
         play_xai((folder / 'text').read_text(), voice, folder / 'playing')
         return
     parser = argparse.ArgumentParser(prog='gruve speak', description=__doc__)
-    parser.add_argument('--runtime', type=Path, default=Path(os.environ.get('XDG_RUNTIME_DIR', f'/tmp/bnuuy-voice-{os.getuid()}')) / 'bnuuy-voice')
-    parser.add_argument('--state', type=Path, default=Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'bnuuy-voice/selection.json')
+    parser.add_argument('--runtime', type=Path, default=runtime_folder(SPEECH))
+    parser.add_argument('--state', type=Path, default=state_home() / SPEECH / 'selection.json')
     parser.add_argument('--refresh', action='store_true', help='Explicitly refresh the xAI voice roster (network)')
     parser.add_argument('command', choices=['daemon', 'select', 'choose', 'toggle', 'stop', 'status', 'voices'])
     parser.add_argument('choice', nargs='?')

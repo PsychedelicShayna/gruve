@@ -4,11 +4,12 @@ from __future__ import annotations
 import base64
 import contextlib
 import os
-from pathlib import Path
 import secrets
 import stat
 import subprocess
 import sys
+
+from ..paths import DICTATION, config_home
 
 _PROVIDERS = ("assemblyai", "soniox", "elevenlabs", "openai", "openrouter", "neoproxy")
 _COMMAND = "python3 -m gruve.core.signin.keys"
@@ -26,8 +27,7 @@ def _token(raw: bytes) -> str:
 
 @contextlib.contextmanager
 def _directory(*, create: bool):
-    root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    path = root / "bnuuy-stt/keys"
+    path = config_home() / DICTATION / "keys"
     if create:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

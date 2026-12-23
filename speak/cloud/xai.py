@@ -28,6 +28,8 @@ import threading
 import time
 import warnings
 
+from ...core.paths import SPEECH, cache_home
+
 HOST = "api.x.ai"
 MAX_TEXT_LENGTH = 15_000
 MAX_AUDIO_BYTES = 128 * 1024 * 1024
@@ -112,7 +114,7 @@ def _voices(data: object) -> list[dict[str, str]]:
 
 
 def _cache_path() -> Path:
-    return Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "bnuuy-voice/xai-voices.json"
+    return cache_home() / SPEECH / "xai-voices.json"
 
 
 def _atomic_write(path: Path, raw: bytes) -> None:

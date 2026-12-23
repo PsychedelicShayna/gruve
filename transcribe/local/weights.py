@@ -12,6 +12,8 @@ import sys
 import tempfile
 from urllib.request import urlopen
 
+from ...core.paths import DICTATION, data_home
+
 
 _SHERPA_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
 _WHISPER = ("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1")
@@ -32,8 +34,7 @@ MODEL_KEYS = tuple(_SOURCES)
 
 
 def model_root() -> Path:
-    root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    return root / "bnuuy-stt/models"
+    return data_home() / DICTATION / "models"
 
 
 def filenames(key: str) -> tuple[str, ...]:

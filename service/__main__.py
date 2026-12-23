@@ -6,16 +6,16 @@ import sys
 from pathlib import Path
 from .pipeline import Home
 from ..core.control import request, subscribe
-from ..core.paths import python_path, state_home
+from ..core.paths import DICTATION, python_path, runtime_folder, state_home
 from ..core.settings import config_path, load_config
 
 
 def main():
     os.environ['PYTHONPATH'] = python_path()  # Engines and filters import this package too.
     parser = argparse.ArgumentParser(prog='gruve', epilog='`gruve speak` chooses voices and reads the selected text aloud; see `gruve speak --help`. Delivery is configured by the directory holding --config: presets/, input-methods/, and the active-preset / active-input-method symlinks.')
-    parser.add_argument('--runtime', type=Path, default=Path(os.environ.get('XDG_RUNTIME_DIR', f'/tmp/bnuuy-stt-{os.getuid()}'))/'bnuuy-stt')
+    parser.add_argument('--runtime', type=Path, default=runtime_folder(DICTATION))
     parser.add_argument('--config', type=Path, default=config_path())
-    parser.add_argument('--state', type=Path, default=state_home()/'bnuuy-stt/selection.json')
+    parser.add_argument('--state', type=Path, default=state_home()/DICTATION/'selection.json')
     sub = parser.add_subparsers(dest='command', required=True)
     for name in ('daemon', 'start', 'stop', 'toggle', 'status', 'subscribe'):
         sub.add_parser(name)

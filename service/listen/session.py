@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import routes as route_lib
-from ...core.paths import python_path
+from ...core.paths import listener_settings, listener_socket, python_path
 from ...core.process import installed, processor_time
 from ...hear.stuck import Watch
 
@@ -265,7 +265,7 @@ def start(config: dict[str, Any]) -> int:
     route_lib.ensure_active_route()
     route, preset = route_lib.read_active_route()
     daemon = table(config, "daemon")
-    socket_path = Path(str(daemon.get("socket") or route_lib.data_dir() / "eva-ears.sock"))
+    socket_path = Path(str(daemon.get("socket") or listener_socket()))
     route_log = Path(str(daemon.get("route_log_file") or route_lib.data_dir() / "route.log"))
     daemon_log = Path(str(daemon.get("log_file") or route_lib.data_dir() / "i3eva.log"))
     route_log.parent.mkdir(parents=True, exist_ok=True)
@@ -299,7 +299,7 @@ def start(config: dict[str, Any]) -> int:
     daemon_cmd = [
         binary,
         "--config",
-        str(daemon.get("config") or route_lib.data_dir() / "eva-ears.toml"),
+        str(daemon.get("config") or listener_settings()),
         "--source",
         str(daemon.get("source") or "mic"),
         "--output",
