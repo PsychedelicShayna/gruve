@@ -128,7 +128,6 @@ impl Machine {
         let mut news = Vec::new();
         if !self.turn.is_open() {
             news = self.take_unconfirmed_news();
-            news.append(&mut self.turn.quiet_news);
             news.append(&mut self.turn.unsent_news);
             self.turn.news_is_due = false;
         }
@@ -216,6 +215,14 @@ impl Machine {
         Some(self.turn.prompts.remove(place))
     }
 
+    /// It goes with the next prompt, or alone when the person says "try again".
+    fn keep_news(&mut self, news: Vec<News>) {
+        if !news.is_empty() {
+            self.turn.unsent_news.splice(0..0, news);
+            self.turn.news_failed_seq = self.seq;
+        }
+    }
+
     /// From now on, answers to the prompt that carried the order are stale. News that it carried
     /// may not have arrived.
     pub(crate) fn forget_prompt_of(&mut self, utt: UttId) {
@@ -227,7 +234,7 @@ impl Machine {
 
         for prompted in forgotten.into_iter().filter(|prompted| !prompted.accepted) {
             self.clear_timer(Timer::Accept(prompted.prompt));
-            self.turn.quiet_news.splice(0..0, prompted.news);
+            self.keep_news(prompted.news);
         }
     }
 
@@ -365,9 +372,7 @@ impl Machine {
 
         match failed.order {
             Some(utt) => {
-                if !failed.accepted {
-                    self.turn.quiet_news.splice(0..0, failed.news);
-                }
+                self.keep_news(failed.news);
                 // The person may have heard how it ended, and only the closing words were lost.
                 let why = match failed.has_worked || failed.is_answered {
                     true => KeptWhy::MayHaveRun(problem),
@@ -380,8 +385,7 @@ impl Machine {
             }
             None => {
                 self.row("T22");
-                self.turn.unsent_news.splice(0..0, failed.news);
-                self.turn.news_failed_seq = self.seq;
+                self.keep_news(failed.news);
             }
         }
     }
@@ -393,7 +397,7 @@ impl Machine {
         };
 
         self.clear_timer(Timer::Accept(prompted.prompt));
-        self.turn.quiet_news.splice(0..0, prompted.news);
+        self.keep_news(prompted.news);
         if !prompted.is_given_up {
             self.keep_failed(utt, "U26", KeptWhy::MaybeSent);
         }

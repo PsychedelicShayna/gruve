@@ -57,8 +57,6 @@ pub(crate) struct Turn {
     /// There is something in it that has not been tried yet.
     pub(crate) news_is_due: bool,
     pub(crate) news_failed_seq: u64,
-    /// News that travels with the next order and wakes nobody.
-    pub(crate) quiet_news: Vec<News>,
 
     /// Calls of this turn that have been handled.
     calls: Vec<CallId>,
@@ -107,7 +105,6 @@ impl Turn {
         {
             prompted.news.retain(|news| !is_over(news));
         }
-        self.quiet_news.retain(|news| !is_over(news));
         self.unsent_news.retain(|news| !is_over(news));
         self.news_is_due &= !self.unsent_news.is_empty();
     }
@@ -147,8 +144,8 @@ impl Machine {
     }
 
     fn withdraw_reminder(&mut self) {
-        // The assistant already has it. Its turn still comes, but nobody waits for that.
-        for prompted in self.turn.prompts.iter_mut().filter(|it| it.order.is_none()) {
+        // The assistant may have it already. Then its turn still comes, but nobody waits for that.
+        for prompted in &mut self.turn.prompts {
             prompted.news.retain(|news| *news != News::Unreported);
         }
         self.turn.withdraw_news(|news| *news == News::Unreported);
