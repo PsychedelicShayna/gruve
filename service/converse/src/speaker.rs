@@ -14,6 +14,9 @@ use tokio::time::{Instant, sleep, sleep_until};
 const CLOSE_AFTER: Duration = Duration::from_secs(60);
 /// How soon a lost speaker is noticed while a sound still has to be heard.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
+/// The longest time without the end of any sound while one has to be heard. A device needs a
+/// moment to wake up, and no sound lasts longer than two seconds.
+const STALL_LIMIT: Duration = Duration::from_secs(10);
 /// How much a tape records at a time.
 const TAPE_STEP: Duration = Duration::from_millis(20);
 
@@ -58,7 +61,10 @@ pub struct Speaker {
     heard: UnboundedReceiver<HeardCue>,
     /// Sounds that have to be heard, each with the event that asked for it.
     awaited: Vec<(Cue, u64)>,
-    lost: VecDeque<(Cue, u64)>,
+    /// When the first of these was asked for, or the last sound ended.
+    moved_on: Instant,
+    /// Known, and not told yet.
+    outcomes: VecDeque<Outcome>,
 }
 
 /// These are true for a moment only, and the sound crate leaves them out when they are late.
@@ -100,7 +106,8 @@ impl Speaker {
             reports,
             heard,
             awaited: Vec::new(),
-            lost: VecDeque::new(),
+            moved_on: Instant::now(),
+            outcomes: VecDeque::new(),
         }
     }
 
@@ -142,14 +149,45 @@ impl Speaker {
         }
     }
 
+    fn note_heard(&mut self, played: HeardCue) {
+        self.moved_on = Instant::now();
+        let is_it = |awaited: &(Cue, u64)| *awaited == (played.cue, played.asked_by);
+        let place = self.awaited.iter().position(is_it);
+        if let Some(place) = place {
+            self.awaited.remove(place);
+        }
+        // Otherwise it was given up already, and a second outcome would contradict that.
+        if place.is_some() || may_go_unheard(played.cue) {
+            self.outcomes.push_back(Outcome::Heard(played));
+        }
+    }
+
+    fn note_all_heard(&mut self) {
+        while let Ok(played) = self.heard.try_recv() {
+            self.note_heard(played);
+        }
+    }
+
+    fn wait_for(&mut self, cue: Cue, asked_by: u64) {
+        if self.awaited.is_empty() {
+            self.moved_on = Instant::now();
+        }
+        self.awaited.push((cue, asked_by));
+    }
+
     /// What was not heard by now never will be.
     fn close(&mut self) {
         self.open = None;
-        self.lost.extend(self.awaited.drain(..));
+        self.note_all_heard();
+        let lost = self.awaited.drain(..);
+        self.outcomes
+            .extend(lost.map(|(cue, asked_by)| Outcome::Lost { cue, asked_by }));
     }
 
     fn close_if_lost(&mut self) {
-        if self.open.as_ref().is_some_and(|open| !open.sound.is_open()) {
+        let is_gone = self.open.as_ref().is_some_and(|open| !open.sound.is_open());
+        let is_stalled = !self.awaited.is_empty() && self.moved_on.elapsed() >= STALL_LIMIT;
+        if is_gone || is_stalled {
             self.close();
         }
     }
@@ -169,42 +207,32 @@ impl Speaker {
     pub fn play(&mut self, cue: Cue, trim_db: i8, asked_by: u64) -> anyhow::Result<()> {
         self.find_open()?.cue(cue, trim_db, asked_by);
         if !may_go_unheard(cue) {
-            self.awaited.push((cue, asked_by));
+            self.wait_for(cue, asked_by);
         }
         Ok(())
     }
 
-    /// Silences everything that plays or waits, and plays the sound for "stopped".
+    /// Silences everything that plays or waits, and plays the sound for "stopped". What was cut
+    /// off is not missed.
     pub fn stop(&mut self, asked_by: u64) -> anyhow::Result<()> {
-        let stopped = self.find_open().map(|sound| sound.stop(asked_by));
+        self.note_all_heard();
         self.awaited.clear();
-        self.lost.clear();
-        stopped?;
-        self.awaited.push((Cue::Say(State::Cancelled), asked_by));
+        self.outcomes
+            .retain(|outcome| matches!(outcome, Outcome::Heard(_)));
+        self.find_open()?.stop(asked_by);
+        self.wait_for(Cue::Say(State::Cancelled), asked_by);
         Ok(())
-    }
-
-    fn note_heard(&mut self, played: &HeardCue) {
-        let is_it = |awaited: &(Cue, u64)| *awaited == (played.cue, played.asked_by);
-        if let Some(place) = self.awaited.iter().position(is_it) {
-            self.awaited.remove(place);
-        }
     }
 
     /// What became of the next sound. May be dropped halfway.
     pub async fn next(&mut self) -> Outcome {
         loop {
+            self.note_all_heard();
+            if let Some(outcome) = self.outcomes.pop_front() {
+                return outcome;
+            }
             tokio::select! {
-                biased;
-                Some(played) = self.heard.recv() => {
-                    self.note_heard(&played);
-                    return Outcome::Heard(played);
-                }
-                () = std::future::ready(()), if !self.lost.is_empty() => {
-                    if let Some((cue, asked_by)) = self.lost.pop_front() {
-                        return Outcome::Lost { cue, asked_by };
-                    }
-                }
+                Some(played) = self.heard.recv() => self.note_heard(played),
                 () = sleep_until(self.last_cue + CLOSE_AFTER), if self.open.is_some() => {
                     self.close();
                 }
@@ -249,26 +277,50 @@ mod tests {
         assert!((1.9..2.1).contains(&seconds), "{seconds} s");
     }
 
+    /// From now on, the device takes no more samples.
+    fn stall(speaker: &Speaker) {
+        let open = speaker.open.as_ref().unwrap();
+        open.tape_runner.as_ref().unwrap().abort();
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn a_sound_that_never_ends_is_reported_as_lost() {
+    async fn a_sound_that_never_ends_is_lost_whatever_else_is_asked_for() {
         let (mut speaker, _) = begin();
         let question = Cue::Say(State::NeedsInput);
-        speaker.play(Cue::Working, 0, 1).unwrap();
         speaker.play(question, 0, 2).unwrap();
-        // The device takes no more samples.
-        speaker
-            .open
-            .as_ref()
-            .unwrap()
-            .tape_runner
-            .as_ref()
-            .unwrap()
-            .abort();
+        stall(&speaker);
+        for asked_by in 3..=5 {
+            assert!(timeout(STALL_LIMIT / 4, speaker.next()).await.is_err());
+            speaker.play(Cue::Working, 0, asked_by).unwrap();
+        }
 
-        let Outcome::Lost { cue, asked_by } = speaker.next().await else {
+        let outcome = timeout(STALL_LIMIT / 2, speaker.next()).await;
+        let Ok(Outcome::Lost { cue, asked_by }) = outcome else {
             panic!("nobody can have heard it");
         };
         assert_eq!((cue, asked_by), (question, 2));
+        assert!(timeout(CLOSE_AFTER, speaker.next()).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sound_has_one_outcome_even_if_the_speaker_is_lost_right_after_it() {
+        let (mut speaker, _) = begin();
+        speaker.play(Cue::Sent, 0, 1).unwrap();
+        speaker.play(Cue::Say(State::Yes), 0, 2).unwrap();
+        // The first one ends, and nobody looks.
+        while speaker.heard.is_empty() {
+            sleep(TAPE_STEP).await;
+        }
+        speaker.close();
+
+        assert!(matches!(
+            speaker.next().await,
+            Outcome::Heard(HeardCue { asked_by: 1, .. })
+        ));
+        assert!(matches!(
+            speaker.next().await,
+            Outcome::Lost { asked_by: 2, .. }
+        ));
         assert!(timeout(CLOSE_AFTER, speaker.next()).await.is_err());
     }
 
