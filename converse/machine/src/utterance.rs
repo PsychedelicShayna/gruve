@@ -175,10 +175,18 @@ impl Machine {
         self.start_timer(Timer::Check(utt), self.limits.check);
     }
 
-    /// "Yes" and "no" are commands only while a question about the desktop is open.
-    fn is_command_now(&self, command: Command) -> bool {
-        let answers_an_ask = matches!(command, Command::Approve | Command::Refuse);
-        !answers_an_ask || !self.asks.open.is_empty()
+    /// "Yes" and "no" are commands only while a question about the desktop is open. What cannot
+    /// be undone also needs GRUVE's name, so that no stray word allows it.
+    fn is_command_now(&mut self, command: Command, by_name: bool) -> bool {
+        let is_serious = self.asks.open.last().map(|newest| newest.serious);
+        match (command, is_serious) {
+            (Command::Approve | Command::Refuse, None) => false,
+            (Command::Approve, Some(true)) if !by_name => {
+                self.notify_with_hint("This cannot be undone.", "number one, do it");
+                false
+            }
+            _ => true,
+        }
     }
 
     pub(crate) fn typed(&mut self, text: &str) {
@@ -195,7 +203,7 @@ impl Machine {
         });
 
         match understand(text) {
-            Meaning::Command(command) if self.is_command_now(command) => {
+            Meaning::Command { command, by_name } if self.is_command_now(command, by_name) => {
                 let ending = Ending::Command(command);
                 self.emit(Event::UttEnded { utt, ending });
                 self.emit(Event::UttRest {

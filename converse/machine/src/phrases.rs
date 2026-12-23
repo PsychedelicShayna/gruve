@@ -38,8 +38,11 @@ const COMMANDS: &[(&[&str], Command)] = &[
 /// What a complete utterance means to GRUVE itself.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Meaning<'a> {
-    /// It is exactly one of the instant commands.
-    Command(Command),
+    /// It is exactly one of the instant commands, with or without GRUVE's name.
+    Command {
+        command: Command,
+        by_name: bool,
+    },
     /// It asks for a fresh conversation, and this is the first order in it.
     FreshThen(&'a str),
     Order,
@@ -149,7 +152,12 @@ pub(crate) fn understand(text: &str) -> Meaning<'_> {
     let beginnings = find_beginnings(&words);
 
     if let Some(command) = find_command(&words, &beginnings) {
-        return Meaning::Command(command);
+        let by_name = (0..words.len()).any(|at| {
+            WAKE_PHRASES
+                .iter()
+                .any(|phrase| starts_with(&words[at..], phrase))
+        });
+        return Meaning::Command { command, by_name };
     }
 
     let after_fresh = beginnings
@@ -169,20 +177,25 @@ mod tests {
     #[test]
     fn a_command_may_be_wrapped_in_politeness() {
         let commands = [
-            ("Stop.", Command::Stop),
-            ("Computer, stop!", Command::Stop),
-            ("stop, number one", Command::Stop),
-            ("Okay, Number One. Cancel that. Thank you.", Command::Stop),
-            ("try. Again", Command::TryAgain),
-            ("send it, over", Command::TryAgain),
-            ("Fresh conversation, thanks", Command::Fresh),
-            ("yes", Command::Approve),
-            ("yes, do it", Command::Approve),
-            ("Number one, make it so.", Command::Approve),
-            ("Don’t", Command::Refuse),
+            ("Stop.", Command::Stop, false),
+            ("Computer, stop!", Command::Stop, true),
+            ("stop, number one", Command::Stop, true),
+            (
+                "Okay, Number One. Cancel that. Thank you.",
+                Command::Stop,
+                true,
+            ),
+            ("try. Again", Command::TryAgain, false),
+            ("send it, over", Command::TryAgain, false),
+            ("Fresh conversation, thanks", Command::Fresh, false),
+            ("yes", Command::Approve, false),
+            ("yes, do it", Command::Approve, false),
+            ("Number one, make it so.", Command::Approve, true),
+            ("Don’t", Command::Refuse, false),
         ];
-        for (text, command) in commands {
-            assert_eq!(understand(text), Meaning::Command(command), "{text}");
+        for (text, command, by_name) in commands {
+            let meaning = Meaning::Command { command, by_name };
+            assert_eq!(understand(text), meaning, "{text}");
         }
     }
 

@@ -138,6 +138,15 @@ impl Machine {
         });
     }
 
+    /// `hint` is what to say next.
+    pub(crate) fn notify_with_hint(&mut self, text: &str, hint: &str) {
+        self.emit(Event::Notice {
+            text: text.to_owned(),
+            hint: Some(hint.to_owned()),
+            problem: None,
+        });
+    }
+
     /// Plays an error sound, and says in plain words what happened.
     pub(crate) fn complain(
         &mut self,
