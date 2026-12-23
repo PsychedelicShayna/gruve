@@ -791,7 +791,7 @@ class MainActivity : Activity() {
         for (field in setupFields()) field.error = null
     }
 
-    private fun saveSetup() {
+    private fun saveSetup(confirmedRemoval: String? = null) {
         for (field in setupFields()) field.error = null
         val streaming = StreamService.streamers.isNotEmpty()
         val savedToken = prefs.getString("token", "").orEmpty()
@@ -829,6 +829,17 @@ class MainActivity : Activity() {
             if (!remote.matches(HEX32)) return setupError(inputToken, R.string.bad_input_token)
             if (remote == audio) return setupError(inputToken, R.string.setup_distinct)
         }
+        val previous = if (audio != savedToken) pairedPhoneId(savedToken) else null
+        if (previous != null && previous != confirmedRemoval) {
+            // Re-read and validate on confirmation. Rotation or dismissal leaves the ID in place.
+            AlertDialog.Builder(this)
+                .setTitle(R.string.phone_changed)
+                .setMessage(getString(R.string.phone_remove, previous))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.setup_save) { _, _ -> saveSetup(previous) }
+                .show()
+            return
+        }
         if (ip in 1..65535) changes.putInt("input_port", ip)
         changes.putString("input_host", ih).putString("input_token", remote).apply()
         healthGeneration++
@@ -838,13 +849,6 @@ class MainActivity : Activity() {
         Toast.makeText(this, R.string.setup_saved, Toast.LENGTH_SHORT).show()
         showScreen(Screen.INPUT)
         autoStartVoice(requestPermission = true)
-        if (audio != savedToken) pairedPhoneId(savedToken)?.let { previous ->
-            AlertDialog.Builder(this)
-                .setTitle(R.string.phone_changed)
-                .setMessage(getString(R.string.phone_remove, previous))
-                .setPositiveButton(android.R.string.ok, null)
-                .show()
-        }
     }
 
     private fun savedHost() = prefs.getString("host", "").orEmpty().trim()
