@@ -179,6 +179,25 @@ fn overheard_words_never_reach_the_disk() {
 }
 
 #[test]
+fn a_typed_order_keeps_its_words() {
+    let places = Places::new();
+    let mut journal = places.open();
+    let typed = Event::Typed {
+        text: "water the plants".into(),
+    };
+    journal.append(&numbered(1, typed)).unwrap();
+    let mut began = numbered(2, began(Began::Typed));
+    began.cause = Some(1);
+    journal.append(&began).unwrap();
+    journal.keep(UTT).unwrap();
+    drop(journal);
+
+    let journal = places.open();
+    let order = journal.order(UTT).unwrap();
+    assert_eq!(order.typed.as_deref(), Some("water the plants"));
+}
+
+#[test]
 fn an_order_goes_on_in_memory_when_the_log_cannot_be_written() {
     let places = Places::new();
     let mut journal = places.open();

@@ -62,11 +62,11 @@ impl Journal {
             // A full disk must not keep the folder in memory from following, so try both.
             Home::Log => {
                 let logged = self.log.append(envelope);
-                self.folders.follow(&envelope.event)?;
+                self.folders.follow(envelope)?;
                 logged
             }
             Home::Utterance(utt) => {
-                let followed = self.folders.follow(&envelope.event);
+                let followed = self.folders.follow(envelope);
                 self.folders.write_heard(utt, envelope)?;
                 followed
             }

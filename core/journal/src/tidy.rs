@@ -80,6 +80,7 @@ mod tests {
             segments: Default::default(),
             whole: None,
             cleaned: None,
+            typed: None,
             began_at: then,
             changed_at: then,
         }

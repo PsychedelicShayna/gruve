@@ -30,6 +30,8 @@ pub struct Order {
     /// The text of the whole recording, recognised in one pass.
     pub whole: Option<String>,
     pub cleaned: Option<String>,
+    /// The words of an order that was typed instead of spoken.
+    pub typed: Option<String>,
     pub began_at: Timestamp,
     pub changed_at: Timestamp,
 }
@@ -47,6 +49,8 @@ pub struct Folders {
     memory: PathBuf,
     open: BTreeMap<UttId, Folder>,
     owners: BTreeMap<SegId, UttId>,
+    /// The newest typed text and its event, until its utterance begins.
+    typed: Option<(u64, String)>,
 }
 
 impl Folders {
@@ -80,13 +84,22 @@ impl Folders {
             memory: memory.to_owned(),
             open,
             owners: BTreeMap::new(),
+            typed: None,
         })
     }
 
     /// Keeps `order.json` true to what just happened.
-    pub fn follow(&mut self, event: &Event) -> io::Result<()> {
+    pub fn follow(&mut self, envelope: &Envelope) -> io::Result<()> {
+        let event = &envelope.event;
+        if let Event::Typed { text } = event {
+            self.typed = Some((envelope.seq, text.clone()));
+            return Ok(());
+        }
         if let Event::UttBegan { utt, began, .. } = event {
-            return self.begin(*utt, *began);
+            let typed = self
+                .typed
+                .take_if(|(seq, _)| *began == Began::Typed && envelope.cause == Some(*seq));
+            return self.begin(*utt, *began, typed.map(|(_, text)| text));
         }
         let utt = match event {
             Event::UttText { utt, .. }
@@ -129,7 +142,7 @@ impl Folders {
         folder.save()
     }
 
-    fn begin(&mut self, utt: UttId, began: Began) -> io::Result<()> {
+    fn begin(&mut self, utt: UttId, began: Began, typed: Option<String>) -> io::Result<()> {
         let now = Timestamp::now();
         let path = self.memory.join(utt.0.to_string());
         files::make_folder(&path)?;
@@ -142,6 +155,7 @@ impl Folders {
             segments: BTreeMap::new(),
             whole: None,
             cleaned: None,
+            typed,
             began_at: now,
             changed_at: now,
         };
