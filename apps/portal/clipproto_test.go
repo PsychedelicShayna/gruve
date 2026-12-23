@@ -50,7 +50,9 @@ func TestClipboardVectors(t *testing.T) {
 			t.Errorf("%s: parse: %v", name, err)
 			continue
 		}
-		if h.method != pasteMethod(m) || int(h.length) != len(text) || h.checkToken(tok(f[2])) != nil {
+		var legacy *phoneRegistry
+		_, accepted := legacy.authorize(h.token, tok(f[2]), false)
+		if h.method != pasteMethod(m) || int(h.length) != len(text) || !accepted {
 			t.Errorf("%s: parsed %+v", name, h)
 		}
 		if !bytes.Equal(want[clipHeaderLen:], text) {
@@ -101,11 +103,12 @@ func TestParseClipHeaderRejects(t *testing.T) {
 
 func TestClipTokenCheck(t *testing.T) {
 	h, _ := parseClipHeader(frameWith(func([]byte) {}))
-	if err := h.checkToken(tok("t")); err != nil {
-		t.Errorf("right token rejected: %v", err)
+	var legacy *phoneRegistry
+	if _, ok := legacy.authorize(h.token, tok("t"), false); !ok {
+		t.Error("right token rejected")
 	}
 	for _, wrong := range []string{"", "u", "tt"} {
-		if err := h.checkToken(tok(wrong)); !errors.Is(err, errClipToken) {
+		if _, ok := legacy.authorize(h.token, tok(wrong), false); ok {
 			t.Errorf("token %q accepted", wrong)
 		}
 	}

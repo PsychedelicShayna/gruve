@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -264,7 +265,7 @@ func fakeDesktop(cfg *config, tools ...string) (*desktop, *[]call, *bytes.Buffer
 		},
 		logf: func(f string, a ...any) { mu.Lock(); fmt.Fprintf(&log, f+"\n", a...); mu.Unlock() },
 	}
-	d.run = func(c command, env map[string]string, text []byte) ([]byte, error) {
+	d.run = func(_ context.Context, c command, env map[string]string, text []byte) ([]byte, error) {
 		mu.Lock()
 		calls = append(calls, call{c.argv, env, string(text)})
 		mu.Unlock()
@@ -393,7 +394,7 @@ func TestServerDegradesWithMissingTools(t *testing.T) {
 
 	// A tool that fails at run time maps to the same statuses.
 	d, _, _ = fakeDesktop(&cfg, "xclip", "xdotool")
-	d.run = func(c command, env map[string]string, text []byte) ([]byte, error) {
+	d.run = func(_ context.Context, c command, env map[string]string, text []byte) ([]byte, error) {
 		if strings.HasSuffix(c.argv[0], "xdotool") {
 			return nil, errors.New("boom")
 		}

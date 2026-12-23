@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type sessionKind int
@@ -347,8 +349,8 @@ func pasteCommand(kind sessionKind, m pasteMethod, look func(string) (string, bo
 // a forked child holding a pipe open would block Wait forever, while a file
 // cannot. The file content is only used to explain a failure. With c.out the
 // command is a reader (xclip -o) that does not fork, and stdout is returned.
-func runCommand(c command, env map[string]string, text []byte, timeout time.Duration) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func runCommand(parent context.Context, c command, env map[string]string, text []byte, timeout time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.argv[0], c.argv[1:]...)
 	cmd.Env = overlayEnv(os.Environ(), env)
@@ -393,21 +395,24 @@ func overlayEnv(base []string, set map[string]string) []string {
 // desktop does the clipboard set and the paste on the user's session. Fields
 // are hooks so tests can replace the machine.
 type desktop struct {
-	cfg     *config
-	probe   func() probe
-	look    func(string) (string, bool)
-	run     func(c command, env map[string]string, text []byte) ([]byte, error)
-	logf    func(format string, args ...any)
-	timeout time.Duration
+	// A waiting input cleanup (writer) runs before the next paste group
+	// (reader), even while another phone owns clipboard transaction order.
+	releases sync.RWMutex
+	cfg      *config
+	probe    func() probe
+	look     func(string) (string, bool)
+	run      func(ctx context.Context, c command, env map[string]string, text []byte) ([]byte, error)
+	logf     func(format string, args ...any)
+	timeout  time.Duration
 }
 
 func newDesktop(cfg *config) *desktop {
 	d := &desktop{cfg: cfg, probe: liveProbe, look: lookTool, logf: logf, timeout: 10 * time.Second}
-	d.run = func(c command, env map[string]string, text []byte) ([]byte, error) {
+	d.run = func(ctx context.Context, c command, env map[string]string, text []byte) ([]byte, error) {
 		if c.slow {
-			return runCommand(c, env, text, typeTimeout)
+			return runCommand(ctx, c, env, text, typeTimeout)
 		}
-		return runCommand(c, env, text, d.timeout)
+		return runCommand(ctx, c, env, text, d.timeout)
 	}
 	return d
 }
@@ -440,7 +445,9 @@ func (d *desktop) setClipboard(s session, text []byte) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.run(c, s.env, text)
+	// A selection owner may outlive the tool. Finish the copy under the
+	// original timeout so revocation cannot turn success into a false failure.
+	_, err = d.run(context.Background(), c, s.env, text)
 	return err
 }
 
@@ -450,11 +457,11 @@ func (d *desktop) getClipboard(s session) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return d.run(c, s.env, nil)
+	return d.run(context.Background(), c, s.env, nil)
 }
 
 // paste performs one paste method; text is only used by pasteType.
-func (d *desktop) paste(s session, m pasteMethod, text []byte) error {
+func (d *desktop) paste(ctx context.Context, s session, m pasteMethod, text []byte) error {
 	if m == pasteNone {
 		return nil
 	}
@@ -465,9 +472,53 @@ func (d *desktop) paste(s session, m pasteMethod, text []byte) error {
 	if err != nil {
 		return err
 	}
-	if m != pasteType {
-		text = nil
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), typeTimeout)
+	defer cancel()
+	emit := func(part []byte) error {
+		d.releases.RLock()
+		defer d.releases.RUnlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Let key-up and modifier restoration finish on revocation. A
+		// stalled managed command has its own shorter teardown bound.
+		commandCtx := bounded
+		if ctx.Done() != nil {
+			var stop context.CancelFunc
+			commandCtx, stop = context.WithTimeout(bounded, 2*time.Second)
+			defer stop()
+		}
+		_, err := d.run(commandCtx, c, s.env, part)
+		return err
 	}
-	_, err = d.run(c, s.env, text)
-	return err
+	if m != pasteType {
+		return emit(nil)
+	}
+	return typeInChunks(ctx, text, 32, emit)
+}
+
+// Managed sessions stop between short complete commands. Both protocols
+// validate UTF-8 before dispatch. Keep one command for local and legacy use.
+func typeInChunks(ctx context.Context, text []byte, runes int, emit func([]byte) error) error {
+	if ctx.Done() == nil {
+		return emit(text)
+	}
+	for len(text) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n := 0
+		for range runes {
+			if n == len(text) {
+				break
+			}
+			_, size := utf8.DecodeRune(text[n:])
+			n += size
+		}
+		if err := emit(text[:n]); err != nil {
+			return err
+		}
+		text = text[n:]
+	}
+	return nil
 }

@@ -36,20 +36,55 @@ func main() {
 	pair := flag.Bool("pair", false, "pair one phone over a temporary TLS listener without starting the service")
 	pairHost := flag.String("pair-host", "", "comma-separated numeric addresses for -pair (default: discover local addresses)")
 	pairPort := flag.Int("pair-port", 0, "separate TCP port for -pair (default: automatic)")
+	pairName := flag.String("pair-name", "", "label for a newly paired phone")
+	initPhones := flag.String("init-phones", "", "initialize an owner-only registry at this absolute path")
+	listPhones := flag.Bool("list-phones", false, "list enabled phone credentials without secrets")
+	namePhone := flag.String("name-phone", "", "rename a phone: -name-phone ID NAME")
+	removePhone := flag.String("remove-phone", "", "revoke a paired phone by ID")
+	retireShared := flag.Bool("retire-shared", false, "stop accepting legacy shared credentials")
 	flag.Parse()
+	var admin string
+	modes := 0
 	pairOption := false
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "pair-host" && *pairHost == "" {
-			logf("empty -pair-host, specify an address or omit the flag for discovery")
-			os.Exit(2)
-		}
-		if f.Name == "pair-host" || f.Name == "pair-port" {
+		switch f.Name {
+		case "init-phones", "list-phones", "name-phone", "remove-phone", "retire-shared":
+			admin = f.Name
+			modes++
+		case "init-tls", "pair", "check-config", "clipboard-only":
+			modes++
+		case "pair-host", "pair-port", "pair-name":
 			pairOption = true
+			if f.Name == "pair-host" && *pairHost == "" {
+				logf("empty -pair-host, specify an address or omit the flag for discovery")
+				os.Exit(2)
+			}
+			if f.Name == "pair-name" && !validPhoneName(*pairName) {
+				logf("choose 1–64 printable characters without surrounding whitespace")
+				os.Exit(2)
+			}
 		}
 	})
-	if flag.Arg(0) == "pair" || pairOption && !*pair || *pair && (*initTLS != "" || *checkConfig || *clipOnly || flag.NArg() != 0) {
-		logf("use -pair by itself with optional -config, -pair-host and -pair-port")
+	if admin != "" {
+		args := 0
+		if admin == "name-phone" {
+			args = 1
+		}
+		if modes != 1 || flag.NArg() != args || (admin == "list-phones" && !*listPhones) || (admin == "retire-shared" && !*retireShared) {
+			logf("use one phone management command at a time, with optional -config")
+			os.Exit(2)
+		}
+	}
+	if admin == "" && flag.Arg(0) == "pair" || pairOption && !*pair || *pair && (modes != 1 || flag.NArg() != 0) {
+		logf("use -pair by itself with optional -config, -pair-name, -pair-host and -pair-port")
 		os.Exit(2)
+	}
+	if admin == "init-phones" {
+		if err := changePhones(*initPhones, nil); err != nil {
+			logf("%v", err)
+			os.Exit(2)
+		}
+		return
 	}
 	if *initTLS != "" {
 		pin, err := provisionIdentity(*initTLS)
@@ -70,6 +105,17 @@ func main() {
 		}
 		os.Exit(2)
 	}
+	if admin != "" {
+		id := *removePhone
+		if admin == "name-phone" {
+			id = *namePhone
+		}
+		if err := managePhones(cfg.PhonesFile, admin, id, flag.Arg(0), os.Stdout); err != nil {
+			logf("%v", err)
+			os.Exit(2)
+		}
+		return
+	}
 	token, _ := tokenField(cfg.Token)
 
 	// `voiceportald paste [method]` pastes the current clipboard into the
@@ -89,7 +135,7 @@ func main() {
 	}
 	if *pair {
 		ctx, stop := pairingContext()
-		err := pairCommand(ctx, &cfg, tlsConfig, *pairHost, *pairPort, os.Stdout)
+		err := pairCommand(ctx, &cfg, tlsConfig, *pairHost, *pairPort, *pairName, os.Stdout)
 		stop()
 		if err != nil {
 			logf("pairing: %v", err)
@@ -98,6 +144,12 @@ func main() {
 		return
 	}
 	if *checkConfig {
+		if cfg.PhonesFile != "" {
+			if _, err := readPhones(cfg.PhonesFile); err != nil {
+				logf("%v", err)
+				os.Exit(2)
+			}
+		}
 		pin := sha256.Sum256(tlsConfig.Certificates[0].Leaf.RawSubjectPublicKeyInfo)
 		fmt.Printf("configuration valid; server_pin=%x\n", pin)
 		return
@@ -107,6 +159,13 @@ func main() {
 		cfg.Clipboard = true
 	}
 	control := newClipServer(&cfg, token, newDesktop(&cfg))
+	phones, stopPhones, err := watchPhones(cfg.PhonesFile, control.sessions.purgeRevoked)
+	if err != nil {
+		logf("%v", err)
+		os.Exit(2)
+	}
+	defer stopPhones()
+	control.phones = phones
 	stopKeys := control.sessions.maintain()
 	defer stopKeys()
 	var controlReady bool
@@ -228,6 +287,7 @@ func run(conn net.PacketConn, src *pipeSource, cfg *config, sessions *audioSessi
 		peer        netip.AddrPort
 		peerText    string
 		lastSession [16]byte
+		owner       *phonePermit
 		lastSeen    time.Time
 		lastSeq     uint32
 		st          stats
@@ -255,7 +315,10 @@ func run(conn net.PacketConn, src *pipeSource, cfg *config, sessions *audioSessi
 			}
 			st.rejected++
 			health.count("rejected")
-			health.fail("udp", err)
+			// Count stale grants without hiding a real output failure.
+			if err != errAudioAuth {
+				health.fail("udp", err)
+			}
 			continue
 		}
 		if len(fr.payload) == 0 {
@@ -271,14 +334,14 @@ func run(conn net.PacketConn, src *pipeSource, cfg *config, sessions *audioSessi
 		}
 		endpoint := udp.AddrPort()
 		from := netip.AddrPortFrom(endpoint.Addr().Unmap(), endpoint.Port())
-		if from != peer {
-			if now.Sub(lastSeen) < peerTimeout {
+		if from != peer || owner != fr.owner {
+			if owner.valid() && now.Sub(lastSeen) < peerTimeout {
 				st.rejected++
 				health.count("rejected")
 				continue
 			}
 			logf("stream from %s", from)
-			peer, peerText = from, from.String()
+			peer, peerText, owner = from, from.String(), fr.owner
 		}
 		if fr.session != lastSession {
 			lastSeq, lastSession = fr.seq, fr.session
@@ -314,6 +377,9 @@ func run(conn net.PacketConn, src *pipeSource, cfg *config, sessions *audioSessi
 		if q+len(fr.payload) > maxBuffered {
 			st.dropped++
 			health.count("dropped")
+			continue
+		}
+		if !fr.owner.valid() {
 			continue
 		}
 		ok, err := src.write(fr.payload)

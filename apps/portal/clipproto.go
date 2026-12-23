@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -151,13 +150,6 @@ func parseClipHeader(h []byte) (clipHeader, error) {
 	hd := clipHeader{method: pasteMethod(h[6]), length: n}
 	copy(hd.token[:], h[12:44])
 	return hd, nil
-}
-
-func (h clipHeader) checkToken(want [tokenLen]byte) error {
-	if subtle.ConstantTimeCompare(h.token[:], want[:]) != 1 {
-		return errClipToken
-	}
-	return nil
 }
 
 func validClipText(b []byte) bool {

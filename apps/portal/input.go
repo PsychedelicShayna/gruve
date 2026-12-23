@@ -159,7 +159,19 @@ func (s *inputServer) handle(c net.Conn) {
 		return
 	}
 	c.SetDeadline(time.Now().Add(2 * time.Second))
-	q, status := readPortal(c, s.token)
+	var owner *phonePermit
+	var sessionToken [tokenLen]byte
+	q, status := readPortalAuth(c, func(got [tokenLen]byte) bool {
+		var ok bool
+		owner, ok = s.control.phones.authorize(got, s.token, true)
+		if ok {
+			sessionToken = got
+		}
+		return ok
+	})
+	if !owner.valid() {
+		status = clipAuth
+	}
 	if status != clipOK {
 		portalError(c, q.op, status, "input authentication/protocol rejected")
 		return
@@ -168,6 +180,9 @@ func (s *inputServer) handle(c net.Conn) {
 		portalError(c, q.op, portalNotOpen, "open input first")
 		return
 	}
+	lifetime := owner.context()
+	stopConn := context.AfterFunc(lifetime, func() { c.Close() })
+	defer stopConn()
 	// The pinned TLS connection and input token authenticate the phone, not its
 	// DHCP address. Unauthenticated clients must never reserve the input session.
 	s.mu.Lock()
@@ -201,8 +216,9 @@ func (s *inputServer) handle(c net.Conn) {
 	injector := &inputInjector{tool: tool, sess: sess, written: s.written}
 	var held [4]bool
 	defer func() {
-		s.control.mu.Lock()
-		defer s.control.mu.Unlock()
+		// Releases take priority between physical clipboard commands.
+		s.control.dt.releases.Lock()
+		defer s.control.dt.releases.Unlock()
 		defer injector.close()
 		if err := injector.cleanup(&held); err != nil {
 			s.control.health.fail("input", err)
@@ -214,13 +230,21 @@ func (s *inputServer) handle(c net.Conn) {
 		portalError(c, q.op, clipSetFailed, "input injector unavailable")
 		return
 	}
+	if !owner.valid() {
+		return
+	}
 	if err = replyPortal(c, q.op, clipOK, map[string]any{"idle_timeout_ms": 3000, "backend": "x11"}); err != nil {
 		return
 	}
 	peer := c.RemoteAddr().String()
 	logf("input: authenticated OPEN accepted from TCP peer %s", peer)
 	reason := "connection closed by phone"
-	defer func() { logf("input: tcp session %s ended: %s", peer, reason) }()
+	defer func() {
+		if !owner.valid() {
+			reason = "phone access revoked"
+		}
+		logf("input: tcp session %s ended: %s", peer, reason)
+	}()
 	// The 2 s handshake deadline must not outlive OPEN: it also bounded every
 	// later reply write, so the first event after 2 s silently killed the
 	// session. The reader sets its own read deadlines; writes get a fresh
@@ -231,7 +255,7 @@ func (s *inputServer) handle(c net.Conn) {
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
-		readInputEvents(c, s.token, events, stop, s.received)
+		readInputEvents(c, sessionToken, events, stop, s.received)
 	}()
 	defer func() { close(stop); c.Close(); <-readerDone }()
 	var pending *inputEvent
@@ -250,10 +274,17 @@ func (s *inputServer) handle(c net.Conn) {
 					return
 				}
 			case <-injector.done:
+				if !owner.valid() {
+					return
+				}
 				s.control.health.fail("input", fmt.Errorf("xdotool exited"))
 				reason = "input injector exited"
 				return
 			}
+		}
+		if !owner.valid() {
+			reason = "phone access revoked"
+			return
 		}
 		q, status = event.q, event.status
 		c.SetWriteDeadline(time.Now().Add(2 * time.Second))
@@ -288,15 +319,24 @@ func (s *inputServer) handle(c net.Conn) {
 				reason = "desktop busy"
 				return
 			}
+			if !owner.valid() {
+				s.control.mu.Unlock()
+				return
+			}
 			if q.op == portalText {
-				err = injector.typeText(q.body)
+				// Each barrier lets xdotool complete key-up and restore modifiers.
+				// Killing a healthy process between key events can leave keys down.
+				err = typeInChunks(lifetime, q.body, 4, injector.typeText)
 			} else {
 				err = injector.barrier()
 				if err == nil {
-					err = runInputAction(sess, argv)
+					err = runInputAction(lifetime, sess, argv)
 				}
 			}
 			s.control.mu.Unlock()
+			if !owner.valid() {
+				return
+			}
 			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if err != nil {
 				s.control.health.fail("input", fmt.Errorf("input operation failed"))
@@ -332,12 +372,23 @@ func (s *inputServer) handle(c net.Conn) {
 				reason = "desktop busy"
 				return
 			}
+			if !owner.valid() {
+				s.control.mu.Unlock()
+				return
+			}
 			// Track a pending down before writing: a broken pipe may be uncertain.
 			if q.op == portalButton && q.data[0] <= 3 && q.data[1] != 0 {
 				held[q.data[0]] = true
 			}
 			if q.op == portalKey {
 				err = injector.key(key)
+			} else if owner != nil {
+				// One coalesced pointer operation at most may be in flight.
+				// Settle held state only after the child confirms completion.
+				err = injector.run(append(args, "getmouselocation", "--shell"))
+				if err == nil {
+					err = injector.awaitBarrier(2 * time.Second)
+				}
 			} else {
 				err = injector.run(args)
 			}
@@ -347,6 +398,9 @@ func (s *inputServer) handle(c net.Conn) {
 				}
 			}
 			s.control.mu.Unlock()
+			if !owner.valid() {
+				return
+			}
 			if err != nil {
 				s.control.health.fail("input", err)
 				portalError(c, q.op, clipSetFailed, err.Error())
@@ -363,8 +417,13 @@ func (s *inputServer) handle(c net.Conn) {
 	}
 }
 
-func runInputAction(sess session, argv []string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+func runInputAction(lifetime context.Context, sess session, argv []string) error {
+	// An action may itself issue a key chord. Deny undispatched actions
+	// but allow one started command to finish under the original timeout.
+	if err := lifetime.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(lifetime), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = overlayEnv(os.Environ(), sess.env)

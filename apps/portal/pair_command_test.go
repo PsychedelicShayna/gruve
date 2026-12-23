@@ -74,7 +74,7 @@ func TestPairInvitationAndPrivateImage(t *testing.T) {
 	defer output.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := pairCommand(ctx, o.cfg, server, "127.0.0.1", 0, output); !errors.Is(err, context.Canceled) {
+	if err := pairCommand(ctx, o.cfg, server, "127.0.0.1", 0, "", output); !errors.Is(err, context.Canceled) {
 		t.Fatal("ignored cancellation")
 	}
 	files, err := filepath.Glob(filepath.Join(dir, "voiceportal-*.png"))
@@ -132,7 +132,7 @@ func TestPairBrokenPipeCleanup(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = pairCommand(ctx, o.cfg, server, "127.0.0.1", 0, os.Stdout)
+		err = pairCommand(ctx, o.cfg, server, "127.0.0.1", 0, "", os.Stdout)
 		if err == nil || !strings.Contains(err.Error(), "cannot display") || ctx.Err() != nil {
 			t.Fatal("output failure canceled offer or went unnoticed")
 		}

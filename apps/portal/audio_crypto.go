@@ -21,6 +21,7 @@ var errAudioAuth = errors.New("encrypted audio authentication/session rejected")
 var errAudioReplay = errors.New("encrypted audio replay/late window rejected")
 
 type audioSession struct {
+	owner      *phonePermit
 	id         [16]byte
 	nonce      [12]byte // random eight-byte prefix followed by the packet's u32 sequence
 	aead       cipher.AEAD
@@ -61,11 +62,28 @@ func remoteIP(addr net.Addr) netip.Addr {
 	return ip.Unmap()
 }
 
-// At most one active and one pending key per IP. A new key retires the previous
+// At most one active and one pending key per phone and IP. A new key retires the previous
 // active key only on its first authenticated datagram, avoiding a renewal gap.
 func (s *audioSessions) grant(peer netip.Addr, cfg *config, now time.Time) (audioGrant, error) {
+	return s.grantFor(nil, peer, cfg, now)
+}
+
+func (s *audioSessions) purgeRevoked() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for i := range s.slots {
+		if !s.slots[i].owner.valid() {
+			s.slots[i] = audioSession{}
+		}
+	}
+}
+
+func (s *audioSessions) grantFor(owner *phonePermit, peer netip.Addr, cfg *config, now time.Time) (audioGrant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !owner.valid() {
+		return audioGrant{}, errAudioAuth
+	}
 	slot := -1
 	for i := range s.slots {
 		p := &s.slots[i]
@@ -75,7 +93,7 @@ func (s *audioSessions) grant(peer netip.Addr, cfg *config, now time.Time) (audi
 		if p.aead == nil && slot < 0 {
 			slot = i
 		}
-		if p.aead != nil && p.peer == peer && !p.active {
+		if p.aead != nil && p.peer == peer && p.owner == owner && !p.active {
 			slot = i
 			break
 		}
@@ -84,7 +102,7 @@ func (s *audioSessions) grant(peer netip.Addr, cfg *config, now time.Time) (audi
 		return audioGrant{}, errors.New("audio session capacity reached")
 	}
 	var key [32]byte
-	var next audioSession
+	next := audioSession{owner: owner}
 	if _, err := rand.Read(key[:]); err != nil {
 		return audioGrant{}, err
 	}
@@ -135,7 +153,7 @@ func (s *audioSessions) open(buf []byte, addr net.Addr, rate uint32, channels ui
 		if p.aead == nil || p.id != id || p.peer != peer {
 			continue
 		}
-		if !now.Before(p.expires) {
+		if !p.owner.valid() || !now.Before(p.expires) {
 			*p = audioSession{}
 			return frame{}, errAudioAuth
 		}
@@ -168,12 +186,12 @@ func (s *audioSessions) open(buf []byte, addr net.Addr, rate uint32, channels ui
 			p.active = true
 			for j := range s.slots {
 				old := &s.slots[j]
-				if j != i && old.peer == peer && old.generation < p.generation {
+				if j != i && old.peer == peer && old.owner == p.owner && old.generation < p.generation {
 					*old = audioSession{}
 				}
 			}
 		}
-		return frame{seq: seq, payload: pcm, session: id}, nil
+		return frame{seq: seq, payload: pcm, session: id, owner: p.owner}, nil
 	}
 	return frame{}, errAudioAuth
 }

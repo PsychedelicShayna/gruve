@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -24,6 +25,7 @@ type clipServer struct {
 	logf     func(format string, args ...any)
 	health   *healthState
 	sessions audioSessions
+	phones   *phoneRegistry
 
 	mu   sync.Mutex    // one set+paste at a time, in arrival order
 	slot chan struct{} // limits concurrent connections
@@ -68,13 +70,21 @@ func (s *clipServer) handle(c net.Conn) {
 		return
 	}
 	if string(magic) == "VPCT" {
-		q, status := readPortal(r, s.token)
+		var owner *phonePermit
+		q, status := readPortalAuth(r, func(got [tokenLen]byte) bool {
+			var ok bool
+			owner, ok = s.phones.authorize(got, s.token, false)
+			return ok
+		})
+		if !owner.valid() {
+			status = clipAuth
+		}
 		if status != clipOK {
 			portalError(c, q.op, status, "health authentication/protocol rejected")
 			return
 		}
 		if q.op == portalAudio {
-			grant, err := s.sessions.grant(remoteIP(c.RemoteAddr()), s.cfg, time.Now())
+			grant, err := s.sessions.grantFor(owner, remoteIP(c.RemoteAddr()), s.cfg, time.Now())
 			if err != nil {
 				portalError(c, q.op, clipBusy, "audio session unavailable")
 				return
@@ -96,7 +106,6 @@ func (s *clipServer) handle(c net.Conn) {
 	c.SetDeadline(time.Now().Add(clipConnTimeout))
 	st, summary := s.process(r)
 	if st != clipOK {
-		s.health.fail("clipboard", errors.New(summary))
 		s.logf("clipboard: %s from %s: %s", summary, c.RemoteAddr(), clipStatusText(st))
 	} else {
 		s.logf("clipboard: %s from %s", summary, c.RemoteAddr())
@@ -108,7 +117,13 @@ func (s *clipServer) handle(c net.Conn) {
 
 // process reads one request and acts on it. The token is checked on the header
 // alone, so an unauthenticated peer cannot make the daemon read a megabyte.
-func (s *clipServer) process(r io.Reader) (byte, string) {
+func (s *clipServer) process(r io.Reader) (status byte, summary string) {
+	var owner *phonePermit
+	defer func() {
+		if status != clipOK && status != clipAuth && owner.valid() {
+			s.health.fail("clipboard", errors.New(summary))
+		}
+	}()
 	hdr := make([]byte, clipHeaderLen)
 	if _, err := io.ReadFull(r, hdr); err != nil {
 		return clipMalformed, "short header (" + err.Error() + ")"
@@ -117,7 +132,8 @@ func (s *clipServer) process(r io.Reader) (byte, string) {
 	if err != nil {
 		return statusFor(err), "rejected: " + err.Error()
 	}
-	if err := h.checkToken(s.token); err != nil {
+	owner, ok := s.phones.authorize(h.token, s.token, false)
+	if !ok {
 		return clipAuth, "rejected"
 	}
 	if !s.cfg.Clipboard {
@@ -134,12 +150,12 @@ func (s *clipServer) process(r io.Reader) (byte, string) {
 	if method == pasteDefault {
 		method = s.cfg.PasteMethod
 	}
-	return s.apply(method, text)
+	return s.applyFor(owner, method, text)
 }
 
-// apply sets the clipboard and then pastes, holding the lock so two phones
+// applyFor sets the clipboard and then pastes, holding the lock so two phones
 // (or two taps) cannot interleave one request's set with another's paste.
-func (s *clipServer) apply(method pasteMethod, text []byte) (byte, string) {
+func (s *clipServer) applyFor(owner *phonePermit, method pasteMethod, text []byte) (byte, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -148,11 +164,19 @@ func (s *clipServer) apply(method pasteMethod, text []byte) (byte, string) {
 		s.logf("clipboard: %v", err)
 		return clipSetFailed, "set failed"
 	}
+	if !owner.valid() {
+		return clipAuth, "rejected"
+	}
 	if err := s.dt.setClipboard(sess, text); err != nil {
 		s.logf("clipboard: set on %s: %v", sess.kind, err)
 		return clipSetFailed, "set failed"
 	}
-	if err := s.dt.paste(sess, method, text); err != nil {
+	// The clipboard has already changed. A canceled paste must report
+	// that distinction to the phone, even on a concurrent revocation.
+	if method != pasteNone && !owner.valid() {
+		return clipPasteFailed, "clipboard set, paste canceled"
+	}
+	if err := s.dt.paste(owner.context(), sess, method, text); err != nil {
 		s.logf("clipboard: paste %s on %s: %v", method, sess.kind, err)
 		return clipPasteFailed, "clipboard set (" + strconv.Itoa(len(text)) + " bytes), paste failed"
 	}
@@ -175,5 +199,5 @@ func (s *clipServer) pasteNow(method pasteMethod) error {
 			return err
 		}
 	}
-	return s.dt.paste(sess, method, text)
+	return s.dt.paste(context.Background(), sess, method, text)
 }

@@ -37,6 +37,7 @@ type config struct {
 	InputAllow        []string // exact phone overlay IPs or DNS hostnames
 	InputToken        string
 	InputActions      map[string][]string // operator-owned absolute executable and literal argv
+	PhonesFile        string
 	TLSCert           string
 	TLSKey            string
 }
@@ -154,6 +155,11 @@ func (c *config) set(key, val string) error {
 		c.InputAllow, err = parseInputList(val, validateInputPeer)
 	case "input_token":
 		c.InputToken = val
+	case "phones_file":
+		if !filepath.IsAbs(val) || filepath.Clean(val) != val {
+			return fmt.Errorf("phones_file requires an absolute path")
+		}
+		c.PhonesFile = val
 	case "tls_cert":
 		c.TLSCert = val
 	case "tls_key":

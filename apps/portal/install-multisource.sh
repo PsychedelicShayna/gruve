@@ -11,7 +11,8 @@
 #   47229  UNPROCESSED          voiceportal-unprocessed           voiceportald-src4
 #
 # Keep this table in step with Streamer.SOURCES. Each instance reuses the
-# token and TLS identity from the main config. Re-running rewrites the configs and starts any
+# token, TLS identity and optional phone registry from the main config.
+# Re-running rewrites the configs and starts any
 # unit that is not running; it never restarts a unit that already is, and
 # never touches voiceportald.service.
 set -eu
@@ -24,7 +25,11 @@ base_port=47225
 
 [ -x "$bin" ] || { echo "$bin not found; run ./build.sh and ./install.sh first" >&2; exit 1; }
 "$bin" -config "$cfg_dir/config" -check-config
-transport_lines=$(grep -E '^[[:space:]]*(token|tls_cert|tls_key)[[:space:]]*=' "$cfg_dir/config")
+transport_lines=$(grep -E '^[[:space:]]*(token|tls_cert|tls_key|phones_file)[[:space:]]*=' "$cfg_dir/config")
+
+if grep -Eq '^[[:space:]]*phones_file[[:space:]]*=' "$cfg_dir/config"; then
+	echo "Phone registry configured. Upgrade and restart all five sources before pairing or retiring shared credentials." >&2
+fi
 
 # index name enum
 while read -r i name enum; do

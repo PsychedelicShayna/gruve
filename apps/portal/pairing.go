@@ -26,11 +26,12 @@ const (
 // One offer is shared by all advertised interfaces. Credentials never appear
 // in the QR or in error messages.
 type pairOffer struct {
-	cfg       *config
-	input     *inputServer
-	audioPort uint16
-	code      [64]byte
-	expires   time.Time
+	name, phoneID string
+	cfg           *config
+	input         *inputServer
+	audioPort     uint16
+	code          [64]byte
+	expires       time.Time
 
 	mu       sync.Mutex
 	failures int
@@ -53,6 +54,7 @@ const (
 	pairUnconfirmed
 	pairMic
 	pairMicInput
+	pairStoreFailed
 )
 
 func newPairOffer(cfg *config) (*pairOffer, error) {
@@ -138,6 +140,14 @@ func (o *pairOffer) handle(c net.Conn) pairResult {
 			if port := o.inputPort(local.AddrPort().Addr()); port != 0 && o.input.allowsSource(c.RemoteAddr()) {
 				reply.InputPort, reply.InputToken = port, o.cfg.InputToken
 			}
+		}
+	}
+	if status == "ok" && o.cfg.PhonesFile != "" {
+		var err error
+		o.phoneID, reply.Token, reply.InputToken, err = issuePhone(o.cfg, o.name, reply.InputPort != 0)
+		if err != nil {
+			_ = writePairReply(c, pairReply{Status: "invalid"})
+			return pairStoreFailed
 		}
 	}
 	err := writePairReply(c, reply)
