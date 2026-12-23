@@ -91,3 +91,17 @@ test('while a slice moves, it is meant where it is drawn', () => {
   expect(before).toContain('slice');
   expect(around(view)).toEqual(before);
 });
+
+test('what has no shape of its own can be lit, and stays lit when it is lit again', () => {
+  const view = show([dot('one', 0)]);
+  let drawn = 0;
+  const gradient = { addColorStop() {} };
+  const ctx = new Proxy({}, { get: (_, name) => (name === 'fill' ? () => drawn++ : name.startsWith?.('create') ? () => gradient : () => {}), set: () => true });
+  view.light('a one');
+  view.lit.set('a one', performance.now() - 400);
+  expect(view.glow('a one', performance.now())).toBe(1);
+  view.light('a one');
+  expect(view.glow('a one', performance.now())).toBeGreaterThan(0.9);
+  view.draw(ctx, performance.now(), 16, { numbers: 0, pixels: 1 });
+  expect(drawn).toBeGreaterThan(0);
+});
