@@ -22,7 +22,7 @@ case "$*" in
     ;;
 *"--model settings"*)
     echo "PI_AUTO_QA=$PI_AUTO_QA" >&2
-    while [ "$1" != --config ]; do shift; done
+    while [ $# -gt 0 ] && [ "$1" != --config ]; do shift; done
     cat "$2" >&2
     ;;
 *"--model patient"*)
