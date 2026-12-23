@@ -49,15 +49,15 @@ impl Timers {
         generation: u32,
         clock: Clock,
         after: Duration,
-        now: Moment,
+        from: Moment,
         cause: u64,
     ) {
         self.clear(timer);
 
         let after_ms = after.as_millis() as u64;
         let due = match clock {
-            Clock::Mono => now.mono_ms + after_ms,
-            Clock::Audio => now.sample + after_ms * u64::from(SAMPLE_RATE) / 1000,
+            Clock::Mono => from.mono_ms + after_ms,
+            Clock::Audio => from.sample + after_ms * u64::from(SAMPLE_RATE) / 1000,
         };
         self.running.push(Running {
             timer,
@@ -81,7 +81,8 @@ impl Timers {
             .min()
     }
 
-    /// Takes out one timer that is due, the earliest first, and the event that set it.
+    /// Takes out one timer that is due, and the event that set it. On the same clock, the
+    /// earliest goes first.
     pub fn take_due(&mut self, now: Moment) -> Option<(Event, u64)> {
         let (place, _) = self
             .running

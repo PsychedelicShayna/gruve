@@ -45,7 +45,7 @@ pub struct Handle {
 }
 
 impl Handle {
-    pub fn new(
+    pub(crate) fn new(
         inputs: mpsc::UnboundedSender<Arrived>,
         clock: Clock,
         end: Arc<OnceLock<Snapshot>>,

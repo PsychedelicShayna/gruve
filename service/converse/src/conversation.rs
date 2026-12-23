@@ -120,9 +120,10 @@ impl Conversation {
         envelope
     }
 
-    /// Does one thing that the machine asked for. `cause` is the event for which it did. A part
+    /// Does one thing that the machine asked for. `asked_by` is the event for which it did. A part
     /// of GRUVE that does not exist yet answers at once, because the machine would wait for it.
-    fn carry_out(&mut self, effect: Effect, cause: u64) {
+    fn carry_out(&mut self, effect: Effect, asked_by: &Envelope) {
+        let cause = asked_by.seq;
         match effect {
             Effect::Emit(event) => {
                 self.publish(event, Some(cause));
@@ -133,8 +134,13 @@ impl Conversation {
                 clock,
                 after,
             } => {
-                let now = self.now();
-                self.timers.set(timer, generation, clock, after, now, cause);
+                // The machine counts from there too.
+                let from = Moment {
+                    mono_ms: asked_by.mono_ms,
+                    sample: asked_by.audio,
+                };
+                self.timers
+                    .set(timer, generation, clock, after, from, cause);
             }
             Effect::Clear { timer } => self.timers.clear(timer),
             Effect::KeepAudio { utt } => {
@@ -191,7 +197,7 @@ impl Conversation {
     fn take_one(&mut self, event: Event, cause: Option<u64>) -> u64 {
         let envelope = self.publish(event, cause);
         for effect in self.machine.step(&envelope) {
-            self.carry_out(effect, envelope.seq);
+            self.carry_out(effect, &envelope);
         }
         envelope.seq
     }

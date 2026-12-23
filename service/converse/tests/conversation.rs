@@ -64,6 +64,14 @@ async fn every_event_has_a_number_and_a_cause() {
     let numbers: Vec<_> = events.iter().map(|envelope| envelope.seq).collect();
     assert_eq!(numbers, (1..=events.len() as u64).collect::<Vec<_>>());
 
+    assert!(events[1..].iter().all(|envelope| envelope.cause.is_some()));
+
+    // The journal says the same.
+    let state = world.folder.path().join("state");
+    let journal = Journal::open(&state, &world.folder.path().join("run")).unwrap();
+    let saved = journal.history().unwrap();
+    assert_eq!(saved, events);
+
     let cause_of = |wanted: &str| {
         let is_wanted = |envelope: &&Envelope| {
             serde_json::to_value(envelope).unwrap()["event"]["type"] == wanted
