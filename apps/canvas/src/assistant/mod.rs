@@ -209,11 +209,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             tokio::select! {
                 ask = asks.recv() => match ask {
                     Some(Ask::Say(utterance, view, ear)) => self.say(utterance, view, ear).await,
-                    Some(Ask::Stop(ear)) => self.stop(ear).await,
+                    Some(Ask::Stop(ear)) => self.stop(ear),
                     None => return,
                 },
                 event = next_event(&mut self.neopi) => match event {
-                    Some(event) => self.hear(event).await,
+                    Some(event) => self.hear(event),
                     None => self.lost("The assistant stopped. It starts again when you speak."),
                 },
             }
@@ -260,7 +260,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     async fn say(&mut self, utterance: Utterance, view: Vec<String>, ear: Option<Arc<Ear>>) {
         let text = utterance.text.trim();
         if instant::find(text) == Some(Action::Stop) {
-            return self.stop(ear).await;
+            return self.stop(ear);
         }
         self.hush();
         self.answer(ear);
@@ -280,7 +280,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.unheard += 1;
         self.feel(Mood::Thinking);
         if let Some(neopi) = &mut self.neopi {
-            let sent = neopi.prompt(message).await;
+            let sent = neopi.prompt(message);
             self.check(sent);
         }
     }
@@ -306,7 +306,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if news.is_empty() { String::new() } else { format!("[canvas]\n{}\n[/canvas]\n", news.join("\n")) }
     }
 
-    async fn stop(&mut self, ear: Option<Arc<Ear>>) {
+    fn stop(&mut self, ear: Option<Arc<Ear>>) {
         // First, because the assistant may take its time. From here on nothing it still says counts.
         self.stopped = self.open;
         self.hush();
@@ -317,7 +317,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             self.unheard = 0;
             // Words that were waiting are gone, and with them what they told about the canvas.
             self.hub.forget_known();
-            let sent = neopi.stop().await;
+            let sent = neopi.stop();
             self.check(sent);
         }
         self.settle();
@@ -379,11 +379,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
-    async fn hear(&mut self, event: Event) {
+    fn hear(&mut self, event: Event) {
         match event {
             Event::Call { id, .. } if self.stopped > 0 => {
                 if let Some(neopi) = &mut self.neopi {
-                    let sent = neopi.answer(id, Err("The person said stop. Nothing was changed.".into())).await;
+                    let sent = neopi.answer(id, Err("The person said stop. Nothing was changed.".into()));
                     self.check(sent);
                 }
             }
@@ -429,7 +429,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 let result = self.call(&tool, &arguments, begun);
                 self.feel(Mood::Thinking);
                 if let Some(neopi) = &mut self.neopi {
-                    let sent = neopi.answer(id, result).await;
+                    let sent = neopi.answer(id, result);
                     self.check(sent);
                 }
             }

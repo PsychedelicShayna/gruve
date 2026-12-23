@@ -200,6 +200,24 @@ async fn stopping_aborts_the_answer_and_takes_back_the_draft() {
 }
 
 #[tokio::test]
+async fn stopping_does_not_wait_for_an_assistant_that_reads_nothing() {
+    let ear = Arc::new(Ear::default());
+    let (_hub, assistant, mut actor, _viewport) = start_with(|hub| {
+        let voice = Voice::start(hub.clone(), ["sh", "-c", "echo READY; cat > /dev/null"].map(String::from).into());
+        voice.stand_by(&ear);
+        Some(Arc::new(voice))
+    });
+    actor.greet().await;
+    // More than the connection holds, and nobody reads it.
+    assistant.say(say(&"long ".repeat(40_000)));
+    assistant.stop(Some(ear.clone()));
+    let answered = async { while ear.next().await != (Sound::Answer { goes_on: false }) {} };
+    tokio::time::timeout(Duration::from_secs(2), answered).await.expect("the stop waits");
+    assert!(actor.receive().await["message"].as_str().unwrap().len() > 100_000);
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+}
+
+#[tokio::test]
 async fn stopping_while_it_speaks_ends_the_caption() {
     let (_hub, assistant, mut actor, mut viewport) = start();
     actor.greet().await;
