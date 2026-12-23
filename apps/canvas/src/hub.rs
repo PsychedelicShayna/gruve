@@ -38,6 +38,8 @@ struct State {
     calls: u64,
     /// The last call begun before the person turned to another surface. Up to that one, calls leave the view alone.
     turned: u64,
+    /// What they turned to, if that is only a draft yet.
+    turned_to: Option<Vec<String>>,
     /// Surfaces of which the assistant only heard the name, because they were out of view when it was told everything.
     untold: Vec<String>,
     /// What the assistant is doing.
@@ -114,7 +116,8 @@ impl State {
         applied.stage.register(call);
         if call <= self.turned {
             let still_there = |id: &&String| applied.stage.surface(id).is_some();
-            let shown: Vec<_> = stage.shown.iter().filter(still_there).cloned().collect();
+            let chosen = self.turned_to.as_ref().filter(|ids| ids.iter().all(|id| still_there(&id)));
+            let shown: Vec<_> = chosen.unwrap_or(&stage.shown).iter().filter(still_there).cloned().collect();
             if !shown.is_empty() {
                 applied.stage.shown = shown;
             }
@@ -269,6 +272,10 @@ impl Hub {
                 if let Some(known) = &state.known {
                     state.known = Some(news::learn(known, &state.stage, &applied.stage));
                 }
+                if state.turned_to.as_ref().is_some_and(|ids| *ids == applied.stage.shown) {
+                    // It is no draft any more.
+                    state.turned_to = None;
+                }
                 let stays = written.call <= state.turned && written.edits.iter().any(brings_into_view);
                 let mut report = self.apply(&mut state, applied);
                 if stays {
@@ -321,14 +328,11 @@ impl Hub {
     pub fn show(&self, surfaces: &[String]) -> Result<(), String> {
         let mut state = self.state();
         let show = [json!({"op": "show", "surfaces": surfaces})];
-        let applied = state.stage.apply(&show);
-        if applied.is_err() && state.draft.as_ref().is_some_and(|(_, draft)| draft.apply(&show).is_ok()) {
-            // They return to what is only a draft yet, so they follow it again.
-            state.turned = 0;
-            let _ = self.publish(&mut state);
-            return Ok(());
+        let drafted = state.draft.as_ref().and_then(|(_, draft)| draft.apply(&show).ok());
+        match state.stage.apply(&show) {
+            Ok(applied) => (state.stage, state.turned_to) = (applied.stage, None),
+            Err(problem) => state.turned_to = Some(drafted.ok_or(problem)?.stage.shown),
         }
-        state.stage = applied?.stage;
         state.turned = state.calls;
         let _ = self.publish(&mut state);
         Ok(())
@@ -634,6 +638,28 @@ mod tests {
         assert!(report.ends_with("The person has turned to `s` and stays there."), "{report}");
         assert_eq!(view(&hub), ["s"]);
         assert_eq!(hub.stage().surface("t").unwrap().things.len(), 1);
+    }
+
+    #[test]
+    fn a_person_can_turn_to_any_of_several_drafts() {
+        let hub = hub();
+        let calls = ["t", "u"].map(|surface| written(hub.begin(), &[open(surface)]));
+        hub.draft(calls.to_vec());
+        assert_eq!(view(&hub), ["u"]);
+        for surface in ["s", "t", "u", "t"] {
+            hub.show(&[surface.into()]).unwrap();
+            assert_eq!(view(&hub), [surface]);
+        }
+        hub.paint(&calls[0], calls[1..].to_vec()).unwrap();
+        assert_eq!(view(&hub), ["t"]);
+        hub.paint(&calls[1], vec![]).unwrap();
+        assert_eq!(view(&hub), ["t"]);
+        // Once it is withdrawn, they are back where they were.
+        let call = written(hub.begin(), &[open("v")]);
+        hub.draft(vec![call]);
+        hub.show(&["v".into()]).unwrap();
+        hub.draft(vec![]);
+        assert_eq!(view(&hub), ["t"]);
     }
 
     #[test]
