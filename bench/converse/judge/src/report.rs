@@ -53,16 +53,20 @@ fn is_sent(sentence: &Sentence, for_us: f32) -> bool {
     }
 }
 
+/// Whether the assistant is left to choose between words and a sound.
+fn is_undecided(needs_speech: f32) -> bool {
+    needs_speech > STAYS_SILENT_AT && needs_speech < SPEAKS_AT
+}
+
 fn find_mistakes(sentence: &Sentence, answers: Answers) -> Mistakes {
     let labels = sentence.labels;
-    let is_undecided = answers.needs_speech > STAYS_SILENT_AT && answers.needs_speech < SPEAKS_AT;
     let is_order = labels.complete && labels.for_us;
     Mistakes {
         // Whether other people have finished does not matter.
         complete: labels.for_us && (answers.complete >= ENDS_AT) != labels.complete,
         for_us: is_sent(sentence, answers.for_us) != labels.for_us,
         needs_speech: is_order
-            && !is_undecided
+            && !is_undecided(answers.needs_speech)
             && (answers.needs_speech >= SPEAKS_AT) != labels.needs_speech,
     }
 }
@@ -162,18 +166,25 @@ fn write_mistakes(report: &mut String, asked: &[Asked]) {
 }
 
 fn write_times(report: &mut String, asked: &[Asked]) {
-    let mut times: Vec<_> = asked.iter().map(|asked| asked.took.as_millis()).collect();
+    let answered = asked.iter().filter(|asked| asked.answers.is_some());
+    let mut times: Vec<_> = answered.map(|asked| asked.took.as_millis()).collect();
     times.sort_unstable();
-    let failed = asked.iter().filter(|asked| asked.answers.is_none()).count();
+
     let _ = writeln!(
         report,
-        "Response time: median {} ms, 9 of 10 within {} ms, longest {} ms. Without an answer in \
-         1.5 s, or failed: {failed} of {}.\n",
-        times[times.len() / 2],
-        times[times.len() * 9 / 10],
-        times[times.len() - 1],
-        times.len(),
+        "Without an answer in 1.5 s, or failed: {} of {}.",
+        asked.len() - times.len(),
+        asked.len(),
     );
+    if let Some(longest) = times.last() {
+        let _ = writeln!(
+            report,
+            "Time of an answer: median {} ms, 9 of 10 within {} ms, longest {longest} ms.",
+            times[times.len() / 2],
+            times[times.len() * 9 / 10],
+        );
+    }
+    report.push('\n');
 }
 
 /// The whole report. There has to be at least one question.
@@ -206,6 +217,16 @@ pub fn write_report(asked: &[Asked]) -> String {
     });
     let heading = ["Needs none", "Needs words"];
     write_steps(&mut report, heading, &scored, &SPEECH_STEPS);
+    let undecided = scored
+        .iter()
+        .filter(|scored| is_undecided(scored.probability))
+        .count();
+    let _ = writeln!(
+        report,
+        "Above {STAYS_SILENT_AT:.2} and below {SPEAKS_AT:.2}, where the assistant chooses: \
+         {undecided} of {}.\n",
+        scored.len()
+    );
 
     let _ = writeln!(
         report,
@@ -216,4 +237,17 @@ pub fn write_report(asked: &[Asked]) -> String {
     write_groups(&mut report, asked);
     write_mistakes(&mut report, asked);
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limits_themselves_are_decided() {
+        assert!(!is_undecided(0.30));
+        assert!(is_undecided(0.31));
+        assert!(is_undecided(0.69));
+        assert!(!is_undecided(0.70));
+    }
 }
