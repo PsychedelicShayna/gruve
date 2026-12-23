@@ -105,6 +105,12 @@ pub fn merge(
                 let mut all = into.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
                 all.append(changes);
                 all.retain(|_, v| !v.is_null());
+                if all.len() > MAX_VALUES {
+                    return Err(format!(
+                        "`{name}` of {owner} would have {} values; it can have {MAX_VALUES}",
+                        all.len()
+                    ));
+                }
                 value = Value::Object(all);
             }
             into.insert(name.clone(), value);
@@ -142,7 +148,7 @@ fn check(kind: Type, value: &Value) -> Result<Value, String> {
             Some(name) if names.contains(&name) => Ok(value.clone()),
             _ => Err(format!("one of {}", names.join(", "))),
         },
-        Type::Number => amount(value).ok_or_else(|| "a number".into()),
+        Type::Number => amount(value).ok_or_else(|| "a number between -1e15 and 1e15".into()),
         Type::Texts => match value {
             Value::String(_) => Ok(json!([value])),
             Value::Array(items) if items.iter().all(Value::is_string) => Ok(value.clone()),
@@ -156,8 +162,11 @@ fn check(kind: Type, value: &Value) -> Result<Value, String> {
                 });
                 checked.collect::<Option<Map<_, _>>>()
             });
-            let expected =
-                || format!("an object such as {{\"Jan\": 12, \"Feb\": 8.5}} with at most {MAX_VALUES} numbers");
+            let expected = || {
+                format!(
+                    "an object such as {{\"Jan\": 12, \"Feb\": 8.5}} with at most {MAX_VALUES} numbers between -1e15 and 1e15"
+                )
+            };
             values.flatten().map(Value::Object).ok_or_else(expected)
         }
         Type::Place => match Place::parse(value) {
