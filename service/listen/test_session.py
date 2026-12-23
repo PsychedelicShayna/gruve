@@ -1,0 +1,258 @@
+"""Starting and stopping the listener. Every external program is a stand-in, so nothing plays or listens."""
+import io
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from . import routes, session
+
+
+class CueTests(unittest.TestCase):
+    def played(self, path):
+        config = {'sounds': {'start': str(path), 'player': 'mpv', 'player_args': ['--quiet']}}
+        with patch('shutil.which', return_value='/usr/bin/mpv'), patch('subprocess.Popen') as popen:
+            session.play_sound(config, 'start')
+        return [call.args[0] for call in popen.call_args_list]
+
+    def test_plays_the_configured_file_and_is_silent_without_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sound = Path(directory) / 'ding.ogg'
+            self.assertEqual(self.played(sound), [])
+            self.assertEqual(self.played(''), [])
+            sound.touch()
+            self.assertEqual(self.played(sound), [['mpv', '--quiet', str(sound)]])
+
+
+LISTENER = '''
+import pathlib, signal, sys, time
+kind, directory = sys.argv[1], pathlib.Path(sys.argv[2])
+stopped = []
+signal.signal(signal.SIGTERM, lambda *_: stopped.append(1))
+(directory / 'ready').touch()
+while not stopped:
+    time.sleep(.01)
+end = time.monotonic() + (4 if kind == 'working' else 30)
+while time.monotonic() < end:
+    if kind == 'stuck':
+        time.sleep(.1)
+(directory / 'finished').touch()
+'''
+
+
+class StopTests(unittest.TestCase):
+    def stop(self, kind, stall, limit):
+        """Stop a stand-in for the listener; says whether it could finish, and how long that took."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            listener = subprocess.Popen([sys.executable, '-c', LISTENER, kind, directory], start_new_session=True)
+            reaper = threading.Thread(target=listener.wait)  # A zombie would still look alive.
+            reaper.start()
+            try:
+                while not (base / 'ready').exists() and listener.returncode is None:
+                    time.sleep(.01)
+                (base / 'listener.pid').write_text(str(listener.pid))
+                config = {'daemon': {'pid_file': f'{base}/listener.pid', 'route_pid_file': f'{base}/route.pid',
+                                     'state_file': f'{base}/state.toml', 'socket': f'{base}/socket'}}
+                started = time.monotonic()
+                with patch.multiple(session, LISTENER_STALL=stall, LISTENER_LIMIT=limit):
+                    self.assertTrue(session.stop(config, sound=False))
+                took = time.monotonic() - started
+                reaper.join(5)
+                self.assertIsNotNone(listener.returncode)
+                return (base / 'finished').exists(), took
+            finally:
+                if listener.returncode is None:
+                    listener.kill()
+
+    def test_waits_while_the_listener_is_working(self):
+        finished, took = self.stop('working', 2, 60)
+        self.assertTrue(finished)
+        self.assertGreater(took, 3)
+
+    def test_ends_a_listener_that_is_stuck_or_never_finishes(self):
+        for kind, stall, limit in ('stuck', 2, 60), ('endless', 60, 1):
+            with self.subTest(kind):
+                finished, took = self.stop(kind, stall, limit)
+                self.assertFalse(finished)
+                self.assertLess(took, 10)
+
+
+ROUTE = '''
+import pathlib, socket, subprocess, sys, time
+directory, seconds = pathlib.Path(sys.argv[1]), float(sys.argv[2])
+server = socket.socket(socket.AF_UNIX)
+server.bind(str(directory / 'socket'))
+server.listen(1)
+while True:
+    connection, _ = server.accept()
+    with connection, connection.makefile() as lines:
+        for line in lines:
+            time.sleep(seconds)
+            # Like xclip, a process it leaves behind still has to hand over the text.
+            subprocess.Popen(['sh', '-c', 'sleep .4; echo "$1" >> "$2"', 'sh', line.strip(), directory / 'handled'])
+'''
+
+
+class RouteStopTests(unittest.TestCase):
+    def stop(self, seconds, limit):
+        """Stop a route that has just received two phrases; says what it handled, and the time it took."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            route = subprocess.Popen([sys.executable, '-c', ROUTE, directory, str(seconds)], start_new_session=True)
+            reaper = threading.Thread(target=route.wait)
+            reaper.start()
+            try:
+                session.wait_for_socket(base / 'socket', route, 10)
+                with socket.socket(socket.AF_UNIX) as listener:
+                    listener.connect(str(base / 'socket'))
+                    listener.sendall(b'one\ntwo\n')
+                (base / 'route.pid').write_text(str(route.pid))
+                config = {'daemon': {'pid_file': f'{base}/listener.pid', 'route_pid_file': f'{base}/route.pid',
+                                     'state_file': f'{base}/state.toml', 'socket': f'{base}/socket'}}
+                started = time.monotonic()
+                with patch.object(session, 'ROUTE_LIMIT', limit):
+                    session.stop(config, sound=False)
+                took = time.monotonic() - started
+                reaper.join(5)
+                self.assertIsNotNone(route.returncode)
+                handled = base / 'handled'
+                return handled.read_text().split() if handled.exists() else [], took
+            finally:
+                if route.returncode is None:
+                    route.kill()
+
+    def test_lets_the_route_finish_what_it_received(self):
+        handled, took = self.stop(.5, 60)
+        self.assertEqual(handled, ['one', 'two'])
+        self.assertLess(took, 20)
+
+    def test_ends_a_route_that_is_stuck(self):
+        handled, took = self.stop(60, 1)
+        self.assertEqual(handled, [])
+        self.assertLess(took, 10)
+
+
+class SecondStopTests(unittest.TestCase):
+    def restart(self, config):
+        self.restarted = ['unfinished']
+        with patch.object(session, 'load_config', return_value=config), \
+                patch.object(session, 'start') as start:
+            session.main(['--restart'])
+        self.restarted = start.mock_calls
+
+    def test_a_stop_leaves_the_files_of_a_newer_session_alone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            config = {'daemon': {'pid_file': f'{base}/listener.pid', 'route_pid_file': f'{base}/route.pid',
+                                 'state_file': f'{base}/state.toml', 'socket': f'{base}/socket'}}
+            session.write_state(config, {'daemon_pid': 1})
+
+            def stop_process(pid, **_):
+                session.write_state(config, {'daemon_pid': 2})
+                (base / 'listener.pid').write_text('2')
+
+            with patch.object(session, 'running', return_value=(0, 1)), patch.object(session, 'PASTE_TIME', 0), \
+                    patch.object(session, 'finish_route', return_value=True), \
+                    patch.object(session, 'stop_process', stop_process):
+                self.assertFalse(session.stop(config, sound=False))
+            self.assertEqual((base / 'listener.pid').read_text(), '2')
+            self.assertEqual(session.read_state(config), {'daemon_pid': 2})
+
+    def test_ends_everything_at_once_but_not_on_a_bouncing_or_held_key(self):
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(said), redirect_stderr(said), \
+                patch.object(session, 'PRESS_GAP', 1.5), patch.dict(os.environ, EVA_EARS_HOME=directory):
+            base = Path(directory)
+            started = []
+            for script, *arguments in (LISTENER, 'endless', directory), (ROUTE, directory, '60'):
+                process = subprocess.Popen([sys.executable, '-c', script, *arguments], start_new_session=True)
+                self.addCleanup(process.wait)
+                self.addCleanup(process.kill)
+                threading.Thread(target=process.wait).start()
+                started.append(process)
+            listener, route = started
+            session.wait_for_socket(base / 'socket', route, 10)
+            while not (base / 'ready').exists() and listener.returncode is None:
+                time.sleep(.01)
+            (base / 'listener.pid').write_text(str(listener.pid))
+            (base / 'route.pid').write_text(str(route.pid))
+            config = {'daemon': {'pid_file': f'{base}/listener.pid', 'route_pid_file': f'{base}/route.pid',
+                                 'state_file': f'{base}/state.toml', 'socket': f'{base}/socket'}}
+            session.write_state(config, {'daemon_pid': listener.pid, 'route_pid': route.pid, 'muted': False})
+            first = threading.Thread(target=session.stop, args=[config], kwargs={'sound': False, 'pressed': True})
+            restart = threading.Thread(target=self.restart, args=[config])
+            first.start()
+            restart.start()
+            while 'stop_pressed' not in session.read_state(config):
+                time.sleep(.01)
+            for _ in range(8):  # Longer than the gap in all.
+                session.stop(config, sound=False, pressed=True)
+                time.sleep(.25)
+            self.assertIsNone(listener.returncode)
+            said.seek(0)
+            said.truncate()
+            session.status(config)
+            self.assertIn('--stop again ends it now', said.getvalue())
+            self.assertNotIn('may be missing', said.getvalue())
+
+            time.sleep(1.6)
+            session.stop(config, sound=False, pressed=True)
+            first.join(5)
+            restart.join(5)
+            self.assertFalse(first.is_alive() or restart.is_alive())
+            self.assertEqual(self.restarted, [])
+            self.assertIn('the end may be missing', said.getvalue())
+            self.assertFalse((base / 'finished').exists())
+            for process in started:
+                process.wait(5)
+
+
+TALKER = f'''#!{sys.executable}
+import signal, socket, sys
+signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+listener = socket.socket(socket.AF_UNIX)
+listener.connect(sys.argv[sys.argv.index('--output') + 1].removeprefix('unix:'))
+listener.sendall(b\'{{"text": "hello there", "label": "speech"}}\\n{{"text": "", "label": "noise"}}\\n\')
+signal.pause()
+'''
+
+
+class SessionTests(unittest.TestCase):
+    def test_the_chosen_route_gets_what_is_said(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), \
+                patch.dict(os.environ, EVA_EARS_HOME=directory):
+            base = Path(directory)
+            talker = base / 'talker'
+            talker.write_text(TALKER)
+            talker.chmod(0o755)
+            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{talker}"\n')
+            routes.set_active_route(next(r for r in routes.discover_routes() if r.route_id == 'dictation'), 'print')
+            started, popen = [], subprocess.Popen
+
+            def track(*args, **kwargs):  # Unreaped, they would still look alive after they have ended.
+                started.append(popen(*args, **kwargs))
+                threading.Thread(target=started[-1].wait, daemon=True).start()
+                return started[-1]
+
+            with patch('subprocess.Popen', track):
+                try:
+                    session.main(['--start'])
+                    deadline = time.monotonic() + 10
+                    while not (base / 'route.log').read_text() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                finally:
+                    session.main(['--stop'])
+            self.assertEqual((base / 'route.log').read_text(), 'hello there\n')
+            self.assertEqual([process.wait(5) is not None for process in started], [True, True])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,47 @@
+# The listener
+
+`gruve-listen` hears a microphone or a WAV file all the time. It cuts the sound into phrases, drops music and noise, transcribes the rest on this computer with Parakeet, and writes each finished phrase to stdout or a Unix socket. It has no wake word: everything said while it is not muted is transcribed.
+
+`gruve listen` starts it together with something that uses the phrases; see [docs/listening.md](../../docs/listening.md). Dictation's two Parakeet engines start it by themselves.
+
+## Build
+
+The build links the system's ONNX Runtime through `pkg-config`, version 1.24 or newer. The speech models are not included.
+
+```sh
+cargo build --release --locked
+install -Dm755 target/release/gruve-listen ~/.local/bin/gruve-listen
+```
+
+## Settings
+
+The settings, models and socket are in `~/.local/share/eva-ears`, or in `$EVA_EARS_HOME`. The name is from before GRUVE and is temporary.
+
+- `eva-ears.toml`: the settings. `gruve-listen config` writes the default ones there, and `gruve-listen config --output -` prints them.
+- `models/`: the models. `EVA_MODELS_DIR` or `--models-dir` names another place.
+
+The microphone is read with ALSA's `arecord`. `arecord -L` lists the devices; put the name of yours under `[capture]` as `device`.
+
+## Use it by itself
+
+```sh
+gruve-listen --source mic --output stdout --format text
+gruve-listen --source file:fixtures/known/jfk.wav --output stdout --format jsonl
+```
+
+`--output unix:/path.sock` sends the phrases to a socket that something else is already listening on.
+
+Ctrl-C or SIGTERM ends it. Everything recorded until then is still transcribed, so it can take a moment. Messages go to stderr, so stdout can be piped.
+
+SIGUSR1 mutes and unmutes it. Muting in the middle of a phrase discards that whole phrase, also the words before the mute. This is deliberate: someone who mutes to say something private should not find the start of it transcribed. A phrase has ended after about a second of silence, and phrases that ended before the mute are still transcribed.
+
+`gruve-listen systemd install --enable --start` runs it as a user service, and `gruve-listen systemd print` shows the unit first. `gruve-listen completions fish` prints completions for a shell.
+
+## Check it
+
+```sh
+cargo test --locked
+EVA_MODELS_DIR=~/.local/share/eva-ears/models ./verify.sh target/release/gruve-listen
+```
+
+`verify.sh` runs real clips through the program and needs the models. Most clips are generated with `espeak-ng`; [fixtures/README.md](fixtures/README.md) lists them and says how to add your own recordings.

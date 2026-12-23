@@ -1,0 +1,497 @@
+"""Start and stop the listener together with the route that handles its phrases.
+
+By default this starts them, or mutes and unmutes the listener if it is running. The route is the
+one chosen with `gruve listen route`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from . import routes as route_lib
+from ...core.paths import python_path
+from ...core.process import installed, processor_time
+
+
+# How long a stopped listener may go without progress, and may take in all, to transcribe what it has
+# recorded. service/controller.py has the same rule and limits; keep them equal.
+LISTENER_STALL = 15
+LISTENER_LIMIT = 600
+# How long the route may then take for what it has received. Waiting for a server, it shows no
+# progress; the longest that a route itself waits for a silent server is 180 s (converse/chat.py).
+ROUTE_LIMIT = 200
+PASTE_TIME = 1.0
+# A second --stop ends both at once. Presses closer together than this many seconds count as one,
+# so neither a bouncing key nor one held down throws speech away.
+PRESS_GAP = 1.0
+
+DEFAULT_CONFIG = Path(__file__).with_name("listen.toml")
+
+
+def eprint(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
+def table(config: dict[str, Any], name: str) -> dict[str, Any]:
+    value = config.get(name)
+    return value if isinstance(value, dict) else {}
+
+
+def expand(value: Any) -> Any:
+    if isinstance(value, str):
+        return route_lib.expand(value)
+    if isinstance(value, list):
+        return [expand(item) for item in value]
+    if isinstance(value, dict):
+        return {key: expand(item) for key, item in value.items()}
+    return value
+
+
+def config_path() -> Path:
+    return route_lib.settings_path()
+
+
+def ensure_config(path: Path) -> None:
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(DEFAULT_CONFIG, path)
+
+
+def load_config() -> dict[str, Any]:
+    path = config_path()
+    ensure_config(path)
+    try:
+        with path.open("rb") as f:
+            return expand(tomllib.load(f))
+    except tomllib.TOMLDecodeError as exc:
+        raise RuntimeError(
+            f"could not parse {path}: {exc}\n"
+            "regenerate it with: gruve listen --write-default-config --force"
+        ) from exc
+
+
+def load_toml_or_empty(path: Path) -> dict[str, Any]:
+    try:
+        with path.open("rb") as f:
+            data = tomllib.load(f)
+    except FileNotFoundError:
+        return {}
+    except tomllib.TOMLDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def read_pid(path: Path) -> int:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (FileNotFoundError, ValueError):
+        return 0
+
+
+def write_pid(path: Path, pid: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{pid}\n", encoding="utf-8")
+
+
+def state_path(config: dict[str, Any]) -> Path:
+    return Path(table(config, "daemon").get("state_file") or route_lib.data_dir() / "i3eva-state.toml")
+
+
+def read_state(config: dict[str, Any]) -> dict[str, Any]:
+    return load_toml_or_empty(state_path(config))
+
+
+def write_state(config: dict[str, Any], values: dict[str, Any]) -> None:
+    path = state_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    for key, value in values.items():
+        if isinstance(value, bool):
+            rendered = "true" if value else "false"
+        elif isinstance(value, int):
+            rendered = str(value)
+        else:
+            rendered = repr(str(value))
+        lines.append(f"{key} = {rendered}")
+    # Another --stop may be reading it.
+    new = path.with_name(f"{path.name}.{os.getpid()}")
+    new.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    new.replace(path)
+
+
+def sound_path(config: dict[str, Any], name: str) -> Path:
+    sounds = table(config, "sounds")
+    return Path(str(sounds.get(name) or ""))
+
+
+def play_sound(config: dict[str, Any], name: str) -> None:
+    sounds = table(config, "sounds")
+    if not bool(sounds.get("enabled", True)):
+        return
+    path = sound_path(config, name)
+    if not path.is_file():
+        return
+    player = str(sounds.get("player") or "mpv")
+    argv = [player, *[str(item) for item in sounds.get("player_args") or []], str(path)]
+    if shutil.which(player) is None:
+        return
+    subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def stop_process(pid: int, *, timeout: float = 3.0, limit: float | None = None) -> bool:
+    """Ask it to end, and kill it after `timeout` seconds; says whether it ended by itself.
+
+    With `limit`, only seconds in which it used no processor time count towards `timeout`, and it
+    is also killed after `limit` seconds in all.
+    """
+    if not pid_alive(pid):
+        return True
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        os.kill(pid, signal.SIGTERM)
+    started = changed = time.monotonic()
+    seen = None
+    while pid_alive(pid):
+        now = time.monotonic()
+        if limit is not None and (used := processor_time(pid)) != seen:
+            seen, changed = used, now
+        if now - changed >= timeout or (limit is not None and now - started >= limit):
+            break
+        time.sleep(0.05)
+    else:
+        return True
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return False
+
+
+def wait_for_socket(path: Path, route_proc: subprocess.Popen[str], timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if route_proc.poll() is not None:
+            raise RuntimeError(f"route process exited early with status {route_proc.returncode}")
+        if path.exists():
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                try:
+                    probe.connect(str(path))
+                    return
+                except OSError:
+                    pass
+        time.sleep(0.05)
+    raise TimeoutError(f"route did not create socket in {timeout:.1f}s: {path}")
+
+
+def finish_route(path: Path, limit: float) -> bool:
+    """Wait until a route has handled everything it received; says whether it did within `limit`.
+
+    A route that stays (`forever`) takes one connection after another, and each only once it is
+    done with the last. So an empty connection made now is closed when all speech before it has
+    been handled. converse/pager takes them in parallel, so for it this proves nothing.
+    """
+    deadline = time.monotonic() + limit
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as last:
+        while (left := deadline - time.monotonic()) > 0:
+            last.settimeout(left)
+            try:
+                last.connect(str(path))
+                last.shutdown(socket.SHUT_WR)
+                last.settimeout(max(0.01, deadline - time.monotonic()))
+                last.recv(1)
+                return True
+            except BlockingIOError:  # Too many are waiting to connect.
+                time.sleep(0.05)
+            except ConnectionError:  # The route has ended.
+                return True
+            except OSError:  # Out of time, or there is no way to tell.
+                return False
+    return False
+
+
+def daemon_paths(config: dict[str, Any]) -> tuple[Path, Path]:
+    daemon = table(config, "daemon")
+    return (
+        Path(str(daemon.get("pid_file") or route_lib.data_dir() / "eva-ears.pid")),
+        Path(str(daemon.get("route_pid_file") or route_lib.data_dir() / "route.pid")),
+    )
+
+
+def running(config: dict[str, Any]) -> tuple[int, int]:
+    daemon_pid_file, route_pid_file = daemon_paths(config)
+    daemon_pid = read_pid(daemon_pid_file)
+    route_pid = read_pid(route_pid_file)
+    return (
+        daemon_pid if pid_alive(daemon_pid) else 0,
+        route_pid if pid_alive(route_pid) else 0,
+    )
+
+
+def start(config: dict[str, Any]) -> int:
+    daemon_pid, route_pid = running(config)
+    if daemon_pid:
+        print(f"the listener is already running pid={daemon_pid}")
+        return 0
+
+    route_lib.ensure_active_route()
+    route, preset = route_lib.read_active_route()
+    daemon = table(config, "daemon")
+    socket_path = Path(str(daemon.get("socket") or route_lib.data_dir() / "eva-ears.sock"))
+    route_log = Path(str(daemon.get("route_log_file") or route_lib.data_dir() / "route.log"))
+    daemon_log = Path(str(daemon.get("log_file") or route_lib.data_dir() / "i3eva.log"))
+    route_log.parent.mkdir(parents=True, exist_ok=True)
+    daemon_log.parent.mkdir(parents=True, exist_ok=True)
+
+    if route_pid:
+        stop_process(route_pid)
+
+    route_cmd = route_lib.route_command(route, preset, socket_path)
+    env = dict(os.environ)
+    env["EVA_EARS_HOME"] = str(route_lib.data_dir())
+    env["PYTHONPATH"] = python_path()  # Our own routes are modules of this package.
+    with route_log.open("a", encoding="utf-8") as log:
+        route_proc = subprocess.Popen(
+            route_cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            text=True,
+            start_new_session=True,
+            env=env,
+        )
+
+    try:
+        wait_for_socket(socket_path, route_proc, float(daemon.get("startup_timeout") or 8.0))
+    except Exception:
+        stop_process(route_proc.pid)
+        raise
+
+    binary = str(daemon.get("binary") or installed("gruve-listen", "eva-ears"))
+    daemon_cmd = [
+        binary,
+        "--config",
+        str(daemon.get("config") or route_lib.data_dir() / "eva-ears.toml"),
+        "--source",
+        str(daemon.get("source") or "mic"),
+        "--output",
+        f"unix:{socket_path}",
+        "--format",
+        str(daemon.get("format") or "jsonl"),
+    ]
+    with daemon_log.open("a", encoding="utf-8") as log:
+        daemon_proc = subprocess.Popen(
+            daemon_cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            text=True,
+            start_new_session=True,
+            env=env,
+        )
+
+    daemon_pid_file, route_pid_file = daemon_paths(config)
+    write_pid(daemon_pid_file, daemon_proc.pid)
+    write_pid(route_pid_file, route_proc.pid)
+    write_state(
+        config,
+        {
+            "daemon_pid": daemon_proc.pid,
+            "route_pid": route_proc.pid,
+            "muted": False,
+            "route": route.route_id,
+            "preset": preset,
+            "socket": str(socket_path),
+        },
+    )
+    play_sound(config, "start")
+    print(f"started the listener pid={daemon_proc.pid} route={route.route_id}:{preset}")
+    return 0
+
+
+FINISHING = "the listener is finishing what it has recorded; --stop again ends it now"
+
+
+def pressed_again(config: dict[str, Any], state: dict[str, Any]) -> bool | None:
+    """Note that --stop was pressed; says whether it was before, or None if too short ago to count."""
+    now, before = int(time.monotonic() * 1000), state.get("stop_pressed")
+    write_state(config, {**state, "stop_pressed": now})
+    if not isinstance(before, int):
+        return False
+    return None if now - before < PRESS_GAP * 1000 else True
+
+
+def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False) -> bool:
+    """Says whether this command stopped the listener, and not another one while this one waited."""
+    daemon_pid, route_pid = running(config)
+    state = read_state(config)
+    socket = Path(str(state.get("socket") or table(config, "daemon").get("socket") or ""))
+
+    def replaced() -> bool:
+        return read_state(config).get("daemon_pid") != state.get("daemon_pid")
+
+    again = False
+    if pressed and (daemon_pid or route_pid):
+        again = pressed_again(config, state)
+        if not again:
+            print(FINISHING, flush=True)
+        if again is None:
+            return False
+    if again:
+        # Like the dictation controller's cancel: nothing more is delivered. A command that is
+        # still waiting sees from the state that it has nothing left to do.
+        write_state(config, {"daemon_pid": 0, "route_pid": 0, "muted": False})
+        for pid in filter(None, (daemon_pid, route_pid)):
+            stop_process(pid, timeout=0)
+        eprint("the listener was ended before it had finished; the end may be missing")
+    else:
+        if daemon_pid and not stop_process(daemon_pid, timeout=LISTENER_STALL, limit=LISTENER_LIMIT):
+            if not replaced():
+                eprint("the listener did not finish and was ended; the last words may be missing")
+        if route_pid and not replaced():
+            if not finish_route(socket, ROUTE_LIMIT) and pid_alive(route_pid):
+                eprint("the route did not finish and was ended; the last words may be missing")
+            # xclip, which the route started, still holds the last paste until the application takes it.
+            time.sleep(PASTE_TIME)
+            stop_process(route_pid)
+        if replaced():  # The files may belong to a new session by now.
+            print("another command has stopped the listener")
+            return False
+    for path in daemon_paths(config):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    if socket.name:
+        try:
+            socket.unlink()
+        except FileNotFoundError:
+            pass
+    write_state(config, {"daemon_pid": 0, "route_pid": 0, "muted": False})
+    if sound and (daemon_pid or route_pid):
+        play_sound(config, "stop")
+    print("stopped the listener" if daemon_pid or route_pid else "the listener is not running")
+    return True
+
+
+def toggle(config: dict[str, Any]) -> int:
+    daemon_pid, _ = running(config)
+    if not daemon_pid:
+        return start(config)
+    state = read_state(config)
+    muted = not bool(state.get("muted", False))
+    os.kill(daemon_pid, signal.SIGUSR1)
+    state["daemon_pid"] = daemon_pid
+    state["muted"] = muted
+    write_state(config, state)
+    play_sound(config, "stop" if muted else "start")
+    print(f"listener {'muted' if muted else 'unmuted'} pid={daemon_pid}")
+    return 0
+
+
+def status(config: dict[str, Any]) -> int:
+    daemon_pid, route_pid = running(config)
+    state = read_state(config)
+    route_text = "unknown"
+    try:
+        route, preset = route_lib.read_active_route()
+        route_text = f"{route.route_id}:{preset}"
+    except Exception:
+        pass
+    print(f"daemon: {'running pid=' + str(daemon_pid) if daemon_pid else 'stopped'}")
+    if (daemon_pid or route_pid) and "stop_pressed" in state:
+        print(FINISHING)
+    print(f"route: {'running pid=' + str(route_pid) if route_pid else 'stopped'}")
+    print(f"muted: {bool(state.get('muted', False)) if daemon_pid else False}")
+    print(f"active-route: {route_text}")
+    return 0
+
+
+def restart(config: dict[str, Any]) -> int:
+    return start(config) if stop(config, sound=False) else 0
+
+
+def parse_args(arguments: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="gruve listen",
+        description="Start the listener with the chosen route, or mute and unmute it if it runs.",
+        epilog=(
+            "Examples:\n"
+            "  gruve listen              # start if stopped, otherwise toggle mute\n"
+            "  gruve listen --status\n"
+            "  gruve listen --restart\n"
+            "  gruve listen route --help # choose what happens with the phrases"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--start", action="store_true")
+    parser.add_argument("--stop", action="store_true")
+    parser.add_argument("--restart", action="store_true")
+    parser.add_argument("--status", action="store_true")
+    parser.add_argument("--print-default-config", action="store_true")
+    parser.add_argument("--write-default-config", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    return parser.parse_args(arguments)
+
+
+def main(arguments: list[str]) -> int:
+    ns = parse_args(arguments)
+    if ns.print_default_config:
+        print(DEFAULT_CONFIG.read_text(encoding="utf-8"), end="")
+        return 0
+    if ns.write_default_config:
+        path = config_path()
+        if path.exists() and not ns.force:
+            raise FileExistsError(f"not overwriting {path}; pass --force to replace it")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(DEFAULT_CONFIG, path)
+        print(f"wrote {path}")
+        return 0
+
+    config = load_config()
+    if ns.status:
+        return status(config)
+    if ns.restart:
+        return restart(config)
+    if ns.stop:
+        stop(config, pressed=True)
+        return 0
+    if ns.start:
+        return start(config)
+    return toggle(config)
