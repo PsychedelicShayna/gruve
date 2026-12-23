@@ -52,7 +52,7 @@ enum Ask {
     Ring(Caller),
     /// A viewport offers a connection for a live conversation, with what the person already points at.
     Call(String, Vec<Pointed>, Caller),
-    HangUp(Page),
+    HangUp(Page, Option<u64>),
     /// What the person points at while they talk live. That replaces what they pointed at before.
     Point(Vec<Pointed>, Page),
 }
@@ -111,9 +111,9 @@ impl Assistant {
         let _ = self.asks.send(Ask::Call(offer, pointed, caller));
     }
 
-    /// Ends the live conversation, if it is this viewport's.
-    pub fn hang_up(&self, page: Page) {
-        let _ = self.asks.send(Ask::HangUp(page));
+    /// Ends this call of a viewport, or whatever call it has. Its microphone is closed by now.
+    pub fn hang_up(&self, page: Page, call: Option<u64>) {
+        let _ = self.asks.send(Ask::HangUp(page, call));
     }
 
     pub fn point(&self, pointed: Vec<Pointed>, page: Page) {
@@ -229,8 +229,8 @@ struct Conversation<C> {
     drafts: Vec<Writing>,
     line: Option<Line>,
     phone: Phone,
-    /// The viewport that may have its microphone open.
-    engaged: Option<Page>,
+    /// The viewport that may have its microphone open, and for which of its calls.
+    engaged: Option<Caller>,
     /// Live conversations so far.
     calls: u64,
     /// It is busy with words from a live conversation, among others.
@@ -273,7 +273,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(Ask::Stop(ear)) => self.stop(ear),
                     Some(Ask::Ring(caller)) => self.ring(caller),
                     Some(Ask::Call(offer, pointed, caller)) => self.call_up(offer, pointed, caller).await,
-                    Some(Ask::HangUp(page)) => self.hang_up(&page),
+                    Some(Ask::HangUp(page, call)) => self.hang_up(&page, call),
                     Some(Ask::Point(pointed, page)) => self.phone.point(pointed, &page),
                     None => return,
                 },

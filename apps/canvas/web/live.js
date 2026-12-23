@@ -85,8 +85,10 @@ export const live = {
 
   hangUp() {
     if (this.state === 'off') return;
-    handlers.send({ type: 'hangup' });
+    // First the microphone, because then another window may open its own.
+    const call = attempt;
     this.over();
+    handlers.send({ type: 'hangup', call });
   },
 
   /** It ended without the person wanting it. */
@@ -138,7 +140,7 @@ export const live = {
     }
     if (is === 'quiet') this.quiet();
     if (is === 'over') {
-      this.over();
+      this.hangUp();
       if (problem) handlers.problem(problem);
     }
   },

@@ -78,7 +78,7 @@ test('a call connects the microphone with the voice, and hanging up lets go of i
   expect(live.state).toBe('on');
   live.toggle();
   expect(live.state).toBe('off');
-  expect(sent.at(-1)).toEqual({ type: 'hangup' });
+  expect(sent.at(-1)).toEqual({ type: 'hangup', call: sent[0].call });
   expect(tracks[0].stopped).toBe(true);
   expect(peers[0].connectionState).toBe('closed');
 });
@@ -154,10 +154,19 @@ test('without an assistant no microphone opens, however it is asked for', async 
   expect([live.there, live.state, tracks[0].stopped]).toEqual([false, 'off', true]);
 });
 
+test('the server hears that a call is over only when its microphone is closed', async () => {
+  await talking();
+  const open = [], { call } = sent[0];
+  live.start({ changed() {}, pointed: () => [], taken() {}, send: message => { open.push([message, tracks[0].stopped]); return true; }, problem() {} });
+  // Also if it was the server that ended it, because then another window waits for this one.
+  live.hear({ is: 'over', call, problem: null });
+  expect(open).toEqual([[{ type: 'hangup', call }, true]]);
+});
+
 test('the microphone stays closed while another window has one', async () => {
   free = false;
   await calls();
-  expect([live.state, tracks, sent, problems]).toEqual(['off', [], [], ['You are already talking in another window.']]);
+  expect([live.state, tracks, problems]).toEqual(['off', [], ['You are already talking in another window.']]);
   free = true;
   await talking();
   expect([live.state, tracks.length]).toEqual(['on', 1]);

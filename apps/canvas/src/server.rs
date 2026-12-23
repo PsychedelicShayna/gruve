@@ -182,7 +182,10 @@ enum FromViewport {
         offer: String,
         pointed: Vec<Pointed>,
     },
-    HangUp,
+    /// It has closed its microphone, by itself or because it heard that the call is over.
+    HangUp {
+        call: u64,
+    },
     /// What the person points at while they talk live.
     Point {
         pointed: Vec<Pointed>,
@@ -199,7 +202,7 @@ async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     app.pages.uses(&back);
     talk(&app, socket, &mut held, &ear, back.clone(), own).await;
     if let Some(assistant) = &app.assistant {
-        assistant.hang_up(back);
+        assistant.hang_up(back, None);
     }
     if let Some(voice) = &app.voice {
         voice.leave(&ear);
@@ -342,7 +345,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         FromViewport::Call { call, offer, pointed } => {
             assistant()?.call(offer, pointed, Caller { page: back.clone(), call });
         }
-        FromViewport::HangUp => assistant()?.hang_up(back.clone()),
+        FromViewport::HangUp { call } => assistant()?.hang_up(back.clone(), Some(call)),
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
     }
     Ok(())
@@ -389,7 +392,7 @@ mod tests {
         // Words from elsewhere reach the window that was used last, as long as it is open.
         app.pages.uses(&other);
         assert!(app.pages.last_used().unwrap().is(&other));
-        handle(&app, &json!({"type": "hangup"}).to_string(), &mut None, &Arc::default(), &one).unwrap_err();
+        handle(&app, &json!({"type": "hangup", "call": 3}).to_string(), &mut None, &Arc::default(), &one).unwrap_err();
         assert!(app.pages.last_used().unwrap().is(&one));
         drop(own);
         assert!(app.pages.last_used().unwrap().is(&other));

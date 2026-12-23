@@ -129,6 +129,10 @@ pub struct NeoPi {
     calls: u64,
     /// It is busy with words from a live conversation. These are no prompts.
     spoken: bool,
+    /// Its last message was a complete answer. Words that reach it now are not part of what it answered.
+    finished: bool,
+    /// What else the last frame meant.
+    then: Option<Event>,
     /// Ends the process when dropped.
     _child: Option<Child>,
 }
@@ -161,6 +165,8 @@ impl NeoPi {
             open: vec![],
             calls: 0,
             spoken: false,
+            finished: false,
+            then: None,
             _child: None,
         }
     }
@@ -176,7 +182,7 @@ impl NeoPi {
             })
             .collect();
         self.request(json!({"id": "tools", "type": "set_host_tools", "tools": tools})).await?;
-        let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_start", "message_update", "agent_end"], "messageUpdates": "delta"});
+        let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_start", "message_update", "turn_end", "agent_end"], "messageUpdates": "delta"});
         self.request(events).await
     }
 
@@ -233,12 +239,18 @@ impl NeoPi {
 
     /// The next thing the assistant does, or `None` once it is gone.
     pub async fn next(&mut self) -> Option<Event> {
+        if let Some(event) = self.then.take() {
+            return Some(event);
+        }
         loop {
             // Dropped halfway by `select!`, this loses nothing: the reader keeps an unfinished line.
             let frame = self.read().await.ok()?;
             if let Some(event) = live(&frame) {
                 return Some(Event::Live(event));
+            } else if frame["type"] == "turn_end" {
+                self.finished = frame["message"]["stopReason"] == "stop";
             } else if let Some(text) = spoken(&frame) {
+                self.finished = false;
                 return Some(Event::Spoken { text, begins: !std::mem::replace(&mut self.spoken, true) });
             } else if let Some(problem) = end(&frame) {
                 if std::mem::take(&mut self.spoken) {
@@ -251,6 +263,14 @@ impl NeoPi {
                     return Some(Event::Answered { problem });
                 }
             } else if let Some(event) = understand(&frame) {
+                // It can go on with typed words right away, without a word about having answered the live ones.
+                if matches!(event, Event::Heard)
+                    && std::mem::take(&mut self.finished)
+                    && std::mem::take(&mut self.spoken)
+                {
+                    self.then = Some(event);
+                    return Some(Event::Answered { problem: None });
+                }
                 return Some(event);
             }
         }
