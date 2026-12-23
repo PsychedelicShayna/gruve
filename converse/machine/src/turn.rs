@@ -173,9 +173,11 @@ impl Machine {
 
         self.row("T2");
         self.clear_timer(Timer::Start);
+        let is_awaited = self.turn.agent == AgentState::Starting;
         self.turn.agent = AgentState::Idle;
         self.note_activity();
-        if self.turn.fresh == Fresh::Wanted {
+        // Otherwise it is opened before the next order goes out.
+        if is_awaited && self.turn.fresh == Fresh::Wanted {
             self.open_fresh_conversation();
         }
     }
