@@ -3,6 +3,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::path;
+
 /// Palette names the painter knows in every theme.
 pub const COLORS: &[&str] = &["ink", "rose", "coral", "amber", "leaf", "teal", "sky", "violet", "orchid"];
 
@@ -19,6 +21,10 @@ pub enum Type {
     /// A point, or a place described by its neighbours.
     Place,
     Number,
+    /// A width and a height.
+    Size,
+    /// SVG path data.
+    Outline,
     /// How many of something.
     Count,
     /// A list of words that are not ids. One word may stand alone.
@@ -151,6 +157,18 @@ fn check(kind: Type, value: &Value) -> Result<Value, String> {
             _ => Err(format!("one of {}", names.join(", "))),
         },
         Type::Number => amount(value).ok_or_else(|| "a number between -1e15 and 1e15".into()),
+        Type::Size => {
+            let sides = value.as_array().filter(|s| s.len() == 2);
+            let fits = |s: &Value| s.as_f64().is_some_and(|n| (1.0..=10_000.0).contains(&n));
+            sides
+                .filter(|s| s.iter().all(fits))
+                .map(|s| json!(s))
+                .ok_or_else(|| "[width, height], each from 1 to 10000".into())
+        }
+        Type::Outline => match value.as_str().and_then(path::parse) {
+            Some(_) => Ok(value.clone()),
+            None => Err("SVG path data such as \"M10 80 L60 20 Q90 0 120 80 Z\"".into()),
+        },
         Type::Count => amount(value)
             .filter(|n| n.as_u64().is_some_and(|n| n < 1000))
             .ok_or_else(|| "a whole number from 0 to 999".into()),

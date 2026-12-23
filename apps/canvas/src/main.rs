@@ -5,6 +5,7 @@ mod hub;
 mod modules;
 mod names;
 mod news;
+mod path;
 mod scene;
 mod schema;
 mod server;

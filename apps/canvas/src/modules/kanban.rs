@@ -83,7 +83,7 @@ impl Module for Kanban {
     }
 
     /// The last word about a task counts: a column that is named later replaces a place beside another task.
-    fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>) {
+    fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>, _before: Option<&Thing>) {
         if given.contains_key("column")
             && !given.contains_key("at")
             && let Some(thing) = surface.things.iter_mut().find(|t| t.id == id)
@@ -402,6 +402,7 @@ fn paint_column(column: &Thing, area: Rect, count: usize) -> Node {
         key: column.id.clone(),
         thing: Some(column.id.clone()),
         part: None,
+        traced: false,
         n: Some(column.n),
         at: [area.x, area.y],
         area: Rect::new(0.0, 0.0, area.w, area.h),
@@ -463,6 +464,7 @@ fn paint_task(task: &Thing, at: [f32; 2], size: Measured, finished: bool) -> Nod
         key: task.id.clone(),
         thing: Some(task.id.clone()),
         part: None,
+        traced: false,
         n: Some(task.n),
         at,
         area: rect,

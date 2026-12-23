@@ -12,6 +12,8 @@ use ttf_parser::{Face, Tag};
 pub enum Font {
     /// Figtree: everything written on the canvas.
     Body,
+    /// Patrick Hand: handwriting.
+    Hand,
 }
 
 /// How a run of text is set.
@@ -34,6 +36,7 @@ fn face(font: Font, weight: u16) -> &'static Face<'static> {
     faces.entry((font, weight)).or_insert_with(|| {
         let bytes: &'static [u8] = match font {
             Font::Body => include_bytes!("../web/fonts/Figtree.ttf"),
+            Font::Hand => include_bytes!("../web/fonts/PatrickHand.ttf"),
         };
         let mut face = Face::parse(bytes, 0).expect("bundled fonts parse");
         face.set_variation(Tag::from_bytes(b"wght"), f32::from(weight));

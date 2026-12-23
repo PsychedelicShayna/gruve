@@ -272,4 +272,4 @@ addEventListener('keydown', event => {
 
 addEventListener('resize', arrange);
 // Text is laid out for these fonts, so the first picture waits for them.
-Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader')]).finally(connect);
+Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);

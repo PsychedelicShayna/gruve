@@ -120,6 +120,8 @@ pub enum Shape {
     },
     /// The surface between a curve, given like the points of `Curve`, and a level line. It fades towards that line.
     Area { points: Vec<[f32; 2]>, base: f32, fill: Paint },
+    /// Filled outlines, each given like the points of `Curve`. One inside another is a hole.
+    Blob { outlines: Vec<Vec<[f32; 2]>>, fill: Paint },
     /// A part of a ring around the node's origin. Angles are in radians, clockwise from the right.
     Arc { inner: f32, outer: f32, from: f32, sweep: f32, fill: Paint },
     Text {
@@ -188,6 +190,9 @@ pub struct Node {
     pub at: [f32; 2],
     /// The area that reacts to a pointer, relative to `at`.
     pub area: Rect,
+    /// Reacts where it is drawn, not in all of `area`. For shapes that leave much of it empty.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub traced: bool,
     pub drag: bool,
     pub enter: Enter,
     pub shapes: Vec<Shape>,

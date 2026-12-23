@@ -86,6 +86,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "talk.js" "text/javascript; charset=utf-8"
     "fonts/Figtree.ttf" "font/ttf"
     "fonts/Newsreader.ttf" "font/ttf"
+    "fonts/PatrickHand.ttf" "font/ttf"
 };
 
 /// Applies edits sent as JSON: one edit or a list of them.

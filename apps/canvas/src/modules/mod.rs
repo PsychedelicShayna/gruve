@@ -7,12 +7,13 @@ mod board;
 mod chart;
 mod kanban;
 mod layered;
+mod sketch;
 
 use serde_json::{Map, Value, json};
 
 use crate::scene::Scene;
 use crate::schema::{Field, Kind};
-use crate::stage::Surface;
+use crate::stage::{Surface, Thing};
 
 /// Something a person did to a thing with a pointer.
 #[derive(Clone, Copy, Debug)]
@@ -49,8 +50,8 @@ pub trait Module: Sync {
         true
     }
 
-    /// Called right after `put` or `set` gave a thing these fields.
-    fn edited(&self, _surface: &mut Surface, _id: &str, _given: &Map<String, Value>) {}
+    /// Called right after `put` or `set` gave a thing these fields, with how it was until then.
+    fn edited(&self, _surface: &mut Surface, _id: &str, _given: &Map<String, Value>, _before: Option<&Thing>) {}
 
     /// The things that are elsewhere only because others made room or left some. A person `held` some of the others.
     fn shifted<'a>(&self, _before: &Surface, _now: &'a Surface, _held: &[&str]) -> Vec<&'a str> {
@@ -72,7 +73,7 @@ pub trait Module: Sync {
     }
 }
 
-pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban];
+pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban, &sketch::Sketch];
 
 pub fn find(name: &str) -> Option<&'static dyn Module> {
     ALL.iter().copied().find(|m| m.name() == name)

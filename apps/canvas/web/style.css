@@ -1,5 +1,6 @@
 @font-face { font-family: Figtree; src: url("/fonts/Figtree.ttf"); font-weight: 300 900; }
 @font-face { font-family: Newsreader; src: url("/fonts/Newsreader.ttf"); font-weight: 200 800; }
+@font-face { font-family: "Patrick Hand"; src: url("/fonts/PatrickHand.ttf"); }
 
 /* Colours come from palette.js, which sets them as variables. */
 * { box-sizing: border-box; margin: 0; }

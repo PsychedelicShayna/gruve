@@ -356,14 +356,14 @@ impl Stage {
                 for id in take_ids(&mut edit, "id")? {
                     let id = surface.resolve(&id)?;
                     let thing = surface.things.iter().position(|t| t.id == id).expect("resolved");
-                    let kind = surface.kind(&surface.things[thing].kind)?;
+                    let (kind, before) = (surface.kind(&surface.things[thing].kind)?, surface.things[thing].clone());
                     schema::merge(
                         &format!("{} `{id}`", kind.name),
                         kind.fields,
                         &edit,
                         &mut surface.things[thing].props,
                     )?;
-                    surface.module().edited(surface, &id, &edit);
+                    surface.module().edited(surface, &id, &edit, Some(&before));
                 }
             }
             "remove" => {
@@ -501,10 +501,11 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>, names: &mut Naming) 
     check_id(&id)?;
     let mut props = Map::new();
     schema::merge(&format!("{} `{id}`", kind.name), kind.fields, &edit, &mut props)?;
+    let before = existing.map(|i| surface.things[i].clone());
     match existing {
         Some(i) => {
             let pos = surface.things[i].pos;
-            surface.things[i] = Thing { id, n, kind: kind.name.into(), pos, props };
+            surface.things[i] = Thing { id: id.clone(), n, kind: kind.name.into(), pos, props };
         }
         None => {
             if surface.things.len() >= MAX_THINGS {
@@ -516,10 +517,10 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>, names: &mut Naming) 
             surface.next_n = surface.next_n.max(n + 1);
             names.new.give(&surface.id, &id, n);
             surface.things.push(Thing { id: id.clone(), n, kind: kind.name.into(), pos: None, props });
-            return Ok(nameless.then_some(id));
         }
     }
-    Ok(None)
+    surface.module().edited(surface, &id, &edit, before.as_ref());
+    Ok(nameless.then_some(id))
 }
 
 /// Ids appear inside spoken places and links, so they are single plain words.
