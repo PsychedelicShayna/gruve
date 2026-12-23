@@ -352,6 +352,10 @@ mod tests {
             }
         }
         assert_eq!(moved("M10 10 l5 5 Z", [1.0, 2.0]).unwrap(), "M 11 12l 5 5Z");
+        // Many small steps still add up to the same.
+        let fine = format!("M0.04 0 h{}", " 0.04".repeat(1000));
+        let there = ends(&moved(&fine, [100.0, 0.0]).unwrap())[0].clone();
+        assert!((there[0][0] - 100.04).abs() < 0.01 && (there[1000][0] - 140.04).abs() < 0.1);
     }
 
     #[test]
