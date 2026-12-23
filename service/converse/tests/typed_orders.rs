@@ -494,26 +494,25 @@ async fn a_fresh_conversation_can_begin_with_an_order() {
 
 #[tokio::test(start_paused = true)]
 async fn work_and_words_fail_honestly_while_they_do_not_exist() {
-    let mut scene = play([
-        Reply::Turn(vec![
-            Report("received", "On it."),
-            Delegate("Find the opening hours."),
-        ]),
-        Reply::Turn(vec![
-            Speak("I have no workers."),
-            Report("failed", "No workers."),
-        ]),
-        Reply::Turn(vec![Report("failed", "No workers.")]),
-    ])
+    let mut scene = play([Reply::Turn(vec![
+        Delegate("Find the opening hours."),
+        Speak("I cannot search yet."),
+        Report("failed", "No helpers."),
+    ])])
     .await;
     let events = scene.order("Find out when the library opens.").await;
 
-    let news = scene.read(|script| script.prompts[1].clone());
-    assert!(news.contains("w1 failed"), "{news}");
-    assert!(news.contains("> There are no workers yet"), "{news}");
+    let answers = scene.read(|script| script.answers.clone());
+    assert_eq!(
+        answers[..2],
+        [
+            "You have no helpers yet, so this cannot be done. Tell them with report.",
+            "There is no voice yet. Your words are on their screen. End with a report.",
+        ]
+    );
     let notices = find_notices(&events);
-    assert!(notices.contains("I have no workers."), "{notices}");
-    let cues = find_cues(&events);
-    assert!(cues.contains(&"error.action"), "{cues:?}");
-    assert!(cues.contains(&"say.failed"), "{cues:?}");
+    assert!(notices.contains("I cannot search yet.\n"), "{notices}");
+    // Nothing went wrong in GRUVE itself, and the assistant needs no second turn to say so.
+    assert_eq!(find_cues(&events), ["engine.sent", "say.failed"]);
+    assert_eq!(find_rests(&events), [Rest::Done]);
 }
