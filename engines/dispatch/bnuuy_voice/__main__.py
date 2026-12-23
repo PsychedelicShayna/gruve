@@ -1,5 +1,6 @@
 """One owner for speech selection, synthesis and cancellation; no capture."""
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -131,7 +132,7 @@ class Controller:
     def xai_phase(self):
         if self.worker is None:
             return None
-        return 'playing' if (self.job / 'speech.wav').exists() else 'synthesizing'
+        return 'playing' if (self.job / 'playing').exists() else 'synthesizing'
 
     def local_status(self):
         result = self.local('status', required=False)
@@ -277,6 +278,26 @@ def select(args):
     request(args.runtime, message)
 
 
+def play_xai(text, voice, playing):
+    # mpv starts while the first sentence is synthesised, so its start-up is not waited for.
+    player = subprocess.Popen(['mpv', '--no-video', '--no-terminal', '--demuxer=rawaudio', '--demuxer-rawaudio-format=s16le',
+        '--demuxer-rawaudio-channels=1', f'--demuxer-rawaudio-rate={xai_tts.RATE}', '-'], stdin=subprocess.PIPE)
+    try:
+        for chunk in xai_tts.stream(text, voice):
+            player.stdin.write(chunk)
+            player.stdin.flush()
+            playing.touch()
+    except BrokenPipeError:
+        pass  # The player's exit code says why it left.
+    finally:
+        # What has arrived is still played, also when a later piece fails.
+        with contextlib.suppress(BrokenPipeError):
+            player.stdin.close()
+        code = player.wait()
+    if code:
+        raise RuntimeError(f'mpv exited {code}')
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == '_discover':
         with warnings.catch_warnings(record=True) as notices:
@@ -289,8 +310,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == '_worker':
         voice, folder = sys.argv[2:]
         folder = Path(folder)
-        output = xai_tts.synthesize((folder / 'text').read_text(), voice, folder / 'speech.wav')
-        subprocess.run(['mpv', '--no-video', '--no-terminal', '--', str(output)], check=True)
+        play_xai((folder / 'text').read_text(), voice, folder / 'playing')
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime', type=Path, default=Path(os.environ.get('XDG_RUNTIME_DIR', f'/tmp/bnuuy-voice-{os.getuid()}')) / 'bnuuy-voice')

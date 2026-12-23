@@ -38,7 +38,6 @@ There is no evaluation set, and the only timings are single runs on synthetic sp
 
 From the table in [techniques](techniques.md):
 
-- **xAI speech waits for the entire file before playing.** The other voices start on the first line.
 - **Eva Ears reloads its models for every session.** Keeping it resident would remove that wait, and the memory cost needs measuring.
 - **xAI dictation retries after any error**, even when the first request may have succeeded. It should only retry when the request is known to have failed.
 - **Whisper and Parakeet v3 recognise only after stop.** They could transcribe finished phrases during recording.

@@ -16,7 +16,7 @@ class IndicatorTests(unittest.TestCase):
                 'choice': 'local:af_aoede', 'xai_phase': None, 'error': None,
             })
 
-    def test_phase_follows_atomic_wav_publication_and_reaped_worker(self):
+    def test_phase_follows_first_audio_and_reaped_worker(self):
         with tempfile.TemporaryDirectory() as directory:
             controller = Controller.__new__(Controller)
             controller.choice = 'xai:kepler'
@@ -26,9 +26,7 @@ class IndicatorTests(unittest.TestCase):
             controller.error = None
             controller.local = Mock(side_effect=AssertionError('indicator must not spawn local CLI'))
             self.assertEqual(controller.handle({'command': 'indicator'})['xai_phase'], 'synthesizing')
-            (controller.job / '.speech.wav.partial').touch()
-            self.assertEqual(controller.handle({'command': 'indicator'})['xai_phase'], 'synthesizing')
-            (controller.job / 'speech.wav').touch()
+            (controller.job / 'playing').touch()
             self.assertEqual(controller.handle({'command': 'indicator'})['xai_phase'], 'playing')
             controller.worker.poll.return_value = 1
             controller.worker.returncode = 1

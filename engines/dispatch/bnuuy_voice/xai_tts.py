@@ -13,19 +13,34 @@ implementation.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
+from collections.abc import Iterator
+from contextlib import closing
 import http.client
-import io
 import json
 import os
 from pathlib import Path
+import queue
+import re
+import struct
 import tempfile
+import threading
 import time
 import warnings
-import wave
 
 HOST = "api.x.ai"
 MAX_TEXT_LENGTH = 15_000
 MAX_AUDIO_BYTES = 128 * 1024 * 1024
+RATE = 24_000
+# One piece is playing or about to, so one more in flight is enough to stay ahead.
+PARALLEL = 2
+# PCM, mono, RATE, two bytes per sample.
+_FORMAT = struct.pack("<HHIIHH", 1, 1, RATE, RATE * 2, 2, 16)
+# After . ! ? or … and any closing quote or bracket, but not after a title or an initial;
+# or at a line break. A list marker after the gap is matched too, so its own stop ends nothing.
+_SENTENCE_END = re.compile(
+    r"(?:(?<=[.!?…])(?<!\b[A-Z]\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bProf\.)(?<!\bSt\.)(?<!\bvs\.)"
+    r"(?<!e\.g\.)(?<!i\.e\.)\s+|(?<=[.!?…][\"'”’)\]])\s+|(?P<line>(?<!\s)\s*\n\s*))(?P<item>(?:[-*•]|#+|\d+[.)])\s+)?")
 _BUILTINS = (
     "carina", "zagan", "helix", "orion", "luna", "iris", "altair", "zenith",
     "perseus", "helios", "lux", "kepler", "rigel", "cosmo", "celeste", "ursa",
@@ -38,35 +53,41 @@ class XaiTtsError(RuntimeError):
     """Safe provider failure, without response bodies or credential values."""
 
 
-def _request(path: str, payload: dict | None = None) -> tuple[bytes, str]:
-    from bnuuy_stt.auth.xai import access_token
+def _open(connection, token: str, path: str, payload: dict | None = None):
+    connection.request("GET" if payload is None else "POST", path,
+                       None if payload is None else json.dumps(payload).encode(), {
+                           "Authorization": f"Bearer {token}",
+                           "Content-Type": "application/json",
+                           "Accept": "application/json" if payload is None else "audio/wav",
+                           "User-Agent": "bnuuy-voice/0.1",
+                       })
+    response = connection.getresponse()
+    if not 200 <= response.status < 300:
+        # Do not echo response bodies: servers may include submitted text or tokens.
+        raise XaiTtsError(f"xAI TTS HTTP {response.status}")
+    return response
 
-    token = access_token()
-    connection = http.client.HTTPSConnection(HOST, timeout=10 if payload is None else 900)
+
+def _token() -> str:
+    from bnuuy_stt.auth.xai import access_token
+    return access_token()
+
+
+def _catalog() -> bytes:
+    limit = 1024 * 1024
+    connection = http.client.HTTPSConnection(HOST, timeout=10)
     try:
-        connection.request("GET" if payload is None else "POST", path,
-                           None if payload is None else json.dumps(payload).encode(), {
-                               "Authorization": f"Bearer {token}",
-                               "Content-Type": "application/json",
-                               "Accept": "application/json" if payload is None else "audio/wav",
-                               "User-Agent": "bnuuy-voice/0.1",
-                           })
-        response = connection.getresponse()
-        if not 200 <= response.status < 300:
-            # Do not echo response bodies: servers may include submitted text or tokens.
-            raise XaiTtsError(f"xAI TTS HTTP {response.status}")
-        limit = 1024 * 1024 if payload is None else MAX_AUDIO_BYTES
+        response = _open(connection, _token(), "/v1/tts/voices")
         raw = response.read(limit + 1)
-        if len(raw) > limit:
-            raise XaiTtsError("xAI TTS response exceeds size limit")
-        content_length = response.getheader("Content-Length")
-        if content_length is not None and int(content_length) != len(raw):
-            raise XaiTtsError("xAI TTS returned an incomplete HTTP body")
-        return raw, response.getheader("Content-Type", "").split(";", 1)[0].lower().strip()
-    except (OSError, http.client.HTTPException, ValueError):
+    except (OSError, http.client.HTTPException):
         raise XaiTtsError("xAI TTS transport failed") from None
     finally:
         connection.close()
+    if len(raw) > limit:
+        raise XaiTtsError("xAI TTS response exceeds size limit")
+    if response.length:
+        raise XaiTtsError("xAI TTS returned an incomplete HTTP body")
+    return raw
 
 
 def _voices(data: object) -> list[dict[str, str]]:
@@ -128,8 +149,7 @@ def list_voices(*, refresh: bool = False, offline: bool = False) -> list[dict[st
     if offline or (fresh and not refresh):
         return cached or [{"id": name, "name": name.title()} for name in _BUILTINS]
     try:
-        raw, _ = _request("/v1/tts/voices")
-        data = json.loads(raw)
+        data = json.loads(_catalog())
         result = _voices(data)
     except (RuntimeError, OSError, ValueError) as error:
         if refresh:
@@ -147,35 +167,101 @@ def list_voices(*, refresh: bool = False, offline: bool = False) -> list[dict[st
     return result
 
 
-def _finish_streaming_wav(raw: bytes) -> bytes:
-    """Resolve a streaming data-size sentinel only after complete HTTP receipt.
+def pieces(text: str) -> list[str]:
+    """Split at sentence ends into pieces that grow.
 
-    Live xAI WAV (2026-09-09) uses data size 0x7fffffff and RIFF size
-    0x80000023, not final lengths. Accept the usual unsigned sentinel too.
-    Ordinary finite lengths are never repaired: truncation must still fail.
+    The wait for sound grows with the length of a request, so the first piece is short. Each
+    later one is longer, because more is already playing by the time it is needed, and longer
+    pieces leave fewer joins.
+
+    A line break inside a paragraph is usually wrapping, and a stop before a digit or a small
+    letter usually an abbreviation. Those are only used when no better place comes for long.
     """
-    if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
-        return raw
-    offset = 12
-    while offset + 8 <= len(raw):
-        size = int.from_bytes(raw[offset + 4:offset + 8], "little")
-        if raw[offset:offset + 4] == b"data":
-            if size not in {0x7fffffff, 0xffffffff}:
-                return raw
-            data_start = offset + 8
-            declared_riff = int.from_bytes(raw[4:8], "little")
-            if declared_riff not in {0xffffffff, (size + data_start - 8) & 0xffffffff}:
-                raise XaiTtsError("xAI TTS returned inconsistent streaming WAV sizes")
-            result = bytearray(raw)
-            result[4:8] = (len(raw) - 8).to_bytes(4, "little")
-            result[offset + 4:offset + 8] = (len(raw) - data_start).to_bytes(4, "little")
-            return bytes(result)
-        offset += 8 + size + (size & 1)
-    return raw
+    text = text.strip()
+    result, start, target = [], 0, 40
+    # Neither side of a split may be symbols alone: there would be nothing to say.
+    spoken = [at for at, char in enumerate(text) if char.isalnum()]
+    first, last = (spoken[0], spoken[-1]) if spoken else (len(text), 0)
+    for gap in _SENTENCE_END.finditer(text):
+        after = gap.end() if gap["item"] is None else gap.start("item")
+        lines, following = text.count("\n", gap.start(), after), text[after]
+        clear = (lines > 1 or lines and gap["item"]
+                 or gap["line"] is None and not (following.islower() or following.isdigit()))
+        if gap.start() - start >= (target if clear else max(target * 2, 300)) and first < gap.start() <= last:
+            result.append(text[start:gap.start()])
+            start, target = after, min(max(target * 2, 300), 1200)
+            first = spoken[bisect_left(spoken, start)]
+    if start < len(text):
+        result.append(text[start:])
+    return result
 
 
-def synthesize(text: str, voice: str, output_path: str | Path) -> Path:
-    """Write validated PCM WAV; caller owns playback and process cancellation.
+def _pcm(response) -> Iterator[bytes]:
+    """Samples of a WAV response as they arrive. Fails on a body shorter than it declared.
+
+    Live xAI WAV (2026-09-09) declares 0x7fffffff bytes of data because the length is not known
+    yet, and ends with the connection. The usual unsigned marker is accepted too.
+    """
+    head, at, form = b"", 12, 0
+    while head[at:at + 4] != b"data" or len(head) < at + 8:
+        if len(head) >= at + 8:
+            if head[at:at + 4] == b"fmt ":
+                form = at
+            size = int.from_bytes(head[at + 4:at + 8], "little")
+            at += 8 + size + (size & 1)
+            continue
+        chunk = response.read1(4096)
+        if not chunk or at > 4096:
+            raise XaiTtsError("xAI TTS returned invalid WAV audio")
+        head += chunk
+    if head[:4] != b"RIFF" or head[8:12] != b"WAVE" or not form or head[form + 8:form + 24] != _FORMAT:
+        raise XaiTtsError("xAI TTS returned audio in another format than requested")
+    declared = int.from_bytes(head[at + 4:at + 8], "little")
+    left = None if declared in {0x7fffffff, 0xffffffff} else declared
+    chunk, total, odd = head[at + 8:], 0, b""
+    while True:
+        if left is not None:
+            chunk = chunk[:left]
+            left -= len(chunk)
+        total += len(chunk)
+        if total > MAX_AUDIO_BYTES:
+            raise XaiTtsError("xAI TTS response exceeds size limit")
+        # A sample split between two reads waits for its other half.
+        whole = odd + chunk
+        odd = whole[len(whole) & ~1:]
+        if whole[:len(whole) & ~1]:
+            yield whole[:len(whole) & ~1]
+        if left == 0:
+            break
+        chunk = response.read1(65536)
+        if not chunk:
+            break
+    # A finite length may be followed by chunks that are not audio, so only it is checked then.
+    if left or odd or not total or (left is None and response.length):
+        raise XaiTtsError("xAI TTS returned an incomplete HTTP body")
+
+
+def _fetch(token: str, text: str, voice: str, output: queue.Queue) -> bool:
+    """Put the samples in output, then None or the error. Tells whether all of them arrived."""
+    try:
+        with closing(http.client.HTTPSConnection(HOST, timeout=900)) as connection:
+            for chunk in _pcm(_open(connection, token, "/v1/tts", {
+                "text": text, "voice_id": voice, "language": "auto",
+                "output_format": {"codec": "wav", "sample_rate": RATE},
+            })):
+                output.put(chunk)
+    except XaiTtsError as error:
+        output.put(error)
+    except Exception:
+        output.put(XaiTtsError("xAI TTS transport failed"))
+    else:
+        output.put(None)
+        return True
+    return False
+
+
+def stream(text: str, voice: str) -> Iterator[bytes]:
+    """Mono 16-bit PCM at RATE, from the first sentence on, while the rest is synthesised.
 
     Voice IDs are not restricted to the bundled roster: provider discovery may
     add built-ins or caller-specific voices. Never substitute another voice.
@@ -184,24 +270,24 @@ def synthesize(text: str, voice: str, output_path: str | Path) -> Path:
         raise ValueError("xAI TTS text must contain 1–15000 characters")
     if not isinstance(voice, str) or not voice.strip() or any(ord(char) < 32 for char in voice):
         raise ValueError("xAI TTS requires a voice ID")
-    raw, content_type = _request("/v1/tts", {
-        "text": text, "voice_id": voice, "language": "auto",
-        "output_format": {"codec": "wav", "sample_rate": 24000},
-    })
-    if content_type not in {"audio/wav", "audio/x-wav", "audio/wave", "application/octet-stream"}:
-        raise XaiTtsError("xAI TTS returned a non-WAV response")
-    raw = _finish_streaming_wav(raw)
-    try:
-        with wave.open(io.BytesIO(raw), "rb") as audio:
-            frames = audio.getnframes()
-            frame_bytes = audio.getnchannels() * audio.getsampwidth()
-            if (audio.getcomptype() != "NONE" or audio.getnchannels() not in {1, 2}
-                    or audio.getsampwidth() not in {1, 2, 3, 4} or audio.getframerate() <= 0
-                    or frames <= 0 or frames * frame_bytes > len(raw)
-                    or len(audio.readframes(frames + 1)) != frames * frame_bytes):
-                raise XaiTtsError("xAI TTS returned invalid or truncated WAV audio")
-    except (wave.Error, EOFError):
-        raise XaiTtsError("xAI TTS returned invalid WAV audio") from None
-    path = Path(output_path)
-    _atomic_write(path, raw)
-    return path
+    token = _token()
+    waiting = [(piece, queue.Queue()) for piece in pieces(text)]
+    outputs = [output for _, output in waiting]
+
+    def work():
+        while waiting:
+            try:
+                piece, output = waiting.pop(0)
+            except IndexError:
+                return
+            if not _fetch(token, piece, voice, output):
+                waiting.clear()  # Playback ends at this piece, so later ones would be paid for unheard.
+
+    # Daemon threads: a cancelled or failed worker must not linger for its requests.
+    for _ in range(min(PARALLEL, len(waiting))):
+        threading.Thread(target=work, daemon=True).start()
+    for output in outputs:
+        while (chunk := output.get()) is not None:
+            if isinstance(chunk, Exception):
+                raise chunk
+            yield chunk
