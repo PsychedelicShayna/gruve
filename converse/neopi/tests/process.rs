@@ -134,3 +134,13 @@ async fn a_missing_program_is_an_error() {
     let why = NeoPi::launch(&launch).err().unwrap().to_string();
     assert_eq!(why, "starting /nowhere/npi");
 }
+
+#[tokio::test]
+async fn a_missing_folder_is_not_blamed_on_the_program() {
+    let launch = Launch {
+        working_folder: PathBuf::from("/nowhere"),
+        ..launch("", None)
+    };
+    let why = NeoPi::launch(&launch).err().unwrap().to_string();
+    assert_eq!(why, "there is no folder /nowhere");
+}

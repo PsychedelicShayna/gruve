@@ -3,7 +3,7 @@
 
 use std::pin::Pin;
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, anyhow, bail, ensure};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Child;
@@ -14,7 +14,8 @@ use crate::stderr::LastWords;
 
 struct Process {
     last_words: LastWords,
-    /// Ends the process when dropped.
+    /// Kills the process when dropped, so that the next one can have its session at once.
+    /// NeoPi writes finished messages as they come, so none is lost.
     _child: Child,
 }
 
@@ -31,6 +32,11 @@ pub struct NeoPi {
 impl NeoPi {
     /// Needs a running Tokio, which reads the error output.
     pub fn launch(launch: &Launch) -> anyhow::Result<Self> {
+        ensure!(
+            launch.working_folder.is_dir(),
+            "there is no folder {}",
+            launch.working_folder.display()
+        );
         let mut child = launch
             .command()?
             .spawn()

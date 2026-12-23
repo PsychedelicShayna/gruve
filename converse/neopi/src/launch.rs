@@ -13,7 +13,7 @@ pub struct Launch {
     /// NeoPi's own default if absent.
     pub model: Option<String>,
     pub thinking: String,
-    /// The system prompt.
+    /// The system prompt. NeoPi takes a single line for the name of a file if there is one.
     pub instructions: String,
     /// Should be empty, or the settings of a project in it would apply.
     pub working_folder: PathBuf,

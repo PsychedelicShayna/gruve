@@ -134,7 +134,7 @@ impl Listener {
             "message_update" => events.extend(read_update(&frame["assistantMessageEvent"])),
             "notice" => self.read_notice(frame),
             "auto_retry_start" => events.push(self.read_retry(frame)),
-            "host_tool_call" => events.push(self.read_call(frame)),
+            "host_tool_call" => events.push(self.read_tool_call(frame)),
             "host_tool_cancel" => self
                 .calls
                 .retain(|_, waiting| frame["targetId"] != **waiting),
@@ -254,12 +254,12 @@ impl Listener {
 
         Event::AgentRetry {
             delay_ms,
-            // Without a delay, NeoPi has found another account or model that can go on.
+            // Without a delay NeoPi goes on at once, for example with another account or model.
             usage: failed_for_usage && delay_ms > 0,
         }
     }
 
-    fn read_call(&mut self, frame: &Value) -> Event {
+    fn read_tool_call(&mut self, frame: &Value) -> Event {
         let call = CallId(text_of(&frame["toolCallId"]).to_owned());
         self.calls
             .insert(call.clone(), text_of(&frame["id"]).to_owned());
