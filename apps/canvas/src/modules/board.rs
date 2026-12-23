@@ -267,28 +267,41 @@ fn settle_asked(surface: &mut Surface) {
     }
 }
 
+/// The group a thing belongs to and the area of the members that have a place.
+fn membership<'a>(surface: &'a Surface, id: &str) -> Option<(&'a Thing, Rect)> {
+    let group = surface.things.iter().find(|t| t.list("of").any(|member| member == id))?;
+    Some((group, Rect::around(group.list("of").filter_map(|id| area(surface, surface.thing(id)?)))?))
+}
+
+/// How much of the boxes that are not members the group of `id` would cover with `id` at `rect`. An area, because a
+/// close neighbour can touch the border without being taken in.
+fn taken_in(surface: &Surface, id: &str, rect: Rect) -> f32 {
+    let Some((group, members)) = membership(surface, id) else { return 0.0 };
+    let r = members.union(&rect).grow(GROUP_PAD);
+    let r = Rect::new(r.x, r.y - GROUP_TITLE, r.w, r.h + GROUP_TITLE);
+    let others = surface.things.iter().filter(|t| is_box(t) && group.list("of").all(|member| member != t.id));
+    let shared = |o: Rect| {
+        let (w, h) = (r.right().min(o.right()) - r.x.max(o.x), r.bottom().min(o.bottom()) - r.y.max(o.y));
+        w.max(0.0) * h.max(0.0)
+    };
+    others.filter_map(|t| area(surface, t)).map(shared).sum()
+}
+
 /// Room for a new member at the side of its group where the group stays compact and grows over nothing else.
 fn join(surface: &Surface, id: &str) -> Option<Rect> {
-    let group = surface.things.iter().find(|t| t.list("of").any(|member| member == id))?;
-    let is_member = |id: &str| group.list("of").any(|member| member == id);
-    let members = Rect::around(group.list("of").filter_map(|id| area(surface, surface.thing(id)?)))?;
-    let others: Vec<Rect> =
-        surface.things.iter().filter(|t| is_box(t) && !is_member(&t.id)).filter_map(|t| area(surface, t)).collect();
+    let (_, members) = membership(surface, id)?;
     let size = measure(surface.thing(id)?).2;
     let cost = |rect: &Rect| {
         let grown = members.union(rect);
-        let r = grown.grow(GROUP_PAD);
-        let r = Rect::new(r.x, r.y - GROUP_TITLE, r.w, r.h + GROUP_TITLE);
-        let covered = others.iter().filter(|o| o.overlaps(&r)).count();
-        (covered, (grown.w / SCREEN[0]).max(grown.h / SCREEN[1]))
+        (taken_in(surface, id, *rect), (grown.w / SCREEN[0]).max(grown.h / SCREEN[1]))
     };
     let sides = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]].map(|side| beside(members, size, side, GAP * 0.6));
     let best = sides.into_iter().min_by(|a, b| {
         let (a, b) = (cost(a), cost(b));
-        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
     })?;
     // Without a free side, not covering a neighbour matters more than staying close.
-    Some(slide(best, [0.0, 1.0], &others))
+    Some(slide(best, [0.0, 1.0], &boxes(surface, id)))
 }
 
 /// Finds room for everything that has no place yet and does not wait for one it asked for.
@@ -342,6 +355,11 @@ fn settle_new(surface: &mut Surface) {
         let across = if flow == Flow::Right { [0.0, 1.0] } else { [1.0, 0.0] };
         let rect =
             slide(beside(anchor, size, direction, between_ranks(flow, widest_label)), across, &taken(surface, &id));
+        // Beside its link, unless its group would then take in more neighbours than it has to.
+        let rect = match join(surface, &id) {
+            Some(joined) if taken_in(surface, &id, joined) < taken_in(surface, &id, rect) => joined,
+            _ => rect,
+        };
         place(surface, &id, rect.center());
     }
     if waiting.is_empty() {
@@ -797,6 +815,16 @@ mod tests {
         let after = stage.apply(&[card("c"), group]).unwrap().stage;
         assert_eq!(rect(&after, "b"), rect(&stage, "b"));
         assert!(!rect(&after, "g").overlaps(&rect(&after, "b")));
+        assert_apart(&after);
+    }
+
+    #[test]
+    fn a_linked_member_joins_its_group_without_taking_in_others() {
+        let stage = board(vec![card("a"), card("b")]);
+        let group = json!({"kind": "group", "id": "g", "of": ["a", "c"]});
+        let after = stage.apply(&[card("c"), group, link("a", "c")]).unwrap().stage;
+        // The two stand so close that the border of the group touches b, but b stays outside.
+        assert!(!rect(&after, "g").contains(rect(&after, "b").center()));
         assert_apart(&after);
     }
 
