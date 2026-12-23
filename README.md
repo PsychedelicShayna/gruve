@@ -52,3 +52,7 @@ cargo test --locked -p gruve-bar         # needs access to a private crate, bnuu
 ```
 
 The Rust parts are separate packages on purpose, so that everything except the status bar can be built from a public clone.
+
+## Licence
+
+GRUVE is free software under the [GNU General Public License, version 2](LICENSE). Vendored code and the sound pack keep their own licences.
