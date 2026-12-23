@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "gruve-phonon"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "gruve-phonon"
+path = "src/main.rs"
+
+[dependencies]
+ptts = { version = "=0.10.0", features = ["hf"] }
