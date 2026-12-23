@@ -201,6 +201,11 @@ fn taken(surface: &Surface, except: &str) -> Vec<Rect> {
     others.filter_map(|t| area(surface, t)).collect()
 }
 
+/// The areas of all placed cards, notes and headings except one.
+fn boxes(surface: &Surface, except: &str) -> Vec<Rect> {
+    surface.things.iter().filter(|t| is_box(t) && t.id != except).filter_map(|t| area(surface, t)).collect()
+}
+
 /// Moves a box in steps along `step` until it is clear of everything else.
 fn slide(mut rect: Rect, step: [f32; 2], taken: &[Rect]) -> Rect {
     // A step always leaves the box it hit, so this ends after at most one step for every box.
@@ -244,7 +249,17 @@ fn settle_asked(surface: &mut Surface) {
             }
             Some(Place::Between(a, b)) => {
                 let ([ax, ay], [bx, by]) = (around(&a).center(), around(&b).center());
-                [(ax + bx) / 2.0, (ay + by) / 2.0]
+                let middle = Rect::centered([(ax + bx) / 2.0, (ay + by) / 2.0], size);
+                let boxes = boxes(surface, &thing.id);
+                if boxes.iter().any(|b| b.overlaps(&middle)) {
+                    // Not enough room, so it goes to the nearer free side of the line between them.
+                    let across = if (bx - ax).abs() >= (by - ay).abs() { [0.0, 1.0] } else { [1.0, 0.0] };
+                    let [one, other] = [across, across.map(|d| -d)].map(|step| slide(middle, step, &boxes).center());
+                    let far = |c: [f32; 2]| (c[0] - middle.center()[0]).abs() + (c[1] - middle.center()[1]).abs();
+                    if far(one) <= far(other) { one } else { other }
+                } else {
+                    middle.center()
+                }
             }
             None => continue,
         };
@@ -278,6 +293,11 @@ fn join(surface: &Surface, id: &str) -> Option<Rect> {
 
 /// Finds room for everything that has no place yet and does not wait for one it asked for.
 fn settle_new(surface: &mut Surface) {
+    let is_waiting = |t: &&Thing| is_box(t) && t.pos.is_none() && !t.props.contains_key("at");
+    let mut waiting: Vec<String> = surface.things.iter().filter(is_waiting).map(|t| t.id.clone()).collect();
+    if waiting.is_empty() {
+        return;
+    }
     let links: Vec<(String, String)> = surface
         .things
         .iter()
@@ -291,8 +311,6 @@ fn settle_new(surface: &mut Surface) {
 
     // Next to what it is linked to, if that already has a place.
     let onward = if flow == Flow::Right { [1.0, 0.0] } else { [0.0, 1.0] };
-    let is_waiting = |t: &&Thing| is_box(t) && t.pos.is_none() && !t.props.contains_key("at");
-    let mut waiting: Vec<String> = surface.things.iter().filter(is_waiting).map(|t| t.id.clone()).collect();
     loop {
         let next = waiting.iter().enumerate().find_map(|(i, id)| {
             // The other end counts with the group around it, unless both ends are in that group.
@@ -706,6 +724,17 @@ mod tests {
         let (b, c) = (rect(&stage, "b"), rect(&stage, "c"));
         assert!(c.y > b.bottom() && c.center()[0] == b.center()[0]);
         assert_apart(&stage);
+    }
+
+    #[test]
+    fn a_place_between_two_things_covers_neither() {
+        let note = |id: &str| json!({"kind": "note", "id": id, "text": id});
+        let mut c = note("c");
+        c["at"] = json!("between a and b");
+        let stage = board(vec![note("a"), note("b"), c]);
+        assert_apart(&stage);
+        let (a, b, c) = (rect(&stage, "a").center(), rect(&stage, "b").center(), rect(&stage, "c").center());
+        assert_eq!(c[0], (a[0] + b[0]) / 2.0);
     }
 
     #[test]
