@@ -7,9 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import socket
 import socketserver
-import struct
 import subprocess
 import sys
 import tempfile
@@ -17,6 +15,7 @@ import warnings
 
 from .voice_card import choose_local_voice, validate_tweaks
 from ..cloud import xai
+from ...core import control
 from ...core.paths import SPEECH, python_path, runtime_folder, state_home
 from ...core.process import installed
 
@@ -84,13 +83,8 @@ def atomic(path, value):
 
 
 def request(runtime, message):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-        stream.settimeout(75)
-        stream.connect(str(runtime / 'control.sock'))
-        stream.sendall(json.dumps(message).encode() + b'\n')
-        response = json.loads(stream.makefile('rb').readline())
-    if not response['ok']: raise RuntimeError(response['error'])
-    return response['result']
+    # The dispatcher does one thing at a time, and loading a local voice can take 70 seconds.
+    return control.request(runtime, message, connect=75, reply=75)
 
 
 class Controller:
@@ -211,19 +205,18 @@ def daemon(args):
     args.runtime.chmod(0o700)
     lock = (args.runtime / 'owner.lock').open('a')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    control = Controller(args)
+    controller = Controller(args)
     address = args.runtime / 'control.sock'
     address.unlink(missing_ok=True)
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             self.request.settimeout(5)
-            _, uid, _ = struct.unpack('3i', self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if uid != os.getuid(): return
+            if control.peer(self.request)[1] != os.getuid(): return
             try:
                 line = self.rfile.readline(65537)
                 if len(line) > 65536: raise ValueError('Control request too large')
-                result = {'ok': True, 'result': control.handle(json.loads(line))}
+                result = {'ok': True, 'result': controller.handle(json.loads(line))}
             except Exception as error:
                 result = {'ok': False, 'error': str(error)}
             try: self.wfile.write(json.dumps(result).encode() + b'\n')
@@ -242,9 +235,9 @@ def daemon(args):
             print('gruve speak READY', flush=True)
             while not stopping:
                 server.handle_request()
-                control.reap()
+                controller.reap()
     finally:
-        control.stop_worker()
+        controller.stop_worker()
         address.unlink(missing_ok=True)
         lock.close()
 

@@ -46,7 +46,7 @@ class PickerTest(unittest.TestCase):
         self.assertEqual(rows[len(ENGINE_ORDER)], '○ engine  custom')
         self.assertIn(' input   ', rows[len(ENGINE_ORDER) + 1])
         self.assertEqual(request.call_args_list, [
-            call(self.runtime, {'command': 'engines'}),
+            call(self.runtime, {'command': 'engines'}, reply=2),
             call(self.runtime, {'command': 'engine', 'name': 'openai/gpt-transcribe'}),
         ])
 

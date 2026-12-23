@@ -10,6 +10,7 @@ import uuid
 from dataclasses import dataclass
 from .engine_specs import engine_spec
 from .pipeline import Home, deliver
+from ..core.control import peer
 from ..core.engines import engine_names
 from ..core.process import processor_time, recorders, run
 from ..hear.stuck import Watch
@@ -726,10 +727,7 @@ class Controller:
 
     async def speech(self, reader, writer):
         # Only the launched engine can write speech. Linux peer credentials prevent stray clients.
-        import socket
-        import struct
-        peer = writer.get_extra_info('socket')
-        pid, uid, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        pid, uid = peer(writer.get_extra_info('socket'))
         # create_subprocess_exec may still be completing when its child connects.
         for _ in range(100):
             if self.proc:

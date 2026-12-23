@@ -1,16 +1,24 @@
-"""Talk to the running service through its control socket: one JSON object per line."""
+"""Talk to a running service through its control socket: one JSON object per line."""
 import json
 import socket
+import struct
 
 
-def request(runtime, data):
+def peer(sock):
+    """The process id and user id at the other end, as the kernel knows them."""
+    return struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[:2]
+
+
+def request(runtime, data, *, connect=10, reply=None):
+    """Send one command and return its result.
+
+    `reply` is how many seconds the answer may take. Without it there is no limit: engine and route
+    timeouts belong to the dictation service, and together they can exceed any fixed limit here.
+    """
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(10)
+        sock.settimeout(connect)
         sock.connect(str(runtime/'control.sock'))
-        # Engine and route timeouts belong to the controller; a valid transform
-        # plus destination can exceed any fixed client response deadline.
-        # The read-only picker lookup must not block offline delivery choices.
-        sock.settimeout(2 if data['command'] == 'engines' else None)
+        sock.settimeout(reply)
         sock.sendall((json.dumps(data)+'\n').encode())
         with sock.makefile('r') as stream:
             response = json.loads(stream.readline())

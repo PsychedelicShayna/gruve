@@ -2,9 +2,10 @@
 import os
 import socket
 import stat
-import struct
 import subprocess
 from pathlib import Path
+
+from ...core.control import peer
 
 
 def _output(*args):
@@ -107,8 +108,7 @@ def connect(tui):
     try:
         sock.settimeout(3)
         sock.connect(str(path))
-        peer, uid, _ = struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        if peer != pid or uid != os.getuid():
+        if peer(sock) != (pid, os.getuid()):
             raise RuntimeError('unexpected Neovim RPC peer')
         return sock
     except BaseException:
