@@ -1,0 +1,124 @@
+//! Exercise the real player on its own X server. A locker need not fight to stay on top.
+
+use std::{
+    io::Write,
+    process::{Child, Command, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use x11rb::{
+    connection::Connection,
+    protocol::xproto::{ConnectionExt, CreateWindowAux, MapState, WindowClass},
+};
+
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn eventually(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !condition() {
+        assert!(Instant::now() < deadline, "window did not change state");
+        sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn lock_discards_the_picture_and_late_corrections() {
+    let display = format!(":{}", 1000 + std::process::id() % 30000);
+    let mut server = match Command::new("Xvfb")
+        .args([
+            &display,
+            "-screen",
+            "0",
+            "800x600x24",
+            "-nolisten",
+            "tcp",
+            "-displayfd",
+            "1",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => Process(child),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("{error}"),
+    };
+    // Only connect after our own server has claimed this display.
+    let mut ready = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(server.0.stdout.take().unwrap()),
+        &mut ready,
+    )
+    .unwrap();
+    assert_eq!(format!(":{}", ready.trim()), display);
+    let (x, screen) = x11rb::connect(Some(&display)).unwrap();
+    let root = x.setup().roots[screen].root;
+    let mut player = Process(
+        Command::new(env!("CARGO_BIN_EXE_gruve-overlay"))
+            .env("DISPLAY", display)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/dev/null")
+            .args(["play", "-"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut send = |event: &str| {
+        writeln!(
+            player.0.stdin.as_mut().unwrap(),
+            r#"{{"v":1,"seq":1,"mono_ms":0,"audio":0,"cause":null,"event":{event}}}"#
+        )
+        .unwrap();
+    };
+    let begin = r#"{"type":"dictation","active":true}"#;
+    let private =
+        r#"{"type":"text.segment","seg":2,"rev":2,"text":"private","last":true,"witness":"clear"}"#;
+    send(begin);
+    send(r#"{"type":"speech.start","seg":1,"sample":0}"#);
+    let children = || x.query_tree(root).unwrap().reply().unwrap().children;
+    let visible = |id| {
+        x.get_window_attributes(id)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .map_state
+            == MapState::VIEWABLE
+    };
+    eventually(|| children().into_iter().any(visible));
+    let panel = children()[0];
+    let locker = x.generate_id().unwrap();
+    x.create_window(
+        0,
+        locker,
+        root,
+        0,
+        0,
+        800,
+        600,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new().override_redirect(1),
+    )
+    .unwrap();
+    x.map_window(locker).unwrap().check().unwrap();
+    eventually(|| !visible(panel));
+    send(begin);
+    send(r#"{"type":"speech.start","seg":2,"sample":0}"#);
+    send(private);
+    sleep(Duration::from_millis(650));
+    assert!(!visible(panel));
+    x.destroy_window(locker).unwrap().check().unwrap();
+    sleep(Duration::from_millis(150));
+    send(private);
+    sleep(Duration::from_millis(150));
+    assert!(!visible(panel));
+    send(begin);
+    send(r#"{"type":"speech.start","seg":3,"sample":0}"#);
+    eventually(|| visible(panel));
+}
