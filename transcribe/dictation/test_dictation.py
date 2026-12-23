@@ -39,7 +39,7 @@ class Composition(unittest.TestCase):
     def test_deliberate_repetition_at_a_pause(self):
         draft = Draft(lambda event: None)
         for i in (1, 2):
-            draft.heard({"id": i, "from": i * 80000, "to": i * 80000 + 2048, "state": "pending"})
+            draft.heard({"id": i, "from": i * 80000, "to": i * 80000 + 82048, "state": "pending"})
             draft.answer(i, "yes")
         self.assertEqual(draft.transcript(), "yes yes")
 
@@ -73,7 +73,7 @@ class Capture(unittest.IsolatedAsyncioTestCase):
         await self.record(request)
         cuts = [e for e in self.events if e.get("state") == "pending"]
         self.assertGreaterEqual(len(cuts), 2)
-        self.assertIn(38400, [a["to"] - b["from"] for a, b in zip(cuts, cuts[1:])])
+        self.assertIn(2048, [a["to"] - b["from"] for a, b in zip(cuts, cuts[1:])])
         self.assertEqual(self.stdout.getvalue(), " ".join(str(e["id"]) for e in cuts) + "\n")
         with wave.open(str(self.options.wav)) as original:
             self.assertEqual(cuts[-1]["to"], original.getnframes())
