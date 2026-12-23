@@ -67,6 +67,8 @@ struct Turn {
     /// NeoPi has a spending limit of its own. A turn that reaches it looks as if somebody had
     /// stopped it, and only a notice tells the difference.
     is_over_cost_cap: bool,
+    /// NeoPi has repeated a request, so it expects such failures to pass.
+    is_transient: bool,
 }
 
 #[derive(Default)]
@@ -218,7 +220,7 @@ impl Listener {
 
         turn.error = (message["stopReason"] == "error").then(|| {
             let words = text_of(&message["errorMessage"]);
-            name_problem(message["errorStatus"].as_u64(), words, false)
+            name_problem(message["errorStatus"].as_u64(), words, turn.is_transient)
         });
     }
 
@@ -233,12 +235,22 @@ impl Listener {
     }
 
     /// NeoPi will send the request again after a delay.
-    fn read_retry(&self, frame: &Value) -> Event {
+    fn read_retry(&mut self, frame: &Value) -> Event {
         // NeoPi varies the delay at random, so it is rarely a whole number.
         let delay_ms = frame["delayMs"].as_f64().unwrap_or_default().ceil() as u64;
-        let failed_for_usage = self.turn.as_ref().and_then(|turn| turn.error)
-            == Some(Problem::Usage)
-            || is_usage_problem(None, text_of(&frame["errorMessage"]));
+        let failed_for_usage = match self.turn.as_ref().and_then(|turn| turn.error) {
+            // The failed message told its status, which the retry does not.
+            Some(problem) => problem == Problem::Usage,
+            None => is_usage_problem(None, text_of(&frame["errorMessage"])),
+        };
+
+        if let Some(turn) = &mut self.turn {
+            turn.is_transient = true;
+            // A lost connection has no status, so until now it looked like NeoPi's own failure.
+            if turn.error == Some(Problem::Agent) {
+                turn.error = Some(Problem::Network);
+            }
+        }
 
         Event::AgentRetry {
             delay_ms,

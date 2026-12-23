@@ -341,6 +341,13 @@ async fn a_retry_goes_on_with_the_same_turn() {
             2000,
             true,
         ),
+        // Here the words mislead, and the status tells the reason.
+        (
+            failure("The billing service is overloaded", 500),
+            retry(2000.0, "The billing service is overloaded"),
+            2000,
+            false,
+        ),
         // Another account goes on at once.
         (
             failure("Payment required", 402),
@@ -393,6 +400,41 @@ async fn a_turn_that_reaches_the_cost_cap_fails_for_usage() {
             hear_all(&mut assistant).await,
             [Event::TurnStarted, ended("", error)]
         );
+    }
+}
+
+/// The failure has no status, so only NeoPi's wish to repeat the request tells what it is. The
+/// turn ends before the prompt's result arrives, and both must say the same.
+#[tokio::test(start_paused = true)]
+async fn a_lost_connection_is_not_a_crash() {
+    let failure = json!({"type": "message_end", "message": {
+        "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Unable to connect",
+    }});
+    let retry = json!({
+        "type": "auto_retry_start", "delayMs": 2000, "errorMessage": "Unable to connect",
+    });
+
+    // Given up while waiting, or after the last attempt.
+    for last_attempt in [None, Some(failure.clone())] {
+        let (mut assistant, mut script) = assistant(None).await;
+        script.say(json!({"type": "agent_start"})).await;
+        script.say(failure.clone()).await;
+        script.say(retry.clone()).await;
+        if let Some(failure) = last_attempt {
+            script.say(failure).await;
+        }
+        script.say(agent_end(true)).await;
+
+        let retried = Event::AgentRetry {
+            delay_ms: 2000,
+            usage: false,
+        };
+        let expected = [
+            Event::TurnStarted,
+            retried,
+            ended("", Some(Problem::Network)),
+        ];
+        assert_eq!(hear_all(&mut assistant).await, expected);
     }
 }
 
