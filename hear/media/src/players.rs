@@ -210,10 +210,9 @@ impl Conductor {
                 };
                 match (self.holds.get(&*player), state) {
                     // It was paused already, so if it plays, the person has started it since.
-                    (Some(Hold::SeenPaused | Hold::Paused), Some(state)) => {
+                    (Some(Hold::SeenPaused | Hold::Paused | Hold::TakenOver), Some(state)) => {
                         self.note_state(&player, state);
                     }
-                    (Some(Hold::TakenOver), _) => {}
                     (_, Some(PlayerState::Playing)) => self.pause_player(&player),
                     _ => {}
                 }
@@ -250,6 +249,7 @@ impl Conductor {
             // Said before it did what it was told.
             (Hold::Pausing { .. } | Hold::Overdue, PlayerState::Playing) => {}
             (Hold::SeenPaused | Hold::Paused | Hold::Resuming { .. }, PlayerState::Paused) => {}
+            (Hold::TakenOver, _) => {}
             (Hold::Resuming { .. }, _) => self.let_go(player),
             _ => self.hand_over(player),
         }
