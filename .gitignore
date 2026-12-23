@@ -1,2 +1,4 @@
 target/
 /.omp/
+__pycache__/
+*.py[cod]

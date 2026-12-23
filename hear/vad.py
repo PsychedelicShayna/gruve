@@ -1,0 +1,168 @@
+"""Scan growing capture PCM with Silero, trimming only sustained low scores."""
+from functools import cache
+import hashlib
+import math
+import os
+from pathlib import Path
+import tempfile
+import wave
+
+
+RATE = 16000
+FRAME = 512
+CONTEXT = 64
+MIN_GAP = RATE * 1200 // 1000
+PADDING = RATE // 4
+MODEL_SHA256 = "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
+
+
+def _inputs(np):
+    return {
+        "input": np.zeros((1, CONTEXT + FRAME), dtype=np.float32),
+        "sr": np.array(RATE, dtype=np.int64),
+        "state": np.zeros((2, 1, 128), dtype=np.float32),
+    }
+
+
+def _predict(session, inputs) -> float:
+    score, state = session.run(None, inputs)
+    probability = float(score.item())
+    if not math.isfinite(probability):
+        raise RuntimeError("Silero VAD returned a nonfinite score")
+    inputs["state"] = state
+    return probability
+
+
+@cache
+def load_session():
+    """Preflight once per engine process, never during unrelated commands."""
+    try:
+        import numpy
+        import onnxruntime as ort
+    except Exception:
+        raise RuntimeError("Silero VAD requires working Python numpy and onnxruntime packages") from None
+    root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    model = root / "bnuuy-stt/silero-v6.2.onnx"
+    try:
+        with model.open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != MODEL_SHA256:
+                raise ValueError("model checksum mismatch")
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = options.inter_op_num_threads = 1
+        session = ort.InferenceSession(str(model), sess_options=options, providers=["CPUExecutionProvider"])
+        _predict(session, _inputs(numpy))
+        return session
+    except Exception:
+        raise RuntimeError(f"Cannot load Silero VAD; install the verified v6.2 model at {model}") from None
+
+
+class SpeechScan:
+    def __init__(self, raw: Path, session):
+        import numpy as np
+
+        self.session = session
+        self.workdir = raw.parent
+        self.temporary = None
+        self.buffer = bytearray(FRAME * 2)
+        self.pcm = np.frombuffer(self.buffer, dtype="<i2")
+        self.filled = 0
+        self.inputs = _inputs(np)
+        self.samples = 0
+        self.quiet_start = 0
+        self.cuts = []
+        self.failed = False
+        # Independent descriptor survives the recorder's finalize-and-unlink.
+        self.reader = raw.open("rb", buffering=0)
+
+    def _end_gap(self, trailing: bool):
+        if self.quiet_start is not None and self.samples - self.quiet_start >= MIN_GAP:
+            start = self.quiet_start + (PADDING if self.quiet_start else 0)
+            end = self.samples - (0 if trailing else PADDING)
+            self.cuts.append((start, end))
+        self.quiet_start = None
+
+    def _infer(self, count: int):
+        window = self.inputs["input"][0]
+        window[CONTEXT:] = self.pcm
+        window[CONTEXT:] /= 32768
+        probability = _predict(self.session, self.inputs)
+        window[:CONTEXT] = window[-CONTEXT:]
+        if probability >= 0.15:
+            self._end_gap(trailing=False)
+        elif self.quiet_start is None:
+            self.quiet_start = self.samples
+        self.samples += count
+
+    def _read_frame(self) -> bool:
+        while self.filled < len(self.buffer):
+            size = self.reader.readinto(memoryview(self.buffer)[self.filled:])
+            if not size:
+                return False
+            self.filled += size
+        self._infer(FRAME)
+        self.filled = 0
+        return True
+
+    def advance(self, limit: int = 32) -> None:
+        if self.failed:
+            return
+        try:
+            for _ in range(limit):
+                if not self._read_frame():
+                    break
+        except Exception:
+            # Keep recording. Report failure only after the original is archived.
+            self.failed = True
+
+    def finish(self, audio: Path) -> Path | None:
+        try:
+            if self.failed:
+                raise RuntimeError("Silero VAD scan failed")
+            while self._read_frame():
+                pass
+            count = self.filled // 2
+            if count:
+                self.pcm[count:] = 0
+                self._infer(count)
+        except Exception:
+            raise RuntimeError("Silero VAD scan failed") from None
+        finally:
+            self.reader.close()
+        if self.quiet_start == 0:
+            return None
+        self._end_gap(trailing=True)
+        if not self.cuts:
+            return audio
+        try:
+            with tempfile.NamedTemporaryFile(dir=self.workdir, suffix=".wav", delete=False) as target:
+                self.temporary = Path(target.name)
+                with wave.open(str(audio), "rb") as source, wave.open(target, "wb") as output:
+                    output.setparams(source.getparams())
+                    offset = 0
+                    for start, end in self.cuts:
+                        self._copy(source, output, offset, start)
+                        offset = end
+                    self._copy(source, output, offset, self.samples)
+            return self.temporary
+        except BaseException:
+            self.close()
+            raise
+
+    @staticmethod
+    def _copy(source, output, start: int, end: int):
+        if start == end:
+            return
+        source.setpos(start)
+        remaining = end - start
+        while remaining:
+            data = source.readframes(min(remaining, 32768))
+            if not data or len(data) % 2:
+                raise RuntimeError("Recording truncated while trimming silence")
+            output.writeframesraw(data)
+            remaining -= len(data) // 2
+
+    def close(self):
+        self.reader.close()
+        if self.temporary is not None:
+            self.temporary.unlink(missing_ok=True)
+            self.temporary = None

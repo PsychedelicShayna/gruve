@@ -1,0 +1,317 @@
+"""Offline JSONL runner tests with real capture files and a synthetic scanner session."""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+import wave
+
+from . import batch
+from .cloud import xai
+from .cloud.test_remote import Socket, reply
+from ..hear import recorder, recordings, vad
+from ..hear.test_vad import Scores
+
+
+class BatchTests(unittest.TestCase):
+    pcm = b"\x01\x00" * (512 * 48)
+
+    def setUp(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.enterContext(patch.dict(os.environ, {"XDG_STATE_HOME": state.name}))
+        self.enterContext(patch.object(recorder.shutil, "which", return_value="fixture"))
+        self.spawn = self.enterContext(patch.object(recorder.subprocess, "Popen", side_effect=self.recorder))
+        self.peer = self.enterContext(patch.object(batch.socket, "socket")).return_value
+        self.enterContext(patch.object(batch.select, "select", return_value=([0], [], [])))
+        self.load = self.enterContext(patch.object(vad, "load_session", return_value=Scores([0] * 48)))
+        self.provider = SimpleNamespace(TRIM_SILENCE=True, preflight=Mock(return_value="fixture"),
+                                        transcribe_recording=Mock(return_value="speech"))
+        self.output = io.StringIO()
+        self.args = SimpleNamespace(socket="/unused", backend="pw-record", device=None,
+                                    max_seconds=0, timeout=1, language="de")
+
+    def recorder(self, command, *, stdout, **kwargs):
+        stdout.write(self.pcm)
+        stdout.flush()
+        process = Mock()
+        process.poll.return_value = None
+        process.wait.side_effect = [subprocess.TimeoutExpired(command, 0.1), 0]
+        process.send_signal.side_effect = process.terminate.side_effect = lambda *args: setattr(process.poll, "return_value", 0)
+        self.process = process
+        return process
+
+    def events(self):
+        return list(map(json.loads, self.output.getvalue().splitlines()))
+
+    def drive(self, *commands):
+        chunks = [(json.dumps({"command": command, "id": str(index)}) + "\n").encode()
+                  for index, command in enumerate((*commands, "shutdown"))]
+        with patch.object(batch.os, "read", side_effect=chunks), contextlib.redirect_stdout(self.output):
+            self.assertEqual(batch.serve(self.args, self.provider), 0)
+        return self.events()
+
+    def archive(self):
+        directory = recordings.recordings_dir()
+        self.assertFalse(list(directory.glob("inprogress-*")))
+        audio, = directory.glob("*.wav")
+        with wave.open(str(audio), "rb") as source:
+            self.assertEqual(source.readframes(source.getnframes()), self.pcm)
+        return audio
+
+    def test_silence_skips_provider_and_preserves_original(self):
+        events = self.drive("start", "stop")
+        self.assertEqual(events[1:4], [{"state": "recording", "id": "0"},
+                                       {"state": "transcribing", "id": "1"},
+                                       {"state": "idle", "type": "completion", "emitted_segments": 0}])
+        self.provider.transcribe_recording.assert_not_called()
+        self.peer.sendall.assert_not_called()
+        self.archive()
+
+    def assert_uncut_with_warning(self, reason):
+        events = self.drive("start", "stop")
+        self.assertEqual(events[1:3], [{"state": "recording", "id": "0"}, {"state": "transcribing", "id": "1"}])
+        self.assertEqual(events[3], {"state": "idle", "type": "completion", "emitted_segments": 1,
+                                     "warning": f"silence not removed, sent the uncut recording: {reason}"})
+        self.assertEqual(self.provider.transcribe_recording.call_args.args[0], self.archive())
+        self.peer.sendall.assert_called_once()
+
+    def test_failed_scan_sends_the_uncut_recording(self):
+        self.load.return_value.run = Mock(side_effect=RuntimeError("model failure"))
+        self.assert_uncut_with_warning("Silero VAD scan failed")
+
+    def test_missing_model_sends_the_uncut_recording(self):
+        self.load.side_effect = RuntimeError("missing VAD")
+        self.assert_uncut_with_warning("missing VAD")
+
+    def test_failed_scan_setup_sends_the_uncut_recording(self):
+        with patch.object(vad, "SpeechScan", side_effect=RuntimeError("scan setup")):
+            self.assert_uncut_with_warning("scan setup")
+
+    def test_failed_trimming_sends_the_uncut_recording(self):
+        self.load.return_value = Scores([1] + [0] * 46 + [1])
+        with patch.object(vad.SpeechScan, "_copy", side_effect=OSError("disk full")):
+            self.assert_uncut_with_warning("disk full")
+
+    def test_provider_receives_prepared_audio_after_ack_and_cleans_after_completion(self):
+        self.load.return_value = Scores([1] + [0] * 46 + [1])
+        observed = []
+
+        def transcribe(path, timeout, key, cleanup, language):
+            observed.append((path, cleanup.workdir, timeout, key, language, self.events()[-1]))
+            cleanup.callback(lambda: observed.append((self.events()[-1], path.exists())))
+            return "  words  "
+
+        self.provider.transcribe_recording.side_effect = transcribe
+        self.drive("start", "stop")
+        (path, workdir, timeout, key, language, ack), (completion, existed) = observed
+        self.assertEqual((path.parent, timeout, key, language), (workdir, 1, "fixture", "de"))
+        self.assertEqual(ack, {"state": "transcribing", "id": "1"})
+        self.assertEqual(completion, {"state": "idle", "type": "completion", "emitted_segments": 1})
+        self.assertTrue(existed)
+        self.assertFalse(path.exists())
+        self.peer.sendall.assert_called_once()
+        self.assertEqual(json.loads(self.peer.sendall.call_args.args[0]),
+                         {"text": "words", "start_ms": 0, "end_ms": 1536, "label": "speech"})
+        self.archive()
+
+    def test_preflight_failure_never_opens_microphone(self):
+        self.provider.preflight.side_effect = RuntimeError("missing key")
+        events = self.drive("start")
+        self.assertEqual(events[1], {"state": "error", "id": "0", "error": "missing key"})
+        self.spawn.assert_not_called()
+
+    def test_microphone_opens_before_the_silence_detector_loads(self):
+        self.load.side_effect = lambda: self.spawn.assert_called_once() or Scores([0] * 48)
+        events = self.drive("start", "stop")
+        self.load.assert_called_once()
+        self.assertNotIn("warning", events[-1])
+
+    def test_begin_failure_finalizes_without_transcribing(self):
+        self.provider.TRIM_SILENCE = False
+        self.provider.begin_capture = Mock(side_effect=RuntimeError("begin failed"))
+        events = self.drive("start")
+        self.assertEqual(events[1], {"state": "error", "id": "0", "error": "begin failed"})
+        self.load.assert_not_called()
+        self.provider.transcribe_recording.assert_not_called()
+        self.archive()
+
+    def test_shutdown_discards_unfinished_capture(self):
+        events = self.drive("start")
+        self.assertEqual(events[-1], {"state": "stopped", "id": "1"})
+        self.process.terminate.assert_called_once()
+        self.assertFalse(list(recordings.recordings_dir().iterdir()))
+
+    def test_losing_the_controller_keeps_the_recording(self):
+        start = b'{"command":"start","id":"0"}\n'
+        for lost in (b"", KeyboardInterrupt):
+            with (self.subTest(lost), patch.object(batch.os, "read", side_effect=[start, lost]),
+                  contextlib.redirect_stdout(self.output),
+                  contextlib.suppress(KeyboardInterrupt)):
+                batch.serve(self.args, self.provider)
+            self.process.terminate.assert_called_once()
+            raw, = recordings.recordings_dir().glob("inprogress-*/capture.pcm")
+            self.assertEqual(raw.read_bytes(), self.pcm)
+            raw.unlink()
+            raw.parent.rmdir()
+
+    def test_stop_reports_a_recorder_that_had_already_exited(self):
+        def dying(command, **kwargs):
+            process = self.recorder(command, **kwargs)
+            process.poll.side_effect = [None, 0, 0, 0]  # Alive when polled, dead at the stop.
+            return process
+        self.spawn.side_effect = dying
+        self.assertIn({"state": "transcribing", "id": "1", "ended": True}, self.drive("start", "stop"))
+
+    def test_natural_end_with_a_lost_controller_keeps_the_recording(self):
+        def dead(command, **kwargs):
+            process = self.recorder(command, **kwargs)
+            process.poll.return_value = 0
+            return process
+        self.spawn.side_effect = dead
+
+        def emit(state, *args, **kwargs):
+            if state not in ("idle", "recording"):
+                raise BrokenPipeError
+        with (patch.object(batch, "emit", side_effect=emit), self.assertRaises(BrokenPipeError),
+              patch.object(batch.os, "read", side_effect=[b'{"command":"start","id":"0"}\n'])):
+            batch.serve(self.args, self.provider)
+        raw, = recordings.recordings_dir().glob("inprogress-*/capture.pcm")
+        self.assertEqual(raw.read_bytes(), self.pcm)
+
+    def test_failed_pinning_reports_archived_original(self):
+        self.provider.TRIM_SILENCE = False
+        self.provider.transcribe_recording.side_effect = RuntimeError("upload failed")
+        with patch.object(recordings, "retain_failed_audio", side_effect=OSError("disk full")):
+            events = self.drive("start", "stop")
+        self.assertEqual(events[3]["error"], f"upload failed; recording retained at {self.archive()}")
+
+    def test_finalize_failure_is_stop_error_and_preserves_raw(self):
+        with patch.object(batch.os, "replace", side_effect=OSError("disk full")):
+            events = self.drive("start", "stop")
+        raw, = recordings.recordings_dir().glob("inprogress-*/capture.pcm")
+        self.assertEqual(raw.read_bytes(), self.pcm)
+        self.assertEqual(events[2], {"state": "error", "id": "1", "error": f"disk full; recording retained at {raw}"})
+        self.assertFalse(any(event.get("type") == "completion" for event in events))
+
+    def test_interrupted_stop_preserves_raw(self):
+        capture = recorder.Capture("pw-record", None, None)
+        with patch.object(batch.os, "replace", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                capture.stop()
+        capture.close()
+        self.assertEqual(capture.raw.read_bytes(), self.pcm)
+
+    def test_recording_sent_to_xai_twice_is_delivered_once(self):
+        sockets = [Socket(ConnectionResetError()), Socket(reply({"text": "delete one line"}))]
+        opened = iter(sockets)
+        self.provider.TRIM_SILENCE = False
+        self.provider.transcribe_recording = lambda path, timeout, *_: xai.transcribe_with_retry(path, "bearer", timeout)
+        with (patch.object(xai.http.client.HTTPSConnection, "connect", autospec=True,
+                           side_effect=lambda connection: setattr(connection, "sock", next(opened))),
+              patch("time.sleep"), contextlib.redirect_stderr(io.StringIO())):
+            events = self.drive("start", "stop")
+        for sock in sockets:  # The first was complete, so xAI may have accepted it.
+            self.assertIn(self.pcm, sock.parse()[2])
+        self.peer.sendall.assert_called_once()
+        self.assertEqual(json.loads(self.peer.sendall.call_args.args[0])["text"], "delete one line")
+        self.assertEqual([event for event in events if event.get("type") == "completion"],
+                         [{"state": "idle", "type": "completion", "emitted_segments": 1}])
+
+    def test_interrupted_start_preserves_raw(self):
+        def flush():
+            raw, = recordings.recordings_dir().glob("inprogress-*/capture.pcm")
+            raw.write_bytes(expected)
+            self.process.poll.return_value = 0
+        expected = self.pcm
+        for pcm, late in ((self.pcm, False), (b"", True), (b"", False)):
+            with self.subTest(recorded=len(pcm), late=late), patch.object(self, "pcm", pcm):
+                def interrupted(command, **kwargs):
+                    process = self.recorder(command, **kwargs)
+                    process.wait.side_effect = [KeyboardInterrupt, 0]
+                    if late:
+                        process.terminate.side_effect = flush
+                    return process
+                self.spawn.side_effect = interrupted
+                with self.assertRaises(KeyboardInterrupt):
+                    recorder.Capture("pw-record", None, None)
+                self.process.terminate.assert_called_once()
+                kept = list(recordings.recordings_dir().glob("inprogress-*"))
+                self.assertEqual(len(kept), int(bool(pcm or late)))  # Nothing is left of an empty one.
+                for directory in kept:
+                    self.assertEqual((directory/"capture.pcm").read_bytes(), expected)
+                    recorder.shutil.rmtree(directory)
+
+    def test_nonzero_cap_does_not_retry_failed_finalization(self):
+        capture = recorder.Capture("pw-record", None, 1)
+        self.process.poll.return_value = 7
+        with patch.object(batch.os, "replace", side_effect=OSError("disk full")) as replace:
+            with self.assertRaises(RuntimeError) as caught:
+                capture.stop()
+        capture.close()
+        replace.assert_called_once()
+        self.assertIn(str(capture.raw), str(caught.exception))
+        self.assertEqual(capture.raw.read_bytes(), self.pcm)
+
+    def test_post_commit_failure_closes_reader_before_pinning(self):
+        scans = []
+
+        class Scan(vad.SpeechScan):
+            def __init__(self, raw, session):
+                super().__init__(raw, session)
+                scans.append(self)
+
+        reader_closed = []
+
+        def pin(audio):
+            reader_closed.append(scans[0].reader.closed)
+            raise OSError("disk full")
+
+        with (
+            patch.object(vad, "SpeechScan", Scan),
+            patch.object(recordings, "prune_recordings", side_effect=OSError("prune failed")),
+            patch.object(recordings, "retain_failed_audio", side_effect=pin),
+        ):
+            events = self.drive("start", "stop")
+        self.assertEqual(reader_closed, [True])
+        self.assertEqual(events[2], {"state": "error", "id": "1",
+                                     "error": f"prune failed; recording retained at {self.archive()}"})
+
+    def test_cleanup_failure_does_not_duplicate_reply_or_leak_key(self):
+        self.provider.TRIM_SILENCE = False
+        self.provider.preflight.side_effect = ["first-key", "second-key"]
+        seen = []
+
+        def transcribe(path, timeout, key, cleanup, language):
+            seen.append(key)
+            cleanup.callback(Mock(side_effect=RuntimeError(key)))
+            return "words"
+
+        self.provider.transcribe_recording.side_effect = transcribe
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            events = self.drive("start", "stop", "start", "stop")
+        self.assertEqual(seen, ["first-key", "second-key"])
+        self.assertEqual([event["state"] for event in events],
+                         ["idle", "recording", "transcribing", "idle", "recording", "transcribing", "idle", "stopped"])
+        self.assertEqual(events[-2]["emitted_segments"], 2)
+        self.assertEqual(self.peer.sendall.call_count, 2)
+        self.assertNotIn("-key", stderr.getvalue() + self.output.getvalue())
+
+    def test_parameterized_provider_receives_language_and_closes_on_exit(self):
+        factory = Mock()
+        argv = ["engine", "--socket", "/unused", "--model", "model", "--language", "es"]
+        with (
+            patch.object(batch.sys, "argv", argv),
+            patch.object(batch.signal, "signal"),
+            patch.object(batch, "serve", return_value=0) as serve,
+        ):
+            self.assertEqual(batch.main(factory, models=("model",)), 0)
+        factory.assert_called_once_with("model", "es")
+        self.assertEqual(serve.call_args.args[0].language, "es")
+        self.assertIs(serve.call_args.args[1], factory.return_value)
+        factory.return_value.close.assert_called_once_with()
