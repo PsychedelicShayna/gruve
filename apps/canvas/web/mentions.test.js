@@ -181,6 +181,23 @@ test('what the finished text is about', () => {
   expect([keys('Numbers 1,200,000 and 2.', things), keys('Numbers 1,200, and 2.', things)]).toEqual(['', '']);
 });
 
+test('where a link leads is not said, and means nothing', () => {
+  const things = named('Map', 'Garden');
+  for (const [text, lit] of [
+    ['The [map](https://garden.example) is here.', 'a'],
+    ['The [map](https://garden.example/a "Garden") and the garden.', 'ab'],
+    ['See https://example.org/garden?map=1 for the map.', 'a'],
+    ['It is at https://garden.example.', 'b'],
+    ['A list[0](garden) is no link.', 'b'],
+  ]) {
+    expect([text, keys(text, things)]).toEqual([text, lit]);
+    // While it is being written, too.
+    if (lit === 'a' && text.startsWith('The')) for (let end = 1; end < text.length; end++) expect(keys(text.slice(0, end), things)).not.toContain('b');
+  }
+  const [{ from, to }] = known(things)('A [link](https://garden.example/map) to the map.');
+  expect([from, to]).toEqual([44, 47]);
+});
+
 test('a number ends with its line', () => {
   const things = [20, 21].map(n => ({ surface: 's', key: `${n}`, n, name: '' }));
   expect(keys('Number twenty\none.', things)).toBe('20');
