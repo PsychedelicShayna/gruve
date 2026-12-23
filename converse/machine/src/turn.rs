@@ -82,8 +82,9 @@ pub(crate) struct Turn {
     pub(crate) is_failure_heard: bool,
     /// What the assistant wrote at the end of its last turn.
     last_words: String,
-    /// The event for which the assistant's program was last asked whether it lives.
-    probed_seq: Option<u64>,
+    /// The event for which the assistant's program was last asked whether it lives, because of a
+    /// long silence.
+    silence_probe: Option<u64>,
 }
 
 impl Turn {
@@ -289,18 +290,14 @@ impl Machine {
         true
     }
 
-    pub(crate) fn probe_agent(&mut self) {
-        self.turn.probed_seq = Some(self.seq);
-        self.act(Effect::ProbeAgent);
-    }
-
     pub(crate) fn agent_is_alive(&mut self) {
         if self.turn.agent != AgentState::Running {
             return;
         }
 
+        // A question that was asked later, for another reason, shows the same.
         let answers_a_probe = self.cause.is_some();
-        if answers_a_probe && self.cause != self.turn.probed_seq {
+        if answers_a_probe && self.cause < self.turn.silence_probe {
             return;
         }
 
@@ -368,7 +365,8 @@ impl Machine {
         match self.turn.silence {
             Silence::NotNoticed => {
                 self.turn.silence = Silence::Asked;
-                self.probe_agent();
+                self.turn.silence_probe = Some(self.seq);
+                self.act(Effect::ProbeAgent);
                 self.start_timer(Timer::Silent, self.limits.probe);
             }
             Silence::Asked => self.agent_is_down(Problem::Agent),

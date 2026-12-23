@@ -289,7 +289,7 @@ impl Machine {
             prompted.is_late = true;
             self.row("U24");
             self.play(Cue::Working);
-            self.probe_agent();
+            self.act(Effect::ProbeAgent);
             self.start_timer(Timer::Accept(prompt), self.limits.accept_again);
             return;
         }
