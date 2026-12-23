@@ -65,7 +65,7 @@ async fn main() -> anyhow::Result<()> {
         .collect();
 
     println!(
-        "Model `{model}`, {} sentences, each asked three times.\n",
+        "Model `{model}`, the {} sentences of `{path}`, each asked three times.\n",
         sentences.len()
     );
     print!("{}", write_report(&asked));

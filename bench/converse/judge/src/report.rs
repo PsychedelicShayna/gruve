@@ -7,6 +7,8 @@ use crate::sentences::{Labels, Sentence};
 
 /// The rules that the table of groups and the list of mistakes apply.
 const ENDS_AT: f32 = 0.99;
+/// The ending that was planned at first. What it cuts short is listed.
+const PLANNED_END_AT: f32 = 0.90;
 const SENDS_AT: f32 = 0.50;
 const SENDS_AFTER_WAKE_AT: f32 = 0.20;
 const SPEAKS_AT: f32 = 0.70;
@@ -76,8 +78,8 @@ fn score(
     counts: impl Fn(&Sentence) -> bool,
     pick: impl Fn(Answers, Labels) -> (f32, bool),
 ) -> Vec<Scored> {
-    let answered = asked.iter().filter(|asked| counts(asked.sentence));
-    answered
+    let counted = asked.iter().filter(|asked| counts(asked.sentence));
+    counted
         .filter_map(|asked| {
             let (probability, label) = pick(asked.answers?, asked.sentence.labels);
             Some(Scored { probability, label })
@@ -88,6 +90,11 @@ fn score(
 /// For each threshold: how many reach it although they should not, how many do and should, and
 /// how many are on the right side of it.
 fn write_steps(report: &mut String, heading: [&str; 2], scored: &[Scored], steps: &[f32]) {
+    if scored.is_empty() {
+        *report += "No answers.\n\n";
+        return;
+    }
+
     let should = scored.iter().filter(|scored| scored.label).count();
     let should_not = scored.len() - should;
     let [wrong, right] = heading;
@@ -113,29 +120,29 @@ fn write_steps(report: &mut String, heading: [&str; 2], scored: &[Scored], steps
 
 fn write_groups(report: &mut String, asked: &[Asked]) {
     let mut groups: Vec<&str> = Vec::new();
-    for asked in asked {
-        if !groups.contains(&asked.sentence.group()) {
-            groups.push(asked.sentence.group());
+    for question in asked {
+        if !groups.contains(&question.sentence.group()) {
+            groups.push(question.sentence.group());
         }
     }
 
     let _ = writeln!(
         report,
-        "| Group | Answers | `complete` wrong | `for_us` wrong | `needs_speech` wrong |"
+        "| Group | Answers | No answer | `complete` wrong | `for_us` wrong | `needs_speech` wrong |"
     );
-    let _ = writeln!(report, "|---|---|---|---|---|");
+    let _ = writeln!(report, "|---|---|---|---|---|---|");
     for group in groups {
-        let mistakes: Vec<_> = asked
-            .iter()
-            .filter(|asked| asked.sentence.group() == group)
+        let of_group = || asked.iter().filter(|asked| asked.sentence.group() == group);
+        let mistakes: Vec<_> = of_group()
             .filter_map(|asked| Some(find_mistakes(asked.sentence, asked.answers?)))
             .collect();
         let count =
             |pick: fn(&Mistakes) -> bool| mistakes.iter().filter(|mistakes| pick(mistakes)).count();
         let _ = writeln!(
             report,
-            "| {group} | {} | {} | {} | {} |",
+            "| {group} | {} | {} | {} | {} | {} |",
             mistakes.len(),
+            of_group().count() - mistakes.len(),
             count(|mistakes| mistakes.complete),
             count(|mistakes| mistakes.for_us),
             count(|mistakes| mistakes.needs_speech),
@@ -146,12 +153,12 @@ fn write_groups(report: &mut String, asked: &[Asked]) {
 
 fn write_mistakes(report: &mut String, asked: &[Asked]) {
     let mut lines: Vec<String> = Vec::new();
-    for asked in asked {
-        let Some(answers) = asked.answers else {
+    for question in asked {
+        let Some(answers) = question.answers else {
             continue;
         };
-        let mistakes = find_mistakes(asked.sentence, answers);
-        let text = &asked.sentence.text;
+        let mistakes = find_mistakes(question.sentence, answers);
+        let text = &question.sentence.text;
         let wrong = [
             (mistakes.complete, "complete", answers.complete),
             (mistakes.for_us, "for_us", answers.for_us),
@@ -163,6 +170,25 @@ fn write_mistakes(report: &mut String, asked: &[Asked]) {
     }
     lines.sort();
     report.extend(lines);
+}
+
+fn write_cut_short(report: &mut String, asked: &[Asked]) {
+    let mut lines: Vec<String> = Vec::new();
+    for question in asked {
+        let labels = question.sentence.labels;
+        let is_unfinished = labels.for_us && !labels.complete;
+        if let Some(answers) = question.answers
+            && is_unfinished
+            && answers.complete >= PLANNED_END_AT
+        {
+            let text = &question.sentence.text;
+            lines.push(format!("- {:.2}: {text}\n", answers.complete));
+        }
+    }
+    lines.sort();
+    let _ = writeln!(report, "Unfinished, but {PLANNED_END_AT:.2} or more:\n");
+    report.extend(lines);
+    report.push('\n');
 }
 
 fn write_times(report: &mut String, asked: &[Asked]) {
@@ -201,6 +227,7 @@ pub fn write_report(asked: &[Asked]) -> String {
     });
     let heading = ["Cut short", "Finished ones ended"];
     write_steps(&mut report, heading, &scored, &COMPLETE_STEPS);
+    write_cut_short(&mut report, asked);
 
     let pick = |answers: Answers, labels: Labels| (answers.for_us, labels.for_us);
     let heading = ["Others' words sent", "Ours sent"];
@@ -231,8 +258,10 @@ pub fn write_report(asked: &[Asked]) -> String {
     let _ = writeln!(
         report,
         "### By group\n\nWith an ending from {ENDS_AT:.2}, sending from {SENDS_AT:.2} in a \
-         window and from {SENDS_AFTER_WAKE_AT:.2} after a wake phrase, words required from {SPEAKS_AT:.2} and not needed up to {STAYS_SILENT_AT:.2}. In between, the \
-         assistant chooses, which is not counted as wrong.\n"
+         window and from {SENDS_AFTER_WAKE_AT:.2} after a wake phrase, words required from \
+         {SPEAKS_AT:.2} and not needed up to {STAYS_SILENT_AT:.2}. In between, the assistant \
+         chooses, which is not counted as wrong. The tables count answers only; a question \
+         without one counts nowhere else.\n"
     );
     write_groups(&mut report, asked);
     write_mistakes(&mut report, asked);
@@ -242,6 +271,67 @@ pub fn write_report(asked: &[Asked]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sentences::read_sentences;
+
+    const FILE: &str = "[order]\nstarted by: wake\nyes yes yes | What time is it?\n\
+                        [pause]\nstarted by: window\nno yes no | Take the.\n\
+                        [phone]\nstarted by: window\nyes no no | See you later.\n";
+
+    /// A report about the three sentences above, with these answers in the same order.
+    fn write_about(answers: [Option<[f32; 3]>; 3]) -> String {
+        let sentences = read_sentences(FILE).unwrap();
+        let asked: Vec<_> = sentences
+            .iter()
+            .zip(answers)
+            .map(|(sentence, answers)| Asked {
+                sentence,
+                answers: answers.map(|[complete, for_us, needs_speech]| Answers {
+                    complete,
+                    for_us,
+                    needs_speech,
+                }),
+                took: Duration::from_millis(200),
+            })
+            .collect();
+        write_report(&asked)
+    }
+
+    #[test]
+    fn a_threshold_counts_from_exactly_its_value() {
+        let report = write_about([
+            Some([0.99, 0.20, 0.70]),
+            Some([0.90, 0.50, 0.0]),
+            Some([0.0, 0.50, 0.0]),
+        ]);
+        assert!(report.contains("| 0.90 | 1 of 1 | 1 of 1 | 50.0% |"));
+        assert!(report.contains("| 0.95 | 0 of 1 | 1 of 1 | 100.0% |"));
+        assert!(report.contains("| 0.50 | 1 of 1 | 1 of 1 | 50.0% |"));
+        assert!(report.contains("- 0.90: Take the.\n"));
+        assert!(report.contains("| order | 1 | 0 | 0 | 0 | 0 |"));
+        assert!(report.contains("| pause | 1 | 0 | 0 | 0 | 0 |"));
+        assert!(report.contains("| phone | 1 | 0 | 0 | 1 | 0 |"));
+    }
+
+    #[test]
+    fn just_below_a_threshold_is_the_other_side() {
+        let report = write_about([
+            Some([0.98, 0.19, 0.30]),
+            Some([0.99, 0.49, 0.0]),
+            Some([1.0, 0.49, 1.0]),
+        ]);
+        assert!(report.contains("| order | 1 | 0 | 1 | 1 | 1 |"));
+        assert!(report.contains("| pause | 1 | 0 | 1 | 1 | 0 |"));
+        assert!(report.contains("| phone | 1 | 0 | 0 | 0 | 0 |"));
+    }
+
+    #[test]
+    fn a_question_without_an_answer_is_counted_as_such() {
+        let report = write_about([None, Some([0.1, 0.9, 0.0]), None]);
+        assert!(report.contains("or failed: 2 of 3."));
+        assert!(report.contains("| order | 0 | 1 | 0 | 0 | 0 |"));
+        assert!(report.contains("No answers."));
+        assert!(!report.contains("NaN"));
+    }
 
     #[test]
     fn the_limits_themselves_are_decided() {
