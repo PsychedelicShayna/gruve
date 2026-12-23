@@ -27,6 +27,13 @@ cd link/go
 ./install.sh    # build, install, and enable/start the user service
 ```
 
+Then link the `gruve` command from this source tree, and keep the tree where it
+is. It needs Python 3.11 or newer.
+
+```sh
+ln -s "$(git rev-parse --show-toplevel)/service/bin/gruve" ~/.local/bin/gruve
+```
+
 `make` (or `make build`) builds the same binary; `make install` builds and
 installs it.
 
@@ -81,7 +88,7 @@ retry with a stable address using `--host` or choose another port.
 The PNG is owner-only and removed on exit, including Ctrl+C. The command
 stops after one redemption, five incorrect attempts or 90 seconds. Run it
 again for a fresh invitation. If an older phone has no scanner, manual
-setup remains available. See [the pairing protocol](PAIRING.md) for the
+setup remains available. See [the pairing protocol](go/PAIRING.md) for the
 exchange and receipt rules.
 
 ### Give each phone its own access
