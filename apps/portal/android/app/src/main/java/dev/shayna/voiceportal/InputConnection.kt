@@ -15,8 +15,8 @@ internal class InputRejected : Exception()
 internal fun inputFailure(error: Exception): String {
     val causes = generateSequence<Throwable>(error) { it.cause }.take(8).toList()
     return when {
-        causes.any { it is CertificateException || it is SSLPeerUnverifiedException } -> "Check PC identity · ≡ › Setup"
-        error is InputRejected -> "PC rejected input · ≡ › Setup"
+        causes.any { it is CertificateException || it is SSLPeerUnverifiedException } -> "Check PC identity\n≡ › Setup"
+        error is InputRejected -> "PC rejected input\n≡ › Setup"
         error is UnknownHostException -> "PC not found · Retrying…"
         causes.any { it is SocketTimeoutException } -> "PC timed out · Retrying…"
         else -> "Input offline · Retrying…"

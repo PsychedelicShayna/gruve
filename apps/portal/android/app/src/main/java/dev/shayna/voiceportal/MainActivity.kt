@@ -66,6 +66,7 @@ class MainActivity : Activity() {
     private lateinit var micTitle: TextView
     private lateinit var micDetail: TextView
     private lateinit var micDetails: View
+    private var micDetailsScreen = Screen.AUDIO
     private lateinit var micIcon: android.widget.ImageView
     private lateinit var toggle: Button
     private lateinit var status: TextView
@@ -298,7 +299,7 @@ class MainActivity : Activity() {
 
         micDetails.setOnClickListener {
             if (editing) setEditing(false)
-            showScreen(Screen.AUDIO)
+            showScreen(micDetailsScreen)
         }
         val toggleMic = View.OnClickListener {
             // A service transition may have happened since the last half-second tick.
@@ -1356,14 +1357,19 @@ class MainActivity : Activity() {
         }
         micIcon.setColorFilter(getColor(color))
         micTitle.setTextColor(getColor(color))
-        micTitle.text = state.title
-        val detail = if (denied) "PC denied access · Check Setup" else state.detail
-        micDetail.text = detail
-        micDetails.contentDescription = "${state.title}. $detail. Open audio settings"
+        micDetailsScreen = if (denied) Screen.SETUP else Screen.AUDIO
+        micTitle.text = if (denied) "PC denied mic access" else state.title
+        micDetail.text = if (denied) "Open Setup ›" else state.detail
+        micDetails.contentDescription = if (denied) "Microphone off. PC denied access. Open Setup"
+            else "${state.title}. ${state.detail}. Open audio settings"
         if (micAction.text != action) micAction.text = action
         micAction.isActivated = capture.isNotEmpty()
         if (state == MicStatus.SETUP) toggle.text = action
-        val idle = if (state == MicStatus.OFF && !denied) idleHealth(age, baseHealth()?.audioHealthy) else detail
+        val idle = when {
+            denied -> "PC denied access · Check Setup"
+            state == MicStatus.OFF -> idleHealth(age, baseHealth()?.audioHealthy)
+            else -> state.detail
+        }
         status.text = "${state.title} · $idle" + (age?.let { " · checked ${it / 1000}s ago" } ?: "")
     }
 
