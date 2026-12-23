@@ -49,7 +49,7 @@ object ClipboardFrame {
         2 -> "PC rejected the token"
         3 -> "Clipboard bridge is off in the PC config"
         4 -> "Text is too large for the PC"
-        5 -> "PC could not set its clipboard (see voiceportald log)"
+        5 -> "PC clipboard update failed. Check the GRUVE receiver log."
         6 -> "PC clipboard set, but the paste keypress failed"
         7 -> "PC is busy, try again"
         else -> "Unknown PC reply $status"
