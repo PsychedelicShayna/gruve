@@ -47,6 +47,7 @@ class Agent:
         self.next_id = 1
         self.pending: dict[int, queue.Queue[dict[str, Any]]] = {}
         self.pending_lock = threading.Lock()
+        self.ended = False
         self.agent_chunks: queue.Queue[str | None] = queue.Queue()
         self.reader = threading.Thread(target=self._read_loop, daemon=True)
         self.reader.start()
@@ -57,11 +58,18 @@ class Agent:
 
     def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         with self.pending_lock:
+            if self.ended:
+                raise RuntimeError("the agent has ended")
             msg_id = self.next_id
             self.next_id += 1
             q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
             self.pending[msg_id] = q
-        self._write({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
+        try:
+            self._write({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
+        except OSError:
+            with self.pending_lock:
+                self.pending.pop(msg_id, None)
+            raise RuntimeError("the agent has ended") from None
         resp = q.get()
         if "error" in resp and resp["error"]:
             err = resp["error"]
@@ -70,6 +78,19 @@ class Agent:
         return result if isinstance(result, dict) else {}
 
     def _read_loop(self) -> None:
+        try:
+            self._read_messages()
+        except OSError:
+            pass  # It no longer reads what we answer.
+        finally:
+            with self.pending_lock:
+                self.ended = True
+                waiting, self.pending = self.pending, {}
+            for q in waiting.values():
+                q.put({"error": {"message": "the agent has ended"}})
+            self.agent_chunks.put(None)
+
+    def _read_messages(self) -> None:
         for line in self.stdout:
             try:
                 msg = json.loads(line)
@@ -96,7 +117,6 @@ class Agent:
                 continue
             if msg.get("method") == "session/update":
                 self._handle_update(msg.get("params") or {})
-        self.agent_chunks.put(None)
 
     def _handle_update(self, params: dict[str, Any]) -> None:
         update = params.get("update")

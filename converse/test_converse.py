@@ -3,6 +3,7 @@ import io
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -46,6 +47,25 @@ class AgentTests(unittest.TestCase):
     def test_starts_no_agent_that_nobody_chose(self):
         with self.assertRaisesRegex(RuntimeError, 'agent.toml'):
             acp.chosen_agent()
+
+    def test_an_agent_that_ends_fails_open_and_later_calls(self):
+        ends = [sys.executable, '-c', 'input()']  # Reads one request and ends without an answer.
+        connection = acp.Agent(ends, '.')
+        self.addCleanup(connection.proc.stdout.close)
+        self.addCleanup(connection.close)
+        failures = []
+
+        def call():
+            for _ in range(2):
+                try:
+                    connection.initialize()
+                except RuntimeError as failure:
+                    failures.append(str(failure))
+
+        calling = threading.Thread(target=call, daemon=True)
+        calling.start()
+        calling.join(10)
+        self.assertEqual(failures, ['initialize: the agent has ended', 'the agent has ended'])
 
 
 class ChatTests(unittest.TestCase):
