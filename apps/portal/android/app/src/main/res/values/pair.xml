@@ -17,4 +17,8 @@
     <string name="pair_expires">Scan the code within 90 seconds. Only scan codes you created on a trusted PC.</string>
     <string name="pair_start">Scan PC code</string>
     <string name="pair_manual">Enter details manually</string>
+    <string name="phone_id">Phone ID · %1$s</string>
+    <string name="phone_paired">\n\nPhone ID · %1$s\nUse this ID to name or remove this pairing on your PC.</string>
+    <string name="phone_replace_intro">A successful scan replaces the saved microphone and remote input settings. Only scan a code you created on a trusted PC.</string>
+    <string name="phone_replace">\n\nThe old pairing stays active on its PC until you remove ID %1$s there.</string>
 </resources>

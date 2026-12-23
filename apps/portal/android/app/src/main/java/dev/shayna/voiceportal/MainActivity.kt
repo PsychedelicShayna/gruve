@@ -736,7 +736,6 @@ class MainActivity : Activity() {
         field.post { field.requestRectangleOnScreen(android.graphics.Rect(0, 0, field.width, field.height)) }
     }
 
-    /** Refill on entry. A rotation restores the in-memory draft after this step. */
     private fun hasProfile() = !prefs.getString("token", "").isNullOrEmpty() ||
         !prefs.getString("input_token", "").isNullOrEmpty()
 
@@ -751,9 +750,11 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(this, PairActivity::class.java), REQUEST_PAIR)
         }
         if (!hasProfile()) return scan()
+        val previous = prefs.getString(PAIRED_PHONE_ID, null)
+        val notice = if (previous == null) "" else getString(R.string.phone_replace, previous)
         AlertDialog.Builder(this)
             .setTitle("Replace this PC?")
-            .setMessage("A successful scan replaces the saved microphone and remote input settings. Only scan a code you created on a trusted PC.")
+            .setMessage(getString(R.string.phone_replace_intro) + notice)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Scan code") { _, _ -> scan() }
             .show()
@@ -770,7 +771,13 @@ class MainActivity : Activity() {
         showScreen(Screen.INPUT)
     }
 
+    /** Refill on entry. A rotation restores the in-memory draft after this step. */
     private fun fillSetupFields() {
+        val phoneId = prefs.getString(PAIRED_PHONE_ID, null)
+        findViewById<TextView>(R.id.setup_phone_id).apply {
+            visibility = if (phoneId == null) View.GONE else View.VISIBLE
+            text = phoneId?.let { getString(R.string.phone_id, it) }
+        }
         host.setText(prefs.getString("host", ""))
         port.setText(prefs.getInt("port", 47225).toString())
         token.setText(prefs.getString("token", ""))
@@ -812,6 +819,7 @@ class MainActivity : Activity() {
             } catch (_: javax.net.ssl.SSLPeerUnverifiedException) {
                 return setupError(serverPin, R.string.setup_bad_pin)
             }
+            if (audio != savedToken || pin != savedPin()) changes.remove(PAIRED_PHONE_ID)
             changes.putString("host", h).putInt("port", p).putString("token", audio).putString("server_pin", pin)
         }
         val ih = inputHost.text.toString().trim()
