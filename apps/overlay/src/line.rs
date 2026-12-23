@@ -34,6 +34,9 @@ const REVEAL_DISORDER: u64 = 3;
 
 /// A piece that ended this long ago and has no text will not get one. Very short sounds never do.
 const TEXT_IS_OVERDUE_MS: u64 = 8000;
+/// A sound with at most this many unknown letters is too short for words. The recogniser says
+/// nothing about it.
+const LETTERS_OF_A_CLICK: f32 = 8.0;
 /// The end of a piece from a snapshot, which does not say whether somebody is still speaking.
 const RESTORED: u64 = 0;
 
@@ -264,9 +267,6 @@ impl Piece {
     }
 
     fn hear(&mut self, prob: f32, now: u64) {
-        let is_speech = prob >= SPEECH_PROBABILITY;
-        if is_speech && self.has_faded(now) {
-            // It began as a noise, but goes on as speech.
         if self.ended == Some(RESTORED) {
             self.ended = None;
         }
@@ -274,6 +274,9 @@ impl Piece {
             return;
         }
 
+        let is_speech = prob >= SPEECH_PROBABILITY;
+        if is_speech && self.has_faded(now) {
+            // It began as a noise, but goes on as speech.
             self.fades_at = None;
             self.grown = FIRST_LETTERS;
             self.growing_since = None;
@@ -290,6 +293,13 @@ impl Piece {
         self.ended = Some(to);
         if self.is_unwritten() {
             self.fades_at.get_or_insert(now + TEXT_IS_OVERDUE_MS);
+        }
+    }
+
+    fn forget_unknown_after(&mut self, now: u64) {
+        if self.unknown_after > 0.0 {
+            self.unknown_after = 0.0;
+            self.shrinks_until = now + GLIDE_MS;
         }
     }
 
@@ -597,21 +607,45 @@ impl Line {
         self.let_go(gone, now);
     }
 
-    /// Unknown letters of the first `count` pieces fade away. Nobody will explain them any more.
-    fn give_up_first(&mut self, count: usize, now: u64) {
-        for index in 0..count {
-            let piece = &mut self.pieces[index];
-            if piece.is_unwritten() && piece.ended.is_some() {
-                self.fade(index, now);
-            } else if piece.unknown_after > 0.0 {
-                piece.unknown_after = 0.0;
-                piece.shrinks_until = now + GLIDE_MS;
+    /// Short sounds before this piece fade away, because no text is coming for them. A longer
+    /// piece keeps waiting: when pieces are recognised side by side, texts come in any order.
+    fn give_up_before(&mut self, index: usize, now: u64) {
+        for earlier in 0..index {
+            let piece = &mut self.pieces[earlier];
+            piece.forget_unknown_after(now);
+            let is_click = piece.grown <= LETTERS_OF_A_CLICK;
+            if piece.is_unwritten() && piece.ended.is_some() && is_click {
+                self.fade(earlier, now);
             }
         }
     }
 
+    /// Lets the words after a piece that fades close the gap.
+    pub fn pass_time(&mut self, now: u64) {
+        let is_fading = |piece: &Piece| piece.is_unwritten() && piece.has_faded(now);
+        if self.pieces.iter().any(is_fading) {
+            self.arrange(now);
+        }
+    }
+
+    /// A piece will get no text. Words that it has already stay.
+    pub fn give_up(&mut self, seg: SegId, now: u64) {
+        let failed = |piece: &Piece| piece.seg == seg && piece.is_unwritten();
+        if let Some(index) = self.pieces.iter().position(failed) {
+            self.fade(index, now);
+            self.arrange(now);
+        }
+    }
+
+    /// Unknown letters fade away. Nobody will explain them any more.
     pub fn give_up_unknown(&mut self, now: u64) {
-        self.give_up_first(self.pieces.len(), now);
+        for index in 0..self.pieces.len() {
+            let piece = &mut self.pieces[index];
+            piece.forget_unknown_after(now);
+            if piece.is_unwritten() && piece.ended.is_some() {
+                self.fade(index, now);
+            }
+        }
         self.arrange(now);
     }
 
@@ -650,8 +684,7 @@ impl Line {
         if text.is_empty() || echo {
             self.fade(index, now);
         } else {
-            // Text comes in the order of speech, so none is coming for what was before.
-            self.give_up_first(index, now);
+            self.give_up_before(index, now);
 
             // Engines send a text again when it is final. That changes nothing.
             let piece = &mut self.pieces[index];

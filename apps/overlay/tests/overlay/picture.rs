@@ -1,7 +1,7 @@
 //! Plays the example streams, and small invented scenes, and checks what would be seen.
 
 use crate::player::{COLUMNS, Player, SEED, rows};
-use gruve_events::{Began, Envelope, Event, Line, SegId, Stage, UttId, VERSION, Witness};
+use gruve_events::{Began, Envelope, Event, Line, Problem, SegId, Stage, UttId, VERSION, Witness};
 use gruve_overlay::{Frame, GREY, Glyph, StatusRow, VISIBLE_ROWS, frame, part_columns};
 
 const STREAMS: [&str; 4] = ["one-order", "hum-and-echo", "three-rows", "waiting"];
@@ -561,6 +561,66 @@ fn the_text_of_a_later_piece_ends_the_wait_for_an_earlier_one() {
     player.advance_to(3250);
     assert_eq!(text_of(&player.frame()), "good morning");
     assert_eq!(player.frame().glyphs[0].column, 0.0);
+}
+
+#[test]
+fn texts_can_come_in_any_order() {
+    let mut lines = vec![event(1000, Event::Dictation { active: true })];
+    lines.extend(piece(1, 1000, 1500));
+    lines.extend(piece(2, 2900, 1000));
+    lines.push(event(4500, text(2, 1, "and good night")));
+    lines.push(event(5500, text(1, 1, "good morning")));
+    let mut player = play(lines);
+
+    player.advance_to(5499);
+    let frame = player.frame();
+    assert!(is_unknown(&frame.glyphs[0]) && text_of(&frame).ends_with("and good night"));
+    player.advance_to(7000);
+    assert_eq!(text_of(&player.frame()), "good morning and good night");
+}
+
+#[test]
+fn words_close_the_gap_of_a_piece_without_a_text() {
+    let problem = Problem::Recognition;
+    for (failed, gone_by) in [(true, 6000), (false, 11_500)] {
+        let mut lines = vec![event(1000, Event::Dictation { active: true })];
+        lines.extend(piece(1, 1000, 1500));
+        lines.extend(piece(2, 2900, 1000));
+        lines.push(event(4500, text(2, 1, "good night")));
+        if failed {
+            let seg = SegId(1);
+            lines.push(event(5500, Event::TextFailed { seg, problem }));
+        }
+        let mut player = play(lines);
+
+        player.advance_to(5499);
+        assert!(is_unknown(&player.frame().glyphs[0]));
+        while player.now < gone_by {
+            player.advance(FRAME_MS);
+        }
+        let frame = player.frame();
+        assert_eq!(text_of(&frame), "good night");
+        assert_eq!(frame.glyphs[0].column, 0.0);
+    }
+}
+
+#[test]
+fn a_level_after_the_end_changes_nothing() {
+    let mut lines = vec![event(1000, Event::Dictation { active: true })];
+    lines.extend(piece(1, 1000, 1000));
+    lines.push(event(2750, text(1, 1, "good morning")));
+    let (seg, sample, prob) = (SegId(1), 0, 0.9);
+    lines.push(event(3000, Event::SpeechLevel { seg, sample, prob }));
+    lines.push(event(4000, Event::Dictation { active: false }));
+    lines.push(event(4100, Event::Dictation { active: true }));
+    lines.extend(piece(2, 4100, 1000));
+    lines.push(event(5850, text(2, 1, "good night")));
+    let mut player = play(lines);
+
+    player.advance_to(3900);
+    assert_eq!(text_of(&player.frame()), "good morning");
+    player.advance_to(7500);
+    assert_eq!(text_of(&player.frame()), "good night");
 }
 
 #[test]

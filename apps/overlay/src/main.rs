@@ -153,11 +153,14 @@ struct Show<S: Surface> {
 impl<S: Surface> Show<S> {
     /// Draws the present moment, and returns how long that picture is valid.
     fn draw(&mut self) -> Result<Option<Duration>, Failure> {
-        let Some(clock) = self.clock else {
-            return Ok(None);
-        };
+        match self.clock {
+            Some(clock) => self.draw_at(clock.now_ms()),
+            None => Ok(None),
+        }
+    }
 
-        let now = clock.now_ms();
+    fn draw_at(&mut self, now: u64) -> Result<Option<Duration>, Failure> {
+        self.view.pass_time(now);
         let frame = frame(&self.view, now, self.seed);
 
         if frame.panel.opacity <= 0.0 {

@@ -142,6 +142,11 @@ impl View {
         self.plan(now_ms);
     }
 
+    /// Does what was planned for now. Call it before drawing a moment.
+    pub fn pass_time(&mut self, now_ms: u64) {
+        self.line.pass_time(now_ms);
+    }
+
     /// How many lines have begun so far. With each, the picture goes to where the person is.
     pub fn lines_begun(&self) -> u32 {
         self.lines_begun
@@ -289,6 +294,11 @@ impl View {
                 let is_echo = *witness == Witness::Echo;
                 if let Some(line) = self.line_of(*seg) {
                     line.write(*seg, *rev, text, is_echo, now);
+                }
+            }
+            Event::TextFailed { seg, .. } => {
+                if let Some(line) = self.line_of(*seg) {
+                    line.give_up(*seg, now);
                 }
             }
             Event::Shaped { utt, text } if self.utt == Some(*utt) && self.is_current(envelope) => {
