@@ -277,16 +277,19 @@ class SessionTests(unittest.TestCase):
             self.assertEqual([process.returncode is not None for process in started], [True])
 
     def test_ending_a_route_ends_what_it_has_started(self):
-        script = 'import subprocess, sys; print(subprocess.Popen(["sleep", "60"]).pid, flush=True); sys.stdin.read()'
-        with subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                              start_new_session=True) as route:
-            helper = int(route.stdout.readline())
-            session.stop_child(route, group=True)
-            self.assertIsNotNone(route.returncode)
-            deadline = time.monotonic() + 5
-            while alive(helper) and time.monotonic() < deadline:
-                time.sleep(.01)
-            self.assertFalse(alive(helper))
+        for helper in ('sleep 60', 'trap "" TERM; echo ready; while :; do sleep .1; done'):  # The second ignores the request.
+            with self.subTest(helper):
+                script = ('import subprocess, sys; helper = subprocess.Popen(["sh", "-c", "echo; " + sys.argv[1]], stdout=subprocess.PIPE); '
+                          'helper.stdout.read(1 if "trap" not in sys.argv[1] else 7); print(helper.pid, flush=True); sys.stdin.read()')
+                with subprocess.Popen([sys.executable, '-c', script, helper], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      text=True, start_new_session=True) as route:
+                    pid = int(route.stdout.readline())
+                    session.stop_child(route, group=True)
+                    self.assertIsNotNone(route.returncode)
+                    deadline = time.monotonic() + 1
+                    while alive(pid) and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertFalse(alive(pid))
 
 
 if __name__ == '__main__':

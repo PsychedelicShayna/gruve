@@ -188,18 +188,23 @@ def stop_child(proc: subprocess.Popen[str] | None, *, group: bool = False) -> No
     if proc is None or not group and proc.poll() is not None:
         return
 
-    def send(number: int) -> None:
+    def send(number: int) -> bool:
+        """Says whether anything is left to receive it."""
         try:
             os.killpg(proc.pid, number) if group else proc.send_signal(number)
         except ProcessLookupError:
-            pass
+            return False
+        return proc.returncode is None or group
 
-    send(signal.SIGTERM)
-    try:
-        proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
+    deadline = time.monotonic() + 2
+    left = send(signal.SIGTERM)
+    while left and time.monotonic() < deadline:
+        time.sleep(0.02)
+        proc.poll()
+        left = send(0)  # The group can outlive the program that it is named after.
+    if left:
         send(signal.SIGKILL)
-        proc.wait(timeout=2)
+    proc.wait(timeout=2)
 
 
 def wait_for_socket(path: Path, route_proc: subprocess.Popen[str], timeout: float) -> None:
