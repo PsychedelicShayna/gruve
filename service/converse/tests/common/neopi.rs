@@ -85,6 +85,8 @@ struct Program {
     turn: Option<Turn>,
     late: Option<Later>,
     calls: usize,
+    /// The tools that were handed over.
+    tools: Value,
 }
 
 impl Program {
@@ -297,6 +299,14 @@ impl Program {
                 self.script.lock().unwrap().fresh_conversations += 1;
                 self.grant(command, json!({"cancelled": false})).await;
             }
+            "set_host_tools" => {
+                self.tools = command["tools"].clone();
+                self.grant(command, json!({})).await;
+            }
+            "get_state" => {
+                let state = json!({"dumpTools": self.tools});
+                self.grant(command, state).await;
+            }
             _ => self.grant(command, json!({})).await,
         }
         true
@@ -336,6 +346,7 @@ fn start_program(script: Shared) -> NeoPi {
         turn: None,
         late: None,
         calls: 0,
+        tools: json!([]),
     };
     tokio::spawn(program.run());
     NeoPi::over(BufReader::new(output), input)
