@@ -58,6 +58,46 @@ func TestPairSingleRedemption(t *testing.T) {
 	}
 }
 
+func TestPairIncompleteRequestSpendsNoAttempt(t *testing.T) {
+	o := testPairOffer(t, defaultConfig())
+	ln, err := testTLSListen(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	done := make(chan pairResult, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			close(done)
+			return
+		}
+		done <- o.handle(c)
+	}()
+	c, err := testTLSDial(t, ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := pairRequest(o)
+	c.SetDeadline(time.Now().Add(time.Second))
+	_, err = c.Write(request[:67])
+	c.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result, ok := <-done:
+		if !ok || result != pairIgnored || o.failures != 0 || o.used {
+			t.Fatal("partial request spent an attempt")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("handler did not release the probe")
+	}
+	if reply, result := roundTripPair(t, o, request, "VPA1"); reply.Status != "ok" || result != pairMic {
+		t.Fatal("redemption after incomplete probe failed")
+	}
+}
+
 // Drive the actual exchange through the same pinned TLS fixture as VPCT.
 func roundTripPair(t *testing.T, o *pairOffer, request [68]byte, ack string) (pairReply, pairResult) {
 	t.Helper()
