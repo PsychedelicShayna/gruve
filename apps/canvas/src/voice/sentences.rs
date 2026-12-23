@@ -70,10 +70,13 @@ fn end(text: &str, whole: bool) -> Option<usize> {
             _ => false,
         };
         if ends && c != '\n' {
-            match inside(text, after, whole || limit.is_some()) {
+            match inside(text, after, whole) {
                 Some(true) => continue,
                 Some(false) => {}
-                None => return None,
+                None if limit.is_none() => return None,
+                // This long, code that has no end is probably none, but a link is cut before it and not inside.
+                None if text[..after].matches('`').count().is_multiple_of(2) => continue,
+                None => {}
             }
         }
         if ends {
@@ -88,6 +91,12 @@ fn end(text: &str, whole: bool) -> Option<usize> {
         let comma = commas.rfind(|at| *at > limit / 3 && !part[*at..].starts_with(|c: char| c.is_ascii_digit()));
         let space = part.rfind(char::is_whitespace);
         let cut = comma.or(space).filter(|at| *at > 0).unwrap_or(limit);
+        // A word and a colon are a pause or the beginning of an address, and what comes next tells which.
+        let scheme = text.trim_end_matches('/').strip_suffix(':').filter(|_| !whole);
+        let word = scheme.map(|before| before.trim_end_matches(|c: char| c.is_ascii_alphabetic()).len());
+        if word.is_some_and(|word| cut > word) {
+            return None;
+        }
         // An address is not said, so it does not count, but half of one would be.
         let cut = match address_around(text, cut, whole) {
             Some((open, _)) if !text[..open].trim().is_empty() => open,
@@ -473,6 +482,33 @@ mod tests {
         assert_eq!(cut("See [docs](https://host/path_(more)/rest) now."), ["See docs now."]);
         assert_eq!(cut("See [docs](https://host/path_(more) now."), ["See docs now."]);
         assert_eq!(cut(&format!("[docs](https://host/{long}")), ["docs"]);
+    }
+
+    #[test]
+    fn no_address_is_said_wherever_it_begins_and_however_it_arrives() {
+        let words = "some words that go on and on without any end ".repeat(9);
+        for rest in [
+            "https://example.org/private/path?x=123 here. Next.",
+            "[New York. A travel guide](/private/path?x=123) here. Next.",
+            "[New York. A guide, too](https://example.org/private/path) here. Next.",
+            "**[New York! A guide](https://example.org/private/path)** here. Next.",
+        ] {
+            for before in 285..325 {
+                let text = format!("{} {rest}", &words[..before]);
+                let all = cut(&text).join(" ");
+                assert!(!all.contains("private") && all.ends_with("here. Next."), "{all}");
+                for step in [1, 3, 7] {
+                    let (mut sentences, mut found) = (Sentences::default(), vec![]);
+                    for end in (step..text.len()).step_by(step).chain([text.len()]) {
+                        found.extend(sentences.next("l", &text[..end], end == text.len()));
+                    }
+                    let found: Vec<_> = found.into_iter().map(|s| s.text).collect();
+                    assert!(found.iter().all(|s| s.chars().count() <= LONGEST), "{found:?}");
+                    // An address that got a piece of its own is no less said than before.
+                    assert_eq!(found.join(" "), all, "{before} by {step}");
+                }
+            }
+        }
     }
 
     #[test]

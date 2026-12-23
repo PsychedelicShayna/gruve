@@ -129,6 +129,15 @@ impl Module for Kanban {
         Ok(())
     }
 
+    fn shifted<'a>(&self, before: &Surface, now: &'a Surface, held: &[&str]) -> Vec<&'a str> {
+        let columns = now.things.iter().filter(|t| t.kind == "column").map(|c| ("task", c.id.as_str()));
+        let rows = columns.chain([("column", "")]);
+        rows.flat_map(|(kind, column)| {
+            stayed(&order_of_both(before, now, kind, column), &order_of_both(now, before, kind, column), held)
+        })
+        .collect()
+    }
+
     fn paint(&self, surface: &Surface) -> Scene {
         let of_kind = |kind: &'static str| surface.things.iter().filter(move |t| t.kind == kind);
         let tasks: Vec<_> = of_kind("task").filter_map(|t| Some((t, t.pos?, measure(t)))).collect();
@@ -237,6 +246,10 @@ fn check_places(surface: &Surface) -> Result<(), String> {
         if let [a, b] = all[..]
             && thing.kind == "task"
         {
+            if let Some(column) = all.iter().find(|t| t.kind != "task") {
+                let (id, column) = (&thing.id, &column.id);
+                return Err(format!("task `{id}` can be between two tasks, but `{column}` is a column"));
+            }
             let [one, other] = [a, b].map(|t| column_of(surface, t, surface.things.len()));
             if one != other {
                 let (id, a, b) = (&thing.id, &a.id, &b.id);
@@ -245,6 +258,35 @@ fn check_places(surface: &Surface) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The things of one kind that are in both states and in the same column, in the order they have in `of`.
+fn order_of_both<'a>(of: &'a Surface, other: &Surface, kind: &str, column: &str) -> Vec<&'a str> {
+    let here = |t: &Thing| t.kind == kind && t.text("column") == column;
+    let mut both: Vec<&Thing> = of.things.iter().filter(|t| here(t) && other.thing(&t.id).is_some_and(here)).collect();
+    let axis = usize::from(kind == "task");
+    both.sort_by(|a, b| a.pos.unwrap_or_default()[axis].total_cmp(&b.pos.unwrap_or_default()[axis]));
+    both.iter().map(|t| t.id.as_str()).collect()
+}
+
+/// The most things that can stay where they are when the rest is moved to get from one order to the other. What a person
+/// `held` is what moved, if either it or something else could have been.
+fn stayed<'a>(before: &[&str], now: &[&'a str], held: &[&str]) -> Vec<&'a str> {
+    let places: Vec<_> = now.iter().map(|id| before.iter().position(|b| b == id)).collect();
+    let weight = |i: usize| if held.contains(&now[i]) { 1 } else { now.len() + 1 };
+    // For each thing, how much the best run that ends with it weighs, and what comes before it there.
+    let mut runs: Vec<(usize, Option<usize>)> = Vec::new();
+    for (i, place) in places.iter().enumerate() {
+        let earlier = (0..i).filter(|j| places[*j] < *place).max_by_key(|j| runs[*j].0);
+        runs.push((earlier.map_or(0, |j| runs[j].0) + weight(i), earlier));
+    }
+    let mut last = (0..runs.len()).max_by_key(|i| runs[*i].0);
+    let mut stayed = Vec::new();
+    while let Some(i) = last {
+        stayed.push(now[i]);
+        last = runs[i].1;
+    }
+    stayed
 }
 
 /// Orders columns and tasks by where they were, or were asked to be, and gives everything its exact place.
@@ -485,6 +527,40 @@ mod tests {
         assert_eq!([order(&stage, "todo"), order(&stage, "done")], ["ca", "bd"]);
         let new = json!({"kind": "task", "id": "e", "column": "todo", "title": "E", "at": "below c"});
         assert_eq!(order(&after(&stage, json!([new])), "todo"), "cea");
+    }
+
+    #[test]
+    fn only_what_was_moved_is_told_as_moved() {
+        let news = |edits: Value| crate::news::since(Some(&plan()), &after(&plan(), edits), &[]);
+        let told = news(json!([{"op": "set", "id": "a", "at": "below c"}]));
+        assert!(told.len() == 1 && told[0].starts_with("The person moved #3 `a`"), "{told:?}");
+        // The column it left closes up and the one it comes to makes room.
+        let told = news(json!([{"op": "set", "id": "a", "at": "above d"}]));
+        assert!(told.len() == 1 && told[0].contains("changed on `s`: #3 a"), "{told:?}");
+        let told = news(json!([{"op": "remove", "id": "a"}]));
+        assert_eq!(told, ["The person removed #3 `a` from `s`."]);
+        let told = news(json!([{"op": "set", "id": "todo", "at": "right of done"}]));
+        assert!(told.len() == 1 && told[0].starts_with("The person moved #"), "{told:?}");
+        let told = news(json!([{"op": "set", "id": "a", "text": "A long story. ".repeat(20)}]));
+        assert!(told.len() == 1 && told[0].contains("changed"), "{told:?}");
+    }
+
+    #[test]
+    fn of_two_tasks_that_changed_places_the_one_that_was_held_moved() {
+        for (id, at) in [("a", "below b"), ("b", "above a"), ("b", "below c"), ("c", "above b")] {
+            let now = after(&plan(), json!([{"op": "set", "id": id, "at": at}]));
+            let told = crate::news::since(Some(&plan()), &now, &[("s".into(), id.into())]);
+            assert!(told.len() == 1 && told[0].contains(&format!("`{id}`")), "{told:?}");
+        }
+    }
+
+    #[test]
+    fn a_task_is_never_between_columns() {
+        for (id, between) in [("d", "todo and done"), ("d", "done and todo"), ("a", "b and done")] {
+            let edit = json!({"op": "set", "id": id, "at": format!("between {between}")});
+            let error = plan().apply(&[edit]).unwrap_err();
+            assert!(error.contains("is a column"), "{error}");
+        }
     }
 
     #[test]
