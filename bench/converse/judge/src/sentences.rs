@@ -191,6 +191,7 @@ mod tests {
         assert!(
             count(&practice, "yes-or-no follow-up") + count(&last, "yes-or-no follow-up") >= 30
         );
+        assert!(practice.len() + last.len() >= 200);
         assert!(count(&practice, "thinking pause") + count(&last, "thinking pause") >= 30);
         for sentence in practice.iter().chain(&last) {
             let group = sentence.group();
