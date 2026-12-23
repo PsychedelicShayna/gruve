@@ -61,12 +61,12 @@ fn make_small_jpeg(pixels: &RgbImage) -> Result<(Vec<u8>, u32), ImageError> {
 
 pub(crate) fn save(shot: &Shot, folder: &Path) -> Result<Picture, ImageError> {
     let pixels = shot.develop();
+    let (jpeg, jpeg_shrunk) = make_small_jpeg(&pixels)?;
     let (png, file) = create_next_file(folder)?;
     let mut writer = BufWriter::new(file);
     pixels.write_with_encoder(PngEncoder::new(&mut writer))?;
     writer.flush()?;
 
-    let (jpeg, jpeg_shrunk) = make_small_jpeg(&pixels)?;
     let (width, height) = pixels.dimensions();
     Ok(Picture {
         png,
