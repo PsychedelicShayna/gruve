@@ -115,6 +115,8 @@ fn unit_text(args: &SystemdInstallArgs) -> Result<String> {
 Description=gruve-listen local speech transcription daemon
 Documentation=file://{readme}
 After=graphical-session.target sound.target
+# Temporary: the same service under its name from before GRUVE. Both would use the same microphone and files.
+Conflicts=eva-ears.service
 
 [Service]
 Type=simple

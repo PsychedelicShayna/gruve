@@ -1,6 +1,8 @@
 [Unit]
 Description=GRUVE voice service (idle until explicitly started)
 After=graphical-session.target
+# Temporary: the same service under its name from before GRUVE. Both would use the same sockets.
+Conflicts=bnuuy-stt.service
 
 [Service]
 Type=simple
