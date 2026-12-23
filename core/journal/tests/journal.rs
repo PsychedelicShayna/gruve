@@ -1,0 +1,267 @@
+//! The journal as the service uses it, with real folders and a real crash.
+
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
+
+use gruve_events::{
+    Began, Envelope, Event, Phrase, Problem, Rest, SegId, Stage, UttId, VERSION, Window, Witness,
+};
+use gruve_journal::{Journal, SAMPLE_RATE};
+
+const UTT: UttId = UttId(7);
+const SEG: SegId = SegId(3);
+
+struct Places {
+    state: tempfile::TempDir,
+    runtime: tempfile::TempDir,
+}
+
+impl Places {
+    fn new() -> Places {
+        Places {
+            state: tempfile::tempdir().unwrap(),
+            runtime: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn open(&self) -> Journal {
+        Journal::open(self.state.path(), self.runtime.path()).unwrap()
+    }
+}
+
+fn numbered(seq: u64, event: Event) -> Envelope {
+    Envelope {
+        v: VERSION,
+        seq,
+        mono_ms: seq * 10,
+        audio: 0,
+        cause: None,
+        event,
+    }
+}
+
+fn began(began: Began) -> Event {
+    Event::UttBegan {
+        utt: UTT,
+        began,
+        from: 0,
+    }
+}
+
+fn heard(seg: SegId, text: &str) -> Event {
+    Event::TextSegment {
+        seg,
+        rev: 1,
+        text: text.into(),
+        last: true,
+        witness: Witness::Clear,
+    }
+}
+
+/// Every file below the folder, as one text.
+fn all_text_in(folder: &Path) -> String {
+    let mut text = String::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            text += &all_text_in(&path);
+        } else {
+            text += &String::from_utf8_lossy(&fs::read(&path).unwrap());
+        }
+    }
+    text
+}
+
+#[test]
+fn an_order_and_everything_about_it_comes_back_in_order() {
+    let places = Places::new();
+    let events = [
+        Event::SpeechStart {
+            seg: SEG,
+            sample: 0,
+        },
+        began(Began::Wake(Phrase::Computer)),
+        Event::SpeechEnd {
+            seg: SEG,
+            from: 0,
+            to: 32_000,
+        },
+        heard(SEG, "water the plants"),
+        Event::UttText {
+            utt: UTT,
+            seg: SEG,
+            text: "water the plants".into(),
+        },
+        Event::UttStage {
+            utt: UTT,
+            stage: Stage::Sending,
+        },
+        Event::UttRest {
+            utt: UTT,
+            rest: Rest::Done,
+        },
+    ];
+    let events: Vec<Envelope> = (1..)
+        .zip(events)
+        .map(|(seq, event)| numbered(seq, event))
+        .collect();
+
+    let mut journal = places.open();
+    journal.append(&events[0]).unwrap();
+    journal.append(&events[1]).unwrap();
+    journal.keep(UTT).unwrap();
+    journal.append(&events[2]).unwrap();
+    journal.attach(SEG, UTT).unwrap();
+    for event in &events[3..] {
+        journal.append(event).unwrap();
+    }
+    drop(journal);
+
+    let journal = places.open();
+    assert_eq!(journal.history().unwrap(), events);
+    let order = journal.order(UTT).unwrap();
+    assert_eq!(order.segments[&SEG], "water the plants");
+    assert_eq!(order.rest, Some(Rest::Done));
+}
+
+#[test]
+fn overheard_words_never_reach_the_disk() {
+    let places = Places::new();
+    let mut journal = places.open();
+
+    // Nobody called: a segment without an utterance.
+    journal
+        .append(&numbered(1, heard(SegId(1), "secret one")))
+        .unwrap();
+
+    // Speech in a window that turns out not to be for us.
+    journal
+        .append(&numbered(2, began(Began::Window(Window::Long))))
+        .unwrap();
+    journal.attach(SEG, UTT).unwrap();
+    journal
+        .append(&numbered(3, heard(SEG, "secret two")))
+        .unwrap();
+    let text = Event::UttText {
+        utt: UTT,
+        seg: SEG,
+        text: "secret two".into(),
+    };
+    journal.append(&numbered(4, text)).unwrap();
+    journal.record(UTT, &[500; SAMPLE_RATE as usize]).unwrap();
+    journal
+        .append(&numbered(
+            5,
+            Event::UttRest {
+                utt: UTT,
+                rest: Rest::Parked,
+            },
+        ))
+        .unwrap();
+
+    assert!(all_text_in(places.runtime.path()).contains("secret two"));
+    assert!(!all_text_in(places.state.path()).contains("secret"));
+
+    journal.forget(UTT).unwrap();
+    assert!(!all_text_in(places.runtime.path()).contains("secret"));
+    assert!(journal.recording(UTT).is_none());
+}
+
+#[test]
+fn keeping_an_order_moves_all_of_it_and_the_recording_goes_on() {
+    let places = Places::new();
+    let mut journal = places.open();
+    journal
+        .append(&numbered(1, began(Began::Window(Window::Short))))
+        .unwrap();
+    journal.record(UTT, &[1; 1000]).unwrap();
+    journal.keep(UTT).unwrap();
+    journal.record(UTT, &[2; 1000]).unwrap();
+    let ended = Event::UttEnded {
+        utt: UTT,
+        ending: gruve_events::Ending::NoWords,
+    };
+    journal.append(&numbered(2, ended)).unwrap();
+
+    let recording = journal.recording(UTT).unwrap();
+    assert!(recording.starts_with(places.state.path()));
+    assert_eq!(samples_in(&recording), [[1; 1000], [2; 1000]].concat());
+    assert_eq!(
+        fs::read_dir(places.runtime.path().join("undecided"))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(journal.folder(UTT).unwrap()), 0o700);
+    assert_eq!(mode(&recording), 0o600);
+    assert_eq!(
+        mode(&journal.folder(UTT).unwrap().join("order.json")),
+        0o600
+    );
+}
+
+/// Reads the samples the header announces, as any player would.
+fn samples_in(recording: &Path) -> Vec<i16> {
+    let content = fs::read(recording).unwrap();
+    let data_bytes = u32::from_le_bytes(content[40..44].try_into().unwrap()) as usize;
+    content[44..44 + data_bytes]
+        .chunks_exact(2)
+        .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+        .collect()
+}
+
+const CRASH_FOLDER: &str = "GRUVE_JOURNAL_CRASH_FOLDER";
+const TENTH: usize = SAMPLE_RATE as usize / 10;
+
+/// Not a test of its own: the next one starts it as a second process and kills it.
+#[test]
+fn record_until_killed() {
+    let Ok(folder) = std::env::var(CRASH_FOLDER) else {
+        return;
+    };
+    let folder = Path::new(&folder);
+    let mut journal = Journal::open(&folder.join("state"), &folder.join("runtime")).unwrap();
+    journal.append(&numbered(1, began(Began::Key))).unwrap();
+    journal.keep(UTT).unwrap();
+    for _ in 0.. {
+        journal.record(UTT, &[9; TENTH]).unwrap();
+        eprintln!("recorded");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_crash_loses_at_most_one_second() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut recorder = Command::new(std::env::current_exe().unwrap())
+        .args(["record_until_killed", "--exact", "--nocapture"])
+        .env(CRASH_FOLDER, folder.path())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let recorded = BufReader::new(recorder.stderr.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .filter(|line| line == "recorded")
+        .take(48)
+        .count();
+    recorder.kill().unwrap();
+    recorder.wait().unwrap();
+
+    let journal =
+        Journal::open(&folder.path().join("state"), &folder.path().join("runtime")).unwrap();
+    let saved = samples_in(&journal.recording(UTT).unwrap()).len();
+    assert!(
+        saved + SAMPLE_RATE as usize >= recorded * TENTH,
+        "{saved} samples saved"
+    );
+    assert_eq!(journal.order(UTT).unwrap().rest, None);
+}

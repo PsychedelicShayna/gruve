@@ -1,0 +1,267 @@
+//! One folder per utterance: its recording, its words and its current state.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use gruve_events::{Began, Ending, Envelope, Event, Rest, SegId, Stage, UttId};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::files;
+use crate::recording::Recording;
+
+pub const RECORDING: &str = "audio.wav";
+const ORDER: &str = "order.json";
+const HEARD: &str = "heard.jsonl";
+
+/// What is known about an utterance, as `order.json` holds it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Order {
+    pub utt: UttId,
+    pub began: Began,
+    pub ending: Option<Ending>,
+    pub stage: Stage,
+    /// Empty while it is still on its way.
+    pub rest: Option<Rest>,
+    /// What was heard, by segment.
+    pub segments: BTreeMap<SegId, String>,
+    /// The text of the whole recording, recognised in one pass.
+    pub whole: Option<String>,
+    pub cleaned: Option<String>,
+    pub began_at: Timestamp,
+    pub changed_at: Timestamp,
+}
+
+struct Folder {
+    path: PathBuf,
+    on_disk: bool,
+    order: Order,
+    heard: Option<File>,
+    recording: Option<Recording>,
+}
+
+pub struct Folders {
+    disk: PathBuf,
+    memory: PathBuf,
+    open: BTreeMap<UttId, Folder>,
+    owners: BTreeMap<SegId, UttId>,
+}
+
+impl Folders {
+    pub fn open(disk: &Path, memory: &Path) -> io::Result<Folders> {
+        files::make_folder(disk)?;
+        files::make_folder(memory)?;
+
+        let mut open = BTreeMap::new();
+        // Disk comes last: if a move was cut short, the finished copy there wins.
+        for (place, on_disk) in [(memory, false), (disk, true)] {
+            for entry in fs::read_dir(place)? {
+                let path = entry?.path();
+                let Ok(content) = fs::read(path.join(ORDER)) else {
+                    continue;
+                };
+                let Ok(order) = serde_json::from_slice::<Order>(&content) else {
+                    continue;
+                };
+                let folder = Folder {
+                    path,
+                    on_disk,
+                    order,
+                    heard: None,
+                    recording: None,
+                };
+                open.insert(folder.order.utt, folder);
+            }
+        }
+        Ok(Folders {
+            disk: disk.to_owned(),
+            memory: memory.to_owned(),
+            open,
+            owners: BTreeMap::new(),
+        })
+    }
+
+    /// Keeps `order.json` true to what just happened.
+    pub fn follow(&mut self, event: &Event) -> io::Result<()> {
+        if let Event::UttBegan { utt, began, .. } = event {
+            return self.begin(*utt, *began);
+        }
+        let utt = match event {
+            Event::UttText { utt, .. }
+            | Event::UttEnded { utt, .. }
+            | Event::UttReopened { utt }
+            | Event::UttStage { utt, .. }
+            | Event::UttRest { utt, .. }
+            | Event::TextWhole { utt, .. }
+            | Event::Shaped { utt, .. } => utt,
+            _ => return Ok(()),
+        };
+        let Some(folder) = self.open.get_mut(utt) else {
+            return Ok(());
+        };
+
+        let order = &mut folder.order;
+        match event {
+            Event::UttText { seg, text, .. } => {
+                order.segments.insert(*seg, text.clone());
+            }
+            Event::UttEnded { ending, .. } => {
+                order.ending = Some(ending.clone());
+                if let Some(recording) = &mut folder.recording {
+                    recording.write_down()?;
+                }
+            }
+            Event::UttReopened { .. } => {
+                order.ending = None;
+                order.stage = Stage::Collecting;
+            }
+            Event::UttStage { stage, .. } => {
+                order.stage = *stage;
+                order.rest = None;
+            }
+            Event::UttRest { rest, .. } => order.rest = Some(*rest),
+            Event::TextWhole { text, .. } => order.whole = Some(text.clone()),
+            Event::Shaped { text, .. } => order.cleaned = Some(text.clone()),
+            _ => {}
+        }
+        folder.save()
+    }
+
+    fn begin(&mut self, utt: UttId, began: Began) -> io::Result<()> {
+        let now = Timestamp::now();
+        let path = self.memory.join(utt.0.to_string());
+        files::make_folder(&path)?;
+        let order = Order {
+            utt,
+            began,
+            ending: None,
+            stage: Stage::Collecting,
+            rest: None,
+            segments: BTreeMap::new(),
+            whole: None,
+            cleaned: None,
+            began_at: now,
+            changed_at: now,
+        };
+        let mut folder = Folder {
+            path,
+            on_disk: false,
+            order,
+            heard: None,
+            recording: None,
+        };
+        folder.save()?;
+        self.open.insert(utt, folder);
+        Ok(())
+    }
+
+    pub fn attach(&mut self, seg: SegId, utt: UttId) {
+        self.owners.insert(seg, utt);
+    }
+
+    pub fn owner_of(&self, seg: SegId) -> Option<UttId> {
+        self.owners.get(&seg).copied()
+    }
+
+    pub fn write_heard(&mut self, utt: UttId, envelope: &Envelope) -> io::Result<()> {
+        let Some(folder) = self.open.get_mut(&utt) else {
+            return Ok(());
+        };
+        if folder.heard.is_none() {
+            let path = folder.path.join(HEARD);
+            let mut file = files::open_for_append(&path)?;
+            files::close_torn_line(&path, &mut file)?;
+            folder.heard = Some(file);
+        }
+        files::append_line(folder.heard.as_mut().expect("opened above"), envelope)
+    }
+
+    pub fn record(&mut self, utt: UttId, samples: &[i16]) -> io::Result<()> {
+        let Some(folder) = self.open.get_mut(&utt) else {
+            return Ok(());
+        };
+        if folder.recording.is_none() {
+            folder.recording = Some(Recording::open(&folder.path.join(RECORDING))?);
+        }
+        folder
+            .recording
+            .as_mut()
+            .expect("opened above")
+            .add(samples)
+    }
+
+    /// Moves the folder from memory to disk.
+    pub fn keep(&mut self, utt: UttId) -> io::Result<()> {
+        let Some(folder) = self.open.get_mut(&utt) else {
+            return Ok(());
+        };
+        if folder.on_disk {
+            return Ok(());
+        }
+        if let Some(recording) = &mut folder.recording {
+            recording.write_down()?;
+        }
+
+        let day = folder
+            .order
+            .began_at
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .date();
+        let kept = self.disk.join(format!("{day}-{}", utt.0));
+        files::make_folder(&kept)?;
+        // order.json goes last. Without it the folder does not count, and the one in memory does.
+        for name in [RECORDING, HEARD, ORDER] {
+            match fs::read(folder.path.join(name)) {
+                Ok(content) => files::replace(&kept.join(name), &content)?,
+                Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+                Err(why) => return Err(why),
+            }
+        }
+
+        let in_memory = std::mem::replace(&mut folder.path, kept);
+        folder.on_disk = true;
+        folder.heard = None;
+        folder.recording = None;
+        fs::remove_dir_all(in_memory)
+    }
+
+    pub fn forget(&mut self, utt: UttId) -> io::Result<()> {
+        self.owners.retain(|_, owner| *owner != utt);
+        match self.open.remove(&utt) {
+            Some(folder) => fs::remove_dir_all(folder.path),
+            None => Ok(()),
+        }
+    }
+
+    pub fn read_heard(&self) -> io::Result<Vec<Envelope>> {
+        let mut heard = Vec::new();
+        for folder in self.open.values() {
+            match files::read_lines(&folder.path.join(HEARD)) {
+                Ok(envelopes) => heard.extend(envelopes),
+                Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+                Err(why) => return Err(why),
+            }
+        }
+        Ok(heard)
+    }
+
+    pub fn path(&self, utt: UttId) -> Option<&Path> {
+        self.open.get(&utt).map(|folder| folder.path.as_path())
+    }
+
+    pub fn order(&self, utt: UttId) -> Option<&Order> {
+        self.open.get(&utt).map(|folder| &folder.order)
+    }
+}
+
+impl Folder {
+    fn save(&mut self) -> io::Result<()> {
+        self.order.changed_at = Timestamp::now();
+        files::replace(
+            &self.path.join(ORDER),
+            &serde_json::to_vec_pretty(&self.order)?,
+        )
+    }
+}

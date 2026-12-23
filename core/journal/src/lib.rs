@@ -1,5 +1,153 @@
 //! Keeps every order and what happened to it, so that nothing said to GRUVE is lost.
+//!
+//! Two places, with one rule about which words go where:
+//!
+//! - The **log** holds what happened, without anything that was heard.
+//! - Each utterance has a **folder** with its recording, its words and its current state. The
+//!   folder begins in memory-backed storage. Only [`Journal::keep`] moves it to disk, so
+//!   overheard speech that was not meant for the assistant never gets there.
+//!
+//! Speech that belongs to no utterance is not written anywhere.
 
 mod files;
+mod folders;
 mod log;
 mod recording;
+
+use std::collections::VecDeque;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use gruve_events::{Envelope, Event, SegId, UttId};
+
+use folders::Folders;
+use log::Log;
+
+pub use folders::Order;
+pub use recording::SAMPLE_RATE;
+
+/// Speech events that wait for their utterance. Older ones belonged to none.
+const WAITING_LIMIT: usize = 256;
+
+pub struct Journal {
+    log: Log,
+    folders: Folders,
+    waiting: VecDeque<Envelope>,
+}
+
+impl Journal {
+    /// `state` is on disk; `runtime` must be memory-backed, such as `$XDG_RUNTIME_DIR`.
+    pub fn open(state: &Path, runtime: &Path) -> io::Result<Journal> {
+        Ok(Journal {
+            log: Log::open(&state.join("log"))?,
+            folders: Folders::open(&state.join("orders"), &runtime.join("undecided"))?,
+            waiting: VecDeque::new(),
+        })
+    }
+
+    /// Everything that is still known, in order, for rebuilding the state after a restart.
+    pub fn history(&self) -> io::Result<Vec<Envelope>> {
+        let mut history = self.log.read()?;
+        history.extend(self.folders.read_heard()?);
+        history.sort_by_key(|envelope| envelope.seq);
+        Ok(history)
+    }
+
+    /// Writes one event down. Call it before acting on the event.
+    pub fn append(&mut self, envelope: &Envelope) -> io::Result<()> {
+        match belongs_to(&envelope.event) {
+            Home::Nowhere => Ok(()),
+            Home::Log => {
+                self.log.append(envelope)?;
+                self.folders.follow(&envelope.event)
+            }
+            Home::Utterance(utt) => {
+                self.folders.follow(&envelope.event)?;
+                self.folders.write_heard(utt, envelope)
+            }
+            Home::Segment(seg) => match self.folders.owner_of(seg) {
+                Some(utt) => self.folders.write_heard(utt, envelope),
+                None => {
+                    if self.waiting.len() == WAITING_LIMIT {
+                        self.waiting.pop_front();
+                    }
+                    self.waiting.push_back(envelope.clone());
+                    Ok(())
+                }
+            },
+        }
+    }
+
+    /// The segment turned out to belong to this utterance.
+    pub fn attach(&mut self, seg: SegId, utt: UttId) -> io::Result<()> {
+        self.folders.attach(seg, utt);
+        let (its_own, others): (VecDeque<_>, VecDeque<_>) = self
+            .waiting
+            .drain(..)
+            .partition(|envelope| belongs_to(&envelope.event) == Home::Segment(seg));
+        self.waiting = others;
+
+        its_own
+            .iter()
+            .try_for_each(|envelope| self.folders.write_heard(utt, envelope))
+    }
+
+    /// Adds 16 kHz mono samples to the utterance's recording.
+    pub fn record(&mut self, utt: UttId, samples: &[i16]) -> io::Result<()> {
+        self.folders.record(utt, samples)
+    }
+
+    /// The utterance is meant for the assistant: from now on it is on disk.
+    pub fn keep(&mut self, utt: UttId) -> io::Result<()> {
+        self.folders.keep(utt)
+    }
+
+    /// Deletes everything about the utterance except what the log says.
+    pub fn forget(&mut self, utt: UttId) -> io::Result<()> {
+        self.folders.forget(utt)
+    }
+
+    /// The utterance's folder. Once it is kept, pictures and workers' reports can go there too.
+    pub fn folder(&self, utt: UttId) -> Option<&Path> {
+        self.folders.path(utt)
+    }
+
+    pub fn order(&self, utt: UttId) -> Option<&Order> {
+        self.folders.order(utt)
+    }
+
+    /// The recording as a WAV file, if anything was recorded.
+    pub fn recording(&self, utt: UttId) -> Option<PathBuf> {
+        let recording = self.folders.path(utt)?.join(folders::RECORDING);
+        recording.exists().then_some(recording)
+    }
+}
+
+/// Where an event is written.
+#[derive(PartialEq)]
+enum Home {
+    Log,
+    /// It carries words of this utterance.
+    Utterance(UttId),
+    /// It is about speech, whose utterance may not be known yet.
+    Segment(SegId),
+    Nowhere,
+}
+
+fn belongs_to(event: &Event) -> Home {
+    match event {
+        // Many per second, and only good for drawing.
+        Event::SpeechLevel { .. } => Home::Nowhere,
+        // Nothing may be written about speech that was not meant for us.
+        Event::WakeRefused { .. } => Home::Nowhere,
+        Event::SpeechStart { seg, .. }
+        | Event::SpeechEnd { seg, .. }
+        | Event::WakeHeard { seg, .. }
+        | Event::TextSegment { seg, .. }
+        | Event::TextFailed { seg, .. } => Home::Segment(*seg),
+        Event::TextWhole { utt, .. } | Event::Shaped { utt, .. } | Event::UttText { utt, .. } => {
+            Home::Utterance(*utt)
+        }
+        _ => Home::Log,
+    }
+}
