@@ -2,7 +2,7 @@
 
 The Grand Unified Voice Engine: dictation, speech and voice control for a Linux desktop, in one repository. What makes one engine fast or reliable is written down and applied to the others.
 
-**The stack is still being moved in.** The local voices and the listener are the main parts still missing.
+**The stack is still being moved in.** The local voices are the main part still missing.
 
 | Path | Role | State |
 |---|---|---|
@@ -12,7 +12,7 @@ The Grand Unified Voice Engine: dictation, speech and voice control for a Linux 
 | [`speak/dispatch`](speak/dispatch) | chooses which voice speaks | here |
 | [`sound`](sound) | short sounds for dictation and conversation | here |
 | [`link`](link), [`apps/phone`](apps/phone) | phone microphone and input, and the phone's app | here; the Go receiver is being replaced by Rust |
-| `apps/eva-ears` | wake word and conversation listening | not here yet |
+| [`hear/listener`](hear/listener), [`service/listen`](service/listen) | listens all the time and hands on every phrase as you finish it | here |
 | [`archive/whiteboard`](archive/whiteboard) | the original voice whiteboard | here, for reference only |
 | [`apps/canvas`](apps/canvas) | its replacement: a viewport for a voice assistant to paint on | here; the assistant is not connected yet |
 

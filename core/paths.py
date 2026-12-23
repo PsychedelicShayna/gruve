@@ -16,3 +16,15 @@ def python_path() -> str:
 
 def state_home() -> Path:
     return Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
+
+
+def listener_home() -> Path:
+    """The listener's settings, models, routes and sockets. The names are from before GRUVE, and
+    stay for now because an installed listener uses them."""
+    if value := os.environ.get("EVA_EARS_HOME"):
+        return Path(value).expanduser()
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share").expanduser() / "eva-ears"
+
+
+def listener_socket() -> Path:
+    return listener_home() / "eva-ears.sock"
