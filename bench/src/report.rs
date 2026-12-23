@@ -125,11 +125,11 @@ impl Report {
     }
 
     fn speech_table(&self, out: &mut String) {
-        let _ = writeln!(out, "| scenario | variant | n | press to first sound | silence between parts | requests | characters |");
+        let _ = writeln!(out, "| scenario | variant | n | press to first sound | worst silence between parts | requests | characters |");
         let _ = writeln!(out, "|{}", "---|".repeat(7));
         for ((scenario, variant), group) in group(&self.speech, |s| (&s.scenario, &s.variant)) {
             let _ = writeln!(out, "| {scenario} | {variant} | {} | **{:.0}** | {:.0} | {:.1} | {:.0} |", group.len(),
-                             average(&group, |s| s.press_to_sound_ms).0, average(&group, |s| s.gaps_ms).0,
+                             average(&group, |s| s.press_to_sound_ms).0, group.iter().map(|s| s.gaps_ms).fold(0.0, f64::max),
                              average(&group, |s| s.requests as f64).0, average(&group, |s| s.characters as f64).0);
         }
     }

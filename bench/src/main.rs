@@ -122,18 +122,18 @@ impl Common {
 }
 
 /// Run every lane at the same time, each as a process in a network of its own.
-fn run_lanes<L: Serialize, S: DeserializeOwned + Send + 'static>(verb: &'static str, lanes: Vec<L>) -> Result<Vec<S>> {
+fn run_lanes<L: Serialize, S: DeserializeOwned + Send + 'static>(verb: &'static str, lanes: Vec<(&'static str, L)>) -> Result<Vec<S>> {
     if lanes.is_empty() {
         return Err("no scenario has that name".into());
     }
     let mut running = Vec::new();
-    for lane in lanes {
+    for (scenario, lane) in lanes {
         let lane = serde_json::to_string(&lane)?;
         running.push(thread::spawn(move || -> Result<Vec<S>> {
             let output = link::isolated(&env::current_exe()?).arg(verb).arg(&lane)
                 .stdin(Stdio::null()).stderr(Stdio::inherit()).output()?;
             if !output.status.success() {
-                return Err("a lane did not finish".into());
+                return Err(format!("{scenario} did not finish").into());
             }
             Ok(serde_json::from_slice(&output.stdout)?)
         }));
@@ -154,11 +154,11 @@ fn dictation(args: impl Iterator<Item = String>) -> Result<ExitCode> {
     let out = options.one("out")?;
     let mut lanes = Vec::new();
     for (scenario, provider, clip) in SCENARIOS.into_iter().filter(|(s, ..)| common.wants(s)) {
-        lanes.extend(common.shares().map(|samples| Lane {
+        lanes.extend(common.shares().map(|samples| (scenario, Lane {
             scenario: scenario.into(), provider: provider.into(), clip: common.clips.join(format!("{clip}.wav")),
             variants: common.variants.clone(), silero: silero.clone(), python: common.python.clone(),
             samples, total: common.samples,
-        }));
+        })));
     }
     let mut results: Vec<Sample> = run_lanes("lane", lanes)?;
     results.sort_by(|a, b| (&a.scenario, &a.variant, a.index).cmp(&(&b.scenario, &b.variant, b.index)));
@@ -172,10 +172,10 @@ fn speech(args: impl Iterator<Item = String>) -> Result<ExitCode> {
     let out = options.one("out")?;
     let mut lanes = Vec::new();
     for (scenario, text) in SPEECH.into_iter().filter(|(s, _)| common.wants(s)) {
-        lanes.extend(common.shares().map(|samples| SpeechLane {
+        lanes.extend(common.shares().map(|samples| (scenario, SpeechLane {
             scenario: scenario.into(), text: common.clips.join(format!("{text}.txt")), variants: common.variants.clone(),
             sign_in: sign_in.clone(), python: common.python.clone(), samples,
-        }));
+        })));
     }
     let mut results: Vec<speech::SpeechSample> = run_lanes("speech-lane", lanes)?;
     results.sort_by(|a, b| (&a.scenario, &a.variant, a.index).cmp(&(&b.scenario, &b.variant, b.index)));
