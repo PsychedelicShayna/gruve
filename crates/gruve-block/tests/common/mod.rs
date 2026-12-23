@@ -243,7 +243,7 @@ impl Stub {
             sub_txs: Vec::new(),
             req_txs: Vec::new(),
             reply: ReplyPolicy::Reply(
-                r#"{"ok":true,"result":{"state":"idle","pipeline":"idle","error":null}}"#.into(),
+                r#"{"ok":true,"result":{"state":"idle","pipeline":"idle","error":null,"engine":"xai"}}"#.into(),
             ),
             open_requests: 0,
         }));
@@ -449,12 +449,21 @@ fn handle_conn(mut stream: UnixStream, state: Arc<Mutex<StubInner>>, stop: Arc<A
             }
         }
     } else {
-        let policy = {
+        let (policy, withheld) = {
             let mut st = state.lock().unwrap();
             st.all_lines.push(line.clone());
             st.requests.push(line);
             st.open_requests += 1;
-            st.reply.clone()
+            let withheld = if matches!(&st.reply, ReplyPolicy::Withhold) {
+                // Publish the reply channel atomically with the request: a test
+                // may release it immediately after wait_requests returns.
+                let (tx, rx) = std::sync::mpsc::channel();
+                st.req_txs.push(tx);
+                Some(rx)
+            } else {
+                None
+            };
+            (st.reply.clone(), withheld)
         };
         let mark_closed = || {
             let mut st = state.lock().unwrap();
@@ -462,8 +471,7 @@ fn handle_conn(mut stream: UnixStream, state: Arc<Mutex<StubInner>>, stop: Arc<A
         };
         match policy {
             ReplyPolicy::Withhold => {
-                let (tx, rx) = std::sync::mpsc::channel();
-                state.lock().unwrap().req_txs.push(tx);
+                let rx = withheld.unwrap();
                 loop {
                     if stop.load(Ordering::SeqCst) {
                         break;
@@ -749,6 +757,16 @@ impl World {
         self.click(button, relative_x, width, ClickInstance::Latest);
     }
 
+    /// Click the first cell of a visible label using this exact frame's geometry and token.
+    pub fn click_label(&mut self, frame: &Frame, label: &str) {
+        let (before, _) = frame.plain.split_once(label)
+            .unwrap_or_else(|| panic!("missing {label:?} in {:?}", frame.plain));
+        let cells = hand_cells(&frame.plain) as i32;
+        let width = cells * 10;
+        let x = rx_for_cell(hand_cells(before) as i32, cells, width);
+        self.click(1, x, width, ClickInstance::Value(frame.instance.clone().unwrap()));
+    }
+
     pub fn close_stdin(&mut self) {
         self.stdin.take();
     }
@@ -789,7 +807,12 @@ impl World {
                 panic!("toggle appeared on the wire: {line}");
             }
             let cmd = command_of(line);
-            if cmd != "subscribe" && cmd != "start" && cmd != "stop" {
+            if cmd == "engine-cycle" {
+                let wire: Value = serde_json::from_str(line).unwrap();
+                let step = wire["step"].as_i64().expect("integer cycle step");
+                assert!(matches!(step, -1 | 1), "invalid engine step: {line}");
+                assert_eq!(wire, serde_json::json!({"command":"engine-cycle", "step":step}));
+            } else if cmd != "subscribe" && cmd != "start" && cmd != "stop" {
                 panic!("illegal command {cmd} in {line}");
             }
         }
@@ -821,10 +844,10 @@ impl World {
                     &[frame.clone()],
                 );
             }
-        } else if frame.min_width.as_deref() != Some("◯") {
+        } else if frame.min_width.as_deref() != Some("◯ GPT Transcribe") {
             dump_fail(
                 "collapsed min_width",
-                "◯",
+                "◯ GPT Transcribe",
                 &frame.min_width.clone().unwrap_or_else(|| "<absent>".into()),
                 &[frame.clone()],
             );
@@ -972,14 +995,18 @@ exit 0
 }
 
 pub fn snap(state: &str) -> String {
-    format!(
-        r#"{{"state":"{state}","pipeline":"idle","error":null,"connected":false,"engine":"stub"}}"#
-    )
+    engine_snap(state, "xai")
+}
+
+pub fn engine_snap(state: &str, engine: &str) -> String {
+    serde_json::json!({
+        "state": state, "pipeline": "idle", "error": null, "connected": false, "engine": engine
+    }).to_string()
 }
 
 pub fn snap_error(state: &str, error: &str) -> String {
     format!(
-        r#"{{"state":"{state}","pipeline":"idle","error":"{error}","connected":false,"engine":"stub"}}"#
+        r#"{{"state":"{state}","pipeline":"idle","error":"{error}","connected":false,"engine":"xai"}}"#
     )
 }
 

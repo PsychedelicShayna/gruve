@@ -151,12 +151,22 @@ fun main(args: Array<String>) {
     val checkedPin = CountDownLatch(1)
     val wrongStopped = CountDownLatch(1)
     val wrongFailure = AtomicReference<Throwable?>()
-    val wrong = InputConnection("00".repeat(32)) { _, message -> if (message == "Disconnected") wrongStopped.countDown() }
+    val pinRejected = CountDownLatch(1)
+    val wrong = InputConnection("00".repeat(32)) { _, message ->
+        if (message.contains("pin mismatch")) pinRejected.countDown()
+        if (message == "Disconnected") wrongStopped.countDown()
+    }
     val wrongWorker = thread(isDaemon = true) {
         try {
             (wrongServer.accept() as SSLSocket).use { socket ->
                 socket.soTimeout = 5000
-                socket.startHandshake()
+                try {
+                    socket.startHandshake()
+                } catch (_: java.net.SocketException) {
+                    // TLS 1.3 can still be writing Finished when the client closes.
+                    // Require positive evidence of pin rejection on the client below.
+                    return@thread
+                }
                 check(socket.getInputStream().read() == -1) { "Wrong pin disclosed application bytes" }
             }
         } catch (_: javax.net.ssl.SSLException) {
@@ -169,6 +179,7 @@ fun main(args: Array<String>) {
     try {
         wrong.start("127.0.0.1", wrongServer.localPort, token)
         awaitInput(checkedPin)
+        awaitInput(pinRejected)
         wrong.close()
         awaitInput(wrongStopped)
         wrongWorker.join(8000)

@@ -12,7 +12,6 @@ pub struct Snapshot {
     pub error: Option<String>,
     #[allow(dead_code)]
     pub connected: bool,
-    #[allow(dead_code)]
     pub engine: String,
     #[allow(dead_code)]
     pub usage: Option<Value>,
@@ -131,6 +130,8 @@ pub const STOP: &[u8] = b"{\"command\":\"stop\"}\n";
 pub enum Command {
     Start,
     Stop,
+    EnginePrev,
+    EngineNext,
 }
 
 impl Command {
@@ -138,7 +139,13 @@ impl Command {
         match self {
             Command::Start => START,
             Command::Stop => STOP,
+            Command::EnginePrev => b"{\"command\":\"engine-cycle\",\"step\":-1}\n",
+            Command::EngineNext => b"{\"command\":\"engine-cycle\",\"step\":1}\n",
         }
+    }
+
+    pub fn is_engine(self) -> bool {
+        matches!(self, Command::EnginePrev | Command::EngineNext)
     }
 }
 
@@ -149,18 +156,29 @@ pub enum ReqPhase {
     Reading,
 }
 
-/// A new `start` only when nothing is in flight. A `stop` may proceed while a
-/// `start` is awaiting its reply (start sound still holding the controller lock).
-pub fn allow_start(start: bool, stop: bool) -> bool {
-    !start && !stop
+/// Only a fully written Start may overlap Stop (the start sound can hold the
+/// controller lock). A pending engine selection never permits a capture command.
+pub fn allow_stop(primary: Option<(Command, ReqPhase)>, stop: bool) -> bool {
+    !stop && matches!(primary, None | Some((Command::Start, ReqPhase::Reading)))
 }
 
-pub fn allow_stop(start_phase: Option<ReqPhase>, stop: bool) -> bool {
-    if stop {
-        return false;
-    }
-    match start_phase {
-        None | Some(ReqPhase::Reading) => true,
-        Some(ReqPhase::Connecting | ReqPhase::Writing) => false,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_written_start_can_overlap_stop() {
+        assert!(allow_stop(None, false));
+        assert!(!allow_stop(None, true));
+        for phase in [ReqPhase::Connecting, ReqPhase::Writing, ReqPhase::Reading] {
+            assert_eq!(
+                allow_stop(Some((Command::Start, phase)), false),
+                phase == ReqPhase::Reading
+            );
+            assert!(!allow_stop(Some((Command::Start, phase)), true));
+            for kind in [Command::EnginePrev, Command::EngineNext] {
+                assert!(!allow_stop(Some((kind, phase)), false));
+            }
+        }
     }
 }
