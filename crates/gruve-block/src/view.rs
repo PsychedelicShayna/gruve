@@ -1,5 +1,6 @@
 //! Glyph table and the expanded delivery row. Wide set is block-owned.
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 
 use bnuuy_rustblocks::colors::{self, Color};
@@ -15,6 +16,7 @@ pub const WIDE: &[char] = &['◯', '◉', '●', '→', '…'];
 pub enum Tag {
     Glyph,
     Gap,
+    Engine,
     Preset,
     Arrow,
     Method,
@@ -23,6 +25,7 @@ pub enum Tag {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
+    Engine,
     Preset,
     Method,
 }
@@ -52,8 +55,66 @@ pub fn look(phase: Phase) -> Look {
     }
 }
 
+pub fn tts_look(activity: crate::tts::Activity) -> (&'static str, Color) {
+    use crate::tts::Activity::*;
+    match activity {
+        Offline => ("◌", colors::FG_DIM),
+        Unknown => ("?", colors::ORANGE),
+        Idle => ("◯", colors::BLUE),
+        IdleWarned => ("◯", colors::YELLOW),
+        Queued => ("◉", colors::FG_DIM),
+        Synthesizing => ("◉", colors::AQUA),
+        Playing => ("●", colors::GREEN),
+        Error => ("◯", colors::RED),
+    }
+}
+
+pub fn build_tts_row(state: &crate::tts::State, open: bool) -> Row<Tag> {
+    let (glyph, color) = tts_look(state.activity);
+    let mut row = Row::new(WIDE);
+    row.seg(Tag::Glyph).run(glyph, span(color));
+    row.seg(Tag::Preset).run(" ", span(colors::FG)).run(state.provider.map_or("TTS", |p| p.name()), span(colors::FG));
+    if open {
+        if !state.voice.is_empty() {
+            row.seg(Tag::Method).run(" · ", span(colors::FG_DIM)).run(&state.voice, span(colors::FG));
+        }
+        if !state.notice.is_empty() {
+            let color = if state.notice == "local tts offline" {
+                colors::ORANGE
+            } else if state.activity == crate::tts::Activity::Error {
+                colors::RED
+            } else {
+                colors::FG_DIM
+            };
+            row.seg(Tag::Notice).run(" ", span(color)).run(&truncate_cells(&state.notice, 40), span(color));
+        }
+    }
+    row
+}
+
 pub fn span(color: Color) -> Span {
     Span::default().foreground(colors::hex(color))
+}
+
+pub fn engine_label(engine: &str) -> Cow<'static, str> {
+    Cow::Borrowed(match engine {
+        "" => "?",
+        "assemblyai" => "AssemblyAI",
+        "soniox" => "Soniox",
+        "openai/gpt-transcribe" => "GPT Transcribe",
+        "openai/gpt-4o-mini-transcribe" => "4o Mini STT",
+        "openai/gpt-4o-transcribe" => "4o STT",
+        "openai/whisper-1" => "Whisper API",
+        "parakeet" => "Eva Ears",
+        "parakeet-classic" => "Eva Live",
+        "local/nemotron-streaming-en-0.6b" => "Nemotron EN",
+        "local/parakeet-tdt-0.6b-v3" => "Parakeet v3",
+        "local/whisper-base" => "Whisper Base",
+        "local/whisper-large-v3-turbo" => "Whisper Turbo",
+        "local/whisper-small" => "Whisper Small",
+        "xai" => "Grok",
+        custom => return Cow::Owned(truncate_cells(&sanitize_ascii(custom), 16)),
+    })
 }
 
 pub fn abbreviate_input(raw: &str) -> String {
@@ -98,6 +159,7 @@ pub enum NoticeKind {
 
 pub fn build_row(
     phase: Phase,
+    engine: &str,
     preset: &str,
     method: &str,
     side: Side,
@@ -107,6 +169,8 @@ pub fn build_row(
     let mut row = Row::new(WIDE);
     row.seg(Tag::Glyph).run(look.glyph, span(look.color));
     row.seg(Tag::Gap).run(" ", span(colors::FG_DIM));
+    push_choice(&mut row, Tag::Engine, engine, side == Side::Engine);
+    row.seg(Tag::Arrow).run(" → ", span(colors::FG_DIM));
     push_choice(&mut row, Tag::Preset, preset, side == Side::Preset);
     row.seg(Tag::Arrow).run(" → ", span(colors::FG_DIM));
     push_choice(&mut row, Tag::Method, method, side == Side::Method);
@@ -142,9 +206,24 @@ pub fn tag_name(tag: Tag) -> &'static str {
     match tag {
         Tag::Glyph => "Glyph",
         Tag::Gap => "Gap",
+        Tag::Engine => "Engine",
         Tag::Preset => "Preset",
         Tag::Arrow => "Arrow",
         Tag::Method => "Method",
         Tag::Notice => "Notice",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_engine_labels_are_single_line_and_bounded() {
+        assert_eq!(engine_label(""), "?");
+        assert_eq!(engine_label("example-provider-extra"), "example-provid…");
+        let label = engine_label("custom\n\tprovider");
+        assert!(!label.contains(['\n', '\t']));
+        assert!(text::cells(&label, WIDE) <= 16);
     }
 }

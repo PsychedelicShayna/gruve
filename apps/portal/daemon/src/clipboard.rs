@@ -1,0 +1,73 @@
+//! VPCL v1 clipboard requests. One request per pinned TLS connection.
+//! The response is a single status byte.
+
+use crate::{MAX_TEXT, Token, read_text};
+use std::io::Read;
+
+#[derive(Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PasteMethod {
+    Default = 0,
+    CtrlV = 1,
+    CtrlShiftV = 2,
+    CtrlInsert = 3,
+    PlainP = 4,
+    Type = 5,
+    ClipboardOnly = 6,
+}
+
+/// The handler resolves Default against the host's configured paste method.
+/// Never log this request. Its contents may be private.
+pub struct Request {
+    pub method: PasteMethod,
+    pub text: String,
+}
+
+/// Only the statuses produced before touching the desktop.
+#[derive(Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Rejection {
+    Malformed = 1,
+    Auth = 2,
+    Disabled = 3,
+    TooLarge = 4,
+}
+
+/// Mirror Go's clipServer.process through the point where it calls apply.
+/// Check the size before authentication, and authentication before reporting
+/// whether the clipboard is enabled. All three checks precede the body read.
+/// Set a deadline on the transport before calling this function.
+pub fn read_request(
+    reader: &mut impl Read,
+    token: &Token,
+    enabled: bool,
+) -> Result<Request, Rejection> {
+    use Rejection::*;
+    let mut header = [0; 44];
+    reader.read_exact(&mut header).map_err(|_| Malformed)?;
+    if &header[..6] != b"VPCL\x01\x01" || header[7] != 0 {
+        return Err(Malformed);
+    }
+    let method = match header[6] {
+        0 => PasteMethod::Default,
+        1 => PasteMethod::CtrlV,
+        2 => PasteMethod::CtrlShiftV,
+        3 => PasteMethod::CtrlInsert,
+        4 => PasteMethod::PlainP,
+        5 => PasteMethod::Type,
+        6 => PasteMethod::ClipboardOnly,
+        _ => return Err(Malformed),
+    };
+    let len = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
+    if len > MAX_TEXT {
+        return Err(TooLarge);
+    }
+    if !token.matches(&header[12..]) {
+        return Err(Auth);
+    }
+    if !enabled {
+        return Err(Disabled);
+    }
+    let text = read_text(reader, len).ok_or(Malformed)?;
+    Ok(Request { method, text })
+}

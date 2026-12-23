@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The pad and its zone visuals. ThumbPad owns every touch and hit-tests the
+  zones itself (bounds pushed from MainActivity); the overlays are
+  non-clickable so events fall through. Zone heights and the strip are sized
+  in code from the pad height. The Aux grid, when shown, covers the pad.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/pad_frame"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <dev.shayna.voiceportal.ThumbPad
+        android:id="@+id/trackpad"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+
+    <TextView
+        android:id="@+id/scroll_strip"
+        android:layout_width="@dimen/strip_w"
+        android:layout_height="0dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="@dimen/gap"
+        android:layout_marginBottom="@dimen/gap"
+        android:background="@drawable/scroll_strip"
+        android:clickable="false"
+        android:contentDescription="Scroll strip: drag up or down to scroll"
+        android:focusable="false"
+        android:gravity="center"
+        android:text="@string/scroll_strip"
+        android:textColor="@color/accent_dim"
+        android:textSize="@dimen/key_text" />
+
+    <!-- One status line, inside the pad between the zone column and the corner; never a touch target. -->
+    <TextView
+        android:id="@+id/input_state"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:layout_marginStart="@dimen/zone_w"
+        android:layout_marginTop="12dp"
+        android:layout_marginEnd="@dimen/corner_w"
+        android:clickable="false"
+        android:ellipsize="end"
+        android:focusable="false"
+        android:fontFamily="monospace"
+        android:gravity="center_horizontal"
+        android:maxLines="2"
+        android:paddingStart="@dimen/gap"
+        android:paddingEnd="@dimen/gap"
+        android:text="@string/input_unknown"
+        android:textColor="@color/text_dim"
+        android:textSize="@dimen/status_text" />
+
+    <dev.shayna.voiceportal.PadButtonLayer
+        android:id="@+id/pad_buttons"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Aux layer: the user's 16 bindings as full-size keys; clickable so the pad never sees these touches. -->
+    <LinearLayout
+        android:id="@+id/aux_grid"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/bg"
+        android:clickable="true"
+        android:focusable="false"
+        android:orientation="vertical"
+        android:visibility="gone" />
+</FrameLayout>
