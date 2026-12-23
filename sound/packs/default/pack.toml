@@ -1,0 +1,162 @@
+# The sounds GRUVE comes with. They are written as notes and synthesized when loaded.
+#
+# "D6:70 .40 G6:90" is D6 for 70 ms, a gap of 40 ms, then G6 for 90 ms. "buzz:130" is a buzz.
+# peak_dbtp is the loudest point of the whole cue.
+#
+# Rule for the bells: ending high means "I wait for you", coming home low means "finished".
+# Rule for the errors: the number of buzzes is the message.
+
+format = 1
+name = "GRUVE default"
+license = "CC0-1.0"
+publishable = true
+
+# --- The engine: glass, high, held ---
+
+# Go ahead.
+[cue."engine.listening"]
+voice = "glass"
+notes = "D6:70 .40 G6:90"
+peak_dbtp = -25.0
+
+# The recording is closed and being recognised.
+[cue."engine.transcribing"]
+voice = "glass"
+notes = "D6:260"
+peak_dbtp = -25.4
+
+# The text is there and goes on to clean-up.
+[cue."engine.transcribed"]
+voice = "glass"
+notes = "A5:180 .50 D6:80"
+peak_dbtp = -24.4
+
+# The text has arrived.
+[cue."engine.sent"]
+voice = "glass"
+notes = "A5:90 .70 D6:60 .15 A5:90"
+peak_dbtp = -24.2
+
+# No longer listening without a wake phrase.
+[cue."engine.closed"]
+voice = "glass"
+notes = "G6:60 .40 D6:120"
+peak_dbtp = -25.3
+
+# Heard and kept, not sent.
+[cue."engine.kept"]
+voice = "glass"
+notes = "A5:70 .50 A5:70"
+peak_dbtp = -31.2
+
+# Still busy.
+[cue."engine.working"]
+voice = "glass"
+notes = "D6:40"
+peak_dbtp = -37.0
+
+# Clean-up failed; the raw text goes on.
+[cue."engine.raw"]
+voice = "glass"
+notes = "A5:60 .30 buzz:60"
+peak_dbtp = -27.1
+
+# --- Errors: one glass note, then buzzes to count ---
+
+# Could not be turned into text.
+[cue."error.transcribe"]
+voice = "glass"
+notes = "D6:45 .30 buzz:130"
+peak_dbtp = -22.7
+
+# Did not arrive.
+[cue."error.send"]
+voice = "glass"
+notes = "D6:45 .30 buzz:110 .60 buzz:110"
+peak_dbtp = -22.5
+
+# Something GRUVE was doing failed.
+[cue."error.action"]
+voice = "glass"
+notes = "D6:45 .30 buzz:90 .50 buzz:90 .50 buzz:90"
+peak_dbtp = -22.1
+
+# The microphone, the engine or the assistant is gone.
+[cue."error.engine"]
+voice = "glass"
+notes = "D6:45 .30 buzz:420"
+peak_dbtp = -23.7
+
+# --- The assistant: bell, lower, struck, never a buzz ---
+
+# Order understood.
+[cue."say.received"]
+voice = "bell"
+notes = "F4:80 C5:80 A4:180"
+peak_dbtp = -19.9
+
+# A step is done, going on.
+[cue."say.progress"]
+voice = "bell"
+notes = "C5:110"
+peak_dbtp = -24.8
+
+# A nod.
+[cue."say.yes"]
+voice = "bell"
+notes = "C5:110 .30 C5:130"
+peak_dbtp = -18.7
+
+# The answer is no.
+[cue."say.no"]
+voice = "bell"
+notes = "A4:130 .30 D4:200"
+peak_dbtp = -18.7
+
+# Done, I have it. What now?
+[cue."say.holding"]
+voice = "bell"
+notes = "F4:90 A4:90 G5:260"
+peak_dbtp = -19.5
+
+# I need you.
+[cue."say.needs_input"]
+voice = "bell"
+notes = "A4:80 D5:140 .90 A4:80 D5:180"
+peak_dbtp = -19.7
+
+# I did not understand.
+[cue."say.unclear"]
+voice = "bell"
+notes = "G4:100 C5:100 G4:100 D5:200"
+peak_dbtp = -19.8
+
+# No, I will not.
+[cue."say.declined"]
+voice = "bell"
+notes = "D4:140 .40 D4:140 .40 D4:220"
+peak_dbtp = -19.1
+
+# Tried, could not.
+[cue."say.failed"]
+voice = "bell"
+notes = "C5:140 G#4:140 E4:280"
+peak_dbtp = -18.6
+
+# Stopped.
+[cue."say.cancelled"]
+voice = "bell"
+notes = "C5:60 F4:160"
+peak_dbtp = -19.6
+
+# Nothing is left to do.
+[cue."say.complete"]
+voice = "bell"
+notes = "A4:90 C5:90 F5:120 F4:360"
+peak_dbtp = -19.4
+
+# One soft note: call me when you are ready.
+[cue."say.attention"]
+voice = "bell"
+notes = "D5:320"
+peak_dbtp = -25.2
