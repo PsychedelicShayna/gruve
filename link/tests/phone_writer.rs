@@ -10,7 +10,7 @@ use std::{
     process::Command,
     thread,
 };
-use voiceportald::{
+use gruve_link::{
     Token,
     phones::{self, IssueError, Registry, Scope},
 };

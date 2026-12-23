@@ -127,6 +127,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "gruve-link"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "rcgen",
+ "regex",
+ "ring",
+ "rustix 1.1.6",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -439,24 +457,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "voiceportald"
-version = "0.1.0"
-dependencies = [
- "base64",
- "rcgen",
- "regex",
- "ring",
- "rustix 1.1.6",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tempfile",
- "zeroize",
-]
 
 [[package]]
 name = "wasi"

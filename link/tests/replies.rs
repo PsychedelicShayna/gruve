@@ -1,6 +1,6 @@
 use std::io::{self, Write};
-use voiceportald::clipboard::{self, Rejection, Reply};
-use voiceportald::control::{self, Status};
+use gruve_link::clipboard::{self, Rejection, Reply};
+use gruve_link::control::{self, Status};
 
 #[test]
 fn control_echoes_the_raw_opcode_and_default_object() {

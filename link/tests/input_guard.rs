@@ -4,7 +4,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use voiceportald::input::{
+use gruve_link::input::{
     Event, Holds, Operation, Sink, SinkError,
     guard::{self, GuardClient},
 };

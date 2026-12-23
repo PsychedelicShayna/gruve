@@ -1,6 +1,6 @@
 # Improvements
 
-An inventory from reading the older projects on 2026-12-23. The dictation and speech engines [have not been imported yet](../README.md), so most of these items apply once they are here. Nothing here has been built. Times marked *measured* come from one workstation and will differ elsewhere.
+An inventory from reading the code on 2026-12-23. Nothing here has been built. Times marked *measured* come from one workstation and will differ elsewhere.
 
 ## 1. Dictation speed
 
@@ -32,22 +32,24 @@ In every case the recording on disk stays the source of truth. If the live path 
 
 ### Measure first
 
-There is no evaluation set, and the only timings are single runs on synthetic speech. A small set of consented recordings with correct transcripts, plus stop-to-text broken down by stage, would show which change matters and whether it costs accuracy.
+[`bench`](../bench/README.md) measures stop-to-text by stage, against stand-ins for the providers. What is missing is a measure of accuracy: a small set of consented recordings with correct transcripts would show whether a change costs any.
 
 ## 2. Applying techniques everywhere
 
 From the table in [techniques](techniques.md):
 
-- **Eva Ears reloads its models for every session.** Keeping it resident would remove that wait, and the memory cost needs measuring.
+- **The listener loads its models for every session**, also when dictation uses it as the Parakeet engine. Keeping it resident would remove that wait, and the memory cost needs measuring.
 - **xAI dictation retries after any error**, even when the first request may have succeeded. It should only retry when the request is known to have failed.
 - **Whisper and Parakeet v3 recognise only after stop.** They could transcribe finished phrases during recording.
 - **How text is cut into lines for speech** is fixed: punctuation first, then spaces. Different strategies have not been compared.
 
 ## 3. Structure
 
-- **The dictation engines, speech engines and `eva-ears` still have to be imported.** The [decision record](adr/0001-one-repository.md) lists where each one goes.
-- **The status bar block cannot be built from a public clone.** It depends on `bnuuy-rustblocks`, which is private. Importing that as a crate would fix it.
-- **Engine names live in two places.** `bnuuy-stt` and `gruve-block` each hold a list of labels that must be kept in step. The controller could send the label with the engine name.
-- **Tests do not run automatically.** There is no CI. It can start with `gruve-block` once that builds without private access.
-- **Go is being replaced by Rust.** The Go parts are `bnuuy-tts`, the daemon in `apps/portal`, whose Rust replacement has begun, and one route in `eva-ears`.
+- **Some jobs are still done in more than one way**, because the code is in different languages. Sound is played by a library in Go and by starting `mpv` in Python. Recording exists in Python and in Rust. The phone receiver has its own code for pasting. Each needs one owner, in Rust.
+- **Old names on disk have to change in one step.** Settings, sockets and stored sign-ins are in folders named after older projects. That needs a migration that moves them while nothing runs. The key that hides a stored sign-in contains such a name too, and must stay as it is.
+- **A second phrase can overtake the first.** Pasting replaces the clipboard, even if the application has not yet taken the phrase before. An owner of the clipboard that sees when text is taken could wait for that.
+- **The status bar cannot be built from a public clone.** It depends on `bnuuy-rustblocks`, which is private. Importing that as a crate would fix it.
+- **Engine names live in two places**, `core/engines.py` and `apps/bar`. A test checks that they agree. The service could send the label with the engine name.
+- **Tests do not run automatically.** There is no CI. It can start with everything except the status bar, which needs a private crate.
+- **Go is being replaced by Rust.** The Go parts are the local voices with their player and clipboard reader, the phone receiver in `link/go`, whose Rust replacement has begun, and the agent pager.
 - **Three transcription models are due to shut down on 2027-02-26**, according to OpenAI's notice as recorded when they were added: `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1`. `gpt-transcribe` is the replacement already in the selector. Check the notice again before removing them.

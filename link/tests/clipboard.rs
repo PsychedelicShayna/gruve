@@ -1,5 +1,5 @@
-use voiceportald::Token;
-use voiceportald::clipboard::{PasteMethod, Rejection, read_request};
+use gruve_link::Token;
+use gruve_link::clipboard::{PasteMethod, Rejection, read_request};
 
 mod common;
 use common::decode;

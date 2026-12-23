@@ -10,6 +10,12 @@ if sys.argv[1:2] == ['speak']:
 elif sys.argv[1:2] == ['listen']:
     del sys.argv[1]
     from gruve.service.listen.__main__ import main
+elif sys.argv[1:2] == ['pair']:
+    del sys.argv[1]
+    from gruve.link.command import pair as main
+elif sys.argv[1:2] == ['link']:
+    del sys.argv[1]
+    from gruve.link.command import main
 elif Path(sys.argv[0]).name == 'bnuuy-voice':
     # Temporary: key bindings and units still use the name from before GRUVE.
     from gruve.speak.dispatch.__main__ import main

@@ -1,6 +1,6 @@
 use std::io::{Cursor, Read};
 
-use voiceportald::control::{Rejection, Request, Status, Token, read_request};
+use gruve_link::control::{Rejection, Request, Status, Token, read_request};
 
 fn frame(op: u8, data: &[u8]) -> Vec<u8> {
     let mut bytes = vec![0; 44];

@@ -1,8 +1,8 @@
 # Phone access integration test
 
 Build the receiver with phone management enabled in the source tree, and
-install ZBar's `zbarimg` in your test environment. On Linux, from the receiver
-directory, run
+install ZBar's `zbarimg` in your test environment. On Linux, from
+`link/go`, run
 
 ```sh
 go build -o ./out/test-voiceportald .

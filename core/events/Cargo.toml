@@ -2,6 +2,7 @@
 name = "gruve-events"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-2.0-only"
 description = "The events and effects that GRUVE's parts exchange during a conversation"
 publish = false
 
