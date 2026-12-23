@@ -45,7 +45,7 @@ A moment that fits several stages counts for the first in the table, so the stag
 
 - **Round trips** were measured once, on 2026-12-23, from one workstation: Soniox 134 ms, AssemblyAI 214 ms, OpenAI and xAI 11 ms to their edge. Three uploads to a public speed test on that connection ran at 32 to 74 Mbit/s.
 - **Recognition times are guesses.** They cancel out of "without recognition", except that a poll sent during recognition is hidden by it. The 15 ms that Soniox and AssemblyAI take for each other request is also a guess, and it stays in the result.
-- **Polling is sampled coarsely.** For the providers that are polled, recognition ends at twelve moments, 200 ms apart. One sample that just misses a poll moves the mean by a twelfth of the polling cycle, about 90 ms for Soniox and 165 ms for AssemblyAI today, and the interval does not show this. Judge a change to polling with more samples, such as `--samples 48`.
+- **Polling is sampled coarsely.** For the providers that are polled, recognition ends at twelve moments, 200 ms apart. One sample that just misses a poll moves the mean by a twelfth of the polling cycle, about 75 ms for Soniox and 150 ms for AssemblyAI today, and the interval does not show this. Judge a change to polling with `--samples 48`: the step stays 200 ms, so recognition then ends over a range of 9.6 s, which holds several cycles. Some error remains, up to about 40 ms.
 - Looking up host names is not included. On that workstation it took 2 to 174 ms per connection.
 - Connections are closed between samples, because people pause for longer than servers keep idle connections.
 - The microphone stand-in stops at once. The time the real `pw-record` needs to stop is not included.

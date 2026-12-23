@@ -52,7 +52,7 @@ pub struct Log {
 #[derive(Default)]
 struct State {
     log: Log,
-    phase: f64,
+    sample: usize,
     /// Length of the audio uploaded for this sample.
     uploaded: Option<f64>,
     sockets: Vec<TcpStream>,
@@ -90,10 +90,10 @@ impl StandIn {
     }
 
     /// Forget the previous sample.
-    pub fn begin(&self, phase: f64) {
+    pub fn begin(&self, sample: usize) {
         let mut state = self.state.lock().unwrap();
         state.log = Log::default();
-        state.phase = phase;
+        state.sample = sample;
         state.uploaded = None;
     }
 
@@ -167,7 +167,7 @@ impl StandIn {
             }
             ("soniox", "POST", "/v1/transcriptions") | ("assemblyai", "POST", "/v2/transcript") => {
                 let Some(seconds) = state.uploaded else { return refuse(served, "nothing was uploaded") };
-                let done = now + self.profile.processing(seconds, state.phase);
+                let done = now + self.profile.processing(seconds, state.sample);
                 state.log.jobs.push(Job { created: now, done, noticed: None });
                 ok(json!({"id": "job", "status": "queued"}))
             }
@@ -190,7 +190,7 @@ impl StandIn {
             ("soniox" | "assemblyai", "DELETE", _) => Reply { status: 204, body: json!(null), at: served },
             ("openai", "POST", "/v1/audio/transcriptions") | ("xai", "POST", "/v1/stt") => {
                 let Some(seconds) = audio_seconds(body) else { return refuse(served, "unreadable audio") };
-                let done = now + self.profile.processing(seconds, state.phase);
+                let done = now + self.profile.processing(seconds, state.sample);
                 state.log.jobs.push(Job { created: now, done, noticed: None });
                 Reply { status: 200, body: json!({"text": TRANSCRIPT}), at: done }
             }
@@ -277,7 +277,7 @@ mod tests {
         assert_eq!(submit(), 400);
         assert_eq!(send("POST /v1/files HTTP/1.1", wav), 200);
         assert_eq!(submit(), 200);
-        server.begin(0.5);
+        server.begin(1);
         assert_eq!(submit(), 400, "the previous sample's upload does not count");
     }
 }

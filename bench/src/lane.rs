@@ -25,9 +25,8 @@ pub struct Lane {
     pub variants: Vec<Variant>,
     pub silero: PathBuf,
     pub python: PathBuf,
-    /// Which samples to take, out of `of`. The number decides when recognition ends.
+    /// Which samples to take. The number of each decides when recognition ends.
     pub samples: Vec<usize>,
-    pub of: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -92,7 +91,7 @@ impl Lane {
                 order.reverse();
             }
             for (variant, controller) in order {
-                server.begin((index as f64 + 0.5) / self.of as f64);
+                server.begin(index);
                 let d = controller.dictate()?;
                 if d.text.trim() != TRANSCRIPT {
                     return Err(format!("{}: delivered {:?}", self.scenario, d.text).into());
