@@ -1,0 +1,262 @@
+"""A reviewed chain and the delivery pipeline must agree about what runs."""
+import asyncio
+import json
+import tempfile
+import subprocess
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import patch
+
+from . import chain
+from ...service import pipeline
+
+
+def script(path, body='cat'):
+    path.write_text('#!/bin/sh\n' + body + '\n')
+    path.chmod(0o700)
+    return path
+
+
+def file(name):
+    return {'type': 'file', 'name': name}
+
+
+def preset(name):
+    return {'type': 'preset', 'name': name}
+
+
+class ChainTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pipeline.Home(tmp.name)
+        self.folder = self.home.presets / 'mine'
+        self.folder.mkdir(parents=True)
+        self.home.ensure()
+        self.output = self.home.inputs / 'output'
+        script(self.home.inputs / 'sink', 'cat > output')
+        self.home.select_input('sink')
+        self.home.select_preset('mine')
+
+    def save(self, stages, name='mine'):
+        return chain.save(self.home, name, chain.load(self.home, name)['revision'], stages)
+
+    def deliver(self, text):
+        async def publish(**_):
+            pass
+        return asyncio.run(pipeline.deliver(self.home.resolve(), text, publish))
+
+    def test_legacy_import_reorder_reuse_and_omit_without_modifying_files(self):
+        script(self.folder / '20-second', 'cat; printf 2')
+        script(self.folder / '10-first', 'cat; printf 1')
+        unused = script(self.folder / '30-unused', 'exit 1')
+        (self.folder / 'notes').write_text('private')
+        script(self.folder / '.hidden', 'exit 2')
+        doc = chain.load(self.home, 'mine')
+        self.assertEqual(doc['stages'], [file('10-first'), file('20-second'), file('30-unused')])
+        self.assertEqual(doc['input'], 'sink')
+        self.assertTrue(doc['active'])
+        self.assertEqual(doc['files'], [{'name': s['name'], 'action': False} for s in doc['stages']])
+        self.assertFalse(chain.manifest(self.folder).exists())
+        stages = [file('20-second'), file('10-first'), file('20-second')]
+        self.assertEqual(self.save(stages)['stages'], stages)
+        self.assertEqual(json.loads((self.folder / '.chain.json').read_text()), {'version': 1, 'stages': stages})
+        self.assertEqual(unused.read_text(), '#!/bin/sh\nexit 1\n')
+        self.assertIsNone(self.deliver('X'))
+        self.assertEqual(self.output.read_text(), 'X212')
+        self.save([])
+        self.assertIsNone(self.deliver('unchanged'))
+        self.assertEqual(self.output.read_text(), 'unchanged')
+
+    def test_empty_folder_and_literal_transforms(self):
+        self.assertEqual(chain.load(self.home, 'mine')['stages'], [])
+        self.save([{'type': 'trim'}, {'type': 'lower'}, {'type': 'spaces'},
+                   {'type': 'replace', 'find': 'a.', 'replace': '$1'}, {'type': 'upper'},
+                   {'type': 'prefix', 'text': '<'}, {'type': 'suffix', 'text': '>\n'}])
+        self.assertIsNone(self.deliver('   A.  aB\n\tcafé a. '))
+        self.assertEqual(self.output.read_text(), '<$1 AB CAFÉ $1>\n')
+        self.save([{'type': 'replace', 'find': 'erase', 'replace': ''}])
+        self.assertIn('delivered raw', self.deliver('erase'))
+        self.assertEqual(self.output.read_text(), 'erase')
+
+    def test_single_executable_sidecar_preserves_link_cwd_and_filename_on_rename(self):
+        path = script(self.home.presets / 'single', 'cat; cat .sibling')
+        (path.parent / '.sibling').write_text('ok')
+        self.home.select_preset('single')
+        link = self.home.active_preset.readlink()
+        inode = path.stat().st_ino
+        stages = [file('single'), {'type': 'upper'}]
+        self.assertEqual(self.save(stages, 'single')['stages'], stages)
+        self.assertEqual(path.stat().st_ino, inode)
+        self.assertEqual(self.home.active_preset.readlink(), link)
+        self.assertIsNone(self.deliver('x'))
+        self.assertEqual(self.output.read_text(), 'XOK')
+        sidecar = path.parent / '.single.chain.json'
+        moved = path.rename(path.parent / 'new')
+        sidecar.rename(chain.manifest(moved))
+        self.assertEqual(chain.load(self.home, 'new')['stages'][0], file('new'))
+        with self.assertRaises(ValueError):
+            self.save([file('mine')], 'new')
+
+    def test_nested_action_consumes_text_and_upstream_failure_never_pastes(self):
+        action = script(self.home.presets / 'edit.action', 'cat > .command')
+        command = action.parent / '.command'
+        nested = self.home.presets / 'nested'
+        nested.mkdir()
+        script(nested / 'first', 'cat; cat .local')
+        (nested / '.local').write_text('!')
+        self.save([file('first'), preset('edit.action')], 'nested')
+        doc = self.save([{'type': 'upper'}, preset('nested')])
+        self.assertIn({'name': 'nested', 'action': True}, doc['presets'])
+        self.assertIsNone(self.deliver('hello'))
+        self.assertEqual(command.read_text(), 'HELLO!')
+        command.unlink()
+        for stage in ([preset('nested'), {'type': 'trim'}], [preset('nested'), preset('edit.action')]):
+            with self.assertRaises(ValueError):
+                self.save(stage)
+        script(self.folder / 'bad', 'exit 1')
+        for first in (file('bad'), {'type': 'replace', 'find': 'erase', 'replace': ''}):
+            self.save([first, preset('nested')])
+            with self.assertRaises(RuntimeError):
+                self.deliver('erase')
+            self.assertFalse(command.exists())
+            self.assertFalse(self.output.exists())
+        action.chmod(0o600)
+        with self.assertRaises(ValueError):
+            self.home.resolve()
+
+    def test_recursive_cycles_and_reverse_references(self):
+        for name in ('a', 'b'):
+            (self.home.presets / name).mkdir()
+        self.save([preset('a')])
+        self.save([preset('b')], 'a')
+        with self.assertRaisesRegex(ValueError, 'Circular'):
+            self.save([preset('mine')], 'b')
+        with self.assertRaisesRegex(ValueError, 'Circular'):
+            self.save([preset('mine')])
+        with self.assertRaisesRegex(ValueError, 'used by'):
+            chain.check_unreferenced(self.home, 'a')
+        self.save([])
+        chain.check_unreferenced(self.home, 'a')
+
+    def test_invalid_stages_and_paths_are_not_published(self):
+        script(self.folder / '.hidden')
+        (self.folder / 'notes').write_text('text')
+        for bad in (None, {}, [None], [{'type': []}], [{'type': 'shell'}], [{'type': 'trim', 'extra': 1}],
+                    [{'type': 'replace', 'find': '', 'replace': 'x'}], [{'type': 'suffix', 'text': 3}],
+                    [{'type': 'prefix', 'text': '\0'}], [{'type': 'upper'}] * 129,
+                    [file('notes')], [file('.hidden')], [file('../other')], [preset('../mine')],
+                    [preset('/tmp')], [preset('none')], [preset('unknown')]):
+            with self.subTest(stages=bad), self.assertRaises(ValueError):
+                self.save(bad)
+        self.assertFalse(chain.manifest(self.folder).exists())
+        for name in (None, '../mine', '.', '/tmp', 5):
+            with self.assertRaises(ValueError):
+                chain.load(self.home, name)
+
+    def test_symlink_and_malformed_manifest_never_fall_back_to_legacy(self):
+        target = script(self.home.presets / 'single')
+        alias = self.home.presets / 'alias'
+        alias.symlink_to(target)
+        nested = self.home.presets / 'sub'
+        cache = nested / '__pycache__'
+        cache.mkdir(parents=True)
+        (cache / 'data').write_text('ignored')
+        self.save([preset('sub')])
+        with self.assertRaises(ValueError):
+            self.save([preset('alias')])
+        (cache / '.link').symlink_to(target)
+        with self.assertRaises(ValueError):
+            self.home.resolve()
+        sidecar = chain.manifest(self.folder)
+        sidecar.write_text('bad json')
+        with self.assertRaises(ValueError):
+            self.home.resolve()
+        sidecar.unlink()
+        sidecar.symlink_to(target)
+        with self.assertRaises(ValueError):
+            self.home.resolve()
+        self.assertFalse(self.output.exists())
+
+    def test_revision_tracks_dependencies_and_rejects_competing_writes(self):
+        child = script(self.home.presets / 'child')
+        stale = self.save([preset('child')])['revision']
+        script(child, 'cat; printf x')
+        with self.assertRaisesRegex(ValueError, 'reload'):
+            chain.save(self.home, 'mine', stale, [])
+        revision = chain.load(self.home, 'mine')['revision']
+        barrier = Barrier(2)
+
+        def compete(kind):
+            barrier.wait(timeout=5)
+            try:
+                chain.save(self.home, 'mine', revision, [{'type': kind}])
+            except ValueError as exc:
+                self.assertIn('reload', str(exc))
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(compete, ['upper', 'lower']), [True, False])
+
+    def test_library_stage_becoming_an_action_requires_new_review(self):
+        child = self.home.presets / 'child'
+        child.mkdir()
+        script(child / '10-filter')
+        draft = chain.load(self.home, 'mine')
+        script(child / '90-edit.action')
+        with self.assertRaisesRegex(ValueError, 'reload'):
+            chain.save(self.home, 'mine', draft['revision'], [preset('child')])
+        self.assertFalse(chain.manifest(self.folder).exists())
+
+    def test_failed_atomic_publish_keeps_previous_manifest_and_cleans_temp(self):
+        self.save([{'type': 'trim'}])
+        with patch.object(chain.os, 'replace', side_effect=OSError('full')), self.assertRaises(OSError):
+            self.save([])
+        self.assertEqual(chain.load(self.home, 'mine')['stages'], [{'type': 'trim'}])
+        self.assertEqual(list(self.folder.iterdir()), [chain.manifest(self.folder)])
+
+    def test_child_edit_cannot_break_an_existing_callers_delivery_mode(self):
+        (self.home.presets / 'child').mkdir()
+        script(self.home.presets / 'run.action')
+        self.save([preset('child'), {'type': 'upper'}])
+        with self.assertRaisesRegex(ValueError, 'mine'):
+            self.save([preset('run.action')], 'child')
+        self.assertEqual(chain.load(self.home, 'child')['stages'], [])
+
+    def test_lock_excludes_an_independent_editor_process(self):
+        probe = '''
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(0)
+sys.exit(1)
+'''
+        with chain.lock(self.home):
+            subprocess.run([sys.executable, '-c', probe, self.home.presets], check=True, timeout=5)
+
+    def test_disabled_single_file_keeps_its_references(self):
+        single = script(self.home.presets / 'single')
+        self.save([preset('mine')], 'single')
+        single.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'used by'):
+            chain.check_unreferenced(self.home, 'mine')
+
+    def test_unsearchable_manifest_never_falls_back_to_raw_paste(self):
+        script(self.home.presets / 'edit.action')
+        self.save([preset('edit.action')])
+        sidecar = chain.manifest(self.folder)
+        original = type(sidecar).lstat
+
+        def denied(path):
+            if path == sidecar:
+                raise PermissionError('cannot inspect chain')
+            return original(path)
+
+        with patch.object(type(sidecar), 'lstat', denied), self.assertRaises(PermissionError):
+            self.deliver('never paste')
+        self.assertFalse(self.output.exists())
