@@ -1,0 +1,163 @@
+{"v": 1, "seq": 1, "mono_ms": 1000, "audio": 16000, "cause": null, "event": {"type": "ear", "state": "capturing", "until_ms": null}}
+{"v": 1, "seq": 2, "mono_ms": 1000, "audio": 16000, "cause": null, "event": {"type": "speech.start", "seg": 1, "sample": 0}}
+{"v": 1, "seq": 3, "mono_ms": 1001, "audio": 16016, "cause": null, "event": {"type": "utt.began", "utt": 2, "began": {"window": "long"}, "from": 0}}
+{"v": 1, "seq": 4, "mono_ms": 1100, "audio": 17600, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 1600, "prob": 0.92}}
+{"v": 1, "seq": 5, "mono_ms": 1200, "audio": 19200, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 3200, "prob": 0.9}}
+{"v": 1, "seq": 6, "mono_ms": 1300, "audio": 20800, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 4800, "prob": 0.88}}
+{"v": 1, "seq": 7, "mono_ms": 1400, "audio": 22400, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 6400, "prob": 0.94}}
+{"v": 1, "seq": 8, "mono_ms": 1500, "audio": 24000, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 8000, "prob": 0.92}}
+{"v": 1, "seq": 9, "mono_ms": 1600, "audio": 25600, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 9600, "prob": 0.9}}
+{"v": 1, "seq": 10, "mono_ms": 1700, "audio": 27200, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 11200, "prob": 0.88}}
+{"v": 1, "seq": 11, "mono_ms": 1800, "audio": 28800, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 12800, "prob": 0.94}}
+{"v": 1, "seq": 12, "mono_ms": 1900, "audio": 30400, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 14400, "prob": 0.92}}
+{"v": 1, "seq": 13, "mono_ms": 2000, "audio": 32000, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 16000, "prob": 0.9}}
+{"v": 1, "seq": 14, "mono_ms": 2100, "audio": 33600, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 17600, "prob": 0.88}}
+{"v": 1, "seq": 15, "mono_ms": 2200, "audio": 35200, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 19200, "prob": 0.94}}
+{"v": 1, "seq": 16, "mono_ms": 2300, "audio": 36800, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 20800, "prob": 0.92}}
+{"v": 1, "seq": 17, "mono_ms": 2400, "audio": 38400, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 22400, "prob": 0.9}}
+{"v": 1, "seq": 18, "mono_ms": 2500, "audio": 40000, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 24000, "prob": 0.88}}
+{"v": 1, "seq": 19, "mono_ms": 2600, "audio": 41600, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 25600, "prob": 0.94}}
+{"v": 1, "seq": 20, "mono_ms": 2700, "audio": 43200, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 27200, "prob": 0.92}}
+{"v": 1, "seq": 21, "mono_ms": 2800, "audio": 44800, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 28800, "prob": 0.9}}
+{"v": 1, "seq": 22, "mono_ms": 2900, "audio": 46400, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 30400, "prob": 0.88}}
+{"v": 1, "seq": 23, "mono_ms": 3000, "audio": 48000, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 32000, "prob": 0.94}}
+{"v": 1, "seq": 24, "mono_ms": 3100, "audio": 49600, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 33600, "prob": 0.92}}
+{"v": 1, "seq": 25, "mono_ms": 3200, "audio": 51200, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 35200, "prob": 0.08}}
+{"v": 1, "seq": 26, "mono_ms": 3300, "audio": 52800, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 36800, "prob": 0.06}}
+{"v": 1, "seq": 27, "mono_ms": 3400, "audio": 54400, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 38400, "prob": 0.12}}
+{"v": 1, "seq": 28, "mono_ms": 3500, "audio": 56000, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 40000, "prob": 0.1}}
+{"v": 1, "seq": 29, "mono_ms": 3600, "audio": 57600, "cause": null, "event": {"type": "speech.level", "seg": 1, "sample": 41600, "prob": 0.08}}
+{"v": 1, "seq": 30, "mono_ms": 3642, "audio": 58272, "cause": null, "event": {"type": "speech.end", "seg": 1, "from": 0, "to": 34272}}
+{"v": 1, "seq": 31, "mono_ms": 3842, "audio": 61472, "cause": null, "event": {"type": "cue.played", "cue": "engine.transcribing"}}
+{"v": 1, "seq": 32, "mono_ms": 3842, "audio": 61472, "cause": null, "event": {"type": "speech.start", "seg": 2, "sample": 45472}}
+{"v": 1, "seq": 33, "mono_ms": 3922, "audio": 62752, "cause": null, "event": {"type": "text.segment", "seg": 1, "rev": 1, "text": "Water the ferns in the hallway", "last": false, "witness": "clear"}}
+{"v": 1, "seq": 34, "mono_ms": 3942, "audio": 63072, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 47072, "prob": 0.69}}
+{"v": 1, "seq": 35, "mono_ms": 4042, "audio": 64672, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 48672, "prob": 0.67}}
+{"v": 1, "seq": 36, "mono_ms": 4142, "audio": 66272, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 50272, "prob": 0.65}}
+{"v": 1, "seq": 37, "mono_ms": 4192, "audio": 67072, "cause": null, "event": {"type": "text.segment", "seg": 1, "rev": 2, "text": "Water the ferns in the hallway", "last": true, "witness": "clear"}}
+{"v": 1, "seq": 38, "mono_ms": 4242, "audio": 67872, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 51872, "prob": 0.71}}
+{"v": 1, "seq": 39, "mono_ms": 4342, "audio": 69472, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 53472, "prob": 0.69}}
+{"v": 1, "seq": 40, "mono_ms": 4392, "audio": 70272, "cause": null, "event": {"type": "cue.played", "cue": "engine.transcribed"}}
+{"v": 1, "seq": 41, "mono_ms": 4442, "audio": 71072, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 55072, "prob": 0.67}}
+{"v": 1, "seq": 42, "mono_ms": 4542, "audio": 72672, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 56672, "prob": 0.65}}
+{"v": 1, "seq": 43, "mono_ms": 4642, "audio": 74272, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 58272, "prob": 0.71}}
+{"v": 1, "seq": 44, "mono_ms": 4742, "audio": 75872, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 59872, "prob": 0.69}}
+{"v": 1, "seq": 45, "mono_ms": 4842, "audio": 77472, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 61472, "prob": 0.67}}
+{"v": 1, "seq": 46, "mono_ms": 4942, "audio": 79072, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 63072, "prob": 0.06}}
+{"v": 1, "seq": 47, "mono_ms": 5042, "audio": 80672, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 64672, "prob": 0.12}}
+{"v": 1, "seq": 48, "mono_ms": 5142, "audio": 82272, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 66272, "prob": 0.1}}
+{"v": 1, "seq": 49, "mono_ms": 5242, "audio": 83872, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 67872, "prob": 0.08}}
+{"v": 1, "seq": 50, "mono_ms": 5342, "audio": 85472, "cause": null, "event": {"type": "speech.level", "seg": 2, "sample": 69472, "prob": 0.06}}
+{"v": 1, "seq": 51, "mono_ms": 5442, "audio": 87072, "cause": null, "event": {"type": "speech.end", "seg": 2, "from": 45472, "to": 63072}}
+{"v": 1, "seq": 52, "mono_ms": 5642, "audio": 90272, "cause": null, "event": {"type": "cue.played", "cue": "engine.transcribing"}}
+{"v": 1, "seq": 53, "mono_ms": 5692, "audio": 91072, "cause": null, "event": {"type": "speech.start", "seg": 3, "sample": 75072}}
+{"v": 1, "seq": 54, "mono_ms": 5722, "audio": 91552, "cause": null, "event": {"type": "text.segment", "seg": 2, "rev": 1, "text": "", "last": false, "witness": "clear"}}
+{"v": 1, "seq": 55, "mono_ms": 5792, "audio": 92672, "cause": null, "event": {"type": "speech.level", "seg": 3, "sample": 76672, "prob": 0.1}}
+{"v": 1, "seq": 56, "mono_ms": 5892, "audio": 94272, "cause": null, "event": {"type": "speech.level", "seg": 3, "sample": 78272, "prob": 0.08}}
+{"v": 1, "seq": 57, "mono_ms": 5992, "audio": 95872, "cause": null, "event": {"type": "text.segment", "seg": 2, "rev": 2, "text": "", "last": true, "witness": "clear"}}
+{"v": 1, "seq": 58, "mono_ms": 5992, "audio": 95872, "cause": null, "event": {"type": "speech.level", "seg": 3, "sample": 79872, "prob": 0.06}}
+{"v": 1, "seq": 59, "mono_ms": 6092, "audio": 97472, "cause": null, "event": {"type": "speech.level", "seg": 3, "sample": 81472, "prob": 0.12}}
+{"v": 1, "seq": 60, "mono_ms": 6192, "audio": 99072, "cause": null, "event": {"type": "speech.level", "seg": 3, "sample": 83072, "prob": 0.1}}
+{"v": 1, "seq": 61, "mono_ms": 6272, "audio": 100352, "cause": null, "event": {"type": "speech.end", "seg": 3, "from": 75072, "to": 76352}}
+{"v": 1, "seq": 62, "mono_ms": 6472, "audio": 103552, "cause": null, "event": {"type": "cue.played", "cue": "engine.transcribing"}}
+{"v": 1, "seq": 63, "mono_ms": 6572, "audio": 105152, "cause": null, "event": {"type": "speech.start", "seg": 4, "sample": 89152}}
+{"v": 1, "seq": 64, "mono_ms": 6672, "audio": 106752, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 90752, "prob": 0.92}}
+{"v": 1, "seq": 65, "mono_ms": 6772, "audio": 108352, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 92352, "prob": 0.9}}
+{"v": 1, "seq": 66, "mono_ms": 6872, "audio": 109952, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 93952, "prob": 0.88}}
+{"v": 1, "seq": 67, "mono_ms": 6972, "audio": 111552, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 95552, "prob": 0.94}}
+{"v": 1, "seq": 68, "mono_ms": 7072, "audio": 113152, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 97152, "prob": 0.92}}
+{"v": 1, "seq": 69, "mono_ms": 7172, "audio": 114752, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 98752, "prob": 0.9}}
+{"v": 1, "seq": 70, "mono_ms": 7272, "audio": 116352, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 100352, "prob": 0.88}}
+{"v": 1, "seq": 71, "mono_ms": 7372, "audio": 117952, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 101952, "prob": 0.94}}
+{"v": 1, "seq": 72, "mono_ms": 7472, "audio": 119552, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 103552, "prob": 0.92}}
+{"v": 1, "seq": 73, "mono_ms": 7572, "audio": 121152, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 105152, "prob": 0.9}}
+{"v": 1, "seq": 74, "mono_ms": 7672, "audio": 122752, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 106752, "prob": 0.88}}
+{"v": 1, "seq": 75, "mono_ms": 7772, "audio": 124352, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 108352, "prob": 0.94}}
+{"v": 1, "seq": 76, "mono_ms": 7872, "audio": 125952, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 109952, "prob": 0.92}}
+{"v": 1, "seq": 77, "mono_ms": 7972, "audio": 127552, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 111552, "prob": 0.9}}
+{"v": 1, "seq": 78, "mono_ms": 8072, "audio": 129152, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 113152, "prob": 0.88}}
+{"v": 1, "seq": 79, "mono_ms": 8172, "audio": 130752, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 114752, "prob": 0.94}}
+{"v": 1, "seq": 80, "mono_ms": 8272, "audio": 132352, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 116352, "prob": 0.92}}
+{"v": 1, "seq": 81, "mono_ms": 8372, "audio": 133952, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 117952, "prob": 0.9}}
+{"v": 1, "seq": 82, "mono_ms": 8472, "audio": 135552, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 119552, "prob": 0.06}}
+{"v": 1, "seq": 83, "mono_ms": 8572, "audio": 137152, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 121152, "prob": 0.12}}
+{"v": 1, "seq": 84, "mono_ms": 8672, "audio": 138752, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 122752, "prob": 0.1}}
+{"v": 1, "seq": 85, "mono_ms": 8772, "audio": 140352, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 124352, "prob": 0.08}}
+{"v": 1, "seq": 86, "mono_ms": 8872, "audio": 141952, "cause": null, "event": {"type": "speech.level", "seg": 4, "sample": 125952, "prob": 0.06}}
+{"v": 1, "seq": 87, "mono_ms": 8929, "audio": 142864, "cause": null, "event": {"type": "speech.end", "seg": 4, "from": 89152, "to": 118864}}
+{"v": 1, "seq": 88, "mono_ms": 9129, "audio": 146064, "cause": null, "event": {"type": "cue.played", "cue": "engine.transcribing"}}
+{"v": 1, "seq": 89, "mono_ms": 9129, "audio": 146064, "cause": null, "event": {"type": "speech.start", "seg": 5, "sample": 130064}}
+{"v": 1, "seq": 90, "mono_ms": 9209, "audio": 147344, "cause": null, "event": {"type": "text.segment", "seg": 4, "rev": 1, "text": "and leave the cactus alone", "last": false, "witness": "clear"}}
+{"v": 1, "seq": 91, "mono_ms": 9229, "audio": 147664, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 131664, "prob": 0.92}}
+{"v": 1, "seq": 92, "mono_ms": 9329, "audio": 149264, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 133264, "prob": 0.9}}
+{"v": 1, "seq": 93, "mono_ms": 9429, "audio": 150864, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 134864, "prob": 0.88}}
+{"v": 1, "seq": 94, "mono_ms": 9479, "audio": 151664, "cause": null, "event": {"type": "text.segment", "seg": 4, "rev": 2, "text": "and leave the cactus alone", "last": true, "witness": "clear"}}
+{"v": 1, "seq": 95, "mono_ms": 9529, "audio": 152464, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 136464, "prob": 0.94}}
+{"v": 1, "seq": 96, "mono_ms": 9629, "audio": 154064, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 138064, "prob": 0.92}}
+{"v": 1, "seq": 97, "mono_ms": 9679, "audio": 154864, "cause": null, "event": {"type": "cue.played", "cue": "engine.transcribed"}}
+{"v": 1, "seq": 98, "mono_ms": 9729, "audio": 155664, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 139664, "prob": 0.9}}
+{"v": 1, "seq": 99, "mono_ms": 9829, "audio": 157264, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 141264, "prob": 0.88}}
+{"v": 1, "seq": 100, "mono_ms": 9929, "audio": 158864, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 142864, "prob": 0.94}}
+{"v": 1, "seq": 101, "mono_ms": 10029, "audio": 160464, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 144464, "prob": 0.92}}
+{"v": 1, "seq": 102, "mono_ms": 10129, "audio": 162064, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 146064, "prob": 0.9}}
+{"v": 1, "seq": 103, "mono_ms": 10229, "audio": 163664, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 147664, "prob": 0.88}}
+{"v": 1, "seq": 104, "mono_ms": 10329, "audio": 165264, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 149264, "prob": 0.94}}
+{"v": 1, "seq": 105, "mono_ms": 10429, "audio": 166864, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 150864, "prob": 0.92}}
+{"v": 1, "seq": 106, "mono_ms": 10529, "audio": 168464, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 152464, "prob": 0.9}}
+{"v": 1, "seq": 107, "mono_ms": 10629, "audio": 170064, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 154064, "prob": 0.88}}
+{"v": 1, "seq": 108, "mono_ms": 10729, "audio": 171664, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 155664, "prob": 0.94}}
+{"v": 1, "seq": 109, "mono_ms": 10829, "audio": 173264, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 157264, "prob": 0.92}}
+{"v": 1, "seq": 110, "mono_ms": 10929, "audio": 174864, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 158864, "prob": 0.9}}
+{"v": 1, "seq": 111, "mono_ms": 11029, "audio": 176464, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 160464, "prob": 0.88}}
+{"v": 1, "seq": 112, "mono_ms": 11129, "audio": 178064, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 162064, "prob": 0.12}}
+{"v": 1, "seq": 113, "mono_ms": 11229, "audio": 179664, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 163664, "prob": 0.1}}
+{"v": 1, "seq": 114, "mono_ms": 11329, "audio": 181264, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 165264, "prob": 0.08}}
+{"v": 1, "seq": 115, "mono_ms": 11429, "audio": 182864, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 166864, "prob": 0.06}}
+{"v": 1, "seq": 116, "mono_ms": 11529, "audio": 184464, "cause": null, "event": {"type": "speech.level", "seg": 5, "sample": 168464, "prob": 0.12}}
+{"v": 1, "seq": 117, "mono_ms": 11629, "audio": 186064, "cause": null, "event": {"type": "speech.end", "seg": 5, "from": 130064, "to": 162064}}
+{"v": 1, "seq": 118, "mono_ms": 11829, "audio": 189264, "cause": null, "event": {"type": "cue.played", "cue": "engine.transcribing"}}
+{"v": 1, "seq": 119, "mono_ms": 11829, "audio": 189264, "cause": null, "event": {"type": "speech.start", "seg": 6, "sample": 173264}}
+{"v": 1, "seq": 120, "mono_ms": 11909, "audio": 190544, "cause": null, "event": {"type": "text.segment", "seg": 5, "rev": 1, "text": "now the weather for tomorrow", "last": false, "witness": "echo"}}
+{"v": 1, "seq": 121, "mono_ms": 11929, "audio": 190864, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 174864, "prob": 0.92}}
+{"v": 1, "seq": 122, "mono_ms": 12029, "audio": 192464, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 176464, "prob": 0.9}}
+{"v": 1, "seq": 123, "mono_ms": 12129, "audio": 194064, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 178064, "prob": 0.88}}
+{"v": 1, "seq": 124, "mono_ms": 12179, "audio": 194864, "cause": null, "event": {"type": "text.segment", "seg": 5, "rev": 2, "text": "now the weather for tomorrow", "last": true, "witness": "echo"}}
+{"v": 1, "seq": 125, "mono_ms": 12229, "audio": 195664, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 179664, "prob": 0.94}}
+{"v": 1, "seq": 126, "mono_ms": 12329, "audio": 197264, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 181264, "prob": 0.92}}
+{"v": 1, "seq": 127, "mono_ms": 12429, "audio": 198864, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 182864, "prob": 0.9}}
+{"v": 1, "seq": 128, "mono_ms": 12529, "audio": 200464, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 184464, "prob": 0.88}}
+{"v": 1, "seq": 129, "mono_ms": 12629, "audio": 202064, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 186064, "prob": 0.94}}
+{"v": 1, "seq": 130, "mono_ms": 12729, "audio": 203664, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 187664, "prob": 0.92}}
+{"v": 1, "seq": 131, "mono_ms": 12829, "audio": 205264, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 189264, "prob": 0.9}}
+{"v": 1, "seq": 132, "mono_ms": 12929, "audio": 206864, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 190864, "prob": 0.88}}
+{"v": 1, "seq": 133, "mono_ms": 13029, "audio": 208464, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 192464, "prob": 0.94}}
+{"v": 1, "seq": 134, "mono_ms": 13129, "audio": 210064, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 194064, "prob": 0.92}}
+{"v": 1, "seq": 135, "mono_ms": 13229, "audio": 211664, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 195664, "prob": 0.9}}
+{"v": 1, "seq": 136, "mono_ms": 13329, "audio": 213264, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 197264, "prob": 0.88}}
+{"v": 1, "seq": 137, "mono_ms": 13429, "audio": 214864, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 198864, "prob": 0.94}}
+{"v": 1, "seq": 138, "mono_ms": 13529, "audio": 216464, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 200464, "prob": 0.92}}
+{"v": 1, "seq": 139, "mono_ms": 13629, "audio": 218064, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 202064, "prob": 0.9}}
+{"v": 1, "seq": 140, "mono_ms": 13729, "audio": 219664, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 203664, "prob": 0.88}}
+{"v": 1, "seq": 141, "mono_ms": 13829, "audio": 221264, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 205264, "prob": 0.94}}
+{"v": 1, "seq": 142, "mono_ms": 13929, "audio": 222864, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 206864, "prob": 0.92}}
+{"v": 1, "seq": 143, "mono_ms": 14029, "audio": 224464, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 208464, "prob": 0.9}}
+{"v": 1, "seq": 144, "mono_ms": 14129, "audio": 226064, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 210064, "prob": 0.88}}
+{"v": 1, "seq": 145, "mono_ms": 14229, "audio": 227664, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 211664, "prob": 0.94}}
+{"v": 1, "seq": 146, "mono_ms": 14329, "audio": 229264, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 213264, "prob": 0.1}}
+{"v": 1, "seq": 147, "mono_ms": 14429, "audio": 230864, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 214864, "prob": 0.08}}
+{"v": 1, "seq": 148, "mono_ms": 14529, "audio": 232464, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 216464, "prob": 0.06}}
+{"v": 1, "seq": 149, "mono_ms": 14629, "audio": 234064, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 218064, "prob": 0.12}}
+{"v": 1, "seq": 150, "mono_ms": 14729, "audio": 235664, "cause": null, "event": {"type": "speech.level", "seg": 6, "sample": 219664, "prob": 0.1}}
+{"v": 1, "seq": 151, "mono_ms": 14829, "audio": 237264, "cause": null, "event": {"type": "speech.end", "seg": 6, "from": 173264, "to": 213264}}
+{"v": 1, "seq": 152, "mono_ms": 15029, "audio": 240464, "cause": null, "event": {"type": "cue.played", "cue": "engine.transcribing"}}
+{"v": 1, "seq": 153, "mono_ms": 15109, "audio": 241744, "cause": null, "event": {"type": "text.segment", "seg": 6, "rev": 1, "text": "until the first of March, thank you", "last": false, "witness": "clear"}}
+{"v": 1, "seq": 154, "mono_ms": 15379, "audio": 246064, "cause": null, "event": {"type": "text.segment", "seg": 6, "rev": 2, "text": "until the first of March, thank you", "last": true, "witness": "clear"}}
+{"v": 1, "seq": 155, "mono_ms": 15579, "audio": 249264, "cause": null, "event": {"type": "cue.played", "cue": "engine.transcribed"}}
+{"v": 1, "seq": 156, "mono_ms": 16829, "audio": 269264, "cause": null, "event": {"type": "utt.stage", "utt": 2, "stage": "settling"}}
+{"v": 1, "seq": 157, "mono_ms": 17529, "audio": 280464, "cause": null, "event": {"type": "utt.stage", "utt": 2, "stage": "checking"}}
+{"v": 1, "seq": 158, "mono_ms": 18529, "audio": 296464, "cause": null, "event": {"type": "shaped", "utt": 2, "text": "Water the ferns in the hallway, and leave the cactus alone until the first of March."}}
+{"v": 1, "seq": 159, "mono_ms": 18829, "audio": 301264, "cause": null, "event": {"type": "utt.stage", "utt": 2, "stage": "sending"}}
+{"v": 1, "seq": 160, "mono_ms": 20329, "audio": 325264, "cause": null, "event": {"type": "notice", "text": "The model provider is out of usage. Your order is saved.", "hint": "try again", "problem": "usage"}}
+{"v": 1, "seq": 161, "mono_ms": 20330, "audio": 325280, "cause": null, "event": {"type": "utt.rest", "utt": 2, "rest": {"kept": {"not_sent": "usage"}}}}
+{"v": 1, "seq": 162, "mono_ms": 20334, "audio": 325344, "cause": null, "event": {"type": "cue.played", "cue": "error.send"}}
+{"v": 1, "seq": 163, "mono_ms": 29829, "audio": 477264, "cause": null, "event": {"type": "agent.alive"}}
