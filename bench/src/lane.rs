@@ -27,6 +27,8 @@ pub struct Lane {
     pub python: PathBuf,
     /// Which samples to take. The number of each decides when recognition ends.
     pub samples: Vec<usize>,
+    /// How many samples all lanes take together.
+    pub total: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -52,12 +54,20 @@ impl Sample {
     }
 }
 
-fn ms(from: Instant, to: Instant) -> f64 {
+pub fn ms(from: Instant, to: Instant) -> f64 {
     to.saturating_duration_since(from).as_secs_f64() * 1000.0
 }
 
 /// Scratch space that goes away with the lane. Socket paths must stay short.
-struct Scratch(PathBuf);
+pub struct Scratch(pub PathBuf);
+
+impl Scratch {
+    pub fn new() -> Result<Self> {
+        let path = env::temp_dir().join(format!("gruve-bench-{}", process::id()));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -69,9 +79,7 @@ impl Lane {
     pub fn run(&self) -> Result<Vec<Sample>> {
         let profile = profile::profile(&self.provider);
         let rtt = Duration::from_secs_f64(profile.rtt_ms / 1000.0);
-        let path = env::temp_dir().join(format!("gruve-bench-{}", process::id()));
-        fs::create_dir(&path)?;
-        let scratch = Scratch(path);
+        let scratch = Scratch::new()?;
         link::shape(profile.host, profile.rtt_ms, profile::UPLINK_MBIT, &scratch.0)?;
         let authority = scratch.0.join("authority.pem");
         let server = StandIn::start(profile, &authority)?;
@@ -91,7 +99,7 @@ impl Lane {
                 order.reverse();
             }
             for (variant, controller) in order {
-                server.begin(index);
+                server.begin((index as f64 + 0.5) / self.total as f64);
                 let d = controller.dictate()?;
                 if d.text.trim() != TRANSCRIPT {
                     return Err(format!("{}: delivered {:?}", self.scenario, d.text).into());

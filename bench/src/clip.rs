@@ -1,11 +1,11 @@
-//! The benchmark's microphone and keyboard: small programs the engine starts instead of the real ones.
+//! The benchmark's microphone, keyboard and player: small programs the engines start instead of the real ones.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use crate::Result;
+use crate::{Result, profile};
 
 pub const RATE: usize = 16_000;
 pub const SOCKET: &str = "GRUVE_BENCH_SOCKET";
@@ -30,6 +30,17 @@ pub fn pcm(wav: &[u8]) -> Result<&[u8]> {
         rest = tail.get(size + size % 2..).unwrap_or_default();
     }
     Err("WAV file has no data".into())
+}
+
+/// A WAV header for sound whose length is not known yet, with the sizes xAI puts there.
+pub fn endless_wav_header(rate: usize) -> [u8; 44] {
+    let mut head = [0; 44];
+    head[..20].copy_from_slice(b"RIFF\x23\0\0\x80WAVEfmt \x10\0\0\0");
+    head[20..24].copy_from_slice(&[1, 0, 1, 0]);
+    head[24..28].copy_from_slice(&(rate as u32).to_le_bytes());
+    head[28..32].copy_from_slice(&(rate as u32 * 2).to_le_bytes());
+    head[32..44].copy_from_slice(b"\x02\0\x10\0data\xff\xff\xff\x7f");
+    head
 }
 
 fn tell(message: &str) -> Result<()> {
@@ -64,4 +75,46 @@ pub fn keyboard() -> Result<()> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     tell(&format!("text {text}"))
+}
+
+/// Stand in for `mpv`: takes the sound as fast as it comes, and works out where a listener would
+/// have heard silence because the next part was late.
+pub fn player() -> Result<()> {
+    let source = env::args().next_back().ok_or("nothing to play")?;
+    let mut input: Box<dyn Read> = if source == "-" {
+        Box::new(std::io::stdin())
+    } else {
+        let mut file = fs::File::open(source)?;
+        file.read_exact(&mut [0; 44])?;
+        Box::new(file)
+    };
+    let (mut sound, mut gaps, mut buffer) = (Vec::new(), Duration::ZERO, vec![0; 65536]);
+    let mut runs_out: Option<Instant> = None;
+    loop {
+        let got = input.read(&mut buffer)?;
+        if got == 0 {
+            break;
+        }
+        let now = Instant::now();
+        if runs_out.is_none() {
+            tell("sound")?;
+        }
+        let from = runs_out.map_or(now, |end| end.max(now));
+        gaps += runs_out.map_or(Duration::ZERO, |end| now.saturating_duration_since(end));
+        runs_out = Some(from + Duration::from_secs_f64(got as f64 / (profile::VOICE_RATE * 2) as f64));
+        sound.extend_from_slice(&buffer[..got]);
+    }
+    let text = profile::heard(&sound).unwrap_or_else(|| "damaged sound".into());
+    tell(&format!("played {} {text}", gaps.as_secs_f64() * 1000.0))
+}
+
+/// Stand in for `bnuuy-tts`, which knows the selected text and owns local speech.
+pub fn local_speech() -> Result<()> {
+    match env::args().nth(1).as_deref() {
+        Some("status") => println!("speaking=false\nqueue_depth=0"),
+        Some("voices") => println!("bench\tneutral\tspeed=1.0\tinitial_silence=0\tlanguage=en\tlanguage_name=English\tdefault=true"),
+        Some("selection") => print!("{}", fs::read_to_string(env::var(CLIP)?)?),
+        _ => {}
+    }
+    Ok(())
 }

@@ -51,12 +51,12 @@ pub struct Dictation {
     pub text: String,
 }
 
-fn private_dir(path: &Path) -> Result<()> {
+pub fn private_dir(path: &Path) -> Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     Ok(())
 }
 
-fn listen(socket: &Path, events: Sender<Event>) -> Result<()> {
+pub fn listen(socket: &Path, events: Sender<Event>) -> Result<()> {
     let listener = UnixListener::bind(socket)?;
     thread::spawn(move || {
         for mut client in listener.incoming().flatten() {
@@ -68,6 +68,16 @@ fn listen(socket: &Path, events: Sender<Event>) -> Result<()> {
         }
     });
     Ok(())
+}
+
+/// A command of the voice stack that lives in `home` instead of the user's directories.
+pub fn cli(python: &Path, command: &Path, home: &Path) -> Command {
+    let mut cli = Command::new(python);
+    cli.arg(command).env("HOME", home).env("XDG_RUNTIME_DIR", home.join("run"));
+    for (name, dir) in [("CONFIG", "config"), ("STATE", "state"), ("DATA", "data"), ("CACHE", "cache")] {
+        cli.env(format!("XDG_{name}_HOME"), home.join(dir));
+    }
+    cli
 }
 
 impl Controller {
@@ -97,7 +107,7 @@ impl Controller {
 
         let command = setup.root.join("bin/bnuuy-stt");
         let path = format!("{}:{}", tools.display(), std::env::var("PATH")?);
-        let mut daemon = Self::cli(setup.python, &command, home);
+        let mut daemon = cli(setup.python, &command, home);
         // Python looks for the engine in the working directory first.
         daemon.arg("daemon").current_dir(setup.root).env("PATH", path).env("SSL_CERT_FILE", setup.authority)
             .env("BNUUY_VOICE_ACCESS_TOKEN_FILE", home.join("xai-token.json"))
@@ -108,15 +118,6 @@ impl Controller {
         controller.subscribe(send)?;
         controller.state("idle")?;
         Ok(controller)
-    }
-
-    fn cli(python: &Path, command: &Path, home: &Path) -> Command {
-        let mut cli = Command::new(python);
-        cli.arg(command).env("HOME", home).env("XDG_RUNTIME_DIR", home.join("run"));
-        for (name, dir) in [("CONFIG", "config"), ("STATE", "state"), ("DATA", "data"), ("CACHE", "cache")] {
-            cli.env(format!("XDG_{name}_HOME"), home.join(dir));
-        }
-        cli
     }
 
     fn subscribe(&self, events: Sender<Event>) -> Result<()> {
@@ -170,7 +171,7 @@ impl Controller {
 
     fn press(&self) -> Result<(Instant, Child)> {
         let pressed = Instant::now();
-        let child = Self::cli(&self.python, &self.command, &self.home).arg("toggle")
+        let child = cli(&self.python, &self.command, &self.home).arg("toggle")
             .stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
         Ok((pressed, child))
     }
