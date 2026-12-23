@@ -1,0 +1,21 @@
+[package]
+name = "gruve-neopi"
+version = "0.1.0"
+edition = "2024"
+description = "Talks to NeoPi, the program that runs the assistant"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+gruve-events = { path = "../../core/events" }
+gruve-orders = { path = "../orders" }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "process", "rt", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "test-util"] }
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]
