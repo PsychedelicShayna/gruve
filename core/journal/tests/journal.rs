@@ -231,6 +231,7 @@ fn a_restart_forgets_what_was_undecided_but_not_what_the_disk_refused() {
     assert!(journal.order(undecided).is_none());
     let recording = journal.recording(moving).unwrap().unwrap();
     assert!(recording.starts_with(places.runtime.path()));
+    assert_eq!(journal.folder(moving), None);
 
     fs::remove_file(&obstacle).unwrap();
     journal.tidy(jiff::Timestamp::now()).unwrap();
@@ -329,6 +330,7 @@ fn a_finished_order_goes_after_a_week_and_its_log_a_day_later() {
     let places = Places::new();
     let mut journal = places.open();
     assert!(journal.keep(UTT).is_err(), "nothing has begun yet");
+    assert!(journal.attach(SEG, UTT).is_err());
     journal.append(&numbered(1, began(Began::Key))).unwrap();
     journal.keep(UTT).unwrap();
     let done = Event::UttRest {

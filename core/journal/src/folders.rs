@@ -240,8 +240,12 @@ impl Folders {
         Ok(())
     }
 
-    pub fn attach(&mut self, seg: SegId, utt: UttId) {
+    pub fn attach(&mut self, seg: SegId, utt: UttId) -> io::Result<()> {
+        if !self.open.contains_key(&utt) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         self.owners.insert(seg, utt);
+        Ok(())
     }
 
     pub fn detach(&mut self, seg: SegId) {
@@ -315,14 +319,14 @@ impl Folders {
         }
         let kept = self.place_on_disk(&folder.order);
         let folder = self.open.get_mut(&utt).expect("found above");
-        if let Some(recording) = &mut folder.recording {
-            recording.write_down()?;
-        }
 
         // Written down first, so that a later start knows it even if the copy fails.
         // It is not a change of the order, so trying again does not make it look newer.
         folder.order.for_us = true;
         folder.write_order()?;
+        if let Some(recording) = &mut folder.recording {
+            recording.write_down()?;
+        }
         if let Err(why) = copy(&folder.path, &kept) {
             // It goes on in memory, and nothing half finished stays behind.
             let _ = fs::remove_dir_all(&kept);
@@ -355,8 +359,9 @@ impl Folders {
         Ok(heard)
     }
 
-    pub fn path(&self, utt: UttId) -> Option<&Path> {
-        self.open.get(&utt).map(|folder| folder.path.as_path())
+    pub fn path_on_disk(&self, utt: UttId) -> Option<&Path> {
+        let folder = self.open.get(&utt).filter(|folder| folder.on_disk)?;
+        Some(&folder.path)
     }
 
     pub fn orders(&self) -> impl Iterator<Item = &Order> {

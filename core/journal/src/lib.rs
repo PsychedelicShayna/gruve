@@ -47,7 +47,7 @@ impl Journal {
         // A segment can be recognised again after a restart, so its owner must be known.
         for (utt, envelope) in folders.read_heard()? {
             if let Home::Segment(seg) = belongs_to(&envelope.event) {
-                folders.attach(seg, utt);
+                folders.attach(seg, utt)?;
             }
         }
         Ok(Journal {
@@ -105,7 +105,7 @@ impl Journal {
     /// The segment turned out to belong to this utterance, whose beginning must be appended
     /// first. After an error it can be called again.
     pub fn attach(&mut self, seg: SegId, utt: UttId) -> io::Result<()> {
-        self.folders.attach(seg, utt);
+        self.folders.attach(seg, utt)?;
         let is_its_own = |envelope: &Envelope| belongs_to(&envelope.event) == Home::Segment(seg);
         while let Some(next) = self.waiting.iter().position(is_its_own) {
             self.folders.write_heard(utt, &self.waiting[next])?;
@@ -130,9 +130,10 @@ impl Journal {
         self.folders.forget(utt)
     }
 
-    /// The utterance's folder. Once it is kept, pictures and workers' reports can go there too.
+    /// The order's folder on disk, where pictures and workers' reports can go too. There is none
+    /// while the order is only in memory, because a later move would leave them behind.
     pub fn folder(&self, utt: UttId) -> Option<&Path> {
-        self.folders.path(utt)
+        self.folders.path_on_disk(utt)
     }
 
     /// Every order and every utterance still under way.
@@ -153,7 +154,8 @@ impl Journal {
     }
 
     /// Removes what is old. Orders that were not carried out always stay. An order that
-    /// [`Journal::keep`] could not move, for example to a full disk, is tried again.
+    /// [`Journal::keep`] could not move, for example to a full disk, is tried again last. If it still cannot move,
+    /// that is the error, although the clean-up is done.
     pub fn tidy(&mut self, now: jiff::Timestamp) -> io::Result<Tidied> {
         tidy::tidy(&mut self.folders, &self.log, now)
     }
