@@ -10,7 +10,7 @@ use crate::{
     matching::find_surviving_letters,
     motion::{GLIDE_MS, Motion, eased, passed},
     unknown::{next_drawing, scrambled},
-    wrap::{Place, place_after, wrap_words},
+    wrap::{Place, cell_at, place_after, wrap_words},
 };
 
 /// At most this many rows are shown. Older ones move out at the top.
@@ -130,11 +130,12 @@ impl Letter {
         (self.place, passed(now, arrives_at, APPEARING_MS))
     }
 
-    /// The place it is fading from.
-    fn leaves(&self, now: u64) -> Option<Place> {
+    /// Where it is while it still has to get to its place.
+    fn in_the_way(&self, now: u64) -> Option<Place> {
+        let lasts = if self.is_near() { GLIDE_MS } else { LEAVING_MS };
         let is_visible = self.letter != ' ' && self.is_known(now);
-        let is_leaving = !self.is_near() && now < self.moved_at + LEAVING_MS;
-        (is_visible && is_leaving).then_some(self.was)
+        let is_moving = self.was != self.place && now < self.moved_at + lasts;
+        (is_visible && is_moving).then(|| self.standing(now).0)
     }
 
     fn move_to(&mut self, place: Place, now: u64) {
@@ -375,13 +376,14 @@ impl Line {
         })
     }
 
-    /// The last cell from which a known letter is fading. Up to there, unknown letters wait.
-    pub fn leaves_until(&self, now: u64) -> Option<f32> {
+    /// The end of the last cell in which a known letter is moving or fading. Before it, unknown
+    /// letters wait.
+    pub fn moves_until(&self, now: u64) -> f32 {
         let moved = self
             .pieces
             .iter()
             .flat_map(|piece| &piece.letters)
-            .filter_map(|letter| letter.leaves(now));
+            .filter_map(|letter| letter.in_the_way(now));
         let removed = self
             .leaving
             .iter()
@@ -390,8 +392,8 @@ impl Line {
 
         moved
             .chain(removed)
-            .map(|place| (place.row * self.columns) as f32 + place.column)
-            .reduce(f32::max)
+            .map(|place| cell_at(place, self.columns) + 1.0)
+            .fold(0.0, f32::max)
     }
 
     /// Forgets the oldest pieces.

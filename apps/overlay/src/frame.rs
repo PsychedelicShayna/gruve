@@ -9,7 +9,7 @@ use crate::{
     status::{StatusLine, StatusRow, part_columns},
     unknown::Unknown,
     view::{STATUS_FADES_MS, View},
-    wrap::{Place, place_after},
+    wrap::{Place, cell_at, place_after},
 };
 
 pub const GREY: [u8; 3] = [0x8a, 0x8f, 0x98];
@@ -82,8 +82,8 @@ struct Drawing<'line> {
     now: u64,
     top: f32,
     opacity: f32,
-    /// Up to this cell, known letters are still leaving.
-    leaves_until: Option<f32>,
+    /// Before this cell, known letters are still moving.
+    moves_until: f32,
     glyphs: Vec<Glyph>,
 }
 
@@ -114,7 +114,7 @@ impl Drawing<'_> {
 
         for index in 0..count {
             let cell = begin + index as f32;
-            if self.leaves_until >= Some(cell) {
+            if cell < self.moves_until {
                 continue;
             }
             let ink = Ink {
@@ -164,8 +164,7 @@ impl Drawing<'_> {
         }
 
         let columns = self.line.columns;
-        let cell_of = |letter: &Letter| (letter.place.row * columns) as f32 + letter.place.column;
-        let leaves_until = self.leaves_until;
+        let cell_of = |letter: &Letter| cell_at(letter.place, columns);
         let first_unknown = piece.first_unknown(self.now);
         let is_revealing = self.now >= piece.reveal_begins;
         let mut free = begin;
@@ -179,14 +178,15 @@ impl Drawing<'_> {
 
             if letter.is_known(self.now) {
                 self.put_known(letter);
-            } else if is_revealing && leaves_until < Some(cell_of(letter)) {
-                let cell = cell_of(letter);
+            } else if is_revealing {
                 let (place, visible) = letter.standing(self.now);
                 let ink = Ink {
                     color: GREY,
-                    opacity: (end - cell).clamp(0.0, 1.0) * visible,
+                    opacity: (end - cell_of(letter)).clamp(0.0, 1.0) * visible,
                 };
-                self.put(unknown.letter(index), place, ink, 0.0);
+                if cell_at(place, columns) >= self.moves_until {
+                    self.put(unknown.letter(index), place, ink, 0.0);
+                }
             }
 
             if is_revealing || index < first_unknown {
@@ -274,7 +274,7 @@ pub fn frame(view: &View, now_ms: u64, seed: u64) -> Frame {
         now: now_ms,
         top: view.line.top.at(now_ms),
         opacity: view.text_opacity.at(now_ms),
-        leaves_until: view.line.leaves_until(now_ms),
+        moves_until: view.line.moves_until(now_ms),
         glyphs: Vec::new(),
     };
 

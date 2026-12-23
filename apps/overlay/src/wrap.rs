@@ -16,6 +16,11 @@ pub fn place_after(cells: f32, columns: usize) -> Place {
     }
 }
 
+/// How many cells a place is after the very first one.
+pub fn cell_at(place: Place, columns: usize) -> f32 {
+    (place.row * columns) as f32 + place.column
+}
+
 /// Where a text stands, counted in cells from the very first one.
 pub struct Wrapped {
     pub cells: Vec<usize>,
