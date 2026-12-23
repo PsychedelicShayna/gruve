@@ -18,8 +18,8 @@ pub use event::{Event, Tool};
 pub use ids::{AskId, CallId, PromptId, SegId, SpeechId, UttId, WorkerId};
 pub use prompting::{Aloud, News, OrderFacts, Prompting};
 pub use stream::{
-    Envelope, KeptOrder, Line, OpenAsk, OpenUtterance, RunningWorker, SegmentText, Snapshot,
-    Speaking, Subscribe, VERSION,
+    Envelope, KeptOrder, Line, OpenAsk, OpenUtterance, ParkedSpeech, RunningWorker, SegmentText,
+    Snapshot, Speaking, Subscribe, VERSION,
 };
 pub use words::{
     Began, Class, Command, Cue, EarState, Ending, KeptWhy, Kind, Outcome, Phrase, Problem, Purpose,

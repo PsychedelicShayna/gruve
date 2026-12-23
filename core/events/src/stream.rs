@@ -47,6 +47,8 @@ pub struct Snapshot {
     pub window_until_ms: Option<u64>,
     /// Those that do not rest yet.
     pub utterances: Vec<OpenUtterance>,
+    /// Those that the person can still release.
+    pub parked: Vec<ParkedSpeech>,
     pub kept: Vec<KeptOrder>,
     pub held: Option<Report>,
     pub asks: Vec<OpenAsk>,
@@ -67,6 +69,15 @@ pub struct OpenUtterance {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SegmentText {
     pub seg: SegId,
+    /// As in `text.segment`, so that an older text arriving later is recognised.
+    pub rev: u32,
+    pub text: String,
+}
+
+/// Speech that was probably not meant for the assistant.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParkedSpeech {
+    pub utt: UttId,
     pub text: String,
 }
 
