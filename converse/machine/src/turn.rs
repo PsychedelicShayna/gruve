@@ -326,8 +326,16 @@ impl Machine {
 
     fn give_up_turn(&mut self) {
         let accepted = self.leave_turn(|prompted| prompted.accepted);
+    /// Stopping the assistant also ends what is on its way to it. Nobody knows whether that
+    /// arrived, and an answer to it that still comes would be about the stop.
         self.act(Effect::StopAgent);
-        let is_kept = self.fail_prompts(accepted, Problem::Timeout);
+        let (accepted, unconfirmed): (Vec<_>, _) =
+            prompts.into_iter().partition(|prompted| prompted.accepted);
+        let mut is_kept = self.fail_prompts(accepted, Problem::Timeout);
+        for prompted in unconfirmed.into_iter().filter(Prompted::is_still_needed) {
+            is_kept |= !prompted.is_given_up;
+            self.leave_unconfirmed(prompted);
+        }
         self.complain_not_sent(Problem::Timeout, is_kept);
     }
 

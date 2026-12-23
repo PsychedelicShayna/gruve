@@ -39,7 +39,7 @@ impl Prompted {
     }
 
     /// News can be over before it arrives. Then nothing is left that could be sent again.
-    fn is_still_needed(&self) -> bool {
+    pub(crate) fn is_still_needed(&self) -> bool {
         self.order.is_some() || !self.news.is_empty()
     }
 
@@ -341,6 +341,17 @@ impl Machine {
         failed.retain(Prompted::is_still_needed);
         let is_anything_kept = !failed.is_empty();
         for prompted in failed {
+    /// The assistant was stopped before it confirmed this, and may have read it all the same.
+    pub(crate) fn leave_unconfirmed(&mut self, prompted: Prompted) {
+        let Some(utt) = prompted.order else {
+            return self.put_back(prompted, "T22", Problem::Timeout);
+        };
+
+        self.clear_timer(Timer::Accept(prompted.prompt));
+        self.turn.quiet_news.splice(0..0, prompted.news);
+        self.keep_failed(utt, "U26", KeptWhy::MaybeSent);
+    }
+
             self.put_back(prompted, "U26", problem);
         }
         is_anything_kept
