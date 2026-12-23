@@ -8,7 +8,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gruve_events::{CallId, Event, Problem, PromptId};
@@ -126,6 +126,31 @@ async fn wait_until(moment: Option<Instant>) {
     }
 }
 
+/// Prompts that were handed over and not written yet. Until then they can be withdrawn, wherever
+/// they wait.
+#[derive(Clone, Default)]
+struct Unsent(Arc<Mutex<HashSet<PromptId>>>);
+
+impl Unsent {
+    fn add(&self, prompt: PromptId) {
+        self.0.lock().unwrap().insert(prompt);
+    }
+
+    /// Returns whether it was still there.
+    fn take(&self, prompt: PromptId) -> bool {
+        self.0.lock().unwrap().remove(&prompt)
+    }
+}
+
+/// The end of a turn that failed for no clear reason, and what came after it. The result of its
+/// prompt may know more.
+struct UnclearEnd {
+    prompts: HashSet<PromptId>,
+    /// The first one is the end itself.
+    heard: Vec<Heard>,
+    until: Instant,
+}
+
 /// Puts what one program tells among everything else that arrives.
 struct Reporter {
     /// Weak, because a conversation that nobody can reach any more has to end.
@@ -187,12 +212,12 @@ struct Attendant {
     stopped_by: Option<Instant>,
     /// What begins something new waits until the stopped turn has ended.
     held_back: VecDeque<Errand>,
-    /// The end of a turn that failed for no clear reason. The result of its prompt may know more.
-    unclear_end: Option<(Heard, Instant)>,
+    unsent: Unsent,
+    unclear_end: Option<UnclearEnd>,
 }
 
 impl Attendant {
-    fn new(assistant: Assistant, reporter: Reporter) -> Attendant {
+    fn new(assistant: Assistant, unsent: Unsent, reporter: Reporter) -> Attendant {
         Attendant {
             assistant,
             reporter,
@@ -200,42 +225,53 @@ impl Attendant {
             stops_under_way: 0,
             stopped_by: None,
             held_back: VecDeque::new(),
+            unsent,
             unclear_end: None,
         }
     }
 
     fn tell_unclear_end(&mut self) {
-        if let Some((end, _)) = self.unclear_end.take() {
-            self.reporter.tell(end);
+        let unclear = self.unclear_end.take();
+        for heard in unclear.into_iter().flat_map(|unclear| unclear.heard) {
+            self.reporter.tell(heard);
         }
     }
 
-    /// Passes on what the program told. If a turn failed, its end waits for the reason.
+    /// Passes on what the program told. If a turn failed, its end waits for the reason, and
+    /// everything after it waits too, so that the order stays.
     fn pass_on(&mut self, heard: Heard) {
-        match &heard.event {
-            Event::TurnEnded {
-                error: Some(Problem::Agent),
-                ..
-            } if !self.unfinished.prompts.is_empty() => {
-                self.unclear_end = Some((heard, Instant::now() + RESULT_LIMIT));
-                return;
-            }
-            Event::PromptDone {
-                error: Some(reason),
-                ..
-            } => {
-                if let Some((Heard { event, .. }, _)) = &mut self.unclear_end
-                    && let Event::TurnEnded { error, .. } = event
-                {
-                    *error = Some(*reason);
+        let Some(unclear) = &mut self.unclear_end else {
+            match &heard.event {
+                Event::TurnEnded {
+                    error: Some(Problem::Agent),
+                    ..
+                } if !self.unfinished.prompts.is_empty() => {
+                    self.unclear_end = Some(UnclearEnd {
+                        prompts: self.unfinished.prompts.clone(),
+                        heard: vec![heard],
+                        until: Instant::now() + RESULT_LIMIT,
+                    });
                 }
-                self.tell_unclear_end();
+                _ => self.reporter.tell(heard),
             }
-            // It can come between the two.
-            Event::AgentAlive => {}
-            _ => self.tell_unclear_end(),
+            return;
+        };
+
+        let result = match &heard.event {
+            Event::PromptDone { prompt, error, .. } if unclear.prompts.contains(prompt) => {
+                Some(*error)
+            }
+            _ => None,
+        };
+        if let Some(Some(reason)) = result
+            && let Event::TurnEnded { error, .. } = &mut unclear.heard[0].event
+        {
+            *error = Some(reason);
         }
-        self.reporter.tell(heard);
+        unclear.heard.push(heard);
+        if result.is_some() {
+            self.tell_unclear_end();
+        }
     }
 
     async fn hear_last_words(&mut self) -> End {
@@ -266,6 +302,9 @@ impl Attendant {
         }
         match &errand {
             Errand::Prompt { prompt, .. } => {
+                if !self.unsent.take(*prompt) {
+                    return Ok(());
+                }
                 self.unfinished.prompts.insert(*prompt);
             }
             Errand::Stop => {
@@ -308,7 +347,7 @@ impl Attendant {
 
     async fn attend(&mut self, mut errands: UnboundedReceiver<Errand>) -> Result<Infallible, End> {
         loop {
-            let unclear_until = self.unclear_end.as_ref().map(|(_, moment)| *moment);
+            let unclear_until = self.unclear_end.as_ref().map(|unclear| unclear.until);
             tokio::select! {
                 Some(errand) = errands.recv() => self.obey(errand).await?,
                 heard = self.assistant.next() => match heard {
@@ -330,6 +369,7 @@ async fn run_program(
     launching: Launching,
     cause: u64,
     errands: UnboundedReceiver<Errand>,
+    unsent: Unsent,
     reporter: Reporter,
 ) {
     let assistant = match launching.await {
@@ -341,7 +381,7 @@ async fn run_program(
         }
     };
 
-    let mut attendant = Attendant::new(assistant, reporter);
+    let mut attendant = Attendant::new(assistant, unsent, reporter);
     let Err(end) = attendant.attend(errands).await;
     attendant.tell_unclear_end();
     let Attendant {
@@ -361,6 +401,7 @@ async fn run_program(
 
 struct Program {
     errands: UnboundedSender<Errand>,
+    unsent: Unsent,
     /// Owns the program, so both end together.
     task: JoinHandle<()>,
 }
@@ -430,6 +471,8 @@ impl Agent {
         };
 
         let (errands, its_errands) = mpsc::unbounded_channel();
+        let unsent = Unsent::default();
+        let its_unsent = unsent.clone();
         let launcher = Arc::clone(&self.launcher);
         let previous = self.program.take();
         let task = tokio::spawn(async move {
@@ -437,9 +480,13 @@ impl Agent {
             if let Some(previous) = previous {
                 previous.end().await;
             }
-            run_program(launcher(cause), cause, its_errands, reporter).await;
+            run_program(launcher(cause), cause, its_errands, its_unsent, reporter).await;
         });
-        self.program = Some(Program { errands, task });
+        self.program = Some(Program {
+            errands,
+            unsent,
+            task,
+        });
     }
 
     /// Without a program nothing happens. The machine waits for each answer only so long.
@@ -448,7 +495,18 @@ impl Agent {
             self.stops += 1;
         }
         if let Some(program) = &self.program {
+            if let Errand::Prompt { prompt, .. } = &errand {
+                program.unsent.add(*prompt);
+            }
             let _ = program.errands.send(errand);
+        }
+    }
+
+    /// Takes a prompt back, for example because it waited behind a stop and the person thought
+    /// better of it. One that NeoPi has already stays there.
+    pub fn withdraw(&mut self, prompt: PromptId) {
+        if let Some(program) = &self.program {
+            program.unsent.take(prompt);
         }
     }
 

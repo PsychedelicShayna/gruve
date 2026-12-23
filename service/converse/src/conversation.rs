@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 use gruve_events::{
     Command, Cue, Effect, Envelope, Event, Outcome, Problem, Prompting, Snapshot, SpeechId, State,
-    WorkerId,
+    Timer, WorkerId,
 };
 use gruve_journal::Journal;
 use gruve_machine::{Limits, Machine};
@@ -213,7 +213,13 @@ impl Conversation {
                 self.timers
                     .set(timer, generation, clock, after, from, cause);
             }
-            Effect::Clear { timer } => self.timers.clear(timer),
+            Effect::Clear { timer } => {
+                self.timers.clear(timer);
+                // Once nobody waits for the acceptance, the prompt is not wanted either.
+                if let Timer::Accept(prompt) = timer {
+                    self.agent.withdraw(prompt);
+                }
+            }
             Effect::KeepAudio { utt } => {
                 let saved = self.journal.keep(utt);
                 self.check_saved(saved, cause);

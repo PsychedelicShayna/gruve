@@ -313,6 +313,25 @@ async fn a_program_that_does_not_stop_is_replaced() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_order_that_was_withdrawn_behind_a_stop_is_never_sent() {
+    let mut scene = play([
+        Reply::Turn(vec![Stall]),
+        Reply::Turn(vec![Report("yes", "It does.")]),
+    ])
+    .await;
+    scene.begin_order("Count to a million.").await;
+    scene.stop().await;
+    scene.world.type_in("Count to a billion.").await;
+    scene.world.type_in("Never mind.").await;
+
+    let events = scene.order(ORDER).await;
+    assert!(find_rests(&events).contains(&Rest::Dropped));
+    let prompts = scene.read(|script| script.prompts.clone());
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains(ORDER), "{}", prompts[1]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_program_that_takes_no_commands_is_replaced() {
     // More than fits into the pipe, so that somebody has to read it.
     let long_order = "and ".repeat(1 << 19);
@@ -351,6 +370,21 @@ async fn a_lost_connection_is_named_as_such() {
     let kept = Rest::Kept(KeptWhy::NotSent(Problem::Network));
     assert_eq!(find_rests(&events), [kept]);
     assert_eq!(find_cues(&events), ["engine.sent", "error.send"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_connection_is_named_even_if_the_next_order_comes_in_between() {
+    let mut scene = play([
+        Reply::Turn(vec![LoseConnection]),
+        Reply::Turn(vec![Report("yes", "It does.")]),
+    ])
+    .await;
+    scene.begin_order("Count to a million.").await;
+    let events = scene.order(ORDER).await;
+
+    let kept = Rest::Kept(KeptWhy::NotSent(Problem::Network));
+    assert_eq!(find_rests(&events), [kept, Rest::Done]);
+    assert_eq!(find_cues(&events).last(), Some(&"say.yes"));
 }
 
 /// Types an order into a conversation that is busy with something else for a minute as soon as
@@ -403,7 +437,15 @@ async fn an_answer_in_time_counts_however_busy_the_loop_was() {
 
     let events =
         order_before_a_busy_minute(ORDER, &script, |script| !script.prompts.is_empty()).await;
-    let is_late = |envelope: &Envelope| matches!(envelope.event, Event::TimerFired { timer: Timer::Accept(_), .. });
+    let is_late = |envelope: &Envelope| {
+        matches!(
+            envelope.event,
+            Event::TimerFired {
+                timer: Timer::Accept(_),
+                ..
+            }
+        )
+    };
     assert!(!events.iter().any(is_late), "{events:?}");
 }
 

@@ -9,7 +9,7 @@ use gruve_converse::Launcher;
 use gruve_neopi::{Assistant, NeoPi};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, duplex};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 /// More than any usual command.
 const PIPE_SIZE: usize = 1 << 20;
@@ -24,7 +24,8 @@ pub enum Act {
     Delegate(&'static str),
     /// The provider refuses, with this status and message.
     Fail(u64, &'static str),
-    /// The connection to the provider is lost. Only the result of the prompt says so clearly.
+    /// The connection to the provider is lost. Only the result of the prompt says so clearly. If
+    /// another prompt has arrived meanwhile, it is accepted before that result.
     LoseConnection,
     /// Nothing more happens until somebody stops it.
     Stall,
@@ -107,14 +108,51 @@ impl Program {
         .await;
     }
 
+    async fn say_result(&mut self, prompt: &Value, status: &str, error: Value) {
+        self.say(json!({
+            "type": "prompt_result", "id": prompt, "agentInvoked": true,
+            "status": status, "error": error, "sessionSettled": true,
+        }))
+        .await;
+    }
+
     async fn end_turn(&mut self, status: &str, error: Value) {
         let Some(turn) = self.turn.take() else { return };
         self.say(json!({"type": "agent_end", "messages": [], "yielded": true}))
             .await;
-        self.say(json!({
-            "type": "prompt_result", "id": turn.prompt, "agentInvoked": true,
-            "status": status, "error": error, "sessionSettled": true,
-        }))
+        self.say_result(&turn.prompt, status, error).await;
+    }
+
+    async fn lose_connection(&mut self) {
+        let Some(turn) = self.turn.take() else { return };
+        let words = "Connection error.";
+        self.say_message("error", "", json!({"message": words}))
+            .await;
+        self.say(json!({"type": "agent_end", "messages": [], "yielded": true}))
+            .await;
+
+        let waiting = timeout(Duration::from_millis(1), self.commands.next_line()).await;
+        if let Ok(Ok(Some(line))) = waiting {
+            let command: Value = serde_json::from_str(&line).unwrap();
+            let next = {
+                let mut script = self.script.lock().unwrap();
+                script.prompts.push(command["message"].to_string());
+                let Some(Reply::Turn(acts)) = script.replies.pop_front() else {
+                    panic!("only a turn can follow a lost connection");
+                };
+                Turn {
+                    prompt: command["id"].clone(),
+                    acts: acts.into(),
+                }
+            };
+            self.grant(&command, json!({})).await;
+            self.late = Some((Instant::now(), next));
+        }
+        self.say_result(
+            &turn.prompt,
+            "error",
+            json!({"message": words, "retryable": true}),
+        )
         .await;
     }
 
@@ -151,13 +189,7 @@ impl Program {
                 self.say_message("error", "", error.clone()).await;
                 self.end_turn("error", error).await;
             }
-            Some(Act::LoseConnection) => {
-                let words = "Connection error.";
-                self.say_message("error", "", json!({"message": words}))
-                    .await;
-                self.end_turn("error", json!({"message": words, "retryable": true}))
-                    .await;
-            }
+            Some(Act::LoseConnection) => self.lose_connection().await,
             Some(Act::Stall) => {}
             Some(Act::Hang) => std::future::pending().await,
             Some(Act::StopListening) => {
