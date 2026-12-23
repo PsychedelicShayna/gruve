@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::scene::Scene;
 use crate::schema::{Field, Kind};
-use crate::stage::Surface;
+use crate::stage::{Surface, Thing};
 
 /// Something a person did to a thing with a pointer.
 #[derive(Clone, Copy, Debug)]
@@ -50,8 +50,8 @@ pub trait Module: Sync {
         true
     }
 
-    /// Called right after `put` or `set` gave a thing these fields.
-    fn edited(&self, _surface: &mut Surface, _id: &str, _given: &Map<String, Value>) {}
+    /// Called right after `put` or `set` gave a thing these fields, with how it was until then.
+    fn edited(&self, _surface: &mut Surface, _id: &str, _given: &Map<String, Value>, _before: Option<&Thing>) {}
 
     /// Called before the things with these ids are removed, and with them what cannot exist without them.
     fn removing(&self, _surface: &mut Surface, _ids: &[String]) -> Result<(), String> {
