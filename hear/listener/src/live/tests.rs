@@ -1,0 +1,422 @@
+//! Runs the whole listener on a known recording, with stand-ins for the microphone and for
+//! Parakeet. The speech detector is the real one.
+
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::net::UnixStream,
+    path::Path,
+    thread::JoinHandle,
+};
+
+use anyhow::anyhow;
+use gruve_events::Envelope;
+
+use super::*;
+
+const PIECE: usize = 512;
+
+struct Lines(Sender<Envelope>);
+
+impl Write for Lines {
+    fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+        let sent = self.0.send(serde_json::from_slice(line)?);
+        sent.map_err(|_| io::ErrorKind::BrokenPipe)?;
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Running {
+    events: Receiver<Envelope>,
+    signals: SignalsState,
+    sender: Sender<Input>,
+    current: CurrentRecording,
+    listener: JoinHandle<Result<()>>,
+}
+
+/// Starts a listener on `open_source`. It ends with the source unless `controlled`.
+fn listen(
+    controlled: bool,
+    open_source: impl FnMut(&SignalsState) -> Result<Source> + Send + 'static,
+    recognise: impl FnMut(&[i16]) -> Result<String> + Send + 'static,
+) -> Running {
+    let (lines, events) = mpsc::channel();
+    let (publisher, writing) = Publisher::start(Lines(lines)).unwrap();
+    let (recogniser, recognising) = recogniser::start(Arc::clone(&publisher), recognise).unwrap();
+    let signals = SignalsState::default();
+    let stop = signals.clone();
+    let (parts, started) = mpsc::channel();
+    let listener = thread::spawn(move || {
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/firered-vad/models");
+        let mut listener = Listener::new(
+            "stand-in".into(),
+            Box::new(open_source),
+            stop,
+            SpeechDetector::load_from(&models).unwrap(),
+            recogniser,
+            publisher,
+        );
+        parts
+            .send((listener.sender.clone(), Arc::clone(&listener.current)))
+            .unwrap();
+        if !controlled {
+            listener.open_microphone().unwrap();
+        }
+        let result = listener.run(!controlled);
+        drop(listener);
+        recognising.join().unwrap();
+        result.and(writing.finish())
+    });
+    let (sender, current) = started.recv().unwrap();
+    Running {
+        events,
+        signals,
+        sender,
+        current,
+        listener,
+    }
+}
+
+fn known_recording() -> Vec<i16> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/known/jfk.wav");
+    let samples = hound::WavReader::open(path).unwrap().into_samples();
+    samples.map(|sample| sample.unwrap()).collect()
+}
+
+fn pieces(pcm: &[i16]) -> Vec<Chunk> {
+    let piece = |pcm: &[i16]| Chunk {
+        pcm: pcm.to_vec(),
+        muted: false,
+    };
+    pcm.chunks(PIECE).map(piece).collect()
+}
+
+/// Every `speech.end`, as segment, start and end.
+fn ends(events: &[Envelope]) -> Vec<(u64, u64, u64)> {
+    let end = |envelope: &Envelope| match envelope.event {
+        Event::SpeechEnd { seg, from, to } => Some((seg.0, from, to)),
+        _ => None,
+    };
+    events.iter().filter_map(end).collect()
+}
+
+#[test]
+fn publishes_speech_and_its_text() {
+    let mut answers = vec![
+        Err(anyhow!("broken")),
+        Ok(String::new()),
+        Ok("words".into()),
+    ];
+    let running = listen(
+        false,
+        |_| Ok(Box::new(pieces(&known_recording()).into_iter())),
+        move |_| answers.pop().unwrap(),
+    );
+    running.listener.join().unwrap().unwrap();
+    let events: Vec<Envelope> = running.events.iter().collect();
+
+    assert!(matches!(events[0].event, Event::MicUp { .. }));
+    let ends = ends(&events);
+    assert_eq!(ends.len(), 3, "{ends:?}");
+    let of = |number: u64| {
+        events
+            .iter()
+            .find(|envelope| envelope.seq == number)
+            .unwrap()
+    };
+    let mut texts = Vec::new();
+    let mut last_level = None;
+    for envelope in &events {
+        let cause = envelope.cause.map(|number| &of(number).event);
+        match &envelope.event {
+            Event::SpeechStart { seg, sample } => {
+                assert_eq!(*sample, ends[seg.0 as usize - 1].1);
+                last_level = None;
+            }
+            Event::SpeechLevel { sample, prob, .. } => {
+                if let Some(last_level) = last_level {
+                    assert_eq!(*sample, last_level + 1_600);
+                }
+                assert!((0.0..=1.0).contains(prob));
+                assert!(matches!(cause, Some(Event::SpeechStart { .. })));
+                last_level = Some(*sample);
+            }
+            Event::SpeechEnd { to, .. } => {
+                assert!(*to <= envelope.audio);
+                assert!(matches!(cause, Some(Event::SpeechStart { .. })));
+            }
+            Event::TextSegment {
+                seg, text, last, ..
+            } => {
+                assert!(last);
+                assert!(matches!(cause, Some(Event::SpeechEnd { seg: ended, .. }) if ended == seg));
+                texts.push((seg.0, text.as_str()));
+            }
+            Event::TextFailed { seg, problem } => {
+                assert_eq!(*problem, Problem::Recognition);
+                texts.push((seg.0, "failed"));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(texts, [(1, "words"), (2, ""), (3, "failed")]);
+}
+
+#[test]
+fn listening_goes_on_while_text_is_awaited() {
+    let (recognised, wait) = mpsc::channel();
+    let running = listen(
+        false,
+        |_| Ok(Box::new(pieces(&known_recording()).into_iter())),
+        move |_| Ok(wait.recv()?),
+    );
+    let mut events = Vec::new();
+    while ends(&events).len() < 3 {
+        events.push(
+            running
+                .events
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap(),
+        );
+    }
+    let is_text = |envelope: &Envelope| matches!(envelope.event, Event::TextSegment { .. });
+    assert!(!events.iter().any(is_text));
+    for _ in 0..3 {
+        recognised.send("words".to_string()).unwrap();
+    }
+    running.listener.join().unwrap().unwrap();
+    assert_eq!(running.events.iter().filter(is_text).count(), 3);
+}
+
+#[test]
+fn a_silent_line_counts_as_lost_until_audio_returns() {
+    let (microphone, audio) = mpsc::channel();
+    let mut audio = Some(audio);
+    let (recognised, speech) = mpsc::channel();
+    let running = listen(
+        true,
+        move |_| Ok(Box::new(audio.take().unwrap().into_iter())),
+        move |pcm| {
+            recognised.send(pcm.to_vec())?;
+            Ok("words".into())
+        },
+    );
+    let (opened, answer) = mpsc::channel();
+    running
+        .sender
+        .send(Input::Turn(Switch::Open, opened))
+        .unwrap();
+    answer.recv().unwrap().unwrap();
+    // It stops in the middle of the first sentence.
+    let recording = known_recording();
+    for piece in pieces(&recording[..16_000]) {
+        microphone.send(piece).unwrap();
+    }
+    let mut events = Vec::new();
+    let is_down = |envelope: &Envelope| matches!(envelope.event, Event::MicDown { .. });
+    while !events.last().is_some_and(is_down) {
+        events.push(running.events.recv_timeout(Duration::from_secs(5)).unwrap());
+    }
+    let first = ends(&events);
+    assert_eq!(first.len(), 1, "speech stayed open");
+    let (_, from, to) = first[0];
+    assert_eq!(to, 16_000);
+    assert_eq!(speech.recv().unwrap(), recording[from as usize..16_000]);
+    assert_eq!(events.last().unwrap().audio, 16_000);
+
+    for piece in pieces(&recording[16_000..48_000]) {
+        microphone.send(piece).unwrap();
+    }
+    drop(microphone);
+    let after: Vec<Envelope> =
+        std::iter::from_fn(|| running.events.recv_timeout(Duration::from_secs(1)).ok()).collect();
+    assert!(
+        after
+            .iter()
+            .any(|envelope| matches!(envelope.event, Event::MicUp { .. }))
+    );
+    // Losing the recorder itself is reported at once.
+    assert_eq!(after.iter().filter(|envelope| is_down(envelope)).count(), 1);
+    assert!(ends(&after)[0].1 >= first[0].2);
+    running.signals.stop();
+    running.listener.join().unwrap().unwrap();
+}
+
+/// Gives one piece and hangs. When it is ended it hands over the piece it was filling.
+fn stalling_recorder(signals: &SignalsState) -> Result<Source> {
+    let signals = signals.clone();
+    let last_piece = std::iter::once_with(move || {
+        while !signals.should_stop() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        pieces(&[0; 100]).remove(0)
+    });
+    Ok(Box::new(pieces(&[0; PIECE]).into_iter().chain(last_piece)))
+}
+
+fn turn(running: &Running, switch: Switch) {
+    let (done, answer) = mpsc::channel();
+    running.sender.send(Input::Turn(switch, done)).unwrap();
+    answer.recv().unwrap().unwrap();
+}
+
+#[test]
+fn closing_a_lost_microphone_does_not_bring_it_back() {
+    let running = listen(true, stalling_recorder, |_| Ok("words".into()));
+    turn(&running, Switch::Open);
+    let next = || {
+        running
+            .events
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .event
+    };
+    assert!(matches!(next(), Event::MicUp { .. }));
+    assert!(matches!(next(), Event::MicDown { .. }));
+    turn(&running, Switch::Close);
+    running.signals.stop();
+    running.listener.join().unwrap().unwrap();
+    assert_eq!(running.events.iter().count(), 0);
+}
+
+#[test]
+fn a_stalled_recorder_is_ended_when_nobody_reads_the_events() {
+    let (ended, recorder) = mpsc::channel::<()>();
+    let mut ended = Some(ended);
+    let open_source = move |signals: &SignalsState| {
+        let ended = ended.take();
+        let source = stalling_recorder(signals)?;
+        // Dropped together with the recorder.
+        Ok(Box::new(source.inspect(move |_| assert!(ended.is_some()))) as Source)
+    };
+    let running = listen(true, open_source, |_| Ok("words".into()));
+    turn(&running, Switch::Open);
+    drop(running.events);
+    assert!(running.listener.join().unwrap().is_err());
+    let after_the_end = recorder.recv_timeout(Duration::from_millis(100));
+    assert_eq!(after_the_end, Err(RecvTimeoutError::Disconnected));
+}
+
+fn ask(socket: &Path, request: &str) -> (String, BufReader<UnixStream>) {
+    let mut connection = UnixStream::connect(socket).unwrap();
+    writeln!(connection, "{request}").unwrap();
+    let mut answer = String::new();
+    let mut connection = BufReader::new(connection);
+    connection.read_line(&mut answer).unwrap();
+    (answer.trim().to_owned(), connection)
+}
+
+fn read_samples(mut connection: BufReader<UnixStream>) -> Vec<i16> {
+    let mut bytes = Vec::new();
+    connection.read_to_end(&mut bytes).unwrap();
+    let sample = |pair: &[u8; 2]| i16::from_le_bytes([pair[0], pair[1]]);
+    bytes.as_chunks::<2>().0.iter().map(sample).collect()
+}
+
+#[test]
+fn another_program_controls_the_microphone_and_reads_what_it_hears() {
+    let folder = std::env::temp_dir().join(format!("gruve-listen-control-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let socket = folder.join("control.sock");
+    // Like a recorder: it goes on in silence until it is stopped.
+    let open_source = |signals: &SignalsState| {
+        let signals = signals.clone();
+        let silence = std::iter::repeat_with(|| Chunk {
+            pcm: vec![0; PIECE],
+            muted: false,
+        });
+        let pace = silence.inspect(|_| thread::sleep(Duration::from_millis(10)));
+        let until_stopped = pace.take_while(move |_| !signals.should_stop());
+        Ok(Box::new(pieces(&known_recording()).into_iter().chain(until_stopped)) as Source)
+    };
+    let running = listen(true, open_source, |_| Ok("words".into()));
+    control::serve(
+        &socket,
+        running.sender.clone(),
+        Arc::clone(&running.current),
+    )
+    .unwrap();
+
+    let closed = ask(&socket, r#"{"samples":{"from":0}}"#).0;
+    assert_eq!(closed, r#"{"error":"the microphone is closed"}"#);
+    assert!(
+        ask(&socket, r#"{"microphone":"loud"}"#)
+            .0
+            .starts_with(r#"{"error":"#)
+    );
+    assert_eq!(ask(&socket, r#"{"microphone":"open"}"#).0, r#""done""#);
+    let mut events = Vec::new();
+    while ends(&events).is_empty() {
+        events.push(
+            running
+                .events
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap(),
+        );
+    }
+    let (_, from, to) = ends(&events)[0];
+    let request = format!(r#"{{"samples":{{"from":{from},"to":{to}}}}}"#);
+    let (answer, segment) = ask(&socket, &request);
+    assert_eq!(answer, format!(r#"{{"samples_from":{from}}}"#));
+    assert_eq!(
+        read_samples(segment),
+        known_recording()[from as usize..to as usize]
+    );
+
+    let (_, stretch) = ask(&socket, &format!(r#"{{"samples":{{"from":{from}}}}}"#));
+    let stretch = thread::spawn(|| read_samples(stretch));
+    assert_eq!(ask(&socket, r#"{"microphone":"close"}"#).0, r#""done""#);
+    events.extend(running.events.try_iter());
+    let closed_at = events.last().unwrap().audio;
+    let heard = stretch.join().unwrap();
+    assert!(from + heard.len() as u64 >= closed_at);
+    assert!(
+        !events
+            .iter()
+            .any(|envelope| matches!(envelope.event, Event::MicDown { .. }))
+    );
+
+    // Positions go on, and nothing from before is left.
+    ask(&socket, r#"{"microphone":"open"}"#);
+    // The text of the last speech may still come first.
+    let up = loop {
+        let next = running.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        if matches!(next.event, Event::MicUp { .. }) {
+            break next;
+        }
+    };
+    assert!(up.audio > closed_at);
+    assert!(ask(&socket, &request).0.contains("is gone"));
+
+    running.signals.stop();
+    running.listener.join().unwrap().unwrap();
+    std::fs::remove_file(&socket).unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+}
+
+#[test]
+fn a_reader_that_stops_reading_lets_go_of_the_recording() {
+    let folder = std::env::temp_dir().join(format!("gruve-listen-stuck-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let socket = folder.join("control.sock");
+    let recording = Arc::new(Recording::starting_at(0));
+    // More than the socket holds.
+    recording.push(&vec![0; 15 * 16_000]);
+    let held = Arc::downgrade(&recording);
+    let current: CurrentRecording = Arc::new(Mutex::new(Some(recording)));
+    control::serve(&socket, mpsc::channel().0, Arc::clone(&current)).unwrap();
+    let (_, _reader) = ask(&socket, r#"{"samples":{"from":0}}"#);
+    let closed = current.lock().unwrap().take().unwrap();
+    closed.end();
+    drop(closed);
+    let started = Instant::now();
+    while held.upgrade().is_some() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::remove_file(&socket).unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+}

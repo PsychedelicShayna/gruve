@@ -41,6 +41,46 @@ SIGUSR1 mutes and unmutes it. Muting in the middle of a phrase discards that who
 
 GRUVE's own commands use the older folder until the new one has models; `gruve-listen` by itself does not. To move for good, stop the older listener, make sure that `~/.local/share/gruve/listener` does not exist, and rename the older folder to that. In it, rename the settings file to `listener.toml` and the settings of `gruve listen` to `listen.toml`. Both can name the older folder or socket, for example as `sink`; change those too. The variables all start with `GRUVE_LISTENER_` now. The older ones are not read any more, and a route of your own does not get them either. `gruve-listen completions fish` prints completions for a shell.
 
+## Live: speech as events
+
+```sh
+gruve-listen live --source file:fixtures/known/jfk.wav
+```
+
+It prints the [shared events](../../core/events), one JSON line each, for a program that must react while somebody still speaks:
+
+| Event | When |
+|---|---|
+| `mic.up`, `mic.down` | audio arrives, or stopped arriving: nothing for 2 s, or the recorder or the file ended |
+| `speech.start` | somebody began to speak |
+| `speech.level` | ten times a second until the end, also while earlier speech is being transcribed |
+| `speech.end` | after 0.75 s of silence, or after 20 s of speech. `to` is where the silence began |
+| `text.segment` | the text of that speech. It is empty if there were no words |
+| `text.failed` | the recogniser broke |
+
+Positions count samples, 16,000 a second. They go on when the microphone is closed and opened again, so none is used twice. `seq` and the segment numbers begin at 1 whenever the program starts.
+
+If the events are not read, about a minute and a half of speech is held back. Then the program ends, and closes the microphone.
+
+A file plays at the pace of speech, so it can stand in for a microphone.
+
+SIGUSR1 mutes and unmutes here too, but it does not discard a phrase: muted sound counts as silence, and the words before the mute are still transcribed and can be read back.
+
+### Control
+
+With `--control PATH` the microphone stays closed until another program opens it. That program connects to the Unix socket at PATH and sends one JSON line per request:
+
+| Request | Answer |
+|---|---|
+| `{"microphone":"open"}` | `"done"` |
+| `{"microphone":"close"}` | `"done"`, once the recorder has ended. The last `speech.end` and texts can still follow. There is no `mic.down` |
+| `{"samples":{"from":5600,"to":36000}}` | `{"samples_from":5600}` and a newline, then signed 16-bit little-endian samples. The connection closes after the last one |
+| `{"samples":{"from":5600}}` | the same, but the samples go on as they are heard, until the microphone closes or you disconnect |
+
+Whatever cannot be done is answered with `{"error":"…"}`.
+
+The last 15 s can still be asked for, and speech as a whole until 15 s after its end. This is kept in memory only, never on disk. Once the microphone is closed it cannot be asked for any more; whoever is reading still gets the rest. If fewer samples come than you asked for, the microphone was closed, or you read nothing for a few seconds or fell 15 s behind.
+
 ## Check it
 
 ```sh
