@@ -55,8 +55,18 @@ fn start_server() -> (String, Child) {
         }
 
         let name = format!(":{number}");
+        // Without `-noreset` the server restarts when its last client leaves, as the check below
+        // does, and would throw out a window manager that has just arrived.
         let mut server = Command::new("Xvfb")
-            .args([&name, "-screen", "0", "1280x800x24", "-nolisten", "tcp"])
+            .args([
+                &name,
+                "-screen",
+                "0",
+                "1280x800x24",
+                "-nolisten",
+                "tcp",
+                "-noreset",
+            ])
             .stderr(Stdio::null())
             .spawn()
             .expect("the tests need Xvfb");
