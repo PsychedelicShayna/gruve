@@ -12,7 +12,7 @@ object Doctor {
     data class Pc(val sourceName: String, val inputEnabled: Boolean, val clipboardEnabled: Boolean, val inputError: String?)
 
     /** [reachable] is true once something answered the TCP port; [pc] is set only for a full health reply. */
-    data class Result(val name: String, val port: Int, val detail: String, val receiving: Boolean, val reachable: Boolean, val pc: Pc?)
+    data class Result(val name: String, val port: Int, val detail: String, val receiving: Boolean, val reachable: Boolean, val pc: Pc?, val output: PcOutput? = null, val audioHealthy: Boolean? = null)
 
     fun check(t: Target): Result {
         var connected = false
@@ -39,14 +39,21 @@ object Doctor {
         return try {
             val first = probe()
             val a = if (t.sequence != null) { Thread.sleep(500); probe() } else first
-            val local = t.captureError?.let { "Phone capture failed: $it\n" } ?: ""
-            val problem = a.getString("udp") != "listening" || a.getString("receive_loop") != "running" || a.getString("output") == "failed"
+            val local = t.captureError?.let { "Stream failed: $it\n" } ?: ""
+            val problem = a.getString("udp") != "listening" || a.getString("receive_loop") != "running" || a.getString("output") in setOf("disabled", "failed")
             val receiving = !problem && t.captureError == null && t.sequence != null && a.optBoolean("peer_matches") && a.optBoolean("sequence_seen") && a.optInt("accepted_recent") > 0 && a.optLong("last_packet_age_ms", Long.MAX_VALUE) < 2000 && a.getString("received_total").toULong() > first.getString("received_total").toULong()
+            val output = if (!receiving) null else PcOutput.from(
+                a.getString("output"),
+                a.getString("written_total").toULong() > first.getString("written_total").toULong(),
+            )
             val title = when {
                 problem -> "Daemon reachable; audio unhealthy"
-                t.captureError != null -> "Daemon ready; phone capture failed"
+                t.captureError != null -> "Daemon ready · stream failed"
                 t.sequence == null -> "Daemon ready; audio not being sent"
-                receiving -> "Receiving this phone"
+                output == PcOutput.WAITING -> "Receiving this phone · no app listening"
+                output == PcOutput.BLOCKED -> "Receiving this phone · output falling behind"
+                output == PcOutput.FLOWING -> "Receiving this phone · PC audio flowing"
+                receiving -> "Receiving this phone · output unconfirmed"
                 a.optInt("accepted_recent") > 0 && !a.optBoolean("peer_matches") -> "Audio present; cannot attribute to this phone"
                 a.optInt("accepted_recent") > 0 -> "Audio present; reference packet not proved / no new packets"
                 else -> "Daemon ready; no recent accepted audio"
@@ -54,7 +61,7 @@ object Doctor {
             val levels = a.optJSONObject("levels")?.let { "\nPC peak %.1f dBFS / RMS %.1f dBFS".format(it.getDouble("peak_dbfs"), it.getDouble("rms_dbfs")) } ?: ""
             val error = a.optJSONObject("last_error")?.let { "\nLast ${it.optString("component")} error: ${it.optString("message")} (${it.optLong("age_ms")} ms ago)" } ?: ""
             val age = if (a.isNull("last_packet_age_ms")) "never" else "${a.getLong("last_packet_age_ms")} ms ago"
-            Result(t.name, t.port, "$local$title\n${t.host}:${t.port} · ${a.getString("source_name")}\nToken accepted · ${a.getString("output")}\n${a.optInt("accepted_recent")} packets / 2s · last $age\nReceived ${a.getString("received_total")} · written ${a.getString("written_total")} · dropped ${a.getString("dropped_total")} · late ${a.getString("late_total")}$levels$error", receiving, true, pc)
+            Result(t.name, t.port, "$local$title\n${t.host}:${t.port} · ${a.getString("source_name")}\nToken accepted · ${a.getString("output")}\n${a.optInt("accepted_recent")} packets / 2s · last $age\nReceived ${a.getString("received_total")} · written ${a.getString("written_total")} · dropped ${a.getString("dropped_total")} · late ${a.getString("late_total")}$levels$error", receiving, true, pc, output, !problem)
         } catch (e: Exception) {
             val tls = e is SSLException && e !is SSLPeerUnverifiedException
             val layer = when {

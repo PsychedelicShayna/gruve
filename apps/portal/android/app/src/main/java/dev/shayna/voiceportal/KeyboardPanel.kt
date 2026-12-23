@@ -21,6 +21,7 @@ import org.json.JSONObject
 
 /** Dock beneath the weighted trackpad in an adjustResize activity; the system owns the IME. */
 class KeyboardPanel(context: Context, private val preferences: SharedPreferences) : LinearLayout(context) {
+    var onPanelVisible: (Boolean) -> Unit = {}
     var onTextCommitted: (String) -> Boolean = { false }
     var onKey: (Int, Int) -> Boolean = { _, _ -> false }
     var onBinding: (Slot) -> Unit = { if (it.steps.singleOrNull() == BindingStep.Keyboard) hideKeyboard() }
@@ -108,9 +109,14 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
         }
     }
 
+    private fun setPanelVisible(shown: Boolean) {
+        visibility = if (shown) View.VISIBLE else View.GONE
+        onPanelVisible(shown)
+    }
+
     fun showKeyboard() {
         keyboardVisible = true
-        visibility = View.VISIBLE
+        setPanelVisible(true)
         imeWasShown = false
         editor.showKeyboard()
     }
@@ -119,7 +125,7 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
         keyboardVisible = false
         editor.hideKeyboard()
         imeWasShown = false
-        visibility = View.GONE
+        setPanelVisible(false)
     }
 
     fun toggleKeyboard() {
@@ -127,7 +133,7 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
     }
 
     private fun observeKeyboard(shown: Boolean) {
-        if (imeWasShown && !shown) visibility = View.GONE
+        if (imeWasShown && !shown) setPanelVisible(false)
         imeWasShown = shown
         keyboardVisible = shown
     }

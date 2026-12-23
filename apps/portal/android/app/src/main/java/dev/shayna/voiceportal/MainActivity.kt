@@ -62,6 +62,11 @@ class MainActivity : Activity() {
     private lateinit var setupPrefix: Button
     // AUDIO
     private lateinit var source: Spinner
+    private lateinit var micAction: Button
+    private lateinit var micTitle: TextView
+    private lateinit var micDetail: TextView
+    private lateinit var micDetails: View
+    private lateinit var micIcon: android.widget.ImageView
     private lateinit var toggle: Button
     private lateinit var status: TextView
     private lateinit var sourceTable: LinearLayout
@@ -106,6 +111,7 @@ class MainActivity : Activity() {
     private var lastInputFailure = ""
     private var modifiers = 0
     private var healthBusy = false
+    private var healthGeneration = 0L
     private var checkedAt = 0L
     private var nextHealth = 0L
     private var results = emptyList<Doctor.Result>()
@@ -123,12 +129,11 @@ class MainActivity : Activity() {
         override fun run() {
             if (!visible) return
             render()
-            // While streaming, prove every source's reception on the PC; while
-            // idle, a slow probe of the base port keeps input/clipboard state true.
-            val streaming = StreamService.streamers.isNotEmpty()
-            if (!healthBusy && SystemClock.elapsedRealtime() >= nextHealth && (streaming || checkedAt == 0L)) {
-                doctor(false)
-            }
+            // A receipt probe needs a reference packet from each working stream.
+            val streams = StreamService.streamers
+            val due = if (streams.isEmpty()) checkedAt == 0L
+                else streams.all { it.error != null || it.lastSequence != null }
+            if (due && !healthBusy && SystemClock.elapsedRealtime() >= nextHealth) doctor(false)
             handler.postDelayed(this, 500)
         }
     }
@@ -204,6 +209,11 @@ class MainActivity : Activity() {
         setupNote = findViewById(R.id.setup_note)
         setupPrefix = findViewById(R.id.setup_prefix)
         source = findViewById(R.id.source)
+        micAction = findViewById(R.id.mic_action)
+        micTitle = findViewById(R.id.mic_title)
+        micDetail = findViewById(R.id.mic_detail)
+        micDetails = findViewById(R.id.mic_details)
+        micIcon = findViewById(R.id.mic_icon)
         toggle = findViewById(R.id.toggle)
         status = findViewById(R.id.status)
         sourceTable = findViewById(R.id.source_table)
@@ -226,7 +236,10 @@ class MainActivity : Activity() {
         speedLabel = findViewById(R.id.speed_label)
         sensitivity = findViewById(R.id.sensitivity)
         padButtons = findViewById(R.id.pad_buttons)
+        val micBar = findViewById<View>(R.id.mic_bar)
         keyboardPanel = KeyboardPanel(this, prefs).apply {
+            // Exchange both bars before layout, keeping controls clear of ongoing pad gestures.
+            onPanelVisible = { shown -> micBar.visibility = if (shown) View.GONE else View.VISIBLE }
             id = R.id.keyboard_panel
             visibility = View.GONE
             onTextCommitted = { sendKeyboardText(it) }
@@ -281,12 +294,26 @@ class MainActivity : Activity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        toggle.setOnClickListener {
-            if (StreamService.streamers.isEmpty()) {
+        micDetails.setOnClickListener {
+            if (editing) setEditing(false)
+            showScreen(Screen.AUDIO)
+        }
+        val toggleMic = View.OnClickListener {
+            // A service transition may have happened since the last half-second tick.
+            if (micAction.isActivated != StreamService.streamers.isNotEmpty()) {
+                render()
+            } else if (StreamService.streamers.isNotEmpty()) {
+                stop()
+            } else if (!audioConfigured()) {
+                if (editing) setEditing(false)
+                showScreen(Screen.SETUP)
+            } else {
                 prefs.edit().putBoolean(StreamService.PREF_VOICE_ENABLED, true).apply()
                 start()
-            } else stop()
+            }
         }
+        micAction.setOnClickListener(toggleMic)
+        toggle.setOnClickListener(toggleMic)
         findViewById<Button>(R.id.health).setOnClickListener { doctor(true) }
         findViewById<Button>(R.id.details).setOnClickListener { showHealth() }
         vizToggle.setOnClickListener {
@@ -355,7 +382,11 @@ class MainActivity : Activity() {
         super.onResume()
         visible = true
         getSystemService(ClipboardManager::class.java).addPrimaryClipChangedListener(clipboardListener)
-        nextHealth = 0 // prove the PC (and its input/clipboard flags) right away
+        if (StreamService.streamers.isEmpty()) {
+            healthGeneration++
+            results = emptyList(); checkedAt = 0
+        }
+        nextHealth = 0
         handler.post(tick)
         connectInput()
         autoStartVoice()
@@ -409,7 +440,7 @@ class MainActivity : Activity() {
         if (next != Screen.INPUT) stopRepeat()
         if (next != Screen.INPUT) keyboardPanel.hideKeyboard()
         if (next == Screen.SETUP) fillSetupFields()
-        if (next == Screen.CLIPBOARD) refreshClipboardState()
+        if (next == Screen.CLIPBOARD) refreshClipboardState() else clipText = null
         applyImmersive()
         render()
     }
@@ -476,13 +507,15 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------- audio
 
-    private fun autoStartVoice(requestPermission: Boolean = false) {
-        if (!prefs.getBoolean(StreamService.PREF_VOICE_ENABLED, true) || StreamService.streamers.isNotEmpty()) return
+    private fun audioConfigured(): Boolean {
         val portNum = prefs.getInt("port", 47225)
-        val choice = prefs.getInt("source_choice", 0).coerceIn(0, Streamer.SOURCES.size)
-        val span = if (choice == 0) Streamer.SOURCES.size - 1 else 0
-        if (savedHost().isBlank() || portNum !in 1..65535 || portNum + span > 65535 ||
-            savedPin() == null || prefs.getString("token", "").orEmpty().toByteArray(Charsets.UTF_8).size !in 1..32) return
+        val span = if (source.selectedItemPosition == 0) Streamer.SOURCES.size - 1 else 0
+        return savedHost().isNotBlank() && portNum in 1..65535 - span && savedPin() != null &&
+            prefs.getString("token", "").orEmpty().toByteArray(Charsets.UTF_8).size in 1..32
+    }
+
+    private fun autoStartVoice(requestPermission: Boolean = false) {
+        if (!prefs.getBoolean(StreamService.PREF_VOICE_ENABLED, true) || StreamService.streamers.isNotEmpty() || !audioConfigured()) return
         if (!requestPermission && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         start(requestPermission, automatic = true)
     }
@@ -524,6 +557,7 @@ class MainActivity : Activity() {
             .putExtra(StreamService.EXTRA_TOKEN, t)
             .putExtra(StreamService.EXTRA_PIN, pin)
             .putExtra(StreamService.EXTRA_SOURCE, source.selectedItemPosition - 1) // -1 = StreamService.SOURCE_ALL
+        healthGeneration++
         results = emptyList(); checkedAt = 0; nextHealth = 0
         startForegroundService(intent)
         render()
@@ -532,6 +566,7 @@ class MainActivity : Activity() {
     private fun stop() {
         prefs.edit().putBoolean(StreamService.PREF_VOICE_ENABLED, false).apply()
         startService(Intent(this, StreamService::class.java).setAction(StreamService.ACTION_STOP))
+        healthGeneration++
         results = emptyList(); checkedAt = 0
         render()
     }
@@ -567,7 +602,9 @@ class MainActivity : Activity() {
         }
         healthBusy = true
         nextHealth = SystemClock.elapsedRealtime() + 5000
+        val generation = healthGeneration
         val captured = StreamService.streamers
+        val startedAt = SystemClock.elapsedRealtime()
         Thread({
             val pool = Executors.newFixedThreadPool(targets.size.coerceIn(1, 5))
             val answer = try {
@@ -575,10 +612,12 @@ class MainActivity : Activity() {
             } finally { pool.shutdown() }
             handler.post {
                 healthBusy = false
-                if (captured === StreamService.streamers || captured.isEmpty()) {
-                    results = answer
-                    checkedAt = SystemClock.elapsedRealtime()
+                if (generation != healthGeneration || captured !== StreamService.streamers) {
+                    nextHealth = 0
+                    return@post
                 }
+                results = answer
+                checkedAt = startedAt
                 if (visible) { render(); if (show) showHealth() }
             }
         }, "voiceportal-doctor").start()
@@ -586,11 +625,14 @@ class MainActivity : Activity() {
 
     private fun showHealth() {
         val body = TextView(this).apply {
-            text = if (results.isEmpty()) "No result yet. Tap Check PC health." else results.joinToString("\n\n") { "${it.name} · port ${it.port}\n${it.detail}" }
+            val age = SystemClock.elapsedRealtime() - checkedAt
+            text = if (results.isEmpty()) "No result yet. Tap Check PC health."
+                else if (age > HEALTH_FRESH_MS) "PC check expired. Tap Check PC health to refresh."
+                else results.joinToString("\n\n") { "${it.name} · port ${it.port}\n${it.detail}" }
             textSize = 12f; setTextColor(Color.LTGRAY); setTextIsSelectable(true); setPadding(dp(12), 0, dp(12), 0)
         }
         AlertDialog.Builder(this)
-            .setTitle("PC health")
+            .setTitle("PC health snapshot")
             .setView(ScrollView(this).apply { addView(body) })
             .setPositiveButton("Close", null).show()
     }
@@ -604,7 +646,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------- clipboard
 
     private fun refreshClipboardState() {
-        clipText = if (hasWindowFocus()) ClipboardActions.readClipboard(this) else null
+        clipText = if (screen == Screen.CLIPBOARD && hasWindowFocus()) ClipboardActions.readClipboard(this) else null
         renderClipboard()
     }
 
@@ -666,6 +708,7 @@ class MainActivity : Activity() {
             if (!streaming) { putString("host", h); putInt("port", p); putString("token", t); putString("server_pin", pin) }
             putString("input_host", ih); putInt("input_port", ip); putString("input_token", it2)
         }.apply()
+        healthGeneration++
         results = emptyList(); checkedAt = 0; nextHealth = 0
         disconnectInput()
         connectInput()
@@ -1148,7 +1191,7 @@ class MainActivity : Activity() {
         setupNote.text = if (streaming) getString(R.string.setup_note_streaming) else ""
 
         renderStatus()
-        renderSources()
+        if (screen == Screen.AUDIO) renderSources()
         renderVisualizer()
         renderClipboard()
         renderInput()
@@ -1156,17 +1199,32 @@ class MainActivity : Activity() {
 
     private fun renderStatus() {
         val capture = StreamService.streamers
-        val failures = capture.filter { it.error != null }.joinToString { it.name }
-        val age = if (checkedAt == 0L) "not checked" else "checked ${(SystemClock.elapsedRealtime() - checkedAt) / 1000}s ago"
-        status.text = when {
-            capture.isEmpty() -> "Idle · PC ${if (baseHealth()?.reachable == true) "reachable" else "not proved"} · $age"
-            failures.isNotEmpty() -> "Phone capture failed: $failures · $age"
-            results.isEmpty() -> "Sending ${capture.size} source(s) · PC not proved · $age"
-            else -> "PC: receiving ${results.count { it.receiving }}/${results.size} · $age"
+        val age = checkedAt.takeIf { it != 0L }?.let { SystemClock.elapsedRealtime() - it }
+        val state = micStatus(
+            capture.isNotEmpty() || audioConfigured(), capture.size, capture.count { it.error != null },
+            capture.count { it.lastSequence != null }, age, results.map { it.output },
+        )
+        val action = when (state) {
+            MicStatus.SETUP -> "Set up"
+            MicStatus.OFF -> "Start mic"
+            else -> "Stop mic"
         }
-        if (checkedAt != 0L && SystemClock.elapsedRealtime() - checkedAt > 10000 && capture.isNotEmpty()) {
-            status.text = "PC evidence stale · $age"
+        val color = when (state) {
+            MicStatus.LIVE -> R.color.accent
+            MicStatus.FAILED, MicStatus.PARTIAL -> R.color.danger
+            MicStatus.OFF, MicStatus.SETUP, MicStatus.STARTING, MicStatus.CHECKING -> R.color.text
+            else -> R.color.warn
         }
+        micIcon.setColorFilter(getColor(color))
+        micTitle.setTextColor(getColor(color))
+        micTitle.text = state.title
+        micDetail.text = state.detail
+        micDetails.contentDescription = "${state.title}. ${state.detail}. Open audio settings"
+        if (micAction.text != action) micAction.text = action
+        micAction.isActivated = capture.isNotEmpty()
+        if (state == MicStatus.SETUP) toggle.text = action
+        val idle = if (state == MicStatus.OFF) idleHealth(age, baseHealth()?.audioHealthy) else state.detail
+        status.text = "${state.title} · $idle" + (age?.let { " · checked ${it / 1000}s ago" } ?: "")
     }
 
     /** One line per capture source: phone source → port → PC source name → state. */
@@ -1198,7 +1256,9 @@ class MainActivity : Activity() {
             when {
                 s.error != null -> line("✕ ${s.name}  → :${s.port}  → $pcName — ${s.error}", getColor(R.color.danger))
                 result == null -> line("… ${s.name}  → :${s.port}  → $pcName · peak ${s.peakLevel.get() * 100 / 32767}%", getColor(R.color.text))
-                result.receiving -> line("● ${s.name}  → :${s.port}  → $pcName · peak ${s.peakLevel.get() * 100 / 32767}% · PC receiving", getColor(R.color.accent))
+                SystemClock.elapsedRealtime() - checkedAt > HEALTH_FRESH_MS -> line("${s.name} · PC check expired", getColor(R.color.warn))
+                result.receiving -> line("● ${s.name}  → :${s.port}  → $pcName · peak ${s.peakLevel.get() * 100 / 32767}% · ${result.detail.lineSequence().first()}",
+                    getColor(if (result.output == PcOutput.FLOWING) R.color.accent else R.color.warn))
                 else -> {
                     // Full text lives in Health details; one short phrase here.
                     val why = if (!result.reachable) "PC port not listening/unreachable" else result.detail.lineSequence().first()

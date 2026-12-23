@@ -25,7 +25,7 @@ installs it.
 `install.sh` provisions a private TLS identity and prints its **public server
 pin**, never its private key or the generated authentication token. The token
 is in the owner-only `~/.config/voiceportald/config`; provision it privately.
-Copy the locally verified public pin into the phone's chosen VPN profile.
+Enter the locally verified public pin in **Setup** on the phone.
 There is no network trust-on-first-use or plaintext fallback. Existing
 pre-0.5 installations require the coordinated upgrade described below;
 the installer rejects a legacy config before replacing its binary. Check with:
@@ -135,21 +135,26 @@ export ANDROID_HOME=~/Android/Sdk JAVA_HOME=/usr/lib/jvm/java-17-openjdk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Open **Setup** from the bottom-middle controls. Configure the **ZeroTier** and/or
-**Tailscale** PC addresses, explicit input addresses and verified server pins,
-then choose the active profile. Empty profiles fail closed: old LAN addresses
-are not migrated as defaults, and input never falls back to the audio address.
-Both VPN routes can use the same server identity. Ports and authentication
-tokens belong to the same workstation; use a distinct token for input.
-Also set capture preset and paste method. **Start** and **Stop** affect audio
-only. Capture remains a foreground service with a Wi-Fi performance lock
-and continues with the screen off.
+Open **Setup** from the menu and enter the PC address, audio port, token
+and verified server pin. For remote input, also configure its address, port
+and separate input token. Capture uses a foreground service with a Wi-Fi
+performance lock and continues with the screen off.
 
-### Phone app layout (0.5.1)
+### Phone controls
 
-The app is one OLED-black scrolling page in four titled, outlined panels:
+The microphone bar below the trackpad starts and stops audio in one tap.
+Tap its status to choose a source or inspect the PC connection. The bar
+leaves room for keyboard shortcuts while the keyboard is open.
 
-- **AUDIO** — the primary *Start/Stop streaming* control, PC health status and
+**Sending audio** describes the phone. **PC receiving** means the daemon
+matched this phone's packets. **No app listening** means the PC has no
+active consumer. **PC audio flowing** requires fresh packet evidence for
+every stream and new output writes for at least one source. It does not
+confirm recording by any particular application.
+
+The app has four main screens.
+
+- **AUDIO** — the *Start/Stop streaming* control, PC health status and
   details, the capture-source selector with a per-source line showing
   `source → port → PC node` plus peak level and reception, and the
   visualizer: a scrolling spectrogram (time right, log frequency up, colour =
@@ -167,8 +172,7 @@ The app is one OLED-black scrolling page in four titled, outlined panels:
   Input is live whenever its pinned-TLS session is connected: there is no Arm
   button or expiring grant. A finger that starts on the trackpad owns the gesture:
   dragging never scrolls the page or activates a button entered later.
-- **SETUP** — audio/clipboard endpoint, trackpad sensitivity and the separate
-  input endpoint fields.
+- **SETUP** — audio and clipboard endpoint, server pin and separate input settings.
 
 Presets are **MIC**, **VOICE_COMMUNICATION**, **CAMCORDER**,
 **VOICE_RECOGNITION** and **UNPROCESSED**. They request Android capture policies;
