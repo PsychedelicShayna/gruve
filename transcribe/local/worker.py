@@ -19,7 +19,7 @@ from ...core.paths import command_line
 from ...core.process import installed
 
 NEMOTRON = "nemotron-streaming-en-0.6b"
-BINARY = installed("gruve-asr", "gruve-asr")  # Not the old bnuuy-asr: that one exits at the first pause.
+BINARY = installed("gruve-asr", "gruve-asr")  # Not the old bnuuy-asr: that one exits at each first pause.
 LOAD_TIMEOUT = 120
 BEGIN_TIMEOUT = 5
 
@@ -142,7 +142,7 @@ class LocalProvider:
             "command": "prepare", "path": str(raw), "spans": spans, "pauses": pauses,
             "each": self.each, "report": self.on_segment is not None}
         self.started = True
-        # A dead worker is reported when the recording is transcribed.
+        # A dead worker is replaced when the recording is transcribed.
         with contextlib.suppress(OSError):
             self.worker.stdin.write((json.dumps(request, ensure_ascii=False) + "\n").encode())
 
@@ -162,6 +162,9 @@ class LocalProvider:
 
     def transcribe_recording(self, path: Path, timeout: float, key: str | None,
                              cleanup: contextlib.ExitStack, language: str) -> str:
+        if self.PREPARES and self.started and self.worker.poll() is not None:
+            # It died during a head start, which must not cost the text.
+            self.preflight()
         self.wait_ready()
         if self.model == NEMOTRON:
             return self._exchange("finish", timeout, command="finish")

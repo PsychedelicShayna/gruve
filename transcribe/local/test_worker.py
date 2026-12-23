@@ -204,7 +204,25 @@ class LocalTests(unittest.TestCase):
         provider.preflight()
         provider.read_segments()
 
-    def test_worker_death_during_a_head_start_is_reported_at_the_end(self):
+    def test_worker_death_during_a_head_start_does_not_cost_the_text(self):
+        self.install('''
+            print('{"state":"ready"}', flush=True)
+            for line in sys.stdin:
+                if json.loads(line)['command'] == 'prepare':
+                    sys.exit(1)
+                print('{"state":"done","text":"words"}', flush=True)
+        ''')
+        with wave.open(str(self.wav), "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", ""))
+        provider = self.provider("whisper-base")
+        worker = provider.worker
+        provider.prepare(self.raw, [(0, 5)], [])
+        worker.wait(timeout=2)
+        provider.prepare(self.raw, None, [])
+        self.assertEqual(self.transcribe(provider), "words")
+        self.assertIsNot(provider.worker, worker)
+
+    def test_a_worker_that_always_dies_is_reported_at_the_end(self):
         self.install("sys.exit(1)")
         provider = self.provider("whisper-base")
         provider.on_segment = self.fail
