@@ -156,7 +156,7 @@ impl Speaker {
         let ends = samples.is_empty();
         match engine.round {
             Some(round) if ends => self.ears.end(round),
-            Some(round) => self.ears.send(round, Sound::Samples(samples)),
+            Some(round) => self.ears.send(round, Sound::Samples(samples.into())),
             None => {}
         }
         if ends {

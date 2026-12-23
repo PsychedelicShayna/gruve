@@ -168,7 +168,7 @@ type Held = Option<(String, String, Hand)>;
 /// Runs until the viewport goes away. Listening never waits for sending, so that it can be heard while it is behind.
 async fn talk(app: &App, socket: WebSocket, held: &mut Held, ear: &Arc<Ear>) {
     let (mut sink, mut stream) = socket.split();
-    let (problems, mut trouble) = mpsc::unbounded_channel::<Arc<str>>();
+    let (problems, mut trouble) = mpsc::channel::<Arc<str>>(100);
     let send = async {
         let (mut next, mut changes) = app.hub.watch();
         if let Some(voice) = &app.voice {
@@ -207,20 +207,25 @@ async fn talk(app: &App, socket: WebSocket, held: &mut Held, ear: &Arc<Ear>) {
             if let Message::Text(text) = message
                 && let Err(problem) = handle(app, &text, held, ear)
             {
-                let _ = problems.send(json!({"type": "problem", "text": problem}).to_string().into());
+                let problem = json!({"type": "problem", "text": problem}).to_string();
+                if problems.try_send(problem.into()).is_err() {
+                    return;
+                }
             }
         }
     };
     tokio::select! {
         () = send => {},
         () = hear => {},
+        // It takes nothing any more. If there still is a page, it connects again and starts afresh.
+        () = ear.overrun() => {},
     }
 }
 
 /// Samples travel as they are, everything else as JSON.
 fn sound_message(sound: Sound) -> Message {
     let voice = match sound {
-        Sound::Samples(samples) => return Message::Binary(samples.into()),
+        Sound::Samples(samples) => return Message::Binary(samples),
         Sound::Begins(Sentence { line, from, to, .. }) => {
             json!({"type": "voice", "is": "begins", "line": line, "from": from, "to": to})
         }

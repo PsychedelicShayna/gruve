@@ -28,7 +28,7 @@ The canvas then says what the assistant writes, sentence by sentence. It sounds 
 
 **Out.** `--voice` takes any program that follows a small protocol ([`voice/`](src/voice/mod.rs)): it reads a sentence per line and answers with samples, and never plays anything itself. The canvas runs its own copy and leaves GRUVE's running speech services alone. `phonon` stands for `bnuuy-phonon` with its model in `~/.local/share/bnuuy-tts`. A script that starts an engine has to `exec` it. Kokoro does not mark the end of a sentence in its output and needs an adapter first.
 
-**In.** The canvas does not listen to a microphone. Dictate into the page with any program: words that arrive all at once and end in a space, as GRUVE's dictation writes them, are sent after a short pause without a key press. A line burns down meanwhile, and any change or key stops it. A program can also send words directly, with `POST /say {"text": "…"}`.
+**In.** The canvas does not listen to a microphone. Dictate into the page with any program: words that arrive all at once and end in a space, as GRUVE's dictation writes them, are sent after a short pause without a key press. A line burns down meanwhile, and any change or key stops it. Typed words wait for `Enter`, and so do corrections. A program that types instead of pasting cannot be told from quick fingers in a word of up to three letters, so that waits, too. A program can also send words directly, with `POST /say {"text": "…"}`.
 
 ## Design
 
