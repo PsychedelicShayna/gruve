@@ -126,7 +126,7 @@ async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
     actor.receive().await;
     actor.finish(&prompt).await;
 
-    hub.gesture("s", "a", modules::Gesture::Move([300.0, 0.0]), false).unwrap();
+    hub.gesture(&crate::hub::Hand::default(), "s", "a", modules::Gesture::Move([300.0, 0.0]), false).unwrap();
     let pointed = ["a", "gone"].map(|id| Pointed { surface: "s".into(), id: id.into(), part: None }).into();
     assistant.say(Utterance { text: "make this one red".into(), pointed, view: None });
     assert_eq!(

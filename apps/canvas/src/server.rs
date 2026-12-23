@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::assistant::{self, Assistant, Utterance};
-use crate::hub::Hub;
+use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
 use crate::voice::{Ear, Sentence, Sound, Voice};
 
@@ -151,13 +151,16 @@ async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respons
 async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     let mut held = None;
     talk(&app, socket, &mut held).await;
-    if let Some((surface, id)) = held {
-        app.hub.let_go(&surface, &id);
+    if let Some((_, _, hand)) = held {
+        app.hub.let_go(&hand);
     }
 }
 
-/// Runs until the viewport goes away. `held` is the surface and thing its pointer still drags.
-async fn talk(app: &App, mut socket: WebSocket, held: &mut Option<(String, String)>) {
+/// What the pointer of a viewport still drags: the surface, the thing, and the hand that has it.
+type Held = Option<(String, String, Hand)>;
+
+/// Runs until the viewport goes away.
+async fn talk(app: &App, mut socket: WebSocket, held: &mut Held) {
     let (mut next, mut changes) = app.hub.watch();
     let ear = Arc::new(Ear::default());
     if let Some(voice) = &app.voice {
@@ -210,7 +213,7 @@ fn sound_message(sound: Sound) -> Message {
     Message::Text(voice.to_string().into())
 }
 
-fn handle(app: &App, text: &str, held: &mut Option<(String, String)>, ear: &Arc<Ear>) -> Result<(), String> {
+fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>) -> Result<(), String> {
     let assistant = || app.assistant.as_ref().ok_or(NO_ASSISTANT);
     let message = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if let Some(voice) = &app.voice {
@@ -228,8 +231,11 @@ fn handle(app: &App, text: &str, held: &mut Option<(String, String)>, ear: &Arc<
         },
         FromViewport::Stop => assistant()?.stop(),
         FromViewport::Move { surface, id, to, live } => {
-            app.hub.gesture(&surface, &id, Gesture::Move(to), live)?;
-            *held = live.then_some((surface, id));
+            let same = held.take_if(|(on, what, _)| *on == surface && *what == id);
+            let hand = same.map(|(.., hand)| hand).unwrap_or_default();
+            // Also if this step is refused, the hand may still have something in it.
+            *held = live.then(|| (surface.clone(), id.clone(), hand.clone()));
+            app.hub.gesture(&hand, &surface, &id, Gesture::Move(to), live)?;
         }
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,
         FromViewport::Redo => app.hub.step(false).then_some(()).ok_or("Nothing to redo.")?,
