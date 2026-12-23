@@ -51,8 +51,12 @@ class AgentTests(unittest.TestCase):
             acp.chosen_agent()
 
     def test_an_agent_that_ends_fails_open_and_later_calls(self):
-        ends = [sys.executable, '-c', 'input()']  # Reads one request and ends without an answer.
-        connection = acp.Agent(ends, '.')
+        for script in ('read request', 'sleep 4 & read request'):  # The second leaves a program that holds its output.
+            with self.subTest(script), patch.object(acp, 'DRAIN_TIME', .2):
+                self.fails_open_and_later_calls(['sh', '-c', script])
+
+    def fails_open_and_later_calls(self, argv):
+        connection = acp.Agent(argv, '.')
         self.addCleanup(connection.proc.stdout.close)
         self.addCleanup(connection.close)
         failures = []
@@ -66,7 +70,7 @@ class AgentTests(unittest.TestCase):
 
         calling = threading.Thread(target=call, daemon=True)
         calling.start()
-        calling.join(10)
+        calling.join(3)
         self.assertEqual(failures, ['initialize: the agent has ended', 'the agent has ended'])
 
     def test_a_fallback_route_that_never_gets_ready_is_ended(self):

@@ -28,6 +28,10 @@ def chosen_agent() -> tuple[list[str], str]:
     return argv, str(Path(settings.get("cwd", "~")).expanduser())
 
 
+# How long output may still arrive after the agent has ended. A program it left behind can hold the pipe open for ever.
+DRAIN_TIME = 2
+
+
 class Agent:
     def __init__(self, argv: list[str], cwd: str) -> None:
         self.proc = subprocess.Popen(
@@ -51,6 +55,7 @@ class Agent:
         self.agent_chunks: queue.Queue[str | None] = queue.Queue()
         self.reader = threading.Thread(target=self._read_loop, daemon=True)
         self.reader.start()
+        threading.Thread(target=self._watch, daemon=True).start()
 
     def _write(self, msg: dict[str, Any]) -> None:
         self.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
@@ -83,12 +88,20 @@ class Agent:
         except OSError:
             pass  # It no longer reads what we answer.
         finally:
-            with self.pending_lock:
-                self.ended = True
-                waiting, self.pending = self.pending, {}
-            for q in waiting.values():
-                q.put({"error": {"message": "the agent has ended"}})
-            self.agent_chunks.put(None)
+            self._end()
+
+    def _watch(self) -> None:
+        self.proc.wait()
+        self.reader.join(DRAIN_TIME)
+        self._end()
+
+    def _end(self) -> None:
+        with self.pending_lock:
+            self.ended = True
+            waiting, self.pending = self.pending, {}
+        for q in waiting.values():
+            q.put({"error": {"message": "the agent has ended"}})
+        self.agent_chunks.put(None)
 
     def _read_messages(self) -> None:
         for line in self.stdout:
