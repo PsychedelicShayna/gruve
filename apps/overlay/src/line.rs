@@ -267,14 +267,18 @@ impl Piece {
         let is_speech = prob >= SPEECH_PROBABILITY;
         if is_speech && self.has_faded(now) {
             // It began as a noise, but goes on as speech.
+        if self.ended == Some(RESTORED) {
+            self.ended = None;
+        }
+        if self.ended.is_some() {
+            return;
+        }
+
             self.fades_at = None;
             self.grown = FIRST_LETTERS;
             self.growing_since = None;
         }
 
-        if self.ended == Some(RESTORED) {
-            self.ended = None;
-        }
         self.grown = self.grown_at(now);
         self.growing_since = is_speech.then_some(now);
     }
