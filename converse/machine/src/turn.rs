@@ -85,6 +85,11 @@ impl Turn {
         self.prompts.iter().any(Prompted::is_awaited)
     }
 
+    pub(crate) fn owes_a_report(&self) -> bool {
+        let mut prompts = self.prompts.iter();
+        prompts.any(|prompted| prompted.accepted && prompted.needs_a_report())
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         matches!(self.agent, AgentState::Asked | AgentState::Running)
     }
@@ -144,6 +149,10 @@ impl Machine {
     }
 
     fn withdraw_reminder(&mut self) {
+        // The assistant already has it. Its turn still comes, but nobody waits for that.
+        for prompted in self.turn.prompts.iter_mut().filter(|it| it.order.is_none()) {
+            prompted.news.retain(|news| *news != News::Unreported);
+        }
         self.turn.withdraw_news(|news| *news == News::Unreported);
         let is_pointless = |prompted: &Prompted| !prompted.accepted && !prompted.is_still_needed();
         let prompts = std::mem::take(&mut self.turn.prompts);
@@ -247,7 +256,9 @@ impl Machine {
                 order.is_receipt_played = first.is_receipt_played;
             }
             // A report about the order before may have closed the run in the meantime.
-            self.open_run();
+            if first.is_still_needed() {
+                self.open_run();
+            }
         }
 
         self.start_timer(Timer::Silent, self.limits.silent);
@@ -377,6 +388,7 @@ impl Machine {
     /// arrived, and an answer to it that still comes would be about the stop.
     fn give_up_turn(&mut self) {
         let prompts = self.leave_turn(|_| true);
+        let is_missed = prompts.is_empty() || prompts.iter().any(Prompted::is_still_needed);
         self.act(Effect::StopAgent);
         let (accepted, unconfirmed): (Vec<_>, _) =
             prompts.into_iter().partition(|prompted| prompted.accepted);
@@ -385,7 +397,9 @@ impl Machine {
             is_kept |= !prompted.is_given_up;
             self.leave_unconfirmed(prompted);
         }
-        self.complain_not_sent(Problem::Timeout, is_kept);
+        if is_missed {
+            self.complain_not_sent(Problem::Timeout, is_kept);
+        }
     }
 
     /// Ends the turn at once, and returns the prompts that end with it.
@@ -416,14 +430,9 @@ impl Machine {
         }
     }
 
-    fn needs_a_report(&self, prompted: &Prompted) -> bool {
-        let is_pointless = prompted.is_reminder() && self.turn.unreported.is_empty();
-        !prompted.is_answered && prompted.heard_failure.is_none() && !is_pointless
-    }
-
     /// Whether the person knows where things stand, or will learn it without another reminder.
     fn is_settled(&self, over: &[Prompted]) -> bool {
-        !over.iter().any(|prompted| self.needs_a_report(prompted)) || self.turn.news_is_due
+        !over.iter().any(Prompted::needs_a_report) || self.turn.news_is_due
     }
 
     /// One reminder is about everything, so there is never a second beside it.
@@ -445,7 +454,7 @@ impl Machine {
             self.row("T16");
         } else if !was_reminded {
             self.row("T17");
-            let unanswered = over.iter().filter(|prompted| self.needs_a_report(prompted));
+            let unanswered = over.iter().filter(|prompted| prompted.needs_a_report());
             let unanswered: Vec<_> = unanswered.map(|prompted| prompted.prompt).collect();
             self.turn.unreported.extend(unanswered);
             self.tell_unreported();

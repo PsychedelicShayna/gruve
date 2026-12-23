@@ -46,13 +46,19 @@ impl Prompted {
         self.order.is_none() && self.news.contains(&News::Unreported)
     }
 
-    /// News can be over before it arrives. Then nothing is left that could be sent again.
+    /// News can be over before its turn. Then nobody waits for that, and nothing is left that
+    /// could be sent again.
     pub(crate) fn is_still_needed(&self) -> bool {
         self.order.is_some() || !self.news.is_empty()
     }
 
+    /// Nobody has told the person where things stand with it.
+    pub(crate) fn needs_a_report(&self) -> bool {
+        !self.is_answered && self.heard_failure.is_none() && self.is_still_needed()
+    }
+
     pub(crate) fn is_awaited(&self) -> bool {
-        !self.is_given_up && !self.is_done
+        !self.is_given_up && !self.is_done && self.is_still_needed()
     }
 }
 
@@ -387,11 +393,6 @@ impl Machine {
     /// was given up is kept already.
     pub(crate) fn fail_prompts(&mut self, mut failed: Vec<Prompted>, problem: Problem) -> bool {
         failed.retain(|prompted| !prompted.is_done);
-        for prompted in &mut failed {
-            if self.turn.unreported.is_empty() {
-                prompted.news.retain(|news| *news != News::Unreported);
-            }
-        }
         failed.retain(Prompted::is_still_needed);
         let is_anything_kept = failed.iter().any(|prompted| !prompted.is_given_up);
         for prompted in failed {

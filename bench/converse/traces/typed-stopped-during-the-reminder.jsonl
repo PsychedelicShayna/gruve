@@ -6,8 +6,8 @@
 {"at":2400,"event":{"type":"turn.started"},"rows":["T5"],"effects":[{"effect":"clear","timer":{"first":1}},{"effect":"set","timer":"silent","clock":"mono","after_ms":90000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000}]}
 {"at":2700,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["U25","T17"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"utt.rest","utt":1,"rest":"done"},{"effect":"prompt","prompt":2,"body":{"news":["unreported"]}},{"effect":"set","timer":{"accept":2},"clock":"mono","after_ms":5000}]}
 {"at":2750,"event":{"type":"prompt.accepted","prompt":2},"rows":["T4"],"effects":[{"effect":"clear","timer":{"accept":2}},{"effect":"set","timer":{"first":2},"clock":"mono","after_ms":20000}]}
-{"at":2770,"event":{"type":"prompt.done","prompt":1,"error":null,"aborted":true},"rows":[],"effects":[]}
-{"at":2820,"event":{"type":"turn.started"},"rows":["T5"],"effects":[{"effect":"clear","timer":{"first":2}},{"effect":"set","timer":"silent","clock":"mono","after_ms":90000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000}]}
-{"at":3120,"event":{"type":"turn.ended","text":"","error":null},"rows":["T16","close.silent"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"run.open","open":false},{"effect":"clear","timer":"tick"}]}
+{"at":2770,"event":{"type":"prompt.done","prompt":1,"error":null,"aborted":true},"rows":["close.silent"],"effects":[{"effect":"emit","type":"run.open","open":false},{"effect":"clear","timer":"tick"}]}
+{"at":2820,"event":{"type":"turn.started"},"rows":["T5"],"effects":[{"effect":"clear","timer":{"first":2}},{"effect":"set","timer":"silent","clock":"mono","after_ms":90000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000},{"effect":"clear","timer":"tick"}]}
+{"at":3120,"event":{"type":"turn.ended","text":"","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"}]}
 {"at":3120,"event":{"type":"prompt.done","prompt":2,"error":null,"aborted":false},"rows":[],"effects":[]}
 {"until":90000}

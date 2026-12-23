@@ -64,7 +64,8 @@ impl Machine {
         self.held.is_some()
             || self.utterances.any_open()
             || !self.turn.unsent_news.is_empty()
-            || matches!(self.turn.agent, AgentState::Asked | AgentState::Running)
+            || self.turn.agent == AgentState::Running
+            || self.turn.owes_a_report()
             || self.turn.is_awaiting_a_prompt()
     }
 
