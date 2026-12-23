@@ -1,0 +1,253 @@
+//! Pausing and resuming, with stand-ins for players on a bus of their own.
+
+mod private_session;
+mod stand_in;
+
+use std::thread;
+use std::time::Duration;
+
+use private_session::{Program, Running, Session, wait_for};
+use stand_in::{Manners, Player};
+
+/// Long enough for anything that is going to happen at once.
+const A_WHILE: Duration = Duration::from_millis(300);
+/// How long a player may take to answer, and a little more.
+const PATIENCE: Duration = Duration::from_millis(1200);
+
+struct Scene {
+    media: Program,
+    _bus: Running,
+    session: Session,
+}
+
+impl Scene {
+    fn new() -> Scene {
+        let session = Session::new();
+        let bus = session.start_bus();
+        let media = session.start_media();
+        Scene {
+            media,
+            _bus: bus,
+            session,
+        }
+    }
+
+    fn player(&self, name: &str, state: &'static str, manners: Manners) -> Player {
+        Player::start(&self.session.bus_address(), name, state, manners)
+    }
+
+    fn good_player(&self, name: &str) -> Player {
+        self.player(name, "Playing", Manners::default())
+    }
+}
+
+fn wait_for_state(player: &Player, state: &str) {
+    wait_for(state, || player.state() == state);
+}
+
+#[test]
+fn only_what_was_playing_is_paused_and_goes_on() {
+    let scene = Scene::new();
+    let playing = scene.good_player("one");
+    let paused = scene.player("two", "Paused", Manners::default());
+    let stopped = scene.player("three", "Stopped", Manners::default());
+
+    scene.media.tell("pause");
+    wait_for_state(&playing, "Paused");
+    scene.media.tell("resume");
+    wait_for_state(&playing, "Playing");
+
+    thread::sleep(A_WHILE);
+    assert_eq!(playing.calls(), ["Pause", "Play"]);
+    assert!(paused.calls().is_empty());
+    assert!(stopped.calls().is_empty());
+}
+
+#[test]
+fn a_player_that_hangs_refuses_or_quits_holds_up_nobody() {
+    let scene = Scene::new();
+    let hangs = Manners {
+        hangs: true,
+        ..Manners::default()
+    };
+    let refuses = Manners {
+        refuses: true,
+        ..Manners::default()
+    };
+    let _hanging = scene.player("a-hanging", "Playing", hangs);
+    let refusing = scene.player("b-refusing", "Playing", refuses);
+    let quitting = scene.good_player("c-quitting");
+    let good = scene.good_player("d-good");
+
+    let start = std::time::Instant::now();
+    scene.media.tell("pause");
+    wait_for_state(&good, "Paused");
+    wait_for_state(&quitting, "Paused");
+    drop(quitting);
+    scene.media.tell("resume");
+    wait_for_state(&good, "Playing");
+    // The one that hangs may take a second to answer. Nobody waited for that.
+    assert!(start.elapsed() < Duration::from_millis(900));
+
+    thread::sleep(PATIENCE);
+    assert_eq!(refusing.calls(), ["Pause"]);
+    scene.media.tell("pause");
+    wait_for_state(&good, "Paused");
+}
+
+#[test]
+fn a_player_that_the_person_has_touched_is_left_alone() {
+    let scene = Scene::new();
+    let untouched = scene.good_player("untouched");
+    let touched = scene.good_player("touched");
+    let stopped = scene.good_player("stopped");
+
+    scene.media.tell("pause");
+    for player in [&untouched, &touched, &stopped] {
+        wait_for_state(player, "Paused");
+    }
+    thread::sleep(A_WHILE);
+    // It ends as GRUVE left it, but the person has decided so.
+    touched.touch("Playing");
+    touched.touch("Paused");
+    stopped.touch("Stopped");
+    thread::sleep(A_WHILE);
+
+    scene.media.tell("resume");
+    wait_for_state(&untouched, "Playing");
+    thread::sleep(A_WHILE);
+    assert_eq!(touched.calls(), ["Pause"]);
+    assert_eq!(stopped.calls(), ["Pause"]);
+}
+
+#[test]
+fn repeated_orders_do_no_harm() {
+    let scene = Scene::new();
+    let player = scene.good_player("one");
+
+    scene.media.tell("resume");
+    thread::sleep(A_WHILE);
+    assert!(player.calls().is_empty());
+
+    scene.media.tell("pause");
+    scene.media.tell("pause");
+    wait_for_state(&player, "Paused");
+    scene.media.tell("pause");
+    thread::sleep(A_WHILE);
+    scene.media.tell("resume");
+    wait_for_state(&player, "Playing");
+
+    player.touch("Paused");
+    scene.media.tell("resume");
+    thread::sleep(A_WHILE);
+    assert_eq!(player.state(), "Paused");
+}
+
+#[test]
+fn orders_that_overtake_a_slow_player_end_as_the_last_one_says() {
+    let scene = Scene::new();
+    let slow = Manners {
+        delay: Duration::from_millis(100),
+        ..Manners::default()
+    };
+    let player = scene.player("slow", "Playing", slow);
+
+    scene.media.tell("pause");
+    wait_for("call", || player.calls() == ["Pause"]);
+    scene.media.tell("resume");
+    thread::sleep(A_WHILE);
+    assert_eq!(player.state(), "Playing");
+
+    scene.media.tell("pause");
+    wait_for_state(&player, "Paused");
+    thread::sleep(A_WHILE);
+    scene.media.tell("resume");
+    scene.media.tell("pause");
+    thread::sleep(A_WHILE);
+    assert_eq!(player.state(), "Paused");
+    scene.media.tell("resume");
+    wait_for_state(&player, "Playing");
+}
+
+#[test]
+fn a_player_that_does_not_tell_its_state_is_asked() {
+    let scene = Scene::new();
+    let silent = Manners {
+        is_silent: true,
+        ..Manners::default()
+    };
+    let untouched = scene.player("untouched", "Playing", silent);
+    let stopped = scene.player("stopped", "Playing", silent);
+
+    scene.media.tell("pause");
+    wait_for_state(&untouched, "Paused");
+    wait_for_state(&stopped, "Paused");
+    stopped.touch("Stopped");
+    thread::sleep(PATIENCE);
+
+    scene.media.tell("resume");
+    wait_for_state(&untouched, "Playing");
+    thread::sleep(A_WHILE);
+    assert_eq!(stopped.calls(), ["Pause"]);
+}
+
+#[test]
+fn a_player_that_tells_its_state_while_it_is_asked_goes_on() {
+    let scene = Scene::new();
+    let tells_late = Manners {
+        tells_late: true,
+        ..Manners::default()
+    };
+    let player = scene.player("one", "Playing", tells_late);
+
+    scene.media.tell("pause");
+    wait_for_state(&player, "Paused");
+    scene.media.tell("resume");
+    wait_for_state(&player, "Playing");
+}
+
+#[test]
+fn the_program_that_stands_for_the_last_player_is_never_told_anything() {
+    let scene = Scene::new();
+    let playerctld = scene.good_player("playerctld");
+    let player = scene.good_player("one");
+
+    scene.media.tell("pause");
+    wait_for_state(&player, "Paused");
+    thread::sleep(A_WHILE);
+    assert!(playerctld.calls().is_empty());
+}
+
+#[test]
+fn the_last_order_is_carried_out_before_the_end() {
+    let scene = Scene::new();
+    let player = scene.good_player("one");
+
+    scene.media.tell("pause");
+    wait_for_state(&player, "Paused");
+    scene.media.tell("resume");
+    assert!(scene.media.end() < Duration::from_secs(2));
+    wait_for_state(&player, "Playing");
+}
+
+#[test]
+fn a_bus_that_is_missing_or_restarts_is_found_again() {
+    let session = Session::new();
+    let media = session.start_media();
+    media.tell("pause");
+    thread::sleep(A_WHILE);
+
+    let bus = session.start_bus();
+    let player = Player::start(&session.bus_address(), "one", "Playing", Manners::default());
+    media.tell("pause");
+    wait_for_state(&player, "Paused");
+    drop(player);
+    drop(bus);
+    std::fs::remove_file(session.path("bus")).unwrap();
+    thread::sleep(A_WHILE);
+
+    let _bus = session.start_bus();
+    let player = Player::start(&session.bus_address(), "one", "Playing", Manners::default());
+    media.tell("pause");
+    wait_for_state(&player, "Paused");
+}

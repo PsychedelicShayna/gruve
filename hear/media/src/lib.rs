@@ -1,18 +1,24 @@
 //! Looks after the music and videos of the person while they talk to GRUVE.
 //!
-//! [`Media`] tells whether this computer plays sound that is not GRUVE's own.
+//! [`Media`] does two things that do not depend on each other. It tells whether this computer
+//! plays sound that is not GRUVE's own, and it pauses the players that are playing and lets
+//! exactly those go on afterwards.
 
+mod bus;
 mod playback;
+mod players;
 mod steady;
 
 use std::io;
 
-use gruve_events::Event;
+use gruve_events::{Effect, Event};
 
 use playback::Playback;
+use players::Players;
 
 /// Runs until it is dropped.
 pub struct Media {
+    players: Players,
     _playback: Playback,
 }
 
@@ -21,7 +27,18 @@ impl Media {
     /// called from another thread and must not wait.
     pub fn open(publish: impl Fn(Event) + Send + 'static) -> io::Result<Media> {
         Ok(Media {
+            players: Players::open()?,
             _playback: Playback::open(publish)?,
         })
+    }
+
+    /// Carries out `PauseMedia` and `ResumeMedia`, and ignores every other effect. It returns at
+    /// once; a player that hangs holds up nobody.
+    pub fn carry_out(&self, effect: &Effect) {
+        match effect {
+            Effect::PauseMedia => self.players.pause(),
+            Effect::ResumeMedia => self.players.resume(),
+            _ => {}
+        }
     }
 }

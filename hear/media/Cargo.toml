@@ -2,12 +2,14 @@
 name = "gruve-media"
 version = "0.1.0"
 edition = "2024"
-description = "Tells whether the computer plays sound"
+description = "Pauses music and video during a conversation, and tells whether the computer plays sound"
 publish = false
 
 [dependencies]
+dbus = "0.9.12"
 gruve-events = { path = "../../core/events" }
 pipewire = { version = "0.10.1", features = ["v0_3_50"] }
+rustix = { version = "1.1", features = ["event"] }
 
 [dev-dependencies]
 tempfile = "3"
