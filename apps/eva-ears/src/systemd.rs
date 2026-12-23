@@ -1,0 +1,175 @@
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anyhow::{Context, Result, bail};
+
+use crate::{
+    cli::{OutputFormatArg, SystemdCommand, SystemdInstallArgs, SystemdUnitArgs},
+    paths,
+};
+
+pub fn handle(action: SystemdCommand) -> Result<()> {
+    match action {
+        SystemdCommand::Install(args) => install(args),
+        SystemdCommand::Uninstall(args) => uninstall(args),
+        SystemdCommand::Start(args) => systemctl("start", &args.unit),
+        SystemdCommand::Stop(args) => systemctl("stop", &args.unit),
+        SystemdCommand::Restart(args) => systemctl("restart", &args.unit),
+        SystemdCommand::Status(args) => systemctl("status", &args.unit),
+        SystemdCommand::Print(args) => {
+            print!("{}", unit_text(&args)?);
+            Ok(())
+        }
+    }
+}
+
+fn install(args: SystemdInstallArgs) -> Result<()> {
+    let path = unit_path(&args.unit, args.unit_path.as_deref())?;
+    if path.exists() && !args.force {
+        bail!(
+            "not overwriting existing unit {}\n\nwhat happened:\n  systemd unit already exists\n\nwhat to do:\n  inspect it: systemctl --user cat {}\n  replace it: eva-ears systemd install --force\n  use another path: eva-ears systemd install --unit-path /tmp/eva-ears.service",
+            path.display(),
+            args.unit
+        );
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| {
+            format!("creating systemd user unit directory {}", parent.display())
+        })?;
+    }
+    fs::create_dir_all(paths::data_dir()).with_context(|| {
+        format!(
+            "creating eva-ears data directory {}",
+            paths::data_dir().display()
+        )
+    })?;
+    fs::write(&path, unit_text(&args)?)
+        .with_context(|| format!("writing systemd user unit {}", path.display()))?;
+    println!("installed {}", path.display());
+    systemctl("daemon-reload", "")?;
+    if args.enable {
+        systemctl("enable", &args.unit)?;
+    }
+    if args.start {
+        systemctl("start", &args.unit)?;
+    }
+    Ok(())
+}
+
+fn uninstall(args: SystemdUnitArgs) -> Result<()> {
+    let path = unit_path(&args.unit, None)?;
+    if !path.exists() {
+        bail!(
+            "unit file not found: {}\n\nwhat to do:\n  install it: eva-ears systemd install\n  check status anyway: eva-ears systemd status",
+            path.display()
+        );
+    }
+    fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    println!("removed {}", path.display());
+    systemctl("daemon-reload", "")?;
+    Ok(())
+}
+
+fn unit_text(args: &SystemdInstallArgs) -> Result<String> {
+    let exe = env::current_exe().context("resolving current eva-ears executable path")?;
+    let cwd = paths::data_dir();
+    let config = args
+        .config
+        .clone()
+        .unwrap_or_else(paths::default_config_path);
+
+    let mut argv = vec![
+        exe.display().to_string(),
+        "run".to_string(),
+        "--source".to_string(),
+        args.source.clone(),
+        "--format".to_string(),
+        match args.format {
+            OutputFormatArg::Jsonl => "jsonl".to_string(),
+            OutputFormatArg::Text => "text".to_string(),
+        },
+    ];
+    argv.push("--config".to_string());
+    argv.push(config.display().to_string());
+    if let Some(models_dir) = &args.models_dir {
+        argv.push("--models-dir".to_string());
+        argv.push(models_dir.display().to_string());
+    }
+    if let Some(output) = &args.output {
+        argv.push("--output".to_string());
+        argv.push(output.clone());
+    }
+
+    let exec_start = argv
+        .iter()
+        .map(|arg| systemd_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    Ok(format!(
+        "\
+[Unit]
+Description=eva-ears local speech transcription daemon
+Documentation=file://{readme}
+After=graphical-session.target sound.target
+
+[Service]
+Type=simple
+WorkingDirectory={cwd}
+ExecStart={exec_start}
+Restart=on-failure
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
+",
+        readme = cwd.join("README.md").display(),
+        cwd = systemd_quote(&cwd.display().to_string()),
+    ))
+}
+
+fn unit_path(unit: &str, explicit: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = explicit {
+        return Ok(path.to_path_buf());
+    }
+    Ok(home_dir()?.join(".config/systemd/user").join(unit))
+}
+
+fn home_dir() -> Result<PathBuf> {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("HOME is not set; cannot locate ~/.config/systemd/user"))
+}
+
+fn systemctl(action: &str, unit: &str) -> Result<()> {
+    let mut cmd = Command::new("systemctl");
+    cmd.arg("--user").arg(action);
+    if !unit.is_empty() {
+        cmd.arg(unit);
+    }
+    let status = cmd
+        .status()
+        .with_context(|| format!("running systemctl --user {action} {unit}"))?;
+    if !status.success() {
+        bail!(
+            "systemctl --user {action} {unit} failed with status {status}\n\nwhat to do:\n  see logs: journalctl --user -u {unit} -e\n  reload units: systemctl --user daemon-reload\n  inspect unit: systemctl --user cat {unit}",
+        );
+    }
+    Ok(())
+}
+
+fn systemd_quote(arg: &str) -> String {
+    if arg
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || "/._:@%+=,-".contains(ch))
+    {
+        return arg.to_string();
+    }
+    format!("\"{}\"", arg.replace('\\', "\\\\").replace('"', "\\\""))
+}

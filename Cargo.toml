@@ -1,4 +1,4 @@
 [workspace]
 resolver = "2"
 members = ["crates/gruve-block"]
-exclude = ["bnuuy-tts", "bnuuy-stt"]
+exclude = ["bnuuy-tts", "bnuuy-stt", "apps/eva-ears"]
