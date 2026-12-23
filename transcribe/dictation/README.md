@@ -22,7 +22,8 @@ PYTHONPATH="$PWD/core/python" python3 -P -m gruve.transcribe.dictation --provide
 catch a word in progress. WAV input ends at EOF or Ctrl-C. A file cannot
 supply sounds beyond its end. Without `--realtime`, file processing runs
 as fast as possible. The language defaults to English. Use `--language auto`
-for automatic detection.
+for Soniox automatic detection. AssemblyAI requires a fixed language here
+because short segments can contain too little speech for language detection.
 
 A pause of 768 ms closes the current recording even when short. After
 `--soft 8` seconds, 128 ms of quiet is enough. At `--hard 15` seconds the
@@ -41,7 +42,7 @@ Check the exit status before delivering any text.
 Audio stays in a private session directory under
 `$XDG_STATE_HOME/gruve/dictation` (default `~/.local/state/gruve/dictation`)
 until success. Failure leaves the files there, prints the location on stderr
-and withholds incomplete final text. Each numbered WAV can be replayed
+and withholds incomplete final text. The recovery.json file includes ranges and successful replies. Each missing numbered WAV can be replayed
 with `--wav`. Replaying can incur a new charge.
 
 Run the checks after building the release binary.

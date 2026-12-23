@@ -24,8 +24,9 @@ def boundary(left, right):
             end = i + length
             if end == len(a) or (end == len(a) - 1 and j + length < len(b)
                                  and b[j + length].startswith(a[-1])):
-                best = max(best, (length, i, j))
-    length, i, j = best
+                best = max(best, (length, -j, i))
+    length, negative_start, i = best
+    j = -negative_start
     if length >= 2 or (length and j == 0 and i + length == len(a)):
         return i, j
     return len(a), 0
@@ -49,7 +50,7 @@ class Draft:
         for right in (number, number + 1):
             left = right - 1
             if (left in self.raw and right in self.raw and
-                    self.pending[right]["from"] < self.pending[left]["to"]):
+                    self.pending[left]["to"] - self.pending[right]["from"] > 5120):
                 self.cuts[right] = boundary(self.raw[left], self.raw[right])
         for index in (number - 1, number, number + 1):
             if index in self.raw:
@@ -67,6 +68,9 @@ class Draft:
 
     def finish(self):
         self.emit({"type": "done"})
+
+    def transcript(self):
         if self.pending.keys() != self.parts.keys():
-            raise RuntimeError("Incomplete dictation")
+            missing = sorted(self.pending.keys() - self.parts.keys())
+            raise RuntimeError(f"Incomplete dictation, missing segments {missing}")
         return " ".join(self.parts[i] for i in sorted(self.parts) if self.parts[i])

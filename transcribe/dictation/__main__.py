@@ -38,7 +38,10 @@ async def recognize(options, path, accept):
             if not isinstance(words, str):
                 raise ValueError("Invalid response")
             accept(words)
-            await worker.wait()
+        try:
+            await asyncio.wait_for(worker.wait(), 8)
+        except TimeoutError:
+            print("Provider cleanup timed out", file=sys.stderr)
     finally:
         await terminate(worker)
 
@@ -66,21 +69,31 @@ async def microphone(output, stop):
         "pw-record", "--raw", "--rate", "16000", "--channels", "1",
         "--format", "s16", "-", stdin=DEVNULL, stdout=PIPE, start_new_session=True)
 
+    requested = forced = received = False
+
     async def close():
+        nonlocal requested, forced
         await stop.wait()
         await asyncio.sleep(0.32)
         if mic.returncode is None:
             mic.send_signal(signal.SIGINT)
+            requested = True
             await asyncio.sleep(2)
+            forced = mic.returncode is None
             await terminate(mic)
 
     closer = asyncio.create_task(close())
     try:
         while data := await mic.stdout.read(4096):
+            received = True
             output.write(data)
             await output.drain()
-        if not stop.is_set():
+        if not requested:
             raise RuntimeError("Microphone disconnected")
+        code = await mic.wait()
+        # pw-record can return 1 on a requested SIGINT after a full buffer.
+        if forced or not received or code not in (0, 1, -signal.SIGINT):
+            raise RuntimeError("Microphone failed to stop cleanly")
     finally:
         output.close()
         closer.cancel()
@@ -136,11 +149,25 @@ async def dictate(options, directory, stop, emit, request=recognize):
         jobs.append(asyncio.create_task(transcribe(number, answered)))
 
     try:
-        await capture(options, directory, draft, stop, submit)
-        await asyncio.gather(*(reply.wait() for reply in replies))
-        text = draft.finish()
+        try:
+            await capture(options, directory, draft, stop, submit)
+        finally:
+            await asyncio.gather(*(reply.wait() for reply in replies))
+            draft.finish()
+        text = draft.transcript()
         if not options.events:
             print(text, flush=True)
+    except BaseException:
+        # Keep successful replies alongside the WAVs, including when capture
+        # failed and no final transcript can safely be delivered.
+        try:
+            with os.fdopen(os.open(directory / "recovery.json",
+                                   os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+                json.dump([dict(event, words=draft.raw.get(i), joined=draft.parts.get(i))
+                           for i, event in draft.pending.items()], stream)
+        except OSError:
+            print("Could not save recovery text", file=sys.stderr)
+        raise
     finally:
         await asyncio.gather(*jobs)
 
@@ -181,6 +208,8 @@ def main():
     parser.add_argument("--hard", type=int, default=15, help="Maximum batch seconds (5 to 30)")
     parser.add_argument("--events", action="store_true", help="Print preview JSON lines instead of final text")
     options = parser.parse_args()
+    if options.provider == "assemblyai" and options.language == "auto":
+        parser.error("AssemblyAI needs a fixed language for short segments")
     if not 1 <= options.soft <= options.hard or not 5 <= options.hard <= 30:
         parser.error("require 1 <= soft <= hard and 5 <= hard <= 30")
     try:
