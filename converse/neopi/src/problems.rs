@@ -28,7 +28,7 @@ pub fn is_usage_problem(status: Option<u64>, message: &str) -> bool {
     match status {
         _ if message.starts_with(BLOCKED_BEFORE_SENDING) => true,
         Some(402) => true,
-        Some(429) | None => has_hint,
+        Some(403 | 429) | None => has_hint,
         Some(_) => false,
     }
 }

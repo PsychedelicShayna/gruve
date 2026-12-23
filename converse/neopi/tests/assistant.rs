@@ -197,6 +197,10 @@ async fn an_error_after_acceptance_ends_the_prompt_with_its_reason() {
             Problem::SignIn,
         ),
         (
+            json!({"message": "Your monthly spend limit has been reached", "httpStatus": 403, "retryable": false}),
+            Problem::Usage,
+        ),
+        (
             json!({"message": "Bad request", "httpStatus": 400, "retryable": false}),
             Problem::Agent,
         ),
