@@ -1,0 +1,185 @@
+//! Read 16 kHz mono signed little-endian PCM. The caller gives each capture
+//! its own private working directory and owns files after a Pending update.
+use gruve_dictation::{DictationEvent, SegId, SegmentState};
+use gruve_voice::{Earshot, FRAME_SIZE, SAMPLE_RATE, VoiceDetector};
+use std::collections::VecDeque;
+use std::error::Error;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufWriter, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const FRAME: u64 = FRAME_SIZE as u64;
+const RATE: u64 = SAMPLE_RATE as u64;
+const LEAD: usize = 20; // 320 ms before the first positive frame
+const OVERLAP: usize = 150; // 2.4 s
+const PAUSE: u64 = 8 * FRAME;
+const REST: u64 = 48 * FRAME;
+
+struct Limits {
+    soft: u64,
+    hard: u64,
+}
+
+impl Limits {
+    fn seconds(soft: u64, hard: u64) -> Result<Self> {
+        if !(1..=hard).contains(&soft) || !(5..=30).contains(&hard) {
+            return Err("require 1 <= soft <= hard and 5 <= hard <= 30 seconds".into());
+        }
+        Ok(Self {
+            soft: soft * RATE,
+            hard: hard * RATE / FRAME * FRAME,
+        })
+    }
+
+    fn cut(&self, length: u64, quiet: u64) -> bool {
+        length >= self.hard || quiet >= REST || (length >= self.soft && quiet >= PAUSE)
+    }
+}
+
+struct Recording {
+    from: u64,
+    wav: hound::WavWriter<BufWriter<File>>,
+}
+
+impl Recording {
+    fn open(id: u64, from: u64) -> Result<Self> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(format!("{id}.wav"))?;
+        let wav = hound::WavWriter::new(
+            BufWriter::new(file),
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: SAMPLE_RATE as u32,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )?;
+        Ok(Self { from, wav })
+    }
+
+    fn append(&mut self, frame: &[i16]) -> Result<()> {
+        for &sample in frame {
+            self.wav.write_sample(sample)?;
+        }
+        Ok(())
+    }
+}
+
+fn update(id: u64, from: u64, to: u64, state: SegmentState) -> Result<()> {
+    let event = DictationEvent::Segment {
+        id: SegId(id),
+        from,
+        to,
+        state,
+        text: String::new(),
+    };
+    writeln!(io::stdout().lock(), "{}", serde_json::to_string(&event)?)?;
+    Ok(())
+}
+
+fn record(mut input: impl Read, mut detector: impl VoiceDetector, limits: Limits) -> Result<()> {
+    let mut history = VecDeque::<[i16; FRAME_SIZE]>::with_capacity(OVERLAP);
+    let mut active: Option<Recording> = None;
+    let (mut id, mut to, mut voiced, mut next_update) = (0, 0, 0, 0);
+    let mut overlap = false;
+    loop {
+        let mut bytes = [0; FRAME_SIZE * 2];
+        let mut count = 0;
+        while count < bytes.len() {
+            let n = input.read(&mut bytes[count..])?;
+            if n == 0 {
+                break;
+            }
+            count += n;
+        }
+        if count % 2 != 0 {
+            return Err("incomplete PCM sample".into());
+        }
+        let end = count < bytes.len();
+        let frame = std::array::from_fn(|i| i16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]));
+        let speech = count > 0 && detector.is_speech(&frame);
+        if speech && active.is_none() {
+            id += 1;
+            let keep = if overlap { OVERLAP } else { LEAD };
+            let skip = history.len().saturating_sub(keep);
+            let mut rec = Recording::open(id, to - (history.len() - skip) as u64 * FRAME)?;
+            for prior in history.iter().skip(skip) {
+                rec.append(prior)?;
+            }
+            active = Some(rec);
+            next_update = to;
+        }
+        to += count as u64 / 2;
+        if speech {
+            voiced = to;
+        }
+        if history.len() == OVERLAP {
+            history.pop_front();
+        }
+        history.push_back(frame);
+        let quiet = to - voiced;
+        if quiet >= REST {
+            overlap = false;
+        }
+        if let Some(mut rec) = active.take() {
+            rec.append(&frame[..count / 2])?;
+            if speech && to >= next_update {
+                rec.wav.flush()?;
+                update(id, rec.from, to, SegmentState::Listening)?;
+                next_update = to + 6 * FRAME;
+            }
+            if end || limits.cut(to - rec.from, quiet) {
+                let from = rec.from;
+                // AssemblyAI requires 160 ms even for a short final fragment.
+                for _ in to - from..RATE * 160 / 1000 {
+                    rec.wav.write_sample(0i16)?;
+                }
+                rec.wav.finalize()?;
+                update(id, from, to, SegmentState::Pending)?;
+                overlap = quiet < PAUSE;
+                if !overlap {
+                    history.clear();
+                }
+            } else {
+                active = Some(rec);
+            }
+        }
+        if end {
+            return Ok(());
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let soft = args.next().ok_or("missing soft limit")?.parse()?;
+    let hard = args.next().ok_or("missing hard limit")?.parse()?;
+    record(
+        io::stdin().lock(),
+        Earshot::default(),
+        Limits::seconds(soft, hard)?,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn soft_waits_for_a_pause_and_hard_never_waits() {
+        let limits = Limits::seconds(8, 15).unwrap();
+        assert!(!limits.cut(7 * RATE, PAUSE));
+        assert!(limits.cut(7 * RATE, REST));
+        assert!(!limits.cut(8 * RATE, PAUSE - 1));
+        assert!(limits.cut(8 * RATE, PAUSE));
+        assert!(!limits.cut(limits.hard - FRAME, 0));
+        assert!(limits.cut(limits.hard, 0));
+        assert!(limits.hard <= 15 * RATE);
+        for (soft, hard) in [(0, 5), (6, 5), (2, 4), (8, 31), (u64::MAX, u64::MAX)] {
+            assert!(Limits::seconds(soft, hard).is_err());
+        }
+    }
+}
