@@ -1,0 +1,77 @@
+//! The way for the rest of GRUVE to make itself heard.
+
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+use gruve_events::Cue;
+use rtrb::Producer;
+
+use crate::level::decibels_to_gain;
+use crate::mixer::{Mixer, Order, Played};
+use crate::{Pack, Tape};
+
+/// Everyone who wants to know when a cue has really been heard.
+#[derive(Clone, Default)]
+pub(crate) struct Listeners(Arc<Mutex<Vec<Sender<Played>>>>);
+
+impl Listeners {
+    fn add(&self) -> Receiver<Played> {
+        let (sender, receiver) = channel();
+        self.0.lock().unwrap().push(sender);
+        receiver
+    }
+
+    pub(crate) fn tell(&self, played: Played) {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|listener| listener.send(played).is_ok());
+    }
+}
+
+pub enum Output {
+    Memory(Tape),
+}
+
+/// Plays cues one after another, engine cues first. Closing it cuts off what still plays.
+pub struct Sound {
+    orders: Mutex<Producer<Order>>,
+    listeners: Listeners,
+}
+
+impl Sound {
+    pub fn open(pack: &Pack, output: Output) -> Result<Sound> {
+        let (mixer, orders, played) = Mixer::new(pack);
+        let listeners = Listeners::default();
+        let Output::Memory(tape) = output;
+        tape.insert(mixer, played, listeners.clone());
+        Ok(Sound {
+            orders: Mutex::new(orders),
+            listeners,
+        })
+    }
+
+    /// Queues a cue. `trim_db` is added to its own level.
+    pub fn cue(&self, cue: Cue, trim_db: i8) {
+        self.send(Order::Play {
+            cue,
+            gain: decibels_to_gain(f64::from(trim_db)),
+        });
+    }
+
+    /// Silences everything, forgets what waits, and plays the sound for "stopped".
+    pub fn stop(&self) {
+        self.send(Order::Stop);
+    }
+
+    /// Reports each cue once it has been heard to its end. A cue that is stopped is not reported.
+    pub fn events(&self) -> Receiver<Played> {
+        self.listeners.add()
+    }
+
+    fn send(&self, order: Order) {
+        // Full only if the speaker has taken nothing for dozens of cues. More would not help.
+        let _ = self.orders.lock().unwrap().push(order);
+    }
+}

@@ -1,0 +1,192 @@
+//! What is heard, and when, if several cues come at once.
+
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+use gruve_sound::{Cue, Output, Pack, Played, SAMPLE_RATE, Sound, State, Tape};
+
+const RECEIVED: Cue = Cue::Say(State::Received);
+const CANCELLED: Cue = Cue::Say(State::Cancelled);
+const PROGRESS: Cue = Cue::Say(State::Progress);
+
+struct Room {
+    sound: Sound,
+    tape: Tape,
+    played: Receiver<Played>,
+}
+
+fn open_room(pack: &Pack) -> Room {
+    let tape = Tape::default();
+    let sound = Sound::open(pack, Output::Memory(tape.clone())).unwrap();
+    let played = sound.events();
+    Room {
+        sound,
+        tape,
+        played,
+    }
+}
+
+fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
+impl Room {
+    fn play(&self, cues: &[Cue]) {
+        cues.iter().for_each(|&cue| self.sound.cue(cue, 0));
+    }
+
+    /// Lets time pass in blocks as long as those of a real speaker.
+    fn wait(&self, length: Duration) {
+        let block = Duration::from_micros(5000);
+        for _ in 0..length.as_micros() / block.as_micros() {
+            self.tape.advance(block);
+        }
+    }
+
+    /// Each cue heard, with start and end in ms.
+    fn heard(&self) -> Vec<(Cue, u128, u128)> {
+        self.played
+            .try_iter()
+            .map(|played| (played.cue, played.start.as_millis(), played.end.as_millis()))
+            .collect()
+    }
+}
+
+/// The loudest sample between two times in ms.
+fn loudest(samples: &[f32], from: usize, to: usize) -> f32 {
+    let at = |ms: usize| ms * SAMPLE_RATE as usize / 1000;
+    samples[at(from)..at(to)]
+        .iter()
+        .fold(0.0, |loudest, sample| loudest.max(sample.abs()))
+}
+
+#[test]
+fn a_cue_is_heard_exactly_as_the_pack_has_it() {
+    let pack = Pack::built_in();
+    let room = open_room(&pack);
+    room.play(&[Cue::Listening]);
+    room.wait(ms(300));
+
+    let expected = pack.sound(Cue::Listening);
+    let samples = room.tape.samples();
+    assert_eq!(samples[..expected.len()], **expected);
+    assert!(
+        samples[expected.len()..]
+            .iter()
+            .all(|&sample| sample == 0.0)
+    );
+    assert_eq!(room.heard(), [(Cue::Listening, 0, 200)]);
+}
+
+#[test]
+fn trim_changes_the_level() {
+    let pack = Pack::built_in();
+    let room = open_room(&pack);
+    room.sound.cue(Cue::Sent, -6);
+    room.wait(ms(400));
+
+    let ratio = loudest(&room.tape.samples(), 0, 400) / loudest(pack.sound(Cue::Sent), 0, 325);
+    assert!((ratio - 0.501).abs() < 0.001, "{ratio}");
+}
+
+#[test]
+fn cues_wait_for_each_other_with_a_pause_and_the_engine_goes_first() {
+    let room = open_room(&Pack::built_in());
+    room.play(&[RECEIVED, Cue::Sent, Cue::Closed]);
+    room.wait(ms(2000));
+
+    let expected = [
+        (Cue::Sent, 0, 325),
+        (Cue::Closed, 445, 665),
+        (RECEIVED, 785, 1125),
+    ];
+    assert_eq!(room.heard(), expected);
+    assert_eq!(loudest(&room.tape.samples(), 326, 444), 0.0);
+}
+
+#[test]
+fn the_pause_also_holds_for_a_cue_that_comes_later() {
+    let room = open_room(&Pack::built_in());
+    room.play(&[Cue::Listening]);
+    room.wait(ms(250));
+    room.play(&[Cue::Sent]);
+    room.wait(ms(1000));
+
+    assert_eq!(
+        room.heard(),
+        [(Cue::Listening, 0, 200), (Cue::Sent, 320, 645)]
+    );
+}
+
+#[test]
+fn a_passing_remark_is_dropped_after_waiting_too_long() {
+    let room = open_room(&Pack::built_in());
+    // The four errors take more than 1.5 s together.
+    let errors = [
+        Cue::ErrorEngine,
+        Cue::ErrorAction,
+        Cue::ErrorSend,
+        Cue::ErrorTranscribe,
+    ];
+    room.play(&errors);
+    room.play(&[Cue::Transcribing, Cue::Working, PROGRESS, RECEIVED]);
+    room.wait(ms(4000));
+
+    let heard: Vec<Cue> = room.heard().into_iter().map(|(cue, ..)| cue).collect();
+    assert_eq!(heard, [errors.as_slice(), &[RECEIVED]].concat());
+}
+
+#[test]
+fn recognising_is_not_announced_once_the_text_is_there() {
+    let room = open_room(&Pack::built_in());
+    room.play(&[Cue::Listening, Cue::Transcribing, Cue::Transcribed]);
+    room.wait(ms(1000));
+
+    assert_eq!(
+        room.heard(),
+        [(Cue::Listening, 0, 200), (Cue::Transcribed, 320, 630)]
+    );
+}
+
+#[test]
+fn stop_fades_out_and_forgets_what_waits() {
+    let pack = Pack::built_in();
+    let room = open_room(&pack);
+    room.play(&[Cue::Transcribing, Cue::Sent, RECEIVED]);
+    room.wait(ms(100));
+    room.sound.stop();
+    room.wait(ms(1000));
+
+    // The interrupted cue is not reported, because it was not heard to its end.
+    assert_eq!(room.heard(), [(CANCELLED, 110, 360)]);
+
+    // Fading, not cut: the steps between samples get no larger than they were before.
+    let samples = room.tape.samples();
+    let largest_step = |from: usize, to: usize| {
+        samples[from * 48..to * 48]
+            .windows(2)
+            .fold(0f32, |largest, pair| largest.max((pair[1] - pair[0]).abs()))
+    };
+    assert!(largest_step(99, 111) <= 1.05 * largest_step(50, 99));
+}
+
+#[test]
+fn stop_in_silence_is_confirmed_at_once() {
+    let room = open_room(&Pack::built_in());
+    room.sound.stop();
+    room.wait(ms(300));
+    assert_eq!(room.heard(), [(CANCELLED, 0, 250)]);
+}
+
+#[test]
+fn a_silent_cue_ends_at_once_and_delays_nothing() {
+    let folder = tempfile::TempDir::new().unwrap();
+    let text = "format = 1\nname = \"Mine\"\nextends = \"default\"\n\
+                [cue.\"engine.listening\"]\nsilent = true";
+    std::fs::write(folder.path().join("pack.toml"), text).unwrap();
+
+    let room = open_room(&Pack::load(folder.path()).unwrap());
+    room.play(&[Cue::Listening, Cue::Sent]);
+    room.wait(ms(500));
+    assert_eq!(room.heard(), [(Cue::Listening, 0, 0), (Cue::Sent, 0, 325)]);
+}
