@@ -26,6 +26,15 @@ test('words that were changed, or never came back, are about what is there now',
   expect(returned.again(first.text, now)).toEqual([{ text: first.text, ...now }]);
 });
 
+test('they keep their meaning whatever is done to the words after them', () => {
+  returned.add(first);
+  returned.add(red);
+  for (const text of [`${returned.text} `, returned.text, `${returned.text} And ad`, `${returned.text}  And a card.`]) expect([text, returned.isIn(text)]).toEqual([text, true]);
+  for (const text of ['', first.text, `${returned.text}x`, 'Delete it. Make this red.']) expect([text, returned.isIn(text)]).toEqual([text, false]);
+  returned.forget();
+  expect(returned.isIn('')).toBe(false);
+});
+
 test('words from another program have no view of their own', () => {
   returned.add({ text: 'Hello.', pointed: [], view: null });
   expect(returned.again('Hello.', now)).toEqual([{ text: 'Hello.', ...now }]);
