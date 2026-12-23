@@ -185,7 +185,7 @@ impl Journal {
     /// [`Journal::keep`] could not move, for example to a full disk, is tried again last. If it still cannot move,
     /// that is the error, although the clean-up is done.
     pub fn tidy(&mut self, now: jiff::Timestamp) -> io::Result<Tidied> {
-        tidy::tidy(&mut self.folders, &self.log, &self.words, now)
+        tidy::tidy(&mut self.folders, &mut self.log, &mut self.words, now)
     }
 }
 

@@ -21,7 +21,12 @@ pub struct Tidied {
     pub word_days: usize,
 }
 
-pub fn tidy(folders: &mut Folders, log: &Log, words: &Log, now: Timestamp) -> io::Result<Tidied> {
+pub fn tidy(
+    folders: &mut Folders,
+    log: &mut Log,
+    words: &mut Log,
+    now: Timestamp,
+) -> io::Result<Tidied> {
     let old = find_removable(&folders.with_sizes()?, now);
     for utt in &old {
         folders.forget(*utt)?;
