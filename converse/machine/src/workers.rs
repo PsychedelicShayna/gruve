@@ -5,16 +5,42 @@ use gruve_events::{
 };
 
 use crate::Machine;
+use crate::utterance::Kept;
 
 /// How much of a text for reading aloud the assistant sees.
 const BEGINNING: usize = 200;
+
+/// Whose work a job is.
+#[derive(Clone, Copy, Debug)]
+struct Origin {
+    /// The order it belongs to, if that is certain.
+    order: Option<UttId>,
+    /// That order was stopped or dropped, or may be the one that was.
+    is_stopped: bool,
+}
+
+impl Origin {
+    fn new(order: Option<UttId>) -> Origin {
+        Origin {
+            order,
+            is_stopped: false,
+        }
+    }
+
+    fn may_be(&self, order: UttId) -> bool {
+        self.order.is_none_or(|known| known == order)
+    }
+
+    fn stop(&mut self, order: UttId, may_have_worked: bool) {
+        self.is_stopped |= self.order == Some(order) || (may_have_worked && self.may_be(order));
+    }
+}
 
 #[derive(Debug)]
 struct Job {
     /// The event that gave it.
     seq: u64,
-    /// The order it belongs to, if that is certain.
-    order: Option<UttId>,
+    origin: Origin,
 }
 
 #[derive(Debug)]
@@ -26,9 +52,8 @@ pub(crate) struct Worker {
     /// The work it has not finished. A result names the job it answers, so a result that
     /// crosses with more work does not end that work.
     jobs: Vec<Job>,
-    /// The order behind its latest job. More work for it in a turn without an order goes on
-    /// with that.
-    last_order: Option<UttId>,
+    /// That of its latest job. More work for it in a turn without an order goes on with it.
+    last_origin: Origin,
     /// When it last finished everything.
     finished_ms: u64,
     /// It was sent in an earlier conversation.
@@ -44,11 +69,27 @@ impl Worker {
 
     /// The order it works for. It is not known while jobs for several orders overlap.
     pub(crate) fn find_order(&self) -> Option<UttId> {
-        let order = self.jobs.first()?.order?;
+        let order = self.jobs.first()?.origin.order?;
         self.jobs
             .iter()
-            .all(|job| job.order == Some(order))
+            .all(|job| job.origin.order == Some(order))
             .then_some(order)
+    }
+
+    /// Whether any of its work is for the order, or may be.
+    pub(crate) fn may_work_for(&self, order: UttId) -> bool {
+        self.jobs.iter().any(|job| job.origin.may_be(order))
+    }
+
+    pub(crate) fn may_work_for_a_stopped_order(&self) -> bool {
+        self.jobs.iter().any(|job| job.origin.is_stopped)
+    }
+
+    pub(crate) fn note_stopped(&mut self, order: UttId, may_have_worked: bool) {
+        for job in &mut self.jobs {
+            job.origin.stop(order, may_have_worked);
+        }
+        self.last_origin.stop(order, may_have_worked);
     }
 }
 
@@ -139,13 +180,16 @@ impl Machine {
                 ));
             }
             if is_about_an_order {
-                known.last_order = certain;
+                known.last_origin = Origin::new(certain);
             }
-            let order_of_job = known.last_order;
-            known.jobs.push(Job {
-                seq,
-                order: order_of_job,
-            });
+            let origin = known.last_origin;
+            if origin.is_stopped {
+                return Err(format!(
+                    "The order behind worker {} was taken back. End your turn.",
+                    worker_name(id)
+                ));
+            }
+            known.jobs.push(Job { seq, origin });
             self.act(Effect::TellWorker {
                 worker: id,
                 task,
@@ -161,15 +205,13 @@ impl Machine {
 
         let kind = kind.ok_or("Say which kind of worker this is for.")?;
         let id = self.numbers.next_worker();
+        let origin = Origin::new(certain);
         self.workers.push(Worker {
             id,
             kind,
             line: String::new(),
-            jobs: vec![Job {
-                seq,
-                order: certain,
-            }],
-            last_order: certain,
+            jobs: vec![Job { seq, origin }],
+            last_origin: origin,
             finished_ms: 0,
             is_from_before: false,
             aloud: None,
@@ -257,11 +299,14 @@ impl Machine {
     /// the one that is worked on, because its acceptance can get lost.
     pub(crate) fn note_work(&mut self) {
         let prompts = &self.turn.prompts;
+        let is_out = |utt| prompts.iter().any(|prompted| prompted.order == Some(utt));
         for open in &mut self.utterances.open {
-            let is_on_its_way = prompts
-                .iter()
-                .any(|prompted| prompted.order == Some(open.utt));
-            open.has_worked |= open.stage == Stage::Sent || is_on_its_way;
+            open.has_worked |= open.stage == Stage::Sent || is_out(open.utt);
+        }
+        // An order can fail, or be given up, while a turn still works on it.
+        let current = self.turn.order.as_ref().map(|order| order.utt);
+        for Kept { utterance, .. } in &mut self.utterances.kept {
+            utterance.resend |= current == Some(utterance.utt) || is_out(utterance.utt);
         }
     }
 

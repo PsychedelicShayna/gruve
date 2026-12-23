@@ -230,7 +230,8 @@ impl Machine {
     }
 
     /// What was done and reported between the acceptance of an order and its own turn was about
-    /// the order before it, and may even have closed the run.
+    /// the order before it, and may even have closed the run. Only a worker that is still busy may
+    /// have been sent for it, if its acceptance came late.
     fn begin_with_waiting_order(&mut self) {
         let is_new = |prompted: &&Prompted| prompted.accepted && !prompted.is_done;
         let new: Vec<_> = self.turn.prompts.iter().filter(is_new).collect();
@@ -241,8 +242,9 @@ impl Machine {
 
         self.open_run();
         for utt in orders {
+            let is_busy = self.workers.iter().any(|worker| worker.may_work_for(utt));
             if let Some(utterance) = self.utterances.find_open(utt) {
-                utterance.has_worked = false;
+                utterance.has_worked &= is_busy;
             }
         }
         if self.turn.began_with_current_order()
@@ -423,9 +425,7 @@ impl Machine {
             if let Some(utt) = order {
                 self.row("U27");
                 self.finish(utt);
-                // Nothing may be done any more in the name of an order that was stopped.
-                self.turn.order.take_if(|current| current.utt == utt);
-                self.refuse_asks_for(utt);
+                self.take_permission_from(utt, true);
             }
         } else {
             prompted.is_done = true;

@@ -6,7 +6,6 @@ use gruve_events::{AskId, Cue, Effect, News, Problem, State, UttId, Window, Work
 
 use crate::Machine;
 use crate::notices::describe;
-use crate::workers::Worker;
 
 #[derive(Debug)]
 pub(crate) struct Ask {
@@ -25,8 +24,6 @@ pub(crate) struct Asks {
     allowed: Vec<Ask>,
     /// Every question that has ever come, so that a repeated one is not asked again.
     known: BTreeSet<AskId>,
-    /// Nothing may be done any more in their name, although their workers may go on.
-    stopped_orders: BTreeSet<UttId>,
 }
 
 fn take(asks: &mut Vec<Ask>, ask: AskId) -> Option<Ask> {
@@ -51,12 +48,15 @@ impl Machine {
             .workers
             .iter()
             .find(|running| Some(running.id) == worker && running.is_running());
-        let (is_wanted, order) = match worker {
-            Some(_) => (running.is_some(), running.and_then(Worker::find_order)),
-            None => (self.turn.order.is_some(), self.turn.find_certain_order()),
+        let (is_wanted, order) = match (worker, running) {
+            (Some(_), Some(running)) => (
+                !running.may_work_for_a_stopped_order(),
+                running.find_order(),
+            ),
+            (Some(_), None) => (false, None),
+            (None, _) => (self.turn.order.is_some(), self.turn.find_certain_order()),
         };
-        let is_stopped = order.is_some_and(|order| self.asks.stopped_orders.contains(&order));
-        if !is_wanted || is_stopped {
+        if !is_wanted {
             self.act(Effect::AnswerAsk { ask, allow: false });
             return;
         }
@@ -94,10 +94,18 @@ impl Machine {
         self.asks.allowed.retain(|ask| ask.worker != Some(worker));
     }
 
-    /// The order was stopped. That takes back the permission for everything done in its name.
-    pub(crate) fn refuse_asks_for(&mut self, order: UttId) {
-        self.asks.stopped_orders.insert(order);
-        self.refuse_asks(|ask| ask.order == Some(order));
+    /// The order was stopped or dropped, so nothing may be done in its name any more. To renew an
+    /// order, a step has to be surely its own. To take the permission away, it is enough that it
+    /// may be. So if the order may have been worked on, everything unknown counts as its own.
+    pub(crate) fn take_permission_from(&mut self, order: UttId, may_have_worked: bool) {
+        self.turn.order.take_if(|current| current.utt == order);
+        for worker in &mut self.workers {
+            worker.note_stopped(order, may_have_worked);
+        }
+        self.refuse_asks(|ask| match ask.order {
+            Some(known) => known == order,
+            None => may_have_worked,
+        });
     }
 
     fn refuse_asks(&mut self, is_pointless: impl Fn(&Ask) -> bool) {

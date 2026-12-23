@@ -80,6 +80,13 @@ impl Utterances {
         Some(self.kept.remove(place).utterance)
     }
 
+    /// Whether anybody may have begun with the order, in this attempt or an earlier one.
+    fn may_have_worked(&self, utt: UttId) -> bool {
+        let is_open_work = |open: &Utterance| open.utt == utt && (open.has_worked || open.resend);
+        let is_kept_work = |kept: &Kept| kept.utterance.utt == utt && !kept.did_not_arrive();
+        self.open.iter().any(is_open_work) || self.kept.iter().any(is_kept_work)
+    }
+
     /// The order that is being sent. There is at most one.
     pub(crate) fn find_sending(&self) -> Option<&Utterance> {
         self.open.iter().find(|open| open.stage == Stage::Sending)
@@ -142,11 +149,13 @@ impl Machine {
             .map(|open| (open.utt, open.stage))
             .collect();
         for (utt, stage) in open {
-            let rest = match stage {
-                Stage::Sent => Rest::Done,
-                _ => Rest::Dropped,
-            };
-            self.take_to_rest(utt, rest);
+            if stage == Stage::Sent {
+                self.take_to_rest(utt, Rest::Done);
+                continue;
+            }
+            let may_have_worked = self.utterances.may_have_worked(utt);
+            self.take_to_rest(utt, Rest::Dropped);
+            self.take_permission_from(utt, may_have_worked);
         }
     }
 
@@ -193,7 +202,7 @@ impl Machine {
     }
 
     /// The newest order that the assistant has not confirmed. One that was given up counts too,
-    /// because it can still be accepted.
+    /// because it can still be accepted, but not if a later order has replaced it.
     fn find_unconfirmed_order(&self) -> Option<UttId> {
         let current = self.turn.order.as_ref().map(|order| order.utt);
         let given_up = self
@@ -223,6 +232,13 @@ impl Machine {
     /// the order. Returns whether that is so.
     fn cancel_order(&mut self, utt: UttId) -> bool {
         self.row("U30");
+        let may_have_worked = self.utterances.may_have_worked(utt);
+        let is_busy = self.workers.iter().any(|worker| worker.may_work_for(utt));
+        if may_have_worked && is_busy {
+            self.play(Cue::Say(State::No));
+            self.notify_with_hint("A worker is still busy with it.", "stop");
+            return false;
+        }
         if !self.take_back(utt) {
             self.play(Cue::Say(State::No));
             self.notify_with_hint("It is already on its way to the assistant.", "stop");
@@ -238,6 +254,7 @@ impl Machine {
                 rest: Rest::Dropped,
             });
         }
+        self.take_permission_from(utt, may_have_worked);
         self.tell_results_alone();
         if !self.utterances.any_unsent() && !self.turn.news_is_due {
             self.stop_waiting_for_start();
