@@ -195,9 +195,16 @@ fn a_restart_forgets_what_was_undecided_and_finishes_what_was_being_kept() {
     // A crash in the middle of keep(): the folder on disk is there, but not yet its order.json.
     let day = journal.order(moving).unwrap().began_at;
     let day = day.to_zoned_datetime(jiff::tz::TimeZone::system()).date();
-    fs::create_dir(places.state.path().join(format!("orders/{day}-2"))).unwrap();
+    let on_disk = places.state.path().join(format!("orders/{day}-2"));
+    fs::create_dir(&on_disk).unwrap();
     journal.recording(moving).unwrap();
     drop(journal);
+
+    // The first start cannot finish the move either, because something is in the way.
+    let obstacle = on_disk.join("order.json");
+    fs::create_dir(&obstacle).unwrap();
+    assert!(Journal::open(places.state.path(), places.runtime.path()).is_err());
+    fs::remove_dir(&obstacle).unwrap();
 
     let mut journal = places.open();
     assert!(journal.order(undecided).is_none());

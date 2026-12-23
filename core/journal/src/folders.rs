@@ -288,9 +288,13 @@ impl Folders {
             recording.write_down()?;
         }
 
+        let is_second_try = kept.exists();
         if let Err(why) = copy(&folder.path, &kept) {
-            // It goes on in memory, and nothing half finished stays behind.
-            let _ = fs::remove_dir_all(&kept);
+            // It goes on in memory, and nothing half finished stays behind. Only after a crash
+            // does the half copy stay: it is what tells the next start to try again.
+            if !is_second_try {
+                let _ = fs::remove_dir_all(&kept);
+            }
             return Err(why);
         }
         let in_memory = std::mem::replace(&mut folder.path, kept);
