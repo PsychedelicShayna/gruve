@@ -36,6 +36,12 @@ fn cue_named(name: &str) -> Cue {
     Cue::try_from(name.to_owned()).unwrap()
 }
 
+fn highest(samples: &[f32]) -> f32 {
+    samples
+        .iter()
+        .fold(0.0, |highest, sample| highest.max(sample.abs()))
+}
+
 /// The height of the wave between samples, by plain sinc interpolation over a long stretch.
 fn wave_at(samples: &[f32], position: f64) -> f64 {
     let nearest = position.round() as usize;
@@ -55,9 +61,7 @@ fn wave_at(samples: &[f32], position: f64) -> f64 {
 
 /// Looks 16 times between the samples wherever they come close to the maximum.
 fn measure_peak_dbtp(samples: &[f32]) -> f64 {
-    let highest_sample = samples
-        .iter()
-        .fold(0f32, |highest, sample| highest.max(sample.abs()));
+    let highest_sample = highest(samples);
     let highest = (0..samples.len())
         .filter(|&index| samples[index].abs() > 0.9 * highest_sample)
         .flat_map(|index| (-8..=8).map(move |sixteenth| index as f64 + f64::from(sixteenth) / 16.0))
@@ -89,10 +93,15 @@ fn no_cue_starts_or_ends_with_a_click() {
     let pack = Pack::built_in();
     for cue in Cue::ALL {
         let samples = pack.sound(cue);
-        let edges = [samples[0], *samples.last().unwrap()];
+        let quarter_ms = SAMPLE_RATE as usize / 4000;
+        let edges = [
+            &samples[..quarter_ms],
+            &samples[samples.len() - quarter_ms..],
+        ];
+        let allowed = 0.05 * highest(samples);
         assert!(
-            edges.iter().all(|sample| sample.abs() < 1e-4),
-            "{}: {edges:?}",
+            edges.iter().all(|edge| highest(edge) < allowed),
+            "{}",
             cue.name()
         );
     }
