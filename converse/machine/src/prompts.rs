@@ -253,6 +253,8 @@ impl Machine {
 
         self.clear_timer(Timer::Accept(prompt));
         self.note_activity();
+        // Whatever fails from now on also concerns this.
+        self.turn.is_failure_heard = false;
         match order {
             Some(utt) => {
                 self.order_accepted(utt, was_given_up);
@@ -272,7 +274,6 @@ impl Machine {
 
         if self.turn.agent == AgentState::Idle {
             self.row("T4");
-            self.turn.is_failure_heard = false;
             self.await_turn_of(prompt);
         }
     }
