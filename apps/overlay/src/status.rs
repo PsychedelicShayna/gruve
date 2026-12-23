@@ -52,7 +52,7 @@ impl StatusLine {
 
     /// The line in rows that fit into this many columns. Nothing is left out: the person has to
     /// know exactly what they allow.
-    pub fn rows(&self, columns: usize) -> Vec<StatusRow> {
+    pub(crate) fn rows(&self, columns: usize) -> Vec<StatusRow> {
         let width = (columns as f32 / STATUS_SIZE) as usize - 2;
         let mut rows: Vec<StatusRow> = split_into_rows(&self.text, width)
             .into_iter()

@@ -25,6 +25,9 @@ const SOUND_NAME_MS: u64 = 1500;
 /// Afterwards the sounds are familiar.
 const NAMED_SOUNDS: u32 = 50;
 
+/// A line with fewer letters has no room for a status line.
+const FEWEST_COLUMNS: usize = 4;
+
 const TEXT_FADES_MS: u64 = 140;
 const PARKED_OPACITY: f32 = 0.5;
 
@@ -79,6 +82,7 @@ pub struct View {
 impl View {
     /// A view with lines of this many letters, on which nothing has happened yet.
     pub fn new(columns: usize) -> View {
+        let columns = columns.max(FEWEST_COLUMNS);
         View {
             line: Line::new(columns),
             unclaimed: Line::new(columns),
@@ -494,17 +498,22 @@ impl View {
             (true, false) => 1.0,
         };
 
-        // The panel closes behind the text and opens before it, so that it never cuts letters.
-        let (panel_waits, text_waits) = match (was_visible, has_text) {
-            (false, _) => (0, 0),
-            (true, false) => (TEXT_FADES_MS, 0),
-            (true, true) => (0, TEXT_FADES_MS),
+        // The panel closes behind the letters and opens before them, so that it never cuts any.
+        let sizes = [
+            (&mut self.columns, columns),
+            (&mut self.text_room, f32::from(has_text)),
+            (&mut self.status_rows, rows.len().max(1) as f32),
+        ];
+        for (size, wanted) in sizes {
+            let closes = was_visible && wanted < size.at(moment);
+            let waits = if closes { TEXT_FADES_MS } else { 0 };
+            size.go(wanted, moment + waits, lasts);
+        }
+        let text_waits = if was_visible && has_text {
+            TEXT_FADES_MS
+        } else {
+            0
         };
-        self.columns.go(columns, moment + panel_waits, lasts);
-        self.text_room
-            .go(f32::from(has_text), moment + panel_waits, lasts);
-        self.status_rows
-            .go(rows.len().max(1) as f32, moment + panel_waits, lasts);
         self.text_opacity
             .go(text_opacity, moment + text_waits, lasts.min(TEXT_FADES_MS));
     }

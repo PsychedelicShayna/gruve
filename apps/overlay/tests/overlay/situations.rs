@@ -2,6 +2,7 @@
 
 use crate::player::{Player, rows};
 use gruve_events::Line;
+use gruve_overlay::StatusRow;
 
 /// Plays events that are 1 s apart, and returns the status after the last of them.
 fn status_after(events: &[&str]) -> Option<String> {
@@ -74,6 +75,17 @@ fn it_shows_the_exact_step_that_needs_an_answer() {
     assert_status(&[harmless, serious, gone], "open “Letters” say: yes");
 }
 
+fn line(mono_ms: u64, event: &str) -> Line {
+    let line = format!(
+        r#"{{"v":1,"seq":{mono_ms},"mono_ms":{mono_ms},"audio":0,"cause":null,"event":{event}}}"#
+    );
+    serde_json::from_str(&line).expect("the event is in the format of the stream")
+}
+
+fn serious_ask(what: &str) -> String {
+    format!(r#"{{"type":"desk.ask","ask":1,"worker":null,"what":"{what}","serious":true}}"#)
+}
+
 /// The person has to know exactly what they allow, and how.
 #[test]
 fn a_long_step_is_shown_in_full() {
@@ -83,11 +95,7 @@ fn a_long_step_is_shown_in_full() {
     });
 
     for what in &steps {
-        let ask = format!(
-            r#"{{"v":1,"seq":1,"mono_ms":1000,"audio":0,"cause":null,"event":{{"type":"desk.ask","ask":1,"worker":null,"what":"{what}","serious":true}}}}"#
-        );
-        let ask = serde_json::from_str(&ask).expect("the event is in the format of the stream");
-        let mut player = Player::over([ask]);
+        let mut player = Player::over([line(1000, &serious_ask(what))]);
         player.advance(1000);
 
         let frame = player.frame();
@@ -98,6 +106,35 @@ fn a_long_step_is_shown_in_full() {
         assert_eq!(frame.panel.status_rows, rows.len() as f32);
         assert!(rows.iter().all(|row| row.columns() <= frame.panel.columns));
     }
+}
+
+#[test]
+fn a_status_line_is_visible_only_where_the_panel_has_room() {
+    let long = serious_ask(&"move everything from the desk into the drawer, ".repeat(4));
+    let mut player = Player::over([
+        line(1000, r#"{"type":"run.open","open":true}"#),
+        line(3000, &long),
+        line(5000, r#"{"type":"desk.ask_gone","ask":1}"#),
+        line(7000, r#"{"type":"agent.alive"}"#),
+    ]);
+    let mut most_rows = 0;
+
+    while player.advance(16) {
+        let frame = player.frame();
+        let status = frame.status.filter(|status| status.opacity > 0.0);
+        let rows = status.map_or(Vec::new(), |status| status.rows);
+        let widest = rows.iter().map(StatusRow::columns).fold(0.0, f32::max);
+
+        // Half a row or letter less is where it begins to appear.
+        assert!(
+            rows.len() as f32 <= frame.panel.status_rows + 0.5,
+            "at {}",
+            player.now
+        );
+        assert!(widest <= frame.panel.columns + 0.5, "at {}", player.now);
+        most_rows = most_rows.max(rows.len());
+    }
+    assert!(most_rows > 1);
 }
 
 #[test]

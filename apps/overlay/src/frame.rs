@@ -218,6 +218,11 @@ impl Drawing<'_> {
     }
 }
 
+/// How visible something is that needs more columns or rows than the panel has.
+fn visible_without(missing: f32) -> f32 {
+    1.0 - (2.0 * missing).clamp(0.0, 1.0)
+}
+
 fn draw_status(view: &View, now: u64) -> Option<ShownStatus> {
     let (before, begins, present) = view.status_at(now);
 
@@ -234,10 +239,17 @@ fn draw_status(view: &View, now: u64) -> Option<ShownStatus> {
         1.0 - passed(now, begins, lasts)
     });
 
+    // It appears together with its room, and never outside the panel.
+    let rows = status.rows(view.line.columns);
+    let widest = rows.iter().map(StatusRow::columns).fold(0.0, f32::max);
+    let missing_columns = widest - view.columns.at(now);
+    let missing_rows = rows.len() as f32 - view.status_rows.at(now);
+    let room = visible_without(missing_columns.max(missing_rows));
+
     Some(ShownStatus {
         line: status.clone(),
-        rows: status.rows(view.line.columns),
-        opacity,
+        rows,
+        opacity: opacity.min(room),
         time_left,
     })
 }
@@ -257,8 +269,7 @@ fn draw_sound(view: &View, now: u64) -> Option<ShownSound> {
         .map(|last| last.columns())
         .fold(0.0, f32::max);
     let needed = part_columns(sound.name) + status;
-    let missing = needed - view.columns.at(now);
-    let room = 1.0 - (2.0 * missing).clamp(0.0, 1.0);
+    let room = visible_without(needed - view.columns.at(now));
 
     Some(ShownSound {
         name: sound.name,
