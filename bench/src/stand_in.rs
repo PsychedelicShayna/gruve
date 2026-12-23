@@ -12,7 +12,7 @@ use rustls::{HandshakeKind, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::json;
 
 use crate::profile::Profile;
-use crate::{Result, clip};
+use crate::{Result, clip, profile};
 
 pub const TRANSCRIPT: &str = "The stand-in heard every word.";
 const MAX_BODY: usize = 256 * 1024 * 1024;
@@ -31,6 +31,8 @@ pub struct Request {
     pub replied: Instant,
     pub bytes: usize,
     pub audio: bool,
+    /// The text to speak, if this was a request for speech.
+    pub text: Option<String>,
 }
 
 /// Recognition the client has to wait for.
@@ -67,6 +69,8 @@ struct Reply {
     status: u16,
     body: serde_json::Value,
     at: Instant,
+    /// Speech instead of the JSON body: this many bytes of samples.
+    sound: Option<usize>,
 }
 
 impl StandIn {
@@ -137,13 +141,22 @@ impl StandIn {
             let reply = self.answer(&line, &body, first_byte, body_end);
             thread::sleep(reply.at.saturating_duration_since(Instant::now()));
             let text = if reply.status == 204 { String::new() } else { reply.body.to_string() };
-            let head = format!("HTTP/1.1 {} Stand-in\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-                               reply.status, text.len());
             let replied = Instant::now();
             self.state.lock().unwrap().log.requests.push(Request {
-                first_byte, body_end, replied, bytes: body.len(), audio,
+                first_byte, body_end, replied, bytes: body.len(), audio, text: speech_text(&line, &body),
             });
             let out = stream.get_mut();
+            if let Some(length) = reply.sound {
+                // Like xAI: the length is not declared, and the connection ends with the sound.
+                out.write_all(b"HTTP/1.1 200 Stand-in\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n")?;
+                out.write_all(&clip::endless_wav_header(profile::VOICE_RATE))?;
+                out.write_all(&vec![0; length])?;
+                out.conn.send_close_notify();
+                out.flush()?;
+                break;
+            }
+            let head = format!("HTTP/1.1 {} Stand-in\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                               reply.status, text.len());
             out.write_all((head + &text).as_bytes())?;
             out.flush()?;
             if close {
@@ -155,7 +168,7 @@ impl StandIn {
 
     fn answer(&self, line: &str, body: &[u8], first_byte: Instant, now: Instant) -> Reply {
         let served = now + Duration::from_secs_f64(self.profile.serve_ms / 1000.0);
-        let ok = |body| Reply { status: 200, body, at: served };
+        let ok = |body| Reply { status: 200, body, at: served, sound: None };
         let mut state = self.state.lock().unwrap();
         let mut words = line.split(' ');
         let (method, path) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
@@ -187,12 +200,18 @@ impl StandIn {
                 }
                 ok(json!({"id": "job", "text": TRANSCRIPT}))
             }
-            ("soniox" | "assemblyai", "DELETE", _) => Reply { status: 204, body: json!(null), at: served },
+            ("soniox" | "assemblyai", "DELETE", _) => Reply { status: 204, body: json!(null), at: served, sound: None },
             ("openai", "POST", "/v1/audio/transcriptions") | ("xai", "POST", "/v1/stt") => {
                 let Some(seconds) = audio_seconds(body) else { return refuse(served, "unreadable audio") };
                 let done = now + self.profile.processing(seconds, state.position);
                 state.log.jobs.push(Job { created: now, done, noticed: None });
-                Reply { status: 200, body: json!({"text": TRANSCRIPT}), at: done }
+                Reply { status: 200, body: json!({"text": TRANSCRIPT}), at: done, sound: None }
+            }
+            ("xai", "POST", "/v1/tts") => {
+                let Some(text) = speech_text(line, body) else { return refuse(served, "no text to speak") };
+                let wait = profile::VOICE_WAIT_MS + profile::VOICE_WAIT_PER_CHARACTER_MS * text.chars().count() as f64;
+                Reply { status: 200, body: json!(null), at: now + Duration::from_secs_f64(wait / 1000.0),
+                        sound: Some(profile::sound_bytes(&text)) }
             }
             _ => refuse(served, "the stand-in does not know this request"),
         }
@@ -201,7 +220,12 @@ impl StandIn {
 
 fn refuse(at: Instant, why: &str) -> Reply {
     eprintln!("stand-in refused a request: {why}");
-    Reply { status: 400, body: json!({"error": why}), at }
+    Reply { status: 400, body: json!({"error": why}), at, sound: None }
+}
+
+fn speech_text(line: &str, body: &[u8]) -> Option<String> {
+    let request: serde_json::Value = line.starts_with("POST /v1/tts ").then(|| serde_json::from_slice(body).ok())??;
+    Some(request.get("text")?.as_str()?.to_owned())
 }
 
 /// Length of the WAV audio inside a plain or multipart body.

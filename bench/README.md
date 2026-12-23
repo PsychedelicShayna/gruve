@@ -1,6 +1,6 @@
 # gruve-bench
 
-Times dictation from the key press that stops recording until the text is handed over, and says where the time went. The cloud providers are local stand-ins, so a run is repeatable, costs nothing and needs no keys.
+Times dictation from the key press that stops recording until the text is handed over, and says where the time went. Times speech from the key press to the first sound. The cloud providers are local stand-ins, so a run is repeatable, costs nothing and needs no keys.
 
 ## Run it
 
@@ -9,6 +9,9 @@ cd bench
 cargo build --release
 ./target/release/gruve-bench dictation --variant base=../bnuuy-stt --silero silero-v6.2.onnx --out result.json
 ./target/release/gruve-bench check result.json --budget budget.json
+
+./target/release/gruve-bench speech --variant base=../engines/dispatch --sign-in ../bnuuy-stt --out speech.json
+./target/release/gruve-bench check speech.json --budget speech-budget.json
 ```
 
 It needs Linux with user namespaces, `unshare`, `ip`, `tc` with the netem scheduler, `mount` and the system's certificate bundle; and for the engine, a Python with `numpy` and `onnxruntime` and the Silero model it documents. The engine must be at `71b962f` or later; the submodule in this repository is still pinned to an older commit that lacks most providers. A run takes about a minute. It opens no microphone and touches no running service.
@@ -18,6 +21,8 @@ It needs Linux with user namespaces, `unshare`, `ip`, `tc` with the netem schedu
 ## The budget
 
 `budget.json` holds, for each scenario, the most it may cost: time without recognition, connections opened after stop, and bytes sent in request bodies. `check` exits with 1 and names the scenario when a result goes over. A time may exceed its limit by 60 ms or 5%, whichever is more, because machines differ; the two counts have no margin. Only a run with the default samples and lanes can be checked, because they decide when recognition ends and how many dictations are the first after a start.
+
+`speech-budget.json` does the same for speech: time to the first sound, silence between parts, and characters sent, which is what xAI charges for.
 
 After an improvement, `gruve-bench tighten result.json --budget budget.json` lowers the limits. It never raises one. Raising a limit means editing the file, where a reviewer sees it.
 
@@ -41,6 +46,15 @@ The start and stop go through `bnuuy-stt toggle`, as the key binding does, so it
 
 A moment that fits several stages counts for the first in the table, so the stages add up to the total. "Without recognition" is the total minus the first row.
 
+## Speech
+
+`speech` presses the key through `bnuuy-voice toggle` and lets the real dispatcher and its worker speak a paragraph (375 characters) and a page (1757 characters) with an xAI voice. The stand-in for `mpv` notes the first sound, reads the rest as fast as it comes, and works out how long a listener would have heard nothing because a part was late. The stand-in for `bnuuy-tts` supplies the selected text. A sample fails if any of the text was not requested, or if the player did not get all of the sound.
+
+- xAI's stand-in answers after 0.65 s plus 1.7 ms per character and then sends everything at once. That was fitted to a few real requests on 2026-12-23. Real answers varied much more: the same text once took twice as long.
+- The start-up time of the real `mpv`, and the sound system after it, are not included.
+- Speech from the local voices is not measured.
+- Whether the joins between parts sound natural is for a person to judge.
+
 ## What the numbers rest on
 
 - **Round trips** were measured once, on 2026-12-23, from one workstation: Soniox 134 ms, AssemblyAI 214 ms, OpenAI and xAI 11 ms to their edge. Three uploads to a public speed test on that connection ran at 32 to 74 Mbit/s.
@@ -56,3 +70,5 @@ A moment that fits several stages counts for the first in the table, so the stag
 **Noise**: the same code entered as both variants differed by 0 to 25 ms on average over twelve samples, with 95% intervals from ±3 to ±51 ms. A difference smaller than its own interval is inconclusive.
 
 `results/2026-12-23-baseline.json` is the starting point: bnuuy-stt at `71b962f`, before any speed-up. Print it with `gruve-bench show`.
+
+`results/2026-12-23-speech.json` holds the dispatcher at `ecbb60a`, which fetches all of the sound before playing any, as `base`, and one that starts with the first sentence as `head`. The speech budget is set from `base`.

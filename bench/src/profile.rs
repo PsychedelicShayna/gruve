@@ -56,6 +56,23 @@ pub const SCENARIOS: [(&str, &str, &str); 6] = [
     ("xai/paused", "xai", "paused"),
 ];
 
+/// (scenario name, text) for speech, all through xAI.
+pub const SPEECH: [(&str, &str); 2] = [("speech/paragraph", "paragraph"), ("speech/page", "page")];
+
+/// How long xAI took before any sound arrived, fitted to a few real requests: a fixed part, and a
+/// part per character. Nearly all of the sound then came at once.
+pub const VOICE_WAIT_MS: f64 = 650.0;
+pub const VOICE_WAIT_PER_CHARACTER_MS: f64 = 1.7;
+/// Samples a second, mono, 16 bits: what the dispatcher asks for.
+pub const VOICE_RATE: usize = 24_000;
+/// Length of the sound. A guess at a normal reading speed.
+pub const VOICE_CHARACTERS_PER_SECOND: usize = 15;
+
+/// Size of the samples xAI returns for a text.
+pub fn sound_bytes(text: &str) -> usize {
+    text.chars().count() * VOICE_RATE * 2 / VOICE_CHARACTERS_PER_SECOND
+}
+
 pub fn profile(provider: &str) -> &'static Profile {
     PROFILES.iter().find(|p| p.provider == provider).expect("scenario names a known provider")
 }

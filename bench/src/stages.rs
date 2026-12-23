@@ -94,7 +94,7 @@ mod tests {
     use crate::stand_in::{Job, Request};
 
     fn request(at: impl Fn(u64) -> Instant, times: [u64; 3], audio: bool) -> Request {
-        Request { first_byte: at(times[0]), body_end: at(times[1]), replied: at(times[2]), bytes: 0, audio }
+        Request { first_byte: at(times[0]), body_end: at(times[1]), replied: at(times[2]), bytes: 0, audio, text: None }
     }
 
     #[test]

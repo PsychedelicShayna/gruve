@@ -1,0 +1,12 @@
+{
+  "speech/page": {
+    "characters": 1757,
+    "gaps_ms": 0,
+    "sound_ms": 5178
+  },
+  "speech/paragraph": {
+    "characters": 375,
+    "gaps_ms": 0,
+    "sound_ms": 1780
+  }
+}
