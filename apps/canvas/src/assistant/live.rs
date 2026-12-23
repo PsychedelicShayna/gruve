@@ -225,8 +225,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             }
             _ => (self.hub.view(), vec![]),
         };
-        if !pointed.is_empty() || self.hub.has_news(&view) {
-            self.untold = Some((view, pointed));
+        // Words can follow others before the assistant has looked, and it still has to know what those were about.
+        let mut all = self.untold.take().map(|(_, pointed)| pointed).unwrap_or_default();
+        all.extend(pointed);
+        if !all.is_empty() || self.hub.has_news(&view) {
+            self.untold = Some((view, all));
         }
         self.feel(Mood::Thinking);
     }

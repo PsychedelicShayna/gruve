@@ -763,6 +763,30 @@ async fn only_one_viewport_talks_live_at_a_time() {
 }
 
 #[tokio::test]
+async fn what_live_words_are_about_is_kept_until_it_is_told() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    // It was pointed at before the conversation began, and goes along with the call.
+    let (page, _own) = mpsc::channel(100);
+    let at_a = vec![Pointed { surface: "s".into(), id: "a".into(), part: None }];
+    assistant.call("the offer".into(), at_a.clone(), Caller { page: page.clone(), call: 1 });
+    actor.receive().await;
+    actor.delegate("Make this red").await;
+    // More words, about nothing in particular, do not make the assistant forget it.
+    actor.delegate("Actually blue").await;
+    // Neither does a look at something that is not there.
+    let (problem, failed) = actor.call_tool(LOOK, json!({"surface": "wrong"})).await;
+    assert!(failed && problem == "there is no surface `wrong`", "{problem}");
+    let blue = || json!({"surface": "s", "edits": [{"op": "set", "id": "a", "color": "sky"}]});
+    let (problem, failed) = actor.call_tool(PAINT, blue()).await;
+    assert!(failed && problem.contains("The person points at #1 `a` on `s`."), "{problem}");
+    assert!(!actor.call_tool(PAINT, blue()).await.1);
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
 async fn a_viewport_that_calls_again_can_tell_its_calls_apart() {
     let (hub, assistant, mut actor, mut viewport) = start();
     actor.greet().await;

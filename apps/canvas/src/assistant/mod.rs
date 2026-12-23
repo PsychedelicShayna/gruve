@@ -570,6 +570,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             }
             LOOK => {
                 let named = arguments["surface"].as_str();
+                // First, because what it is told along with the answer counts as told.
+                if let Some(id) = named.filter(|id| self.hub.stage().surface(id).is_none()) {
+                    return Err(format!("there is no surface `{id}`"));
+                }
                 if self.untold.is_some() {
                     // Then this says how everything in view is now, and not only what changed.
                     self.hub.forget_known();
