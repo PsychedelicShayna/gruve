@@ -42,3 +42,6 @@ fn read_text(reader: &mut impl Read, len: usize) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 pub mod phones;
+
+#[cfg(target_os = "linux")]
+pub mod tls;
