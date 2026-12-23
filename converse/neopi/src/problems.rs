@@ -22,7 +22,7 @@ const USAGE_HINTS: [&str; 9] = [
 /// The bit of a failed message's `errorId` that says that the same request may succeed later.
 /// NeoPi's documentation does not explain the number; this is `Flag.Transient` in its
 /// `packages/ai/src/error/flags.ts`. A test with the real program notices if it moves.
-const TRANSIENT: u64 = 0x2_0000;
+const TRANSIENT: i64 = 0x2_0000;
 
 /// Whether the provider refuses because the person's quota is used up. `status` is the HTTP
 /// status, which a retry does not tell.
@@ -58,7 +58,8 @@ pub fn name_message_problem(message: &Value) -> Problem {
     name_problem(
         message["errorStatus"].as_u64(),
         message["errorMessage"].as_str().unwrap_or_default(),
-        message["errorId"].as_u64().unwrap_or_default() & TRANSIENT != 0,
+        // It is a signed number, and its highest bit can be set.
+        message["errorId"].as_i64().unwrap_or_default() & TRANSIENT != 0,
     )
 }
 

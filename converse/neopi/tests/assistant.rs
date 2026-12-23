@@ -423,12 +423,13 @@ async fn a_retry_goes_on_with_the_same_turn() {
 }
 
 /// The turn ends before the prompt's result arrives, so its message has to tell the problem. The
-/// numbers are what NeoPi 19.0.0 sent.
+/// numbers are what NeoPi 19.0.0 sent, except for the negative one, which its source allows.
 #[tokio::test(start_paused = true)]
 async fn a_failed_turn_says_why() {
     let cases = [
         // A lost connection has no status. Only NeoPi's own judgement tells what it is.
         ("ECONNRESET", None, 135_168, Problem::Network),
+        ("Too large: timeout", None, -2_147_348_480, Problem::Network),
         ("JSON Parse error", None, 0, Problem::Agent),
         ("Unknown parameter", Some(400), 400, Problem::Agent),
         ("Payment required", Some(402), 528_384, Problem::Usage),

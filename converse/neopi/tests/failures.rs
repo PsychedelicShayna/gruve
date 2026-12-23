@@ -30,7 +30,10 @@ async fn provide(status: &'static str, body: &'static str) -> u16 {
                 let mut request = vec![0; 1 << 20];
                 let mut length = 0;
                 while !request[..length].ends_with(b"}") {
-                    length += stream.read(&mut request[length..]).await.unwrap();
+                    match stream.read(&mut request[length..]).await {
+                        Ok(more) if more > 0 => length += more,
+                        _ => return,
+                    }
                 }
 
                 let kind = match status {
@@ -111,7 +114,6 @@ async fn fail(port: u16) -> (Option<Problem>, Option<Problem>) {
 async fn a_turn_and_its_prompt_name_the_same_problem() {
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let nobody = closed.local_addr().unwrap().port();
-    drop(closed);
 
     let quota = r#"{"error": {"code": "insufficient_quota", "message": "You exceeded your current quota"}}"#;
     let limit = r#"{"error": {"message": "Your monthly spend limit has been reached"}}"#;
@@ -145,6 +147,9 @@ async fn a_turn_and_its_prompt_name_the_same_problem() {
             Problem::Agent,
         ),
     ];
+
+    // Only now, or one of the others could have been given this port.
+    drop(closed);
 
     let mut runs = JoinSet::new();
     for (name, port, problem) in cases {
