@@ -131,7 +131,6 @@ impl Turn {
             .any(|prompted| prompted.order.is_some() && (prompted.is_taken_in || !prompted.is_done))
     }
 
-    pub(crate) fn note_answered(&mut self) {
     /// Takes back news that is over, unless the assistant has it already.
     pub(crate) fn withdraw_news(&mut self, is_over: impl Fn(&News) -> bool) {
         for prompted in self
@@ -147,8 +146,9 @@ impl Turn {
     }
 
     /// The person knows where things stand, so nobody has to remind the assistant.
-        for prompted in self.prompts.iter_mut().filter(|prompted| prompted.accepted) {
+    pub(crate) fn note_answered(&mut self) {
         self.withdraw_news(|news| *news == News::Unreported);
+        for prompted in self.prompts.iter_mut().filter(|prompted| prompted.accepted) {
             prompted.is_answered = true;
         }
     }
@@ -421,6 +421,7 @@ impl Machine {
                 self.finish(utt);
                 // Nothing may be done any more in the name of an order that was stopped.
                 self.turn.order.take_if(|current| current.utt == utt);
+                self.refuse_asks_for(utt);
             }
         } else {
             prompted.is_done = true;
@@ -435,7 +436,6 @@ impl Machine {
             self.look_for_another_turn();
         }
     }
-                self.refuse_asks_for(utt);
 
     pub(crate) fn turn_ended(&mut self, text: &str, error: Option<Problem>) {
         if self.turn.agent != AgentState::Running {
@@ -512,6 +512,7 @@ impl Machine {
                 note: self.turn.last_words.clone(),
             }));
             self.play(Cue::Attention);
+            self.resume_media();
             self.notify("The assistant stopped without saying where things stand.");
         }
     }
@@ -528,6 +529,7 @@ impl Machine {
         let lost = self.leave_turn(|_| true);
         self.turn.agent = AgentState::Down;
         self.fail_prompts(lost, problem);
+        self.resume_media();
 
         let text = format!("{} It starts again with the next order.", describe(problem));
         self.complain(Cue::ErrorEngine, problem, text, None);
