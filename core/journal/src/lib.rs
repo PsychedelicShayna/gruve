@@ -135,6 +135,14 @@ impl Journal {
         self.folders.path(utt)
     }
 
+    /// Every order and every utterance still under way.
+    ///
+    /// After a full disk this can hold orders whose events the log refused, so `history` does
+    /// not have them. New utterances must be numbered after the highest number in either.
+    pub fn orders(&self) -> impl Iterator<Item = &Order> {
+        self.folders.orders()
+    }
+
     pub fn order(&self, utt: UttId) -> Option<&Order> {
         self.folders.order(utt)
     }

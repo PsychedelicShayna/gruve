@@ -424,6 +424,9 @@ fn an_order_goes_on_in_memory_when_the_log_cannot_be_written() {
     journal.record(UTT, &[5; 1000]).unwrap();
     let recording = journal.recording(UTT).unwrap().unwrap();
     assert_eq!(samples_in(&recording), [5; 1000]);
+
+    assert!(journal.history().is_err());
+    assert_eq!(journal.orders().next().unwrap().utt, UTT);
 }
 
 #[test]

@@ -359,6 +359,10 @@ impl Folders {
         self.open.get(&utt).map(|folder| folder.path.as_path())
     }
 
+    pub fn orders(&self) -> impl Iterator<Item = &Order> {
+        self.open.values().map(|folder| &folder.order)
+    }
+
     pub fn order(&self, utt: UttId) -> Option<&Order> {
         self.open.get(&utt).map(|folder| &folder.order)
     }
