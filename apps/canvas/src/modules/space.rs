@@ -3,6 +3,7 @@
 //! The assistant composes simple solids. The painter lights them, turns them and keeps their labels readable; it finds
 //! the distance from which everything is in view, so coordinates can be in whatever unit suits the subject.
 
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use serde_json::{Value, json};
@@ -132,14 +133,21 @@ impl Module for InSpace {
                     return Err(format!("`{field}` of `{}` cannot be a line or a path; use a point", thing.id));
                 }
             }
+            measured(thing)?;
         }
-        place(surface)
+        place(surface)?;
+        for thing in &surface.things {
+            if thing.kind == "line" && ends(surface, thing).is_none() {
+                return Err(format!("both ends of `{}` are in the same place, so there is nothing to draw", thing.id));
+            }
+        }
+        Ok(())
     }
 
     fn paint(&self, surface: &Surface) -> Scene {
         let mut space = Space {
-            low: [f32::MAX; 3],
-            high: [f32::MIN; 3],
+            low: [f64::MAX; 3],
+            high: [f64::MIN; 3],
             view: match surface.options.get("view").and_then(Value::as_str) {
                 Some("front") => [0.0, 0.08],
                 Some("right") => [FRAC_PI_2, 0.08],
@@ -151,7 +159,9 @@ impl Module for InSpace {
             turn: surface.options.get("turn").is_some_and(|t| t == "yes"),
             spots: vec![],
         };
-        let nodes = surface.things.iter().filter_map(|thing| painted(surface, thing, &mut space)).collect();
+        let solids: Vec<_> = surface.things.iter().filter(|t| is_solid(t)).collect();
+        let solids: Vec<_> = solids.into_iter().filter_map(|t| Some((t.id.as_str(), body(surface, t)?))).collect();
+        let nodes = surface.things.iter().filter_map(|thing| painted(surface, thing, &solids, &mut space)).collect();
         if space.low[0] > space.high[0] {
             (space.low, space.high) = ([-1.0; 3], [1.0; 3]);
         }
@@ -164,149 +174,294 @@ impl Module for InSpace {
     }
 }
 
-fn number(thing: &Thing, field: &str) -> Option<f32> {
-    thing.props.get(field)?.as_f64().map(|n| n as f32)
+type Point = [f64; 3];
+
+fn number(thing: &Thing, field: &str) -> Option<f64> {
+    thing.props.get(field)?.as_f64()
 }
 
-fn width(thing: &Thing, or: f32) -> f32 {
-    number(thing, "thick").map_or(or, |t| t.clamp(0.001, 1e5))
+/// Refuses sizes that would leave nothing to see, or something else than what was asked for.
+fn measured(thing: &Thing) -> Result<(), String> {
+    let id = &thing.id;
+    let sizes = if thing.kind == "ring" { &["size", "thick"][..] } else { &["thick"] };
+    for field in sizes {
+        if number(thing, field).is_some_and(|n| !(schema::TINY..=schema::FAR).contains(&n)) {
+            return Err(format!("`{field}` of `{id}` has to be above 0; the smallest is {}", schema::TINY));
+        }
+    }
+    if number(thing, "top").is_some_and(|n| !(0.0..=100.0).contains(&n)) {
+        return Err(format!("`top` of `{id}` goes from 0, a point, over 1, as wide as the bottom, to 100"));
+    }
+    let points = thing.props.get("points").and_then(schema::points);
+    if points.is_some_and(|p| p.iter().all(|point| away(*point, p[0]) < schema::TINY)) {
+        return Err(format!("all `points` of `{id}` are in the same place; give at least two different ones"));
+    }
+    Ok(())
 }
 
-/// The box around a thing: width, height and depth.
-fn extent(thing: &Thing) -> [f32; 3] {
+/// The size of a thing that has a place: the width, height and depth of the box around it.
+fn extent(thing: &Thing) -> Point {
     let size = schema::extent(thing.props.get("size")).unwrap_or([1.0; 3]);
-    let along = |long: f32, wide: f32| match thing.text("axis") {
+    let along = |long: f64, wide: f64| match thing.text("axis") {
         "x" => [long, wide, wide],
         "z" => [wide, wide, long],
         _ => [wide, long, wide],
     };
     match thing.kind.as_str() {
-        "cylinder" => along(size[1], size[0]),
-        "ring" => along(width(thing, size[0] * 0.04), size[0] + width(thing, size[0] * 0.04)),
+        "cylinder" => along(size[1], size[0] * top(thing).max(1.0)),
+        "ring" => along(ring_width(thing, size[0]), size[0] + ring_width(thing, size[0])),
         "text" => [0.0; 3],
         _ => size,
     }
 }
 
+/// How wide the top of a cylinder is compared to its bottom.
+fn top(thing: &Thing) -> f64 {
+    number(thing, "top").unwrap_or(1.0)
+}
+
+fn ring_width(thing: &Thing, size: f64) -> f64 {
+    number(thing, "thick").unwrap_or(size * 0.04).min(size)
+}
+
+fn is_solid(thing: &Thing) -> bool {
+    matches!(thing.kind.as_str(), "ball" | "box" | "cylinder")
+}
+
+/// Whether it has a place of its own. A line or a path is where its points are.
+fn has_place(thing: &Thing) -> bool {
+    !matches!(thing.kind.as_str(), "line" | "path")
+}
+
+/// The box around a thing that is somewhere: its middle and its size.
+#[derive(Clone, Copy)]
+struct Body {
+    at: Point,
+    size: Point,
+}
+
+impl Body {
+    fn around(points: &[Point], wide: f64) -> Self {
+        let edge = |i: usize, pick: fn(f64, f64) -> f64| points.iter().map(|p| p[i]).reduce(pick).unwrap_or_default();
+        let (low, high): (Point, Point) =
+            (std::array::from_fn(|i| edge(i, f64::min)), std::array::from_fn(|i| edge(i, f64::max)));
+        Body { at: middle(low, high), size: std::array::from_fn(|i| high[i] - low[i] + wide) }
+    }
+}
+
+fn body(surface: &Surface, thing: &Thing) -> Option<Body> {
+    match thing.kind.as_str() {
+        "line" => {
+            let (from, to) = ends(surface, thing)?;
+            // The head of an arrow is wider than its rod.
+            let wide = if matches!(thing.text("arrow"), "both" | "end") { 3.8 } else { 1.0 };
+            Some(Body::around(&[from, to], rod_width(thing, away(from, to)) * wide))
+        }
+        "path" => {
+            let (course, thick) = tube(thing)?;
+            Some(Body::around(&course, thick))
+        }
+        _ => Some(Body { at: schema::point(thing.props.get("at")?)?, size: extent(thing) }),
+    }
+}
+
+fn rod_width(thing: &Thing, long: f64) -> f64 {
+    number(thing, "thick").unwrap_or(long * 0.018).min(long)
+}
+
+/// The course that a path takes, and how thick it is.
+fn tube(thing: &Thing) -> Option<(Vec<Point>, f64)> {
+    let points = schema::points(thing.props.get("points")?)?;
+    let long: f64 = points.windows(2).map(|p| away(p[0], p[1])).sum();
+    let thick = number(thing, "thick").unwrap_or(long * 0.012);
+    Some((smooth(&points, thing.text("closed") == "yes"), thick))
+}
+
+/// Points on the smooth course through these, as the painter draws it. In its bends it leaves the box around them.
+fn smooth(points: &[Point], closed: bool) -> Vec<Point> {
+    let count = points.len();
+    if count < 3 {
+        return points.to_vec();
+    }
+    let at =
+        |i: usize| if closed { points[(i + count - 1) % count] } else { points[i.saturating_sub(1).min(count - 1)] };
+    let mut course = Vec::new();
+    for i in 0..if closed { count } else { count - 1 } {
+        let [a, b, c, d] = [0, 1, 2, 3].map(|k| at(i + k));
+        for t in (0..8).map(|step| f64::from(step) / 8.0) {
+            course.push(std::array::from_fn(|k| {
+                let bend = (2.0 * a[k] - 5.0 * b[k] + 4.0 * c[k] - d[k]) * t * t;
+                0.5 * (2.0 * b[k] + (c[k] - a[k]) * t + bend + (3.0 * b[k] - a[k] - 3.0 * c[k] + d[k]) * t.powi(3))
+            }));
+        }
+    }
+    course.extend(points.last().filter(|_| !closed));
+    course
+}
+
 /// Turns every place in words into coordinates.
 fn place(surface: &mut Surface) -> Result<(), String> {
-    let placed = |t: &Thing| t.props.get("at").is_some_and(Value::is_array);
-    let has_place = |t: &Thing| !matches!(t.kind.as_str(), "line" | "path");
-    // Each round settles at least one thing, or explains why it cannot.
-    while let Some(waiting) = surface.things.iter().position(|t| has_place(t) && !placed(t)) {
-        let ready = surface.things.iter().position(|t| {
-            let spot = t.props.get("at").filter(|_| has_place(t) && !placed(t)).and_then(Spot::parse);
-            let settled = |id: &str| surface.thing(id).is_none_or(|n| placed(n) || !has_place(n));
-            spot.is_some_and(|s| s.neighbours().into_iter().all(settled))
-        });
-        let unnamed = surface.things.iter().position(|t| has_place(t) && !t.props.contains_key("at"));
-        let Some(i) = ready.or(unnamed) else {
-            let thing = &surface.things[waiting];
-            return Err(format!("the place of `{}` leads back to itself; give one of them [x, y, z]", thing.id));
-        };
+    let order = order(surface)?;
+    let index: HashMap<_, _> = surface.things.iter().enumerate().map(|(i, t)| (t.id.clone(), i)).collect();
+    // What has no place goes to the right of everything, level with the first thing.
+    let mut placed = surface.things.iter().filter(|t| has_place(t)).filter_map(|t| body(surface, t));
+    let first = placed.next();
+    let mut row = first.map(|first| {
+        let edge = |b: Body| b.at[0] + b.size[0] / 2.0;
+        [placed.map(edge).fold(edge(first), f64::max), first.at[1], first.at[2]]
+    });
+    for i in order {
         let thing = &surface.things[i];
         let own = extent(thing);
-        let around = |id: &str| {
-            let other = surface.thing(id)?;
-            Some((center(surface, other)?, extent(other)))
-        };
+        let around = |id: &str| body(surface, &surface.things[*index.get(id)?]);
         let to = match thing.props.get("at").and_then(Spot::parse) {
-            Some(Spot::Point(point)) => Some(point),
-            Some(Spot::Beside(id, direction)) => around(&id).map(|(at, size)| {
+            Some(Spot::Point(_)) => continue,
+            Some(Spot::Beside(id, direction)) => around(&id).map(|Body { at, size }| {
                 // Side by side with a little air, but resting when it is `on` something.
                 let air =
-                    if direction.air { 0.35 * own.iter().chain(&size).fold(0.0, |a: f32, b| a.max(*b)) } else { 0.0 };
+                    if direction.air { 0.35 * own.iter().chain(&size).fold(0.0, |a: f64, b| a.max(*b)) } else { 0.0 };
                 std::array::from_fn(|i| at[i] + direction.way[i] * ((size[i] + own[i]) / 2.0 + air))
             }),
-            Some(Spot::Between(a, b)) => around(&a).zip(around(&b)).map(|((a, _), (b, _))| middle(a, b)),
+            Some(Spot::Between(a, b)) => around(&a).zip(around(&b)).map(|(a, b)| middle(a.at, b.at)),
             None => None,
         };
-        let to = to.unwrap_or_else(|| {
-            let all: Vec<_> = surface.things.iter().filter(|t| placed(t)).filter_map(|t| around(&t.id)).collect();
-            let right = all.iter().map(|(at, size)| at[0] + size[0] / 2.0).reduce(f32::max);
-            right.map_or([0.0, own[1] / 2.0, 0.0], |right| [right + own[0] * 0.8, all[0].0[1], all[0].0[2]])
-        });
-        surface.things[i].props.insert("at".into(), json!(to.map(|v| (v * 1000.0).round() / 1000.0)));
+        let to: Point =
+            to.unwrap_or_else(|| row.map_or([0.0, own[1] / 2.0, 0.0], |[right, y, z]| [right + own[0] * 0.8, y, z]));
+        // Fine enough for the smallest things, and without the noise at the end of a sum.
+        let to = to.map(|v| (v * 1e7).round() / 1e7);
+        if to.iter().any(|v| v.abs() > schema::FAR) {
+            return Err(format!(
+                "`{}` would be at {to:?}, and coordinates end at {}; use a bigger unit or put its neighbour elsewhere",
+                thing.id,
+                schema::FAR
+            ));
+        }
+        let edge = to[0] + own[0] / 2.0;
+        row = Some(row.map_or([edge, to[1], to[2]], |[right, y, z]| [right.max(edge), y, z]));
+        surface.things[i].props.insert("at".into(), json!(to));
     }
     Ok(())
 }
 
-fn middle(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    std::array::from_fn(|i| (a[i] + b[i]) / 2.0)
-}
-
-fn away(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt()
-}
-
-/// Where a thing is. For a line that is halfway.
-fn center(surface: &Surface, thing: &Thing) -> Option<[f32; 3]> {
-    match thing.kind.as_str() {
-        "line" => ends(surface, thing).map(|(a, b)| middle(a, b)),
-        "path" => {
-            let points = schema::points(thing.props.get("points")?)?;
-            Some(points[points.len() / 2])
-        }
-        _ => schema::point(thing.props.get("at")?),
+/// The things that still need coordinates, each after everything its own place depends on. What only says that it exists
+/// comes as late as possible, because it goes where nothing else is.
+fn order(surface: &Surface) -> Result<Vec<usize>, String> {
+    struct Order<'a> {
+        things: &'a [Thing],
+        needs: Vec<Vec<usize>>,
+        /// Whether a thing is done, or `None` while its needs are looked at.
+        done: Vec<Option<bool>>,
+        order: Vec<usize>,
     }
+    impl Order<'_> {
+        fn visit(&mut self, i: usize, all: bool) -> Result<bool, String> {
+            let thing = &self.things[i];
+            match self.done[i] {
+                Some(true) => return Ok(true),
+                None => {
+                    let id = &thing.id;
+                    return Err(format!(
+                        "the place of `{id}` leads back to itself; give one of the things it depends on [x, y, z]"
+                    ));
+                }
+                Some(false) => {}
+            }
+            let placed = !has_place(thing) || thing.props.contains_key("at");
+            if !placed && !all {
+                return Ok(false);
+            }
+            self.done[i] = None;
+            for need in self.needs[i].clone() {
+                if !self.visit(need, all)? {
+                    self.done[i] = Some(false);
+                    return Ok(false);
+                }
+            }
+            self.done[i] = Some(true);
+            if has_place(thing) {
+                self.order.push(i);
+            }
+            Ok(true)
+        }
+    }
+
+    let things = &surface.things;
+    let index: HashMap<_, _> = things.iter().enumerate().map(|(i, t)| (t.id.as_str(), i)).collect();
+    let needs = things.iter().map(|thing| {
+        let spot = thing.props.get("at").and_then(Spot::parse);
+        let names = match &spot {
+            Some(spot) => spot.neighbours(),
+            None => ["from", "to"].into_iter().map(|end| thing.text(end)).collect(),
+        };
+        names.into_iter().filter_map(|name| index.get(name).copied()).collect()
+    });
+    let mut order = Order { things, needs: needs.collect(), done: vec![Some(false); things.len()], order: vec![] };
+    for all in [false, true] {
+        for i in 0..things.len() {
+            order.visit(i, all)?;
+        }
+    }
+    Ok(order.order)
 }
 
-fn ends(surface: &Surface, thing: &Thing) -> Option<([f32; 3], [f32; 3])> {
+fn middle(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| f64::midpoint(a[i], b[i]))
+}
+
+fn away(a: Point, b: Point) -> f64 {
+    a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt()
+}
+
+/// Where a line begins and ends, if those are two places.
+fn ends(surface: &Surface, thing: &Thing) -> Option<(Point, Point)> {
     let end = |field: &str| match thing.props.get(field)? {
         Value::String(id) => schema::point(surface.thing(id)?.props.get("at")?),
         point => schema::point(point),
     };
     let ends = (end("from")?, end("to")?);
-    (away(ends.0, ends.1) > 1e-4).then_some(ends)
+    (away(ends.0, ends.1) >= schema::TINY / 2.0).then_some(ends)
 }
 
 /// How far a line has to stop before the middle of what it points at, so that its head can be seen.
-fn reach(surface: &Surface, thing: &Thing, field: &str, toward: [f32; 3], from: [f32; 3]) -> f32 {
+fn reach(surface: &Surface, thing: &Thing, field: &str, toward: Point, from: Point) -> f64 {
     let Some(other) = thing.props.get(field).and_then(Value::as_str).and_then(|id| surface.thing(id)) else {
         return 0.0;
     };
     let (size, long) = (extent(other), away(toward, from));
-    let way: [f32; 3] = std::array::from_fn(|i| (from[i] - toward[i]).abs() / long);
+    let way: Point = std::array::from_fn(|i| (from[i] - toward[i]).abs() / long);
     if other.kind == "ball" {
-        let inverse = (0..3).map(|i| (way[i] * 2.0 / size[i]).powi(2)).sum::<f32>().sqrt();
+        let inverse = (0..3).map(|i| (way[i] * 2.0 / size[i]).powi(2)).sum::<f64>().sqrt();
         return 1.0 / inverse;
     }
-    (0..3).filter(|i| way[*i] > 1e-4).map(|i| size[i] / 2.0 / way[i]).fold(f32::MAX, f32::min)
+    (0..3).filter(|i| way[*i] > 1e-4).map(|i| size[i] / 2.0 / way[i]).fold(f64::MAX, f64::min)
 }
 
 /// Whether something stands on the middle of this thing.
-fn covered(surface: &Surface, thing: &Thing) -> bool {
-    let (Some(at), size) = (center(surface, thing), extent(thing)) else { return false };
-    let solid = |t: &&Thing| matches!(t.kind.as_str(), "ball" | "box" | "cylinder");
-    solid(&thing)
-        && surface.things.iter().filter(solid).filter(|t| t.id != thing.id).any(|other| {
-            let Some(there) = center(surface, other) else { return false };
-            let (by, top) = (extent(other), at[1] + size[1] / 2.0);
-            let over = [0, 2].iter().all(|i| (there[*i] - at[*i]).abs() < by[*i] / 2.0);
-            // A cover around the whole thing does not stand on it.
-            over && there[1] > top
-                && there[1] - by[1] / 2.0 > at[1]
-                && there[1] - by[1] / 2.0 < top + size[1].max(by[1])
-        })
+fn covered(id: &str, Body { at, size }: Body, solids: &[(&str, Body)]) -> bool {
+    let top = at[1] + size[1] / 2.0;
+    solids.iter().filter(|(other, _)| *other != id).any(|(_, Body { at: there, size: by })| {
+        let over = [0, 2].iter().all(|i| (there[*i] - at[*i]).abs() < by[*i] / 2.0);
+        let foot = there[1] - by[1] / 2.0;
+        // A cover around the whole thing does not stand on it.
+        over && there[1] > top && foot > at[1] && foot < top + size[1].max(by[1])
+    })
 }
 
-fn painted(surface: &Surface, thing: &Thing, space: &mut Space) -> Option<Node> {
+fn painted(surface: &Surface, thing: &Thing, solids: &[(&str, Body)], space: &mut Space) -> Option<Node> {
     let color = match thing.text("color") {
         "" if matches!(thing.kind.as_str(), "line" | "text") => "ink",
         "" => "sky",
         color => color,
     };
     let fill = if thing.text("glass") == "yes" { format!("{color}/30") } else { color.to_owned() };
-    let at = center(surface, thing)?;
-    let size = extent(thing);
+    let whole = body(surface, thing)?;
+    let Body { at, size } = whole;
+    for i in 0..3 {
+        space.low[i] = space.low[i].min(at[i] - size[i] / 2.0);
+        space.high[i] = space.high[i].max(at[i] + size[i] / 2.0);
+    }
     let mut shapes = vec![];
     let mut spot = [at[0], at[1] + size[1] / 2.0, at[2]];
-    let mut include = |point: [f32; 3], by: [f32; 3]| {
-        for i in 0..3 {
-            space.low[i] = space.low[i].min(point[i] - by[i] / 2.0);
-            space.high[i] = space.high[i].max(point[i] + by[i] / 2.0);
-        }
-    };
     let axis = match thing.text("axis") {
         "x" => 0,
         "z" => 2,
@@ -316,39 +471,37 @@ fn painted(surface: &Surface, thing: &Thing, space: &mut Space) -> Option<Node> 
         "line" => {
             let (from, to) = ends(surface, thing)?;
             let long = away(from, to);
-            let thick = width(thing, long * 0.018).min(long);
             let heads = [thing.text("arrow") == "both", matches!(thing.text("arrow"), "both" | "end")];
             let stop = |yes: bool, field, end, other| {
                 if yes { reach(surface, thing, field, end, other).min(long * 0.45) } else { 0.0 }
             };
             let (start, stop) = (stop(heads[0], "from", from, to), stop(heads[1], "to", to, from));
-            let on = |t: f32| std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t / long);
+            let on = |t: f64| std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t / long);
             let points = vec![on(start), on(long - stop)];
             // An axis is named at its tip. Between two things, the name belongs to what joins them.
             let free = heads[1] && thing.props.get("to").is_some_and(Value::is_array);
             spot = if free { points[1] } else { middle(points[0], points[1]) };
-            points.iter().for_each(|p| include(*p, [thick; 3]));
-            shapes.push(Shape::Tube { points, thick, closed: false, heads, fill });
+            shapes.push(Shape::Tube { points, thick: rod_width(thing, long), closed: false, heads, fill });
         }
         "path" => {
-            let points = schema::points(thing.props.get("points")?)?;
-            let long: f32 = points.windows(2).map(|p| away(p[0], p[1])).sum();
-            let thick = width(thing, long * 0.012);
-            points.iter().for_each(|p| include(*p, [thick; 3]));
-            let highest = points.iter().copied().max_by(|a, b| a[1].total_cmp(&b[1]))?;
+            let (course, thick) = tube(thing)?;
+            let highest = course.into_iter().max_by(|a, b| a[1].total_cmp(&b[1]))?;
             spot = [highest[0], highest[1] + thick / 2.0, highest[2]];
-            let closed = thing.text("closed") == "yes";
-            shapes.push(Shape::Tube { points, thick, closed, heads: [false; 2], fill });
+            let points = schema::points(thing.props.get("points")?)?;
+            shapes.push(Shape::Tube { points, thick, closed: thing.text("closed") == "yes", heads: [false; 2], fill });
         }
-        "text" => include(at, [0.0; 3]),
+        "text" => {}
         kind => {
-            include(at, size);
             let (form, detail) = match kind {
                 "ball" => (Form::Ball, 0.0),
                 "box" => (Form::Box, 0.0),
-                "ring" => (Form::Ring, width(thing, size[(axis + 1) % 3] * 0.04)),
-                _ => (Form::Cylinder, number(thing, "top").unwrap_or(1.0).clamp(0.0, 100.0)),
+                "ring" => (Form::Ring, size[axis]),
+                _ => (Form::Cylinder, top(thing)),
             };
+            if form == Form::Ring && axis == 1 {
+                // In the middle of a flat ring is nothing, or something else.
+                spot[2] += (size[2] - detail) / 2.0;
+            }
             shapes.push(Shape::Solid { form, center: at, size, axis, detail, fill });
         }
     }
@@ -360,15 +513,15 @@ fn painted(surface: &Surface, thing: &Thing, space: &mut Space) -> Option<Node> 
     if !lines.is_empty() {
         let lift = if thing.kind == "text" { 0.5 } else { 1.0 };
         let mut top = -(lines.len() as f32 * LABEL.size * LEADING + 8.0) * lift;
-        if covered(surface, thing) {
+        if is_solid(thing) && covered(&thing.id, whole, solids) {
             // Something stands where the label would be, so it hangs from the front edge.
             spot = [at[0], at[1] - size[1] / 2.0, at[2] + size[2] / 2.0];
             top = 6.0;
         }
-        let paint = if thing.kind == "text" && color != "ink" && !color.starts_with('#') {
-            format!("{color}-ink")
-        } else {
-            "ink".into()
+        let paint = match color {
+            _ if thing.kind != "text" => "ink".into(),
+            color if color == "ink" || color.starts_with('#') => color.to_owned(),
+            color => format!("{color}-ink"),
         };
         shapes.push(Shape::text([0.0, top], lines, LABEL, LEADING, paint).centered().with_halo("canvas"));
     }
@@ -400,11 +553,11 @@ mod tests {
         Stage::default().apply(&edits).map(|a| a.stage)
     }
 
-    fn at(stage: &Stage, id: &str) -> [f32; 3] {
+    fn at(stage: &Stage, id: &str) -> [f64; 3] {
         schema::point(&stage.current().unwrap().thing(id).unwrap().props["at"]).unwrap()
     }
 
-    fn tube(stage: &Stage, id: &str) -> Vec<[f32; 3]> {
+    fn tube(stage: &Stage, id: &str) -> Vec<[f64; 3]> {
         let scene = InSpace.paint(stage.current().unwrap());
         match &scene.nodes.iter().find(|n| n.key == id).unwrap().shapes[0] {
             Shape::Tube { points, .. } => points.clone(),
@@ -481,5 +634,118 @@ mod tests {
         assert_eq!(spot(json!([table, {"kind": "ball", "id": "a", "at": "on table"}])), [0.0, 0.0, 1.0]);
         let dome = json!({"kind": "ball", "id": "a", "at": "inside table", "size": 9, "glass": "yes"});
         assert_eq!(spot(json!([table, dome])), [0.0, 2.0, 0.0]);
+    }
+
+    #[test]
+    fn a_place_by_a_line_waits_for_both_of_its_ends() {
+        let stage = space(json!([
+            {"kind": "ball", "id": "m", "at": "inside rod"},
+            {"kind": "line", "id": "rod", "from": "a", "to": "b"},
+            {"kind": "ball", "id": "a", "at": [10, 0, 0]},
+            {"kind": "ball", "id": "b", "at": "right of a"},
+        ]))
+        .unwrap();
+        assert_eq!(at(&stage, "b"), [11.35, 0.0, 0.0]);
+        assert_eq!(at(&stage, "m"), [10.675, 0.0, 0.0]);
+        let circle = json!([
+            {"kind": "line", "id": "rod", "from": [0, 0, 0], "to": "m"},
+            {"kind": "ball", "id": "m", "at": "inside rod"},
+        ]);
+        assert!(space(circle).unwrap_err().contains("leads back to itself"));
+    }
+
+    #[test]
+    fn what_has_no_place_goes_beside_the_rest_and_can_be_a_neighbour() {
+        let stage = space(json!([
+            {"kind": "box", "id": "hat", "at": "on new", "size": 1},
+            {"kind": "box", "id": "new", "size": 2},
+            {"kind": "box", "id": "far", "at": "right of a"},
+            {"kind": "box", "id": "a", "at": [0, 1, 0], "size": 2},
+        ]))
+        .unwrap();
+        let far = at(&stage, "far")[0] + 0.5;
+        assert!(at(&stage, "new")[0] - 1.0 > far, "it is beyond everything that has a place");
+        assert_eq!(at(&stage, "hat"), [at(&stage, "new")[0], 2.5, 0.0]);
+    }
+
+    #[test]
+    fn places_stay_exact_for_small_things_and_inside_of_what_can_be_drawn() {
+        let stage = space(json!([
+            {"kind": "box", "id": "a", "at": [0, 0, 0], "size": 0.0001},
+            {"kind": "box", "id": "b", "at": "on a", "size": 0.0001},
+        ]))
+        .unwrap();
+        assert_eq!(at(&stage, "b"), [0.0, 0.0001, 0.0]);
+        let error = space(json!([
+            {"kind": "box", "id": "a", "at": [1_000_000, 0, 0]},
+            {"kind": "box", "id": "b", "at": "right of a"},
+        ]))
+        .unwrap_err();
+        assert!(error.contains("`b` would be at") && error.contains("1000000"), "{error}");
+    }
+
+    #[test]
+    fn a_wide_top_counts_for_what_stands_on_it() {
+        let stage = space(json!([
+            {"kind": "cylinder", "id": "horn", "at": [0, 0, 0], "size": [2, 1, 2], "axis": "x", "top": 5},
+            {"kind": "box", "id": "a", "at": "on horn"},
+        ]))
+        .unwrap();
+        assert_eq!(at(&stage, "a"), [0.0, 5.5, 0.0]);
+        let space = InSpace.paint(stage.current().unwrap()).space.unwrap();
+        assert_eq!((space.low, space.high), ([-0.5, -5.0, -5.0], [0.5, 6.0, 5.0]));
+    }
+
+    #[test]
+    fn a_flat_ring_is_named_on_its_rim() {
+        let stage = space(json!([{"kind": "ring", "id": "r", "at": [0, 0, 0], "size": 4, "thick": 1}])).unwrap();
+        assert_eq!(InSpace.paint(stage.current().unwrap()).space.unwrap().spots, [[0.0, 0.5, 2.0]]);
+    }
+
+    #[test]
+    fn a_tube_counts_with_its_bends() {
+        let stage = space(json!([
+            {"kind": "path", "id": "p", "points": [[0, 0, 0], [1, 0, 0], [1, 5, 0]], "thick": 0.1},
+        ]))
+        .unwrap();
+        let space = InSpace.paint(stage.current().unwrap()).space.unwrap();
+        assert!(space.low[1] < -0.1 && space.high[0] > 1.1, "{space:?}");
+    }
+
+    #[test]
+    fn what_would_leave_nothing_to_see_is_refused() {
+        let ball = json!({"kind": "ball", "id": "a", "at": [1, 1, 1]});
+        for (wrong, says) in [
+            (json!({"kind": "ring", "id": "r", "size": 0}), "above 0"),
+            (json!({"kind": "ring", "id": "r", "thick": -1}), "above 0"),
+            (json!({"kind": "cylinder", "id": "c", "top": -1}), "from 0"),
+            (json!({"kind": "line", "id": "l", "from": "a", "to": [1, 1, 1]}), "same place"),
+            (json!({"kind": "path", "id": "p", "points": [[1, 1, 1], [1, 1, 1]]}), "two different"),
+        ] {
+            let error = space(json!([ball, wrong])).unwrap_err();
+            assert!(error.contains(says), "{error}");
+        }
+    }
+
+    #[test]
+    fn floating_words_keep_their_colour() {
+        for (color, fill) in [("#ff0000", "#ff0000"), ("rose", "rose-ink"), ("ink", "ink")] {
+            let stage = space(json!([{"kind": "text", "id": "t", "text": "Hi", "color": color}])).unwrap();
+            let scene = InSpace.paint(stage.current().unwrap());
+            assert!(serde_json::to_string(&scene).unwrap().contains(&format!("\"fill\":\"{fill}\"")), "{color}");
+        }
+    }
+
+    #[test]
+    fn a_thousand_things_that_lean_on_each_other_are_quick() {
+        let row = (0..900).rev().map(|i| match i {
+            0 => json!({"kind": "box", "id": "b0", "at": [0, 0, 0]}),
+            i => json!({"kind": "box", "id": format!("b{i}"), "at": format!("on b{}", i - 1), "text": "x"}),
+        });
+        let start = std::time::Instant::now();
+        let stage = space(Value::Array(row.collect())).unwrap();
+        InSpace.paint(stage.current().unwrap());
+        assert_eq!(at(&stage, "b899"), [0.0, 899.0, 0.0]);
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 }

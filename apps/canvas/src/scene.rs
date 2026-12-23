@@ -127,17 +127,17 @@ pub enum Shape {
     /// A body in space, in the coordinates of the scene. Only for scenes that have a `space`.
     Solid {
         form: Form,
-        center: [f32; 3],
+        center: [f64; 3],
         /// The box around it.
-        size: [f32; 3],
+        size: [f64; 3],
         /// Which way it points: 0 is x, 1 is y and 2 is z.
         axis: usize,
         /// The thickness of a ring, or how wide the top of a cylinder is compared to its bottom.
-        detail: f32,
+        detail: f64,
         fill: Paint,
     },
     /// A tube through points in space, smooth where there are more than two.
-    Tube { points: Vec<[f32; 3]>, thick: f32, closed: bool, heads: [bool; 2], fill: Paint },
+    Tube { points: Vec<[f64; 3]>, thick: f64, closed: bool, heads: [bool; 2], fill: Paint },
     Text {
         /// The point the first line hangs from: its top, and its left or centre.
         at: [f32; 2],
@@ -238,12 +238,12 @@ pub struct Scene {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Space {
     /// The corners of the box around everything.
-    pub low: [f32; 3],
-    pub high: [f32; 3],
+    pub low: [f64; 3],
+    pub high: [f64; 3],
     /// Where to look from at first: the angle around the scene and the one above the floor, in radians.
     pub view: [f32; 2],
     /// Turns by itself.
     pub turn: bool,
     /// For each node, the point its text and number belong to. Those face the viewer and keep their size.
-    pub spots: Vec<[f32; 3]>,
+    pub spots: Vec<[f64; 3]>,
 }

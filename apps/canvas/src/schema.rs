@@ -268,7 +268,7 @@ impl Place {
 /// Where something should go in space.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Spot {
-    Point([f32; 3]),
+    Point([f64; 3]),
     Beside(String, Direction),
     Between(String, String),
 }
@@ -276,12 +276,12 @@ pub enum Spot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Direction {
     words: &'static str,
-    pub way: [f32; 3],
+    pub way: [f64; 3],
     /// Whether there is a gap between the two.
     pub air: bool,
 }
 
-const fn direction(words: &'static str, way: [f32; 3], air: bool) -> Direction {
+const fn direction(words: &'static str, way: [f64; 3], air: bool) -> Direction {
     Direction { words, way, air }
 }
 
@@ -330,22 +330,29 @@ impl Spot {
     }
 }
 
+/// How far from the origin things in space can be. This is far more than a picture shows at once, so that a model can keep
+/// the unit of its subject.
+pub const FAR: f64 = 1e6;
+/// The smallest size in space.
+pub const TINY: f64 = 1e-4;
+
 /// A point in space.
-pub fn point(value: &Value) -> Option<[f32; 3]> {
+pub fn point(value: &Value) -> Option<[f64; 3]> {
+    let coordinate = |value: &Value| value.as_f64().filter(|n| n.abs() <= FAR);
     let [x, y, z] = value.as_array()?.as_slice() else { return None };
-    Some([number(x)?, number(y)?, number(z)?])
+    Some([coordinate(x)?, coordinate(y)?, coordinate(z)?])
 }
 
-pub fn points(value: &Value) -> Option<Vec<[f32; 3]>> {
+pub fn points(value: &Value) -> Option<Vec<[f64; 3]>> {
     let points = value.as_array().filter(|p| (2..=MAX_VALUES).contains(&p.len()))?;
     points.iter().map(point).collect()
 }
 
 /// A size in space.
-pub fn extent(value: Option<&Value>) -> Option<[f32; 3]> {
+pub fn extent(value: Option<&Value>) -> Option<[f64; 3]> {
     let value = value?;
-    let size = point(value).or_else(|| number(value).map(|n| [n; 3]))?;
-    size.iter().all(|n| *n >= 0.0001).then_some(size)
+    let size = point(value).or_else(|| value.as_f64().map(|n| [n; 3]))?;
+    size.iter().all(|n| (TINY..=FAR).contains(n)).then_some(size)
 }
 
 /// A coordinate that is finite and small enough to stay meaningful as `f32`.
