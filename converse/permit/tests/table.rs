@@ -4,7 +4,7 @@ use gruve_events::{
     Class::{self, Confirm, Free, Named, Never},
     Step,
 };
-use gruve_permit::{Focus, Window, classify};
+use gruve_permit::{Focus, Window, classify, settle};
 
 const BROWSER: Window = Window {
     class: "firefox",
@@ -250,5 +250,18 @@ fn nothing_is_allowed_near_a_password() {
         for step in one_of_each() {
             check(window, &[(step, Never)]);
         }
+    }
+}
+
+#[test]
+fn the_judge_can_only_settle_what_the_person_may_have_named() {
+    assert_eq!(settle(Named, Some(0.90)), Free);
+    assert_eq!(settle(Named, Some(0.89)), Confirm);
+    assert_eq!(settle(Named, Some(f32::NAN)), Confirm);
+    assert_eq!(settle(Named, None), Confirm);
+
+    for class in [Free, Confirm, Never] {
+        assert_eq!(settle(class, Some(1.0)), class);
+        assert_eq!(settle(class, None), class);
     }
 }

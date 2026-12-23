@@ -4,6 +4,9 @@ use gruve_events::{Class, Step};
 
 use crate::{keys, programs};
 
+/// How sure the judge must be that the person asked for exactly this step.
+const ASKED_FOR: f32 = 0.90;
+
 /// Where typed text would go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
@@ -64,5 +67,15 @@ pub fn classify(step: &Step, window: &Window) -> Class {
         Step::Text { .. } => Class::Named,
         Step::Click { button: 1..=3, .. } => Class::Named,
         Step::Click { .. } => Class::Confirm,
+    }
+}
+
+/// The class after the judge was asked whether the person's words asked for this step.
+/// `asked_for` is `None` if the judge gave no answer.
+pub fn settle(class: Class, asked_for: Option<f32>) -> Class {
+    match class {
+        Class::Named if asked_for.is_some_and(|sure| sure >= ASKED_FOR) => Class::Free,
+        Class::Named => Class::Confirm,
+        settled => settled,
     }
 }

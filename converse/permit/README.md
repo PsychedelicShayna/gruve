@@ -9,7 +9,8 @@ Decides what the assistant may do on your desktop, step by step. The answer come
 | **Confirm** | `Return` elsewhere, shortcuts that may send, close or delete, and every step nobody listed; anything in a terminal, or in a window without a name | you confirm this step |
 | **Never** | anything in a password field, password manager, login prompt or lock screen | not at all |
 
-`classify` gives the class of a step.
+- `classify` gives the class of a step.
+- `settle` applies the judge's answer: Named becomes Free or Confirm. Without an answer it is Confirm.
 
 **It only knows what it is told about the window.** Programs are recognised by name, and by whether a shell runs inside. Whoever calls `classify` says where the keyboard focus is. If that is `Unknown`, a password field on a web page looks like any other field, and typing into it is Named, not Never.
 

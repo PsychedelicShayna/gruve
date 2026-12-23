@@ -9,4 +9,4 @@ mod classify;
 mod keys;
 mod programs;
 
-pub use classify::{Focus, Window, classify};
+pub use classify::{Focus, Window, classify, settle};
