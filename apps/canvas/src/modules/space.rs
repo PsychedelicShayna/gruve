@@ -454,6 +454,15 @@ fn reach(surface: &Surface, thing: &Thing, field: &str, toward: Point, from: Poi
                 "z" => (2, [0, 1]),
                 _ => (1, [0, 2]),
             };
+            if other.kind == "ring" {
+                // How steep the way is, and whether it meets the round tube or passes it through the hole.
+                let (tube, course) = (size[axis] / 2.0, (size[sides[0]] - size[axis]) / 2.0);
+                let steep = (from[axis] - toward[axis]).abs() / long;
+                let depth = tube.powi(2) - (course * steep).powi(2);
+                if depth >= 0.0 {
+                    return course * (1.0 - steep.powi(2)).max(0.0).sqrt() + depth.sqrt();
+                }
+            }
             // Its half width goes from `middle - slope` at the bottom to `middle + slope` at the top.
             let top = if other.kind == "cylinder" { top(other) } else { 1.0 };
             let widest = top.max(1.0) * 2.0;
@@ -503,7 +512,7 @@ fn painted(surface: &Surface, thing: &Thing, solids: &[(&str, Body)], space: &mu
             let heads = [thing.text("arrow") == "both", matches!(thing.text("arrow"), "both" | "end")];
             let stop = |yes: bool, field, end, other| if yes { reach(surface, thing, field, end, other) } else { 0.0 };
             let (mut start, mut stop) = (stop(heads[0], "from", from, to), stop(heads[1], "to", to, from));
-            if long - start - stop < long * 0.01 {
+            if long - start - stop < schema::TINY {
                 // Two things that touch or overlap leave no room between them.
                 (start, stop) = (start.min(long * 0.45), stop.min(long * 0.45));
             }
@@ -664,6 +673,12 @@ mod tests {
         near(tip(json!({"kind": "cylinder", "size": 2}), json!([3, 0, 3])), [side, 0.0, side]);
         near(tip(json!({"kind": "cylinder", "size": 2, "axis": "x"}), json!([0, 3, 3])), [0.0, side, side]);
         near(tip(json!({"kind": "box", "size": 2}), json!([3, 0, 3])), [1.0, 0.0, 1.0]);
+        // The tube of a ring is round as well, and through its hole there is only the middle to point at.
+        let ring = json!({"kind": "ring", "size": 2, "thick": 1});
+        near(tip(ring.clone(), json!([3, 0, 0])), [1.5, 0.0, 0.0]);
+        let [x, y, _] = tip(ring.clone(), json!([3, 1, 0]));
+        assert!(((x - 1.0).hypot(y) - 0.5).abs() < 1e-3 && x > 1.0, "{x} {y}");
+        near(tip(ring, json!([0, 3, 0])), [0.0, 0.5, 0.0]);
     }
 
     #[test]
@@ -830,6 +845,7 @@ mod tests {
         assert_eq!(tip(json!([-1.5, 0, 0]), "both"), [[-1.5, 0.0, 0.0], [-1.0, 0.0, 0.0]]);
         // However little room there is, the head is in it.
         assert_eq!(tip(json!([-1.1, 0, 0]), "end")[1], [-1.0, 0.0, 0.0]);
+        assert_eq!(tip(json!([-1.01, 0, 0]), "end")[1], [-1.0, 0.0, 0.0]);
         // From inside it cannot stop outside, but it still points the right way.
         let [from, to] = tip(json!([-0.5, 0, 0]), "end")[..] else { panic!() };
         assert!(from[0] < to[0] && to[0] < 0.0);
