@@ -336,7 +336,7 @@ function drawGlow(ctx, pose, glow, pixels) {
   ctx.shadowColor = css([...hue, 0.95 * glow]);
   ctx.shadowBlur = 46 * pixels;
   // Once is a hint, twice is a light.
-  const shapes = lit.map(({ shape, alpha }) => ({ shape: { ...shape, lift: false }, alpha }));
+  const shapes = lit.map(({ shape, alpha }) => ({ shape: { ...shape, lift: false, halo: null }, alpha }));
   for (let i = 0; i < 2; i++) drawPose(ctx, { ...pose, shapes }, pixels);
   ctx.restore();
 }
