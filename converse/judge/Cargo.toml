@@ -2,6 +2,7 @@
 name = "gruve-judge"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-2.0-only"
 description = "Asks a decision model whether speech is complete, meant for the assistant, and needs a spoken answer"
 publish = false
 

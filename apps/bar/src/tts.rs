@@ -12,7 +12,7 @@ use crate::view;
 const MAX_MISSES: u32 = 3;
 
 pub fn runtime(name: &str) -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+    crate::folder("XDG_RUNTIME_DIR")
         .unwrap_or_else(|| PathBuf::from(format!("/tmp/{name}-{}", unsafe { libc::getuid() })))
         .join(name)
 }

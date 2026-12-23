@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from ..paths import DICTATION, data_home
+from ..paths import DICTATION, command_line, data_home
 
 # Decodes sign-ins that are already stored. Changing it makes them unreadable.
 _KEY = b"bnuuy-stt-obfuscation-v1"
@@ -48,7 +48,7 @@ def load(path: Path) -> dict:
     try:
         envelope = json.loads(path.read_text())
     except FileNotFoundError:
-        raise RuntimeError("Not enrolled: run python -m gruve.core.signin login") from None
+        raise RuntimeError(f"Not enrolled: run {command_line('gruve.core.signin')} login") from None
     try:
         if envelope["version"] != 1 or envelope["encoding"] != "xor-hex-v1":
             raise ValueError()

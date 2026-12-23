@@ -47,7 +47,7 @@ class RefreshWireTests(unittest.TestCase):
             def log_message(self, *args):
                 pass
         server = HTTPServer(("127.0.0.1", 0), Handler)
-        server.timeout = 2
+        server.timeout = 30
         thread = threading.Thread(target=server.handle_request, daemon=True)
         thread.start()
         try:

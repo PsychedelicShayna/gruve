@@ -15,7 +15,7 @@ def main():
         return 141
     except Exception as exc:
         print(f"gruve listen: {exc}\n\nwhat you can try:\n  gruve listen --status\n"
-              "  gruve listen route --list\n  gruve listen --write-default-config --force", file=sys.stderr)
+              "  gruve listen route --list", file=sys.stderr)
         return 1
 
 

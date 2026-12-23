@@ -11,6 +11,7 @@ import time
 from urllib.parse import urlencode
 
 from . import load, locked_store, save
+from ..paths import command_line
 from ..settings import config_path, load_config
 
 SCOPE = "openid profile email offline_access api:access"
@@ -140,7 +141,7 @@ def access_token() -> str:
 
 def _cached_token(record: dict) -> str | None:
     if record.get("quarantined"):
-        raise RuntimeError("xAI enrollment expired; run python -m gruve.core.signin login")
+        raise RuntimeError(f"xAI enrollment expired; run {command_line('gruve.core.signin')} login")
     if record.get("access_token") and float(record.get("expires_at", 0)) > time.time() + 60:
         return record["access_token"]
     if not record.get("refresh_token"):

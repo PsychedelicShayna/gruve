@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from . import controller as controller_module
 from .controller import Controller
 from .pipeline import Home
 from ..hear import stuck
@@ -43,6 +44,7 @@ print(json.dumps({'state':'idle'}),flush=True)
 for line in sys.stdin:
  r=json.loads(line);cmd=r['command'];note(cmd)
  if cmd=='start':
+  if (root/'mute-start').exists():continue
   active=True;result={'state':'recording'}
   if (root/'orphan-mode').exists():
    import subprocess
@@ -797,6 +799,78 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.root/'ran').read_text(), 'onetwo')
         self.assertEqual(self.controller.state['state'], 'idle')
 
+    async def test_shutdown_does_not_wait_for_an_engine_that_never_answers_a_start(self):
+        (self.root/'mute-start').touch()
+        start = asyncio.create_task(self.call('start'))
+        while self.controller.proc is None or not self.controller.pending:
+            await asyncio.sleep(.01)
+        proc = self.controller.proc
+        await asyncio.wait_for(self.call('shutdown', timeout=.1), 5)
+        with self.assertRaisesRegex(RuntimeError, 'had not started at shutdown'):
+            await start
+        await asyncio.wait_for(self.serving, 5)
+        self.assertIsNotNone(proc.returncode)
+
+    async def test_shutdown_does_not_wait_for_an_engine_that_never_answers_a_stop(self):
+        await self.call('start')
+        (self.root/'hold-stop').touch()
+        proc = self.controller.proc
+        stops = [asyncio.create_task(self.call('stop')) for _ in range(2)]  # The second waits for its turn.
+        while not (self.root/'saw-stop').exists():
+            await asyncio.sleep(.01)
+        with self.assertRaisesRegex(RuntimeError, 'drain timed out'):
+            await asyncio.wait_for(self.call('shutdown', timeout=.1), 5)
+        for stop, problem in zip(stops, ('had not confirmed the stop at shutdown', 'is shutting down')):
+            with self.assertRaisesRegex(RuntimeError, problem):
+                await stop
+        await asyncio.wait_for(self.serving, 5)
+        self.assertIsNotNone(proc.returncode)
+
+    async def test_a_second_shutdown_can_shorten_the_time_of_the_first(self):
+        await self.call('start')
+        (self.root/'hold-stop').touch()
+        first = asyncio.create_task(self.call('shutdown', timeout=60))
+        while not (self.root/'saw-stop').exists():
+            await asyncio.sleep(.01)
+        async with asyncio.timeout(5):
+            for command in (self.call('shutdown', timeout=.1), first):
+                with self.assertRaisesRegex(RuntimeError, 'drain timed out'):
+                    await command
+
+    async def test_every_waiting_request_is_answered_at_shutdown(self):
+        for name in 'upstream-release', 'destination-release':
+            (self.root/name).touch()
+        await self.call('start')
+        async with self.controller.lock:  # All of them wait for their turn.
+            down = [asyncio.create_task(self.call('shutdown', timeout=20)) for _ in range(2)]
+            await asyncio.sleep(.05)
+            others = [asyncio.create_task(self.call('toggle')) for _ in range(10)]
+            await asyncio.sleep(.05)
+            down.append(asyncio.create_task(self.call('shutdown', timeout=20)))  # A refused toggle comes before it.
+            await asyncio.sleep(.05)
+        async with asyncio.timeout(10):
+            results = await asyncio.gather(*down, *others, return_exceptions=True)
+        self.assertEqual({result['state'] for result in results[:3]}, {'idle'}, results)
+        self.assertEqual({str(result) for result in results[3:]}, {'controller is shutting down'})
+
+    async def test_shutdown_during_a_start_keeps_to_the_deadline(self):
+        (self.root/'stuck').touch()
+        self.config['sounds'] = {'start': ['sleep', '8']}
+        engine = self.root/'listener.py'
+        engine.write_text(LISTENER_ENGINE)
+        self.config['engines']['parakeet'] = {
+            'protocol': 'process', 'connect_timeout': 3, 'argv': [sys.executable, str(engine), '{socket}', str(self.root)]}
+        await self.call('engine', name='parakeet')
+        start = asyncio.create_task(self.call('start'))
+        async with asyncio.timeout(5):
+            while not self.controller.capture_active:
+                await asyncio.sleep(.005)
+        with patch.multiple(controller_module, END_LIMIT=.2, FLUSH_LIMIT=20):
+            async with asyncio.timeout(6):
+                await self.call('shutdown', timeout=.2)
+                with self.assertRaisesRegex(RuntimeError, 'had not started at shutdown'):
+                    await start
+
     async def test_shutdown_refuses_a_command_already_waiting(self):
         self.use_action()
         await self.call('start')
@@ -816,6 +890,12 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.serving, 5)
         self.assertFalse((self.root/'ran').exists())
         self.assertEqual((self.root/'last-transcript.txt').read_text(), 'one\ntwo')
+
+    async def deadline_passed(self):
+        """The time is over and the delivery that was running has been ended."""
+        async with asyncio.timeout(5):
+            while not self.controller.abandoned or self.controller.delivery is not None:
+                await asyncio.sleep(.005)
 
     async def test_deadline_stops_a_preset_that_is_already_running(self):
         self.use_action()
@@ -843,7 +923,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
                     while not (self.root/'filtering').exists():
                         await asyncio.sleep(.01)
                 down = asyncio.create_task(self.call('shutdown', timeout=.1))
-                await asyncio.sleep(.2)
+                await self.deadline_passed()
                 gate.touch()  # The engine is still being torn down.
                 with self.assertRaisesRegex(RuntimeError, 'drain timed out'):
                     await down
@@ -904,7 +984,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         for timeout in (.1, 60):  # A second request must not extend the first.
             requests.append(asyncio.create_task(self.call('shutdown', timeout=timeout)))
             await asyncio.sleep(.02)
-        await asyncio.sleep(.1)
+        await self.deadline_passed()
         (self.root/'destination-release').touch()
         await asyncio.wait(requests, timeout=3)
         await asyncio.wait_for(self.serving, 3)
@@ -1214,7 +1294,10 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
                 if model:
                     args.extend(['--model', model])
                 self.assertEqual(restored.spec(), {'protocol': 'jsonl', 'argv': args + ['--socket', '{socket}']})
-        override = {'protocol': 'jsonl', 'argv': ['custom', '--language', 'de']}
+        old = ['python3', '-m', 'bnuuy_stt.engines.xai', '--socket', '{socket}', '--max-seconds', '60']
+        self.config['engines']['xai'] = {'protocol': 'jsonl', 'argv': old}
+        self.assertEqual(self.controller.spec('xai')['argv'], ['python3', '-m', 'gruve.transcribe.cloud.xai', *old[3:]])
+        override = {'protocol': 'jsonl', 'argv': ['custom', '--label', 'bnuuy_stt.engines.xai']}
         self.config['engines']['assemblyai'] = override
         await self.call('engine', name='assemblyai')
         self.assertEqual(self.controller.spec(), override)

@@ -24,7 +24,7 @@ The speech needs `espeak-ng`. Without it those clips are reported as skipped. Sy
 
 **Your own recordings**
 
-Set `EVA_FIXTURES_DIR` to a folder outside the repository with the same layout: `known/*.wav` and `hard/*.wav` with a matching `.txt`, and `negative/*.wav` for sounds that must not be transcribed. `hard/start-stop.wav` needs no `.txt`; only its segments are counted. Without the folder, this group is reported as skipped. A `known` clip may repeat its sentence.
+Set `GRUVE_LISTENER_RECORDINGS` to a folder outside the repository with the same layout: `known/*.wav` and `hard/*.wav` with a matching `.txt`, and `negative/*.wav` for sounds that must not be transcribed. `hard/start-stop.wav` needs no `.txt`; only its segments are counted. Without the folder, this group is reported as skipped. A `known` clip may repeat its sentence.
 
 ## Matching
 

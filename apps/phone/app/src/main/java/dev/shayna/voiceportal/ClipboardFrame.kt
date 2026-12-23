@@ -5,8 +5,8 @@ import java.nio.ByteOrder
 
 /**
  * Clipboard control request, mirroring clipproto.go in the daemon; keep them in
- * sync. The daemon pins the bytes in testdata/clipboard-vectors.txt and so does
- * android/protocol-test.
+ * sync. The daemon pins the bytes in link/testdata/clipboard-vectors.txt and so
+ * does apps/phone/protocol-test.
  *
  * One TCP connection to the daemon's base port carries one request, big-endian:
  *
@@ -49,7 +49,7 @@ object ClipboardFrame {
         2 -> "PC rejected the token"
         3 -> "Clipboard bridge is off in the PC config"
         4 -> "Text is too large for the PC"
-        5 -> "PC could not set its clipboard (see voiceportald log)"
+        5 -> "PC clipboard update failed. Check the GRUVE receiver log."
         6 -> "PC clipboard set, but the paste keypress failed"
         7 -> "PC is busy, try again"
         else -> "Unknown PC reply $status"

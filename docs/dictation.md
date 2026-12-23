@@ -16,7 +16,7 @@ Run `gruve daemon` in a terminal or as a service. It starts **idle** and never r
 
 Settings, recordings and models still live in folders called `bnuuy-stt`, the name dictation had before it became part of GRUVE. That is temporary: running installations depend on it.
 
-`gruve status` shows the current state once, `gruve subscribe` every change. In it, `connected` describes the engine's speech connection, not whether a status bar is attached. The status bar indicator is described in `apps/bar/`. The control socket also accepts `{"command":"engines"}` for the ordered list of engines and the current one, and `{"command":"engine-cycle","step":1}` or step `-1` to change it.
+`gruve status` shows the current state once, `gruve subscribe` every change. In it, `connected` describes the engine's speech connection, not whether a status bar is attached. [`apps/bar/i3blocks.conf`](../apps/bar/i3blocks.conf) sets up the status bar and explains its clicks. The control socket also accepts `{"command":"engines"}` for the ordered list of engines and the current one, and `{"command":"engine-cycle","step":1}` or step `-1` to change it.
 
 ## Activation and selection
 
@@ -71,7 +71,7 @@ Language defaults to English. Override the engine's whole argv in `config.toml` 
 ```toml
 [engines."openai/gpt-transcribe"]
 protocol = "jsonl"
-argv = ["python3", "-m", "gruve.transcribe.cloud.openai", "--model", "gpt-transcribe", "--language", "es", "--socket", "{socket}"]
+argv = ["python3", "-P", "-m", "gruve.transcribe.cloud.openai", "--model", "gpt-transcribe", "--language", "es", "--socket", "{socket}"]
 ```
 
 ## Managing filters
@@ -129,4 +129,4 @@ Control socket accepts one JSONL request, replies `{ok,result}` or `{ok:false,er
 
 Control clients allow ten seconds to connect, then wait for the controller's response without a separate hidden deadline. Engine operation and pipeline stage timeouts remain authoritative, including when preset stages plus the input method legitimately take longer than either individually. Ctrl+C interrupts the waiting client with a nonzero exit; it does not claim the requested shutdown completed or cancel the controller's in-progress operation.
 
-Sign in to xAI with `PYTHONPATH=core/python python3 -m gruve.core.signin login` (also `status` and `logout`). GRUVE has no client registered at xAI, so set `client_id` under `[xai]` in `config.toml` first. Alternatively, point `BNUUY_VOICE_ACCESS_TOKEN_FILE` at a JSON file with an `access_token`. Audio capture requires pw-record or arecord. Consult `python3 -m gruve.transcribe.cloud.xai --help` for capture options.
+Sign in to xAI with `PYTHONPATH=core/python python3 -m gruve.core.signin login` (also `status` and `logout`). GRUVE has no client registered at xAI, so set `client_id` under `[xai]` in `config.toml` first. Alternatively, point `BNUUY_VOICE_ACCESS_TOKEN_FILE` at a JSON file with an `access_token`. If it is the sign-in file of another program, `client_id` has to be the one of that program. `client_id` is always read from the default `config.toml`, also when `--config` names another one. Audio capture requires pw-record or arecord. Consult `PYTHONPATH=core/python python3 -m gruve.transcribe.cloud.xai --help` for capture options.

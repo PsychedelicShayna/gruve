@@ -35,6 +35,9 @@ pub fn open(
         return Ok(Box::new(until_stopped(stdin, signals.clone())));
     }
     if spec == "mic" {
+        if std::env::var_os("GRUVE_TEST").is_some_and(|value| !value.is_empty()) {
+            bail!("a test may not use the microphone");
+        }
         return Ok(Box::new(MicSource::open(capture, signals)?));
     }
     bail!("unknown --source {spec:?}; expected mic, stdin, or file:PATH")

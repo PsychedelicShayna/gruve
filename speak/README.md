@@ -11,13 +11,20 @@ Reads text aloud. Two programs work together:
 make -C speak install
 make -C speak models
 install -Dm644 speak/gruve-voices.service ~/.config/systemd/user/gruve-voices.service
-install -Dm644 speak/config.example.toml ~/.config/bnuuy-tts/config.toml   # if you have none
+mkdir -p ~/.config/bnuuy-tts && cp --no-clobber speak/config.example.toml ~/.config/bnuuy-tts/config.toml
 python3 speak/dispatch/install-source.py            # the gruve command and its service
 ```
 
 `make install` needs Go (the version in `go.mod`), Rust, a C toolchain, pkg-config and the libmpv development files. It puts `gruve-voices` and `gruve-phonon` in `~/.local/bin`. Keep them together: the service looks for the helper beside itself. It restarts nothing and changes no selected voice.
 
 `make models` downloads the files below, checks each against a pinned SHA-256, and never replaces an existing file. `speak/scripts/fetch-models kokoro` or `phonon` fetches one set. The service needs the Kokoro voice file to start. Kokoro also needs the `koko` program from [Kokoros](https://github.com/lucasjinreal/Kokoros), which is not included. Phonon is offered only when both its helper and its model exist, so restart the service after installing them.
+
+For the smaller picker and for completion in fish:
+
+```sh
+install -Dm755 speak/scripts/kokoswap ~/.local/bin/kokoswap       # needs a configuration file
+install -Dm644 speak/completions/gruve-voices.fish ~/.config/fish/completions/gruve-voices.fish
+```
 
 `install-source.py --hotkeys` also puts the two key bindings from `speak/dispatch/integration/i3.conf` into an existing i3 configuration, and keeps a backup. No installer starts a service:
 
@@ -41,7 +48,7 @@ gruve speak status
 gruve speak voices                      # every voice; --refresh asks xAI again
 ```
 
-`toggle` reads whichever of the selected text and the clipboard changed last. Pressing it again stops.
+`toggle` reads whichever of the selected text and the clipboard changed last. If both changed since it last looked, it takes the clipboard. Pressing it again stops.
 
 Choosing a Kokoro voice opens a card before anything changes. `Select` accepts it. Its speed (0.5 to 2.0) and initial silence (0 to 100 tokens) can be changed there, also for the voice in use; Escape discards the changes. The choice and these settings are kept in `~/.local/state/bnuuy-voice/selection.json`.
 

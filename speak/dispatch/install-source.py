@@ -14,7 +14,7 @@ p.add_argument('--hotkeys', action='store_true', help='Update existing i3 config
 a = p.parse_args()
 root = Path(__file__).resolve().parent
 home = a.home.resolve()
-config = Path(os.environ.get('XDG_CONFIG_HOME', home / '.config')) if home == Path.home().resolve() else home / '.config'
+config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config') if home == Path.home().resolve() else home / '.config'
 backup = home / '.local/state/bnuuy-voice/install-backups' / str(time.time_ns())
 
 def save(path, *, write_through=False):

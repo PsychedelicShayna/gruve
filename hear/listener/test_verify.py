@@ -28,7 +28,7 @@ class LocalRecordingTests(unittest.TestCase):
             listener = base / 'listener'
             listener.write_text(LISTENER)
             listener.chmod(0o755)
-            environment = {**os.environ, 'EVA_MODELS_DIR': directory, 'EVA_FIXTURES_DIR': f'{base}/local{suffix}'}
+            environment = {**os.environ, 'GRUVE_LISTENER_MODELS': directory, 'GRUVE_LISTENER_RECORDINGS': f'{base}/local{suffix}'}
             result = subprocess.run([sys.executable, str(VERIFY), str(listener)], env=environment,
                                     capture_output=True, text=True)
         lines = [line.split() for line in result.stdout.splitlines() if line.startswith('local')]

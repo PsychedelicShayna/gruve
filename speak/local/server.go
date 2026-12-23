@@ -105,9 +105,9 @@ func handleControlConn(conn net.Conn, daemon *Daemon) {
 	dispatchCommand(conn, daemon, strings.TrimSpace(scanner.Text()))
 }
 
-// handleVoiceConn reads the full payload from a voice socket connection. Plain
-// text is enqueued for synthesis; lines starting with "/" are dispatched as
-// control commands.
+// handleVoiceConn reads the full payload from a voice socket connection and
+// enqueues it for synthesis. Everything here is text, also "/clear" or a path:
+// commands have the control socket.
 func handleVoiceConn(conn net.Conn, daemon *Daemon, voiceName string) {
 	defer conn.Close()
 
@@ -121,11 +121,6 @@ func handleVoiceConn(conn net.Conn, daemon *Daemon, voiceName string) {
 
 	if text == "" {
 		fmt.Fprintln(conn, "ERR empty request")
-		return
-	}
-
-	if strings.HasPrefix(text, "/") {
-		dispatchCommand(conn, daemon, text)
 		return
 	}
 

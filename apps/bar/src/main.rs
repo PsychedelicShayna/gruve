@@ -217,17 +217,22 @@ fn parse_args() -> Args {
     }
 }
 
+/// A folder of the XDG base directory rules, by which an empty variable counts as unset.
+fn folder(variable: &str) -> Option<PathBuf> {
+    std::env::var_os(variable).filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
 fn default_runtime() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
-        PathBuf::from(xdg).join("bnuuy-stt")
+    if let Some(xdg) = folder("XDG_RUNTIME_DIR") {
+        xdg.join("bnuuy-stt")
     } else {
         PathBuf::from(format!("/tmp/bnuuy-stt-{}", unsafe { libc::getuid() })).join("bnuuy-stt")
     }
 }
 
 fn default_config_dir() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        PathBuf::from(xdg).join("bnuuy-stt")
+    if let Some(xdg) = folder("XDG_CONFIG_HOME") {
+        xdg.join("bnuuy-stt")
     } else {
         home_dir().join(".config").join("bnuuy-stt")
     }

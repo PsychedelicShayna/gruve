@@ -60,7 +60,7 @@ impl Config {
     }
 
     pub fn resolve_models_dir(&self) -> PathBuf {
-        std::env::var_os("EVA_MODELS_DIR")
+        std::env::var_os("GRUVE_LISTENER_MODELS")
             .map(|path| paths::expand_path(&path.to_string_lossy()))
             .or_else(|| {
                 self.models_dir

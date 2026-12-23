@@ -1,7 +1,7 @@
 """Where files live on disk.
 
-The folder names are from before GRUVE. They stay for now, because an installed GRUVE finds its
-settings, sign-ins and sockets under them, and so do the status bar and the local voices.
+The first two folder names are from before GRUVE. They stay for now, because an installed GRUVE finds
+its settings, sign-ins and sockets under them, and so do the status bar and the local voices.
 """
 import os
 from pathlib import Path
@@ -9,16 +9,27 @@ from pathlib import Path
 PACKAGE = str(Path(__file__).resolve().parent / "python")
 DICTATION = "bnuuy-stt"
 SPEECH = "bnuuy-voice"
-LISTENER = "eva-ears"
+LISTENER = "gruve/listener"
+# Temporary: what an installation from before GRUVE has on disk. Used only while the folder above has no models:
+# the listener's own commands can create that folder before anything has been moved to it.
+OLD_LISTENER = "eva-ears"  # The folder, the program, and its settings with .toml.
+OLD_LISTEN_SETTINGS = "i3eva.toml"
 
 
 def python_path() -> str:
     """PYTHONPATH for programs we start that import this package too.
 
-    An empty entry would mean their current folder, so none is passed on.
+    Ours comes first, so that no other `gruve` is imported. An empty or relative entry would mean
+    a folder below wherever they are started, so none is passed on.
     """
-    others = [path for path in os.environ.get("PYTHONPATH", "").split(os.pathsep) if path and path != PACKAGE]
-    return os.pathsep.join([*others, PACKAGE])
+    others = [path for path in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(path) and path != PACKAGE]
+    return os.pathsep.join([PACKAGE, *others])
+
+
+def command_line(module: str) -> str:
+    """How a person runs a module of ours from any folder, for messages."""
+    import shlex
+    return f"PYTHONPATH={shlex.quote(PACKAGE)} python3 -m {module}"
 
 
 def _home(variable: str, default: str) -> Path:
@@ -49,14 +60,33 @@ def runtime_folder(name: str) -> Path:
 
 def listener_home() -> Path:
     """The listener's settings, models, routes and sockets."""
-    if value := os.environ.get("EVA_EARS_HOME"):
+    if value := os.environ.get("GRUVE_LISTENER_HOME"):
         return Path(value).expanduser()
-    return data_home().expanduser() / LISTENER
+    folder, old = (data_home().expanduser() / name for name in (LISTENER, OLD_LISTENER))
+    return old if old.is_dir() and not (folder / "models").exists() else folder
+
+
+def _settings(name: str, old_name: str) -> Path:
+    path, old = listener_home() / name, listener_home() / old_name
+    return old if old.is_file() and not path.is_file() else path
 
 
 def listener_settings() -> Path:
-    return listener_home() / "eva-ears.toml"
+    """What the listener itself reads."""
+    return _settings("listener.toml", f"{OLD_LISTENER}.toml")
+
+
+def listen_settings() -> Path:
+    """How `gruve listen` starts it."""
+    return _settings("listen.toml", OLD_LISTEN_SETTINGS)
+
+
+def listener_options(settings: Path | None = None) -> list[str]:
+    """How the listener is told its settings. It has built-in ones, but fails if a named file is missing."""
+    settings = settings or listener_settings()
+    usual = [listener_home() / name for name in ("listener.toml", f"{OLD_LISTENER}.toml")]  # Settings may name either.
+    return [] if settings in usual and not settings.is_file() else ["--config", str(settings)]
 
 
 def listener_socket() -> Path:
-    return listener_home() / "eva-ears.sock"
+    return listener_home() / "listener.sock"

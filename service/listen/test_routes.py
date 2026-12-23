@@ -1,9 +1,11 @@
 """Checks for the routes that come with GRUVE."""
 import importlib
+import io
 import os
 import tempfile
 import tomllib
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,7 +18,7 @@ class RouteTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
-        environment = patch.dict(os.environ, EVA_EARS_HOME=directory.name)
+        environment = patch.dict(os.environ, GRUVE_LISTENER_HOME=directory.name)
         environment.start()
         self.addCleanup(environment.stop)
 
@@ -35,16 +37,31 @@ class RouteTests(unittest.TestCase):
                 self.assertIn(values['style'], styles['styles'])
                 self.assertIn(values.get('profile', styles['defaults']['profile']), styles['profiles'])
 
-    def test_an_installed_route_replaces_one_of_ours_and_can_be_chosen(self):
+    def test_an_installed_route_replaces_one_of_ours_that_was_already_chosen(self):
+        routes.set_active_route(next(route for route in routes.discover_routes() if route.route_id == 'dictation'))
         own = self.home / 'routes/dictation'
         own.mkdir(parents=True)
         (own / 'main.py').touch()
         (own / 'route.toml').write_text('[route]\nid = "dictation"\n[arguments]\naction = ["type"]\n')
-        route, = [route for route in routes.discover_routes() if route.route_id == 'dictation']
-        routes.set_active_route(route)
         chosen, preset = routes.read_active_route()
         self.assertEqual(routes.route_command(chosen, preset, Path('s'))[1:],
                          [str(own.resolve() / 'main.py'), '--socket', 's', '--action', 'type'])
+
+        self.assertEqual(routes.find_choice('dictation:paste', routes.route_choices()).route.config_path, own.resolve() / 'route.toml')
+
+    def test_keeps_the_choice_when_the_checkout_has_moved(self):
+        folder = self.home / 'routes'
+        folder.mkdir()
+        (folder / 'active-preset').write_text('narikiri\n')
+        (folder / 'active.toml').symlink_to('/an/old/checkout/service/listen/routes/rewrite.toml')
+        chosen, preset = routes.read_active_route()
+        self.assertEqual((chosen.config_path, preset), (routes.BUILT_IN / 'rewrite.toml', 'narikiri'))
+        (folder / 'active.toml').unlink()
+        (folder / 'active.toml').symlink_to('/an/old/routes/mine/route.toml')
+        with redirect_stderr(io.StringIO()) as said:
+            chosen, preset = routes.read_active_route()
+        self.assertEqual((chosen.route_id, preset), ('dictation', 'paste'))
+        self.assertIn('mine/route.toml is gone', said.getvalue())
 
     def test_finds_a_route_with_and_without_a_preset(self):
         choices = routes.route_choices()

@@ -1,6 +1,8 @@
 [Unit]
 Description=GRUVE local voices, Kokoro and Phonon
-After=default.target
+# Temporary: the same service under its name from before GRUVE. Both would use the same sockets.
+Conflicts=bnuuy-tts.service
+After=bnuuy-tts.service
 
 [Service]
 Type=simple

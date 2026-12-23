@@ -13,7 +13,9 @@
     <string name="pair_heading">Pair with your PC</string>
     <string name="pair_uses">Use your phone as a microphone, trackpad and keyboard.</string>
     <string name="pair_pc">On your PC, run</string>
-    <string name="pair_command">voiceportald -pair</string>
+    <string name="pair_command" translatable="false">gruve pair</string>
+    <string name="pair_expired_detail">Run %1$s again and scan within 90 seconds.</string>
+    <string name="pair_invalid_detail">Run %1$s on your PC and scan the QR code it shows.</string>
     <string name="pair_expires">Scan the code within 90 seconds. Only scan codes you created on a trusted PC.</string>
     <string name="pair_start">Scan PC code</string>
     <string name="pair_manual">Enter details manually</string>

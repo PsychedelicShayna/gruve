@@ -4,17 +4,17 @@ use std::{
 };
 
 pub fn data_dir() -> PathBuf {
-    if let Some(path) = nonempty_env("EVA_EARS_HOME") {
+    if let Some(path) = nonempty_env("GRUVE_LISTENER_HOME") {
         return path;
     }
     if let Some(path) = nonempty_env("XDG_DATA_HOME") {
-        return path.join("eva-ears");
+        return path.join("gruve/listener");
     }
-    home_dir().join(".local/share/eva-ears")
+    home_dir().join(".local/share/gruve/listener")
 }
 
 pub fn default_config_path() -> PathBuf {
-    data_dir().join("eva-ears.toml")
+    data_dir().join("listener.toml")
 }
 
 pub fn default_models_dir() -> PathBuf {
@@ -22,7 +22,7 @@ pub fn default_models_dir() -> PathBuf {
 }
 
 pub fn default_socket_path() -> PathBuf {
-    data_dir().join("eva-ears.sock")
+    data_dir().join("listener.sock")
 }
 
 pub fn default_output_sink() -> String {

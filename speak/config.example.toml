@@ -1,6 +1,4 @@
 [daemon]
-runtime_dir = "$XDG_RUNTIME_DIR/bnuuy-tts"
-socket_dir = "$XDG_RUNTIME_DIR/bnuuy-tts/sockets"
 log_level = "info"
 default_voice = "sarah"
 

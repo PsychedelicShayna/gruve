@@ -8,9 +8,9 @@
 Clips come from three places (see fixtures/README.md):
     included   fixtures/, public-domain speech
     generated  made with espeak-ng for each run; skipped when it is not installed
-    local      your own recordings in $EVA_FIXTURES_DIR; skipped when it is not set
+    local      your own recordings in $GRUVE_LISTENER_RECORDINGS; skipped when it is not set
 
-Models dir: $EVA_MODELS_DIR (default: models/ beside this file).
+Models dir: $GRUVE_LISTENER_MODELS (default: models/ beside this file).
 
 Usage:
     ./verify.sh                 # auto-find the binary
@@ -21,7 +21,7 @@ import array, glob, json, math, os, random, re, shutil, subprocess, sys, tempfil
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MODELS = os.environ.get("EVA_MODELS_DIR", os.path.join(HERE, "models"))
+MODELS = os.environ.get("GRUVE_LISTENER_MODELS", os.path.join(HERE, "models"))
 RATE = 16_000
 JOBS = 3  # clips at a time; each one loads the models and uses about two cores
 WER_THRESHOLD = 0.30  # tolerance for phrasing ("gonna" for "going to") and repetition.
@@ -61,7 +61,7 @@ def wer_rep(ref, hyp):
     return wer(" ".join(rw * k), hyp)
 
 def run(binary, wav):
-    env = dict(os.environ, EVA_MODELS_DIR=MODELS)
+    env = dict(os.environ, GRUVE_LISTENER_MODELS=MODELS)
     p = subprocess.run([binary, "--source", f"file:{wav}", "--format", "jsonl"],
                        capture_output=True, text=True, env=env, timeout=300)
     if p.returncode:
@@ -196,7 +196,7 @@ def main():
         print("binary not built yet (no gruve-listen found). Build it, then re-run.", file=sys.stderr)
         sys.exit(2)
     if not os.path.isdir(MODELS):
-        print(f"no models at {MODELS}. Set EVA_MODELS_DIR, then re-run.", file=sys.stderr)
+        print(f"no models at {MODELS}. Set GRUVE_LISTENER_MODELS, then re-run.", file=sys.stderr)
         sys.exit(2)
     print(f"binary : {binary}")
     print(f"models : {MODELS}\n")
@@ -208,8 +208,8 @@ def main():
         if espeak: generate_speech(folder, espeak)
         else: results.append(("generated speech", "SKIP", "espeak-ng is not installed"))
         check(binary, folder, "generated")
-    local = os.environ.get("EVA_FIXTURES_DIR")
-    if not local: results.append(("local recordings", "SKIP", "EVA_FIXTURES_DIR is not set"))
+    local = os.environ.get("GRUVE_LISTENER_RECORDINGS")
+    if not local: results.append(("local recordings", "SKIP", "GRUVE_LISTENER_RECORDINGS is not set"))
     elif not check(binary, local, "local", repeats=True):
         results.append(("local recordings", "FAIL", f"no clips in {os.path.join(local, '*')}"))
 
