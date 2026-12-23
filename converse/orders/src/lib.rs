@@ -5,7 +5,14 @@
 //! only transforms text: the caller supplies the random data mark and whatever has to be
 //! looked up.
 
+mod answers;
+mod calls;
+mod schema;
+
 use serde_json::Value;
+
+pub use answers::{nothing_to_read, speaking, unknown_worker, worker_started};
+pub use calls::{WorkerResult, read_call, read_result};
 
 /// The system prompt of the assistant that directs.
 pub const INSTRUCTIONS: &str = include_str!("../prompts/number-one.md");
@@ -21,4 +28,9 @@ pub fn tools() -> Vec<Value> {
 /// The definition of `result`, with which a worker hands in its work.
 pub fn result_tool() -> Value {
     serde_json::from_str(RESULT_TOOL).expect("result.json is part of this crate")
+}
+
+/// The assistant's name for a worker, such as `w1`.
+fn worker_name(worker: gruve_events::WorkerId) -> String {
+    format!("w{}", worker.0)
 }
