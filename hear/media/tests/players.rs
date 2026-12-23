@@ -151,29 +151,35 @@ fn a_player_that_ignored_the_pause_belongs_to_the_person() {
         ignores: true,
         ..Manners::default()
     };
+    let player = scene.player("one", "Playing", ignores);
+
+    scene.media.tell("pause");
+    wait_for("call", || player.calls() == ["Pause"]);
+    thread::sleep(PATIENCE);
+    player.touch("Paused");
+    thread::sleep(A_WHILE);
+    scene.media.tell("resume");
+    thread::sleep(A_WHILE);
+    assert_eq!(player.calls(), ["Pause"]);
+}
+
+#[test]
+fn a_player_that_paused_late_goes_on_only_if_it_still_answers() {
+    let scene = Scene::new();
     let turns_deaf = Manners {
         turns_deaf: true,
         ..Manners::default()
     };
-    let players = [
-        scene.player("one", "Playing", ignores),
-        scene.player("two", "Playing", turns_deaf),
-    ];
+    let player = scene.player("one", "Playing", turns_deaf);
 
     scene.media.tell("pause");
-    for player in &players {
-        wait_for("call", || player.calls() == ["Pause"]);
-    }
+    wait_for("call", || player.calls() == ["Pause"]);
     thread::sleep(PATIENCE);
-    for player in &players {
-        player.touch("Paused");
-    }
+    player.touch("Paused");
     thread::sleep(A_WHILE);
     scene.media.tell("resume");
     thread::sleep(A_WHILE);
-    for player in &players {
-        assert_eq!(player.calls(), ["Pause"]);
-    }
+    assert_eq!(player.calls(), ["Pause"]);
 }
 
 #[test]
