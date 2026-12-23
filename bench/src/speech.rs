@@ -50,6 +50,13 @@ struct Dispatcher {
     events: Receiver<Event>,
 }
 
+/// Python looks for the dispatcher in the working directory first.
+fn command(python: &Path, root: &Path, home: &Path) -> Command {
+    let mut command = driver::cli(python, &root.join("bin/bnuuy-voice"), home);
+    command.current_dir(root);
+    command
+}
+
 impl Dispatcher {
     fn start(lane: &SpeechLane, root: &Path, authority: &Path, home: PathBuf) -> Result<Self> {
         for dir in ["run", "bin", "state/bnuuy-voice"] {
@@ -65,7 +72,7 @@ impl Dispatcher {
 
         let path = format!("{}:{}", home.join("bin").display(), std::env::var("PATH")?);
         let python_path = format!("{}:{}", lane.sign_in.display(), std::env::var("PYTHONPATH").unwrap_or_default());
-        let mut daemon = driver::cli(&lane.python, &root.join("bin/bnuuy-voice"), &home);
+        let mut daemon = command(&lane.python, root, &home);
         daemon.arg("daemon").env("PATH", path).env("PYTHONPATH", python_path).env("SSL_CERT_FILE", authority)
             .env("BNUUY_TTS_BIN", home.join("bin/bnuuy-tts"))
             .env("BNUUY_VOICE_ACCESS_TOKEN_FILE", home.join("xai-token.json"))
@@ -87,7 +94,7 @@ impl Dispatcher {
     fn failure(&self, what: &str) -> crate::Error {
         let log = fs::read_to_string(self.home.join("daemon.log")).unwrap_or_default();
         // The dispatcher clears its worker's log away and keeps what it said.
-        let status = driver::cli(&self.python, &self.root.join("bin/bnuuy-voice"), &self.home).arg("status").output();
+        let status = command(&self.python, &self.root, &self.home).arg("status").output();
         let log = log + &status.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         format!("{what}\n{log}").into()
     }
@@ -103,7 +110,7 @@ impl Dispatcher {
     /// Press, first sound, bytes played, silence between parts.
     fn speak(&self) -> Result<(Instant, Instant, usize, f64)> {
         let pressed = Instant::now();
-        let mut toggle = driver::cli(&self.python, &self.root.join("bin/bnuuy-voice"), &self.home);
+        let mut toggle = command(&self.python, &self.root, &self.home);
         let mut toggle = toggle.arg("toggle").stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
         let (_, sound) = self.tool("sound")?;
         let (played, _) = self.tool("played ")?;
