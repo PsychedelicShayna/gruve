@@ -11,13 +11,8 @@ fn frame(op: u8, data: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn decode(hex: &str) -> Vec<u8> {
-    assert_eq!(hex.len() % 2, 0);
-    hex.as_bytes()
-        .chunks_exact(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect()
-}
+mod common;
+use common::decode;
 
 #[test]
 fn reads_android_and_go_vectors() {
@@ -178,4 +173,37 @@ fn reports_truncation_without_exposing_data() {
     }
     assert!(Token::new(b"").is_none());
     assert!(Token::new(&[1; 33]).is_none());
+}
+
+#[test]
+fn distinguishes_health_flags_and_input_fields() {
+    use Request::*;
+    let token = Token::new(b"tok").unwrap();
+    let decode = |op, data: &[u8]| read_request(&mut &frame(op, data)[..], &token).unwrap();
+    for (flags, sequence, levels) in [(1, Some(0x1234_5678), false), (2, None, true)] {
+        assert!(
+            decode(1, &[0x12, 0x34, flags, 0, 0x12, 0x34, 0x56, 0x78])
+                == Health {
+                    port: 0x1234,
+                    sequence,
+                    levels
+                }
+        );
+    }
+    assert!(
+        decode(18, &[3, 2])
+            == Button {
+                button: 3,
+                action: 2
+            }
+    );
+    // The decoder preserves both key bytes. The input handler checks the catalog.
+    assert!(
+        decode(19, &[1, 2, 4, 1])
+            == Key {
+                key: 0x0102,
+                modifiers: 4,
+                action: 1
+            }
+    );
 }
