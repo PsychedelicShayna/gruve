@@ -202,20 +202,22 @@ fn a_failed_health_check_can_still_confirm_release() {
             self.0.release(h)
         }
     }
-    let (client, owner) = UnixStream::pair().unwrap();
-    let log = Arc::new(Mutex::new(Record::default()));
-    let sink = Unhealthy(Fake {
-        log: log.clone(),
-        fail_dispatch: false,
-        fail_release: false,
-    });
-    let task = std::thread::spawn(move || guard::serve(owner, Box::new(sink)));
-    let mut client = GuardClient::connect(client, |_| false).unwrap();
-    assert_eq!(press(&mut client), Err(SinkError::Failed));
-    client.release(&Holds::default()).unwrap();
-    task.join().unwrap().unwrap();
-    let log = log.lock().unwrap();
-    assert_eq!((log.calls, log.releases), (1, 1));
-    assert_eq!(log.keys, [(1, 3)]);
-    assert!(log.buttons.is_empty());
+    for fail_release in [false, true] {
+        let (client, owner) = UnixStream::pair().unwrap();
+        let log = Arc::new(Mutex::new(Record::default()));
+        let sink = Unhealthy(Fake {
+            log: log.clone(),
+            fail_dispatch: false,
+            fail_release,
+        });
+        let task = std::thread::spawn(move || guard::serve(owner, Box::new(sink)));
+        let mut client = GuardClient::connect(client, |_| false).unwrap();
+        assert_eq!(press(&mut client), Err(SinkError::Failed));
+        assert_eq!(client.release(&Holds::default()).is_err(), fail_release);
+        assert_eq!(task.join().unwrap().is_err(), fail_release);
+        let log = log.lock().unwrap();
+        assert_eq!((log.calls, log.releases), (1, 1));
+        assert_eq!(log.keys, [(1, 3)]);
+        assert!(log.buttons.is_empty());
+    }
 }

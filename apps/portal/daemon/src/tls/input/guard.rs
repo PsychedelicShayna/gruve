@@ -34,8 +34,7 @@ impl GuardClient {
         allows: impl Fn(&str) -> bool + 'static,
     ) -> Result<Self, SinkError> {
         socket
-            .set_read_timeout(Some(ACK))
-            .and_then(|_| socket.set_write_timeout(Some(ACK)))
+            .set_write_timeout(Some(ACK))
             .map_err(|_| SinkError::Failed)?;
         let client = Self {
             socket,
@@ -58,9 +57,13 @@ impl GuardClient {
         packet[2..2 + body.len()].copy_from_slice(body);
         let mut socket = &self.socket;
         let mut ack = [0; 1];
-        let response = socket
-            .write_all(&packet[..body.len() + 2])
-            .and_then(|_| socket.read_exact(&mut ack));
+        let response = socket.write_all(&packet[..body.len() + 2]).and_then(|_| {
+            CommandReader {
+                socket: &self.socket,
+                until: Instant::now() + ACK,
+            }
+            .read_exact(&mut ack)
+        });
         match (response, ack[0]) {
             (Ok(()), 0) => {
                 if op == 21 {
