@@ -1,12 +1,16 @@
 // The conversation at the bottom of the viewport: what was heard, what is said, a line that shows the assistant's mood,
 // and a place for words. That place always has the focus, so typing, pasting and dictation work without a click.
 import { color, css } from './palette.js';
+import { voice } from './voice.js';
 
 const $ = id => document.getElementById(id);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 
 let handlers;
 let fade;
+/** The assistant's latest texts by their line. The voice can still be in one while the next is being written. */
+const lines = new Map();
+let saying = null;
 
 export const talk = {
   typing: false,
@@ -45,17 +49,56 @@ export const talk = {
     if (message.type === 'mood') feel(message.mood);
     if (message.type === 'heard') {
       show('heard', message.text);
-      show('said', '');
-      clearTimeout(fade);
+      lines.clear();
+      say('');
     }
     if (message.type === 'say' && message.text.trim()) {
-      show('said', message.text.trim());
-      clearTimeout(fade);
+      lines.set(message.line, message.text);
+      if (!saying) say(message.text);
       // Long enough to read it twice.
-      if (message.done) fade = setTimeout(() => ['said', 'heard'].forEach(id => $(id).classList.remove('on')), 5000 + message.text.length * 70);
+      if (message.done) rest(5000 + message.text.length * 70);
     }
   },
+
+  wake() {
+    if (asleep) { asleep = false; requestAnimationFrame(wave); }
+  },
 };
+
+/** Shows a text of the assistant. With `at`, only the words before that place have been said. */
+function say(text, at = text.length) {
+  clearTimeout(fade);
+  if (text) {
+    const [said, ahead] = $('said').children;
+    // A word lights up when it begins.
+    const cut = at < text.length ? at + text.slice(at).search(/\s|$/) : at;
+    if (said.textContent.length === cut && said.textContent + ahead.textContent === text) return;
+    const grown = said.textContent.length + ahead.textContent.length !== text.length;
+    said.textContent = text.slice(0, cut);
+    ahead.textContent = text.slice(cut);
+    if (grown) handlers.resized();
+  }
+  $('said').classList.toggle('on', text !== '');
+}
+
+/** Lets the words go after a while. */
+function rest(duration) {
+  clearTimeout(fade);
+  if (!saying) fade = setTimeout(() => ['said', 'heard'].forEach(id => $(id).classList.remove('on')), duration);
+}
+
+/** Keeps the words in step with the voice. */
+function follow() {
+  const now = voice.now(), text = now && lines.get(now.line);
+  if (text) say(text, Math.floor(now.at));
+  else if (saying) {
+    // Whatever was written meanwhile and is not going to be said still has to be seen.
+    say([...lines.values()].at(-1) ?? '');
+    saying = null;
+    rest(5000);
+  }
+  saying = text ? now : null;
+}
 
 function show(id, text) {
   if (text) {
@@ -86,17 +129,20 @@ let mood = MOODS.away, now = [...MOODS.away], phase = 0, last = 0, asleep = fals
 
 function feel(name) {
   mood = MOODS[name] || MOODS.idle;
-  if (asleep) { asleep = false; requestAnimationFrame(wave); }
+  talk.wake();
 }
 
 function wave(time) {
   const elapsed = Math.min(time - last, 60) / 1000;
   last = time;
-  now = now.map((value, i) => value + (mood[i] - value) * (1 - Math.exp(-elapsed * 5)));
+  follow();
+  // While the voice is heard, the line swings with it, whatever else the assistant is doing.
+  const aim = saying ? [0.12 + voice.level() * 1.1, 2.3, 1] : mood;
+  now = now.map((value, i) => value + (aim[i] - value) * (1 - Math.exp(-elapsed * (saying ? 14 : 5))));
   phase += elapsed * now[1] * 2.4;
   drawWave();
   // At rest the line hardly moves, so it does not need to be drawn sixty times a second.
-  asleep = still.matches || ((mood === MOODS.away || mood === MOODS.idle) && now.every((value, i) => Math.abs(value - mood[i]) < 0.004));
+  asleep = !saying && (still.matches || ((mood === MOODS.away || mood === MOODS.idle) && now.every((value, i) => Math.abs(value - mood[i]) < 0.004)));
   if (!asleep) requestAnimationFrame(wave);
 }
 

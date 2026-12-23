@@ -23,6 +23,8 @@ pub fn find(text: &str) -> Option<Action> {
         "hide numbers" | "hide the numbers" | "no numbers" => Action::Viewport("no-numbers"),
         "fit" | "show everything" | "show me everything" | "zoom out" => Action::Viewport("fit"),
         "light" | "light mode" | "lights on" => Action::Viewport("light"),
+        "voice off" | "mute" => Action::Viewport("silent"),
+        "voice on" | "unmute" => Action::Viewport("aloud"),
         "dark" | "dark mode" | "lights off" => Action::Viewport("dark"),
         _ => return None,
     })
