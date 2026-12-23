@@ -174,7 +174,7 @@ pub struct SystemdInstallArgs {
     #[arg(long)]
     pub start: bool,
 
-    /// Config path for ExecStart. Default: ~/.local/share/eva-ears/eva-ears.toml.
+    /// Config path for ExecStart. Default: none, so the listener looks for its settings file at each start.
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
