@@ -141,8 +141,39 @@ class SpeechScanTests(unittest.TestCase):
                 self.assertLessEqual(end, frames * 512)
                 scan.close()
         # All of each pause except its first quarter second.
-        # The first two frames of speech could still be such a sound.
-        self.assertEqual(predictions, (45 - 7 + 2) + (17 - 7 + 2) + (25 - 7))
+        # The first two frames of speech could still be such a sound, but not
+        # after the second pause has already ignored two.
+        self.assertEqual(predictions, (45 - 7 + 2) + (17 - 7) + (25 - 7))
+
+    def test_speech_noticed_only_in_places_is_kept(self):
+        patchy = [1, 1, 0] * 10
+        for before in ([], [0] * 50, [1] * 5 + [0] * 50):
+            with self.subTest(before=len(before)):
+                pcm = np.arange((len(before) + 30) * 512, dtype="<i2").tobytes()
+                kept = []
+                for at_pauses in (False, True):
+                    self.raw.write_bytes(pcm)
+                    scan = self.scan(Scores(before + patchy))
+                    scan.at_pauses = at_pauses
+                    self.archive()
+                    with wave.open(str(scan.finish(self.audio)), "rb") as result:
+                        kept.append(result.readframes(result.getnframes()))
+                    scan.close()
+                self.assertEqual(*kept)
+                self.assertTrue(kept[1].endswith(pcm[-30 * 1024:]))
+
+    def test_silence_between_ignored_sounds_is_still_cut(self):
+        scores = [1] * 5 + [0] * 60 + [1] + [0] * 60 + [1] + [0] * 60 + [1] * 5
+        self.raw.write_bytes(bytes(len(scores) * 1024))
+        cuts = []
+        for at_pauses in (False, True):
+            scan = self.scan(Scores(scores))
+            scan.at_pauses = at_pauses
+            scan.advance(limit=len(scores))
+            cuts.append(scan.cuts)
+            scan.close()
+        self.assertEqual(len(cuts[0]), 3)
+        self.assertEqual(*cuts)
 
     def test_pauses_are_places_in_the_trimmed_audio_and_never_move(self):
         self.raw.write_bytes(bytes(150 * 1024))
