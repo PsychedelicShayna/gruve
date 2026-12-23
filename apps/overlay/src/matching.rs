@@ -69,13 +69,15 @@ fn find_common<T>(old: &[T], new: &[T], is_same: impl Fn(&T, &T) -> bool) -> Vec
     pairs
 }
 
-/// Whether one word was probably misheard as the other. Then they share most of their letters.
+/// Whether one word was probably misheard as the other. Then they share most of their letters,
+/// or all but one, as "it" and "is" do.
 fn is_similar(old: &Word, new: &Word) -> bool {
     let old: Vec<char> = old.plain.chars().collect();
     let new: Vec<char> = new.plain.chars().collect();
     let common = find_common(&old, &new, |old, new| old == new).len();
 
-    2 * common > old.len().max(new.len())
+    let longer = old.len().max(new.len());
+    common > 0 && (2 * common > longer || common + 1 == longer)
 }
 
 /// The words that belong together: first those that are equal, then similar ones between them.
@@ -160,6 +162,11 @@ mod tests {
             unchanged("turn the lamb on", "turn the lamp on"),
             "turn the lam_ on"
         );
+    }
+
+    #[test]
+    fn the_right_letter_of_a_short_word_stays() {
+        assert_eq!(unchanged("it was on", "is was in"), "i_ was _n");
     }
 
     #[test]
