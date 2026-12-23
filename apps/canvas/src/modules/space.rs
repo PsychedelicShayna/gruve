@@ -512,15 +512,19 @@ fn painted(surface: &Surface, thing: &Thing, solids: &[(&str, Body)], space: &mu
             let heads = [thing.text("arrow") == "both", matches!(thing.text("arrow"), "both" | "end")];
             let stop = |yes: bool, field, end, other| if yes { reach(surface, thing, field, end, other) } else { 0.0 };
             let (mut start, mut stop) = (stop(heads[0], "from", from, to), stop(heads[1], "to", to, from));
-            if long - start - stop < schema::TINY {
+            if long - start - stop < long * 1e-6 {
                 // Two things that touch or overlap leave no room between them.
                 (start, stop) = (start.min(long * 0.45), stop.min(long * 0.45));
             }
             let on = |t: f64| std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t / long);
             let points = vec![on(start), on(long - stop)];
-            // An axis is named at its tip. Between two things, the name belongs to what joins them.
+            // An axis is named at its tip, unless it points down and the name would cover it. Between two things, the name
+            // belongs to what joins them.
             let free = heads[1] && thing.props.get("to").is_some_and(Value::is_array);
-            spot = if free { points[1] } else { middle(points[0], points[1]) };
+            spot = match free {
+                true => points[usize::from(to[1] >= from[1])],
+                false => middle(points[0], points[1]),
+            };
             shapes.push(Shape::Tube { points, thick: rod_width(thing, long), closed: false, heads, fill });
         }
         "path" => {
@@ -706,6 +710,17 @@ mod tests {
     }
 
     #[test]
+    fn the_name_of_an_arrow_does_not_cover_its_head() {
+        let spot = |from: Value, to: Value| {
+            let line = json!({"kind": "line", "id": "l", "text": "x", "arrow": "end", "from": from, "to": to});
+            InSpace.paint(space(json!([line])).unwrap().current().unwrap()).space.unwrap().spots[0]
+        };
+        assert_eq!(spot(json!([0, 0, 0]), json!([0, 5, 0])), [0.0, 5.0, 0.0]);
+        assert_eq!(spot(json!([0, 0, 0]), json!([5, 0, 0])), [5.0, 0.0, 0.0]);
+        assert_eq!(spot(json!([2, 5, 0]), json!([0, 0, 0])), [2.0, 5.0, 0.0]);
+    }
+
+    #[test]
     fn a_place_by_a_line_waits_for_both_of_its_ends() {
         let stage = space(json!([
             {"kind": "ball", "id": "m", "at": "inside rod"},
@@ -846,6 +861,12 @@ mod tests {
         // However little room there is, the head is in it.
         assert_eq!(tip(json!([-1.1, 0, 0]), "end")[1], [-1.0, 0.0, 0.0]);
         assert_eq!(tip(json!([-1.01, 0, 0]), "end")[1], [-1.0, 0.0, 0.0]);
+        // Also in a very small scene.
+        let small = space(json!([
+            {"kind": "ball", "id": "b", "size": 0.001, "at": [0, 0, 0]},
+            {"kind": "line", "id": "tip", "from": [-0.0006, 0, 0], "to": "b", "arrow": "end"},
+        ]));
+        assert!((tube(&small.unwrap(), "tip")[1][0] + 0.0005).abs() < 1e-9);
         // From inside it cannot stop outside, but it still points the right way.
         let [from, to] = tip(json!([-0.5, 0, 0]), "end")[..] else { panic!() };
         assert!(from[0] < to[0] && to[0] < 0.0);

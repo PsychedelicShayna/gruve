@@ -112,24 +112,18 @@ impl Phone {
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
-    /// A viewport asks whether it may open its microphone. Only one has it open at a time, from here until it hangs up or
-    /// hears that its call is over.
+    /// A viewport asks whether it may open its microphone. Only one has it open at a time, from here until it says that it
+    /// has hung up, or is gone. It says so as well when it hears that its call is over, because that can take it a while.
     pub(super) fn ring(&mut self, by: Caller) {
-        if self.engaged.as_ref().is_some_and(|page| !page.is(&by.page)) {
+        if self.engaged.as_ref().is_some_and(|other| !other.page.is(&by.page)) {
             return refuse(&by, "You are already talking in another window.");
         }
-        self.engaged = Some(by.page.clone());
         by.tell("go", json!({}));
-    }
-
-    /// Tells a viewport that its call is over, after which another one can ring.
-    fn over(&mut self, caller: &Caller, problem: Option<&str>) {
-        self.engaged = None;
-        caller.over(problem);
+        self.engaged = Some(by);
     }
 
     pub(super) async fn call_up(&mut self, offer: String, pointed: Vec<Pointed>, by: Caller) {
-        if self.engaged.as_ref().is_none_or(|page| !page.is(&by.page)) {
+        if self.engaged.as_ref().is_none_or(|other| !other.page.is(&by.page)) {
             return refuse(&by, "You are already talking in another window.");
         }
         match &mut self.phone {
@@ -147,7 +141,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Phone::Free => {}
         }
         if !self.wake().await {
-            return self.over(&by, None);
+            return by.over(None);
         }
         // Two voices at once would talk over each other.
         self.hush();
@@ -162,18 +156,19 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Phone::Busy { caller: by, call, nth: self.calls, pointed, turn: None, view: self.hub.view() };
             }
             Err(error) => {
-                self.over(&by, None);
+                by.over(None);
                 self.check(Err(error));
             }
         }
     }
 
-    /// The caller has ended it on its side already, or is gone.
-    pub(super) fn hang_up(&mut self, by: &Page) {
-        self.engaged.take_if(|page| page.is(by));
+    /// The caller has closed its microphone already. Without a number, it is gone, and any call of it is meant.
+    pub(super) fn hang_up(&mut self, by: &Page, call: Option<u64>) {
+        let meant = |caller: &Caller| caller.page.is(by) && call.is_none_or(|call| call == caller.call);
+        self.engaged.take_if(|caller| meant(caller));
         match &mut self.phone {
-            Phone::Busy { caller, .. } if caller.page.is(by) => self.end_call(),
-            Phone::Ending { next } => drop(next.take_if(|(.., caller)| caller.page.is(by))),
+            Phone::Busy { caller, .. } if meant(caller) => self.end_call(),
+            Phone::Ending { next } => drop(next.take_if(|(.., caller)| meant(caller))),
             _ => {}
         }
     }
@@ -189,7 +184,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// There is no assistant any more, and with it no live conversation.
     pub(super) fn cut_off(&mut self) {
         match std::mem::replace(&mut self.phone, Phone::Free) {
-            Phone::Busy { caller, .. } | Phone::Ending { next: Some((.., caller)) } => self.over(&caller, None),
+            Phone::Busy { caller, .. } | Phone::Ending { next: Some((.., caller)) } => caller.over(None),
             _ => {}
         }
     }
@@ -210,12 +205,12 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Live::Answer { call, .. } if call != *current => {}
             Live::Answer { sdp: Ok(sdp), .. } => caller.tell("answer", json!({"sdp": sdp})),
             Live::Answer { sdp: Err(problem), .. } => {
-                self.over(&caller, Some(&format!("The live voice could not be reached: {problem}")));
+                caller.over(Some(&format!("The live voice could not be reached: {problem}")));
                 self.end_call();
             }
             Live::Ends { problem } => {
                 let problem = problem.map(|problem| format!("The live voice ended: {problem}"));
-                self.over(&caller, problem.as_deref());
+                caller.over(problem.as_deref());
                 self.end_call();
             }
             Live::Transcript { person: true, turn, text, done } => {
@@ -231,7 +226,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(Action::Stop) => self.stop(None),
                     // The viewport may have hung up itself and called again, and that call is not meant.
                     Some(Action::HangUp) => {
-                        self.over(&caller, None);
+                        caller.over(None);
                         self.end_call();
                     }
                     // They are talking already.

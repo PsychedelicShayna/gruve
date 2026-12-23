@@ -827,8 +827,8 @@ async fn only_one_viewport_talks_live_at_a_time() {
     assistant.call("another offer".into(), vec![], Caller { page: second.clone(), call: 8 });
     assert_eq!(told(&mut other).await["is"], "over");
     // Hanging up is for who called.
-    assistant.hang_up(second.clone());
-    assistant.hang_up(first.clone());
+    assistant.hang_up(second.clone(), Some(8));
+    assistant.hang_up(first.clone(), Some(7));
     assert_eq!(actor.receive().await["type"], "live_stop");
     // The next call waits until the last one is over. Until the window hangs up, no other can begin.
     ring(&assistant, &second, &mut other, 8).await;
@@ -849,6 +849,11 @@ async fn only_one_viewport_talks_live_at_a_time() {
     );
     assert_eq!(actor.receive().await["type"], "live_stop");
     actor.send(json!({"type": "response", "id": "hang-up", "success": false, "error": "Unknown command"})).await;
+    // Until that window has closed its microphone, no other opens one. What it says about an older call changes nothing.
+    assistant.hang_up(second.clone(), Some(7));
+    assistant.ring(Caller { page: first.clone(), call: 8 });
+    assert_eq!(told(&mut own).await["is"], "over");
+    assistant.hang_up(second.clone(), Some(8));
     ring(&assistant, &first, &mut own, 8).await;
     assistant.call("a third".into(), vec![], Caller { page: first, call: 8 });
     assert_eq!(actor.receive().await["sdpOffer"], "a third");
@@ -948,6 +953,36 @@ async fn typed_words_are_answered_in_writing_once_the_live_ones_are() {
 }
 
 #[tokio::test]
+async fn typed_words_right_after_a_live_answer_are_answered_in_writing() {
+    for finished in [true, false] {
+        let (_hub, assistant, mut actor, mut viewport) = start();
+        actor.greet().await;
+        let (_page, _own) = call_up(&assistant, &mut actor).await;
+        actor.delegate("Draw a house").await;
+        assistant.say(say("And what is the time?"));
+        let prompt = actor.receive().await;
+        actor.update(0, json!({"type": "text_end", "content": "Here is a house."})).await;
+        // It goes on without saying that it has answered the live words, or takes the others along before it has.
+        let reason = if finished { "stop" } else { "toolUse" };
+        actor.send(json!({"type": "turn_end", "message": {"role": "assistant", "stopReason": reason}})).await;
+        actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+        actor.update(1, json!({"type": "text_end", "content": "It is noon."})).await;
+        if finished {
+            assert_eq!(see(&mut viewport, "say").await["text"], "It is noon.");
+        }
+        actor.end().await;
+        actor.finish(&prompt).await;
+        loop {
+            let message: Value = serde_json::from_str(&viewport.recv().await.unwrap()).unwrap();
+            assert_ne!(message["type"], "say", "the live voice tells it");
+            if message["mood"] == "idle" {
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_viewport_that_missed_something_starts_afresh() {
     let (page, mut own) = Page::new();
     (0..100).for_each(|_| page.tell(&json!({})));
@@ -972,10 +1007,11 @@ async fn calls_are_told_apart_across_two_assistants() {
             assert_eq!(actor.receive().await["type"], "prompt");
             assert_eq!(see(&mut viewport, "heard").await["text"], "Are you there?");
         }
-        let (_page, _own) = call_up(&assistant, &mut actor).await;
+        let (page, _own) = call_up(&assistant, &mut actor).await;
         actor.transcript("user", 1, "Hello", false).await;
         assert_eq!(see(&mut viewport, "heard").await["live"], format!("{nth}-1"));
         drop(actor);
+        assistant.hang_up(page, None);
         if nth == 1 {
             // Words wake the next one.
             while see(&mut viewport, "mood").await["mood"] != "away" {}
