@@ -145,8 +145,7 @@ impl<'a> Series<'a> {
 
     /// The number of a closed window is used again, perhaps for a program nobody asked about.
     fn is_same_program(&self) -> bool {
-        let process = find_process(self.connection, self.window);
-        process.ok().flatten() == self.process
+        find_process(self.connection, self.window).is_ok_and(|process| process == self.process)
     }
 
     fn has_person_acted(&mut self) -> Result<bool, DeskStop> {
