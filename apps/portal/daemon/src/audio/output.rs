@@ -60,7 +60,7 @@ impl<D: Fn() -> io::Result<bool>> PcmOutput for PipeWireFifo<D> {
         (self.demand)()
     }
     fn queued_bytes(&self) -> io::Result<u64> {
-        Ok(ioctl_fionread(&self.file)?)
+        retry_interrupted(|| Ok(ioctl_fionread(&self.file)?))
     }
     fn check_reader(&self) -> io::Result<()> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -68,7 +68,14 @@ impl<D: Fn() -> io::Result<bool>> PcmOutput for PipeWireFifo<D> {
         let mut fds = [PollFd::new(&self.file, PollFlags::empty())];
         match poll(&mut fds, Some(&Timespec::default())) {
             Ok(0) | Err(rustix::io::Errno::INTR) => Ok(()),
-            Ok(_) => Err(io::ErrorKind::BrokenPipe.into()),
+            Ok(_)
+                if fds[0]
+                    .revents()
+                    .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) =>
+            {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            Ok(_) => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
@@ -78,7 +85,7 @@ impl<D: Fn() -> io::Result<bool>> PcmOutput for PipeWireFifo<D> {
         if pcm.is_empty() || pcm.len() > MAX_PCM || !pcm.len().is_multiple_of(2) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let n = self.file.write(pcm)?;
+        let n = retry_interrupted(|| self.file.write(pcm))?;
         if n != pcm.len() {
             return Err(io::ErrorKind::WriteZero.into());
         }
@@ -174,7 +181,12 @@ impl<'a> Receiver<'a> {
         })? {
             return Ok(Delivery::Idle);
         }
-        let queued = output.queued_bytes()?;
+        let queued = match output.queued_bytes() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                return Ok(Delivery::Dropped);
+            }
+            other => other?,
+        };
         if queued.saturating_add(frame.data.len() as u64) > self.max_bytes {
             output.check_reader()?;
             return Ok(Delivery::Dropped);
@@ -188,8 +200,44 @@ impl<'a> Receiver<'a> {
                 sequence: frame.sequence(),
                 bytes: pcm.len(),
             }),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Delivery::Dropped),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(Delivery::Dropped)
+            }
             Err(e) => Err(e),
         }
     }
+}
+
+// Retry a zero-progress syscall once. Repeated signals drop the frame
+// instead of stalling the receive loop or tearing down a healthy FIFO.
+fn retry_interrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    match call() {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => call(),
+        other => other,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn interruption_retry_is_bounded() {
+    let mut attempts = 0;
+    let result = retry_interrupted(|| {
+        attempts += 1;
+        if attempts == 1 {
+            Err(io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(42)
+        }
+    });
+    assert_eq!(result.unwrap(), 42);
+    let _: io::Result<()> = retry_interrupted(|| {
+        attempts += 1;
+        Err(io::ErrorKind::Interrupted.into())
+    });
+    assert_eq!(attempts, 4);
 }
