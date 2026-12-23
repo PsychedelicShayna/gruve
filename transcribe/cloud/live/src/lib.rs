@@ -200,12 +200,19 @@ impl Provider {
     }
 }
 
+#[derive(PartialEq)]
+struct Turn {
+    text: String,
+    ended: bool,
+    formatted: bool,
+}
+
 #[derive(Default)]
 struct Transcript {
     revision: u64,
     draft: String,
     finalized: String,
-    turns: BTreeMap<u64, (String, bool)>,
+    turns: BTreeMap<u64, Turn>,
 }
 
 impl Transcript {
@@ -215,7 +222,7 @@ impl Transcript {
             Provider::AssemblyAi => self
                 .turns
                 .values()
-                .map(|(s, _)| s.trim())
+                .map(|turn| turn.text.trim())
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join(" "),
@@ -240,7 +247,7 @@ impl Transcript {
                     && data["end_of_turn"] == true
                     && data["turn_is_formatted"] == true
                     && data["turn_order"].as_u64() == self.turns.keys().next_back().copied()
-                    && self.turns.values().all(|(_, done)| *done)
+                    && self.turns.values().all(|turn| turn.ended && turn.formatted)
                     && data["words"]
                         .as_array()
                         .and_then(|words| words.last())
@@ -303,7 +310,11 @@ impl Transcript {
                     let text = data["transcript"]
                         .as_str()
                         .ok_or_else(|| anyhow!("missing transcript"))?;
-                    let turn = (text.to_owned(), data["end_of_turn"] == true);
+                    let turn = Turn {
+                        text: text.to_owned(),
+                        ended: data["end_of_turn"] == true,
+                        formatted: data["turn_is_formatted"] == true,
+                    };
                     if self.turns.get(&order) != Some(&turn) {
                         self.turns.insert(order, turn);
                         self.revision += 1;
@@ -312,7 +323,7 @@ impl Transcript {
                 }
                 let done = data["type"] == "Termination";
                 ensure!(
-                    !done || self.turns.values().all(|(_, finalized)| *finalized),
+                    !done || self.turns.values().all(|turn| turn.ended),
                     "unfinished AssemblyAI turn"
                 );
                 Ok(done)
@@ -499,5 +510,23 @@ mod tests {
             };
             tokio::join!(send, peer);
         }
+    }
+
+    #[test]
+    fn earlier_turn_can_still_receive_a_formatting_revision() {
+        let mut t = Transcript::default();
+        let p = Provider::AssemblyAi;
+        let first = json!({"type":"Turn","turn_order":0,"end_of_turn":true,"turn_is_formatted":false,"transcript":"hello"});
+        let last = json!({"type":"Turn","turn_order":1,"end_of_turn":true,"turn_is_formatted":true,"transcript":"Bye.","words":[{"end":800}]});
+        t.update(p, &first, &mut |_| {}).unwrap();
+        t.update(p, &last, &mut |_| {}).unwrap();
+        assert!(!t.covers(p, &last, 12800));
+        let revision = json!({"type":"Turn","turn_order":0,"end_of_turn":true,"turn_is_formatted":true,"transcript":"Hello."});
+        t.update(p, &revision, &mut |_| {}).unwrap();
+        assert!(
+            t.update(p, &json!({"type":"Termination"}), &mut |_| {})
+                .unwrap()
+        );
+        assert_eq!(t.text(p), "Hello. Bye.");
     }
 }
