@@ -143,15 +143,27 @@ def changing(config: dict[str, Any], *, wait: bool = True) -> Iterator[bool]:
     Without `wait` it says False if another command is doing that right now. A stop holds this only
     while it reads or writes the files, not while the listener finishes, so another one can end that.
     """
-    path = state_path(config).with_suffix(".lock")
+    with locked(config, ".lock", fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB)) as free:
+        yield free
+
+
+@contextmanager
+def locked(config: dict[str, Any], suffix: str, how: int) -> Iterator[bool]:
+    path = state_path(config).with_suffix(suffix)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            fcntl.flock(lock, how)
         except BlockingIOError:
             yield False
             return
         yield True
+
+
+def finishing(config: dict[str, Any]) -> bool:
+    """Whether a stop is waiting for the last words. One that was itself ended does not count."""
+    with locked(config, ".finishing", fcntl.LOCK_EX | fcntl.LOCK_NB) as free:
+        return not free
 
 
 def play_sound(config: dict[str, Any], name: str) -> None:
@@ -301,7 +313,7 @@ def start_now(config: dict[str, Any]) -> int:
     if daemon_pid:
         print(f"the listener is already running pid={daemon_pid}")
         return 0
-    if route_pid and "stop_pressed" in read_state(config):  # The route still has the last words to handle.
+    if route_pid and finishing(config):  # The route still has the last words to handle.
         print(FINISHING)
         return 0
 
@@ -335,8 +347,13 @@ def start_now(config: dict[str, Any]) -> int:
             env=env,
         )
 
+    daemon_pid_file, route_pid_file = daemon_paths(config)
+    state = {"daemon_pid": 0, "route_pid": route_proc.pid, "muted": False, "route": route.route_id,
+             "preset": preset, "socket": str(socket_path)}
     daemon_proc: subprocess.Popen[str] | None = None
-    try:
+    try:  # Each is written down at once: if this command is ended, a stop can still find them.
+        write_pid(route_pid_file, route_proc.pid)
+        write_state(config, state)
         try:
             wait_for_socket(socket_path, route_proc, float(daemon.get("startup_timeout") or 8.0))
         except (RuntimeError, TimeoutError) as exc:
@@ -361,33 +378,27 @@ def start_now(config: dict[str, Any]) -> int:
                 start_new_session=True,
                 env=env,
             )
+        write_pid(daemon_pid_file, daemon_proc.pid)
+        write_state(config, {**state, "daemon_pid": daemon_proc.pid})
         try:  # Wrong settings end it at once. A missing microphone shows only after the models have loaded.
             daemon_proc.wait(START_CHECK)
             raise RuntimeError(f"the listener ended at once; {daemon_log} says why")
         except subprocess.TimeoutExpired:
             pass
-
-        daemon_pid_file, route_pid_file = daemon_paths(config)
-        write_pid(daemon_pid_file, daemon_proc.pid)
-        write_pid(route_pid_file, route_proc.pid)
-        write_state(
-            config,
-            {
-                "daemon_pid": daemon_proc.pid,
-                "route_pid": route_proc.pid,
-                "muted": False,
-                "route": route.route_id,
-                "preset": preset,
-                "socket": str(socket_path),
-            },
-        )
-    except BaseException:  # Until both are written down, nothing else can find and stop them.
+    except BaseException:
         stop_child(daemon_proc, group=True)
         stop_child(route_proc, group=True)
+        forget(config)
         raise
     play_sound(config, "start")
     print(f"started the listener pid={daemon_proc.pid} route={route.route_id}:{preset}")
     return 0
+
+
+def forget(config: dict[str, Any], **left: Any) -> None:
+    for path in daemon_paths(config):
+        path.unlink(missing_ok=True)
+    write_state(config, {"daemon_pid": 0, "route_pid": 0, "muted": False, **left})
 
 
 def pressed_again(config: dict[str, Any], state: dict[str, Any]) -> bool | None:
@@ -399,8 +410,17 @@ def pressed_again(config: dict[str, Any], state: dict[str, Any]) -> bool | None:
     return None if now - before < PRESS_GAP * 1000 else True
 
 
-def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False) -> bool:
-    """Says whether this command stopped the listener, and not another one while this one waited."""
+def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False, restart: int = 0) -> bool:
+    """Says whether this command stopped the listener, and not another one while this one waited.
+
+    `restart` is the PID of the command that will start it again. The last command counts: a later
+    stop leaves 0 there, and a later restart its own PID, whichever of them finishes first.
+    """
+    with locked(config, ".finishing", fcntl.LOCK_SH):
+        return stop_now(config, sound, pressed, restart)
+
+
+def stop_now(config: dict[str, Any], sound: bool, pressed: bool, restart: int) -> bool:
     with changing(config):  # A listener that is being started right now is stopped too.
         daemon_pid, route_pid = running(config)
         state = read_state(config)
@@ -409,6 +429,7 @@ def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False) -
             # Like the dictation controller's cancel: nothing more is delivered. A command that is
             # still waiting sees from the state that it has nothing left to do.
             write_state(config, {"daemon_pid": 0, "route_pid": 0, "muted": False})
+        write_state(config, {**read_state(config), "restart": restart})
     ours = 0 if again else state.get("daemon_pid")
     socket = Path(str(state.get("socket") or table(config, "daemon").get("socket") or ""))
 
@@ -435,11 +456,9 @@ def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False) -
         if replaced():  # The files belong to another command or a new session by now.
             print("another command has stopped the listener")
             return False
-        for path in daemon_paths(config):
-            path.unlink(missing_ok=True)
         if socket.name:
             socket.unlink(missing_ok=True)
-        write_state(config, {"daemon_pid": 0, "route_pid": 0, "muted": False})
+        forget(config, restart=read_state(config).get("restart", 0))
     if sound and (daemon_pid or route_pid):
         play_sound(config, "stop")
     print("stopped the listener" if daemon_pid or route_pid else "the listener is not running")
@@ -488,7 +507,12 @@ def status(config: dict[str, Any]) -> int:
 
 
 def restart(config: dict[str, Any]) -> int:
-    return start(config) if stop(config, sound=False) else 0
+    stop(config, sound=False, restart=os.getpid())
+    with changing(config):
+        if read_state(config).get("restart") == os.getpid():
+            return start_now(config)
+    print("another command came after this restart")
+    return 0
 
 
 def parse_args(arguments: list[str]) -> argparse.Namespace:

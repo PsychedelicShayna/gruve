@@ -1,4 +1,5 @@
 """Starting and stopping the listener. Every external program is a stand-in, so nothing plays or listens."""
+import fcntl
 import io
 import os
 import shutil
@@ -152,7 +153,7 @@ class SecondStopTests(unittest.TestCase):
     def restart(self, config):
         self.restarted = ['unfinished']
         with patch.object(session, 'load_config', return_value=config), \
-                patch.object(session, 'start') as start:
+                patch.object(session, 'start_now') as start:
             session.main(['--restart'])
         self.restarted = start.mock_calls
 
@@ -173,6 +174,29 @@ class SecondStopTests(unittest.TestCase):
                 self.assertFalse(session.stop(config, sound=False))
             self.assertEqual((base / 'listener.pid').read_text(), '2')
             self.assertEqual(session.read_state(config), {'daemon_pid': 2})
+
+    def test_the_last_of_a_stop_and_a_restart_counts(self):
+        for arguments in ['--stop', '--restart'], ['--restart', '--stop']:
+            with self.subTest(arguments), tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+                config = {'daemon': {'pid_file': f'{directory}/listener.pid', 'route_pid_file': f'{directory}/route.pid',
+                                     'state_file': f'{directory}/state.toml', 'socket': f'{directory}/socket'}}
+                session.write_state(config, {'daemon_pid': 1})
+                waiting, ended = threading.Semaphore(0), threading.Event()
+
+                def stop_process(pid, **_):
+                    waiting.release()
+                    return ended.wait(10)
+
+                with patch.object(session, 'load_config', return_value=config), patch.object(session, 'running', return_value=(1, 0)), \
+                        patch.object(session, 'stop_process', stop_process), patch.object(session, 'start_now', return_value=0) as start:
+                    commands = [threading.Thread(target=session.main, args=[[argument]]) for argument in arguments]
+                    for command in commands:
+                        command.start()
+                        self.assertTrue(waiting.acquire(timeout=10))
+                    ended.set()  # Either may be the first to notice.
+                    for command in commands:
+                        command.join(10)
+                self.assertEqual(start.call_count, arguments[-1] == '--restart')
 
     def test_ends_everything_at_once_but_not_on_a_bouncing_or_held_key(self):
         said = io.StringIO()
@@ -304,6 +328,25 @@ class SessionTests(unittest.TestCase):
             self.assertEqual([process.wait(5) is not None for process in started], [True, True])
             self.assertFalse((base / 'eva-ears.pid').exists() or (base / 'route.pid').exists())
 
+    def test_a_stop_finds_what_an_interrupted_start_has_started(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), \
+                patch.dict(os.environ, EVA_EARS_HOME=directory):
+            base = Path(directory)
+            talker = base / 'talker'
+            talker.write_text(TALKER)
+            talker.chmod(0o755)
+            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{talker}"\nsource = "stdin"\n')
+            routes.set_active_route(next(r for r in routes.discover_routes() if r.route_id == 'dictation'), 'print')
+            with subprocess.Popen([sys.executable, '-m', 'gruve.service.listen', '--start'], stdout=subprocess.DEVNULL) as start:
+                while not (base / 'eva-ears.pid').exists() and start.poll() is None:
+                    time.sleep(.005)
+                start.terminate()
+            self.assertEqual(start.returncode, -15)
+            pids = [int((base / name).read_text()) for name in ('eva-ears.pid', 'route.pid')]
+            self.assertTrue(all(map(alive, pids)))
+            session.main(['--stop'])
+            self.assertFalse(any(map(alive, pids)))
+
     def test_a_start_leaves_a_route_alone_that_is_still_finishing(self):
         said = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(said), \
@@ -314,9 +357,10 @@ class SessionTests(unittest.TestCase):
             config = {'daemon': {'pid_file': f'{directory}/listener.pid', 'route_pid_file': f'{directory}/route.pid',
                                  'state_file': f'{directory}/state.toml', 'binary': shutil.which('false'), 'source': 'stdin'}}
             session.write_pid(Path(directory) / 'route.pid', route.pid)
-            session.write_state(config, {'daemon_pid': 1, 'route_pid': route.pid, 'stop_pressed': 1})
+            session.write_state(config, {'daemon_pid': 1, 'route_pid': route.pid})
             try:
-                self.assertEqual(session.start(config), 0)
+                with session.locked(config, '.finishing', fcntl.LOCK_SH):  # As a stop or restart does.
+                    self.assertEqual(session.start(config), 0)
                 self.assertIsNone(route.poll())
             finally:
                 route.kill()

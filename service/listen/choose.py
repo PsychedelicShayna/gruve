@@ -11,7 +11,7 @@ from . import routes as route_lib, session
 def restart_if_running() -> None:
     config = session.load_config()
     with session.changing(config):  # One that is being started may have read the old choice.
-        running = session.running(config)[0]
+        running = session.running(config)[0] and "stop_pressed" not in session.read_state(config)
     if running:
         session.restart(config)
 
