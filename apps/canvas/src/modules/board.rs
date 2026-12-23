@@ -701,7 +701,6 @@ fn group(thing: &Thing, area: Rect) -> Node {
     node(thing, area, Enter::Fade, shapes)
 }
 
-/// A curve that leaves one box and enters the other at the sides that face each other.
 /// The curve of a link: from side to side along the flow, or in a bow if something stands in the way or `aside` asks for it.
 fn route(from: Rect, to: Rect, flow: Flow, others: &[Rect], aside: bool) -> [[f32; 2]; 4] {
     let (a, b) = (from.center(), to.center());
