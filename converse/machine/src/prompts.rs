@@ -28,6 +28,8 @@ pub(crate) struct Prompted {
     /// The turn began with it. An order that arrives in the middle of a turn may be read by it or
     /// left for the next one, and only the assistant's program knows which.
     pub(crate) is_taken_in: bool,
+    /// `say.received` has been played for it.
+    pub(crate) is_receipt_played: bool,
     /// The person has learned where things stand since.
     pub(crate) is_answered: bool,
     /// The assistant had it when a failure was heard.
@@ -147,6 +149,7 @@ impl Machine {
             is_late: false,
             is_given_up: false,
             is_taken_in: false,
+            is_receipt_played: false,
             is_answered: false,
             is_failure_heard: false,
             is_done: false,

@@ -37,7 +37,7 @@ pub(crate) struct CurrentOrder {
     /// The attempt that was accepted. An order that is sent again keeps its number, so only the
     /// prompts tell which of two came later.
     pub(crate) prompt: PromptId,
-    /// `say.received` has been played for it.
+    /// `say.received` has been played for the order that the assistant answers now.
     pub(crate) is_receipt_played: bool,
     /// Reports that were already heard for it in this turn.
     pub(crate) heard: Vec<State>,
@@ -240,13 +240,12 @@ impl Machine {
             prompted.has_worked &= prompted.is_done;
         }
 
-        // A report about the order before may have closed the run in the meantime.
-        if self
-            .turn
-            .prompts
-            .iter()
-            .any(|prompted| prompted.is_taken_in)
-        {
+        if let Some(first) = self.turn.prompts.iter().find(|it| it.is_taken_in) {
+            // It may have waited behind another order that got the last receipt.
+            if let Some(order) = self.turn.order.as_mut().filter(|_| first.order.is_some()) {
+                order.is_receipt_played = first.is_receipt_played;
+            }
+            // A report about the order before may have closed the run in the meantime.
             self.open_run();
         }
 
@@ -321,10 +320,22 @@ impl Machine {
             return;
         };
 
-        if !order.is_receipt_played {
-            order.is_receipt_played = true;
-            self.play(Cue::Say(State::Received));
+        if order.is_receipt_played {
+            return;
         }
+        order.is_receipt_played = true;
+
+        // It is for the order that began the turn, or else for the newest.
+        let newest = order.prompt;
+        let mut orders = self
+            .turn
+            .prompts
+            .iter_mut()
+            .filter(|it| !it.is_receipt_played);
+        if let Some(answered) = orders.find(|it| it.is_taken_in || it.prompt == newest) {
+            answered.is_receipt_played = true;
+        }
+        self.play(Cue::Say(State::Received));
     }
 
     pub(crate) fn agent_retries(&mut self, delay_ms: u64, out_of_usage: bool) {
@@ -409,8 +420,7 @@ impl Machine {
 
     /// Whether the person knows where things stand, or will learn it without another reminder.
     fn is_settled(&self, over: &[Prompted]) -> bool {
-        !over.iter().any(|prompted| self.needs_a_report(prompted))
-            || self.turn.news_is_due
+        !over.iter().any(|prompted| self.needs_a_report(prompted)) || self.turn.news_is_due
     }
 
     fn conclude(&mut self) {
