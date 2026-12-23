@@ -3,10 +3,10 @@ use std::path::Path;
 
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
-use crate::early::{key, Early};
+use crate::windows::{append, Stop};
 
-unsafe extern "C" fn outdated(early: *mut c_void) -> bool {
-    (*early.cast::<Early>()).outdated()
+unsafe extern "C" fn should_stop(stop: *mut c_void) -> bool {
+    (*stop.cast::<Stop>())()
 }
 
 pub(crate) struct Whisper {
@@ -45,48 +45,31 @@ impl Whisper {
         Ok(Self { context, params })
     }
 
-    /// None if the audio was a guess that turned out wrong.
-    pub(crate) fn decode(&self, mut samples: Vec<f32>, early: &mut Early) -> Result<Option<String>, ()> {
-        let audio = key(&samples);
-        let recorded = samples.len();
-        if let Some(text) = early.get(audio) {
-            let text = text.to_owned();
-            early.report(audio, 0..recorded, false);
-            return Ok(Some(text));
-        }
-        if early.outdated() {
-            return Ok(None);
-        }
+    /// None if `stop` became true before the text was complete.
+    pub(crate) fn decode(&self, window: &[f32], stop: Stop) -> Result<Option<String>, ()> {
+        let mut samples = window.to_vec();
         if samples.len() < 16_000 {
             samples.resize(16_000, 0.0);
         }
         // Keep context across whisper.cpp's own windows, never across recordings.
         let mut state = self.context.create_state().map_err(|_| ())?;
         let mut params = self.params.clone();
-        // SAFETY: `early` outlives this call to `full`, the only user of `params`,
-        // and nothing changes it meanwhile. The crate's safe setter is not used
-        // because it hands the callback a pointer of the wrong type.
+        // SAFETY: `stop` outlives this call to `full`, the only user of `params`.
+        // The crate's safe setter is not used because it hands the callback a
+        // pointer of the wrong type.
         unsafe {
-            params.set_abort_callback(Some(outdated));
-            params.set_abort_callback_user_data(std::ptr::from_mut(early).cast());
+            params.set_abort_callback(Some(should_stop));
+            params.set_abort_callback_user_data(std::ptr::from_ref(&stop).cast_mut().cast());
         }
         let decoded = state.full(params, &samples);
-        if early.outdated() {
+        if stop() {
             return Ok(None);
         }
         decoded.map_err(|_| ())?;
         let mut text = String::new();
         for segment in state.as_iter() {
-            let part = segment.to_str().map_err(|_| ())?.trim();
-            if !part.is_empty() {
-                if !text.is_empty() {
-                    text.push(' ');
-                }
-                text.push_str(part);
-            }
+            append(&mut text, segment.to_str().map_err(|_| ())?);
         }
-        early.keep(audio, &text);
-        early.report(audio, 0..recorded, false);
         Ok(Some(text))
     }
 }

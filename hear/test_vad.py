@@ -124,7 +124,7 @@ class SpeechScanTests(unittest.TestCase):
             with self.subTest(frames=frames):
                 self.raw.write_bytes(pcm[:frames * 1024])
                 scan = self.scan(Scores(scores))
-                scan.trim_end = True
+                scan.at_pauses = True
                 for _ in range(frames):
                     scan.advance(limit=1)
                 spans = scan.if_stopped_now()
@@ -141,6 +141,27 @@ class SpeechScanTests(unittest.TestCase):
                 scan.close()
         # All of each pause except its first quarter second.
         self.assertEqual(predictions, (45 - 7) + (12 - 7) + (30 - 7))
+
+    def test_pauses_are_places_in_the_trimmed_audio_and_never_move(self):
+        self.raw.write_bytes(bytes(150 * 1024))
+        # Leading silence, then gaps too short to count, kept, and shortened.
+        scores = [0] * 40 + [1] * 10 + [0] * 15 + [1] * 10 + [0] * 16 + [1] * 10 + [0] * 38 + [1] * 5 + [0] * 6
+        self.assertEqual(len(scores), 150)
+        lead, padding = 40 * 512 - vad.PADDING, vad.PADDING
+        kept = 75 * 512 - lead + padding
+        cut = 101 * 512 - lead + padding
+        seen = [[]]
+        scan = self.scan(Scores(scores))
+        for _ in scores:
+            scan.advance(limit=1)
+            if scan.pauses() != seen[-1]:
+                seen.append(scan.pauses())
+        self.assertEqual(seen, [[], [kept], [kept, cut]])
+        self.archive()
+        prepared = scan.finish(self.audio)
+        self.assertEqual(scan.pauses(), [kept, cut])
+        with wave.open(str(prepared), "rb") as result:
+            self.assertEqual(result.getnframes(), cut + padding + 11 * 512)
 
     def test_silence_even_short_or_partial_skips_upload(self):
         for length in (1, 512, 20000):

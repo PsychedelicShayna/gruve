@@ -142,12 +142,12 @@ class LocalTests(unittest.TestCase):
         with wave.open(str(self.wav), "wb") as audio:
             audio.setparams((1, 2, 16000, 0, "NONE", ""))
         provider = self.provider("whisper-base")
-        provider.prepare(self.raw, [(0, 5)])
-        provider.prepare(self.raw, None)
+        provider.prepare(self.raw, [(0, 5)], [])
+        provider.prepare(self.raw, None, [])
         self.assertEqual(self.transcribe(provider), "one two")
         heard = []
         provider.on_segment = heard.append
-        provider.prepare(self.raw, [(0, 5)])
+        provider.prepare(self.raw, [(0, 5)], [])
         local.select.select([provider.worker.stdout], [], [], 2)
         provider.read_segments()
         self.assertEqual(self.transcribe(provider), "one two")
@@ -158,7 +158,7 @@ class LocalTests(unittest.TestCase):
         provider = self.provider("whisper-base")
         provider.on_segment = self.fail
         provider.worker.wait(timeout=2)
-        provider.prepare(self.raw, [(0, 5)])
+        provider.prepare(self.raw, [(0, 5)], [])
         provider.read_segments()
         with self.assertRaisesRegex(RuntimeError, "^whisper-base: load failed$"):
             self.transcribe(provider)

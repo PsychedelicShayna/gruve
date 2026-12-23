@@ -50,7 +50,9 @@ class Recording:
         self.link = None
         # Local engines get a head start whenever the speaker pauses.
         self.provider = provider if getattr(provider, "PREPARES", False) else None
-        self.prepared = None
+        self.prepared = None, []
+        if self.provider is not None:
+            self.provider.pauses = []  # The last recording may have ended without using them.
         # The microphone opens before anything slow, or the first words are lost.
         self.capture = Capture(args.backend, args.device, args.max_seconds)
         self.cleanup = RecordingCleanup(self.capture.workdir)
@@ -64,7 +66,7 @@ class Recording:
                 try:
                     from ..hear import vad
                     self.scan = vad.SpeechScan(self.capture.raw, vad.load_session())
-                    self.scan.trim_end = self.provider is not None
+                    self.scan.at_pauses = self.provider is not None
                     self.cleanup.callback(self.scan.close)
                 except Exception as error:
                     self.untrimmed = str(error)
@@ -85,9 +87,10 @@ class Recording:
             self.scan.advance()
             if self.provider is not None:
                 spans = self.scan.if_stopped_now()
-                if spans != self.prepared:
-                    self.prepared = spans
-                    self.provider.prepare(self.capture.raw, spans)
+                pauses = self.scan.pauses() if spans else []
+                if (spans, pauses) != self.prepared:
+                    self.prepared = spans, pauses
+                    self.provider.prepare(self.capture.raw, spans, pauses)
                 if self.provider.on_segment is not None:
                     self.provider.read_segments()
 
@@ -107,7 +110,10 @@ class Recording:
         if self.scan is None:
             return audio
         try:
-            return self.scan.finish(audio)
+            prepared = self.scan.finish(audio)
+            if self.provider is not None:
+                self.provider.pauses = self.scan.pauses()
+            return prepared
         except Exception as error:
             # Only an optimisation; it must not cost the dictation.
             self.untrimmed = str(error)

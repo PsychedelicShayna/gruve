@@ -16,6 +16,8 @@ pub fn key(samples: &[f32]) -> u64 {
 /// What the recording would be if it ended now.
 pub struct Guess {
     pub pcm: Vec<f32>,
+    /// Where windows may end, in samples of `pcm`.
+    pub pauses: Vec<usize>,
     /// The parts of the recording that `pcm` was joined from, in samples.
     pub spans: Vec<Range<u64>>,
     /// Whether to report the text of each segment as it becomes known.
@@ -133,7 +135,9 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    fn early() -> (Early, Arc<AtomicU64>, mpsc::Receiver<(u64, u64, String, bool)>) {
+    type Reported = mpsc::Receiver<(u64, u64, String, bool)>;
+
+    fn early() -> (Early, Arc<AtomicU64>, Reported) {
         let wanted = Arc::new(AtomicU64::new(0));
         let (tx, rx) = mpsc::channel();
         let report = move |s: Segment| {
@@ -156,7 +160,7 @@ mod tests {
     #[test]
     fn a_guess_is_outdated_once_other_audio_is_wanted_but_the_recording_never() {
         let (mut early, wanted, _) = early();
-        let guess = Guess { pcm: vec![0.5], spans: vec![0..1], report: false };
+        let guess = Guess { pcm: vec![0.5], pauses: vec![], spans: vec![], report: false };
         wanted.store(key(&guess.pcm), Ordering::Relaxed);
         early.guess(&guess);
         assert!(!early.outdated());
@@ -170,7 +174,12 @@ mod tests {
     fn reports_places_in_the_recording_once_and_again_when_final() {
         let (mut early, _, reported) = early();
         // Samples 100 to 200 were silence and left out.
-        let mut guess = Guess { pcm: vec![0.5; 100], spans: vec![10..100, 200..210], report: false };
+        let mut guess = Guess {
+            pcm: vec![0.5; 100],
+            pauses: vec![],
+            spans: vec![10..100, 200..210],
+            report: false,
+        };
         early.keep(7, "text");
         early.guess(&guess);
         early.report(7, 0..90, false);

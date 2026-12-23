@@ -6,44 +6,13 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-use crate::early::{key, Early};
+use crate::windows::{append, RATE};
 
-const RATE: usize = 16_000;
 const CHUNK: usize = RATE * 160 / 1000;
 const PADDING: usize = RATE * 600 / 1000;
-const WINDOW: usize = 28 * RATE;
 
 fn model_file(dir: &Path, name: &str) -> Result<String, ()> {
     dir.join(name).into_os_string().into_string().map_err(|_| ())
-}
-
-fn append(text: &mut String, segment: &str) {
-    let segment = segment.trim();
-    if !segment.is_empty() {
-        if !text.is_empty() {
-            text.push(' ');
-        }
-        text.push_str(segment);
-    }
-}
-
-fn window_len(samples: &[f32]) -> usize {
-    if samples.len() <= WINDOW {
-        return samples.len();
-    }
-    const START: usize = 24 * RATE;
-    const INTERVAL: usize = RATE / 10;
-    let mut lowest = f64::INFINITY;
-    let mut midpoint = START + INTERVAL / 2;
-    for (i, frame) in samples[START..WINDOW].chunks_exact(INTERVAL).enumerate() {
-        // All frames have equal length, so energy orders them exactly as RMS does.
-        let energy: f64 = frame.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
-        if energy < lowest {
-            lowest = energy;
-            midpoint = START + i * INTERVAL + INTERVAL / 2;
-        }
-    }
-    midpoint
 }
 
 pub struct Parakeet(OfflineRecognizer);
@@ -64,40 +33,15 @@ impl Parakeet {
         OfflineRecognizer::create(&config).map(Self).ok_or(())
     }
 
-    /// None if the audio was a guess that turned out wrong.
-    pub fn transcribe(&self, mut samples: &[f32], early: &mut Early) -> Result<Option<String>, ()> {
-        let mut text = String::new();
+    pub fn decode(&self, window: &[f32]) -> Result<String, ()> {
         // Sherpa permits only one accept_waveform call per offline stream.
-        let mut padded = Vec::with_capacity(samples.len().min(WINDOW) + PADDING);
-        let mut end = 0;
-        while !samples.is_empty() {
-            let (window, remaining) = samples.split_at(window_len(samples));
-            samples = remaining;
-            let start = end;
-            end += window.len();
-            // Every window but the last stays as it is however long speech goes on.
-            let is_final = !remaining.is_empty();
-            let window_key = key(window);
-            if let Some(segment) = early.get(window_key) {
-                append(&mut text, segment);
-                early.report(window_key, start..end, is_final);
-                continue;
-            }
-            if !is_final && early.outdated() {
-                return Ok(None);
-            }
-            padded.clear();
-            padded.extend_from_slice(window);
-            padded.resize(window.len() + PADDING, 0.0);
-            let stream = self.0.create_stream();
-            stream.accept_waveform(RATE as i32, &padded);
-            self.0.decode(&stream);
-            let segment = stream.get_result().ok_or(())?.text;
-            append(&mut text, &segment);
-            early.keep(window_key, &segment);
-            early.report(window_key, start..end, is_final);
-        }
-        Ok(Some(text))
+        let mut padded = Vec::with_capacity(window.len() + PADDING);
+        padded.extend_from_slice(window);
+        padded.resize(window.len() + PADDING, 0.0);
+        let stream = self.0.create_stream();
+        stream.accept_waveform(RATE as i32, &padded);
+        self.0.decode(&stream);
+        Ok(stream.get_result().ok_or(())?.text)
     }
 }
 
@@ -242,23 +186,5 @@ mod tests {
         assert!(!chunk.fill(&mut reader).unwrap());
         assert_eq!(chunk.take(&mut samples), 1);
         assert_eq!(samples[0], 0.5);
-    }
-
-    #[test]
-    fn split_only_long_windows_at_the_quietest_midpoint() {
-        let mut samples = vec![0.5; WINDOW + 1];
-        samples[..24 * RATE].fill(0.0);
-        samples[27 * RATE..27 * RATE + RATE / 10].fill(-0.01);
-        assert_eq!(window_len(&samples[..WINDOW]), WINDOW);
-        assert_eq!(window_len(&samples), 27 * RATE + RATE / 20);
-    }
-
-    #[test]
-    fn join_only_nonempty_results() {
-        let mut text = String::new();
-        for segment in ["  ", " one", "", "two \n", "\t"] {
-            append(&mut text, segment);
-        }
-        assert_eq!(text, "one two");
     }
 }

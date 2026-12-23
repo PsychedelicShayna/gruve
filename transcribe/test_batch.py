@@ -122,14 +122,15 @@ class BatchTests(unittest.TestCase):
     def test_local_engine_gets_a_head_start_at_pauses_but_nothing_is_delivered_before_stop(self):
         guesses = []
 
-        def prepare(raw, spans):
+        def prepare(raw, spans, pauses):
             self.peer.sendall.assert_not_called()
-            guesses.append(spans)
+            guesses.append((spans, pauses))
 
         self.provider.PREPARES, self.provider.on_segment, self.provider.prepare = True, None, prepare
-        heard = []
+        heard, pauses = [], []
 
         def transcribe(path, *args):
+            pauses.append(self.provider.pauses)
             with wave.open(str(path), "rb") as audio:
                 heard.append(audio.readframes(audio.getnframes()))
             return "words"
@@ -139,7 +140,8 @@ class BatchTests(unittest.TestCase):
         self.load.return_value = Scores([1] * 20 + [0] * 28)
         self.drive("start", "stop")
         end = 20 * 512 + vad.PADDING
-        self.assertEqual(guesses, [[(0, end)]])
+        self.assertEqual(guesses, [([(0, end)], [])])
+        self.assertEqual(pauses, [[end]])
         self.assertEqual(heard, [self.pcm[:end * 2]])
         self.peer.sendall.assert_called_once()
 

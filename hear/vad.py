@@ -14,6 +14,7 @@ FRAME = 512
 CONTEXT = 64
 MIN_GAP = RATE * 1200 // 1000
 PADDING = RATE // 4
+PAUSE = RATE // 2  # Long enough to transcribe both sides separately.
 MODEL_SHA256 = "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
 
 
@@ -61,7 +62,8 @@ class SpeechScan:
         import numpy as np
 
         self.session = session
-        self.trim_end = False  # Also cut a short silence at the very end.
+        # For engines that work during pauses: a pause already looks like the end.
+        self.at_pauses = False
         self.workdir = raw.parent
         self.temporary = None
         self.buffer = bytearray(FRAME * 2)
@@ -71,16 +73,29 @@ class SpeechScan:
         self.samples = 0
         self.quiet_start = 0
         self.cuts = []
+        self.removed = 0
+        self.ended_pauses = []
         self.failed = False
         # Independent descriptor survives the recorder's finalize-and-unlink.
         self.reader = raw.open("rb", buffering=0)
 
+    def pauses(self) -> list:
+        """Where a pause began, plus padding, in samples of the trimmed audio."""
+        return self.ended_pauses + self._pause()
+
+    def _pause(self) -> list:
+        if not self.quiet_start or self.samples - self.quiet_start < PAUSE:
+            return []
+        return [self.quiet_start + PADDING - self.removed]
+
     def _end_gap(self, trailing: bool):
-        shortest = PADDING + 1 if trailing and self.trim_end else MIN_GAP
+        self.ended_pauses += self._pause()
+        shortest = PADDING + 1 if trailing and self.at_pauses else MIN_GAP
         if self.quiet_start is not None and self.samples - self.quiet_start >= shortest:
             start = self.quiet_start + (PADDING if self.quiet_start else 0)
             end = self.samples - (0 if trailing else PADDING)
             self.cuts.append((start, end))
+            self.removed += end - start
         self.quiet_start = None
 
     def _infer(self, count: int):

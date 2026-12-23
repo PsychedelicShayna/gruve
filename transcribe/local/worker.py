@@ -36,6 +36,7 @@ class LocalProvider:
         self.pending = bytearray()
         self.ready = False
         self.started = False
+        self.pauses = []  # Where the next recording may be split; used once.
         self.on_segment = None  # Called with each segment's text while recording.
         # Warm up before the runner advertises idle. Installation errors belong
         # to start, so an unprovisioned engine can still be switched away from.
@@ -128,14 +129,15 @@ class LocalProvider:
         if self.model == NEMOTRON:
             self._exchange("begin", BEGIN_TIMEOUT, command="begin", path=str(raw))
 
-    def prepare(self, raw: Path, spans: list | None) -> None:
+    def prepare(self, raw: Path, spans: list | None, pauses: list) -> None:
         """Let the worker decode what the recording would be if it ended now.
 
         Only a head start: the worker answers nothing, and transcribe_recording
         reuses the text only for exactly the same audio.
         """
         request = {"command": "abandon"} if spans is None else {
-            "command": "prepare", "path": str(raw), "spans": spans, "report": self.on_segment is not None}
+            "command": "prepare", "path": str(raw), "spans": spans, "pauses": pauses,
+            "report": self.on_segment is not None}
         # A dead worker is reported when the recording is transcribed.
         with contextlib.suppress(OSError):
             self.worker.stdin.write((json.dumps(request, ensure_ascii=False) + "\n").encode())
@@ -164,7 +166,8 @@ class LocalProvider:
                 windows = max(1, math.ceil(audio.getnframes() / (24 * audio.getframerate())))
         except (OSError, EOFError, wave.Error, ZeroDivisionError):
             raise RuntimeError(f"{self.model}: WAV read failed") from None
-        return self._exchange("transcribe", timeout * windows, command="transcribe", path=str(path))
+        pauses, self.pauses = self.pauses, []
+        return self._exchange("transcribe", timeout * windows, command="transcribe", path=str(path), pauses=pauses)
 
 
 def _verify(model: str) -> None:
