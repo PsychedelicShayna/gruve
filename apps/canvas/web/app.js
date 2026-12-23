@@ -121,7 +121,8 @@ let held = null;
 
 canvas.addEventListener('pointerdown', event => {
   const view = viewAt(event.clientX, event.clientY);
-  if (!view || held) return;
+  // The right button opens a menu, which can swallow its release.
+  if (!view || held || event.button === 2) return;
   canvas.setPointerCapture(event.pointerId);
   const node = event.button === 0 ? view.hit(event.clientX, event.clientY) : null;
   const [x, y] = view.toSurface(event.clientX, event.clientY);

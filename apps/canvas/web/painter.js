@@ -334,7 +334,7 @@ function arrow(ctx, [x, y], [bx, by], width) {
 /** The number a person says to mean this thing. It keeps its size on the screen at any zoom. */
 function drawNumber(ctx, node, alpha, zoom) {
   // A link has no corner to sit on, so its number is smaller and rests just above the middle.
-  const link = node.shapes[0].shape === 'curve', [ax, ay] = node.area;
+  const link = node.shapes[0]?.shape === 'curve', [ax, ay] = node.area;
   ctx.save();
   ctx.translate(node.at[0] + (link ? 0 : ax + 4), node.at[1] + (link ? ay : ay + 2));
   ctx.scale(1 / zoom, 1 / zoom);
