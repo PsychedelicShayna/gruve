@@ -40,6 +40,8 @@ struct State {
     draft: Option<(Vec<Written>, Stage)>,
     /// The stage as the assistant knows it, or `None` if it knows nothing yet.
     known: Option<Stage>,
+    /// The surfaces and ids of what a person dragged since the assistant heard about it.
+    held: Vec<(String, String)>,
     /// Counts the calls the assistant has begun to write.
     calls: u64,
     /// The last call begun before the person turned to another surface. Up to that one, calls leave the view alone.
@@ -276,7 +278,7 @@ impl Hub {
         let mut now = state.stage.clone();
         now.shown = view.iter().filter(|id| now.surface(id).is_some()).cloned().collect();
         let known = state.known.replace(now.clone());
-        let mut news = news::since(known.as_ref(), &now);
+        let mut news = news::since(known.as_ref(), &now, &std::mem::take(&mut state.held));
         // What is new to it was just described.
         state.untold.retain(|id| known.as_ref().is_some_and(|known| known.surface(id).is_some()));
         let hidden = |id: &String| !now.shown.contains(id);
@@ -421,6 +423,10 @@ impl Hub {
                 let applied = from.apply_after(&state.names, &edits)?;
                 state.names.keep(&applied);
                 state.stage = applied.stage;
+                let held = (surface.to_owned(), id.to_owned());
+                if !state.held.contains(&held) {
+                    state.held.push(held);
+                }
             }
             Ok(())
         });
@@ -579,6 +585,23 @@ mod tests {
         assert_eq!(position(&hub), start);
         assert!(hub.step(false));
         assert_eq!(position(&hub), [60.0, 0.0]);
+    }
+
+    #[test]
+    fn the_assistant_hears_which_of_two_tasks_was_dragged() {
+        for (id, there, other) in [("a", "b", "b"), ("b", "a", "a")] {
+            let hub = Hub::open(None).unwrap();
+            let task = |id: &str| json!({"kind": "task", "id": id, "title": id, "column": "todo"});
+            let column = json!({"kind": "column", "id": "todo", "title": "To do"});
+            hub.edit(&[json!({"op": "open", "surface": "s", "module": "kanban"}), column, task("a"), task("b")])
+                .unwrap();
+            news(&hub);
+            let [x, y] = hub.stage().surface("s").unwrap().thing(there).unwrap().pos.unwrap();
+            let past = if id == "a" { y + 9.0 } else { y - 9.0 };
+            hub.gesture(&Hand::default(), "s", id, Gesture::Move([x, past]), false).unwrap();
+            let news = news(&hub).join(" ");
+            assert!(news.contains(&format!("`{id}` on")) && !news.contains(&format!("`{other}` on")), "{news}");
+        }
     }
 
     #[test]
