@@ -188,6 +188,10 @@ impl<'a> Series<'a> {
         Ok(())
     }
 
+    fn refuse_place(&self, why: &str) -> DeskStop {
+        DeskStop::Refused(format!("after {} presses, {why}", self.done))
+    }
+
     fn wait_until(&mut self, due: Instant) -> Result<(), DeskStop> {
         loop {
             let left = due.saturating_duration_since(Instant::now());
@@ -245,12 +249,16 @@ impl<'a> Series<'a> {
 
     fn move_pointer(&mut self, x: i16, y: i16) -> Result<(), DeskStop> {
         if !self.is_on_top_at(x, y)? {
-            return Err(DeskStop::Refused(
-                "something else lies over that place in the window".to_owned(),
-            ));
+            return Err(self.refuse_place("something else lies over that place in the window"));
         }
         self.send(MOTION_NOTIFY_EVENT, 0, x, y)?;
-        self.pointer = (x, y);
+
+        // The server keeps the pointer on the screen, where another window may be.
+        let pointer = self.connection.query_pointer(self.root)?.reply()?;
+        self.pointer = (pointer.root_x, pointer.root_y);
+        if self.pointer != (x, y) {
+            return Err(self.refuse_place("that place in the window is off the screen"));
+        }
         Ok(())
     }
 
@@ -264,11 +272,7 @@ impl<'a> Series<'a> {
         );
 
         let (true, (Ok(x), Ok(y))) = (is_inside, place) else {
-            let why = format!(
-                "after {} presses, {x}, {y} is outside the window",
-                self.done
-            );
-            return Err(DeskStop::Refused(why));
+            return Err(self.refuse_place(&format!("{x}, {y} is outside the window")));
         };
         self.move_pointer(x, y)?;
         self.press_button(button)

@@ -209,3 +209,26 @@ fn a_click_never_hits_what_lies_on_top() {
         }]
     );
 }
+
+#[test]
+fn a_click_off_the_screen_does_not_hit_what_is_at_the_edge() {
+    let display = PrivateDisplay::start();
+    let window = display.open_window("Floating", 0);
+    display.arrange("move position -100 px 20 px");
+    let mut desk = display.desk();
+    assert_eq!(desk.aim().unwrap().area.x, -100);
+    let edge = Rectangle {
+        x: 0,
+        y: 0,
+        width: 20,
+        height: 800,
+    };
+    let panel = TestWindow::open_above(&display.name, 0xffffff, edge);
+
+    let stop = run(&mut desk, r#"[{"do":"click","x":50,"y":50}]"#).unwrap_err();
+    run(&mut desk, r#"[{"do":"click","x":150,"y":50}]"#).unwrap();
+
+    assert!(matches!(stop, DeskStop::Refused(_)), "{stop:?}");
+    assert!(panel.collect().is_empty());
+    assert_eq!(window.collect().len(), 1);
+}
