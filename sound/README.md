@@ -74,7 +74,7 @@ silent = true
 - A broken cue keeps the sound of the pack below it and is mentioned in the log. An error cannot be made silent.
 - Engine cues last at most 2 seconds, assistant cues 3.
 
-Use it with `--pack`, for example `gruve-sound --pack ~/Sounds/mine learn`.
+Use it with `--pack`, for example `gruve-sound --pack ~/Sounds/mine learn`. `gruve-sound --pack ~/Sounds/mine check` lists length, peak and the most similar other sound of each. It fails if something is broken or two sounds are more than 90 % alike. That compares the tones between 200 Hz and 11 kHz over time and is only a guess at what an ear confuses. It does not line sounds up, so the same sound with a short pause in front is not recognised.
 
 Keep your own pack outside of this repository. A test fails if there is an audio file here, or a pack without `publishable = true`.
 
