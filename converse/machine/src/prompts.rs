@@ -340,7 +340,8 @@ impl Machine {
                 if !failed.accepted {
                     self.turn.quiet_news.splice(0..0, failed.news);
                 }
-                let why = match failed.has_worked {
+                // The person may have heard how it ended, and only the closing words were lost.
+                let why = match failed.has_worked || failed.is_answered {
                     true => KeptWhy::MayHaveRun(problem),
                     false => KeptWhy::NotSent(problem),
                 };
