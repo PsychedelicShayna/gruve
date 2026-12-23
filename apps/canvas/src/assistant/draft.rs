@@ -89,9 +89,11 @@ impl Draft {
         &self.edits
     }
 
-    /// All arguments, once they are complete.
-    pub fn arguments(&self) -> Option<Value> {
-        serde_json::from_str(&self.text).ok()
+    /// How many edits show that these are the arguments of the finished call, or nothing if they are another's.
+    pub fn grew_into(&self, arguments: &Value) -> Option<usize> {
+        let whole = arguments["edits"].as_array()?;
+        let same = whole.starts_with(&self.edits) && self.surface().is_none_or(|id| arguments["surface"] == id);
+        Some(self.edits.len()).filter(|_| same)
     }
 
     /// The surface the call names for all its edits.

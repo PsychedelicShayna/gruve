@@ -4,6 +4,7 @@ mod draft;
 mod instant;
 mod neopi;
 
+use std::cmp::Reverse;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -101,8 +102,8 @@ pub fn at_once(hub: &Hub, text: &str) -> bool {
 }
 
 /// Gives words back to the viewport that nobody could take, so that they need not be said again.
-pub fn give_back(hub: &Hub, Utterance { text, pointed, .. }: &Utterance) {
-    hub.tell(json!({"type": "unsaid", "text": text.trim(), "pointed": pointed}));
+pub fn give_back(hub: &Hub, Utterance { text, pointed, view }: &Utterance) {
+    hub.tell(json!({"type": "unsaid", "text": text.trim(), "pointed": pointed, "view": view}));
 }
 
 /// What the assistant is doing, shown by the line at the bottom of the viewport.
@@ -233,7 +234,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return self.stop().await;
         }
         if !self.wake().await {
-            return give_back(&self.hub, &utterance);
+            return give_back(&self.hub, &Utterance { view: Some(view), ..utterance });
         }
         let message = format!("{}The person says: {text}", self.context(&view, &utterance.pointed));
         if self.open == 0 {
@@ -347,12 +348,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
             }
             Event::Call { id, call, tool, arguments } => {
-                // It may have begun without a name, or go by another one now.
-                let find = |is: &dyn Fn(&Writing) -> bool| self.drafts.iter().position(is).filter(|_| tool == PAINT);
-                let named = self.drafts.iter().position(|writing| writing.call == call);
-                let i = named
-                    .or_else(|| find(&|writing| writing.draft.arguments().as_ref() == Some(&arguments)))
-                    .or_else(|| find(&|writing| writing.call.is_empty()));
+                let i = self.beginning(&call, &tool, &arguments);
                 let begun = i.map_or(self.asked, |i| self.drafts.remove(i).begun);
                 let result = self.call(&tool, &arguments, begun);
                 self.feel(Mood::Thinking);
@@ -362,6 +358,19 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
             }
         }
+    }
+
+    /// Finds the beginning of a call that is complete now. That may have had no name yet, or another one.
+    fn beginning(&self, call: &str, tool: &str, arguments: &Value) -> Option<usize> {
+        let named = self.drafts.iter().position(|writing| !call.is_empty() && writing.call == call);
+        // What it says tells more than the order, and of several the one that says most, and of those the first.
+        let alike = || {
+            let edits = |writing: &Writing| writing.draft.grew_into(arguments).filter(|n| *n > 0 && tool == PAINT);
+            let all = self.drafts.iter().enumerate().filter_map(|(i, writing)| Some((edits(writing)?, Reverse(i))));
+            all.max().map(|(_, Reverse(i))| i)
+        };
+        let blank = || self.drafts.iter().position(|w| w.call.is_empty() && w.draft.edits().is_empty());
+        named.or_else(alike).or_else(blank)
     }
 
     /// An answer can hold several paint calls, and none is carried out before all are written. So they show together.
