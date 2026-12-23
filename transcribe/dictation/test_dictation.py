@@ -1,0 +1,121 @@
+import asyncio
+import contextlib
+import io
+from itertools import permutations
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+import wave
+
+from .__main__ import CUTTER, dictate
+from .compose import Draft
+
+
+class Composition(unittest.TestCase):
+    def test_every_response_order_keeps_the_complete_word(self):
+        for order in permutations([1, 2, 3]):
+            events = []
+            draft = Draft(events.append)
+            words = ["Look for the yel", "for the yellow submarine at sea", "at sea today."]
+            for index in (1, 2, 3):
+                draft.heard({"id": index, "from": index * 80000, "to": index * 80000 + 118400, "state": "pending"})
+            for index in order:
+                draft.answer(index, words[index - 1])
+            draft.finish()
+            self.assertEqual(draft.transcript(), "Look for the yellow submarine at sea today.")
+            self.assertEqual(events[-1], {"type": "done"})
+            self.assertEqual(events.count({"type": "done"}), 1)
+
+    def test_equal_matches_keep_the_extra_digit(self):
+        for order in ([1, 2], [2, 1]):
+            draft = Draft(lambda event: None)
+            for i in (1, 2):
+                draft.heard({"id": i, "from": i * 80000, "to": i * 80000 + 118400, "state": "pending"})
+            for i in order:
+                draft.answer(i, ["dial five five five", "five five five five two"][i - 1])
+            self.assertEqual(draft.transcript(), "dial five five five five two")
+
+    def test_deliberate_repetition_at_a_pause(self):
+        draft = Draft(lambda event: None)
+        for i in (1, 2):
+            draft.heard({"id": i, "from": i * 80000, "to": i * 80000 + 2048, "state": "pending"})
+            draft.answer(i, "yes")
+        self.assertEqual(draft.transcript(), "yes yes")
+
+
+@unittest.skipUnless(CUTTER.is_file(), "build hear/segments in release mode for capture tests")
+class Capture(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name)
+        self.options = SimpleNamespace(
+            soft=5, hard=5, realtime=False, events=False,
+            wav=CUTTER.parents[3] / "listener/fixtures/known/jfk.wav")
+        self.events = []
+        self.stdout = io.StringIO()
+
+    async def record(self, request):
+        with contextlib.redirect_stdout(self.stdout):
+            await asyncio.wait_for(dictate(self.options, self.path, asyncio.Event(),
+                                           self.events.append, request), 5)
+
+    async def test_stop_retains_the_last_partial_frame_and_parallel_answers(self):
+        second = asyncio.Event()
+        async def request(options, path, accept):
+            if path.stem == "1":
+                await second.wait()
+            else:
+                second.set()
+            accept(path.stem)
+
+        await self.record(request)
+        cuts = [e for e in self.events if e.get("state") == "pending"]
+        self.assertGreaterEqual(len(cuts), 2)
+        self.assertIn(38400, [a["to"] - b["from"] for a, b in zip(cuts, cuts[1:])])
+        self.assertEqual(self.stdout.getvalue(), " ".join(str(e["id"]) for e in cuts) + "\n")
+        with wave.open(str(self.options.wav)) as original:
+            self.assertEqual(cuts[-1]["to"], original.getnframes())
+            for event in cuts:
+                length = event["to"] - event["from"]
+                self.assertLessEqual(length, 80000)
+                original.setpos(event["from"])
+                with wave.open(str(self.path / f"{event['id']}.wav")) as batch:
+                    self.assertEqual(batch.readframes(length), original.readframes(length))
+
+    async def test_failure_keeps_audio_and_suppresses_incomplete_submission(self):
+        async def request(options, path, accept):
+            if path.stem == "1":
+                raise TimeoutError()
+            accept("later")
+
+        with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+            await self.record(request)
+        self.assertTrue((self.path / "1.wav").is_file())
+        self.assertEqual(self.stdout.getvalue(), "")
+
+        self.assertIn("later", (self.path / "recovery.json").read_text())
+
+    async def test_truncated_file_closes_preview_without_submitting(self):
+        broken = self.path / "truncated.wav"
+        broken.write_bytes(self.options.wav.read_bytes()[:-1000])
+        self.options.wav = broken
+
+        async def request(options, path, accept):
+            accept("good")
+
+        with self.assertRaisesRegex(ValueError, "Truncated"):
+            await self.record(request)
+        self.assertTrue(any(e.get("state") == "text" for e in self.events))
+        self.assertEqual(self.events[-1], {"type": "done"})
+        self.assertEqual(self.events.count({"type": "done"}), 1)
+        self.assertEqual(self.stdout.getvalue(), "")
+
+    async def test_silence_never_submits(self):
+        self.options.wav = self.path / "silence.wav"
+        with wave.open(str(self.options.wav), "wb") as output:
+            output.setparams((1, 2, 16000, 0, "NONE", ""))
+            output.writeframes(bytes(32000 * 90))
+        await self.record(self.fail)
+        self.assertEqual(self.events, [{"type": "done"}])
