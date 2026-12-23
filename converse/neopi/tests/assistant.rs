@@ -458,6 +458,39 @@ async fn a_lost_connection_is_not_a_crash() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_earlier_retry_does_not_excuse_another_failure() {
+    let failure = |why: &str, status: Option<u64>| {
+        json!({"type": "message_end", "message": {
+            "role": "assistant", "content": [], "stopReason": "error",
+            "errorMessage": why, "errorStatus": status,
+        }})
+    };
+    let retry = json!({
+        "type": "auto_retry_start", "delayMs": 2000, "errorMessage": "Unable to connect",
+    });
+    let endings = [
+        // The repeated request succeeds, and a later one fails.
+        vec![message("Looking."), failure("Broken", None)],
+        // The repeated request fails for another reason.
+        vec![failure("Bad request", Some(400))],
+    ];
+
+    for ending in endings {
+        let (mut assistant, mut script) = assistant(None).await;
+        script.say(json!({"type": "agent_start"})).await;
+        script.say(failure("Unable to connect", None)).await;
+        script.say(retry.clone()).await;
+        for frame in ending {
+            script.say(frame).await;
+        }
+        script.say(agent_end(true)).await;
+
+        let events = hear_all(&mut assistant).await;
+        assert_eq!(events.last(), Some(&ended("", Some(Problem::Agent))));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_turn_says_why() {
     let (mut assistant, mut script) = assistant(None).await;
     script.say(json!({"type": "agent_start"})).await;

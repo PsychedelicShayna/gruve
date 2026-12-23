@@ -67,7 +67,7 @@ struct Turn {
     /// NeoPi has a spending limit of its own. A turn that reaches it looks as if somebody had
     /// stopped it, and only a notice tells the difference.
     is_over_cost_cap: bool,
-    /// NeoPi has repeated a request, so it expects such failures to pass.
+    /// NeoPi is repeating a request, so it expects the failure to pass.
     is_transient: bool,
 }
 
@@ -218,10 +218,17 @@ impl Listener {
             .map(|block| text_of(&block["text"]))
             .collect();
 
-        turn.error = (message["stopReason"] == "error").then(|| {
-            let words = text_of(&message["errorMessage"]);
-            name_problem(message["errorStatus"].as_u64(), words, turn.is_transient)
-        });
+        if message["stopReason"] != "error" {
+            turn.error = None;
+            turn.is_transient = false;
+            return;
+        }
+
+        let status = message["errorStatus"].as_u64();
+        let words = text_of(&message["errorMessage"]);
+        // A status speaks for itself, even if an earlier attempt failed for another reason.
+        let is_transient = turn.is_transient && status.is_none();
+        turn.error = Some(name_problem(status, words, is_transient));
     }
 
     /// The same source also warns before the limit is reached.
