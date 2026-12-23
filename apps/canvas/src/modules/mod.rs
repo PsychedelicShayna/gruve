@@ -8,6 +8,7 @@ mod chart;
 mod kanban;
 mod layered;
 mod sketch;
+mod space;
 
 use serde_json::{Value, json};
 
@@ -60,7 +61,7 @@ pub trait Module: Sync {
     }
 }
 
-pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban, &sketch::Sketch];
+pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban, &sketch::Sketch, &space::InSpace];
 
 pub fn find(name: &str) -> Option<&'static dyn Module> {
     ALL.iter().copied().find(|m| m.name() == name)

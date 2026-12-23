@@ -135,7 +135,7 @@ impl Module for Chart {
             Plot::new(surface).map(|plot| plot.paint()).unwrap_or_default()
         };
         let bounds = Rect::around(nodes.iter().map(|n| moved(n.area, n.at))).unwrap_or_default();
-        Scene { bounds, dots: false, nodes }
+        Scene { bounds, dots: false, nodes, space: None }
     }
 
     fn gesture(&self, _surface: &Surface, _id: &str, _gesture: Gesture) -> Vec<serde_json::Value> {

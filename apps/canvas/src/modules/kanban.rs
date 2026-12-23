@@ -104,7 +104,7 @@ impl Module for Kanban {
         let finished = |t: &Thing| surface.thing(t.text("column")).is_some_and(|c| c.text("done") == "yes");
         nodes.extend(of_kind("task").filter_map(|t| Some(paint_task(t, t.pos?, finished(t)))));
         let bounds = Rect::around(of_kind("column").filter_map(|c| area(surface, c))).unwrap_or_default();
-        Scene { bounds, dots: false, nodes }
+        Scene { bounds, dots: false, nodes, space: None }
     }
 
     /// Dropping a task anywhere over a column, or below it, puts it there.

@@ -5,9 +5,9 @@ import { color, css } from './palette.js';
 const FONTS = { body: 'Figtree, system-ui, sans-serif', hand: '"Patrick Hand", cursive' };
 const MOVE = 520, ENTER = 480, LEAVE = 240, STAGGER = 55, GLOW = 2600;
 
-const still = matchMedia('(prefers-reduced-motion: reduce)');
+export const still = matchMedia('(prefers-reduced-motion: reduce)');
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const lerp = (a, b, t) => a + (b - a) * t;
+export const lerp = (a, b, t) => a + (b - a) * t;
 const lerpAll = (a, b, t) => a.map((v, i) => lerp(v, b[i], t));
 const glide = t => 1 - (1 - t) ** 4;
 const overshoot = t => 1 + 2.2 * (t - 1) ** 3 + 1.2 * (t - 1) ** 2;
@@ -30,6 +30,11 @@ function between(a, b, t) {
     const [inner, outer, from, sweep] = lerpAll([a.inner, a.outer, a.from, a.sweep], [b.inner, b.outer, b.from, b.sweep], t);
     return { ...b, inner, outer, from, sweep, fill: paint('fill') };
   }
+  if (b.shape === 'solid') {
+    if (a.form !== b.form || a.axis !== b.axis) return null;
+    return { ...b, center: lerpAll(a.center, b.center, t), size: lerpAll(a.size, b.size, t), detail: lerp(a.detail, b.detail, t), fill: paint('fill') };
+  }
+  if (b.shape === 'tube') return a.closed === b.closed ? { ...b, points: course(a.points, b.points, t), thick: lerp(a.thick, b.thick, t), fill: paint('fill') } : null;
   if (b.shape === 'text') {
     if (a.lines.join('\n') !== b.lines.join('\n') || a.weight !== b.weight || a.align !== b.align) return null;
     return { ...b, at: lerpAll(a.at, b.at, t), size: lerp(a.size, b.size, t), fill: paint('fill') };
@@ -53,7 +58,7 @@ function grown(shape, t, axis) {
   return shape.at ? { ...shape, at: on(shape.at) } : shape;
 }
 
-const rgba = paint => (typeof paint === 'string' ? color(paint) : paint);
+export const rgba = paint => (typeof paint === 'string' ? color(paint) : paint);
 
 /** The first part of a chain of cubic curves, up to `t` of its length in segments. */
 function partOf(points, t) {
@@ -341,7 +346,7 @@ function drawGlow(ctx, pose, glow, pixels) {
   ctx.restore();
 }
 
-const DRAW = {
+export const DRAW = {
   rect(ctx, { rect: [x, y, w, h], r, fill, stroke, width, lift }, _drawn, pixels) {
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, Math.max(0, Math.min(r, w / 2, h / 2)));
@@ -465,7 +470,7 @@ function drawRing(ctx, node, zoom) {
 }
 
 /** The number a person says to mean this thing. It keeps its size on the screen at any zoom. */
-function drawNumber(ctx, node, alpha, zoom) {
+export function drawNumber(ctx, node, alpha, zoom) {
   // A link has no corner to sit on, so its number is smaller and rests just above the middle.
   const link = node.shapes[0]?.shape === 'curve', [ax, ay] = node.area;
   ctx.save();

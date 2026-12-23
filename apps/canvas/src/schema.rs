@@ -21,6 +21,14 @@ pub enum Type {
     /// A point, or a place described by its neighbours.
     Place,
     Number,
+    /// A point in space, or a place there described by its neighbours.
+    Spot,
+    /// A thing, or a point in space. Removing the thing removes this one.
+    End,
+    /// At least two points in space.
+    Points,
+    /// A width, a height and a depth, or one number for all three.
+    Extent,
     /// A width and a height.
     Size,
     /// SVG path data.
@@ -154,6 +162,15 @@ fn check(kind: Type, value: &Value) -> Result<Value, String> {
             let fits = |s: &Value| s.as_f64().is_some_and(|n| (1.0..=10_000.0).contains(&n));
             sides.filter(|s| s.iter().all(fits)).map(|s| json!(s)).ok_or_else(|| "[width, height]".into())
         }
+        Type::Extent => {
+            extent(Some(value)).map(|_| value.clone()).ok_or_else(|| "a size above 0, or [width, height, depth]".into())
+        }
+        Type::Spot => Spot::parse(value).map(|_| value.clone()).ok_or_else(|| Spot::EXPECTED.into()),
+        Type::End if value.is_string() => Ok(value.clone()),
+        Type::End => point(value).map(|_| value.clone()).ok_or_else(|| "the id of a thing or [x, y, z]".into()),
+        Type::Points => points(value)
+            .map(|_| value.clone())
+            .ok_or_else(|| format!("a list of 2 to {MAX_VALUES} points such as [[0, 0, 0], [1, 2, 0]]")),
         Type::Outline => match value.as_str().and_then(path::parse) {
             Some(_) => Ok(value.clone()),
             None => Err("SVG path data such as \"M10 80 L60 20 Q90 0 120 80 Z\"".into()),
@@ -229,6 +246,89 @@ impl Place {
             Place::Between(a, b) => vec![a, b],
         }
     }
+}
+
+/// Where something should go in space.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Spot {
+    Point([f32; 3]),
+    Beside(String, Direction),
+    Between(String, String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Direction {
+    words: &'static str,
+    pub way: [f32; 3],
+    /// Whether there is a gap between the two.
+    pub air: bool,
+}
+
+const fn direction(words: &'static str, way: [f32; 3], air: bool) -> Direction {
+    Direction { words, way, air }
+}
+
+const DIRECTIONS: &[Direction] = &[
+    direction("on", [0.0, 1.0, 0.0], false),
+    direction("above", [0.0, 1.0, 0.0], true),
+    direction("below", [0.0, -1.0, 0.0], true),
+    direction("under", [0.0, -1.0, 0.0], false),
+    direction("right of", [1.0, 0.0, 0.0], true),
+    direction("left of", [-1.0, 0.0, 0.0], true),
+    direction("behind", [0.0, 0.0, -1.0], true),
+    direction("in front of", [0.0, 0.0, 1.0], true),
+    direction("inside", [0.0, 0.0, 0.0], false),
+];
+
+impl Spot {
+    const EXPECTED: &str = "[x, y, z] or a place such as \"on a\", \"above a\", \"below a\", \"left of a\", \"right of a\", \"behind a\", \"in front of a\", \"inside a\" or \"between a and b\"";
+
+    pub fn parse(value: &Value) -> Option<Self> {
+        let Some(words) = value.as_str() else { return point(value).map(Spot::Point) };
+        let words: Vec<_> = words.split_whitespace().collect();
+        if let ["between", a, "and", b] = words.as_slice() {
+            return Some(Spot::Between((*a).to_owned(), (*b).to_owned()));
+        }
+        let (id, way) = words.split_last()?;
+        let way = way.join(" ");
+        DIRECTIONS.iter().find(|d| d.words == way).map(|d| Spot::Beside((*id).to_owned(), *d))
+    }
+
+    /// The things this place is described by.
+    pub fn neighbours(&self) -> Vec<&str> {
+        match self {
+            Spot::Point(_) => vec![],
+            Spot::Beside(id, _) => vec![id],
+            Spot::Between(a, b) => vec![a, b],
+        }
+    }
+
+    /// The same place with other names for its neighbours.
+    pub fn renamed(&self, name: impl Fn(&str) -> Result<String, String>) -> Result<Value, String> {
+        Ok(match self {
+            Spot::Point(point) => json!(point),
+            Spot::Beside(id, direction) => json!(format!("{} {}", direction.words, name(id)?)),
+            Spot::Between(a, b) => json!(format!("between {} and {}", name(a)?, name(b)?)),
+        })
+    }
+}
+
+/// A point in space.
+pub fn point(value: &Value) -> Option<[f32; 3]> {
+    let [x, y, z] = value.as_array()?.as_slice() else { return None };
+    Some([number(x)?, number(y)?, number(z)?])
+}
+
+pub fn points(value: &Value) -> Option<Vec<[f32; 3]>> {
+    let points = value.as_array().filter(|p| (2..=MAX_VALUES).contains(&p.len()))?;
+    points.iter().map(point).collect()
+}
+
+/// A size in space.
+pub fn extent(value: Option<&Value>) -> Option<[f32; 3]> {
+    let value = value?;
+    let size = point(value).or_else(|| number(value).map(|n| [n; 3]))?;
+    size.iter().all(|n| *n >= 0.0001).then_some(size)
 }
 
 /// A coordinate that is finite and small enough to stay meaningful as `f32`.

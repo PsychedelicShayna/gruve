@@ -88,6 +88,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "mentions.js" "text/javascript; charset=utf-8"
     "painter.js" "text/javascript; charset=utf-8"
     "palette.js" "text/javascript; charset=utf-8"
+    "space.js" "text/javascript; charset=utf-8"
     "talk.js" "text/javascript; charset=utf-8"
     "voice.js" "text/javascript; charset=utf-8"
     "fonts/Figtree.ttf" "font/ttf"

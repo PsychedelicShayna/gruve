@@ -121,7 +121,7 @@ impl Module for Sketch {
             .filter_map(|thing| if thing.kind == "arrow" { arrow(surface, thing) } else { drawn(thing) })
             .collect();
         let areas = nodes.iter().map(|n| Rect::new(n.area.x + n.at[0], n.area.y + n.at[1], n.area.w, n.area.h));
-        Scene { bounds: Rect::around(areas).unwrap_or_default(), dots: false, nodes }
+        Scene { bounds: Rect::around(areas).unwrap_or_default(), dots: false, nodes, space: None }
     }
 }
 

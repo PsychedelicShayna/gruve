@@ -143,7 +143,7 @@ impl Module for Board {
         }));
         nodes.extend(areas.iter().filter(|(t, _)| is_box(t)).map(|(t, r)| boxed(t, *r)));
         let bounds = Rect::around(areas.iter().map(|(_, r)| *r)).unwrap_or_default();
-        Scene { bounds, dots: true, nodes }
+        Scene { bounds, dots: true, nodes, space: None }
     }
 }
 

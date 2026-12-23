@@ -124,6 +124,20 @@ pub enum Shape {
     Blob { outlines: Vec<Vec<[f32; 2]>>, fill: Paint },
     /// A part of a ring around the node's origin. Angles are in radians, clockwise from the right.
     Arc { inner: f32, outer: f32, from: f32, sweep: f32, fill: Paint },
+    /// A body in space, in the coordinates of the scene. Only for scenes that have a `space`.
+    Solid {
+        form: Form,
+        center: [f32; 3],
+        /// The box around it.
+        size: [f32; 3],
+        /// Which way it points: 0 is x, 1 is y and 2 is z.
+        axis: usize,
+        /// The thickness of a ring, or how wide the top of a cylinder is compared to its bottom.
+        detail: f32,
+        fill: Paint,
+    },
+    /// A tube through points in space, smooth where there are more than two.
+    Tube { points: Vec<[f32; 3]>, thick: f32, closed: bool, heads: [bool; 2], fill: Paint },
     Text {
         /// The point the first line hangs from: its top, and its left or centre.
         at: [f32; 2],
@@ -139,6 +153,15 @@ pub enum Shape {
         #[serde(skip_serializing_if = "Option::is_none")]
         halo: Option<Paint>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Form {
+    Ball,
+    Box,
+    Cylinder,
+    Ring,
 }
 
 impl Shape {
@@ -203,4 +226,21 @@ pub struct Scene {
     /// Whether the background has dots, which make it clear that the surface goes on past its edges.
     pub dots: bool,
     pub nodes: Vec<Node>,
+    /// Makes this a scene in three dimensions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space: Option<Space>,
+}
+
+/// What a scene in three dimensions needs besides its nodes. x goes right, y up and z towards the viewer.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Space {
+    /// The corners of the box around everything.
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    /// Where to look from at first: the angle around the scene and the one above the floor, in radians.
+    pub view: [f32; 2],
+    /// Turns by itself.
+    pub turn: bool,
+    /// For each node, the point its text and number belong to. Those face the viewer and keep their size.
+    pub spots: Vec<[f32; 3]>,
 }

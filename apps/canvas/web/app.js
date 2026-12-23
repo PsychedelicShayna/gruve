@@ -2,6 +2,7 @@
 import { color, css, setTheme } from './palette.js';
 import { View } from './painter.js';
 import { mentions } from './mentions.js';
+import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
 
@@ -68,7 +69,7 @@ function update(message) {
   surfaces = message.surfaces;
   for (const id of views.keys()) if (!shown.includes(id)) views.delete(id);
   for (const { id, scene, names } of message.shown) {
-    if (!views.has(id)) views.set(id, new View(id));
+    if (!views.has(id)) views.set(id, new (scene.space ? SpaceView : View)(id));
     views.get(id).update(scene, now, message.live);
     views.get(id).names = names;
   }
