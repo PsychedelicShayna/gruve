@@ -7,7 +7,8 @@ mod view;
 mod tts;
 
 use std::io::{self, Write};
-use std::os::fd::RawFd;
+use std::os::fd::{FromRawFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -61,6 +62,12 @@ impl Drop for OwnedFd {
 impl OwnedFd {
     fn raw(&self) -> RawFd {
         self.0
+    }
+
+    fn into_stream(self) -> UnixStream {
+        let stream = unsafe { UnixStream::from_raw_fd(self.0) };
+        std::mem::forget(self);
+        stream
     }
 }
 
@@ -257,7 +264,7 @@ impl App {
             config_dir: args.config_dir.clone(),
             launcher: args.launcher,
             scale,
-            once: bnuuy_rustblocks::run_once() || std::env::var("BLOCK_ONCE").is_ok_and(|v| v == "1"),
+            once: bnuuy_rustblocks::run_once(),
             home: Home::new(args.config_dir),
             expander: Expander::new(hold),
             side: Side::Engine,

@@ -2,7 +2,7 @@ mod common;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
+use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::thread;
 use std::time::Duration;
 use serde_json::{Value, json};
@@ -10,14 +10,19 @@ use serde_json::{Value, json};
 static SEQ: AtomicU64 = AtomicU64::new(0);
 struct World {
     child: Child,
-    output: BufReader<std::process::ChildStdout>,
+    lines: mpsc::Receiver<String>,
     root: std::path::PathBuf,
     stop: Arc<AtomicBool>,
     threads: Vec<thread::JoinHandle<()>>,
     commands: Arc<Mutex<Vec<String>>>,
+    result: Arc<Mutex<Value>>,
+    /// The local daemon accepts connections but never answers.
+    stall: Arc<AtomicBool>,
 }
 impl World {
-    fn new(result: Value, local: Option<&str>, legacy: bool, absent: bool) -> Self {
+    fn new(result: Value, local: Option<&str>, absent: bool) -> Self {
+        let result = Arc::new(Mutex::new(result));
+        let stall = Arc::new(AtomicBool::new(false));
         let root = std::env::temp_dir().join(format!("gruve-tts-test-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&root).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
@@ -26,7 +31,7 @@ impl World {
         if !absent {
             let listener = UnixListener::bind(root.join("control.sock")).unwrap();
             listener.set_nonblocking(true).unwrap();
-            let stop = stop.clone(); let commands = commands.clone();
+            let stop = stop.clone(); let commands = commands.clone(); let result = result.clone();
             threads.push(thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     if let Ok((mut stream, _)) = listener.accept() {
@@ -35,7 +40,7 @@ impl World {
                         BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
                         let command = serde_json::from_str::<Value>(&line).unwrap()["command"].as_str().unwrap().to_owned();
                         commands.lock().unwrap().push(command.clone());
-                        let response = if legacy && command == "indicator" { json!({"ok":false,"error":"Unknown command: indicator"}) } else { json!({"ok":true,"result":result}) };
+                        let response = json!({"ok":true,"result":*result.lock().unwrap()});
                         writeln!(stream, "{response}").unwrap();
                     } else { thread::sleep(Duration::from_millis(2)); }
                 }
@@ -44,10 +49,12 @@ impl World {
         if let Some(local) = local {
             let listener = UnixListener::bind(root.join("tts.sock")).unwrap();
             listener.set_nonblocking(true).unwrap();
-            let local = local.to_owned(); let stop = stop.clone(); let commands = commands.clone();
+            let local = local.to_owned(); let stop = stop.clone(); let stall = stall.clone(); let commands = commands.clone();
             threads.push(thread::spawn(move || {
+                let mut held = Vec::new();
                 while !stop.load(Ordering::Relaxed) {
                     if let Ok((mut stream, _)) = listener.accept() {
+                        if stall.load(Ordering::Relaxed) { held.push(stream); continue; }
                         let mut line = String::new();
                         BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
                         commands.lock().unwrap().push(line.trim().to_owned());
@@ -58,12 +65,17 @@ impl World {
         }
         let mut child = Command::new(env!("CARGO_BIN_EXE_gruve-block"))
             .arg("--tts").arg("--voice-runtime").arg(&root).arg("--tts-control").arg(root.join("tts.sock"))
-            .env("GRUVE_BLOCK_TIME_SCALE", "0.02").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            .env("GRUVE_BLOCK_TIMESCALE", "0.02").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
-        Self { child, output, root, stop, threads, commands }
+        let (send, lines) = mpsc::channel();
+        threads.push(thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) { let _ = send.send(line); }
+        }));
+        Self { child, lines, root, stop, threads, commands, result, stall }
     }
     fn frame(&mut self) -> Value {
-        let mut line = String::new(); self.output.read_line(&mut line).unwrap();
+        // Longer than three polls with their timeouts, so a missing frame fails instead of hanging.
+        let line = self.lines.recv_timeout(Duration::from_secs(10)).expect("no new frame");
         serde_json::from_str(&line).unwrap()
     }
     fn click(&mut self, button: i32, instance: &str) {
@@ -90,7 +102,7 @@ fn provider_voice_clicks_and_hold_are_read_only() {
         ("local:phonon-31m", "Phonon", "31M EN"),
         ("local:phonon-31m-alt", "Kokoro", "phonon-31m-alt"),
     ] {
-        let mut world = World::new(result(choice, Value::Null, Value::Null), Some(IDLE), false, false);
+        let mut world = World::new(result(choice, Value::Null, Value::Null), Some(IDLE), false);
         let collapsed = world.frame();
         assert_eq!(text(&collapsed), format!("◯ {provider}"));
         for button in [1,2,4,5] { world.click(button, collapsed["instance"].as_str().unwrap()); }
@@ -123,7 +135,7 @@ fn activity_glyphs_colors_and_notices() {
         (result("xai:kepler", Value::Null, Value::Null), None, true, "◌", "#a89984", ""),
     ];
     for (result, local, absent, glyph, color, notice) in cases {
-        let mut world = World::new(result, local, false, absent);
+        let mut world = World::new(result, local, absent);
         let frame = world.frame(); assert!(text(&frame).starts_with(glyph));
         assert!(frame["full_text"].as_str().unwrap().contains(color), "{frame}");
         world.click(3, frame["instance"].as_str().unwrap());
@@ -131,11 +143,40 @@ fn activity_glyphs_colors_and_notices() {
     }
 }
 #[test]
-fn legacy_busy_does_not_infer_worker_phase_or_query_local() {
-    let mut world = World::new(json!({"choice":"xai:kepler","xai_busy":true,"error":null,"local":{"speaking":"false","queue_depth":"0"}}), None, true, false);
-    let frame = world.frame(); assert_eq!(text(&frame), "● xAI");
-    assert!(frame["full_text"].as_str().unwrap().contains("#a89984"));
-    world.click(3, frame["instance"].as_str().unwrap());
-    assert_eq!(text(&world.frame()), "● xAI · kepler busy");
-    assert_eq!(*world.commands.lock().unwrap(), vec!["indicator", "status"]);
+fn unknown_voice_is_not_labelled_as_a_provider() {
+    for (choice, absent, label) in [("xai:kepler", true, "◌ TTS"), ("nonsense", false, "? TTS")] {
+        let mut world = World::new(result(choice, Value::Null, Value::Null), None, absent);
+        let frame = world.frame();
+        assert_eq!(text(&frame), label);
+        world.click(3, frame["instance"].as_str().unwrap());
+        assert_eq!(text(&world.frame()), label);
+    }
+}
+#[test]
+fn stalled_local_daemon_does_not_hide_or_freeze_state() {
+    let mut world = World::new(result("local:af_aoede", Value::Null, Value::Null), Some("speaking=true\nqueue_depth=0\n"), false);
+    assert_eq!(text(&world.frame()), "● Kokoro");
+    world.stall.store(true, Ordering::Relaxed);
+    // The last activity is kept briefly, then shown as unknown.
+    assert_eq!(text(&world.frame()), "? Kokoro");
+    // What the dispatcher reports still arrives.
+    *world.result.lock().unwrap() = result("xai:kepler", json!("synthesizing"), Value::Null);
+    assert_eq!(text(&world.frame()), "◉ xAI");
+    *world.result.lock().unwrap() = result("xai:kepler", Value::Null, json!("synthesis failed"));
+    let failed = world.frame();
+    assert_eq!(text(&failed), "◯ xAI");
+    assert!(failed["full_text"].as_str().unwrap().contains("#cc241d"));
+}
+#[test]
+fn exits_when_stdin_is_not_a_pipe() {
+    let root = std::env::temp_dir().join(format!("gruve-tts-test-{}-eof", std::process::id()));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gruve-block"))
+        .arg("--tts").arg("--voice-runtime").arg(&root).arg("--tts-control").arg(root.join("tts.sock"))
+        .stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+    for _ in 0..200 {
+        if let Some(status) = child.try_wait().unwrap() { assert!(status.success()); return; }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill(); let _ = child.wait();
+    panic!("kept running after end of input");
 }

@@ -1668,17 +1668,8 @@ fn r_astra_m3_valid_burst_stays_recording() {
 /// Astra m1: once mode emits the first snapshot only.
 #[test]
 fn r_astra_m1_once_emits_one_idle_frame() {
-    assert_one_idle_frame("RUSTBLOCKS_ONCE");
-}
-
-#[test]
-fn block_once_emits_one_idle_frame() {
-    assert_one_idle_frame("BLOCK_ONCE");
-}
-
-fn assert_one_idle_frame(variable: &str) {
     let mut world = World::start_with(WorldOpts {
-        extra_env: vec![(variable.into(), "1".into())],
+        extra_env: vec![("RUSTBLOCKS_ONCE".into(), "1".into())],
         ..WorldOpts::default()
     });
     world.stub().wait_subscribes(1, FRAME_WAIT);
