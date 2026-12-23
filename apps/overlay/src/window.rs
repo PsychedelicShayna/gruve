@@ -302,7 +302,8 @@ impl X11Window {
     pub fn notice(&mut self, event: &Event) -> Result<(), Failure> {
         let own = self.window;
         match event {
-            Event::Expose(exposed) if exposed.window == own => {
+            // More than one can come at once. The last one counts down to 0.
+            Event::Expose(exposed) if exposed.window == own && exposed.count == 0 => {
                 // What was there is gone, so all of it has to be sent again.
                 if let Some(place) = self.place {
                     self.send(place, None)?;
