@@ -133,6 +133,9 @@ impl Machine {
         };
 
         let prompt = self.numbers.next_prompt();
+        if let Some(utterance) = order.and_then(|utt| self.utterances.find_open(utt)) {
+            utterance.attempt = Some(prompt);
+        }
         self.turn.prompts.push(Prompted {
             prompt,
             order,

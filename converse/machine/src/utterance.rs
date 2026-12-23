@@ -4,8 +4,8 @@
 //! far they are typed, so they begin complete and only wait for the judge and the assistant.
 
 use gruve_events::{
-    AskId, Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, Rest, Stage, State, Timer,
-    UttId, Words,
+    AskId, Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, PromptId, Rest, Stage,
+    State, Timer, UttId, Words,
 };
 
 use crate::Machine;
@@ -21,6 +21,8 @@ pub(crate) struct Utterance {
     question: Option<AskId>,
     /// Checked, and only waiting for its turn to be sent.
     is_ready: bool,
+    /// The last attempt to send it, while "never mind" can still mean it.
+    pub(crate) attempt: Option<PromptId>,
     /// An earlier attempt may have run.
     pub(crate) resend: bool,
 }
@@ -126,6 +128,10 @@ impl Machine {
 
     /// The person stopped everything. What the assistant has is over, the rest never begins.
     pub(crate) fn abandon_orders(&mut self) {
+        for kept in &mut self.utterances.kept {
+            kept.utterance.attempt = None;
+        }
+
         let open: Vec<_> = self
             .utterances
             .open
@@ -157,6 +163,7 @@ impl Machine {
             },
             question,
             is_ready: asks_for_words,
+            attempt: None,
             resend: false,
         });
 
@@ -179,8 +186,8 @@ impl Machine {
     fn find_unconfirmed_order(&self) -> Option<UttId> {
         let current = self.turn.order.as_ref().map(|order| order.prompt);
         let given_up = self
-            .turn
-            .prompts
+            .utterances
+            .kept
             .iter()
             .filter(|kept| kept.why == KeptWhy::MaybeSent && kept.utterance.attempt > current)
             .max_by_key(|kept| kept.utterance.attempt)
