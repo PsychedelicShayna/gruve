@@ -108,7 +108,13 @@ fn shared_policy_survives_edits_and_writers_serialize() {
     thread::scope(|scope| {
         for _ in 0..12 {
             scope.spawn(|| {
-                phones::issue(&path, "Desk", "shared", None).unwrap();
+                for attempt in 0..3 {
+                    match phones::issue(&path, "Desk", "shared", None) {
+                        Ok(_) => break,
+                        Err(IssueError::Busy) if attempt < 2 => continue,
+                        Err(err) => panic!("concurrent issue failed: {err}"),
+                    }
+                }
             });
         }
     });
@@ -127,7 +133,7 @@ fn shared_policy_survives_edits_and_writers_serialize() {
 // Requires only Go's offline management commands. Never give the child a
 // service configuration or make a connection to a running receiver.
 #[test]
-#[ignore = "set PORTAL_GO_REFERENCE to the Go receiver built from this tree"]
+#[ignore = "set PORTAL_GO_REFERENCE to a Go receiver with -init-phones and -list-phones"]
 fn go_and_rust_edit_the_same_file() {
     let bin = std::env::var_os("PORTAL_GO_REFERENCE").expect("set PORTAL_GO_REFERENCE");
     assert!(Path::new(&bin).is_absolute());

@@ -21,7 +21,9 @@ reply, inspect `list` for a stale registration before retrying. `rename` and
 `remove` use public IDs. None of these operations changes the shared access
 policy.
 
-For the cross-language test, build the Go reference, then set
+For the cross-language test, build a Go reference with the phone registry
+commands (`-init-phones`, `-list-phones`, `-name-phone` and `-remove-phone`).
+A checkout containing just the Rust port may predate that Go change. Set
 `PORTAL_GO_REFERENCE` to the absolute path of the resulting executable.
 
 ```sh
