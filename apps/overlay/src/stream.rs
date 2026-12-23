@@ -38,7 +38,7 @@ impl StreamClock {
 
 /// Hands over every line when its time has come, until the stream ends or `take` returns
 /// false. The first event sets the clock. A snapshot before it has no time of its own, so it
-/// waits for that event.
+/// waits for that event; of several, only the newest counts.
 pub fn follow(
     source: impl BufRead,
     mut take: impl FnMut(Line, StreamClock) -> bool,
