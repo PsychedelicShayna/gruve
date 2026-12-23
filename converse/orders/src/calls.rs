@@ -1,7 +1,7 @@
 //! Reads the arguments of a tool call. Whatever is wrong with them comes back as a sentence
 //! that lets the model correct its call.
 
-use gruve_events::{Kind, Outcome, Purpose, Step, Tool, WorkerId};
+use gruve_events::{Kind, Outcome, Purpose, Report, State, Step, Tool, WorkerId};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -70,6 +70,19 @@ fn read_worker(name: Option<String>) -> Result<Option<WorkerId>, String> {
     }
 }
 
+/// A note may be the only thing the person hears. `received` and `progress` say enough alone,
+/// and sending them back would only delay them.
+fn read_report(report: Report) -> Result<Tool, String> {
+    let says_enough_alone = matches!(report.state, State::Received | State::Progress);
+    if is_blank(&report.note) && !says_enough_alone {
+        return Err(
+            "`note` is empty. Say in one sentence what happened or what you need.".to_owned(),
+        );
+    }
+
+    Ok(Tool::Report(report))
+}
+
 fn read_speak(arguments: SpeakArguments) -> Result<Tool, String> {
     let text = rm_blank(arguments.text);
     let worker = read_worker(arguments.worker)?;
@@ -125,7 +138,7 @@ fn read_delegate(arguments: DelegateArguments) -> Result<Tool, String> {
     }
 
     Ok(Tool::Delegate {
-        task: arguments.task,
+        task: rm_blank(Some(arguments.task)).unwrap_or_default(),
         kind,
         steps,
         worker,
@@ -143,7 +156,7 @@ pub fn read_call(name: &str, arguments: &Value) -> Tool {
         .map(|definition| &definition["parameters"]);
 
     let read = match (name, schema) {
-        ("report", Some(schema)) => read_checked(arguments, schema).map(Tool::Report),
+        ("report", Some(schema)) => read_checked(arguments, schema).and_then(read_report),
         ("speak", Some(schema)) => read_checked(arguments, schema).and_then(read_speak),
         ("delegate", Some(schema)) => read_checked(arguments, schema).and_then(read_delegate),
         _ => Err(format!("There is no tool called `{name}`.")),

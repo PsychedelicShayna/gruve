@@ -111,6 +111,12 @@ fn null_counts_as_missing_everywhere() {
 }
 
 #[test]
+fn received_needs_no_words() {
+    let tool = read_call("report", &json!({"state": "received", "note": ""}));
+    assert!(matches!(tool, Tool::Report(_)), "{tool:?}");
+}
+
+#[test]
 fn speak_takes_text_or_a_worker() {
     let own = read_call(
         "speak",
@@ -151,6 +157,9 @@ fn steps_alone_need_no_kind_and_a_worker_can_be_stopped_without_words() {
         ),
         "{steps:?}"
     );
+
+    let blank = json!({"task": " \n", "steps": [{"do": "picture"}]});
+    assert_eq!(read_call("delegate", &blank), steps);
 
     let stop = read_call(
         "delegate",
@@ -193,6 +202,11 @@ fn a_bad_call_is_explained() {
             "There is no `sound`.",
         ),
         ("report", json!("yes"), "The arguments must be an object."),
+        (
+            "report",
+            json!({"state": "failed", "note": " "}),
+            "`note` is empty. Say in one sentence what happened or what you need.",
+        ),
         (
             "speak",
             json!({"purpose": "answer", "text": " "}),
