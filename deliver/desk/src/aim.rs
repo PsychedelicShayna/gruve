@@ -8,7 +8,7 @@ use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt};
 use x11rb::rust_connection::RustConnection;
 
-use crate::terminal::{self, Terminal};
+use crate::terminal;
 use crate::{Aim, Area};
 
 x11rb::atom_manager! {
@@ -114,7 +114,7 @@ pub(crate) fn describe_window_in_front(
     let process = find_process(connection, window)?;
     let program =
         process.and_then(|process| fs::read_to_string(format!("/proc/{process}/comm")).ok());
-    let terminal = process.map_or_else(Terminal::default, terminal::look_into);
+    let terminal = terminal::look_into(process);
 
     Ok(Some(Aim {
         window,

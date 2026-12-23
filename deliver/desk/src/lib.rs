@@ -51,7 +51,7 @@ pub struct Aim {
     pub class: String,
     pub title: String,
     pub area: Area,
-    /// A shell or another text program runs inside.
+    /// A shell or another text program runs inside, or this could not be found out.
     pub runs_terminal: bool,
     /// One of them is reading something without showing it.
     pub asks_password: bool,
@@ -78,8 +78,8 @@ pub struct Picture {
     pub height: u32,
     /// How many window pixels one pixel of the JPEG stands for, in each direction.
     pub jpeg_shrunk: u32,
-    /// False if something covered part of the window, or part of it was off the screen. Those
-    /// parts are grey.
+    /// False if something covered part of the window, part of it was off the screen, or the
+    /// window has holes. Those parts are grey.
     pub complete: bool,
 }
 

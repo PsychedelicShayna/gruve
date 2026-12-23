@@ -13,8 +13,9 @@ use std::path::Path;
 use rustix::fs::{Mode, OFlags};
 use rustix::termios::{LocalModes, tcgetattr};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Terminal {
+    /// Also true if this cannot be found out, because then it may be one.
     pub(crate) is_running: bool,
     pub(crate) asks_password: bool,
 }
@@ -89,7 +90,15 @@ fn is_reading_unseen(number: u32) -> bool {
     local.contains(LocalModes::ICANON) && !local.contains(LocalModes::ECHO)
 }
 
-pub(crate) fn look_into(process: u32) -> Terminal {
+pub(crate) fn look_into(process: Option<u32>) -> Terminal {
+    let is_readable = |process: &u32| fs::read_dir(format!("/proc/{process}/fd")).is_ok();
+    let Some(process) = process.filter(is_readable) else {
+        return Terminal {
+            is_running: true,
+            asks_password: false,
+        };
+    };
+
     let numbers: Vec<u32> = family_of(process)
         .into_iter()
         .flat_map(terminals_held_by)
@@ -98,5 +107,17 @@ pub(crate) fn look_into(process: u32) -> Terminal {
     Terminal {
         is_running: !numbers.is_empty(),
         asks_password: numbers.into_iter().any(is_reading_unseen),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_cannot_be_looked_into_may_be_a_terminal() {
+        assert!(look_into(None).is_running);
+        // The first process belongs to the system, and ordinary programs cannot look into it.
+        assert!(look_into(Some(1)).is_running);
     }
 }
