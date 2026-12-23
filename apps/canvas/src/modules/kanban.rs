@@ -115,14 +115,15 @@ impl Module for Kanban {
             }
         }
         check_places(surface)?;
-        follow_neighbours(surface);
+        // The others keep what they were given, because a mistake in it is only found in the end.
+        follow_neighbours(surface, |task| ids.iter().any(|id| id == task.text("column")));
         Ok(())
     }
 
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
         check_columns(surface)?;
         check_places(surface)?;
-        follow_neighbours(surface);
+        follow_neighbours(surface, |_| true);
         arrange(surface);
         surface.things.iter_mut().for_each(|t| drop(t.props.shift_remove("at")));
         Ok(())
@@ -180,8 +181,8 @@ fn column_of(surface: &Surface, task: &Thing, left: usize) -> String {
     }
 }
 
-fn follow_neighbours(surface: &mut Surface) {
-    let moved = |t: &&Thing| t.kind == "task" && t.props.contains_key("at");
+fn follow_neighbours(surface: &mut Surface, which: impl Fn(&Thing) -> bool) {
+    let moved = |t: &&Thing| t.kind == "task" && t.props.contains_key("at") && which(t);
     let count = surface.things.len();
     let columns: Vec<_> =
         surface.things.iter().filter(moved).map(|t| (t.id.clone(), column_of(surface, t, count))).collect();
@@ -583,6 +584,22 @@ mod tests {
             let error = stage.apply(&[wrong.clone(), json!({"op": "remove", "id": gone})]).unwrap_err();
             assert!(error.contains("`column` of task `a` must name a column, not `b`"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_column_that_is_not_there_is_noticed_although_another_task_is_moved_out_of_the_way() {
+        let edit = |id: &str, column: &str, at: &str| json!({"op": "set", "id": id, "column": column, "at": at});
+        let beside = json!({"op": "set", "id": "b", "at": "above c"});
+        let remove = json!({"op": "remove", "id": "todo"});
+        for column in ["typo", "#99"] {
+            let edits = [edit("d", column, "above b"), beside.clone(), remove.clone()];
+            let error = plan().apply(&edits).unwrap_err();
+            assert!(error.contains(column.trim_start_matches('#')), "{error}");
+        }
+        // One that comes later in the list is there in the end.
+        let later = json!({"kind": "column", "id": "later", "title": "Later"});
+        let stage = after(&plan(), json!([{"op": "set", "id": "d", "column": "later"}, beside, remove, later]));
+        assert_eq!([order(&stage, "later"), order(&stage, "done")], ["d", ""]);
     }
 
     #[test]
