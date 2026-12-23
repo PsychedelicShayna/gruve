@@ -118,7 +118,7 @@ class LocalTests(unittest.TestCase):
         self.assertTrue(provider.TRIM_SILENCE)
         provider.begin_capture(self.raw)
         with patch.object(provider, "_exchange", wraps=provider._exchange) as exchange:
-            for frames in (24 * 16000, 24 * 16000 + 1):
+            for frames in (20 * 16000, 20 * 16000 + 1):
                 with wave.open(str(self.wav), "wb") as audio:
                     audio.setparams((1, 2, 16000, 0, "NONE", ""))
                     audio.writeframes(bytes(2 * frames))
@@ -172,6 +172,14 @@ class LocalTests(unittest.TestCase):
         with patch.object(provider, "_exchange") as exchange:
             self.transcribe(provider)
         self.assertEqual(exchange.call_args.args, ("transcribe", 8))
+        # Two short parts, and the remaining minute still needs several windows.
+        with wave.open(str(self.wav), "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", ""))
+            audio.writeframes(bytes(2 * 64 * 16000))
+        provider.pauses = [2 * 16000, 4 * 16000]
+        with patch.object(provider, "_exchange") as exchange:
+            self.transcribe(provider)
+        self.assertEqual(exchange.call_args.args, ("transcribe", 12))
 
     def test_a_guess_for_a_lost_recording_never_reaches_the_next_one(self):
         self.install('''

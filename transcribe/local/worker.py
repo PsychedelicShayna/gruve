@@ -165,9 +165,10 @@ class LocalProvider:
             return self._exchange("finish", timeout, command="finish")
         try:
             with wave.open(str(path), "rb") as audio:
-                windows = max(1, math.ceil(audio.getnframes() / (24 * audio.getframerate())))
+                # At least 20 s each, except those that end at a pause.
+                windows = max(1, math.ceil(audio.getnframes() / (20 * audio.getframerate())))
             if self.each:
-                windows = max(windows, len(self.pauses) + 1)
+                windows += len(self.pauses)
             # An outdated guess may have to finish first.
             windows += self.started
         except (OSError, EOFError, wave.Error, ZeroDivisionError):
