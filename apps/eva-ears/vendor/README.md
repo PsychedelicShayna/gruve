@@ -6,6 +6,8 @@ The published crate from crates.io, with archive checksum `0a963daa77aba6312fa7e
 
 **Licence:** MIT or Apache-2.0. The bundled FireRedVAD model files are Apache-2.0. The licence texts and `THIRD_PARTY_NOTICES.md` are in the crate's directory.
 
+**Left out:** the published `Cargo.lock`. Cargo ignores the lock file of a dependency; the versions used are in `apps/eva-ears/Cargo.lock`.
+
 **Changed here:** only `Cargo.toml`.
 
 - `rust-version` is 1.88 instead of 1.95.
