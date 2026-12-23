@@ -198,6 +198,43 @@ fn a_typed_order_keeps_its_words() {
 }
 
 #[test]
+fn text_from_before_the_newest_speech_does_not_count() {
+    let places = Places::new();
+    let mut journal = places.open();
+    journal.append(&numbered(1, began(Began::Key))).unwrap();
+    journal.attach(SEG, UTT).unwrap();
+    let speech_ended = || Event::SpeechEnd {
+        seg: SEG,
+        from: 0,
+        to: 1,
+    };
+    let whole = |seq, asked, text: &str| {
+        let event = Event::TextWhole {
+            utt: UTT,
+            text: text.into(),
+        };
+        Envelope {
+            cause: Some(asked),
+            ..numbered(seq, event)
+        }
+    };
+
+    journal.append(&numbered(2, speech_ended())).unwrap();
+    journal.append(&whole(3, 2, "water")).unwrap();
+    assert_eq!(journal.order(UTT).unwrap().whole.as_deref(), Some("water"));
+
+    journal.append(&numbered(4, speech_ended())).unwrap();
+    journal.append(&whole(5, 2, "water")).unwrap();
+    assert_eq!(journal.order(UTT).unwrap().whole, None);
+
+    journal.append(&whole(6, 4, "water the plants")).unwrap();
+    assert_eq!(
+        journal.order(UTT).unwrap().whole.as_deref(),
+        Some("water the plants")
+    );
+}
+
+#[test]
 fn an_order_goes_on_in_memory_when_the_log_cannot_be_written() {
     let places = Places::new();
     let mut journal = places.open();

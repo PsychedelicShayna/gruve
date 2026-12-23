@@ -42,6 +42,8 @@ struct Folder {
     order: Order,
     heard: Option<File>,
     recording: Option<Recording>,
+    /// The event that ended its newest speech. Answers to earlier questions miss that speech.
+    last_speech: u64,
 }
 
 pub struct Folders {
@@ -75,6 +77,7 @@ impl Folders {
                     order,
                     heard: None,
                     recording: None,
+                    last_speech: 0,
                 };
                 open.insert(folder.order.utt, folder);
             }
@@ -115,8 +118,12 @@ impl Folders {
             return Ok(());
         };
 
+        let is_outdated = envelope
+            .cause
+            .is_some_and(|asked| asked < folder.last_speech);
         let order = &mut folder.order;
         match event {
+            Event::TextWhole { .. } | Event::Shaped { .. } if is_outdated => return Ok(()),
             Event::UttText { seg, text, .. } => {
                 order.segments.insert(*seg, text.clone());
             }
@@ -165,6 +172,7 @@ impl Folders {
             order,
             heard: None,
             recording: None,
+            last_speech: 0,
         };
         folder.save()?;
         self.open.insert(utt, folder);
@@ -189,7 +197,15 @@ impl Folders {
             files::close_torn_line(&path, &mut file)?;
             folder.heard = Some(file);
         }
-        files::append_line(folder.heard.as_mut().expect("opened above"), envelope)
+        files::append_line(folder.heard.as_mut().expect("opened above"), envelope)?;
+
+        if let Event::SpeechEnd { .. } = envelope.event {
+            folder.last_speech = envelope.seq;
+            folder.order.whole = None;
+            folder.order.cleaned = None;
+            folder.save()?;
+        }
+        Ok(())
     }
 
     pub fn record(&mut self, utt: UttId, samples: &[i16]) -> io::Result<()> {
