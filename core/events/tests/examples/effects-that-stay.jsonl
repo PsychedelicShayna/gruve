@@ -1,0 +1,23 @@
+{"effect":"emit","type":"utt.stage","utt":1,"stage":"sent"}
+{"effect":"cue","cue":"engine.transcribed","trim_db":-6}
+{"effect":"set","timer":{"accept":1},"generation":2,"clock":"mono","after_ms":5000}
+{"effect":"clear","timer":"no_words"}
+{"effect":"transcribe_segment","utt":1,"seg":1,"local":true}
+{"effect":"transcribe_whole","utt":1,"local":true}
+{"effect":"cancel_judge","ask":1}
+{"effect":"start_agent"}
+{"effect":"stop_agent"}
+{"effect":"abort_retry"}
+{"effect":"probe_agent"}
+{"effect":"new_session"}
+{"effect":"answer_tool","call":"call_1","text":"Noted.","error":false}
+{"effect":"stop_worker","worker":1}
+{"effect":"answer_ask","ask":2,"allow":true}
+{"effect":"release_desk"}
+{"effect":"speak","speech":1,"text":"It has twelve sections.","fallback":true,"from":2}
+{"effect":"pause_speech","speech":1}
+{"effect":"stop_speech","speech":1}
+{"effect":"pause_media"}
+{"effect":"resume_media"}
+{"effect":"keep_audio","utt":1}
+{"effect":"drop_audio","utt":1}

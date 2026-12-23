@@ -1,0 +1,57 @@
+{"v":1,"seq":1,"mono_ms":100,"audio":1600,"cause":null,"event":{"type":"mic.up","source":"Desk microphone"}}
+{"v":1,"seq":2,"mono_ms":200,"audio":3200,"cause":1,"event":{"type":"mic.down","why":"no_microphone"}}
+{"v":1,"seq":3,"mono_ms":300,"audio":4800,"cause":2,"event":{"type":"speech.start","seg":1,"sample":48000}}
+{"v":1,"seq":4,"mono_ms":400,"audio":6400,"cause":3,"event":{"type":"speech.level","seg":1,"sample":49600,"prob":0.93}}
+{"v":1,"seq":5,"mono_ms":500,"audio":8000,"cause":4,"event":{"type":"speech.end","seg":1,"from":48000,"to":96000}}
+{"v":1,"seq":6,"mono_ms":600,"audio":9600,"cause":5,"event":{"type":"pc.audio","playing":true}}
+{"v":1,"seq":7,"mono_ms":700,"audio":11200,"cause":6,"event":{"type":"wake.heard","seg":1,"phrase":"number_one","onset":48000,"before":["okay"],"after":["open","the","window"],"quiet_ms":900,"witness":"clear","closed":false}}
+{"v":1,"seq":8,"mono_ms":800,"audio":12800,"cause":7,"event":{"type":"dictation","active":false}}
+{"v":1,"seq":9,"mono_ms":900,"audio":14400,"cause":8,"event":{"type":"text.segment","seg":1,"rev":2,"text":"water the plants","last":true,"witness":"unknown"}}
+{"v":1,"seq":10,"mono_ms":1000,"audio":16000,"cause":9,"event":{"type":"text.failed","seg":1,"problem":"recognition"}}
+{"v":1,"seq":11,"mono_ms":1100,"audio":17600,"cause":10,"event":{"type":"text.whole","utt":1,"text":"Water the plants tomorrow."}}
+{"v":1,"seq":12,"mono_ms":1200,"audio":19200,"cause":11,"event":{"type":"text.whole_failed","utt":1,"problem":"timeout"}}
+{"v":1,"seq":13,"mono_ms":1300,"audio":20800,"cause":12,"event":{"type":"judge.answer","ask":1,"complete":0.94,"for_us":0.88,"needs_speech":0.05}}
+{"v":1,"seq":14,"mono_ms":1400,"audio":22400,"cause":13,"event":{"type":"judge.failed","ask":1,"problem":"network"}}
+{"v":1,"seq":15,"mono_ms":1500,"audio":24000,"cause":14,"event":{"type":"shaped","utt":1,"text":"Water the plants tomorrow."}}
+{"v":1,"seq":16,"mono_ms":1600,"audio":25600,"cause":15,"event":{"type":"shape.failed","utt":1,"problem":"usage"}}
+{"v":1,"seq":17,"mono_ms":1700,"audio":27200,"cause":16,"event":{"type":"agent.up"}}
+{"v":1,"seq":18,"mono_ms":1800,"audio":28800,"cause":17,"event":{"type":"agent.down","problem":"agent"}}
+{"v":1,"seq":19,"mono_ms":1900,"audio":30400,"cause":18,"event":{"type":"prompt.accepted","prompt":1}}
+{"v":1,"seq":20,"mono_ms":2000,"audio":32000,"cause":19,"event":{"type":"prompt.refused","prompt":1,"problem":"sign_in"}}
+{"v":1,"seq":21,"mono_ms":2100,"audio":33600,"cause":20,"event":{"type":"prompt.done","prompt":1,"error":null,"aborted":false}}
+{"v":1,"seq":22,"mono_ms":2200,"audio":35200,"cause":21,"event":{"type":"turn.started"}}
+{"v":1,"seq":23,"mono_ms":2300,"audio":36800,"cause":22,"event":{"type":"turn.ended","text":"Done.","error":null}}
+{"v":1,"seq":24,"mono_ms":2400,"audio":38400,"cause":23,"event":{"type":"agent.retry","delay_ms":2000,"usage":false}}
+{"v":1,"seq":25,"mono_ms":2500,"audio":40000,"cause":24,"event":{"type":"agent.alive"}}
+{"v":1,"seq":26,"mono_ms":2600,"audio":41600,"cause":25,"event":{"type":"new_session.done","ok":true}}
+{"v":1,"seq":27,"mono_ms":2700,"audio":43200,"cause":26,"event":{"type":"report.seen","call":"call_1","report":{"state":"received","note":"Looking for the article."}}}
+{"v":1,"seq":28,"mono_ms":2800,"audio":44800,"cause":27,"event":{"type":"tool.call","call":"call_2","tool":{"delegate":{"task":"Find the article in the picture.","kind":"scout","steps":[{"do":"key","key":"Left","times":2,"gap_ms":100},{"do":"wait","ms":500},{"do":"picture"},{"do":"text","text":"garden"},{"do":"scroll","lines":-3},{"do":"click","x":40,"y":60,"button":1}],"worker":null,"folder":null,"stop":false}}}}
+{"v":1,"seq":29,"mono_ms":2900,"audio":46400,"cause":28,"event":{"type":"worker.progress","worker":1,"line":"reading page 3"}}
+{"v":1,"seq":30,"mono_ms":3000,"audio":48000,"cause":29,"event":{"type":"worker.done","worker":1,"outcome":"partly","report":"Found the article, 12 of 14 sections.","aloud":"Section two. How to water a fern."}}
+{"v":1,"seq":31,"mono_ms":3100,"audio":49600,"cause":30,"event":{"type":"desk.ask","ask":2,"worker":1,"what":"click \"Send\" in \"Letter\"","serious":true}}
+{"v":1,"seq":32,"mono_ms":3200,"audio":51200,"cause":31,"event":{"type":"desk.ask_gone","ask":2}}
+{"v":1,"seq":33,"mono_ms":3300,"audio":52800,"cause":32,"event":{"type":"desk.done","ask":2,"ok":false,"why":"the window in front changed"}}
+{"v":1,"seq":34,"mono_ms":3400,"audio":54400,"cause":33,"event":{"type":"voice.first","speech":1}}
+{"v":1,"seq":35,"mono_ms":3500,"audio":56000,"cause":34,"event":{"type":"voice.sentence","speech":1,"index":3,"of":9}}
+{"v":1,"seq":36,"mono_ms":3600,"audio":57600,"cause":35,"event":{"type":"voice.ended","speech":1}}
+{"v":1,"seq":37,"mono_ms":3700,"audio":59200,"cause":36,"event":{"type":"voice.failed","speech":1,"problem":"voice"}}
+{"v":1,"seq":38,"mono_ms":3800,"audio":60800,"cause":37,"event":{"type":"cue.played","cue":"say.needs_input"}}
+{"v":1,"seq":39,"mono_ms":3900,"audio":62400,"cause":38,"event":{"type":"user","command":"try_again"}}
+{"v":1,"seq":40,"mono_ms":4000,"audio":64000,"cause":39,"event":{"type":"typed","text":"what can you do?"}}
+{"v":1,"seq":41,"mono_ms":4100,"audio":65600,"cause":40,"event":{"type":"key.talk","down":true}}
+{"v":1,"seq":42,"mono_ms":4200,"audio":67200,"cause":41,"event":{"type":"timer.fired","timer":{"settle":1},"generation":4}}
+{"v":1,"seq":43,"mono_ms":4300,"audio":68800,"cause":42,"event":{"type":"ear","state":"open_long","until_ms":604300}}
+{"v":1,"seq":44,"mono_ms":4400,"audio":70400,"cause":43,"event":{"type":"wake.refused","why":"position"}}
+{"v":1,"seq":45,"mono_ms":4500,"audio":72000,"cause":44,"event":{"type":"utt.began","utt":1,"began":{"wake":"computer"},"from":48000}}
+{"v":1,"seq":46,"mono_ms":4600,"audio":73600,"cause":45,"event":{"type":"utt.text","utt":1,"seg":1,"text":"water the plants"}}
+{"v":1,"seq":47,"mono_ms":4700,"audio":75200,"cause":46,"event":{"type":"utt.ended","utt":1,"ending":{"phrase":"over"}}}
+{"v":1,"seq":48,"mono_ms":4800,"audio":76800,"cause":47,"event":{"type":"utt.reopened","utt":1}}
+{"v":1,"seq":49,"mono_ms":4900,"audio":78400,"cause":48,"event":{"type":"utt.stage","utt":1,"stage":"settling"}}
+{"v":1,"seq":50,"mono_ms":5000,"audio":80000,"cause":49,"event":{"type":"utt.rest","utt":1,"rest":{"kept":{"not_sent":"usage"}}}}
+{"v":1,"seq":51,"mono_ms":5100,"audio":81600,"cause":50,"event":{"type":"held","report":{"state":"holding","note":"Found the article, 12 sections."}}}
+{"v":1,"seq":52,"mono_ms":5200,"audio":83200,"cause":51,"event":{"type":"run.open","open":true}}
+{"v":1,"seq":53,"mono_ms":5300,"audio":84800,"cause":52,"event":{"type":"notice","text":"The model provider is out of usage. Your order is saved.","hint":"try again","problem":"usage"}}
+{"v":1,"seq":54,"mono_ms":5400,"audio":86400,"cause":53,"event":{"type":"kept.chosen","utt":1,"send":true}}
+{"v":1,"seq":55,"mono_ms":5500,"audio":88000,"cause":54,"event":{"type":"tool.call","call":"call_3","tool":{"report":{"state":"complete","note":"The section was read."}}}}
+{"v":1,"seq":56,"mono_ms":5600,"audio":89600,"cause":55,"event":{"type":"tool.call","call":"call_4","tool":{"speak":{"text":"","worker":1,"purpose":"reading"}}}}
+{"v":1,"seq":57,"mono_ms":5700,"audio":91200,"cause":56,"event":{"type":"tool.call","call":"call_5","tool":{"invalid":{"name":"report","why":"`note` is missing"}}}}
