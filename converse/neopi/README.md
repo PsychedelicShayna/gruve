@@ -26,3 +26,5 @@ Most tests play NeoPi's part and need nothing installed. Three start the real pr
 cargo test
 NEOPI=npi-nightly cargo test --test real --test failures -- --ignored
 ```
+
+The program that fails gets a home folder of its own, so that it leaves nothing in yours. If your `npi-nightly` is a script that starts NeoPi from your home folder, let `NEOPI` name the file that the script starts.

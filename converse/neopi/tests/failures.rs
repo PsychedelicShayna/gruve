@@ -5,6 +5,9 @@
 //! ```sh
 //! NEOPI=npi-nightly cargo test --test failures -- --ignored
 //! ```
+//!
+//! NeoPi gets a home folder of its own, because it keeps a log of refused requests there. `NEOPI`
+//! must therefore not name a script that looks for the program in the home folder.
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
