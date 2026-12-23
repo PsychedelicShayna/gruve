@@ -1,9 +1,10 @@
-//! `gruve-overlay play <file>`: shows a recorded stream in a window above everything.
+//! `gruve-overlay play <file>`: shows a stream in a window above everything. `-` is the input
+//! from another program.
 
 use std::{
     error::Error,
     fs::File,
-    io::BufReader,
+    io::{self, BufReader, Read},
     ops::RangeInclusive,
     process::ExitCode,
     sync::{
@@ -22,7 +23,8 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-const USAGE: &str = "usage: gruve-overlay play <stream.jsonl> [--font <family>] [--size <pixels>]";
+const USAGE: &str =
+    "usage: gruve-overlay play <stream.jsonl or -> [--font <family>] [--size <pixels>]";
 
 /// On a narrow monitor, or with big letters, there are fewer.
 const MOST_COLUMNS: usize = 64;
@@ -71,7 +73,11 @@ fn read_options(mut words: impl Iterator<Item = String>) -> Option<Options> {
 }
 
 fn follow_stream(path: &str, happenings: Sender<Happening>) -> Result<(), Failure> {
-    let source = BufReader::new(File::open(path)?);
+    let source: Box<dyn Read + Send> = match path {
+        "-" => Box::new(io::stdin()),
+        path => Box::new(File::open(path)?),
+    };
+    let source = BufReader::new(source);
 
     thread::spawn(move || {
         let result = follow(source, |line, clock| {

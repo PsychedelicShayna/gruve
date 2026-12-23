@@ -29,7 +29,7 @@ The panel appears at the top of the monitor where you are working. Clicks and ke
 Any program can show speech with it. It writes [conversation events](../../core/events) as one JSON line each, when they happen, and nothing else of GRUVE has to run:
 
 ```sh
-your-program | gruve-overlay play /dev/stdin
+your-program | gruve-overlay play -
 ```
 
 Six kinds of event are enough. In this example the text of a piece of speech comes and is corrected, a second piece fails, and the whole is delivered while a third one has just begun:
@@ -48,11 +48,14 @@ Six kinds of event are enough. In this example the text of a piece of speech com
 {"v":1,"seq":11,"mono_ms":7000,"audio":0,"cause":null,"event":{"type":"dictation","active":false}}
 ```
 
-- `mono_ms` is the time in milliseconds on any steady clock. The first line sets it.
+- `mono_ms` is the time in milliseconds on any steady clock. The first line sets it, so start the overlay before that line, or everything is shown late.
 - `speech.level` makes the grey letters grow. Send about ten a second while somebody speaks, and none after `speech.end`.
-- Pieces are numbered in the order of speech (`seg`), but their texts may come in any order, also while a piece is still being spoken. `text` is always the whole text of the piece, and a higher `rev` replaces it.
-- After `text.failed`, the grey letters of the piece fade away. Words that were there already stay. Without any answer, a piece fades after eight seconds.
-- `"active":false` says that the text was delivered. Everything disappears soon after that, even if a piece is still open.
+- `sample`, `from` and `to` count samples of the recording. For dictation they may all be 0.
+- Pieces are numbered in the order of speech (`seg`). The numbers go on across dictations: while the overlay runs, none is used twice, or the second piece is not shown.
+- Texts may come in any order, also while a piece is still being spoken. `text` is always the whole text of the piece, and a higher `rev` replaces it.
+- After `text.failed`, the grey letters of the piece fade away. Words that were there already stay. Without any answer, the grey letters fade eight seconds after `speech.end`.
+- A sound shorter than about 0.15 seconds is taken for a click. It fades as soon as a later piece gets its text.
+- `"active":false` says that the text was delivered. Everything disappears soon after that, even if a piece is still open, and does not come back with the next dictation.
 - Write out every line at once, not in blocks. The program ends when its input ends.
 
 ## How it works
@@ -80,7 +83,7 @@ The program around it knows the time and the screen:
 
 It draws at most 60 times a second, sends only the pixels that changed, and sleeps while nothing moves. Whoever wants to show the pictures somewhere else than on X11 implements `Surface`.
 
-A live connection is read like a file, but nothing opens one yet. A recording begins at its first event; the clock of a live connection has to be the monotonic clock of the computer, so that a snapshot has a time too.
+A file and the input from another program are read the same way, and the first event sets the clock. A connection to the conversation machine does not exist yet. It begins with a snapshot, which has no time of its own, so its clock has to be the monotonic clock of the computer.
 
 ## Example streams
 
