@@ -40,7 +40,7 @@
 {"v":1,"seq":40,"mono_ms":4000,"audio":64000,"cause":39,"event":{"type":"typed","text":"what can you do?"}}
 {"v":1,"seq":41,"mono_ms":4100,"audio":65600,"cause":40,"event":{"type":"key.talk","down":true}}
 {"v":1,"seq":42,"mono_ms":4200,"audio":67200,"cause":41,"event":{"type":"timer.fired","timer":{"settle":1},"generation":4}}
-{"v":1,"seq":43,"mono_ms":4300,"audio":68800,"cause":42,"event":{"type":"ear","state":"open_long","until_ms":600000}}
+{"v":1,"seq":43,"mono_ms":4300,"audio":68800,"cause":42,"event":{"type":"ear","state":"open_long","until_ms":604300}}
 {"v":1,"seq":44,"mono_ms":4400,"audio":70400,"cause":43,"event":{"type":"wake.refused","why":"position"}}
 {"v":1,"seq":45,"mono_ms":4500,"audio":72000,"cause":44,"event":{"type":"utt.began","utt":1,"began":{"wake":"computer"},"from":48000}}
 {"v":1,"seq":46,"mono_ms":4600,"audio":73600,"cause":45,"event":{"type":"utt.text","utt":1,"seg":1,"text":"water the plants"}}

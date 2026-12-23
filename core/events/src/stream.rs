@@ -15,6 +15,7 @@ pub const VERSION: u8 = 1;
 pub struct Envelope {
     pub v: u8,
     pub seq: u64,
+    /// Milliseconds on the computer's monotonic clock, which starts anew at every boot.
     pub mono_ms: u64,
     /// The newest microphone sample known when this was published.
     pub audio: u64,
@@ -46,6 +47,7 @@ pub enum Line {
 pub struct Snapshot {
     pub seq: u64,
     pub ear: EarState,
+    /// As `until_ms` in the event `ear`.
     pub window_until_ms: Option<u64>,
     /// Those that do not rest yet.
     pub utterances: Vec<OpenUtterance>,

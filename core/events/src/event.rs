@@ -200,6 +200,8 @@ pub enum Event {
     TimerFired { timer: Timer, generation: u32 },
 
     // Published by the machine for overlay, bar, journal and tests
+    /// `until_ms` is the moment, on the clock of `mono_ms`, at which an open window closes if
+    /// nobody speaks. It is absent while there is no such moment.
     #[serde(rename = "ear")]
     Ear {
         state: EarState,
