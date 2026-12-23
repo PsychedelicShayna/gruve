@@ -385,20 +385,31 @@ export class SpaceView extends View {
     const outline = this.outline();
     const size = Math.hypot(...add(high, low, -1)) || 1;
     const [, , w, h] = this.frameAim, { top, side, bottom } = this.room();
-    const covers = far => {
-      const range = [Infinity, Infinity, -Infinity, -Infinity];
-      for (const angle of turn ? ROUND : [yaw]) {
-        const see = lens({ ...camera, yaw: angle, far, shift: [0, 0] }, w, h);
-        for (const [point, r] of outline) {
-          const [x, y, depth] = project(see, point);
-          if (depth - r < size * 0.05) return null;
-          // A little more than what a ball of this size covers, because it is seen at an angle.
-          const high = (r * 1.1) / Math.tan(FOV / 2) / (depth - r), wide = (high * h) / w;
-          range[0] = Math.min(range[0], x - wide); range[1] = Math.min(range[1], y - high);
-          range[2] = Math.max(range[2], x + wide); range[3] = Math.max(range[3], y + high);
-        }
+    // How far to the right, up and behind the middle each point is, with its radius. Moving away changes none of that. All
+    // in one row, because there can be a hundred thousand of them.
+    const angles = turn ? ROUND : [yaw], seen = new Float64Array(angles.length * outline.length * 4);
+    let next = 0;
+    for (const angle of angles) {
+      const { right, up, front } = stand({ ...camera, yaw: angle, shift: [0, 0] });
+      for (const [point, r] of outline) {
+        const p = add(point, target, -1);
+        seen[next++] = dot(p, right); seen[next++] = dot(p, up); seen[next++] = dot(p, front); seen[next++] = r;
       }
-      return range;
+    }
+    const covers = far => {
+      const tall = 1 / Math.tan(FOV / 2), broad = (tall * h) / w;
+      let [left, low, right, high] = [Infinity, Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < seen.length; i += 4) {
+        const depth = far + seen[i + 2], r = seen[i + 3], front = depth - r;
+        if (front < size * 0.05) return null;
+        // A little more than what a ball of this size covers, because it is seen at an angle.
+        const more = (r * 1.1) / front, across = seen[i] / depth, up = seen[i + 1] / depth;
+        if (across - more < left) left = across - more;
+        if (across + more > right) right = across + more;
+        if (up - more < low) low = up - more;
+        if (up + more > high) high = up + more;
+      }
+      return [left * broad, low * tall, right * broad, high * tall];
     };
     let [near, far] = [size * 0.3, size * 60];
     for (let i = 0; i < 24; i++) {
