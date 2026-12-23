@@ -489,7 +489,7 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>, names: &mut Naming) 
             surface.next_n = surface.next_n.max(n + 1);
             names.new.give(&surface.id, &id, n);
             surface.things.push(Thing { id: id.clone(), n, kind: kind.name.into(), pos: None, props });
-            return Ok(Some(id).filter(|_| nameless));
+            return Ok(nameless.then_some(id));
         }
     }
     Ok(None)
