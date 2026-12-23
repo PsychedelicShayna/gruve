@@ -10,6 +10,7 @@ mod pack;
 mod resample;
 mod score;
 mod sound;
+mod speaker;
 mod tape;
 mod voice;
 

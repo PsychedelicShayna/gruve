@@ -9,6 +9,7 @@ use rtrb::Producer;
 
 use crate::level::decibels_to_gain;
 use crate::mixer::{Mixer, Order, Played};
+use crate::speaker::Speaker;
 use crate::{Pack, Tape};
 
 /// Everyone who wants to know when a cue has really been heard.
@@ -31,6 +32,8 @@ impl Listeners {
 }
 
 pub enum Output {
+    /// The default output of this computer, through PipeWire.
+    Speaker,
     Memory(Tape),
 }
 
@@ -38,17 +41,24 @@ pub enum Output {
 pub struct Sound {
     orders: Mutex<Producer<Order>>,
     listeners: Listeners,
+    speaker: Option<Speaker>,
 }
 
 impl Sound {
     pub fn open(pack: &Pack, output: Output) -> Result<Sound> {
         let (mixer, orders, played) = Mixer::new(pack);
         let listeners = Listeners::default();
-        let Output::Memory(tape) = output;
-        tape.insert(mixer, played, listeners.clone());
+        let speaker = match output {
+            Output::Speaker => Some(Speaker::open(mixer, played, listeners.clone())?),
+            Output::Memory(tape) => {
+                tape.insert(mixer, played, listeners.clone());
+                None
+            }
+        };
         Ok(Sound {
             orders: Mutex::new(orders),
             listeners,
+            speaker,
         })
     }
 
@@ -68,6 +78,11 @@ impl Sound {
     /// Reports each cue once it has been heard to its end. A cue that is stopped is not reported.
     pub fn events(&self) -> Receiver<Played> {
         self.listeners.add()
+    }
+
+    /// False once the speaker is lost, for example because PipeWire was restarted.
+    pub fn is_open(&self) -> bool {
+        self.speaker.as_ref().is_none_or(Speaker::is_open)
     }
 
     fn send(&self, order: Order) {
