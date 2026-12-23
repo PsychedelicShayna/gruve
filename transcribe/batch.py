@@ -5,6 +5,15 @@ stdout: matching id and state recording/transcribing/stopped, or error.
 Stop acknowledges finalized capture before transcription, with "ended": true
 if the recorder had already exited by itself; later unsolicited
 completion reports idle/error and cumulative emitted_segments for draining.
+With --segments, Parakeet and Whisper also report state recording, type segment, with
+start_ms, end_ms, text, final and failed at each pause. Times count from the
+first recorded sample. Unless final, a later segment with the same start
+replaces it. Sound without words has an empty text. If failed, it is tried
+again at the next pause. With --segments=each, every pause of half a second
+makes a segment final and the next one starts after it; otherwise segments grow
+to about 20 s, or with Whisper to 28 s, after which it reports nothing more.
+Nothing goes to the socket before stop, and nothing more is
+reported after it.
 Shutdown discards an unfinished recording. Losing the controller (EOF or a
 signal) keeps its raw PCM in the recordings directory.
 """
@@ -45,6 +54,11 @@ class Recording:
         self.scan = None
         self.untrimmed = None  # Why silence could not be removed.
         self.link = None
+        # Local engines get a head start whenever the speaker pauses.
+        self.provider = provider if getattr(provider, "PREPARES", False) else None
+        self.prepared = None, []
+        if self.provider is not None:
+            self.provider.pauses = []  # The last recording may have ended without using them.
         # The microphone opens before anything slow, or the first words are lost.
         self.capture = Capture(args.backend, args.device, args.max_seconds)
         self.cleanup = RecordingCleanup(self.capture.workdir)
@@ -58,6 +72,7 @@ class Recording:
                 try:
                     from ..hear import vad
                     self.scan = vad.SpeechScan(self.capture.raw, vad.load_session())
+                    self.scan.at_pauses = self.provider is not None
                     self.cleanup.callback(self.scan.close)
                 except Exception as error:
                     self.untrimmed = str(error)
@@ -70,6 +85,28 @@ class Recording:
             finally:
                 self.close()
             raise
+
+    def advance(self) -> None:
+        if self.link is not None:
+            self.link.refresh()
+        if self.scan is None:
+            return
+        if self.provider is None:
+            self.scan.advance()
+            return
+        # Frame by frame, or a pause that ends within one call goes unseen.
+        for _ in range(32):
+            before = self.scan.samples
+            self.scan.advance(limit=1)
+            if self.scan.samples == before:
+                break
+            spans = self.scan.if_stopped_now()
+            pauses = self.scan.pauses() if spans else []
+            if (spans, pauses) != self.prepared:
+                self.prepared = spans, pauses
+                self.provider.prepare(self.capture.raw, spans, pauses)
+        if self.provider.on_segment is not None:
+            self.provider.read_segments()
 
     def stop(self) -> tuple[Path, int]:
         try:
@@ -87,7 +124,10 @@ class Recording:
         if self.scan is None:
             return audio
         try:
-            return self.scan.finish(audio)
+            prepared = self.scan.finish(audio)
+            if self.provider is not None:
+                self.provider.pauses = self.scan.pauses()
+            return prepared
         except Exception as error:
             # Only an optimisation; it must not cost the dictation.
             self.untrimmed = str(error)
@@ -153,11 +193,10 @@ def serve(args, provider) -> int:
                 if recording.capture.process.poll() is not None:
                     finish_capture()
                 else:
-                    if recording.link is not None:
-                        recording.link.refresh()
-                    if recording.scan is not None:
-                        recording.scan.advance()
-            ready, _, _ = select.select([sys.stdin.fileno()], [], [], 0.2)
+                    recording.advance()
+            # A pause must be noticed quickly for its head start to be worth much.
+            tick = 0.05 if recording is not None and recording.provider is not None else 0.2
+            ready, _, _ = select.select([sys.stdin.fileno()], [], [], tick)
             if not ready:
                 continue
             chunk = os.read(sys.stdin.fileno(), 4096)
@@ -214,6 +253,9 @@ def main(provider, *, models=None) -> int:
     parser.add_argument("--language", choices=("en", "es", "de", "auto"), default="en")
     if models is not None:
         parser.add_argument("--model", choices=models, required=True)
+    if getattr(provider, "SEGMENTS", False):
+        parser.add_argument("--segments", nargs="?", const="growing", choices=("growing", "each"),
+                            help="Report text at each pause while recording; the full text still comes after stop")
     args = parser.parse_args()
     if not (args.max_seconds == 0 or 1 <= args.max_seconds <= 1209600) or not 0 < args.timeout <= 600:
         parser.error("max-seconds must be 0 (unlimited) or 1..1209600 and timeout must be >0..600")
@@ -223,10 +265,16 @@ def main(provider, *, models=None) -> int:
     try:
         if models is not None:
             provider = provider(args.model, args.language)
+            segments = getattr(args, "segments", None)
+            if segments:
+                provider.each = segments == "each"
+                provider.on_segment = lambda segment: emit("recording", type="segment", **segment)
         with contextlib.ExitStack() as cleanup:
             close = getattr(provider, "close", None)
             if close is not None:
                 cleanup.callback(close)
+            if models is not None and segments and not provider.PREPARES:
+                raise RuntimeError(f"{args.model} reports no segments")
             return serve(args, provider)
     except KeyboardInterrupt:
         return 130

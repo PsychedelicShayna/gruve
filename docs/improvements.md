@@ -40,7 +40,8 @@ From the table in [techniques](techniques.md):
 
 - **The listener loads its models for every session**, also when dictation uses it as the Parakeet engine. Keeping it resident would remove that wait, and the memory cost needs measuring.
 - **xAI dictation retries after any error**, even when the first request may have succeeded. It should only retry when the request is known to have failed.
-- **Whisper and Parakeet v3 recognise only after stop.** They could transcribe finished phrases during recording.
+- **Whisper does nothing early once a recording holds more than 28 s of speech.** Transcribing it in parts made slightly more mistakes. Parakeet v3 has no such limit.
+- **Whisper and Parakeet v3 read the whole recording again at each pause.** For very long recordings it would be cheaper to read only what is new.
 - **How text is cut into lines for speech** is fixed: punctuation first, then spaces. Different strategies have not been compared.
 
 ## 3. Structure

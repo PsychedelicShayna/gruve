@@ -115,6 +115,87 @@ class SpeechScanTests(unittest.TestCase):
                     with wave.open(str(prepared), "rb") as result:
                         self.assertEqual(result.getnframes(), 512 + 4000)
 
+    def test_what_a_pause_predicts_is_what_stopping_in_it_keeps(self):
+        pcm = np.arange(120 * 512, dtype="<i2").tobytes()
+        # Two loud frames are too short for speech, so the second pause goes on.
+        scores = [0] * 5 + [1] * 10 + [0] * 45 + [1] * 10 + [0] * 10 + [1] * 2 + [0] * 5 + [1] * 8 + [0] * 25
+        self.assertEqual(len(scores), 120)
+        predictions = 0
+        for frames in range(1, 121):
+            with self.subTest(frames=frames):
+                self.raw.write_bytes(pcm[:frames * 1024])
+                scan = self.scan(Scores(scores))
+                scan.at_pauses = True
+                for _ in range(frames):
+                    scan.advance(limit=1)
+                spans = scan.if_stopped_now()
+                self.archive()
+                prepared = scan.finish(self.audio)
+                if spans is None:
+                    continue
+                predictions += 1
+                with wave.open(str(prepared), "rb") as result:
+                    kept = result.readframes(result.getnframes())
+                self.assertEqual(kept, b"".join(pcm[start * 2:end * 2] for start, end in spans))
+                self.assertGreater(end := spans[-1][1], 0)
+                self.assertLessEqual(end, frames * 512)
+                scan.close()
+        # All of each pause except its first quarter second.
+        # The first two frames of speech could still be such a sound, but not
+        # after the second pause has already ignored two.
+        self.assertEqual(predictions, (45 - 7 + 2) + (17 - 7) + (25 - 7))
+
+    def test_speech_noticed_only_in_places_is_kept(self):
+        patchy = [1, 1, 0] * 10
+        for before in ([], [0] * 50, [1] * 5 + [0] * 50):
+            with self.subTest(before=len(before)):
+                pcm = np.arange((len(before) + 30) * 512, dtype="<i2").tobytes()
+                kept = []
+                for at_pauses in (False, True):
+                    self.raw.write_bytes(pcm)
+                    scan = self.scan(Scores(before + patchy))
+                    scan.at_pauses = at_pauses
+                    self.archive()
+                    with wave.open(str(scan.finish(self.audio)), "rb") as result:
+                        kept.append(result.readframes(result.getnframes()))
+                    scan.close()
+                self.assertEqual(*kept)
+                self.assertTrue(kept[1].endswith(pcm[-30 * 1024:]))
+
+    def test_silence_between_ignored_sounds_is_still_cut(self):
+        scores = [1] * 5 + [0] * 60 + [1] + [0] * 60 + [1] + [0] * 60 + [1] * 5
+        self.raw.write_bytes(bytes(len(scores) * 1024))
+        cuts = []
+        for at_pauses in (False, True):
+            scan = self.scan(Scores(scores))
+            scan.at_pauses = at_pauses
+            scan.advance(limit=len(scores))
+            cuts.append(scan.cuts)
+            scan.close()
+        self.assertEqual(len(cuts[0]), 3)
+        self.assertEqual(*cuts)
+
+    def test_pauses_are_places_in_the_trimmed_audio_and_never_move(self):
+        self.raw.write_bytes(bytes(150 * 1024))
+        # Leading silence, then gaps too short to count, kept, and shortened.
+        scores = [0] * 40 + [1] * 10 + [0] * 15 + [1] * 10 + [0] * 16 + [1] * 10 + [0] * 38 + [1] * 5 + [0] * 6
+        self.assertEqual(len(scores), 150)
+        lead, padding = 40 * 512 - vad.PADDING, vad.PADDING
+        kept = 75 * 512 - lead + padding
+        cut = 101 * 512 - lead + padding
+        seen = [[]]
+        scan = self.scan(Scores(scores))
+        for _ in scores:
+            scan.advance(limit=1)
+            if scan.pauses() != seen[-1]:
+                seen.append(scan.pauses())
+        self.assertEqual(seen, [[], [kept], [kept, cut]])
+        self.archive()
+        prepared = scan.finish(self.audio)
+        self.assertEqual(scan.pauses(), [kept, cut])
+        with wave.open(str(prepared), "rb") as result:
+            self.assertEqual(result.getnframes(), cut + padding + 11 * 512)
+
     def test_silence_even_short_or_partial_skips_upload(self):
         for length in (1, 512, 20000):
             with self.subTest(length=length):
