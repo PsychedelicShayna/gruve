@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/screen_setup"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:orientation="vertical"
+    android:paddingHorizontal="14dp"
+    android:paddingVertical="8dp"
+    android:visibility="gone">
+
+    <ScrollView
+        android:id="@+id/setup_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingBottom="12dp">
+
+            <Button
+                android:id="@+id/setup_back"
+                style="@style/SetupLink"
+                android:layout_width="wrap_content"
+                android:text="@string/back_to_input" />
+
+            <TextView
+                style="@style/SetupHeading"
+                android:text="@string/section_setup"
+                android:textColor="@color/text"
+                android:textSize="28sp" />
+
+            <TextView android:id="@+id/setup_phone_id" style="@style/SetupLabel"
+                android:fontFamily="monospace" android:textColor="@color/text_dim"
+                android:saveEnabled="false" android:visibility="gone" />
+
+            <Button android:id="@+id/setup_scan" style="@style/SetupLink"
+                android:text="@string/pair_start" android:layout_width="match_parent" />
+
+            <LinearLayout style="@style/SetupPanel">
+                <TextView style="@style/SetupHeading" android:text="@string/setup_audio" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:baselineAligned="false">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+                        <TextView style="@style/SetupLabel" android:labelFor="@+id/host" android:text="@string/host_label" />
+                        <EditText android:id="@id/host" style="@style/SetupField"
+                            android:hint="@string/host_hint" android:inputType="textUri" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="108dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:orientation="vertical">
+                        <TextView style="@style/SetupLabel" android:labelFor="@+id/port" android:text="@string/port_label" />
+                        <EditText android:id="@id/port" style="@style/SetupField" android:inputType="number" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <TextView style="@style/SetupLabel" android:labelFor="@+id/token" android:text="@string/token_label" />
+                <EditText android:id="@id/token" style="@style/SetupField" android:hint="@string/token_hint"
+                    android:importantForAutofill="no" android:inputType="textPassword|textNoSuggestions" />
+
+                <TextView style="@style/SetupLabel" android:labelFor="@+id/server_pin" android:text="@string/server_pin_label" />
+                <EditText android:id="@id/server_pin" style="@style/SetupField"
+                    android:imeOptions="actionDone|flagNoPersonalizedLearning"
+                    android:hint="@string/server_pin_hint" android:inputType="textVisiblePassword|textNoSuggestions" />
+                <TextView style="@style/SetupLabel" android:layout_marginTop="8dp"
+                    android:text="@string/setup_pin_hint" android:textColor="@color/text_dim" />
+
+                <TextView android:id="@+id/setup_note" style="@style/SetupLabel"
+                    android:layout_marginTop="4dp" android:textColor="@color/warn" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/SetupPanel">
+                <Button android:id="@+id/setup_input_toggle" style="@style/SetupLink"
+                    android:text="@string/setup_input_expand" android:textSize="18sp" android:textStyle="bold" />
+                <TextView style="@style/SetupLabel" android:layout_marginTop="0dp"
+                    android:text="@string/setup_input_hint" android:textColor="@color/text_dim" />
+
+                <LinearLayout
+                    android:id="@+id/setup_input_fields"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <TextView style="@style/SetupLabel" android:labelFor="@+id/input_host" android:text="@string/input_host_label" />
+                    <EditText android:id="@id/input_host" style="@style/SetupField" android:inputType="textUri" />
+                    <Button android:id="@+id/setup_use_host" style="@style/SetupLink" android:text="@string/setup_use_host" />
+                    <TextView style="@style/SetupLabel" android:labelFor="@+id/input_port" android:text="@string/input_port_label" />
+                    <EditText android:id="@id/input_port" style="@style/SetupField" android:inputType="number" />
+                    <TextView style="@style/SetupLabel" android:labelFor="@+id/input_token" android:text="@string/input_token_label" />
+                    <EditText android:id="@id/input_token" style="@style/SetupField" android:hint="@string/input_token_hint"
+                        android:imeOptions="actionDone|flagNoPersonalizedLearning"
+                        android:importantForAutofill="no" android:inputType="textPassword|textNoSuggestions" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout style="@style/SetupPanel">
+                <TextView style="@style/SetupLabel" android:layout_marginTop="0dp" android:text="@string/tmux_prefix_label" />
+                <Button android:id="@+id/setup_prefix" style="@style/SetupLink" />
+                <TextView style="@style/SetupLabel" android:text="@string/edit_keys_label" />
+                <Button android:id="@+id/setup_edit_keys" style="@style/SetupLink" android:text="@string/menu_edit_keys" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+
+    <Button
+        android:id="@+id/setup_save"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/setup_save"
+        android:minHeight="56dp"
+        android:text="@string/setup_save"
+        android:textAllCaps="false"
+        android:textColor="#0B211B"
+        android:textSize="17sp"
+        android:textStyle="bold" />
+</LinearLayout>

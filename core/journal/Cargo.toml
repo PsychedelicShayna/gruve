@@ -1,0 +1,19 @@
+[package]
+name = "gruve-journal"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Keeps every order and what happened to it, so that nothing said to GRUVE is lost"
+publish = false
+
+[dependencies]
+gruve-events = { path = "../events" }
+jiff = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]

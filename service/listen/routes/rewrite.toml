@@ -1,0 +1,48 @@
+[route]
+id = "rewrite"
+name = "Rewrite"
+order = 20
+group = "voice filtration"
+description = "Rewrite phrases through xAI, then paste them."
+module = "gruve.shape.styles.rewrite"
+
+[arguments]
+action = ["ctrl-shift-v"]
+forever = true
+
+[presets.clean-paste]
+name = "Clean Paste"
+description = "Clean dictation, then paste it with Ctrl+Shift+V."
+style = "clean"
+recognize_trailing_key = true
+trailing_key_mode = "keep-prefix"
+
+[presets.clean-paste-submit-only]
+name = "Clean Submit Only"
+description = "Clean dictation; if output ends with enter/submit/send, press only Return."
+style = "clean"
+recognize_trailing_key = true
+trailing_key_mode = "command-only"
+
+[presets.clean-paste-no-submit]
+name = "Clean No Submit"
+description = "Clean dictation and paste it literally; no trailing key interpretation."
+style = "clean"
+
+[presets.narikiri]
+name = "Narikiri"
+description = "Format dictated roleplay prose: dialogue, actions and narration."
+style = "narikiri"
+
+[presets.hajidere]
+name = "Hajidere"
+description = "Shy prose with light stutters and actions."
+style = "hajidere"
+
+[presets.grok-clean]
+name = "Grok 4.3 Clean"
+description = "Clean dictation with Grok 4.3, then paste it."
+profile = "grok"
+style = "clean"
+recognize_trailing_key = true
+trailing_key_mode = "keep-prefix"

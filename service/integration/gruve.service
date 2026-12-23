@@ -1,0 +1,17 @@
+[Unit]
+Description=GRUVE voice service (idle until explicitly started)
+After=graphical-session.target
+# Temporary: the same service under its name from before GRUVE. Both would use the same sockets.
+Conflicts=bnuuy-stt.service
+After=bnuuy-stt.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/gruve daemon
+ExecStop=%h/.local/bin/gruve shutdown --timeout 180
+TimeoutStopSec=200
+Restart=on-failure
+UMask=0077
+
+[Install]
+WantedBy=default.target

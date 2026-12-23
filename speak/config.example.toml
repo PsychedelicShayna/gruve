@@ -1,0 +1,69 @@
+[daemon]
+log_level = "info"
+default_voice = "sarah"
+
+[kokoro]
+binary = "/usr/local/bin/koko"
+root = "~/.local/share/kokoros"
+model = "~/.local/share/kokoros/checkpoints/kokoro-v1.0.onnx"
+data = "~/.local/share/kokoros/data/voices-v1.0.bin"
+language = "en-us"
+
+[player]
+audio_rate = 24000
+audio_channels = 1
+audio_format = "floatle"
+
+[text]
+soft_chars = 150
+max_chars = 280
+drain_ms = 140
+drop_chars = ["*", "#", "`"]
+readable_paths = true
+
+# All English/Spanish styles in the installed voice data are selectable.
+# Only one engine is resident. Legacy enabled flags are ignored, including false.
+# Sections match by style and supply speed/socket defaults; their names are aliases.
+# Per-style picker tweaks belong to the state file of `gruve speak`, not this config.
+
+[voice.george]
+enabled = false
+style = "bm_george"
+speed = 1.0
+socket = "george.sock"
+
+[voice.bella]
+enabled = true
+style = "af_bella"
+speed = 0.86
+socket = "bella.sock"
+
+[voice.emma]
+enabled = true
+style = "bf_emma"
+speed = 0.90
+socket = "emma.sock"
+
+[voice.fable]
+enabled = true
+style = "bm_fable"
+speed = 0.88
+socket = "fable.sock"
+
+[voice.heart]
+enabled = true
+style = "af_heart"
+speed = 0.88
+socket = "heart.sock"
+
+[voice.sarah]
+enabled = true
+style = "af_sarah"
+speed = 0.92
+socket = "sarah.sock"
+
+[voice.nicole]
+enabled = true
+style = "af_nicole"
+speed = 0.90
+socket = "nicole.sock"

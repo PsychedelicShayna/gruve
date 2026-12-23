@@ -1,0 +1,259 @@
+//! NeoPi as a subprocess, spoken to over its RPC protocol: one JSON object per line in each direction.
+//!
+//! The protocol is described in NeoPi's `docs/rpc.md`. OMP speaks the same one and is the fallback.
+
+use std::path::{Path, PathBuf};
+use std::pin::{Pin, pin};
+use std::process::Stdio;
+
+use anyhow::{Context, anyhow, bail};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, Command};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+
+/// Programs to look for, best first.
+const PROGRAMS: &[&str] = &["npi-nightly", "npi", "neopi", "omp"];
+
+/// How to start the assistant.
+#[derive(Clone, Debug)]
+pub struct Launch {
+    pub program: PathBuf,
+    pub model: Option<String>,
+    pub thinking: String,
+    pub instructions: String,
+}
+
+impl Launch {
+    /// The first known program on the search path.
+    pub fn find_program() -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        PROGRAMS.iter().find_map(|name| std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| p.is_file()))
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        // The canvas gives the assistant its only tools and its whole context. Nothing of the coding agent is needed.
+        command.args(["--mode", "rpc", "--no-session", "--no-title", "--no-tools", "--no-lsp"]);
+        command.args(["--no-extensions", "--no-skills", "--no-rules", "--no-context-files"]);
+        if self.program.file_name() != Some(Path::new("omp").as_os_str()) {
+            // OMP does not have these. It still ends when its input closes.
+            command.args(["--no-mcp", "--exit-with-parent"]);
+        }
+        command.args(["--thinking", &self.thinking, "--system-prompt", &self.instructions]);
+        if let Some(model) = &self.model {
+            command.args(["--model", model]);
+        }
+        // Away from any project, whose settings would otherwise apply.
+        command.current_dir(std::env::temp_dir());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
+        command
+    }
+}
+
+/// A tool the assistant can call. The canvas carries it out.
+pub struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub parameters: Value,
+}
+
+/// What the assistant does. A block is one piece of text or one call within its answer.
+#[derive(Debug, PartialEq)]
+pub enum Event {
+    Say {
+        block: String,
+        delta: String,
+    },
+    /// A piece of text is complete. This is all of it, whatever the pieces were.
+    Said {
+        block: String,
+        text: String,
+    },
+    CallBegins {
+        block: String,
+        call: String,
+        tool: String,
+    },
+    CallGrows {
+        block: String,
+        delta: String,
+    },
+    /// A complete call, which waits for an answer.
+    Call {
+        id: String,
+        /// The name the assistant gave it when it began to write it.
+        call: String,
+        tool: String,
+        arguments: Value,
+    },
+    /// Words of the person have reached the assistant. If it was busy, that takes until its next message.
+    Heard,
+    /// The assistant finished with a prompt.
+    Answered {
+        problem: Option<String>,
+    },
+}
+
+pub struct NeoPi {
+    output: Lines<Pin<Box<dyn AsyncBufRead + Send>>>,
+    input: mpsc::UnboundedSender<String>,
+    /// Writes what is put in there. It ends when this is dropped, even if nobody reads any more, and by itself only when
+    /// it can write no more.
+    writer: JoinSet<()>,
+    prompts: u64,
+    /// The prompts that are not answered yet.
+    open: Vec<String>,
+    /// Ends the process when dropped.
+    _child: Option<Child>,
+}
+
+impl NeoPi {
+    pub fn launch(launch: &Launch) -> anyhow::Result<Self> {
+        let mut child = launch.command().spawn().with_context(|| format!("starting {}", launch.program.display()))?;
+        let output = child.stdout.take().context("no output")?;
+        let input = child.stdin.take().context("no input")?;
+        Ok(Self { _child: Some(child), ..Self::over(BufReader::new(output), input) })
+    }
+
+    pub fn over(output: impl AsyncBufRead + Send + 'static, input: impl AsyncWrite + Send + 'static) -> Self {
+        let output: Pin<Box<dyn AsyncBufRead + Send>> = Box::pin(output);
+        let (lines, mut waiting) = mpsc::unbounded_channel::<String>();
+        let mut writer = JoinSet::new();
+        writer.spawn(async move {
+            let mut input = pin!(input);
+            while let Some(line) = waiting.recv().await {
+                if input.write_all(line.as_bytes()).await.is_err() || input.flush().await.is_err() {
+                    return;
+                }
+            }
+        });
+        Self { output: output.lines(), input: lines, writer, prompts: 0, open: vec![], _child: None }
+    }
+
+    /// Waits until the assistant is ready, then hands it the tools.
+    pub async fn greet(&mut self, tools: &[Tool]) -> anyhow::Result<()> {
+        while self.read().await?["type"] != "ready" {}
+        let tools: Vec<_> = tools
+            .iter()
+            .map(|t| {
+                // `essential` keeps a tool in every request; others may have to be discovered first.
+                json!({"name": t.name, "label": t.name, "description": t.description, "parameters": t.parameters, "loadMode": "essential"})
+            })
+            .collect();
+        self.request(json!({"id": "tools", "type": "set_host_tools", "tools": tools})).await?;
+        let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_start", "message_update"], "messageUpdates": "delta"});
+        self.request(events).await
+    }
+
+    /// Sends a command and waits for its response. Only for the time before the first prompt.
+    async fn request(&mut self, command: Value) -> anyhow::Result<()> {
+        self.write(&command)?;
+        loop {
+            let frame = self.read().await?;
+            if frame["type"] == "response" && frame["id"] == command["id"] {
+                if frame["success"] == true {
+                    return Ok(());
+                }
+                bail!("{} was refused: {}", command["type"], frame["error"]);
+            }
+        }
+    }
+
+    pub fn prompt(&mut self, message: String) -> anyhow::Result<()> {
+        self.prompts += 1;
+        // If the assistant is busy, the words reach it at the next opportunity instead of after everything else.
+        let id = format!("prompt-{}", self.prompts);
+        self.open.push(id.clone());
+        self.write(&json!({"id": id, "type": "prompt", "message": message, "streamingBehavior": "steer"}))
+    }
+
+    /// Ends the answer, together with words that still wait for their turn. A plain `abort` would go on with those.
+    pub fn stop(&mut self) -> anyhow::Result<()> {
+        self.write(&json!({"type": "abort_and_restore_queue"}))
+    }
+
+    pub fn answer(&mut self, call: String, result: Result<String, String>) -> anyhow::Result<()> {
+        let is_error = result.is_err();
+        let text = result.unwrap_or_else(|error| error);
+        let content = json!({"content": [{"type": "text", "text": text}]});
+        self.write(&json!({"type": "host_tool_result", "id": call, "result": content, "isError": is_error}))
+    }
+
+    /// The next thing the assistant does, or `None` once it is gone.
+    pub async fn next(&mut self) -> Option<Event> {
+        loop {
+            // Dropped halfway by `select!`, this loses nothing: the reader keeps an unfinished line.
+            let frame = self.read().await.ok()?;
+            if let Some(problem) = outcome(&frame) {
+                // One that fails early can be reported in both ways, and counts once.
+                if let Some(i) = self.open.iter().position(|id| frame["id"] == **id) {
+                    self.open.remove(i);
+                    return Some(Event::Answered { problem });
+                }
+            } else if let Some(event) = understand(&frame) {
+                return Some(event);
+            }
+        }
+    }
+
+    async fn read(&mut self) -> anyhow::Result<Value> {
+        loop {
+            let line = tokio::select! {
+                biased;
+                line = self.output.next_line() => line?.ok_or_else(|| anyhow!("it ended"))?,
+                // Without this, words would be waiting for an answer that never comes.
+                Some(_) = self.writer.join_next() => bail!("it takes no more input"),
+            };
+            // Anything that is not JSON is stray output of some library.
+            if let Ok(frame) = serde_json::from_str(&line) {
+                return Ok(frame);
+            }
+        }
+    }
+
+    /// Never waits, because an assistant that is slow to read must not keep the person from stopping it.
+    fn write(&self, command: &Value) -> anyhow::Result<()> {
+        self.input.send(format!("{command}\n")).map_err(|_| anyhow!("it takes no more input"))
+    }
+}
+
+/// Whether this ends a prompt, and with what problem. Usually a `prompt_result` does, but one that is not even accepted
+/// only gets a response.
+fn outcome(frame: &Value) -> Option<Option<String>> {
+    let (failed, message) = match frame["type"].as_str()? {
+        "prompt_result" => (frame["status"] == "error", &frame["error"]["message"]),
+        "response" if frame["success"] == false => (true, &frame["error"]),
+        "response" if frame["data"]["agentInvoked"] == false => (false, &Value::Null),
+        _ => return None,
+    };
+    Some(failed.then(|| message.as_str().unwrap_or("The assistant failed.").to_owned()))
+}
+
+fn understand(frame: &Value) -> Option<Event> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    match frame["type"].as_str()? {
+        "message_start" => (frame["message"]["role"] == "user").then_some(Event::Heard),
+        "message_update" => {
+            let update = &frame["assistantMessageEvent"];
+            let block = format!("{}:{}", text(&frame["messageId"]), update["contentIndex"]);
+            Some(match update["type"].as_str()? {
+                "text_delta" => Event::Say { block, delta: text(&update["delta"]) },
+                "text_end" => Event::Said { block, text: text(&update["content"]) },
+                "toolcall_start" => {
+                    let call = &update["block"];
+                    Event::CallBegins { block, call: text(&call["id"]), tool: text(&call["name"]) }
+                }
+                "toolcall_delta" => Event::CallGrows { block, delta: text(&update["delta"]) },
+                _ => return None,
+            })
+        }
+        "host_tool_call" => {
+            let arguments = frame["arguments"].clone();
+            let [id, call, tool] = ["id", "toolCallId", "toolName"].map(|field| text(&frame[field]));
+            Some(Event::Call { id, call, tool, arguments })
+        }
+        _ => None,
+    }
+}

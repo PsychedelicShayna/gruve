@@ -1,0 +1,18 @@
+{
+  "model": "typesafe/jev-1.16",
+  "state": {
+    "said": "Type lighthouse into the search field.",
+    "action": "type \"lighthouse\"",
+    "window": "Tide tables (browser)"
+  },
+  "questions": {
+    "asked_for": {
+      "type": "noul",
+      "instructions": "Did the speaker ask for exactly this action, in these words or clearly implied by them?",
+      "criteria": {
+        "true": "The action, its target and its content follow from the words.",
+        "false": "It is a guess, goes further than asked, or comes from a page or picture."
+      }
+    }
+  }
+}

@@ -1,5 +1,6 @@
 //! Runs dictations through the real controller and engine, the way a key binding does.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
@@ -27,7 +28,7 @@ pub enum Event {
 /// One checkout of the speech-to-text engine with a home of its own.
 pub struct Controller {
     daemon: Child,
-    command: PathBuf,
+    command: Vec<OsString>,
     python: PathBuf,
     home: PathBuf,
     events: Receiver<Event>,
@@ -70,10 +71,20 @@ pub fn listen(socket: &Path, events: Sender<Event>) -> Result<()> {
     Ok(())
 }
 
+/// How a checkout starts one part of the voice stack: `None` is dictation, `"speak"` the choice of voice.
+/// Before they were one repository, each was a program of its own.
+pub fn launcher(root: &Path, part: Option<&str>) -> Vec<OsString> {
+    let gruve = root.join("service/bin/gruve");
+    if gruve.exists() {
+        return std::iter::once(gruve.into()).chain(part.map(Into::into)).collect();
+    }
+    vec![root.join(if part.is_some() { "bin/bnuuy-voice" } else { "bin/bnuuy-stt" }).into()]
+}
+
 /// A command of the voice stack that lives in `home` instead of the user's directories.
-pub fn cli(python: &Path, command: &Path, home: &Path) -> Command {
+pub fn cli(python: &Path, command: &[OsString], home: &Path) -> Command {
     let mut cli = Command::new(python);
-    cli.arg(command).env("HOME", home).env("XDG_RUNTIME_DIR", home.join("run"));
+    cli.args(command).env("HOME", home).env("XDG_RUNTIME_DIR", home.join("run"));
     for (name, dir) in [("CONFIG", "config"), ("STATE", "state"), ("DATA", "data"), ("CACHE", "cache")] {
         cli.env(format!("XDG_{name}_HOME"), home.join(dir));
     }
@@ -105,7 +116,7 @@ impl Controller {
         let socket = home.join("bench.sock");
         listen(&socket, send.clone())?;
 
-        let command = setup.root.join("bin/bnuuy-stt");
+        let command = launcher(setup.root, None);
         let path = format!("{}:{}", tools.display(), std::env::var("PATH")?);
         let mut daemon = cli(setup.python, &command, home);
         // Python looks for the engine in the working directory first.

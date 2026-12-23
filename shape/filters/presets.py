@@ -1,0 +1,62 @@
+"""The filters on disk and which of them is active.
+
+<root>/presets/<name>  a filter, see stages.py
+<root>/active-preset   symlink to a filter folder or to one executable.
+                       Absent: the raw transcript is used.
+"""
+import os
+import shutil
+from pathlib import Path
+
+from .stages import check_alias, preset_stages
+from ...core import files
+from ...core.files import executable
+
+EXAMPLES = Path(__file__).resolve().parent / 'examples'
+
+
+class Presets:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.presets = self.root / 'presets'
+        self.active_preset = self.root / 'active-preset'
+
+    def ensure_presets(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        if not self.presets.exists():
+            # Examples are seeded once; deleting them later is respected.
+            shutil.copytree(EXAMPLES / 'presets', self.presets)
+
+    def preset_names(self):
+        if not self.presets.is_dir():
+            return []
+        return sorted(p.name for p in self.presets.iterdir() if not p.name.startswith('.') and (p.is_dir() or executable(p)))
+
+    def preset(self):
+        """Display name of the active preset, or None for raw."""
+        if not os.path.lexists(self.active_preset):
+            return None
+        target = Path(os.path.realpath(self.active_preset))
+        return target.name if target.parent == self.presets.resolve() or not self.active_preset.is_symlink() else str(target)
+
+    def stages(self):
+        if not os.path.lexists(self.active_preset):
+            return ()
+        target = self.active_preset.resolve()
+        if self.active_preset.is_symlink():
+            direct = Path(os.path.abspath(self.active_preset.parent / self.active_preset.readlink()))
+            if direct.is_symlink() or direct.parent.is_symlink():
+                # Do not silently bypass a single-file sidecar through an alias.
+                from . import chain
+                if chain.has_manifest(direct) or chain.has_manifest(target):
+                    raise ValueError('Cannot chain a symlinked preset')
+                check_alias(direct, target)
+        return preset_stages(target)
+
+    def select_preset(self, name):
+        if name in (None, '', 'none'):
+            self.active_preset.unlink(missing_ok=True)
+            return
+        path = self.presets / name
+        preset_stages(path)
+        files.point(self.active_preset, path)

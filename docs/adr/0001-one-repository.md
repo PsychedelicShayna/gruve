@@ -1,5 +1,7 @@
 # One repository for the whole voice stack
 
+> The layout below was replaced by [0002](0002-folders-by-function.md) before all parts had been imported. The rest still holds.
+
 Every component of GRUVE lives in this repository. The older voice projects are imported and developed here from then on. This replaces the submodules GRUVE started with.
 
 ## Why
@@ -31,7 +33,7 @@ Platform code follows its platform: the Android app is Kotlin.
 | `engines/tts` | text to speech | `bnuuy-tts` |
 | `engines/dispatch` | chooses which voice speaks | `bnuuy-voice` |
 | `apps/portal` | phone microphone and input: daemon and Android app | `voiceportald` |
-| `apps/eva-ears` | wake word and conversation listening | `eva-ears` |
+| `apps/listener` | listening all the time, without a wake word | an older listener |
 | `apps/whiteboard` | the original whiteboard, kept as reference | `voice-whiteboard` |
 | `apps/canvas` | the new viewport, written from scratch | new |
 
@@ -40,4 +42,4 @@ Platform code follows its platform: the Android app is Kotlin.
 - The `bnuuy-stt` and `bnuuy-tts` submodules stay until the pull request that imports each one removes it.
 - Everything imported becomes public. Credentials, personal details, real addresses, voice recordings and transcripts must be removed before the import is committed, because deleting them later leaves them in the history.
 - Installed launchers and services still run from the old locations. Importing a component does not move them; switching is a separate step for each one.
-- `gruve-block` still depends on a private crate, `bnuuy-rustblocks`, so this repository cannot yet be built from a public clone alone.
+- `gruve-block` depended on a private crate at first, so this repository could not be built from a public clone alone. That crate is now the public library [bunny-i3blocks](https://github.com/PsychedelicShayna/bunny-i3blocks).

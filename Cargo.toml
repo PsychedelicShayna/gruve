@@ -1,4 +1,4 @@
 [workspace]
 resolver = "2"
-members = ["crates/gruve-block"]
-exclude = ["bnuuy-tts", "bnuuy-stt"]
+members = ["apps/bar"]
+exclude = ["hear/listener", "speak/phonon", "transcribe/local/asr", "transcribe/local/parakeet"]

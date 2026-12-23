@@ -1,0 +1,13 @@
+[package]
+name = "gruve-parakeet"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+# Not used directly: `pkg-config` makes parakeet-rs link the system's ONNX Runtime.
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "api-24", "pkg-config"] }
+parakeet-rs = { version = "=0.3.6", default-features = false, features = ["cpu"] }
+serde = { version = "=1.0.228", features = ["derive"] }

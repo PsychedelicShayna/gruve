@@ -1,0 +1,26 @@
+[daemon]
+# binary = "/path/to/gruve-listen"  # otherwise the installed one
+# config = "{data}/listener.toml"  # otherwise that file if it exists
+source = "mic"
+socket = "{data}/listener.sock"
+format = "jsonl"
+pid_file = "{data}/listener.pid"
+route_pid_file = "{data}/route.pid"
+state_file = "{data}/listen-state.toml"
+log_file = "{data}/listen.log"
+route_log_file = "{data}/route.log"
+startup_timeout = 8.0
+
+[sounds]
+# Played when listening starts and stops. No sounds are included: put your own files here, or
+# point these at any file the player can open. A file that does not exist means no sound.
+enabled = true
+start = "{data}/sounds/start_record.mp3"
+stop = "{data}/sounds/stop_record.mp3"
+player = "mpv"
+player_args = [
+  "--no-terminal",
+  "--really-quiet",
+  "--audio-display=no",
+  "--force-window=no",
+]

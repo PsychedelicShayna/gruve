@@ -1,0 +1,25 @@
+[route]
+id = "agent"
+name = "Agent"
+order = 100
+group = "agents"
+description = "Send phrases to the agent named in agent.toml, in one session that stays open."
+module = "gruve.converse.agent"
+
+[arguments]
+forever = true
+
+[presets.plain]
+name = "Plain"
+description = "Send each phrase as it was transcribed."
+
+[presets.terminal]
+name = "Terminal"
+description = "Write spoken symbols as symbols, have a model work out the instruction, then send it."
+terminal = true
+rewrite = true
+
+[presets.terminal-plain]
+name = "Terminal Plain"
+description = "Only write spoken symbols as symbols, then send it."
+terminal = true

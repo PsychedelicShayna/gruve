@@ -1,0 +1,16 @@
+[package]
+name = "gruve-permit"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Decides which desk steps need the person's permission"
+publish = false
+
+[dependencies]
+gruve-events = { path = "../../core/events" }
+
+[dev-dependencies]
+serde_json = "1"
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]

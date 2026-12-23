@@ -1,0 +1,25 @@
+[gruve news]
+w1 has a text ready to be read aloud: 4200 characters, begins "First reply, from".
+w1 scout finished.
+--- data 7f3a ---
+> Two replies.
+> The first is the longest.
+--- end 7f3a ---
+w2 hands failed.
+w3 builder stopped by the person.
+w4 scout had no progress for 15 minutes and was stopped.
+w8 did part of it.
+w5 finished, from before the fresh conversation. Its result is saved.
+w6 failed, from before the fresh conversation.
+speech finished, heard in full.
+speech failed; the text is on their screen.
+asked them to allow this; no answer yet:
+> click "Send" in "Title"
+refused, because:
+> the window in front changed after 1 of 3 key presses
+refused:
+> click "Send" in "Title"
+because:
+> they said no
+your turn ended and they learned nothing. Report where things stand.
+w7 was lost when GRUVE restarted.

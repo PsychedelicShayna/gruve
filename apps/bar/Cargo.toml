@@ -1,0 +1,15 @@
+[package]
+name = "gruve-bar"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+
+[[bin]]
+name = "gruve-bar"
+path = "src/main.rs"
+
+[dependencies]
+bnuuy-rustblocks = { git = "https://github.com/PsychedelicShayna/bunny-i3blocks", rev = "1dc09324a0775d218d1e7d7556b77a54ffe0aeb0", default-features = false }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+libc = "0.2"

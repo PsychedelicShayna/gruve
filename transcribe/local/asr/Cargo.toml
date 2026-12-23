@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "gruve-asr"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+publish = false
+
+[[bin]]
+name = "gruve-asr"
+path = "src/main.rs"
+
+[dependencies]
+hound = "3.5"
+serde_json = "1"
+sherpa-onnx = "=2.0.4"
+whisper-rs = "=0.16.0"

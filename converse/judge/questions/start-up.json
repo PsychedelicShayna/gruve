@@ -1,0 +1,10 @@
+{
+  "coin": {
+    "type": "noul",
+    "instructions": "A fair coin was thrown and nobody has looked yet. Did it land on heads?",
+    "criteria": {
+      "true": "Heads.",
+      "false": "Tails."
+    }
+  }
+}
