@@ -27,7 +27,7 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(10);
 
 struct Quit;
 
-/// When the speaker was lost or closed, in nanoseconds of the monotonic clock.
+/// When the loss or the closing of the speaker was noticed, in nanoseconds of the monotonic clock.
 #[derive(Clone)]
 struct OpenUntil(Arc<AtomicU64>);
 
@@ -306,6 +306,7 @@ mod tests {
 
         let open_until = OpenUntil::further_notice();
         open_until.close(lost_at);
+        open_until.close(lost_at + Duration::from_millis(2));
         report_played(receiver, &listeners, &open_until);
 
         let heard: Vec<Cue> = heard.try_iter().map(|played| played.cue).collect();
