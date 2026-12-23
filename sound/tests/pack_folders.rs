@@ -68,6 +68,7 @@ fn a_broken_cue_keeps_its_old_sound_and_is_mentioned_once() {
         "voice = \"glass\"\nnotes = \"D6:4294967295 D6:70\"\npeak_dbtp = -25",
         "voice = \"glass\"\nnotes = \"D6:70\"\npeak_dbtp = 3",
         "voice = \"glass\"\nnotes = \"D6:70\"\npeak_dbtp = nan",
+        "voice = \"glass\"\nnotes = \"D6:70\"\npeak_dbtp = -1000",
         "voice = \"glass\"\nnotes = \"D6:70\"",
         "voice = \"trombone\"\nnotes = \"D6:70\"\npeak_dbtp = -25",
         "voice = \"glass\"\nnotes = \"D6:70\"\npeak_dbtp = -25\nvolume = 11",
@@ -88,6 +89,7 @@ fn a_broken_cue_keeps_its_old_sound_and_is_mentioned_once() {
             "{entry}: {:?}",
             pack.complaints()
         );
+        assert_eq!(pack.complaints()[0].lines().count(), 1, "{entry}");
         assert!(
             pack.complaints()[0].contains("engine.sent"),
             "{:?}",
@@ -133,14 +135,11 @@ fn a_pack_can_extend_another_folder() {
         format!("[cue.\"{name}\"]\nvoice = \"glass\"\nnotes = \"D6:{ms}\"\npeak_dbtp = -25\n")
     };
     let below = format!(
-        "{HEADER}{}{}",
+        "{HEADER}extends = \"default\"\n{}{}",
         cue("engine.sent", 100),
         cue("engine.kept", 100)
     );
-    write_pack(
-        &packs.path().join("below"),
-        &below.replace("\n[", "\nextends = \"default\"\n["),
-    );
+    write_pack(&packs.path().join("below"), &below);
     let above = format!(
         "{HEADER}extends = \"../below\"\n{}",
         cue("engine.sent", 200)
@@ -148,6 +147,7 @@ fn a_pack_can_extend_another_folder() {
     write_pack(&packs.path().join("above"), &above);
 
     let pack = Pack::load(&packs.path().join("above")).unwrap();
+    assert_eq!(pack.complaints(), [] as [&str; 0]);
     assert_eq!(pack.sound(Cue::Sent).len(), 9600);
     assert_eq!(pack.sound(Cue::Kept).len(), 4800);
     assert_eq!(pack.sound(Cue::Closed), Pack::built_in().sound(Cue::Closed));

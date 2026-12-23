@@ -4,6 +4,7 @@
 //! missing or broken comes from the pack it extends, and in the end from the built-in one.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,7 +19,8 @@ use crate::score::{Part, parse_score};
 use crate::voice::{Voice, render_score};
 
 const BUILT_IN: &str = include_str!("../packs/default/pack.toml");
-const LOUDEST_PEAK_DBTP: f64 = -2.0;
+/// Below this range, a sound could not be heard and nobody would notice an error.
+const PEAK_RANGE_DBTP: RangeInclusive<f64> = -60.0..=-2.0;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,8 +124,10 @@ impl Pack {
     }
 
     fn complain(&mut self, pack_name: &str, what: String) {
+        // Errors of the TOML reader span several lines.
+        let one_line = what.split_whitespace().collect::<Vec<_>>().join(" ");
         self.complaints
-            .push(format!("sound pack {pack_name:?}: {what}"));
+            .push(format!("sound pack {pack_name:?}: {one_line}"));
     }
 }
 
@@ -154,8 +158,8 @@ fn render_notes(cue: Cue, voice: Voice, notes: &str, peak_dbtp: f64) -> Result<V
         "longer than {longest} s"
     );
     ensure!(
-        peak_dbtp.is_finite() && peak_dbtp <= LOUDEST_PEAK_DBTP,
-        "peak_dbtp must be {LOUDEST_PEAK_DBTP} or lower"
+        PEAK_RANGE_DBTP.contains(&peak_dbtp),
+        "peak_dbtp must be between -60 and -2"
     );
 
     let mut samples = render_score(voice, &score);
@@ -217,12 +221,8 @@ fn render_file(cue: Cue, file: &str, trim_db: f64, root: &Path) -> Result<Vec<f3
 
     let peak = true_peak(&samples);
     ensure!(
-        peak.is_finite(),
-        "{file} is silent; use silent = true if that is intended"
-    );
-    ensure!(
-        peak <= LOUDEST_PEAK_DBTP,
-        "{file} peaks at {peak:.1} dBTP; lower trim_db until it is {LOUDEST_PEAK_DBTP} or less"
+        PEAK_RANGE_DBTP.contains(&peak),
+        "{file} peaks at {peak:.1} dBTP; choose trim_db so that it is between -60 and -2"
     );
     Ok(samples)
 }
