@@ -226,6 +226,13 @@ signal.pause()
 '''
 
 
+def alive(pid):
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0] != 'Z'
+    except FileNotFoundError:
+        return False
+
+
 class SessionTests(unittest.TestCase):
     def test_the_chosen_route_gets_what_is_said(self):
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), \
@@ -268,6 +275,18 @@ class SessionTests(unittest.TestCase):
             with patch('subprocess.Popen', track), self.assertRaises(FileNotFoundError):
                 session.main(['--start'])
             self.assertEqual([process.returncode is not None for process in started], [True])
+
+    def test_ending_a_route_ends_what_it_has_started(self):
+        script = 'import subprocess, sys; print(subprocess.Popen(["sleep", "60"]).pid, flush=True); sys.stdin.read()'
+        with subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                              start_new_session=True) as route:
+            helper = int(route.stdout.readline())
+            session.stop_child(route, group=True)
+            self.assertIsNotNone(route.returncode)
+            deadline = time.monotonic() + 5
+            while alive(helper) and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertFalse(alive(helper))
 
 
 if __name__ == '__main__':

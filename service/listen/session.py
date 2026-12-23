@@ -180,15 +180,25 @@ def stop_process(pid: int, *, timeout: float = 3.0, listener: bool = False) -> b
     return False
 
 
-def stop_child(proc: subprocess.Popen[str] | None) -> None:
-    """End a program that we started ourselves."""
-    if proc is None or proc.poll() is not None:
+def stop_child(proc: subprocess.Popen[str] | None, *, group: bool = False) -> None:
+    """End a program that we started ourselves; with `group` also what it has started.
+
+    Only a program with a session of its own has a group of its own.
+    """
+    if proc is None or not group and proc.poll() is not None:
         return
-    proc.terminate()
+
+    def send(number: int) -> None:
+        try:
+            os.killpg(proc.pid, number) if group else proc.send_signal(number)
+        except ProcessLookupError:
+            pass
+
+    send(signal.SIGTERM)
     try:
         proc.wait(timeout=2)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        send(signal.SIGKILL)
         proc.wait(timeout=2)
 
 
@@ -326,8 +336,8 @@ def start(config: dict[str, Any]) -> int:
             },
         )
     except BaseException:  # Until both are written down, nothing else can find and stop them.
-        stop_child(daemon_proc)
-        stop_child(route_proc)
+        stop_child(daemon_proc, group=True)
+        stop_child(route_proc, group=True)
         raise
     play_sound(config, "start")
     print(f"started the listener pid={daemon_proc.pid} route={route.route_id}:{preset}")
