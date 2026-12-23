@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from . import controller as controller_module
 from .controller import Controller
 from .pipeline import Home
 from ..hear import stuck
@@ -835,6 +836,38 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
             for command in (self.call('shutdown', timeout=.1), first):
                 with self.assertRaisesRegex(RuntimeError, 'drain timed out'):
                     await command
+
+    async def test_every_waiting_request_is_answered_at_shutdown(self):
+        for name in 'upstream-release', 'destination-release':
+            (self.root/name).touch()
+        await self.call('start')
+        async with self.controller.lock:  # All of them wait for their turn.
+            down = [asyncio.create_task(self.call('shutdown', timeout=20)) for _ in range(2)]
+            await asyncio.sleep(.05)
+            others = [asyncio.create_task(self.call('toggle')) for _ in range(10)]
+            await asyncio.sleep(.05)
+        async with asyncio.timeout(10):
+            results = await asyncio.gather(*down, *others, return_exceptions=True)
+        self.assertEqual({result['state'] for result in results[:2]}, {'idle'}, results)
+        self.assertEqual({str(result) for result in results[2:]}, {'controller is shutting down'})
+
+    async def test_shutdown_during_a_start_keeps_to_the_deadline(self):
+        (self.root/'stuck').touch()
+        self.config['sounds'] = {'start': ['sleep', '8']}
+        engine = self.root/'listener.py'
+        engine.write_text(LISTENER_ENGINE)
+        self.config['engines']['parakeet'] = {
+            'protocol': 'process', 'connect_timeout': 3, 'argv': [sys.executable, str(engine), '{socket}', str(self.root)]}
+        await self.call('engine', name='parakeet')
+        start = asyncio.create_task(self.call('start'))
+        async with asyncio.timeout(5):
+            while not self.controller.capture_active:
+                await asyncio.sleep(.005)
+        with patch.multiple(controller_module, END_LIMIT=.2, FLUSH_LIMIT=20):
+            async with asyncio.timeout(6):
+                await self.call('shutdown', timeout=.2)
+                with self.assertRaisesRegex(RuntimeError, 'had not started at shutdown'):
+                    await start
 
     async def test_shutdown_refuses_a_command_already_waiting(self):
         self.use_action()

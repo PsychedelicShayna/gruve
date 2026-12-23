@@ -24,6 +24,8 @@ ENGINE_ERROR_STOP_TIMEOUT = 10
 # For a listener whose recorder can't be seen: it sends a cut-off phrase only as its last
 # act and then closes the connection, about 0.1 s later.
 LIVE_ACTION_WAIT = 1
+# How long an engine may take to end, and a listener that is still transcribing.
+END_LIMIT, FLUSH_LIMIT = 10, 30
 
 
 class SpeechMissing(RuntimeError):
@@ -100,6 +102,8 @@ class Controller:
         self.shutdown_deadline = None
         self.drain = None
         self.shutdown_error = None
+        self.shut_down = False
+        self.answering = set()  # Requests that have been read and wait for their answer.
         self.engine_completion = None
         self.completion_task = None
         self.completion_error = None
@@ -518,10 +522,11 @@ class Controller:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGTERM)
             try:
-                # A connected listener may still be transcribing. If shutdown's time ran out while
-                # waiting for that, this must fit into the 20 s systemd leaves.
-                flushing = session and self.speech_clients and not session.stopping
-                await asyncio.wait_for(proc.wait(), 30 if flushing else 10)
+                # A connected listener may still be transcribing. Once shutdown's time has run out,
+                # this must fit into the 20 s systemd leaves.
+                late = self.shutdown_deadline is not None and asyncio.get_running_loop().time() >= self.shutdown_deadline
+                flushing = session and self.speech_clients and not session.stopping and not late
+                await asyncio.wait_for(proc.wait(), FLUSH_LIMIT if flushing else END_LIMIT)
             except asyncio.TimeoutError:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
@@ -977,7 +982,9 @@ class Controller:
                 await self.publish(engine=name, state='idle', pipeline='idle', error=None)
             elif command == 'shutdown':
                 if self.shutdown_error:
-                    raise RuntimeError(self.shutdown_error)  # Another request has already done it.
+                    raise RuntimeError(self.shutdown_error)
+                if self.shut_down:  # Another request has already done it.
+                    return self.state.copy()
                 self.cut_off = self.capture_active  # The speaker may have been about to cancel.
                 try:
                     try:
@@ -996,12 +1003,15 @@ class Controller:
                                 await self.command('shutdown', 'stopped')
                     except TimeoutError:
                         self._abandon()
-                        self.shutdown_error = 'shutdown drain timed out; unfinished work cancelled'
-                        raise RuntimeError(self.shutdown_error) from None
+                        raise RuntimeError('shutdown drain timed out; unfinished work cancelled') from None
                     finally:
                         self.drain = None
+                except Exception as exc:
+                    self.shutdown_error = str(exc) or type(exc).__name__
+                    raise
                 finally:
                     await self.kill()
+                    self.shut_down = True
                     self.shutdown.set()
             else:
                 raise ValueError(f'unknown command: {command}')
@@ -1026,6 +1036,7 @@ class Controller:
                     writer.write(update.result())
                     await writer.drain()
             else:
+                self.answering.add(asyncio.current_task())
                 try:
                     response = {'ok': True, 'result': await self.dispatch(request)}
                 except Exception as exc:
@@ -1045,6 +1056,7 @@ class Controller:
             if subscription:
                 self.subscribers.discard(subscription)
             self.control_clients.discard(writer)
+            self.answering.discard(asyncio.current_task())
             writer.close()
             with contextlib.suppress(ConnectionError):
                 await writer.wait_closed()
@@ -1077,6 +1089,8 @@ class Controller:
         finally:
             self._abandon()
             await self.kill()
+            if self.answering:  # Each has its answer now, or is refused as soon as it is its turn.
+                await asyncio.wait(self.answering, timeout=2)
             for writer in tuple(self.control_clients):
                 writer.close()
             for server in servers:
