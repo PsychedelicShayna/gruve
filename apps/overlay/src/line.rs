@@ -467,6 +467,14 @@ impl Line {
         line
     }
 
+    /// Takes out what is still being said.
+    pub fn take_open(&mut self) -> Vec<Piece> {
+        let pieces = std::mem::take(&mut self.pieces).into_iter();
+        let (open, ended) = pieces.partition(|piece| piece.ended.is_none());
+        self.pieces = ended;
+        open
+    }
+
     pub fn append(&mut self, pieces: impl IntoIterator<Item = Piece>, now: u64) {
         for mut piece in pieces {
             for letter in &mut piece.letters {

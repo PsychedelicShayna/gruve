@@ -640,6 +640,25 @@ fn speech_that_goes_on_when_a_dictation_begins_is_seen() {
 }
 
 #[test]
+fn a_dictation_takes_over_what_an_utterance_is_still_hearing() {
+    let began = Event::UttBegan {
+        utt: UttId(1),
+        began: Began::Key,
+        from: 1000 * 16,
+    };
+    let mut lines = piece(1, 1000, 2000);
+    lines.push(event(1100, began));
+    lines.push(event(1500, Event::Dictation { active: true }));
+    lines.push(event(4250, text(1, 1, "good morning")));
+    let mut player = play(lines);
+
+    player.advance_to(2500);
+    assert!(player.frame().glyphs.iter().any(is_unknown));
+    player.advance_to(5500);
+    assert_eq!(text_of(&player.frame()), "good morning");
+}
+
+#[test]
 fn the_newest_rows_stay_in_view() {
     let mut player = Player::open("three-rows");
     let mut seen = String::new();

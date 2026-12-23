@@ -355,7 +355,10 @@ impl View {
 
         self.dictating = active;
         if active {
-            // Only a piece that still goes on belongs to the dictation.
+            // Only a piece that still goes on belongs to the dictation, also when an utterance
+            // has taken it already.
+            let open = self.line.take_open();
+            self.unclaimed.append(open, now);
             self.begin_line(u64::MAX, now);
             self.utt = None;
             self.stage = None;
