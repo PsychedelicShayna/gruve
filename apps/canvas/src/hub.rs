@@ -122,7 +122,8 @@ impl Hub {
         let mut state = self.state();
         let state = &mut *state;
         let (from, to) = if back { (&mut state.past, &mut state.future) } else { (&mut state.future, &mut state.past) };
-        let Some(stage) = from.pop() else { return false };
+        let Some(mut stage) = from.pop() else { return false };
+        stage.keep_numbers(&state.stage);
         to.push(std::mem::replace(&mut state.stage, stage));
         state.dragging = false;
         self.publish(state);
@@ -192,6 +193,14 @@ mod tests {
         assert!(hub.step(true));
         assert!(!hub.step(true));
         assert!(hub.stage().surfaces.is_empty());
+    }
+
+    #[test]
+    fn undo_does_not_free_a_number_for_something_else() {
+        let hub = hub();
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        hub.step(true);
+        assert_eq!(hub.edit(&[json!({"kind": "note", "id": "c", "text": "c"})]).unwrap(), "Done. New: #3 c.");
     }
 
     #[test]

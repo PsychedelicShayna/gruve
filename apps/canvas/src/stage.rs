@@ -124,16 +124,19 @@ impl Surface {
     fn remove(&mut self, id: &str) {
         let mut gone = vec![id.to_owned()];
         while let Some(id) = gone.pop() {
+            // References from the same batch may still use the number.
+            let number = self.thing(&id).map(|t| format!("#{}", t.n)).unwrap_or_default();
+            let named = |name: &str| name == id || name == number;
             self.things.retain(|t| t.id != id);
             let kinds = self.module().kinds();
             for thing in &mut self.things {
                 let Some(kind) = kinds.iter().find(|k| k.name == thing.kind) else { continue };
                 for field in kind.fields.iter().filter(|f| matches!(f.kind, Type::Refs)) {
                     if let Some(Value::Array(items)) = thing.props.get_mut(field.name) {
-                        items.retain(|item| item.as_str() != Some(&id));
+                        items.retain(|item| !item.as_str().is_some_and(named));
                     }
                 }
-                if thing.anchors(kind).contains(&id.as_str()) && !gone.contains(&thing.id) {
+                if thing.anchors(kind).into_iter().any(named) && !gone.contains(&thing.id) {
                     gone.push(thing.id.clone());
                 }
             }
@@ -210,6 +213,13 @@ impl Stage {
         self.shown.first().and_then(|id| self.surface(id))
     }
 
+    /// Never gives out a number again that `other`, an earlier or later state of this stage, has already used.
+    pub fn keep_numbers(&mut self, other: &Stage) {
+        for surface in &mut self.surfaces {
+            surface.next_n = surface.next_n.max(other.surface(&surface.id).map_or(0, |s| s.next_n));
+        }
+    }
+
     /// Applies all edits, or explains which one is wrong and changes nothing.
     pub fn apply(&self, edits: &[Value]) -> Result<Applied, String> {
         let mut stage = self.clone();
@@ -226,7 +236,8 @@ impl Stage {
             let settled = surface.link_up().and_then(|()| surface.module().settle(surface));
             settled.map_err(|e| format!("{}. Nothing was changed.", capitalized(&e)))?;
             let before = self.surface(&id);
-            let new = surface.things.iter().filter(|t| before.is_none_or(|s| s.thing(&t.id).is_none()));
+            let new =
+                surface.things.iter().filter(|t| before.and_then(|s| s.thing(&t.id)).is_none_or(|old| old.n != t.n));
             added.extend(new.map(|t| (surface.id.clone(), t.n, t.id.clone())));
         }
         Ok(Applied { stage, added })
@@ -501,6 +512,18 @@ pub mod tests {
         let a = applied.stage.current().unwrap().thing("a").unwrap().clone();
         assert_eq!((a.n, a.kind.as_str()), (2, "note"));
         assert_eq!(a.pos, board().current().unwrap().thing("a").unwrap().pos);
+    }
+
+    #[test]
+    fn a_thing_that_is_added_again_is_reported_with_its_new_number() {
+        let edits = [json!({"op": "remove", "id": "a"}), json!({"kind": "card", "id": "a", "title": "Again"})];
+        assert_eq!(board().apply(&edits).unwrap().added, [("plan".to_owned(), 5, "a".to_owned())]);
+    }
+
+    #[test]
+    fn removing_takes_references_by_number_from_the_same_batch() {
+        let edits = [json!({"kind": "link", "from": "#2", "to": "b"}), json!({"op": "remove", "id": "a"})];
+        assert_eq!(ids(&board().apply(&edits).unwrap().stage), ["b", "g"]);
     }
 
     #[test]
