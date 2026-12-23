@@ -111,6 +111,8 @@ fn soft_ramp(position: usize, length: usize) -> f64 {
 }
 
 fn render_tone(tone: &Tone, ms: u32) -> Vec<f64> {
+    // Anything higher would come back as a wrong, lower tone.
+    let highest_hertz = f64::from(SAMPLE_RATE) / 2.0;
     let length = sample_count(ms);
     let attack = sample_count(tone.attack_ms);
     let release = sample_count(tone.release_ms);
@@ -121,6 +123,7 @@ fn render_tone(tone: &Tone, ms: u32) -> Vec<f64> {
             let sum: f64 = tone
                 .partials
                 .iter()
+                .filter(|partial| partial.ratio * tone.hertz < highest_hertz)
                 .map(|partial| {
                     let wave = (TAU * partial.ratio * tone.hertz * time).sin();
                     partial.amplitude * wave * (-time / partial.decay).exp()

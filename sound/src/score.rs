@@ -2,9 +2,6 @@
 
 use anyhow::{Context, Result, bail, ensure};
 
-/// Shorter notes would be a click.
-const SHORTEST_NOTE_MS: u32 = 30;
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Part {
     Note { hertz: f64, ms: u32 },
@@ -56,10 +53,7 @@ fn parse_part(word: &str) -> Result<Part> {
 
     let (name, ms) = word.split_once(':').context("a note looks like D6:70")?;
     let ms = ms.parse().context("a note looks like D6:70")?;
-    ensure!(
-        ms >= SHORTEST_NOTE_MS,
-        "a note lasts at least {SHORTEST_NOTE_MS} ms"
-    );
+    ensure!(ms > 0, "a note needs a length");
 
     if name == "buzz" {
         return Ok(Part::Buzz { ms });
@@ -118,7 +112,7 @@ mod tests {
     #[test]
     fn refuses_what_it_cannot_play() {
         for notes in [
-            "", ".40", "D6", "D6:", "H4:100", "D9:100", "é4:100", "D6:5", "D6:-70", "buzz",
+            "", ".40", "D6", "D6:", "H4:100", "D9:100", "é4:100", "D6:0", "D6:-70", "buzz",
         ] {
             assert!(parse_score(notes).is_err(), "{notes:?}");
         }
