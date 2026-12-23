@@ -68,9 +68,19 @@ pub const VOICE_RATE: usize = 24_000;
 /// Length of the sound. A guess at a normal reading speed.
 pub const VOICE_CHARACTERS_PER_SECOND: usize = 15;
 
-/// Size of the samples xAI returns for a text.
-pub fn sound_bytes(text: &str) -> usize {
-    text.chars().count() * VOICE_RATE * 2 / VOICE_CHARACTERS_PER_SECOND
+/// What the stand-in returns for a text: every letter as a run of samples with its own value, so
+/// that the player can tell which part it was given.
+pub fn sound(text: &str) -> Vec<u8> {
+    text.chars().flat_map(|c| (c as u16).to_le_bytes().repeat(VOICE_RATE / VOICE_CHARACTERS_PER_SECOND)).collect()
+}
+
+/// The text behind such samples, or nothing if they were cut or mixed up.
+pub fn heard(sound: &[u8]) -> Option<String> {
+    sound.chunks(VOICE_RATE / VOICE_CHARACTERS_PER_SECOND * 2).map(|letter| {
+        let whole = letter.len() == VOICE_RATE / VOICE_CHARACTERS_PER_SECOND * 2;
+        let value = u16::from_le_bytes([letter[0], *letter.get(1)?]);
+        (whole && letter.chunks(2).all(|s| s == value.to_le_bytes())).then(|| char::from_u32(value.into()))?
+    }).collect()
 }
 
 pub fn profile(provider: &str) -> &'static Profile {

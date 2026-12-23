@@ -88,7 +88,7 @@ pub fn player() -> Result<()> {
         file.read_exact(&mut [0; 44])?;
         Box::new(file)
     };
-    let (mut bytes, mut gaps, mut buffer) = (0, Duration::ZERO, vec![0; 65536]);
+    let (mut sound, mut gaps, mut buffer) = (Vec::new(), Duration::ZERO, vec![0; 65536]);
     let mut runs_out: Option<Instant> = None;
     loop {
         let got = input.read(&mut buffer)?;
@@ -102,9 +102,10 @@ pub fn player() -> Result<()> {
         let from = runs_out.map_or(now, |end| end.max(now));
         gaps += runs_out.map_or(Duration::ZERO, |end| now.saturating_duration_since(end));
         runs_out = Some(from + Duration::from_secs_f64(got as f64 / (profile::VOICE_RATE * 2) as f64));
-        bytes += got;
+        sound.extend_from_slice(&buffer[..got]);
     }
-    tell(&format!("played {bytes} {}", gaps.as_secs_f64() * 1000.0))
+    let text = profile::heard(&sound).unwrap_or_else(|| "damaged sound".into());
+    tell(&format!("played {} {text}", gaps.as_secs_f64() * 1000.0))
 }
 
 /// Stand in for `bnuuy-tts`, which knows the selected text and owns local speech.

@@ -69,8 +69,8 @@ struct Reply {
     status: u16,
     body: serde_json::Value,
     at: Instant,
-    /// Speech instead of the JSON body: this many bytes of samples.
-    sound: Option<usize>,
+    /// Speech instead of the JSON body.
+    sound: Option<Vec<u8>>,
 }
 
 impl StandIn {
@@ -146,11 +146,11 @@ impl StandIn {
                 first_byte, body_end, replied, bytes: body.len(), audio, text: speech_text(&line, &body),
             });
             let out = stream.get_mut();
-            if let Some(length) = reply.sound {
+            if let Some(sound) = reply.sound {
                 // Like xAI: the length is not declared, and the connection ends with the sound.
                 out.write_all(b"HTTP/1.1 200 Stand-in\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n")?;
                 out.write_all(&clip::endless_wav_header(profile::VOICE_RATE))?;
-                out.write_all(&vec![0; length])?;
+                out.write_all(&sound)?;
                 out.conn.send_close_notify();
                 out.flush()?;
                 break;
@@ -211,7 +211,7 @@ impl StandIn {
                 let Some(text) = speech_text(line, body) else { return refuse(served, "no text to speak") };
                 let wait = profile::VOICE_WAIT_MS + profile::VOICE_WAIT_PER_CHARACTER_MS * text.chars().count() as f64;
                 Reply { status: 200, body: json!(null), at: now + Duration::from_secs_f64(wait / 1000.0),
-                        sound: Some(profile::sound_bytes(&text)) }
+                        sound: Some(profile::sound(&text)) }
             }
             _ => refuse(served, "the stand-in does not know this request"),
         }

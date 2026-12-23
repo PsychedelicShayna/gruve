@@ -107,8 +107,8 @@ impl Dispatcher {
         }
     }
 
-    /// Press, first sound, bytes played, silence between parts.
-    fn speak(&self) -> Result<(Instant, Instant, usize, f64)> {
+    /// Press, first sound, silence between parts, the text that was played.
+    fn speak(&self) -> Result<(Instant, Instant, f64, String)> {
         let pressed = Instant::now();
         let mut toggle = command(&self.python, &self.root, &self.home);
         let mut toggle = toggle.arg("toggle").stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
@@ -117,8 +117,8 @@ impl Dispatcher {
         if !toggle.wait()?.success() {
             return Err(self.failure("the toggle command failed"));
         }
-        let (bytes, gaps) = played.split_once(' ').ok_or("the player said something else")?;
-        Ok((pressed, sound, bytes.parse()?, gaps.parse()?))
+        let (gaps, text) = played.split_once(' ').ok_or("the player said something else")?;
+        Ok((pressed, sound, gaps.parse()?, text.to_owned()))
     }
 }
 
@@ -129,14 +129,16 @@ impl Drop for Dispatcher {
     }
 }
 
-/// Whether the requests hold the text once, all of it. They may arrive in any order, and lose the
-/// spaces between them.
-fn complete(text: &str, requests: &[&str]) -> bool {
-    let squeeze = |text: &str| text.split_whitespace().collect::<String>();
-    let whole = squeeze(text);
-    let mut parts: Vec<_> = requests.iter().map(|r| squeeze(r)).collect();
-    parts.sort_by_key(|part| whole.find(part.as_str()));
-    parts.concat() == whole
+/// The requests in the order of the text, if they hold all of it once. Only white space between two
+/// of them may be missing.
+fn in_order<'a>(text: &str, mut requests: Vec<&'a str>) -> Option<Vec<&'a str>> {
+    let (mut rest, mut ordered) = (text.trim_start(), Vec::new());
+    while !rest.is_empty() {
+        let next = requests.iter().position(|r| !r.is_empty() && rest.starts_with(r))?;
+        ordered.push(requests.swap_remove(next));
+        rest = rest[ordered[ordered.len() - 1].len()..].trim_start();
+    }
+    requests.is_empty().then_some(ordered)
 }
 
 impl SpeechLane {
@@ -160,12 +162,11 @@ impl SpeechLane {
             }
             for (variant, dispatcher) in order {
                 server.begin(0.0);
-                let (pressed, sound, played, gaps_ms) = dispatcher.speak()?;
+                let (pressed, sound, gaps_ms, played) = dispatcher.speak()?;
                 let requests = server.log().requests;
                 let spoken: Vec<&str> = requests.iter().filter_map(|r| r.text.as_deref()).collect();
-                let sent: usize = spoken.iter().map(|t| profile::sound_bytes(t)).sum();
-                if !complete(&text, &spoken) || played != sent {
-                    return Err(dispatcher.failure(&format!("{}: part of the text was not spoken", self.scenario)));
+                if in_order(&text, spoken.clone()).is_none_or(|parts| parts.concat() != played) {
+                    return Err(dispatcher.failure(&format!("{}: the text was not spoken as it is written", self.scenario)));
                 }
                 samples.push(SpeechSample {
                     scenario: self.scenario.clone(), variant: variant.name.clone(), index, cold: turn == 0,
@@ -186,10 +187,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_repeated_word_does_not_make_up_for_a_missing_one() {
-        let text = "One two. Six ten.\n";
-        assert!(complete(text, &["Six ten.", "One two."]));
-        assert!(!complete(text, &["One two."]));
-        assert!(!complete(text, &["One two.", "One two."]));
+    fn only_the_whole_text_counts_as_spoken() {
+        let text = "One two. Six ten. One two.\n";
+        let parts = vec!["Six ten.", "One two.", "One two."];
+        assert_eq!(in_order(text, parts), Some(vec!["One two.", "Six ten.", "One two."]));
+        assert_eq!(in_order(text, vec!["One two.", "Six ten."]), None);
+        assert_eq!(in_order(text, vec!["One two.", "One two.", "One two."]), None);
+        assert_eq!(in_order(text, vec!["Onetwo.", "Six ten.", "One two."]), None);
+    }
+
+    #[test]
+    fn sound_tells_which_text_it_is() {
+        let [one, two] = ["One.", "Two."].map(profile::sound);
+        assert_eq!(profile::heard(&[&two[..], &one].concat()).as_deref(), Some("Two.One."));
+        assert_eq!(profile::heard(&one[..one.len() - 2]), None);
+        assert_eq!(profile::heard(&[&one[..100], &two[..], &one[100..]].concat()), None);
     }
 }
