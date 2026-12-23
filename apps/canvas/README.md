@@ -14,7 +14,7 @@ Then just type, or dictate into the page: the place for words always has the foc
 gruve-canvas --model anthropic/claude-sonnet-5-6
 ```
 
-Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*, *voice on*, *voice off*.
+Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*, *voice on*, *voice off*, *talk to me*, *hang up*.
 
 ## Voice
 
@@ -28,7 +28,17 @@ The canvas then says what the assistant writes, sentence by sentence. It sounds 
 
 **Out.** `--voice` takes any program that follows a small protocol ([`voice/`](src/voice/mod.rs)): it reads a sentence per line and answers with samples, and never plays anything itself. The canvas runs its own copy and leaves GRUVE's running speech services alone. `phonon` stands for `bnuuy-phonon` with its model in `~/.local/share/bnuuy-tts`. A script that starts an engine has to `exec` it. Kokoro does not mark the end of a sentence in its output and needs an adapter first.
 
-**In.** The canvas does not listen to a microphone. Dictate into the page with any program: words that arrive all at once and end in a space, as GRUVE's dictation writes them, are sent after a short pause without a key press. A line burns down meanwhile, and any change or key stops it. Typed words wait for `Enter`, and so do corrections. A program that types instead of pasting cannot be told from quick fingers in a word of up to three letters, so that waits, too. A program can also send words directly, with `POST /say {"text": "…"}`.
+**In.** Unless you [talk live](#talking-live), the canvas does not listen to a microphone. Dictate into the page with any program: words that arrive all at once and end in a space, as GRUVE's dictation writes them, are sent after a short pause without a key press. A line burns down meanwhile, and any change or key stops it. Typed words wait for `Enter`, and so do corrections. A program that types instead of pasting cannot be told from quick fingers in a word of up to three letters, so that waits, too. A program can also send words directly, with `POST /say {"text": "…"}`.
+
+## Talking live
+
+Click the microphone, press `Ctrl+Space` or say *talk to me*, and you can just talk, without sending anything. A second voice, NeoPi's live voice, listens and answers right away. It hands what there is to do to the assistant and tells you what comes of it. You can interrupt it. The button is filled for as long as the microphone is open, and swells with your voice. Another click, *hang up* or *stop listening* closes the microphone.
+
+![The board fills while the live voice speaks](docs/live.png)
+
+It needs a NeoPi with `live_connect` and an account that has a live voice. That voice, and who it is, are set in NeoPi (`live.voice`, `live.persona`). What the microphone hears goes from the browser straight to the voice service that NeoPi uses, and not through the canvas. A page has to be opened as `127.0.0.1` or `localhost`, or browsers refuse the microphone. Only one page can talk at a time, and `--voice` is silent meanwhile.
+
+Clicking something and saying "this" works here, too. The words then reach the assistant without what you point at and what changed. So it is told when it looks at the canvas, or, if it tries to change something without looking, its first attempt is refused with that information.
 
 ## Design
 
