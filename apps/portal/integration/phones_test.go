@@ -232,7 +232,10 @@ func TestRetireActiveSharedInput(t *testing.T) {
 	f.cli("-retire-shared")
 	f.checkDisconnect(input, start)
 	f.control(f.input, 16, sharedInput, 2)
-	f.reopen(keep.Input)
+	replacement := f.reopen(keep.Input)
+	if st, _ := f.request(replacement, 20, keep.Input, nil); st != 0 {
+		t.Fatalf("replacement heartbeat: %d", st)
+	}
 }
 
 // The injector exits after mouse-up. Only a briefly busy session is expected
@@ -262,8 +265,13 @@ func (f *fixture) checkDisconnect(input net.Conn, start time.Time) {
 	if n, err := input.Read(make([]byte, 1)); n != 0 || err == nil || os.IsTimeout(err) {
 		t.Fatal("idle input connection was not revoked")
 	}
-	t.Logf("command through input disconnect: %v", time.Since(start))
-	// Bound the wait well below the receiver's ordinary two-second sender lease.
+	// Include the CLI itself. A slow command must not let a normal
+	// three-second input idle timeout masquerade as live revocation.
+	elapsed := time.Since(start)
+	if elapsed >= 2*time.Second {
+		t.Fatalf("controller disconnect took %v", elapsed)
+	}
+	t.Logf("command through input disconnect: %v", elapsed)
 	for end := time.Now().Add(500 * time.Millisecond); ; time.Sleep(5 * time.Millisecond) {
 		events, readErr := os.ReadFile(filepath.Join(filepath.Dir(f.config), "input"))
 		if bytes.Contains(events, []byte("mouseup 1")) {
