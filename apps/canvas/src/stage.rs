@@ -77,7 +77,7 @@ impl Surface {
     }
 
     /// The id behind an id or a call number.
-    fn resolve(&self, name: &str) -> Result<String, String> {
+    pub fn resolve(&self, name: &str) -> Result<String, String> {
         let found = match name.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) {
             Some(n) => self.things.iter().find(|t| t.n == n),
             None => self.thing(name),
@@ -337,16 +337,21 @@ impl Stage {
                         &edit,
                         &mut surface.things[thing].props,
                     )?;
+                    surface.module().edited(surface, &id, &edit);
                 }
             }
             "remove" => {
                 let ids = take_ids(&mut edit, "id")?;
                 no_more(&op, &edit)?;
                 let ids: Vec<_> = ids.iter().map(|id| surface.resolve(id)).collect::<Result<_, _>>()?;
+                surface.module().removing(surface);
                 ids.iter().for_each(|id| surface.remove(id));
             }
             "tidy" => {
                 no_more(&op, &edit)?;
+                if !surface.module().tidies() {
+                    return Err(format!("a {} has nothing to arrange; change its things instead", surface.module));
+                }
                 surface.things.iter_mut().for_each(|t| t.pos = None);
             }
             "close" => {

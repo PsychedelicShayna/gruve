@@ -8,7 +8,7 @@ mod chart;
 mod kanban;
 mod layered;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::scene::Scene;
 use crate::schema::{Field, Kind};
@@ -43,6 +43,17 @@ pub trait Module: Sync {
     fn settle(&self, _surface: &mut Surface) -> Result<(), String> {
         Ok(())
     }
+
+    /// Whether `tidy` means anything here. If not, everything is where it is for a reason.
+    fn tidies(&self) -> bool {
+        true
+    }
+
+    /// Called right after `put` or `set` gave a thing these fields.
+    fn edited(&self, _surface: &mut Surface, _id: &str, _given: &Map<String, Value>) {}
+
+    /// Called before things are removed, and with them what cannot exist without them.
+    fn removing(&self, _surface: &mut Surface) {}
 
     fn paint(&self, surface: &Surface) -> Scene;
 

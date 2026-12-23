@@ -19,6 +19,8 @@ pub enum Type {
     /// A point, or a place described by its neighbours.
     Place,
     Number,
+    /// How many of something.
+    Count,
     /// A list of words that are not ids. One word may stand alone.
     Texts,
     /// Numbers by label, in the order given. Given again, it changes the labels it names, and `null` removes one.
@@ -149,6 +151,9 @@ fn check(kind: Type, value: &Value) -> Result<Value, String> {
             _ => Err(format!("one of {}", names.join(", "))),
         },
         Type::Number => amount(value).ok_or_else(|| "a number between -1e15 and 1e15".into()),
+        Type::Count => amount(value)
+            .filter(|n| n.as_u64().is_some_and(|n| n < 1000))
+            .ok_or_else(|| "a whole number from 0 to 999".into()),
         Type::Texts => match value {
             Value::String(_) => Ok(json!([value])),
             Value::Array(items) if items.iter().all(Value::is_string) => Ok(value.clone()),

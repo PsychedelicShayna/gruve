@@ -3,7 +3,7 @@
 //! A task's place is its column and its order there. Both are read from where it was last put, so a rough drag, "move 4 to
 //! done" and "put 6 above 2" all end in the same tidy layout.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Gesture, Module};
 use crate::scene::{Enter, Node, Rect, Scene, Shape};
@@ -33,7 +33,7 @@ const KINDS: &[Kind] = &[
         fields: &[
             Field::new("title", Type::Text).required(),
             Field::new("color", Type::Color),
-            Field::new("limit", Type::Number).about("how many tasks it should hold at most"),
+            Field::new("limit", Type::Count).about("how many tasks it should hold at most"),
             Field::new("done", Type::Choice(&["yes", "no"])).about("its tasks are finished"),
             Field::new("at", Type::Place).about("left of or right of another column"),
         ],
@@ -78,6 +78,25 @@ impl Module for Kanban {
          {\"kind\":\"task\",\"id\":\"boxes\",\"column\":\"doing\",\"title\":\"Pack the kitchen\",\"who\":\"Sam\"}]"
     }
 
+    fn tidies(&self) -> bool {
+        false
+    }
+
+    /// The last word about a task counts: a column that is named later replaces a place beside another task.
+    fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>) {
+        if given.contains_key("column")
+            && !given.contains_key("at")
+            && let Some(thing) = surface.things.iter_mut().find(|t| t.id == id)
+        {
+            thing.props.shift_remove("at");
+        }
+    }
+
+    /// A task that was just moved beside another one is not in its old column any more, and must not go with it.
+    fn removing(&self, surface: &mut Surface) {
+        follow_neighbours(surface);
+    }
+
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
         for task in surface.things.iter().filter(|t| t.kind == "task") {
             if surface.thing(task.text("column")).is_some_and(|c| c.kind != "column") {
@@ -88,6 +107,7 @@ impl Module for Kanban {
                 ));
             }
         }
+        check_places(surface)?;
         follow_neighbours(surface);
         arrange(surface);
         surface.things.iter_mut().for_each(|t| drop(t.props.shift_remove("at")));
@@ -96,14 +116,20 @@ impl Module for Kanban {
 
     fn paint(&self, surface: &Surface) -> Scene {
         let of_kind = |kind: &'static str| surface.things.iter().filter(move |t| t.kind == kind);
+        let tasks: Vec<_> = of_kind("task").filter_map(|t| Some((t, t.pos?, measure(t)))).collect();
+        // All columns are as tall as the fullest one.
+        let bottom = tasks.iter().map(|(_, pos, size)| pos[1] + size.high / 2.0).fold(LEAST_HIGH - PAD, f32::max);
+        let columns: Vec<_> = of_kind("column")
+            .filter_map(|c| Some((c, Rect::new(c.pos?[0] - WIDTH / 2.0, 0.0, WIDTH, bottom + PAD))))
+            .collect();
+        let bounds = Rect::around(columns.iter().map(|(_, area)| *area)).unwrap_or_default();
         let mut nodes = Vec::new();
-        for column in of_kind("column") {
-            let count = of_kind("task").filter(|t| t.text("column") == column.id).count();
-            nodes.extend(area(surface, column).map(|area| paint_column(column, area, count)));
+        for (column, area) in columns {
+            let count = tasks.iter().filter(|(t, ..)| t.text("column") == column.id).count();
+            nodes.push(paint_column(column, area, count));
         }
         let finished = |t: &Thing| surface.thing(t.text("column")).is_some_and(|c| c.text("done") == "yes");
-        nodes.extend(of_kind("task").filter_map(|t| Some(paint_task(t, t.pos?, finished(t)))));
-        let bounds = Rect::around(of_kind("column").filter_map(|c| area(surface, c))).unwrap_or_default();
+        nodes.extend(tasks.into_iter().map(|(task, pos, size)| paint_task(task, pos, size, finished(task))));
         Scene { bounds, dots: false, nodes }
     }
 
@@ -124,21 +150,70 @@ fn place_of(thing: &Thing) -> Option<Place> {
     thing.props.get("at").and_then(Place::parse)
 }
 
-/// "Above 2" also means the column of 2, whatever column the task had before.
+/// The things a thing asked to be beside. They may be named by number.
+fn neighbours<'a>(surface: &'a Surface, thing: &Thing) -> Vec<&'a Thing> {
+    let names = place_of(thing).map(|place| place.neighbours().iter().map(ToString::to_string).collect::<Vec<_>>());
+    names.into_iter().flatten().filter_map(|name| surface.thing(&surface.resolve(&name).ok()?)).collect()
+}
+
+/// The column of a task. "Above 2" also means the column of 2, whatever column the task had before, and 2 may have been
+/// moved in the same way. `left` ends a chain that leads back to itself.
+fn column_of(surface: &Surface, task: &Thing, left: usize) -> String {
+    match neighbours(surface, task).first() {
+        Some(neighbour) if neighbour.kind == "column" => neighbour.id.clone(),
+        Some(neighbour) if left > 0 => column_of(surface, neighbour, left - 1),
+        _ => task.text("column").to_owned(),
+    }
+}
+
 fn follow_neighbours(surface: &mut Surface) {
-    for i in 0..surface.things.len() {
-        let thing = &surface.things[i];
-        if thing.kind != "task" {
-            continue;
-        }
-        let column = place_of(thing).and_then(|place| {
-            let neighbour = surface.thing(place.neighbours().first()?)?;
-            Some(if neighbour.kind == "column" { neighbour.id.clone() } else { neighbour.text("column").to_owned() })
-        });
-        if let Some(column) = column {
-            surface.things[i].props.insert("column".into(), json!(column));
+    let moved = |t: &&Thing| t.kind == "task" && t.props.contains_key("at");
+    let count = surface.things.len();
+    let columns: Vec<_> =
+        surface.things.iter().filter(moved).map(|t| (t.id.clone(), column_of(surface, t, count))).collect();
+    for (id, column) in columns {
+        if let Some(task) = surface.things.iter_mut().find(|t| t.id == id) {
+            task.props.insert("column".into(), json!(column));
         }
     }
+}
+
+/// Refuses places that cannot all be true.
+fn check_places(surface: &Surface) -> Result<(), String> {
+    for thing in surface.things.iter().filter(|t| t.props.contains_key("at")) {
+        let all = neighbours(surface, thing);
+        if thing.kind == "column"
+            && let Some(task) = all.iter().find(|t| t.kind != "column")
+        {
+            return Err(format!("column `{}` can only be beside a column, not beside task `{}`", thing.id, task.id));
+        }
+        // Follow every chain of requests. One that comes back asks for the impossible.
+        let (mut open, mut seen) = (all.clone(), Vec::new());
+        while let Some(next) = open.pop() {
+            if next.id == thing.id {
+                let other = all.first().map_or("", |t| &t.id);
+                return Err(format!(
+                    "`{}` is placed beside `{other}`, which is itself placed by where `{}` is; place one of them by its \
+                     column, or beside something else",
+                    thing.id, thing.id
+                ));
+            }
+            if !seen.contains(&&next.id) {
+                seen.push(&next.id);
+                open.extend(neighbours(surface, next));
+            }
+        }
+        if let [a, b] = all[..]
+            && thing.kind == "task"
+        {
+            let [one, other] = [a, b].map(|t| column_of(surface, t, surface.things.len()));
+            if one != other {
+                let (id, a, b) = (&thing.id, &a.id, &b.id);
+                return Err(format!("`{id}` cannot be between `{a}` and `{b}`, which are in different columns"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Orders columns and tasks by where they were, or were asked to be, and gives everything its exact place.
@@ -175,32 +250,30 @@ fn in_order<'a>(things: &[&'a Thing], axis: usize, pos: impl Fn(&Thing) -> Optio
         Some(Place::Point(point)) => point[axis],
         _ => pos(t).map_or(f32::MAX, |p| p[axis]),
     };
-    let beside = |t: &Thing| match place_of(t) {
-        Some(Place::Beside(id, direction)) if things.iter().any(|o| o.id == id && o.id != t.id) => {
-            Some((id, direction[axis] > 0.0 || direction[1 - axis] > 0.0))
+    // The things it should stand beside, and whether after the first of them.
+    let beside = |t: &Thing| {
+        let here = |id: &String| things.iter().any(|o| o.id == *id && o.id != t.id);
+        match place_of(t) {
+            Some(Place::Beside(id, direction)) if here(&id) => {
+                Some((vec![id], direction[axis] > 0.0 || direction[1 - axis] > 0.0))
+            }
+            Some(Place::Between(a, b)) if here(&a) && here(&b) => Some((vec![a, b], true)),
+            _ => None,
         }
-        Some(Place::Between(id, _)) if things.iter().any(|o| o.id == id && o.id != t.id) => Some((id, true)),
-        _ => None,
     };
     let (asking, mut sorted): (Vec<&Thing>, Vec<&Thing>) = things.iter().partition(|t| beside(t).is_some());
     sorted.sort_by(|a, b| key(a).total_cmp(&key(b)));
     // One request may name a thing that is itself still to be placed.
     let mut asking = asking;
     while !asking.is_empty() {
-        let ready = asking.iter().position(|t| beside(t).is_some_and(|(id, _)| sorted.iter().any(|s| s.id == id)));
+        let placed = |id: &String| sorted.iter().position(|s| s.id == *id);
+        let ready = asking.iter().position(|t| beside(t).is_some_and(|(ids, _)| ids.iter().all(|id| placed(id).is_some())));
         let thing = asking.remove(ready.unwrap_or(0));
-        let place =
-            beside(thing).and_then(|(id, after)| Some(sorted.iter().position(|s| s.id == id)? + usize::from(after)));
+        let place = beside(thing)
+            .and_then(|(ids, after)| Some(ids.iter().filter_map(placed).min()? + usize::from(after)));
         sorted.insert(place.unwrap_or(sorted.len()), thing);
     }
     sorted
-}
-
-/// The panel of a column, which is as tall as the fullest one.
-fn area(surface: &Surface, column: &Thing) -> Option<Rect> {
-    let tasks = surface.things.iter().filter(|t| t.kind == "task");
-    let bottom = tasks.filter_map(|t| Some(t.pos?[1] + measure(t).high / 2.0)).fold(LEAST_HIGH - PAD, f32::max);
-    Some(Rect::new(column.pos?[0] - WIDTH / 2.0, 0.0, WIDTH, bottom + PAD))
 }
 
 struct Measured {
@@ -264,8 +337,8 @@ fn paint_column(column: &Thing, area: Rect, count: usize) -> Node {
     }
 }
 
-fn paint_task(task: &Thing, at: [f32; 2], finished: bool) -> Node {
-    let Measured { title, body, foot, high } = measure(task);
+fn paint_task(task: &Thing, at: [f32; 2], size: Measured, finished: bool) -> Node {
+    let Measured { title, body, foot, high } = size;
     let rect = Rect::centered([0.0, 0.0], [WIDTH - 2.0 * PAD, high]);
     let color = task.text("color");
     let tinted = !matches!(color, "" | "ink");
@@ -378,6 +451,46 @@ mod tests {
         assert_eq!([order(&stage, "todo"), order(&stage, "done")], ["ca", "bd"]);
         let new = json!({"kind": "task", "id": "e", "column": "todo", "title": "E", "at": "below c"});
         assert_eq!(order(&after(&stage, json!([new])), "todo"), "cea");
+    }
+
+    #[test]
+    fn a_task_that_was_moved_away_survives_its_old_column() {
+        for (a, d, todo) in [("a", "d", "todo"), ("#3", "#6", "#1")] {
+            let edits = json!([{"op": "set", "id": a, "at": format!("above {d}")}, {"op": "remove", "id": todo}]);
+            let stage = after(&plan(), edits);
+            assert_eq!(order(&stage, "done"), "ad");
+            assert_eq!(stage.current().unwrap().thing("a").unwrap().n, 3);
+        }
+        // Also if what it stands beside has only just been moved.
+        let chain = json!([{"op": "set", "id": "b", "at": "above d"}, {"op": "set", "id": "a", "at": "above b"}]);
+        assert_eq!([order(&after(&plan(), chain), "todo"), order(&plan(), "done")], ["c", "d"]);
+        let chain = json!([{"op": "set", "id": "a", "at": "above b"}, {"op": "set", "id": "b", "at": "above d"}, {"op": "remove", "id": "todo"}]);
+        assert_eq!(order(&after(&plan(), chain), "done"), "abd");
+    }
+
+    #[test]
+    fn places_that_contradict_each_other_are_refused_or_the_last_one_counts() {
+        let refused = |edits: Value| plan().apply(edits.as_array().unwrap()).unwrap_err();
+        let error = refused(json!([{"op": "set", "id": "a", "at": "above b"}, {"op": "set", "id": "b", "at": "above a"}]));
+        assert!(error.contains("place one of them by its column"), "{error}");
+        assert!(refused(json!([{"op": "set", "id": "a", "at": "above a"}])).contains("beside"));
+        assert!(refused(json!([{"op": "set", "id": "a", "at": "between b and d"}])).contains("different columns"));
+        assert!(refused(json!([{"op": "set", "id": "todo", "at": "left of a"}])).contains("only be beside a column"));
+        let back = json!([{"op": "set", "id": "a", "at": "above d"}, {"op": "set", "id": "a", "column": "todo"}]);
+        assert_eq!(order(&after(&plan(), back), "done"), "d");
+        for between in ["between a and b", "between b and a"] {
+            assert_eq!(order(&after(&plan(), json!([{"op": "set", "id": "c", "at": between}])), "todo"), "acb");
+        }
+    }
+
+    #[test]
+    fn a_limit_is_a_number_of_tasks() {
+        for limit in [json!(-1), json!(0.5), json!(1e-80), json!(5000)] {
+            let error = plan().apply(&[json!({"op": "set", "id": "todo", "limit": limit})]).unwrap_err();
+            assert!(error.contains("a whole number from 0 to 999"), "{error}");
+        }
+        assert!(plan().apply(&[json!({"op": "set", "id": "todo", "limit": 2})]).is_ok());
+        assert!(plan().apply(&[json!({"op": "tidy"})]).unwrap_err().contains("nothing to arrange"));
     }
 
     #[test]
