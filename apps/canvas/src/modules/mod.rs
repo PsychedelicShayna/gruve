@@ -52,8 +52,8 @@ pub trait Module: Sync {
     /// Called right after `put` or `set` gave a thing these fields.
     fn edited(&self, _surface: &mut Surface, _id: &str, _given: &Map<String, Value>) {}
 
-    /// The things that are elsewhere only because others made room or left some.
-    fn shifted<'a>(&self, _before: &Surface, _now: &'a Surface) -> Vec<&'a str> {
+    /// The things that are elsewhere only because others made room or left some. A person `held` some of the others.
+    fn shifted<'a>(&self, _before: &Surface, _now: &'a Surface, _held: &[&str]) -> Vec<&'a str> {
         Vec::new()
     }
 

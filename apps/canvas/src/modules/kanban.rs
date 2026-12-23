@@ -129,11 +129,11 @@ impl Module for Kanban {
         Ok(())
     }
 
-    fn shifted<'a>(&self, before: &Surface, now: &'a Surface) -> Vec<&'a str> {
+    fn shifted<'a>(&self, before: &Surface, now: &'a Surface, held: &[&str]) -> Vec<&'a str> {
         let columns = now.things.iter().filter(|t| t.kind == "column").map(|c| ("task", c.id.as_str()));
         let rows = columns.chain([("column", "")]);
         rows.flat_map(|(kind, column)| {
-            stayed(&order_of_both(before, now, kind, column), &order_of_both(now, before, kind, column))
+            stayed(&order_of_both(before, now, kind, column), &order_of_both(now, before, kind, column), held)
         })
         .collect()
     }
@@ -269,14 +269,16 @@ fn order_of_both<'a>(of: &'a Surface, other: &Surface, kind: &str, column: &str)
     both.iter().map(|t| t.id.as_str()).collect()
 }
 
-/// The most things that can stay where they are when the rest is moved to get from one order to the other.
-fn stayed<'a>(before: &[&str], now: &[&'a str]) -> Vec<&'a str> {
+/// The most things that can stay where they are when the rest is moved to get from one order to the other. What a person
+/// `held` is what moved, if either it or something else could have been.
+fn stayed<'a>(before: &[&str], now: &[&'a str], held: &[&str]) -> Vec<&'a str> {
     let places: Vec<_> = now.iter().map(|id| before.iter().position(|b| b == id)).collect();
-    // For each thing, how long the longest run that ends with it is, and what comes before it there.
+    let weight = |i: usize| if held.contains(&now[i]) { 1 } else { now.len() + 1 };
+    // For each thing, how much the best run that ends with it weighs, and what comes before it there.
     let mut runs: Vec<(usize, Option<usize>)> = Vec::new();
     for (i, place) in places.iter().enumerate() {
         let earlier = (0..i).filter(|j| places[*j] < *place).max_by_key(|j| runs[*j].0);
-        runs.push((earlier.map_or(1, |j| runs[j].0 + 1), earlier));
+        runs.push((earlier.map_or(0, |j| runs[j].0) + weight(i), earlier));
     }
     let mut last = (0..runs.len()).max_by_key(|i| runs[*i].0);
     let mut stayed = Vec::new();
@@ -527,7 +529,7 @@ mod tests {
 
     #[test]
     fn only_what_was_moved_is_told_as_moved() {
-        let news = |edits: Value| crate::news::since(Some(&plan()), &after(&plan(), edits));
+        let news = |edits: Value| crate::news::since(Some(&plan()), &after(&plan(), edits), &[]);
         let told = news(json!([{"op": "set", "id": "a", "at": "below c"}]));
         assert!(told.len() == 1 && told[0].starts_with("The person moved #3 `a`"), "{told:?}");
         // The column it left closes up and the one it comes to makes room.
@@ -539,6 +541,15 @@ mod tests {
         assert!(told.len() == 1 && told[0].starts_with("The person moved #"), "{told:?}");
         let told = news(json!([{"op": "set", "id": "a", "text": "A long story. ".repeat(20)}]));
         assert!(told.len() == 1 && told[0].contains("changed"), "{told:?}");
+    }
+
+    #[test]
+    fn of_two_tasks_that_changed_places_the_one_that_was_held_moved() {
+        for (id, at) in [("a", "below b"), ("b", "above a"), ("b", "below c"), ("c", "above b")] {
+            let now = after(&plan(), json!([{"op": "set", "id": id, "at": at}]));
+            let told = crate::news::since(Some(&plan()), &now, &[("s".into(), id.into())]);
+            assert!(told.len() == 1 && told[0].contains(&format!("`{id}`")), "{told:?}");
+        }
     }
 
     #[test]
