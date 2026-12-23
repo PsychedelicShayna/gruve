@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::assistant::{Assistant, Utterance};
+use crate::assistant::{self, Assistant, Utterance};
 use crate::hub::Hub;
 use crate::modules::{self, Gesture};
 use crate::voice::{Sentence, Sound, Voice};
@@ -116,6 +116,7 @@ async fn look(State(app): State<Arc<App>>) -> String {
 /// Words from somewhere else than a viewport, such as a dictation program.
 async fn say(State(app): State<Arc<App>>, Json(utterance): Json<Utterance>) -> Response {
     match &app.assistant {
+        _ if assistant::at_once(&app.hub, &utterance.text) => StatusCode::ACCEPTED.into_response(),
         Some(assistant) => {
             assistant.say(utterance);
             StatusCode::ACCEPTED.into_response()
@@ -216,7 +217,14 @@ fn sound_message(sound: Sound) -> Message {
 fn handle(app: &App, text: &str, held: &mut Option<(String, String)>) -> Result<(), String> {
     let assistant = || app.assistant.as_ref().ok_or(NO_ASSISTANT);
     match serde_json::from_str(text).map_err(|e| e.to_string())? {
-        FromViewport::Say(utterance) => assistant()?.say(utterance),
+        FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text) => {}
+        FromViewport::Say(utterance) => match assistant() {
+            Ok(assistant) => assistant.say(utterance),
+            Err(problem) => {
+                assistant::give_back(&app.hub, &utterance);
+                return Err(problem.into());
+            }
+        },
         FromViewport::Stop => assistant()?.stop(),
         FromViewport::Move { surface, id, to, live } => {
             app.hub.gesture(&surface, &id, Gesture::Move(to), live)?;

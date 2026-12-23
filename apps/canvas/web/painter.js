@@ -229,6 +229,11 @@ export class View {
     return Math.min(1, since / 160) * (1 - Math.max(0, since - 900) / (GLOW - 900)) ** 2;
   }
 
+  /** Points at a thing, or at a part of one. */
+  pointAt(id, part) {
+    for (const [key, { node, leaving }] of this.actors) if (!leaving && node.thing === id && (node.part ?? null) === (part ?? null)) this.pointed.add(key);
+  }
+
   /** The topmost thing under a point on the screen. */
   hit(sx, sy) {
     const [x, y] = this.toSurface(sx, sy);

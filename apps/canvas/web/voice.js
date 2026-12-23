@@ -106,12 +106,12 @@ export const voice = {
       if (sentence.whole) sentences.shift();
       return null;
     }
-    if (sentence.start === null) return { line: sentence.line, at: sentence.from };
+    if (sentence.start === null) return { line: sentence.line, at: sentence.from, to: sentence.to };
     // Until all of it has arrived, its length is a guess.
     const length = sentence.to - sentence.from;
     const speech = sentence.whole ? sentence.loud - sentence.start - LEAD : Math.max(length / pace, sentence.loud - sentence.start);
     const part = (time - sentence.start - LEAD) / Math.max(speech, 0.1);
-    return { line: sentence.line, at: sentence.from + length * Math.min(Math.max(part, 0), 1) };
+    return { line: sentence.line, at: sentence.from + length * Math.min(Math.max(part, 0), 1), to: sentence.to };
   },
 
   /** How loud the voice is right now, from 0 to 1. */
