@@ -335,7 +335,9 @@ impl<'a> Plot<'a> {
         let widest = plot.series.iter().flat_map(|s| &s.values).map(|(_, v)| text::width(&plot.write(*v), VALUE));
         let widest = widest.fold(0.0, f32::max);
         plot.written = match (bars, lines) {
-            (_, 0) => lying || (plot.labels.len() * bars.max(1) <= FEW && widest <= room),
+            // The parts of a stack have to hold their values, which is checked below.
+            (_, 0) if stacked => plot.few(),
+            (_, 0) => lying || (plot.few() && widest <= room),
             (0, 1) => plot.places.windows(2).all(|w| w[1] - w[0] >= widest + 16.0),
             _ => false,
         };
@@ -393,6 +395,11 @@ impl<'a> Plot<'a> {
     /// A value the way people write it.
     fn write(&self, value: f64) -> String {
         self.values.write(value, self.unit)
+    }
+
+    /// Whether there are few enough bars, or parts of bars, to write on each.
+    fn few(&self) -> bool {
+        self.labels.len() * self.series.iter().filter(|s| s.is_bar()).count() <= FEW
     }
 
     /// Whether every part of the stacked bars has room for its value.
@@ -570,7 +577,7 @@ impl<'a> Plot<'a> {
                 let written = self.write(value);
                 let wide = text::width(&written, VALUE);
                 if self.stacked {
-                    if self.labels.len() * bars.len() <= FEW && self.has_room(value, &written) {
+                    if self.few() && self.has_room(value, &written) {
                         let at = [rect.center()[0], rect.center()[1] - high / 2.0];
                         shapes.push(Shape::text(at, vec![written], VALUE, LEADING, "on-color").centered());
                     }
@@ -1175,14 +1182,21 @@ mod tests {
 
     #[test]
     fn a_crowded_stack_has_a_scale_when_its_values_are_not_written() {
-        let values: serde_json::Map<String, Value> = (0..12).map(|i| (format!("m{i}"), json!(10 + i))).collect();
-        let bars = ["a", "b", "c"].map(|id| json!({"kind": "series", "id": id, "title": id, "values": values}));
-        let stage = chart(json!({"stack": "yes"}), bars.to_vec());
-        let count = |key: &str| {
-            let is_text = |s: &&Shape| matches!(s, Shape::Text { .. });
-            node(&stage, key).shapes.iter().filter(is_text).count()
-        };
-        assert!(count(" scale") > 2 || count("a m3") > 0, "no number can be read");
+        // Long labels lay the bars on their side.
+        for name in ["m", "DepartmentName"] {
+            for count in [2, 8, 9, 12, 30] {
+                let label = |i: usize| (format!("{name}{i}"), json!(10 + i));
+                let values: serde_json::Map<String, Value> = (0..count).map(label).collect();
+                let bars = ["a", "b", "c"].map(|id| json!({"kind": "series", "id": id, "title": id, "values": values}));
+                let stage = chart(json!({"stack": "yes"}), bars.to_vec());
+                let texts = |key: &str| {
+                    let is_text = |s: &&Shape| matches!(s, Shape::Text { .. });
+                    node(&stage, key).shapes.iter().filter(is_text).count()
+                };
+                let every = (0..count).all(|i| texts(&format!("a {name}{i}")) == 1);
+                assert!(texts(" scale") > 2 || every, "no number can be read of {count} {name}");
+            }
+        }
     }
 
     #[test]

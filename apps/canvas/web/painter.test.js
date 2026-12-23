@@ -54,4 +54,15 @@ test('while a slice moves, it is meant where it is drawn', () => {
   const before = around(show([slice(0)]));
   expect(before).toContain('slice');
   expect(around(view)).toEqual(before);
+
+  // While it appears, only as much of it is there as has been drawn.
+  const half = { ...slice(0), enter: 'draw', shapes: [{ ...slice(0).shapes[0], sweep: Math.PI }] };
+  const count = part => {
+    const view = show([half]), now = performance.now();
+    Object.assign(view.actors.get('slice'), { from: null, start: now - part * 1e9, length: 1e9 });
+    return around(view).filter(Boolean).length;
+  };
+  expect([count(-0.1), count(1)]).toEqual([0, 32]);
+  expect(count(0.1)).toBeGreaterThan(5);
+  expect(count(0.1)).toBeLessThan(20);
 });
