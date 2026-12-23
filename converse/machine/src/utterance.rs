@@ -204,7 +204,12 @@ impl Machine {
             Some(utt) => {
                 self.cancel_order(utt);
             }
-            None => self.play(Cue::Say(State::No)),
+            None => {
+                self.play(Cue::Say(State::No));
+                if self.utterances.any_open() {
+                    self.notify_with_hint("The assistant already works on it.", "stop");
+                }
+            }
         }
     }
 
