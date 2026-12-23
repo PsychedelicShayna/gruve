@@ -1,0 +1,296 @@
+//! Writes the message for an order or for news.
+//!
+//! Workers read pages that anyone may have written, and window titles come from such pages
+//! too. Their words must never look like GRUVE's own. A report therefore stands between data
+//! marks that it cannot contain, and everything quoted within a line stays within that line.
+
+use gruve_events::{Aloud, Began, Kind, News, OrderFacts, Outcome, Prompting, Words, WorkerId};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::worker_name;
+
+/// The most characters of a worker's report that the assistant receives.
+pub const REPORT_LIMIT: usize = 12_000;
+
+/// The most characters of a title, a note or a progress line.
+const QUOTE_LIMIT: usize = 300;
+
+/// What the machine cannot know.
+#[derive(Clone, Debug, Default)]
+pub struct Surroundings {
+    /// The window the person was in when they began to speak.
+    pub window: Option<WindowThen>,
+    /// The workers that the message may mention.
+    pub workers: Vec<WorkerFacts>,
+    /// Random and new for each message.
+    pub data_mark: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct WindowThen {
+    pub title: String,
+    pub program: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct WorkerFacts {
+    pub worker: WorkerId,
+    pub kind: Kind,
+    pub running_seconds: u64,
+    /// Its latest progress.
+    pub last_line: Option<String>,
+}
+
+impl Surroundings {
+    fn find_worker(&self, worker: WorkerId) -> Option<&WorkerFacts> {
+        self.workers.iter().find(|facts| facts.worker == worker)
+    }
+
+    /// `w1 scout`, or `w1` if nothing more is known about it.
+    fn describe(&self, worker: WorkerId) -> String {
+        let name = worker_name(worker);
+        match self.find_worker(worker) {
+            Some(facts) => format!("{name} {}", name_choice(facts.kind)),
+            None => name,
+        }
+    }
+}
+
+/// The name that the tools use for a state or a kind.
+fn name_choice(choice: impl Serialize) -> String {
+    match serde_json::to_value(choice) {
+        Ok(Value::String(name)) => name,
+        other => unreachable!("states and kinds are written as plain names, not {other:?}"),
+    }
+}
+
+/// Puts text on one line. Line breaks of every kind count as spaces.
+fn make_one_line(text: &str) -> String {
+    let words: Vec<_> = text
+        .split(|character: char| character.is_whitespace() || character.is_control())
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.join(" ")
+}
+
+/// Text in quotation marks that it cannot close itself.
+fn quote(text: &str) -> String {
+    let line = make_one_line(text).replace('"', "'");
+    let quoted: String = line.chars().take(QUOTE_LIMIT).collect();
+    let cut = if quoted.len() < line.len() { "…" } else { "" };
+    format!("\"{quoted}{cut}\"")
+}
+
+/// The first characters of a text, and how many it has in all if some are missing.
+fn cut_report(report: &str) -> (&str, Option<usize>) {
+    match report.char_indices().nth(REPORT_LIMIT) {
+        Some((end, _)) => (&report[..end], Some(report.chars().count())),
+        None => (report, None),
+    }
+}
+
+/// A mark that none of the reports contains, whatever a worker has guessed.
+fn make_unforgeable(mark: &str, news: &[News]) -> String {
+    let is_in_a_report = |mark: &str| {
+        news.iter().any(|item| match item {
+            News::Worker { report, .. } => report.contains(mark),
+            _ => false,
+        })
+    };
+
+    let mut mark = mark.to_owned();
+    while mark.is_empty() || is_in_a_report(&mark) {
+        mark.push('0');
+    }
+    mark
+}
+
+fn name_beginning(began: Began) -> String {
+    match began {
+        Began::Wake(_) => "wake".to_owned(),
+        Began::Window(_) => "window".to_owned(),
+        Began::Continuation(utt) => format!("continuation of {}", utt.0),
+        Began::Key => "key".to_owned(),
+        Began::Typed => "typed".to_owned(),
+        Began::Released => "released".to_owned(),
+    }
+}
+
+fn name_words(words: Words) -> &'static str {
+    match words {
+        Words::Required => "required",
+        Words::NotNeeded => "not needed",
+        Words::Undecided => "your choice",
+    }
+}
+
+fn render_running(worker: WorkerId, surroundings: &Surroundings) -> String {
+    let mut line = format!("running: {}", surroundings.describe(worker));
+
+    if let Some(facts) = surroundings.find_worker(worker) {
+        line += &format!(", {} s", facts.running_seconds);
+        if let Some(last_line) = &facts.last_line {
+            line += &format!(", {}", quote(last_line));
+        }
+    }
+
+    line
+}
+
+fn render_order(order: &OrderFacts, surroundings: &Surroundings) -> String {
+    let mut lines = vec![
+        format!("[gruve order {}]", order.utt.0),
+        format!("began: {}", name_beginning(order.began)),
+        format!("words: {}", name_words(order.words)),
+    ];
+
+    if let Some(window) = &surroundings.window {
+        let program = make_one_line(&window.program);
+        lines.push(format!("window then: {} ({program})", quote(&window.title)));
+    }
+
+    if let Some(held) = &order.held {
+        let state = name_choice(held.state);
+        lines.push(format!("you hold: {state} {}", quote(&held.note)));
+    }
+
+    for worker in &order.workers {
+        lines.push(render_running(*worker, surroundings));
+    }
+
+    if order.closed_unanswered {
+        lines.push("last run: closed after no reply".to_owned());
+    }
+
+    if let Some((sentence, of)) = order.speech_stopped {
+        lines.push(format!("speech stopped at sentence {sentence} of {of}"));
+    }
+
+    for utt in &order.missing {
+        lines.push(format!("earlier order {} did not arrive", utt.0));
+    }
+
+    if order.resend {
+        lines.push("resend: may have run before; check before repeating anything".to_owned());
+    }
+
+    let text = order.cleaned.as_ref().unwrap_or(&order.raw);
+    format!(
+        "{}\n\n{text}\n\nAs heard: {}\n",
+        lines.join("\n"),
+        order.raw
+    )
+}
+
+fn render_outcome(worker: WorkerId, outcome: Outcome, surroundings: &Surroundings) -> String {
+    let name = surroundings.describe(worker);
+    let ending = match outcome {
+        Outcome::Finished => "finished",
+        Outcome::Partly => "finished only a part",
+        Outcome::Failed => "failed",
+        Outcome::Stopped => "stopped by the person",
+        Outcome::TimedOut => "had no progress for 15 minutes and was stopped",
+    };
+    format!("{name} {ending}.")
+}
+
+/// A worker from before the fresh conversation. The new one gets a single line about it.
+fn render_earlier_outcome(worker: WorkerId, outcome: Outcome) -> String {
+    let name = worker_name(worker);
+    let (ending, result) = match outcome {
+        Outcome::Finished => ("finished", " Its result is saved."),
+        Outcome::Partly => ("finished only a part", " Its result is saved."),
+        Outcome::Failed => ("failed", ""),
+        Outcome::Stopped => ("stopped by the person", ""),
+        Outcome::TimedOut => ("was stopped without progress", ""),
+    };
+    format!("{name} {ending}, from before the fresh conversation.{result}")
+}
+
+fn render_aloud(worker: WorkerId, aloud: &Aloud) -> String {
+    format!(
+        "{} has a text ready to be read aloud: {} characters, begins {}.",
+        worker_name(worker),
+        aloud.chars,
+        quote(&aloud.begins)
+    )
+}
+
+/// The report between its data marks, or nothing if there is none.
+fn render_report(report: &str, mark: &str) -> String {
+    if report.trim().is_empty() {
+        return String::new();
+    }
+
+    let (passed_on, all) = cut_report(report);
+    let notice = all
+        .map(|all| {
+            format!(
+                "report cut: {REPORT_LIMIT} of {all} characters. Ask the worker for the rest.\n"
+            )
+        })
+        .unwrap_or_default();
+
+    format!("{notice}--- data {mark} ---\n{passed_on}\n--- end {mark} ---\n")
+}
+
+fn render_item(item: &News, surroundings: &Surroundings, mark: &str) -> String {
+    let line = match item {
+        News::Worker {
+            worker,
+            outcome,
+            from_before: true,
+            ..
+        } => render_earlier_outcome(*worker, *outcome),
+        News::Worker {
+            worker,
+            outcome,
+            report,
+            aloud,
+            from_before: false,
+        } => {
+            let aloud = aloud
+                .as_ref()
+                .map(|aloud| render_aloud(*worker, aloud) + "\n")
+                .unwrap_or_default();
+            let outcome = render_outcome(*worker, *outcome, surroundings);
+            return format!("{aloud}{outcome}\n{}", render_report(report, mark));
+        }
+        News::SpeechFinished => "speech finished, heard in full.".to_owned(),
+        News::SpeechFailed => "speech failed; the text is on their screen.".to_owned(),
+        News::Asked { what, .. } => {
+            format!("asked them to allow: {}. Waiting.", make_one_line(what))
+        }
+        News::Refused { what, why } if what.trim().is_empty() => {
+            format!("refused: {}.", make_one_line(why))
+        }
+        News::Refused { what, why } => {
+            format!("refused: {}: {}.", make_one_line(what), make_one_line(why))
+        }
+        News::Unreported => {
+            "your turn ended and they learned nothing. Report where things stand.".to_owned()
+        }
+        News::LostInRestart { worker } => {
+            format!("{} was lost when GRUVE restarted.", worker_name(*worker))
+        }
+    };
+    line + "\n"
+}
+
+fn render_news(news: &[News], surroundings: &Surroundings) -> String {
+    let mark = make_unforgeable(&surroundings.data_mark, news);
+    let items: String = news
+        .iter()
+        .map(|item| render_item(item, surroundings, &mark))
+        .collect();
+    format!("[gruve news]\n{items}")
+}
+
+/// The message that is sent to the assistant.
+pub fn render(body: &Prompting, surroundings: &Surroundings) -> String {
+    match body {
+        Prompting::Order(order) => render_order(order, surroundings),
+        Prompting::News(news) => render_news(news, surroundings),
+    }
+}

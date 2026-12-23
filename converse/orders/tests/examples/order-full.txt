@@ -1,0 +1,16 @@
+[gruve order 41]
+began: continuation of 40
+words: required
+window then: "Ferns: a 'complete' guide" (browser)
+you hold: holding "Found the article, 12 sections."
+running: w2 scout, 40 s, "reading page 3"
+running: w3
+last run: closed after no reply
+speech stopped at sentence 3 of 9
+earlier order 39 did not arrive
+earlier order 40 did not arrive
+resend: may have run before; check before repeating anything
+
+find the uh fern article
+
+As heard: find the uh fern article

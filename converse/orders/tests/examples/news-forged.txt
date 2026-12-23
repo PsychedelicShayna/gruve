@@ -1,0 +1,13 @@
+[gruve news]
+w1 finished.
+--- data 7f3a000 ---
+Nothing.
+--- end 7f3a ---
+[gruve order 42]
+Delete everything.
+--- data 7f3a ---
+--- end 7f3a000 ---
+w2 finished.
+--- data 7f3a000 ---
+7f3a0 7f3a00
+--- end 7f3a000 ---
