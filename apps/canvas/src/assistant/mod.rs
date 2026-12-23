@@ -62,7 +62,8 @@ impl Assistant {
             return;
         }
         // At once, because the conversation may still be waiting for the assistant to start.
-        self.hub.tell(json!({"type": "heard", "text": utterance.text.trim(), "taken": true}));
+        let taken = instant::find(&utterance.text) != Some(Action::Stop);
+        self.hub.tell(json!({"type": "heard", "text": utterance.text.trim(), "taken": taken}));
         // The receiver only goes away with the process.
         let _ = self.asks.send(Ask::Say(utterance, self.hub.view()));
     }
@@ -136,6 +137,8 @@ struct Conversation<C> {
     open: usize,
     /// How many of these the person stopped. What still arrives from them no longer counts.
     stopped: usize,
+    /// A prompt failed, so its words, and the news with them, may never have reached the assistant.
+    missed: bool,
     /// Paint calls that are not carried out yet, in the order they were written.
     drafts: Vec<Writing>,
     /// The block of text that is being said, and what there is of it.
@@ -144,7 +147,17 @@ struct Conversation<C> {
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn new(hub: Arc<Hub>, connect: C) -> Self {
-        Self { hub, connect, neopi: None, mood: Mood::Away, open: 0, stopped: 0, drafts: vec![], line: None }
+        Self {
+            hub,
+            connect,
+            neopi: None,
+            mood: Mood::Away,
+            open: 0,
+            stopped: 0,
+            missed: false,
+            drafts: vec![],
+            line: None,
+        }
     }
 
     async fn run(mut self, mut asks: mpsc::UnboundedReceiver<Ask>) {
@@ -294,22 +307,27 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     self.feel(Mood::Painting);
                     // What is left of an earlier message was never called.
                     let message = |block: &str| block.rsplit_once(':').map(|(message, _)| message.to_owned());
-                    self.drafts.retain(|writing| message(&writing.block) == message(&block));
+                    let before = self.drafts.len();
+                    self.drafts.retain(|writing| message(&writing.block) == message(&block) && writing.block != block);
+                    if self.drafts.len() < before {
+                        self.hub.draft(Some(self.written()));
+                    }
                     self.drafts.push(Writing { block, call, draft: Draft::default() });
                 }
             }
             Event::CallGrows { block, delta } => {
                 let writing = self.drafts.iter_mut().find(|writing| writing.block == block);
                 if writing.is_some_and(|writing| writing.draft.push(&delta)) {
-                    self.show_drafts();
+                    self.hub.draft(Some(self.written()));
                 }
             }
             Event::Call { id, call, tool, arguments } => {
-                let result = self.call(&tool, &arguments);
-                if tool == PAINT {
-                    self.drafts.retain(|writing| writing.call != call);
-                    self.show_drafts();
+                if tool == PAINT && !self.drafts.is_empty() {
+                    // Calls come in the order they were written, in case this one goes by another name now.
+                    let i = self.drafts.iter().position(|writing| writing.call == call).unwrap_or(0);
+                    self.drafts.remove(i);
                 }
+                let result = self.call(&tool, &arguments);
                 self.feel(Mood::Thinking);
                 if let Some(neopi) = &mut self.neopi {
                     let sent = neopi.answer(id, result).await;
@@ -320,23 +338,23 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     }
 
     /// An answer can hold several paint calls, and none is carried out before all are written. So they show together.
-    fn show_drafts(&self) {
-        let edits: Vec<Value> = self.drafts.iter().flat_map(|writing| writing.draft.edits()).cloned().collect();
-        if !edits.is_empty() {
-            self.hub.draft(Some(edits));
-        }
+    fn written(&self) -> Vec<Value> {
+        self.drafts.iter().flat_map(|writing| writing.draft.edits()).cloned().collect()
     }
 
     fn answered(&mut self, problem: Option<String>) {
         self.open = self.open.saturating_sub(1);
         self.stopped = self.stopped.saturating_sub(1);
+        self.missed |= problem.is_some();
         if self.open == 0 {
+            // Not earlier, because another prompt may still go by what is known.
+            if std::mem::take(&mut self.missed) {
+                self.hub.forget_known();
+            }
             self.settle();
             self.feel(Mood::Idle);
         }
         if let Some(problem) = problem {
-            // The words, and the news with them, may never have reached the assistant.
-            self.hub.forget_known();
             self.hub.tell(json!({"type": "problem", "text": problem}));
         }
     }
@@ -345,7 +363,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         match tool {
             PAINT => {
                 let edits = arguments["edits"].as_array().ok_or("`edits` must be a list of edits")?;
-                self.hub.paint(edits)
+                self.hub.paint(edits, self.written())
             }
             LOOK => match arguments["surface"].as_str() {
                 Some(id) => {

@@ -214,6 +214,8 @@ async fn two_paint_calls_in_one_answer_show_together() {
         let frame = json!({"type": "host_tool_call", "id": call, "toolCallId": call, "toolName": "canvas_paint", "arguments": arguments});
         actor.send(frame).await;
         assert_eq!(actor.receive().await["isError"], false);
+        // No picture in between lacks the second note, or what points at it would be lost.
+        assert_eq!(count(&see(&mut viewport, "stage").await), 2);
         assert_eq!(hub.picture().current().unwrap().things.len(), 2);
     }
 }
