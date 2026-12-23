@@ -242,7 +242,12 @@ impl Stage {
             return self.open(named, edit).map(Some);
         }
         if op == "show" {
-            let ids = take_ids(&mut edit, "surfaces")?;
+            let mut ids: Vec<String> = Vec::new();
+            for id in take_ids(&mut edit, "surfaces")? {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
             no_more(&op, &edit)?;
             if let Some(id) = ids.iter().find(|id| self.surface(id).is_none()) {
                 return Err(self.no_surface(id));
@@ -411,7 +416,9 @@ fn take_text(edit: &mut Map<String, Value>, field: &str) -> Result<Option<String
 fn take_ids(edit: &mut Map<String, Value>, field: &str) -> Result<Vec<String>, String> {
     let ids: Vec<String> = match edit.shift_remove(field) {
         Some(Value::String(id)) => vec![id],
-        Some(Value::Array(items)) => items.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+        Some(Value::Array(items)) if items.iter().all(Value::is_string) => {
+            items.iter().filter_map(Value::as_str).map(str::to_owned).collect()
+        }
         _ => vec![],
     };
     if ids.is_empty() { Err(format!("`{field}` must be an id or a list of ids")) } else { Ok(ids) }
@@ -465,6 +472,14 @@ pub mod tests {
         assert_eq!(error, "Edit 2 is wrong: there is no `zzz` on surface `plan`. Nothing was changed.");
         let error = board().apply(&[json!({"kind": "link", "from": "a", "to": "nowhere"})]).unwrap_err();
         assert_eq!(error, "`to` of link `link-5`: there is no `nowhere` on surface `plan`. Nothing was changed.");
+    }
+
+    #[test]
+    fn a_list_of_ids_is_taken_whole_or_not_at_all() {
+        let error = board().apply(&[json!({"op": "remove", "id": ["a", 3]})]).unwrap_err();
+        assert!(error.contains("must be an id or a list of ids"), "{error}");
+        let shown = board().apply(&[json!({"op": "show", "surfaces": ["plan", "plan"]})]).unwrap().stage.shown;
+        assert_eq!(shown, ["plan"]);
     }
 
     #[test]
