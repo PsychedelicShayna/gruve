@@ -257,7 +257,7 @@ fn fifo_delivery_respects_demand_and_latency_and_never_replays_after_reconnect()
     let demand = Cell::new(Some(false));
     let connect = || {
         PipeWireFifo::open(&path, || {
-            demand.get().ok_or(io::ErrorKind::NotConnected.into())
+            demand.get().ok_or(io::ErrorKind::BrokenPipe.into())
         })
     };
     assert!(connect().is_err());
@@ -272,7 +272,7 @@ fn fifo_delivery_respects_demand_and_latency_and_never_replays_after_reconnect()
     let accepted = Cell::new(None);
     let mut send = |seq, sink: &mut dyn PcmOutput| {
         rx.receive_observed(
-            SocketAddr::new(IP, 54321),
+            SocketAddr::new(Ipv4Addr::LOCALHOST.to_ipv6_mapped().into(), 54321),
             &mut seal(&grant, seq, &data),
             now,
             sink,
@@ -298,10 +298,7 @@ fn fifo_delivery_respects_demand_and_latency_and_never_replays_after_reconnect()
     assert_eq!(accepted.get(), Some(2));
     assert_eq!(sink.queued_bytes().unwrap(), 1920);
     demand.set(None);
-    assert_eq!(
-        send(3, &mut sink).unwrap_err().kind(),
-        io::ErrorKind::NotConnected
-    );
+    assert_eq!(send(3, &mut sink).unwrap_err().kind(), io::ErrorKind::Other);
     demand.set(Some(true));
     let mut first = [0; 1920];
     (&read).read_exact(&mut first).unwrap();

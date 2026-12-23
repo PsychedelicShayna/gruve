@@ -66,10 +66,11 @@ impl<D: Fn() -> io::Result<bool>> PcmOutput for PipeWireFifo<D> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         // No requested events. Linux still reports errors and hangups.
         let mut fds = [PollFd::new(&self.file, PollFlags::empty())];
-        if poll(&mut fds, Some(&Timespec::default()))? != 0 {
-            return Err(io::ErrorKind::BrokenPipe.into());
+        match poll(&mut fds, Some(&Timespec::default())) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => Ok(()),
+            Ok(_) => Err(io::ErrorKind::BrokenPipe.into()),
+            Err(error) => Err(error.into()),
         }
-        Ok(())
     }
     fn write_frame(&mut self, pcm: &[u8]) -> io::Result<()> {
         // A frame is smaller than Linux PIPE_BUF. One nonblocking write
@@ -157,7 +158,11 @@ impl<'a> Receiver<'a> {
         let Some(pcm) = frame.pcm() else {
             return Ok(Delivery::Skipped);
         };
-        accepted(peer, frame.sequence(), pcm);
+        accepted(
+            SocketAddr::new(frame.source, peer.port()),
+            frame.sequence(),
+            pcm,
+        );
         // Reserve BrokenPipe for the writer so a dead demand monitor
         // cannot trigger a pointless FIFO reconnect loop.
         if !output.demanded().map_err(|error| {

@@ -179,11 +179,15 @@ adapter never removes files, unloads modules, starts commands or sets signals.
 Use `receive_observed` for the phone health screen. Its callback receives
 the peer, sequence and borrowed PCM of every admitted frame before checking
 demand. Update receipt time, recent totals and requested levels there.
-Count `Late` separately from rejected packets. Demand errors with kind
+Count `Late` separately. Count `Rejected` and `Skipped` in `rejected_total`.
+The observer normalizes IPv4-mapped addresses. Normalize the TLS health
+peer IP with `to_canonical` before comparing it with UDP receipts. Demand errors with kind
 `BrokenPipe` become `Other` so that only writer loss triggers reconnect.
 Record each delivery result in the host. An idle node gets no PCM. A full
 pipe or a frame that would exceed the latency limit drops the whole frame.
 On broken pipe, discard the writer and use a host timer to retry open (Go
 retries every 50 ms for up to five seconds). Keep the receiver and grants.
-Discard datagrams while detached and resume with fresh audio. Never replay
+While detached, keep feeding `receive_observed` a temporary sink with
+`demanded() == Ok(false)` to maintain sender ownership and phone receipts.
+Report detached output to health separately from an idle consumer. Never replay
 failed writes. If the demand monitor fails, surface the error to the host.
