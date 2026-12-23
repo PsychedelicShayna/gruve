@@ -1,9 +1,14 @@
-//! Following a conversation.
+//! Following a conversation, directly and over its socket.
 
 mod common;
 
 use common::{begin, read_snapshot};
+use gruve_converse::serve;
 use gruve_events::{Event, Line};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{UnixListener, UnixStream};
 
 /// More than a subscriber may fall behind.
 const TOO_MANY: u64 = 300;
@@ -69,4 +74,58 @@ async fn who_falls_behind_can_stop_waiting_for_the_snapshot() {
         () = std::future::ready(()) => {}
     }
     assert_eq!(read_snapshot(&mut world.events).await.seq, TOO_MANY);
+}
+
+struct Client {
+    lines: Lines<BufReader<OwnedReadHalf>>,
+    requests: OwnedWriteHalf,
+}
+
+impl Client {
+    async fn ask(&mut self, request: Value) -> Value {
+        self.requests
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        self.read().await
+    }
+
+    async fn read(&mut self) -> Value {
+        serde_json::from_str(&self.lines.next_line().await.unwrap().unwrap()).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_socket_takes_orders_and_shows_events() {
+    let world = begin().await;
+    let path = world.folder.path().join("converse.sock");
+    tokio::spawn(serve(
+        UnixListener::bind(&path).unwrap(),
+        world.handle.clone(),
+    ));
+    let (output, requests) = UnixStream::connect(&path).await.unwrap().into_split();
+    let mut client = Client {
+        lines: BufReader::new(output).lines(),
+        requests,
+    };
+
+    let sent = json!({"event": {"type": "typed", "text": "What time is it?"}});
+    assert_eq!(client.ask(sent).await, json!({"v": 1, "seq": 1}));
+
+    let forged = json!({"event": {"type": "agent.up"}});
+    let refused = "only typed, user and kept.chosen can be sent here";
+    assert_eq!(client.ask(forged).await, json!({"v": 1, "error": refused}));
+    let nonsense = client.ask(json!({"please": true})).await;
+    assert!(nonsense["error"].is_string(), "{nonsense}");
+
+    let snapshot = client.ask(json!({"subscribe": true, "after": 0})).await;
+    assert_eq!(snapshot["snapshot"]["ear"], "off");
+    // It has nothing more to say, but goes on listening.
+    client.requests.shutdown().await.unwrap();
+    let first = client.read().await;
+    assert_eq!(first["seq"], 1);
+    assert_eq!(first["event"]["type"], "typed");
+
+    let last = world.type_in("And now?").await;
+    while client.read().await["seq"] != last {}
 }
