@@ -238,10 +238,18 @@ fn audio_seconds(body: &[u8]) -> Option<f64> {
     let at = head.windows(4).position(|w| w == b"fLaC")?;
     // STREAMINFO comes first: 20 bits of sample rate at its byte 10, and 36 bits of sample count
     // that end at its byte 18.
-    let info = body.get(at + 8..at + 26)?;
+    let info = body.get(at + 8..at + 42)?;
     let rate = u32::from_be_bytes([0, info[10], info[11], info[12]]) >> 4;
     let count = u64::from_be_bytes([0, 0, 0, info[13] & 15, info[14], info[15], info[16], info[17]]);
-    (rate as usize == clip::RATE && count != 0).then(|| count as f64 / f64::from(rate))
+    // An upload of the headers alone would look fast. The top bit marks the last block before the sound.
+    let (mut next, mut last) = (at + 4, false);
+    while !last {
+        let block = body.get(next..next + 4)?;
+        last = block[0] & 0x80 != 0;
+        next += 4 + u32::from_be_bytes([0, block[1], block[2], block[3]]) as usize;
+    }
+    let sound = matches!(body.get(next..next + 2)?, [0xff, 0xf8 | 0xf9]);
+    (rate as usize == clip::RATE && count != 0 && sound).then(|| count as f64 / f64::from(rate))
 }
 
 fn read_request(stream: &mut impl BufRead) -> Result<(String, Vec<u8>, bool)> {
@@ -317,11 +325,14 @@ mod tests {
     #[test]
     fn flac_length_comes_from_its_header() {
         // Inside a multipart body: 16 kHz, mono, 16 bits, 24000 samples.
-        let mut body = b"--x\r\nContent-Type: audio/flac\r\n\r\nfLaC\x80\0\0\x22".to_vec();
+        let mut body = b"--x\r\nContent-Type: audio/flac\r\n\r\nfLaC\0\0\0\x22".to_vec();
         body.extend([0; 10]);
         body.extend([0x03, 0xe8, 0x00, 0xf0, 0x00, 0x00, 0x5d, 0xc0]);
+        body.extend([0; 16]);
+        body.extend(b"\x81\0\0\x02\0\0");
+        assert_eq!(audio_seconds(&body), None, "headers without sound");
+        body.extend([0xff, 0xf8]);
         assert_eq!(audio_seconds(&body), Some(1.5));
-        assert_eq!(audio_seconds(&body[..body.len() - 1]), None);
         assert_eq!(audio_seconds(b"neither format"), None);
     }
 }
