@@ -109,6 +109,7 @@ export class View {
     this.aim = null;
     this.frame = null;         // [x, y, w, h] on the screen
     this.frameAim = null;
+    this.farthest = 0.05;      // the smallest zoom by hand: far enough to see what fit() shows
     this.free = false;         // the person moved the camera, so it stays where they put it
     this.bounds = [0, 0, 0, 0];
   }
@@ -144,8 +145,10 @@ export class View {
     this.free = false;
     if (!this.frameAim) return;
     const [, , w, h] = this.frameAim, [x, y, bw, bh] = this.bounds;
-    const [top, side, bottom] = [84, 44, 96];
-    const zoom = clamp(Math.min((w - 2 * side) / Math.max(bw, 1), (h - top - bottom) / Math.max(bh, 1)), 0.001, 1.3);
+    // Room for the title and some air, but never most of a small frame.
+    const air = Math.min(1, w / 300, h / 400), [top, side, bottom] = [84 * air, 44 * air, 96 * air];
+    const zoom = clamp(Math.min((w - 2 * side) / Math.max(bw, 1), (h - top - bottom) / Math.max(bh, 1)), 0.00001, 1.3);
+    this.farthest = Math.min(0.05, zoom);
     this.aim = { x: x + bw / 2, y: y + bh / 2 + (bottom - top) / 2 / zoom, zoom };
     this.camera ??= { ...this.aim };
   }
@@ -160,7 +163,7 @@ export class View {
   zoom(factor, sx, sy) {
     this.free = true;
     const [x, y] = this.toSurface(sx, sy, this.aim);
-    const zoom = clamp(this.aim.zoom * factor, Math.min(0.05, this.aim.zoom), 6);
+    const zoom = clamp(this.aim.zoom * factor, this.farthest, 6);
     const [fx, fy, fw, fh] = this.frame;
     this.aim = { zoom, x: x - (sx - fx - fw / 2) / zoom, y: y - (sy - fy - fh / 2) / zoom };
   }
