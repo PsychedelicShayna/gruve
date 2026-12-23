@@ -39,7 +39,7 @@ _FORMAT = struct.pack("<HHIIHH", 1, 1, RATE, RATE * 2, 2, 16)
 # or at a line break.
 _SENTENCE_END = re.compile(
     r"(?<=[.!?…])(?<!\b[A-Z]\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bSt\.)(?<!\bvs\.)"
-    r"(?<!e\.g\.)(?<!i\.e\.)\s+|(?<=[.!?…][\"'”’)\]])\s+|\s*\n\s*")
+    r"(?<!e\.g\.)(?<!i\.e\.)\s+|(?<=[.!?…][\"'”’)\]])\s+|(?<!\s)\s*\n\s*")
 _BUILTINS = (
     "carina", "zagan", "helix", "orion", "luna", "iris", "altair", "zenith",
     "perseus", "helios", "lux", "kepler", "rigel", "cosmo", "celeste", "ursa",
