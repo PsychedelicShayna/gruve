@@ -36,6 +36,39 @@ pactl list sources short | grep voiceportal
 pw-record --target voiceportal speech.wav   # or: parecord -d voiceportal speech.wav
 ```
 
+### Pair a phone
+
+With the base service running, build the current binary with `./build.sh`.
+In a private terminal run the following command from `apps/portal`.
+
+```sh
+./out/voiceportald -pair
+```
+
+Scan the QR in Voice Portal within 90 seconds. If your terminal is too small,
+open the temporary PNG at the printed path. **Keep both images private.**
+The first successful scan grants microphone access and clipboard access when
+enabled. The phone also receives input settings if the chosen address serves
+input and the phone passes `input_allow`. Check the result on the phone if
+the desktop reports an unconfirmed delivery.
+
+The command uses the base service's existing configuration and TLS identity.
+It opens a separate TCP port on up to eight matching local addresses and
+leaves the running service alone. It prioritizes addresses configured for
+input. Use `-config` for a nonstandard configuration file. To choose specific
+interfaces or a port that your firewall permits, replace the documentation
+addresses and port in this example.
+
+```sh
+./out/voiceportald -pair -pair-host 192.0.2.10,2001:db8::10 -pair-port 49000
+```
+
+The PNG is owner-only and removed on exit, including Ctrl+C. The command
+stops after one redemption, five incorrect attempts or 90 seconds. Run it
+again for a fresh invitation. If an older phone has no scanner, manual
+setup remains available. See [the pairing protocol](PAIRING.md) for the
+exchange and receipt rules.
+
 ### Configuration
 
 `~/.config/voiceportald/config`, `key=value`. Networking requires `token`,

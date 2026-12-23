@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"flag"
@@ -24,7 +25,20 @@ func main() {
 	clipOnly := flag.Bool("clipboard-only", false, "run only the clipboard control listener: no PipeWire source, no UDP audio (for testing)")
 	initTLS := flag.String("init-tls", "", "create a new private TLS identity in this directory and print its public pin")
 	checkConfig := flag.Bool("check-config", false, "validate config and TLS identity without opening listeners or changing the desktop")
+	pair := flag.Bool("pair", false, "pair one phone over a temporary TLS listener without starting the service")
+	pairHost := flag.String("pair-host", "", "comma-separated numeric addresses for -pair (default: discover local addresses)")
+	pairPort := flag.Int("pair-port", 0, "separate TCP port for -pair (default: automatic)")
 	flag.Parse()
+	pairOption := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "pair-host" || f.Name == "pair-port" {
+			pairOption = true
+		}
+	})
+	if flag.Arg(0) == "pair" || pairOption && !*pair || *pair && (*initTLS != "" || *checkConfig || *clipOnly || flag.NArg() != 0) {
+		logf("use -pair by itself with optional -config, -pair-host and -pair-port")
+		os.Exit(2)
+	}
 	if *initTLS != "" {
 		pin, err := provisionIdentity(*initTLS)
 		if err != nil {
@@ -37,7 +51,11 @@ func main() {
 
 	cfg, err := loadConfig(*cfgPath)
 	if err != nil {
-		logf("config: %v", err)
+		if *pair {
+			logf("cannot load pairing configuration")
+		} else {
+			logf("config: %v", err)
+		}
 		os.Exit(2)
 	}
 	token, _ := tokenField(cfg.Token)
@@ -50,8 +68,22 @@ func main() {
 	}
 	tlsConfig, err := serverTLS(&cfg)
 	if err != nil {
-		logf("secure transport: %v", err)
+		if *pair {
+			logf("pairing requires a valid TLS identity, check -check-config")
+		} else {
+			logf("secure transport: %v", err)
+		}
 		os.Exit(2)
+	}
+	if *pair {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
+		err := pairCommand(ctx, &cfg, tlsConfig, *pairHost, *pairPort, os.Stdout)
+		stop()
+		if err != nil {
+			logf("pairing: %v", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if *checkConfig {
 		pin := sha256.Sum256(tlsConfig.Certificates[0].Leaf.RawSubjectPublicKeyInfo)
