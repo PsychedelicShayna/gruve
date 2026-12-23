@@ -1,0 +1,40 @@
+{
+  "model": "typesafe/jev-1.16",
+  "state": {
+    "assistant_waits_for": "holding: Found the article, 12 sections.",
+    "earlier": [
+      "order: Find the article about tides.",
+      "report: received: Looking for it."
+    ],
+    "started_by": "window",
+    "utterance": "Read me the third section.",
+    "silence_ms": 1200,
+    "pc_is_playing_sound": false
+  },
+  "questions": {
+    "complete": {
+      "type": "noul",
+      "instructions": "The utterance is spoken to a voice assistant and may still be going on. Punctuation and capitals were added by the recogniser and say nothing about whether the speaker has finished. Is it a complete message that can be acted on now?",
+      "criteria": {
+        "true": "A finished question, answer or instruction, given what the assistant waits for. Short answers can be complete.",
+        "false": "It stops in the middle of a thought, announces more, ends on a connecting word, or lists steps that are clearly not finished."
+      }
+    },
+    "for_us": {
+      "type": "noul",
+      "instructions": "Is the speaker addressing the voice assistant?",
+      "criteria": {
+        "true": "It answers or continues what the assistant reported, names it, or gives it an instruction.",
+        "false": "It is said to another person, on a call, dictated as text, or comes from a recording."
+      }
+    },
+    "needs_speech": {
+      "type": "noul",
+      "instructions": "Can this only be fulfilled by saying words aloud?",
+      "criteria": {
+        "true": "They ask to hear, be told or be read something, ask for a reason or an explanation, or ask a question that yes or no cannot answer.",
+        "false": "An action, a yes-or-no question, or an instruction to wait. A short signal is enough."
+      }
+    }
+  }
+}

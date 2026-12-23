@@ -1,0 +1,21 @@
+[package]
+name = "gruve-judge"
+version = "0.1.0"
+edition = "2024"
+description = "Asks a decision model whether speech is complete, meant for the assistant, and needs a spoken answer"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+gruve-events = { path = "../../core/events" }
+reqwest = { version = "0.12.23", default-features = false, features = ["http2", "json", "rustls-tls-webpki-roots"] }
+rustix = { version = "1.1", features = ["fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]
