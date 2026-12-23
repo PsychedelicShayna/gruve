@@ -244,3 +244,69 @@ test('a course that turns back on itself keeps its form', () => {
   expect(half[1]).toBeGreaterThan(0.19);
   expect(half[2]).toBeGreaterThan(0.19);
 });
+
+test('a label at the side of the frame moves in, and one whose thing leaves the frame goes along', () => {
+  const view = show([['in', solid('ball', [-10, 0, 0], 1), null, words('Primary heat exchanger inlet')], ['out', solid('ball', [10, 0, 0], 1), null, words('Primary heat exchanger outlet')]]);
+  const boxes = () => view.words.map(({ box }) => box);
+  expect(boxes().length).toBe(2);
+  for (const [left, , right] of boxes()) expect(left >= 0 && right <= 800, `${left} ${right}`).toBe(true);
+  view.camera.shift = view.aim.shift = [2, 0];
+  view.draw(ctx, 6000, 16, look);
+  expect(Math.max(...boxes().map(([, , right]) => right))).toBeGreaterThan(800);
+});
+
+test('a label that is renamed stays where it is', () => {
+  const view = show([['a', solid('ball', [0, 0, 0], 2), null, words('Before')]]), [actor] = view.actors.values(), { node } = actor;
+  Object.assign(actor, { from: actor.pose(6000), node: { ...node, shapes: [node.shapes[0], words('After')] }, start: 6000, length: 500 });
+  const tops = [];
+  for (const now of [6050, 6250, 6450, 6600]) {
+    view.draw(ctx, now, 16, look);
+    tops.push(...view.words.map(({ box }) => box[1]));
+  }
+  expect(tops.length).toBeGreaterThan(4);
+  for (const top of tops) expect(top).toBeCloseTo(tops.at(-1), 3);
+});
+
+test('the label of a line that is being drawn comes slowly', () => {
+  const seen = [], shown = [], plain = {}, paper = new Proxy(plain, {
+    get: (_, name) => (name === 'fillText' ? () => seen.push(plain.globalAlpha) : name === 'measureText' ? () => ({ width: 40 }) : () => {}),
+    // As a browser does it, an impossible value changes nothing.
+    set: (_, name, value) => { if (name === 'globalAlpha' && value >= 0 && value <= 1) plain.globalAlpha = value; return true; },
+  });
+  const view = show([['a', rod([0, 0, 0], [5, 0, 0], 0.1), null, words('Way')]]), [actor] = view.actors.values(), pose = actor.pose(6000);
+  for (const drawn of [0, 0.2, 1 / 3, 0.6, 1]) {
+    actor.pose = () => ({ ...pose, drawn });
+    plain.globalAlpha = 1;
+    view.draw(paper, 6000, 16, look);
+    shown.push(Math.round(seen.at(-1) * 10) / 10);
+  }
+  expect(shown).toEqual([0, 0, 0, 0.4, 1]);
+});
+
+test('what is too near to be drawn is not picked from beside it either', () => {
+  const view = show([['a', rod([-5, 0, 0], [5, 0, 0], 0.0001)]]);
+  view.free = true;
+  // The eye looks over the rod, which is always at the same place on the screen, but the second time too near to be drawn.
+  for (const [deep, found] of [[0.02, 'a'], [0.005, undefined]]) {
+    Object.assign(view.aim, { target: [0, deep / 10, deep - 1], yaw: 0, pitch: 0, far: 1, shift: [0, 0] });
+    Object.assign(view.camera, view.aim);
+    view.draw(ctx, 6000, 16, look);
+    expect(view.hit(400, 300 + 300 * 0.1 / Math.tan(0.31))?.key).toBe(found);
+  }
+});
+
+test('a scene that turns stays in a wide frame all the way round', () => {
+  const view = show([['a', rod([-5, 0, -1], [5, 0, 1], 0.04)]]);
+  view.space.turn = true;
+  view.place([0, 0, 3440, 1440], 222);
+  view.fit();
+  for (let yaw = 0; yaw < 6.3; yaw += 0.02) {
+    Object.assign(view.camera, view.aim, { yaw });
+    view.aim.yaw = yaw;
+    view.draw(ctx, 9000, 0, look);
+    for (const end of [[-5, 0, -1], [5, 0, 1]]) {
+      const [x] = view.onScreen(end);
+      expect(x >= 0 && x <= 3440, `${yaw} ${x}`).toBe(true);
+    }
+  }
+});
