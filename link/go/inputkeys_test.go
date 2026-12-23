@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -253,7 +252,8 @@ func sessionInjector(t *testing.T) int {
 func TestInputSessionEndsWhenInjectorDiesRealX11(t *testing.T) {
 	s := startScratchInput(t)
 	s.key(t, "Control_L", 0, inputKeyPress)
-	if err := syscall.Kill(sessionInjector(t), syscall.SIGKILL); err != nil {
+	injector, _ := os.FindProcess(sessionInjector(t))
+	if err := injector.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	// Keep heartbeating like the phone: a live connection must not pin a dead injector's keys.

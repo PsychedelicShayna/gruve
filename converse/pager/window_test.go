@@ -3,7 +3,9 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -107,5 +109,24 @@ func TestPunctuationAloneGoesToTheOtherRoute(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Error("nothing arrived")
+	}
+}
+
+func TestOnlyOneViewerAtATimeIsAskedToEnd(t *testing.T) {
+	var asked []int
+	kill = func(pid int, _ syscall.Signal) error { asked = append(asked, pid); return nil }
+	defer func() { kill = syscall.Kill }()
+	for _, pid := range []int{1, 0, -1, -4000, os.Getpid(), syscall.Getpgrp()} {
+		terminate(pid)
+		if pid < 2 && pidAlive(pid) {
+			t.Errorf("%d counts as a viewer", pid)
+		}
+	}
+	if asked != nil {
+		t.Fatalf("signalled %v", asked)
+	}
+	terminate(4000)
+	if !slices.Equal(asked, []int{-4000, 4000}) {
+		t.Errorf("signalled %v", asked)
 	}
 }

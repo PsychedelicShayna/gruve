@@ -756,8 +756,7 @@ func (s *Server) ensureViewer() {
 
 func (s *Server) hideViewer() {
 	for _, pid := range s.viewerPIDs() {
-		_ = syscall.Kill(-pid, syscall.SIGTERM)
-		_ = syscall.Kill(pid, syscall.SIGTERM)
+		terminate(pid)
 	}
 	s.mu.Lock()
 	s.windowPID = 0
@@ -774,8 +773,7 @@ func (s *Server) ensureSingleVisibleViewer() bool {
 	pids := s.viewerPIDs()
 	if len(pids) > 1 {
 		for _, pid := range pids {
-			_ = syscall.Kill(-pid, syscall.SIGTERM)
-			_ = syscall.Kill(pid, syscall.SIGTERM)
+			terminate(pid)
 		}
 		s.mu.Lock()
 		s.windowPID = 0
@@ -837,10 +835,19 @@ func (s *Server) viewerPIDs() []int {
 }
 
 func pidAlive(pid int) bool {
-	if pid <= 0 {
-		return false
+	return pid > 1 && kill(pid, 0) == nil
+}
+
+var kill = syscall.Kill // Tests put a recorder here.
+
+// terminate asks a viewer that viewerPIDs has just found to end, and the group it may lead.
+// To the system, 0, 1 and negative numbers mean many processes, up to all of this user's.
+func terminate(pid int) {
+	if pid <= 1 || pid == os.Getpid() || pid == syscall.Getpgrp() {
+		return
 	}
-	return syscall.Kill(pid, 0) == nil
+	_ = kill(-pid, syscall.SIGTERM)
+	_ = kill(pid, syscall.SIGTERM)
 }
 
 // keepLatest puts snap in place of one that was not taken yet. Only one may run at a time for a
