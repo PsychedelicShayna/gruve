@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -161,14 +162,16 @@ func (s *clipServer) applyFor(owner *phonePermit, method pasteMethod, text []byt
 	if !owner.valid() {
 		return clipAuth, "rejected"
 	}
-	if err := s.dt.setClipboard(sess, text); err != nil {
+	if err := s.dt.setClipboard(owner.context(), sess, text); err != nil {
 		s.logf("clipboard: set on %s: %v", sess.kind, err)
 		return clipSetFailed, "set failed"
 	}
-	if !owner.valid() {
-		return clipAuth, "rejected"
+	// The clipboard has already changed. A canceled paste must report
+	// that distinction to the phone, even on a concurrent revocation.
+	if method != pasteNone && !owner.valid() {
+		return clipPasteFailed, "clipboard set, paste canceled"
 	}
-	if err := s.dt.paste(sess, method, text); err != nil {
+	if err := s.dt.paste(owner.context(), sess, method, text); err != nil {
 		s.logf("clipboard: paste %s on %s: %v", method, sess.kind, err)
 		return clipPasteFailed, "clipboard set (" + strconv.Itoa(len(text)) + " bytes), paste failed"
 	}
@@ -191,5 +194,5 @@ func (s *clipServer) pasteNow(method pasteMethod) error {
 			return err
 		}
 	}
-	return s.dt.paste(sess, method, text)
+	return s.dt.paste(context.Background(), sess, method, text)
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net"
 	"os"
@@ -289,5 +290,45 @@ done`,
 	waitInputFile(t, marker, []byte("mouseup 1"))
 	if _, err := os.Stat(marker + ".moved"); !os.IsNotExist(err) {
 		t.Fatal("queued motion dispatched after revocation")
+	}
+}
+
+func TestPhoneClipboardRevokedAfterCopy(t *testing.T) {
+	cfg := testPhoneConfig(t)
+	for _, tc := range []struct {
+		method      pasteMethod
+		duringPaste bool
+		want        byte
+	}{
+		{pasteNone, false, clipOK},
+		{pasteCtrlV, false, clipPasteFailed},
+		{pasteType, true, clipPasteFailed},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		p := &phonePermit{ctx: ctx, revoke: cancel}
+		d, _, _ := fakeDesktop(&cfg, "xclip", "xdotool")
+		calls := 0
+		d.run = func(lifetime context.Context, c command, env map[string]string, text []byte) ([]byte, error) {
+			calls++
+			if !tc.duringPaste {
+				cancel()
+			}
+			if calls == 1 {
+				return nil, nil
+			}
+			if !tc.duringPaste || !c.slow {
+				t.Fatal("unexpected command after copy")
+			}
+			cancel()
+			if lifetime.Err() == nil {
+				t.Fatal("clipboard typing can outlive revocation")
+			}
+			return nil, lifetime.Err()
+		}
+		status, _ := serverFor(&cfg, d, cfg.Token).applyFor(p, tc.method, []byte("synthetic"))
+		cancel()
+		if status != tc.want || (calls == 2) != tc.duringPaste {
+			t.Fatal("wrong clipboard state after cancellation")
+		}
 	}
 }

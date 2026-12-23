@@ -347,8 +347,8 @@ func pasteCommand(kind sessionKind, m pasteMethod, look func(string) (string, bo
 // a forked child holding a pipe open would block Wait forever, while a file
 // cannot. The file content is only used to explain a failure. With c.out the
 // command is a reader (xclip -o) that does not fork, and stdout is returned.
-func runCommand(c command, env map[string]string, text []byte, timeout time.Duration) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func runCommand(parent context.Context, c command, env map[string]string, text []byte, timeout time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.argv[0], c.argv[1:]...)
 	cmd.Env = overlayEnv(os.Environ(), env)
@@ -396,18 +396,18 @@ type desktop struct {
 	cfg     *config
 	probe   func() probe
 	look    func(string) (string, bool)
-	run     func(c command, env map[string]string, text []byte) ([]byte, error)
+	run     func(ctx context.Context, c command, env map[string]string, text []byte) ([]byte, error)
 	logf    func(format string, args ...any)
 	timeout time.Duration
 }
 
 func newDesktop(cfg *config) *desktop {
 	d := &desktop{cfg: cfg, probe: liveProbe, look: lookTool, logf: logf, timeout: 10 * time.Second}
-	d.run = func(c command, env map[string]string, text []byte) ([]byte, error) {
+	d.run = func(ctx context.Context, c command, env map[string]string, text []byte) ([]byte, error) {
 		if c.slow {
-			return runCommand(c, env, text, typeTimeout)
+			return runCommand(ctx, c, env, text, typeTimeout)
 		}
-		return runCommand(c, env, text, d.timeout)
+		return runCommand(ctx, c, env, text, d.timeout)
 	}
 	return d
 }
@@ -435,12 +435,12 @@ func (d *desktop) report() {
 }
 
 // setClipboard puts text on the system clipboard of the user's session.
-func (d *desktop) setClipboard(s session, text []byte) error {
+func (d *desktop) setClipboard(ctx context.Context, s session, text []byte) error {
 	c, err := copyCommand(s.kind, d.look)
 	if err != nil {
 		return err
 	}
-	_, err = d.run(c, s.env, text)
+	_, err = d.run(ctx, c, s.env, text)
 	return err
 }
 
@@ -450,11 +450,11 @@ func (d *desktop) getClipboard(s session) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return d.run(c, s.env, nil)
+	return d.run(context.Background(), c, s.env, nil)
 }
 
 // paste performs one paste method; text is only used by pasteType.
-func (d *desktop) paste(s session, m pasteMethod, text []byte) error {
+func (d *desktop) paste(ctx context.Context, s session, m pasteMethod, text []byte) error {
 	if m == pasteNone {
 		return nil
 	}
@@ -468,6 +468,6 @@ func (d *desktop) paste(s session, m pasteMethod, text []byte) error {
 	if m != pasteType {
 		text = nil
 	}
-	_, err = d.run(c, s.env, text)
+	_, err = d.run(ctx, c, s.env, text)
 	return err
 }
