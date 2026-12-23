@@ -96,6 +96,10 @@ impl Module for Chart {
          {\"kind\":\"note\",\"id\":\"why\",\"on\":\"Mar\",\"text\":\"Closed for a week\"}]"
     }
 
+    fn tidies(&self) -> bool {
+        false
+    }
+
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
         let series: Vec<&Thing> = surface.things.iter().filter(|t| t.kind == "series").collect();
         let donuts = series.iter().filter(|t| t.text("as") == "donut").count();

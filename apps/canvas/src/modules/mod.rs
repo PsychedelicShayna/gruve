@@ -7,6 +7,7 @@ mod board;
 mod chart;
 mod kanban;
 mod layered;
+mod sketch;
 
 use serde_json::{Value, json};
 
@@ -44,6 +45,11 @@ pub trait Module: Sync {
         Ok(())
     }
 
+    /// Whether `tidy` means anything here. If not, everything is where it is for a reason.
+    fn tidies(&self) -> bool {
+        true
+    }
+
     fn paint(&self, surface: &Surface) -> Scene;
 
     /// The edits a gesture stands for. A gesture that means nothing here gives none.
@@ -54,7 +60,7 @@ pub trait Module: Sync {
     }
 }
 
-pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban];
+pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban, &sketch::Sketch];
 
 pub fn find(name: &str) -> Option<&'static dyn Module> {
     ALL.iter().copied().find(|m| m.name() == name)

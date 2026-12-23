@@ -48,6 +48,10 @@ Some words act at once, without the assistant, when they are all you say: *stop*
 
 ![Three columns with tasks for a party](docs/kanban.png)
 
+**`sketch`** is for what things look like: scenes, floor plans, how something works. The assistant writes exact shapes, as SVG path data where it needs to, and the canvas draws them with a wobbling pen and scribbled fills. That looks like a proposal rather than a result, so it invites changes. Parts belong to a whole and move with it.
+
+![A drawing of how a rain barrel works](docs/sketch.png)
+
 ## In the viewport
 
 Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans, scrolling zooms, and a double click brings everything into view. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant.
@@ -56,4 +60,4 @@ For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in word
 
 The server listens on this machine only and refuses requests from other websites. The canvas is saved in `~/.local/share/gruve/canvas.json` after every change.
 
-The fonts in `web/fonts` are Figtree and Newsreader, under the SIL Open Font License.
+The fonts in `web/fonts` are Figtree, Newsreader and Patrick Hand, under the SIL Open Font License.

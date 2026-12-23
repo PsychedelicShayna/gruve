@@ -2,7 +2,7 @@
 // moves alike without any code here.
 import { color, css } from './palette.js';
 
-const FONTS = { body: 'Figtree, system-ui, sans-serif' };
+const FONTS = { body: 'Figtree, system-ui, sans-serif', hand: '"Patrick Hand", cursive' };
 const MOVE = 520, ENTER = 480, LEAVE = 240, STAGGER = 55;
 
 const still = matchMedia('(prefers-reduced-motion: reduce)');
@@ -25,6 +25,7 @@ function between(a, b, t) {
     return { ...b, points: course(a.points, b.points, t), width: lerp(a.width, b.width, t), stroke: paint('stroke') };
   }
   if (b.shape === 'area') return { ...b, points: course(a.points, b.points, t), base: lerp(a.base, b.base, t), fill: paint('fill') };
+  if (b.shape === 'blob') return a.outlines.length === b.outlines.length ? { ...b, outlines: b.outlines.map((o, i) => course(a.outlines[i], o, t)), fill: paint('fill') } : null;
   if (b.shape === 'arc') {
     const [inner, outer, from, sweep] = lerpAll([a.inner, a.outer, a.from, a.sweep], [b.inner, b.outer, b.from, b.sweep], t);
     return { ...b, inner, outer, from, sweep, fill: paint('fill') };
@@ -351,6 +352,17 @@ const DRAW = {
     for (let i = 1; i < part.length; i += 3) ctx.bezierCurveTo(...part[i], ...part[i + 1], ...part[i + 2]);
     ctx.lineTo(part.at(-1)[0], base);
     ctx.fill();
+  },
+
+  blob(ctx, { outlines, fill }, drawn) {
+    ctx.beginPath();
+    for (const points of outlines) {
+      ctx.moveTo(...points[0]);
+      for (let i = 1; i < points.length; i += 3) ctx.bezierCurveTo(...points[i], ...points[i + 1], ...points[i + 2]);
+    }
+    ctx.globalAlpha *= drawn;
+    ctx.fillStyle = css(rgba(fill));
+    ctx.fill('evenodd');
   },
 
   arc(ctx, { inner, outer, from, sweep, fill }, drawn) {

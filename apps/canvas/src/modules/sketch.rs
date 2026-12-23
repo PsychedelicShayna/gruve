@@ -1,0 +1,587 @@
+//! Free drawings, as if by hand: for what a thing looks like, how a room is laid out, or how something works.
+//!
+//! The assistant gives exact shapes, and they are drawn with a wobbling pen that goes over its lines twice. That looks
+//! like a proposal rather than a result, so it invites changes. The wobble depends only on the thing's id, so a shape
+//! keeps its character while it is moved and edited.
+
+use serde_json::Value;
+
+use super::Module;
+use crate::path::{self, Stroke, line, towards};
+use crate::scene::{Enter, Node, Rect, Scene, Shape};
+use crate::schema::{Field, Kind, Place, Type};
+use crate::stage::{Surface, Thing};
+use crate::text::{self, Font, Style};
+
+const LEADING: f32 = 1.15;
+const GAP: f32 = 36.0;
+/// The distance between the lines of a scribbled fill.
+const HATCH: f32 = 9.0;
+
+const AT: Field = Field::new("at", Type::Place).about("its centre, [x, y]; or right of, left of, above, below a thing");
+const COLOR: Field = Field::new("color", Type::Color);
+const FILL: Field = Field::new("fill", Type::Color);
+const TEXTURE: Field = Field::new("texture", Type::Choice(&["hatch", "solid"])).about("of the fill, hatch if left out");
+const PEN: Field = Field::new("pen", Type::Choice(&["thin", "normal", "thick"]));
+const ON: Field = Field::new("on", Type::Ref).about("the thing it is part of; it moves and disappears with it");
+const SIZE: Field = Field::new("size", Type::Size).about("[width, height]; fits the text if left out");
+const TEXT: Field = Field::new("text", Type::Text);
+
+const KINDS: &[Kind] = &[
+    Kind {
+        name: "path",
+        about: "anything you can draw, as SVG path data",
+        fields: &[
+            Field::new("d", Type::Outline).required().about("SVG path data in canvas coordinates; it may lift the pen"),
+            COLOR,
+            FILL,
+            TEXTURE,
+            PEN,
+            Field::new("arrow", Type::Choice(&["none", "end", "both"])),
+            ON,
+            AT.about("moves its centre; leave out to draw it where `d` says"),
+        ],
+    },
+    Kind { name: "box", about: "a rectangle", fields: &[TEXT, AT, SIZE, COLOR, FILL, TEXTURE, PEN, ON] },
+    Kind { name: "oval", about: "a circle or ellipse", fields: &[TEXT, AT, SIZE, COLOR, FILL, TEXTURE, PEN, ON] },
+    Kind {
+        name: "text",
+        about: "handwriting",
+        fields: &[
+            Field::new("text", Type::Text).required(),
+            AT,
+            Field::new("height", Type::Number).about("of the letters, 28 if left out"),
+            COLOR,
+            ON,
+        ],
+    },
+    Kind {
+        name: "arrow",
+        about: "an arrow between two things, which follows them",
+        fields: &[Field::new("from", Type::Ref).required(), Field::new("to", Type::Ref).required(), TEXT, COLOR, PEN],
+    },
+];
+
+pub struct Sketch;
+
+impl Module for Sketch {
+    fn name(&self) -> &'static str {
+        "sketch"
+    }
+
+    fn purpose(&self) -> &'static str {
+        "drawings by hand: what something looks like, floor plans, maps, scenes, how a mechanism works"
+    }
+
+    fn kinds(&self) -> &'static [Kind] {
+        KINDS
+    }
+
+    fn guide(&self) -> &'static str {
+        "Draw in a space about 1200 wide and 600 high, x to the right and y down, and use it well. Think of the whole \
+         picture first, then draw from back to front with a few confident shapes. Give each object one main thing with an \
+         id that names it, and put its details `on` it. Label what is not obvious.\n\
+         Example: [{\"op\":\"open\",\"surface\":\"home\",\"module\":\"sketch\",\"title\":\"A house\"},\
+         {\"kind\":\"box\",\"id\":\"house\",\"at\":[400,380],\"size\":[300,220],\"fill\":\"amber\"},\
+         {\"kind\":\"path\",\"id\":\"roof\",\"on\":\"house\",\"d\":\"M230 270 L400 140 L570 270 Z\",\"fill\":\"coral\"},\
+         {\"kind\":\"oval\",\"id\":\"sun\",\"at\":[900,150],\"size\":[120,120],\"color\":\"amber\",\"fill\":\"amber\"},\
+         {\"kind\":\"text\",\"id\":\"south\",\"text\":\"south side\",\"at\":\"below sun\"},\
+         {\"kind\":\"arrow\",\"id\":\"light\",\"from\":\"sun\",\"to\":\"house\"}]"
+    }
+
+    fn tidies(&self) -> bool {
+        false
+    }
+
+    fn settle(&self, surface: &mut Surface) -> Result<(), String> {
+        for thing in &surface.things {
+            for (field, id) in [("from", thing.text("from")), ("to", thing.text("to")), ("on", thing.text("on"))] {
+                if surface.thing(id).is_some_and(|t| t.kind == "arrow") {
+                    return Err(format!("`{field}` of `{}` cannot be an arrow", thing.id));
+                }
+            }
+            // Following `on` from any thing has to come to an end.
+            let mut whole = thing;
+            for _ in 0..surface.things.len() {
+                let Some(next) = surface.thing(whole.text("on")) else { break };
+                whole = next;
+            }
+            if surface.thing(whole.text("on")).is_some() {
+                return Err(format!("`{}` cannot be `on` itself", thing.id));
+            }
+        }
+        place(surface);
+        Ok(())
+    }
+
+    fn paint(&self, surface: &Surface) -> Scene {
+        let nodes: Vec<Node> = surface
+            .things
+            .iter()
+            .filter_map(|thing| if thing.kind == "arrow" { arrow(surface, thing) } else { drawn(thing) })
+            .collect();
+        let areas = nodes.iter().map(|n| Rect::new(n.area.x + n.at[0], n.area.y + n.at[1], n.area.w, n.area.h));
+        Scene { bounds: Rect::around(areas).unwrap_or_default(), dots: false, nodes }
+    }
+}
+
+/// Gives every shape its centre. Parts follow what they are on.
+fn place(surface: &mut Surface) {
+    // A path is where its data says, also when it was just drawn anew.
+    for thing in surface.things.iter_mut().filter(|t| t.kind == "path") {
+        thing.pos = extent(thing).1;
+    }
+    // Each round settles at least one thing, or what is left waits for something that never gets a place.
+    loop {
+        let ready = surface.things.iter().position(|t| {
+            let settled = |id: &str| surface.thing(id).is_none_or(|n| n.pos.is_some() && !n.props.contains_key("at"));
+            let place = t.props.get("at").and_then(Place::parse);
+            place.is_some_and(|p| p.neighbours().into_iter().all(|id| id != t.id && settled(id)))
+        });
+        let waiting = || surface.things.iter().position(|t| t.kind != "arrow" && t.pos.is_none() && at(t).is_none());
+        let Some(i) = ready.or_else(waiting).or_else(|| surface.things.iter().position(|t| at(t).is_some())) else {
+            break;
+        };
+        let place = surface.things[i].props.shift_remove("at").as_ref().and_then(Place::parse);
+        let thing = &surface.things[i];
+        let ([w, h], own) = extent(thing);
+        let around = |id: &str| {
+            let neighbour = surface.thing(id)?;
+            Some(Rect::centered(neighbour.pos?, extent(neighbour).0))
+        };
+        let to = match place {
+            Some(Place::Point(point)) => Some(point),
+            Some(Place::Beside(id, [dx, dy])) => around(&id).map(|r| {
+                let [x, y] = r.center();
+                [x + dx * ((r.w + w) / 2.0 + GAP), y + dy * ((r.h + h) / 2.0 + GAP)]
+            }),
+            Some(Place::Between(a, b)) => around(&a).zip(around(&b)).map(|(a, b)| towards(a.center(), b.center(), 0.5)),
+            None => None,
+        };
+        let to = to.or(own).unwrap_or_else(|| {
+            let all = surface.things.iter().filter_map(|t| Some(Rect::centered(t.pos?, extent(t).0)));
+            Rect::around(all).map_or([600.0, 300.0], |r| [r.right() + GAP + w / 2.0, r.center()[1]])
+        });
+        let id = thing.id.clone();
+        if let Some(from) = thing.pos {
+            carry(surface, &id, [to[0] - from[0], to[1] - from[1]]);
+        }
+        go(&mut surface.things[i], to);
+    }
+}
+
+/// Moves one thing. For a path that means other coordinates, so the assistant always reads where it really is.
+fn go(thing: &mut Thing, to: [f32; 2]) {
+    if let ("path", Some(from)) = (thing.kind.as_str(), extent(thing).1)
+        && from != to
+        && let Some(data) = path::moved(thing.text("d"), [to[0] - from[0], to[1] - from[1]])
+    {
+        thing.props.insert("d".into(), data.into());
+    }
+    thing.pos = Some(to);
+}
+
+fn at(thing: &Thing) -> Option<&Value> {
+    thing.props.get("at")
+}
+
+/// Moves everything that is part of a thing.
+fn carry(surface: &mut Surface, id: &str, by: [f32; 2]) {
+    let parts: Vec<String> = surface.things.iter().filter(|t| t.text("on") == id).map(|t| t.id.clone()).collect();
+    for part in parts {
+        if let Some(thing) = surface.things.iter_mut().find(|t| t.id == part)
+            && let Some([x, y]) = thing.pos
+        {
+            go(thing, [x + by[0], y + by[1]]);
+        }
+        carry(surface, &part, by);
+    }
+}
+
+/// The size of a shape, and the centre it has by itself.
+fn extent(thing: &Thing) -> ([f32; 2], Option<[f32; 2]>) {
+    match thing.kind.as_str() {
+        "path" => {
+            let around = bounds(&path::parse(thing.text("d")).unwrap_or_default());
+            ([around.w, around.h], Some(around.center()))
+        }
+        "text" => (written(thing, 520.0).1, None),
+        _ => match thing.props.get("size").and_then(Value::as_array).map(Vec::as_slice) {
+            Some([w, h]) => ([w, h].map(|v| v.as_f64().unwrap_or_default() as f32), None),
+            _ => {
+                let [w, h] = written(thing, 260.0).1;
+                // An ellipse around a text has to be wider than the text.
+                let roomy = if thing.kind == "oval" { 1.35 } else { 1.0 };
+                ([(w * roomy + 52.0).max(90.0), (h * roomy + 40.0).max(70.0)], None)
+            }
+        },
+    }
+}
+
+fn bounds(strokes: &[Stroke]) -> Rect {
+    let points = strokes.iter().flat_map(|s| path::flat(&s.points));
+    Rect::around(points.map(|[x, y]| Rect::new(x, y, 0.0, 0.0))).unwrap_or_default()
+}
+
+/// The lines of a text and the room they take.
+fn written(thing: &Thing, widest: f32) -> (Vec<String>, [f32; 2], Style) {
+    let size = thing.props.get("height").and_then(Value::as_f64).map_or(28.0, |h| h.clamp(12.0, 160.0) as f32);
+    let size = if thing.kind == "text" { size } else { 25.0 };
+    let style = Style { font: Font::Hand, size, weight: 400 };
+    let words = thing.text("text");
+    let lines = if words.trim().is_empty() { vec![] } else { text::wrap(words, style, widest.max(size * 12.0)) };
+    let wide = lines.iter().map(|l| text::width(l, style)).fold(0.0, f32::max);
+    let high = lines.len() as f32 * size * LEADING;
+    (lines, [wide, high], style)
+}
+
+fn ink(thing: &Thing) -> String {
+    match thing.text("color") {
+        "" | "ink" => "ink".into(),
+        color if color.starts_with('#') => color.into(),
+        color => format!("{color}-ink"),
+    }
+}
+
+fn pen(thing: &Thing) -> f32 {
+    match thing.text("pen") {
+        "thin" => 1.5,
+        "thick" => 5.5,
+        _ => 2.6,
+    }
+}
+
+fn drawn(thing: &Thing) -> Option<Node> {
+    let center = thing.pos?;
+    let (size, own) = extent(thing);
+    let area = Rect::centered([0.0, 0.0], size);
+    let strokes = match thing.kind.as_str() {
+        "path" => {
+            let [x, y] = own?;
+            let mut strokes = path::parse(thing.text("d"))?;
+            strokes.iter_mut().flat_map(|s| &mut s.points).for_each(|p| *p = [p[0] - x, p[1] - y]);
+            strokes
+        }
+        "box" => vec![rectangle(area)],
+        "oval" => vec![ellipse(area)],
+        _ => vec![],
+    };
+    let mut hand = Hand::new(&thing.id);
+    let mut shapes = Vec::new();
+    let fill = thing.text("fill");
+    if !fill.is_empty() {
+        let outlines: Vec<Vec<[f32; 2]>> = strokes.iter().map(|s| path::flat(&s.points)).collect();
+        // A scribble hides what is behind it as well, or the picture would lose its depth.
+        let solid = thing.text("texture") == "solid";
+        let ground = if solid { fill } else { "canvas" };
+        let whole = strokes.iter().map(|s| s.points.clone()).collect();
+        shapes.push(Shape::Blob { outlines: whole, fill: ground.to_owned() });
+        if !solid {
+            let lines = hand.scribble(&outlines).into_iter();
+            shapes.extend(lines.map(|points| stroke(points, &format!("{fill}/75"), 2.2)));
+        }
+    }
+    let color = ink(thing);
+    let mut curves = Vec::new();
+    for s in &strokes {
+        // The second time over makes it look drawn. A thick pen covers its own tracks.
+        curves.push(stroke(hand.trace(s), &color, pen(thing)));
+        if pen(thing) < 5.0 {
+            curves.push(stroke(hand.trace(s), &format!("{color}/70"), pen(thing) * 0.7));
+        }
+    }
+    if let Some(Shape::Curve { heads, .. }) = curves.first_mut() {
+        *heads = [thing.text("arrow") == "both", matches!(thing.text("arrow"), "both" | "end")];
+    }
+    shapes.extend(curves);
+    let room = if thing.kind == "text" { 520.0 } else { size[0] - 24.0 };
+    let (lines, [_, high], style) =
+        written(thing, if thing.props.contains_key("size") { room.max(40.0) } else { 260.0f32.max(room) });
+    if !lines.is_empty() {
+        let mut text =
+            Shape::text([0.0, -high / 2.0], lines, style, LEADING, if thing.kind == "text" { &color } else { "ink" })
+                .centered();
+        if !fill.is_empty() {
+            // Words on a scribble need a quiet ground.
+            text = text.with_halo("canvas");
+        }
+        shapes.push(text);
+    }
+    let enter = if thing.kind == "text" { Enter::Fade } else { Enter::Draw };
+    Some(node(thing, center, area, true, enter, shapes))
+}
+
+fn node(thing: &Thing, at: [f32; 2], area: Rect, drag: bool, enter: Enter, shapes: Vec<Shape>) -> Node {
+    let id = thing.id.clone();
+    Node { key: id.clone(), thing: Some(id), part: None, n: Some(thing.n), at, area, drag, enter, shapes }
+}
+
+fn stroke(points: Vec<[f32; 2]>, color: &str, width: f32) -> Shape {
+    Shape::Curve { points, stroke: color.to_owned(), width, dashed: false, heads: [false; 2] }
+}
+
+fn arrow(surface: &Surface, thing: &Thing) -> Option<Node> {
+    let end = |field: &str| {
+        let thing = surface.thing(thing.text(field))?;
+        Some((Rect::centered(thing.pos?, extent(thing).0).grow(12.0), thing.kind == "oval"))
+    };
+    let ((from, from_round), (to, to_round)) = (end("from")?, end("to")?);
+    let (a, b) = (from.center(), to.center());
+    // From border to border along the line between the centres.
+    let border = |r: Rect, round: bool, towards_: [f32; 2]| {
+        let [dx, dy] = [towards_[0] - r.center()[0], towards_[1] - r.center()[1]];
+        let (x, y) = ((dx / (r.w / 2.0)).abs(), (dy / (r.h / 2.0)).abs());
+        let away = if round { x.hypot(y) } else { x.max(y) };
+        towards(r.center(), towards_, if away > 1.0 { 1.0 / away } else { 0.45 })
+    };
+    let (start, end) = (border(from, from_round, b), border(to, to_round, a));
+    let mut hand = Hand::new(&thing.id);
+    let bow = [end[1] - start[1], start[0] - end[0]].map(|v| v * (0.06 + 0.06 * hand.next()));
+    let bent = |t: f32| {
+        let [x, y] = towards(start, end, t);
+        [x + bow[0], y + bow[1]]
+    };
+    let middle = towards(bent(0.5), towards(start, end, 0.5), 0.25);
+    let local = |p: [f32; 2]| [p[0] - middle[0], p[1] - middle[1]];
+    let points = [start, bent(0.33), bent(0.67), end].map(local).to_vec();
+    let color = ink(thing);
+    let mut shapes = vec![stroke(points, &color, pen(thing))];
+    if let Shape::Curve { heads, .. } = &mut shapes[0] {
+        heads[1] = true;
+    }
+    let (lines, [wide, high], style) = written(thing, 260.0);
+    let area = Rect::centered([0.0, 0.0], [wide.max(44.0), high.max(34.0)]);
+    if !lines.is_empty() {
+        let text = Shape::text([0.0, -high / 2.0], lines, style, LEADING, color).centered();
+        shapes.push(text.with_halo("canvas"));
+    }
+    Some(node(thing, middle, area, false, Enter::Draw, shapes))
+}
+
+fn rectangle(r: Rect) -> Stroke {
+    let corners = [[r.x, r.y], [r.right(), r.y], [r.right(), r.bottom()], [r.x, r.bottom()], [r.x, r.y]];
+    let mut points = vec![corners[0]];
+    corners.windows(2).for_each(|w| points.extend(line(w[0], w[1])));
+    Stroke { points, closed: true }
+}
+
+fn ellipse(r: Rect) -> Stroke {
+    let ([x, y], [a, b]) = (r.center(), [r.w / 2.0, r.h / 2.0]);
+    let k = 0.5523;
+    let on = |dx: f32, dy: f32| [x + a * dx, y + b * dy];
+    let points = vec![
+        on(0.0, -1.0),
+        on(k, -1.0),
+        on(1.0, -k),
+        on(1.0, 0.0),
+        on(1.0, k),
+        on(k, 1.0),
+        on(0.0, 1.0),
+        on(-k, 1.0),
+        on(-1.0, k),
+        on(-1.0, 0.0),
+        on(-1.0, -k),
+        on(-k, -1.0),
+        on(0.0, -1.0),
+    ];
+    Stroke { points, closed: true }
+}
+
+/// A hand that wobbles, always in the same way for the same thing.
+struct Hand(u32);
+
+impl Hand {
+    fn new(id: &str) -> Self {
+        Self(id.bytes().fold(0x811c_9dc5, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)) | 1)
+    }
+
+    /// Between 0 and 1.
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    fn near(&mut self, [x, y]: [f32; 2], by: f32) -> [f32; 2] {
+        [x + (self.next() * 2.0 - 1.0) * by, y + (self.next() * 2.0 - 1.0) * by]
+    }
+
+    /// Draws along a stroke. Long segments wobble more than short ones, and corners are missed a little.
+    fn trace(&mut self, stroke: &Stroke) -> Vec<[f32; 2]> {
+        let first = self.near(stroke.points[0], 1.0);
+        let mut points = vec![first];
+        let mut at = stroke.points[0];
+        for piece in stroke.points[1..].chunks_exact(3) {
+            let length = (piece[2][0] - at[0]).hypot(piece[2][1] - at[1]);
+            let (loose, tight) = ((length * 0.018).clamp(0.3, 3.2), (length * 0.012).clamp(0.2, 1.6));
+            points.extend([self.near(piece[0], loose), self.near(piece[1], loose), self.near(piece[2], tight)]);
+            at = piece[2];
+        }
+        points
+    }
+
+    /// Fills outlines with a zigzag at an angle, lifting the pen where the shape has a hole or a bay.
+    fn scribble(&mut self, outlines: &[Vec<[f32; 2]>]) -> Vec<Vec<[f32; 2]>> {
+        let (sin, cos) = (-0.72f32 + self.next() * 0.1).sin_cos();
+        let turned = |[x, y]: [f32; 2]| [x * cos + y * sin, y * cos - x * sin];
+        let back = |[x, y]: [f32; 2]| [x * cos - y * sin, y * cos + x * sin];
+        let mut edges: Vec<[[f32; 2]; 2]> = Vec::new();
+        for outline in outlines {
+            let next = outline.iter().skip(1).chain(outline.first());
+            edges.extend(outline.iter().zip(next).map(|(a, b)| [turned(*a), turned(*b)]));
+        }
+        let (low, high) = edges.iter().flatten().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
+        let gap = HATCH.max((high - low) / 160.0);
+        let mut chains: Vec<(Vec<[f32; 2]>, [f32; 2], usize)> = Vec::new();
+        let mut row = 0;
+        loop {
+            let y = low + gap * (row as f32 + 0.6);
+            if y >= high {
+                break;
+            }
+            let crossing = edges.iter().filter(|[a, b]| (a[1] <= y) != (b[1] <= y));
+            let mut crossings: Vec<f32> =
+                crossing.map(|[a, b]| a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0])).collect();
+            crossings.sort_by(f32::total_cmp);
+            for pair in crossings.chunks_exact(2) {
+                let inset = 2.0f32.min((pair[1] - pair[0]) / 3.0);
+                let (left, right) = (pair[0] + inset, pair[1] - inset);
+                let joins = |(_, last, at): &&mut (Vec<_>, [f32; 2], usize)| {
+                    *at + 1 == row
+                        && left < last[1]
+                        && right > last[0]
+                        && (left - last[0]).abs() + (right - last[1]).abs() < 90.0
+                };
+                let mut ends = [self.near(back([left, y]), 1.4), self.near(back([right, y]), 1.4)];
+                if row % 2 == 1 {
+                    ends.reverse();
+                }
+                match chains.iter_mut().find(joins) {
+                    Some((points, last, at)) => {
+                        let from = points[points.len() - 1];
+                        points.extend(line(from, ends[0]));
+                        points.extend(line(ends[0], ends[1]));
+                        (*last, *at) = ([left, right], row);
+                    }
+                    None => {
+                        let mut points = vec![ends[0]];
+                        points.extend(line(ends[0], ends[1]));
+                        chains.push((points, [left, right], row));
+                    }
+                }
+            }
+            row += 1;
+        }
+        chains.into_iter().map(|(points, ..)| points).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::stage::{Stage, tests::stage};
+
+    fn sketch(things: Value) -> Stage {
+        let open = json!({"op": "open", "surface": "s", "module": "sketch"});
+        stage(Value::Array([vec![open], things.as_array().unwrap().clone()].concat()))
+    }
+
+    fn pos(stage: &Stage, id: &str) -> [f32; 2] {
+        stage.current().unwrap().thing(id).unwrap().pos.unwrap()
+    }
+
+    fn node(stage: &Stage, id: &str) -> Node {
+        Sketch.paint(stage.current().unwrap()).nodes.into_iter().find(|n| n.key == id).unwrap()
+    }
+
+    fn house() -> Stage {
+        sketch(json!([
+            {"kind": "box", "id": "house", "at": [400, 380], "size": [300, 220]},
+            {"kind": "path", "id": "roof", "on": "house", "d": "M230 270 L400 140 L570 270 Z", "fill": "coral"},
+            {"kind": "oval", "id": "knob", "on": "roof", "at": [400, 200], "size": [10, 10]},
+            {"kind": "text", "id": "name", "text": "home", "at": "below house"},
+            {"kind": "arrow", "id": "a", "from": "name", "to": "house"},
+        ]))
+    }
+
+    #[test]
+    fn a_path_is_drawn_where_its_data_says() {
+        assert_eq!(pos(&house(), "roof"), [400.0, 205.0]);
+        let node = node(&house(), "roof");
+        assert_eq!([node.area.w, node.area.h], [340.0, 130.0]);
+    }
+
+    #[test]
+    fn parts_move_with_what_they_are_on() {
+        let moved = house().apply(&[json!({"op": "set", "id": "house", "at": [500, 400]})]).unwrap().stage;
+        assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[500.0, 225.0], [500.0, 220.0]]);
+        assert_eq!(pos(&moved, "name"), pos(&house(), "name"));
+        let gone = moved.apply(&[json!({"op": "remove", "id": "house"})]).unwrap().stage;
+        let left: Vec<_> = gone.current().unwrap().things.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(left, ["name"]);
+    }
+
+    #[test]
+    fn a_path_that_is_drawn_anew_is_where_its_new_data_says() {
+        let moved = house().apply(&[json!({"op": "set", "id": "house", "at": [500, 400]})]).unwrap().stage;
+        let data = |stage: &Stage| stage.current().unwrap().thing("roof").unwrap().text("d").to_owned();
+        assert_eq!(data(&moved), "M 330 290L 500 160L 670 290Z");
+        let anew = moved.apply(&[json!({"op": "set", "id": "roof", "d": "M0 0 L10 0 L10 20 Z"})]).unwrap().stage;
+        assert_eq!(pos(&anew, "roof"), [5.0, 10.0]);
+    }
+
+    #[test]
+    fn a_thing_looks_the_same_after_it_moved() {
+        let moved = house().apply(&[json!({"op": "set", "id": "roof", "at": [100, 100]})]).unwrap().stage;
+        let points = |stage: &Stage| -> Vec<[f32; 2]> {
+            let shapes = node(stage, "roof").shapes.into_iter();
+            shapes.flat_map(|s| if let Shape::Curve { points, .. } = s { points } else { vec![] }).collect()
+        };
+        let (before, after) = (points(&house()), points(&moved));
+        assert!(before.len() == after.len() && before.len() > 20);
+        assert!(before.iter().zip(&after).all(|(a, b)| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01));
+    }
+
+    #[test]
+    fn a_scribble_stays_inside_and_leaves_holes_free() {
+        let ring = path::parse("M0 0 H200 V200 H0 Z M60 60 H140 V140 H60 Z").unwrap();
+        let outlines: Vec<_> = ring.iter().map(|s| path::flat(&s.points)).collect();
+        let chains = Hand::new("x").scribble(&outlines);
+        assert!(chains.len() > 1);
+        for [x, y] in chains.iter().flat_map(|c| path::flat(c)) {
+            assert!((-3.0..203.0).contains(&x) && (-3.0..203.0).contains(&y), "{x} {y}");
+        }
+        // Lines between turning points may not cross the hole.
+        let inside = |p: &[f32; 2]| p.iter().all(|v| (75.0..125.0).contains(v));
+        assert!(!chains.iter().flat_map(|c| path::flat(c)).any(|p| inside(&p)));
+    }
+
+    #[test]
+    fn an_arrow_runs_from_border_to_border() {
+        let stage = sketch(json!([
+            {"kind": "box", "id": "a", "at": [0, 0], "size": [100, 100]},
+            {"kind": "box", "id": "b", "at": [400, 0], "size": [100, 100]},
+            {"kind": "arrow", "id": "ab", "from": "a", "to": "b", "text": "so"},
+        ]));
+        let node = node(&stage, "ab");
+        let Shape::Curve { points, .. } = &node.shapes[0] else { panic!("no line") };
+        assert!((points[0][0] + node.at[0] - 62.0).abs() < 0.1 && (points[3][0] + node.at[0] - 338.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn mistakes_are_named() {
+        let error = |edit: Value| house().apply(&[edit]).unwrap_err();
+        assert!(error(json!({"kind": "path", "d": "circle"})).contains("SVG path data"));
+        assert!(error(json!({"op": "set", "id": "house", "on": "knob"})).contains("cannot be `on` itself"));
+        assert!(error(json!({"op": "tidy"})).contains("nothing to arrange"));
+    }
+
+    #[test]
+    fn something_without_a_place_is_put_beside_the_rest() {
+        let stage = house().apply(&[json!({"kind": "box", "id": "shed", "text": "shed"})]).unwrap().stage;
+        assert!(pos(&stage, "shed")[0] > 570.0);
+    }
+}

@@ -120,6 +120,8 @@ pub enum Shape {
     },
     /// The surface between a curve, given like the points of `Curve`, and a level line. It fades towards that line.
     Area { points: Vec<[f32; 2]>, base: f32, fill: Paint },
+    /// Filled outlines, each given like the points of `Curve`. One inside another is a hole.
+    Blob { outlines: Vec<Vec<[f32; 2]>>, fill: Paint },
     /// A part of a ring around the node's origin. Angles are in radians, clockwise from the right.
     Arc { inner: f32, outer: f32, from: f32, sweep: f32, fill: Paint },
     Text {

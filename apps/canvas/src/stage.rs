@@ -319,6 +319,9 @@ impl Stage {
             }
             "tidy" => {
                 no_more(&op, &edit)?;
+                if !surface.module().tidies() {
+                    return Err(format!("a {} has nothing to arrange; change its things instead", surface.module));
+                }
                 surface.things.iter_mut().for_each(|t| t.pos = None);
             }
             "close" => {
