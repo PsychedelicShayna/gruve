@@ -8,7 +8,7 @@ use gruve_events::{Event, PromptId};
 use gruve_neopi::{Assistant, Conversation, Delivery, Launch, NeoPi};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::provider::{ANSWER, launch, provide};
 
@@ -111,4 +111,36 @@ async fn only_our_tools_exist_and_they_outlive_a_session() {
     assert_eq!(offer_tools(&mut neopi, &mut requests).await, ours);
     neopi.request(json!({"type": "new_session"})).await.unwrap();
     assert_eq!(offer_tools(&mut neopi, &mut requests).await, ours);
+}
+
+/// NeoPi can let further models follow a conversation: an advisor, and a chronicler that keeps a
+/// record. Here the person has both.
+#[tokio::test]
+#[ignore = "starts the real NeoPi"]
+async fn only_the_assistant_hears_the_conversation() {
+    let folder = tempfile::tempdir().unwrap();
+    let (port, mut requests) = provide("200 OK", ANSWER).await;
+    let mut launch = launch(folder.path(), port, "", false);
+    launch.conversation = Some(Conversation::in_folder(folder.path().join("session")).unwrap());
+
+    let mut assistant = Assistant::launch(&launch, 1).await.unwrap();
+    talk(&mut assistant, PromptId(1)).await;
+    talk(&mut assistant, PromptId(2)).await;
+    // The others would begin when a turn has ended.
+    sleep(Duration::from_secs(5)).await;
+
+    let beginning = gruve_orders::INSTRUCTIONS.lines().next().unwrap();
+    let mut heard = 0;
+    while let Ok(request) = requests.try_recv() {
+        let messages = &request["messages"];
+        if messages.to_string().contains("Hello.") {
+            heard += 1;
+            let instructions = messages[0]["content"].to_string();
+            assert!(
+                instructions.contains(beginning),
+                "another model heard it: {messages}"
+            );
+        }
+    }
+    assert!(heard >= 2, "{heard}");
 }

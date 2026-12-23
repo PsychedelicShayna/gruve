@@ -116,10 +116,14 @@ pub fn launch(folder: &Path, port: u16, transport: &str, retry: bool) -> Launch 
     );
     fs::write(settings.join("models.yml"), provider).unwrap();
     // These can give an assistant tools of NeoPi's own. Here the person wants them all, and
-    // GRUVE's assistant must still not get any.
+    // GRUVE's assistant must still not get any. The last ones let further models follow a
+    // conversation.
     let wishes = format!(
         "retry:\n  enabled: {retry}\n  maxRetries: 9\ndev:\n  autoqa: true\n\
-         memory:\n  backend: mnemopi\nautolearn:\n  enabled: true\nspeechgen:\n  enabled: true\n"
+         memory:\n  backend: mnemopi\nautolearn:\n  enabled: true\nspeechgen:\n  enabled: true\n\
+         advisor:\n  enabled: true\n\
+         chronicler:\n  enabled: true\n  capture:\n    unseenFlushChars: 1\n\
+         modelRoles:\n  advisor: stand-in/mute\n  chronicler: stand-in/mute\n"
     );
     fs::write(settings.join("config.yml"), wishes).unwrap();
 

@@ -16,6 +16,9 @@ use crate::Conversation;
 /// does so when it is switched on while NeoPi runs. It would also keep what the person says, add
 /// what it knows to the instructions, and can hold up the first turn. `externalThinking` can add a
 /// tool later, for some models.
+///
+/// An advisor and a chronicler are further models that follow the conversation. The chronicler
+/// also keeps a record of it.
 pub(crate) const SETTINGS: &str = "\
 retry:
   maxRetries: 2
@@ -28,6 +31,10 @@ speechgen:
 dev:
   autoqa: false
 externalThinking: false
+advisor:
+  enabled: false
+chronicler:
+  enabled: false
 ";
 
 #[derive(Clone, Debug)]

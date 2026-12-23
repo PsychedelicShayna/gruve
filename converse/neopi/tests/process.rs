@@ -98,7 +98,7 @@ async fn it_gets_settings_of_its_own() {
         last_words(&launch("settings", None)).await,
         "PI_AUTO_QA=0\nretry:\n  maxRetries: 2\nmemory:\n  backend: 'off'\nautolearn:\n  \
          enabled: false\nspeechgen:\n  enabled: false\ndev:\n  autoqa: false\n\
-         externalThinking: false"
+         externalThinking: false\nadvisor:\n  enabled: false\nchronicler:\n  enabled: false"
     );
 }
 
