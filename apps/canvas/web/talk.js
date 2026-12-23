@@ -11,11 +11,14 @@ let fade, busy = false;
 export const talk = {
   typing: false,
 
-  /** `say(text)`, which returns whether the words are on their way, `escape(busy)`, and `changed()` when `typing` changed. */
+  /**
+   * `say(text)`, which returns whether the words are on their way, `edited()` when the person changes them, `escape(busy)`,
+   * and `changed()` when `typing` changed.
+   */
   start(given) {
     handlers = given;
     const words = $('words');
-    words.addEventListener('input', () => typed(words.value !== ''));
+    words.addEventListener('input', () => { handlers.edited(); typed(words.value !== ''); });
     words.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.isComposing) {
         const text = words.value.trim();
@@ -28,6 +31,7 @@ export const talk = {
         // Stopping comes first, and keeps what was dictated in the meantime.
         if (busy || words.value === '') return handlers.escape(busy);
         words.value = '';
+        handlers.edited();
         typed(false);
       }
     });
