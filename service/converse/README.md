@@ -92,3 +92,21 @@ They need PipeWire's headers and `clang` to build, but nothing is played aloud: 
 ```sh
 cargo test
 ```
+
+### The real NeoPi without a real model
+
+`tools/scripted-model.py` stands in for the provider of the model. NeoPi itself is the real one, and no order costs anything. It listens on localhost only and needs nothing but Python. A word in the order chooses the answer:
+
+| Word | What the model does |
+|---|---|
+| `library` | reports "yes" with a note |
+| `aloud` | reports that it understood, and wants to speak |
+| `detail` | reports that it understood, and writes for half a minute, so that you can stop it |
+| `quota` | refuses, because the usage is spent |
+| `vanish` | closes the connection without an answer |
+
+Everything else gets a short report, also what GRUVE tells it by itself.
+
+Give NeoPi a home folder made for this, so that it finds nobody's sign-in or settings. Copy `tools/scripted-model.yml` to `.omp/agent/models.yml` in it, and put a small script named `npi-nightly` first in `PATH`, which sets `HOME` to that folder and starts the real one. In GRUVE's settings the model is then `standin/scripted`. `unshare -rn sh -c "ip link set lo up; exec sh"` opens a shell without any network but localhost, in which you can be sure that nothing reaches a real provider.
+
+NeoPi tries again by itself after some failures. With `quota` it takes about 16 seconds until the order is given back. With `vanish` it takes about 100 seconds, although GRUVE lets NeoPi begin again only twice.
