@@ -442,12 +442,27 @@ fn reach(surface: &Surface, thing: &Thing, field: &str, toward: Point, from: Poi
         return 0.0;
     };
     let (size, long) = (extent(other), away(toward, from));
-    let way: Point = std::array::from_fn(|i| (from[i] - toward[i]).abs() / long);
-    if other.kind == "ball" {
-        let inverse = (0..3).map(|i| (way[i] * 2.0 / size[i]).powi(2)).sum::<f64>().sqrt();
-        return 1.0 / inverse;
-    }
-    (0..3).filter(|i| way[*i] > 1e-4).map(|i| size[i] / 2.0 / way[i]).fold(f64::MAX, f64::min)
+    // In halves of its size, so that a round body has a radius of 1.
+    let way: Point = std::array::from_fn(|i| (from[i] - toward[i]) / long * 2.0 / size[i]);
+    let across = |sides: &[usize]| sides.iter().map(|i| way[*i].powi(2)).sum::<f64>().sqrt();
+    let flat = |sides: &[usize]| sides.iter().map(|i| way[*i].abs()).fold(0.0, f64::max);
+    let nearness = match other.kind.as_str() {
+        "ball" => across(&[0, 1, 2]),
+        "cylinder" | "ring" => {
+            let (axis, sides) = match other.text("axis") {
+                "x" => (0, [1, 2]),
+                "z" => (2, [0, 1]),
+                _ => (1, [0, 2]),
+            };
+            // Its half width goes from `middle - slope` at the bottom to `middle + slope` at the top.
+            let top = if other.kind == "cylinder" { top(other) } else { 1.0 };
+            let widest = top.max(1.0) * 2.0;
+            let (middle, slope) = ((1.0 + top) / widest, (top - 1.0) / widest);
+            ((across(&sides) - slope * way[axis]) / middle).max(way[axis].abs())
+        }
+        _ => flat(&[0, 1, 2]),
+    };
+    1.0 / nearness
 }
 
 /// Whether something stands on the middle of this thing.
@@ -488,8 +503,8 @@ fn painted(surface: &Surface, thing: &Thing, solids: &[(&str, Body)], space: &mu
             let heads = [thing.text("arrow") == "both", matches!(thing.text("arrow"), "both" | "end")];
             let stop = |yes: bool, field, end, other| if yes { reach(surface, thing, field, end, other) } else { 0.0 };
             let (mut start, mut stop) = (stop(heads[0], "from", from, to), stop(heads[1], "to", to, from));
-            if start + stop > long * 0.9 {
-                // Two things that overlap leave no room between them.
+            if long - start - stop < long * 0.01 {
+                // Two things that touch or overlap leave no room between them.
                 (start, stop) = (start.min(long * 0.45), stop.min(long * 0.45));
             }
             let on = |t: f64| std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t / long);
@@ -627,6 +642,28 @@ mod tests {
         // Without its end, a line has nothing to join.
         let stage = stage.apply(&[json!({"op": "remove", "id": "b"})]).unwrap().stage;
         assert_eq!(stage.current().unwrap().things.len(), 1);
+    }
+
+    #[test]
+    fn an_arrow_reaches_round_and_pointed_things() {
+        let tip = |thing: Value, from: Value| {
+            let mut thing = thing;
+            (thing["id"], thing["at"]) = (json!("it"), json!([0, 0, 0]));
+            let stage = space(json!([thing, {"kind": "line", "id": "tip", "from": from, "to": "it", "arrow": "end"}]));
+            tube(&stage.unwrap(), "tip")[1]
+        };
+        let near = |a: Point, b: Point| assert!(away(a, b) < 1e-3, "{a:?} is not {b:?}");
+        let cone = json!({"kind": "cylinder", "size": 2, "top": 0});
+        near(tip(cone.clone(), json!([-3, 0, 0])), [-0.5, 0.0, 0.0]);
+        near(tip(cone.clone(), json!([0, 3, 0])), [0.0, 1.0, 0.0]);
+        near(tip(cone, json!([0, -3, 0])), [0.0, -1.0, 0.0]);
+        let wide = json!({"kind": "cylinder", "size": 2, "top": 3});
+        near(tip(wide, json!([-9, 0, 0])), [-2.0, 0.0, 0.0]);
+        // Seen from the corner of its box, it is still round.
+        let side = 0.5_f64.sqrt();
+        near(tip(json!({"kind": "cylinder", "size": 2}), json!([3, 0, 3])), [side, 0.0, side]);
+        near(tip(json!({"kind": "cylinder", "size": 2, "axis": "x"}), json!([0, 3, 3])), [0.0, side, side]);
+        near(tip(json!({"kind": "box", "size": 2}), json!([3, 0, 3])), [1.0, 0.0, 1.0]);
     }
 
     #[test]
@@ -791,6 +828,8 @@ mod tests {
         };
         assert_eq!(tip(json!([-1.5, 0, 0]), "end")[1], [-1.0, 0.0, 0.0]);
         assert_eq!(tip(json!([-1.5, 0, 0]), "both"), [[-1.5, 0.0, 0.0], [-1.0, 0.0, 0.0]]);
+        // However little room there is, the head is in it.
+        assert_eq!(tip(json!([-1.1, 0, 0]), "end")[1], [-1.0, 0.0, 0.0]);
         // From inside it cannot stop outside, but it still points the right way.
         let [from, to] = tip(json!([-0.5, 0, 0]), "end")[..] else { panic!() };
         assert!(from[0] < to[0] && to[0] < 0.0);
