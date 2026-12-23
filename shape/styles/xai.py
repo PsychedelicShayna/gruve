@@ -54,11 +54,15 @@ def read_stream(lines) -> tuple[str, str]:
             event = None
         if not isinstance(event, dict):
             raise RuntimeError(f"part of the answer cannot be read: {value[:200]}")
-        what = event.get("type") or kind or ("error" if event.get("error") else "")
-        if what == "response.output_text.delta" and isinstance(event.get("delta"), str):
+        what = "error" if event.get("error") else event.get("type") or kind
+        if what == "response.output_text.delta":
+            if not isinstance(event.get("delta"), str):
+                raise RuntimeError(f"part of the answer cannot be read: {value[:200]}")
             parts.append(event["delta"])
-        elif what in ("response.completed", "response.done") and isinstance(event.get("response"), dict):
-            response = event["response"]
+        elif what in ("response.completed", "response.done"):
+            response = event.get("response")
+            if not isinstance(response, dict):
+                raise RuntimeError(f"the end of the answer cannot be read: {value[:200]}")
             if response.get("status", "completed") != "completed":
                 raise RuntimeError(f"the model stopped before the end of its answer: {response}")
             response_id, whole = str(response.get("id") or ""), True

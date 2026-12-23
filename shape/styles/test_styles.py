@@ -61,7 +61,7 @@ class StyleTests(unittest.TestCase):
         do, never = json.dumps(delta('Do ')), json.dumps(delta('never '))
         rest = [f'data: {json.dumps(delta("delete it."))}', '', 'data: [DONE]']
         self.assertEqual(read(f'data: {do}', '', f'data:{never}', '', *rest), 'Do never delete it.')
-        for broken in never[:-4], '7':
+        for broken in never[:-4], '7', '{"type": "response.output_text.delta"}', '{"type": "response.output_text.delta", "delta": 7}':
             with self.subTest(broken), self.assertRaisesRegex(RuntimeError, 'cannot be read'):
                 read(f'data: {do}', '', f'data: {broken}', '', *rest)
         output = [{'type': 'reasoning', 'content': [{'type': 'reasoning_text', 'text': 'Hm.'}]},
@@ -82,6 +82,9 @@ class StyleTests(unittest.TestCase):
         for event in ({'type': 'response.completed', 'response': {'status': 'incomplete'}}, {'error': {'message': 'overloaded'}}):
             with self.subTest(event), self.assertRaises(RuntimeError):
                 read(delta('Delete the'), event)
+        with self.assertRaisesRegex(RuntimeError, 'overloaded'):
+            xai.read_stream(line.encode() for line in (
+                f'data: {json.dumps(delta("Delete the"))}', '', 'event: message', 'data: {"error": {"message": "overloaded"}}', '', 'data: [DONE]'))
 
     def test_an_answer_may_contain_a_line_separator(self):
         answer = xai.requests.Response()
