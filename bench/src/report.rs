@@ -37,7 +37,8 @@ struct Point<'a> {
     variant: &'a str,
     index: usize,
     cold: bool,
-    /// Names ending in `_ms` are limited by their mean and with some slack; the others by their maximum.
+    /// Names ending in `_ms` are limited with some slack, and by their mean; the others by their maximum.
+    /// So is silence between parts, because one long gap is heard however smooth the other samples were.
     /// The first is the one variants are compared by.
     costs: Vec<(&'static str, f64)>,
 }
@@ -193,7 +194,7 @@ impl Report {
             }
             let costs = group[0].costs.iter().enumerate().map(|(n, (name, _))| {
                 let values: Vec<f64> = group.iter().map(|p| p.costs[n].1).collect();
-                let value = if name.ends_with("_ms") { mean(&values).0 } else { values.into_iter().fold(0.0, f64::max) };
+                let value = if name.ends_with("_ms") && *name != "gaps_ms" { mean(&values).0 } else { values.into_iter().fold(0.0, f64::max) };
                 (name.to_string(), value.round() as i64)
             });
             if budget.insert(scenario.to_owned(), costs.collect()).is_some() {
@@ -291,9 +292,13 @@ mod tests {
                      speech: (0..SAMPLES).map(|index| SpeechSample { index, cold: index < LANES, ..sample.clone() }).collect() }
         };
         report(1000.0, 0.0, 100).tighten(&path, None).unwrap();
+        let mut stall = report(1000.0, 0.0, 100);
+        stall.speech[3].gaps_ms = 700.0;
+        let stall = stall.check(&path, None).unwrap().len();
         let slips = [report(1050.0, 50.0, 100), report(1070.0, 0.0, 100), report(1000.0, 70.0, 100), report(1000.0, 0.0, 101)]
             .map(|r| r.check(&path, None).unwrap().len());
         fs::remove_file(&path).unwrap();
         assert_eq!(slips, [0, 1, 1, 1]);
+        assert_eq!(stall, 1, "one late part is not averaged away");
     }
 }
