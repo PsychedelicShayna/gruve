@@ -1,0 +1,154 @@
+//! The real command in a home of its own, where neither NeoPi nor PipeWire exists.
+
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Output, Stdio};
+
+use tempfile::TempDir;
+
+const SETTINGS: &str = "[converse]\nenabled = true\nmodel = \"some/model\"\nthinking = \"low\"\n";
+
+struct Home {
+    folder: TempDir,
+}
+
+impl Home {
+    fn new() -> Home {
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["config/bnuuy-stt", "run"] {
+            fs::create_dir_all(folder.path().join(name)).unwrap();
+        }
+        Home { folder }
+    }
+
+    fn with_settings() -> Home {
+        let home = Home::new();
+        let path = home.folder.path().join("config/bnuuy-stt/config.toml");
+        fs::write(path, SETTINGS).unwrap();
+        home
+    }
+
+    fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_gruve-converse"));
+        command
+            .args(arguments)
+            .env_clear()
+            .env("HOME", self.folder.path())
+            .env("PATH", self.folder.path())
+            .env("XDG_CONFIG_HOME", self.folder.path().join("config"))
+            .env("XDG_STATE_HOME", self.folder.path().join("state"))
+            .env("XDG_RUNTIME_DIR", self.folder.path().join("run"));
+        command
+    }
+
+    fn run(&self, arguments: &[&str]) -> Output {
+        self.command(arguments).output().unwrap()
+    }
+
+    fn read(&self, arguments: &[&str]) -> String {
+        let output = self.run(arguments);
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn complaint(&self, arguments: &[&str]) -> String {
+        let output = self.run(arguments);
+        assert!(!output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    }
+
+    /// Returns once orders can be given.
+    fn switch_on(&self) -> Service {
+        let mut child = self
+            .command(&["on"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut first = String::new();
+        output.read_line(&mut first).unwrap();
+        assert!(first.starts_with("Conversations are on."), "{first}");
+        Service {
+            child,
+            _output: output,
+        }
+    }
+}
+
+struct Service {
+    child: Child,
+    /// Kept open, because the service still writes to it.
+    _output: BufReader<std::process::ChildStdout>,
+}
+
+impl Service {
+    fn wait(mut self) {
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+/// A failed test must not leave its service behind.
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn nothing_runs_until_it_is_set_up() {
+    let home = Home::new();
+    let why = home.complaint(&["on"]);
+    assert!(why.contains("model = "), "{why}");
+    assert!(!home.folder.path().join("state").exists());
+
+    let why = home.complaint(&["status"]);
+    assert!(why.contains("Conversations are off."), "{why}");
+}
+
+#[test]
+fn only_one_service_runs() {
+    let home = Home::with_settings();
+    let service = home.switch_on();
+    let why = home.complaint(&["on"]);
+    assert!(why.contains("already on"), "{why}");
+
+    // The first one is unharmed.
+    let status = home.read(&["status"]);
+    assert!(status.contains("Nothing is going on."), "{status}");
+    home.read(&["off"]);
+    service.wait();
+}
+
+#[test]
+fn an_order_that_fails_is_kept_even_after_a_restart() {
+    let home = Home::with_settings();
+    let service = home.switch_on();
+    let story = home.read(&["say", "Is", "the", "library", "open?"]);
+    assert!(story.contains("Kept as order 1."), "{story}");
+    assert!(story.contains("You could not hear this sound"), "{story}");
+    let kept = home.read(&["kept"]);
+    assert!(kept.contains("  1  Is the library open?"), "{kept}");
+    home.read(&["off"]);
+    // Another one can start at once.
+    let next = home.switch_on();
+    service.wait();
+    let kept = home.read(&["kept", "list"]);
+    assert!(kept.contains("can only be typed again"), "{kept}");
+    assert!(kept.contains("Is the library open?"), "{kept}");
+    home.read(&["off"]);
+    next.wait();
+}
+
+#[test]
+fn a_kept_order_can_be_given_up() {
+    let home = Home::with_settings();
+    let service = home.switch_on();
+    home.read(&["say", "Is the library open?"]);
+    home.read(&["kept", "drop", "1"]);
+    let kept = home.read(&["kept"]);
+    assert!(kept.contains("Nothing is kept."), "{kept}");
+    home.read(&["off"]);
+    service.wait();
+}
