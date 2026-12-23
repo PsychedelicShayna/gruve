@@ -54,3 +54,17 @@ Run the checks after building the release binary.
 cargo test --locked --manifest-path hear/segments/Cargo.toml
 python3 core/python/run_tests.py transcribe/dictation
 ```
+
+## Show the overlay
+
+Build the X11 window with
+`cargo build --release --locked --manifest-path apps/overlay/Cargo.toml`.
+Add `--overlay` to the batch command to see speech as it arrives. The
+command still prints only the final transcript unless you choose `--events`.
+
+Other producers can send the same replacement events to
+`PYTHONPATH="$PWD/core/python" python3 -P -m gruve.transcribe.dictation.preview --overlay`.
+The filter waits for Done and EOF. It prints the ordered text once if every
+entry has been recognized. Producers must leave a pending entry on failure,
+including a capture failure after a successful reply. Without `--overlay`
+the filter writes conversation envelopes for `gruve-overlay play /dev/stdin`.
