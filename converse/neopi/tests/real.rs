@@ -70,7 +70,11 @@ async fn a_fresh_conversation_survives_a_restart() {
     assistant.stop().await.unwrap();
     assistant.abort_retry().await.unwrap();
     assistant.probe(3).await.unwrap();
-    wait_for(&mut assistant, Event::AgentAlive).await;
+    // The answers to the commands before it are signs of life too, but nobody asked for those.
+    let probe = async { while assistant.next().await.expect("it ended").cause != Some(3) {} };
+    tokio::time::timeout(Duration::from_secs(20), probe)
+        .await
+        .unwrap();
 }
 
 fn tool_names(state: &Value) -> Vec<&str> {
