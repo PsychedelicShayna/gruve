@@ -236,7 +236,10 @@ class MainActivity : Activity() {
         speedLabel = findViewById(R.id.speed_label)
         sensitivity = findViewById(R.id.sensitivity)
         padButtons = findViewById(R.id.pad_buttons)
+        val micBar = findViewById<View>(R.id.mic_bar)
         keyboardPanel = KeyboardPanel(this, prefs).apply {
+            // Exchange both bars before layout, keeping controls clear of ongoing pad gestures.
+            onPanelVisible = { shown -> micBar.visibility = if (shown) View.GONE else View.VISIBLE }
             id = R.id.keyboard_panel
             visibility = View.GONE
             onTextCommitted = { sendKeyboardText(it) }
@@ -1195,9 +1198,6 @@ class MainActivity : Activity() {
     }
 
     private fun renderStatus() {
-        // Give the IME shortcut panel its original space on small screens.
-        findViewById<View>(R.id.mic_bar).visibility =
-            if (keyboardPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         val capture = StreamService.streamers
         val age = checkedAt.takeIf { it != 0L }?.let { SystemClock.elapsedRealtime() - it }
         val state = micStatus(
@@ -1220,7 +1220,7 @@ class MainActivity : Activity() {
         micTitle.text = state.title
         micDetail.text = state.detail
         micDetails.contentDescription = "${state.title}. ${state.detail}. Open audio settings"
-        micAction.text = action
+        if (micAction.text != action) micAction.text = action
         micAction.isActivated = capture.isNotEmpty()
         if (state == MicStatus.SETUP) toggle.text = action
         val idle = if (state == MicStatus.OFF) idleHealth(age, baseHealth()?.audioHealthy) else state.detail

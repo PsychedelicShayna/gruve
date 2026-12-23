@@ -39,6 +39,9 @@
                 android:id="@+id/mic_title"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:importantForAccessibility="no"
+                android:maxLines="1"
+                android:ellipsize="end"
                 android:textColor="@color/text"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -47,6 +50,9 @@
                 android:id="@+id/mic_detail"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:importantForAccessibility="no"
+                android:maxLines="1"
+                android:ellipsize="end"
                 android:textColor="@color/text_dim"
                 android:textSize="13sp" />
         </LinearLayout>

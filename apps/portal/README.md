@@ -25,7 +25,7 @@ installs it.
 `install.sh` provisions a private TLS identity and prints its **public server
 pin**, never its private key or the generated authentication token. The token
 is in the owner-only `~/.config/voiceportald/config`; provision it privately.
-Copy the locally verified public pin into the phone's chosen VPN profile.
+Enter the locally verified public pin in **Setup** on the phone.
 There is no network trust-on-first-use or plaintext fallback. Existing
 pre-0.5 installations require the coordinated upgrade described below;
 the installer rejects a legacy config before replacing its binary. Check with:
@@ -152,7 +152,9 @@ active consumer. **PC audio flowing** requires fresh packet evidence for
 every stream and new output writes for at least one source. It does not
 confirm recording by any particular application.
 
-- **AUDIO** — the primary *Start/Stop streaming* control, PC health status and
+The app has four main screens.
+
+- **AUDIO** — the *Start/Stop streaming* control, PC health status and
   details, the capture-source selector with a per-source line showing
   `source → port → PC node` plus peak level and reception, and the
   visualizer: a scrolling spectrogram (time right, log frequency up, colour =
