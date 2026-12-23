@@ -7,11 +7,12 @@
 //! there the inner terminal belongs to a different program.
 
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::io::{Error, ErrorKind, Result};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 use rustix::termios::{LocalModes, tcgetattr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,17 +23,29 @@ pub(crate) struct Terminal {
 }
 
 /// The state of a process and its parent.
-fn read_status(process: u32) -> Option<(String, u32)> {
-    let stat = fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
+fn read_status(process: u32) -> Result<(String, u32)> {
+    let stat = fs::read_to_string(format!("/proc/{process}/stat"))?;
     // The name before this may contain anything.
-    let (_, after_name) = stat.rsplit_once(')')?;
-    let mut fields = after_name.split_whitespace();
-    Some((fields.next()?.to_owned(), fields.next()?.parse().ok()?))
+    let mut fields = stat
+        .rsplit_once(')')
+        .map_or("", |(_, after_name)| after_name)
+        .split_whitespace();
+    let state = fields.next().ok_or(ErrorKind::InvalidData)?;
+    let parent = fields.next().and_then(|parent| parent.parse().ok());
+    Ok((state.to_owned(), parent.ok_or(ErrorKind::InvalidData)?))
 }
 
-/// Whether a process is gone, or only waits to be cleared away. The system closes it off then.
-fn has_ended(process: u32) -> bool {
-    read_status(process).is_none_or(|(state, _)| state == "Z")
+fn is_gone(error: &Error) -> bool {
+    error.kind() == ErrorKind::NotFound || error.raw_os_error() == Some(Errno::SRCH.raw_os_error())
+}
+
+/// Whether this status belongs to a process that is gone, or only waits to be cleared away. The
+/// system closes it off then. A status that cannot be read says nothing.
+fn means_ended(status: &Result<(String, u32)>) -> bool {
+    match status {
+        Ok((state, _)) => state == "Z",
+        Err(error) => is_gone(error),
+    }
 }
 
 /// The process and everything it started. An editor runs its shell in a helper process.
@@ -44,7 +57,7 @@ fn family_of(process: u32) -> Vec<u32> {
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .filter_map(|child| Some((child, read_status(child)?.1)))
+        .filter_map(|child| Some((child, read_status(child).ok()?.1)))
         .collect();
 
     while let Some(parent) = family.get(next).copied() {
@@ -60,8 +73,8 @@ fn family_of(process: u32) -> Vec<u32> {
     family
 }
 
-fn find_number(process: u32, descriptor: &str) -> Option<u32> {
-    fs::read_to_string(format!("/proc/{process}/fdinfo/{descriptor}"))
+fn find_number(details: &Path) -> Option<u32> {
+    fs::read_to_string(details)
         .ok()?
         .lines()
         .find_map(|line| line.strip_prefix("tty-index:"))?
@@ -70,24 +83,27 @@ fn find_number(process: u32, descriptor: &str) -> Option<u32> {
         .ok()
 }
 
-/// The pseudo-terminals whose outer end this process holds, by number if that can be read. It
-/// is an error if nobody may look.
-fn terminals_held_by(process: u32) -> std::io::Result<Vec<Option<u32>>> {
-    let mut terminals = Vec::new();
+/// Looks for pseudo-terminals whose outer end this process holds. Notes all it finds, even if it
+/// ends with an error because something could not be looked at.
+fn note_terminals(process: &Path, found: &mut Terminal) -> Result<()> {
+    let mut result = Ok(());
 
-    for entry in fs::read_dir(format!("/proc/{process}/fd"))? {
-        let descriptor = entry?;
-        let target = match fs::read_link(descriptor.path()) {
-            Err(error) if error.kind() == ErrorKind::NotFound => continue, // Closed meanwhile.
-            target => target?,
-        };
-        if target == Path::new("/dev/ptmx") || target == Path::new("/dev/pts/ptmx") {
-            let name = descriptor.file_name();
-            terminals.push(name.to_str().and_then(|name| find_number(process, name)));
+    for entry in fs::read_dir(process.join("fd"))? {
+        let descriptor = entry.and_then(|entry| Ok((fs::read_link(entry.path())?, entry)));
+        match descriptor {
+            Ok((target, entry)) => {
+                if target == Path::new("/dev/ptmx") || target == Path::new("/dev/pts/ptmx") {
+                    let details = process.join("fdinfo").join(entry.file_name());
+                    found.is_running = true;
+                    found.asks_password |= find_number(&details).is_some_and(is_reading_unseen);
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {} // Closed meanwhile.
+            Err(error) => result = Err(error),
         }
     }
 
-    Ok(terminals)
+    result
 }
 
 fn is_reading_unseen(number: u32) -> bool {
@@ -108,13 +124,10 @@ pub(crate) fn look_into(process: Option<u32>) -> Terminal {
     };
 
     for member in process.map(family_of).unwrap_or_default() {
-        match terminals_held_by(member) {
-            Ok(terminals) => {
-                found.is_running |= !terminals.is_empty();
-                found.asks_password |= terminals.into_iter().flatten().any(is_reading_unseen);
-            }
-            Err(_) if Some(member) != process && has_ended(member) => {}
-            Err(_) => found.is_running = true,
+        let has_looked = note_terminals(Path::new(&format!("/proc/{member}")), &mut found);
+        let is_helper = Some(member) != process;
+        if has_looked.is_err() && !(is_helper && means_ended(&read_status(member))) {
+            found.is_running = true;
         }
     }
 
@@ -140,7 +153,7 @@ mod tests {
     fn a_helper_that_cannot_be_looked_into_may_be_a_terminal() {
         let own = Some(std::process::id());
         let mut ended = Command::new("true").spawn().unwrap();
-        while !has_ended(ended.id()) {
+        while !means_ended(&read_status(ended.id())) {
             std::thread::yield_now();
         }
         assert!(!look_into(own).is_running);
@@ -166,6 +179,39 @@ mod tests {
         ended.wait().unwrap();
 
         assert!(is_closed_off, "this test does not work as root");
+        assert!(found.is_running);
+    }
+
+    #[test]
+    fn a_status_that_cannot_be_read_does_not_mean_that_the_program_has_ended() {
+        for error in [Errno::ACCESS, Errno::MFILE] {
+            assert!(!means_ended(&Err(error.into())));
+        }
+        assert!(!means_ended(&Err(ErrorKind::InvalidData.into())));
+        assert!(!means_ended(&Ok(("S".into(), 1))));
+
+        for error in [Errno::NOENT, Errno::SRCH] {
+            assert!(means_ended(&Err(error.into())));
+        }
+        assert!(means_ended(&Ok(("Z".into(), 1))));
+    }
+
+    #[test]
+    fn something_unreadable_does_not_hide_a_terminal() {
+        let process = tempfile::tempdir().unwrap();
+        let descriptors = process.path().join("fd");
+        fs::create_dir(&descriptors).unwrap();
+        // A plain file cannot be read as a link.
+        for name in ["0", "1", "2", "4", "5", "6"] {
+            fs::write(descriptors.join(name), "").unwrap();
+        }
+        std::os::unix::fs::symlink("/dev/ptmx", descriptors.join("3")).unwrap();
+
+        let mut found = Terminal {
+            is_running: false,
+            asks_password: false,
+        };
+        assert!(note_terminals(process.path(), &mut found).is_err());
         assert!(found.is_running);
     }
 }
