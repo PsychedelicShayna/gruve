@@ -75,7 +75,7 @@ fn uninstall(args: SystemdUnitArgs) -> Result<()> {
 
 fn unit_text(args: &SystemdInstallArgs) -> Result<String> {
     let exe = env::current_exe().context("resolving current gruve-listen executable path")?;
-    let cwd = paths::data_dir();
+    let cwd = absolute(&paths::expand_path(&paths::data_dir().to_string_lossy()))?;
 
     let mut argv = vec![
         exe.display().to_string(),
@@ -115,12 +115,13 @@ fn unit_text(args: &SystemdInstallArgs) -> Result<String> {
         .chain(models)
         .filter_map(|name| Some((name, env::var(name).ok().filter(|value| !value.is_empty())?)))
         .map(|(name, value)| {
-            format!(
+            let value = absolute(&paths::expand_path(&value))?;
+            Ok(format!(
                 "Environment={}\n",
                 systemd_quote(&format!("{name}={value}"))
-            )
+            ))
         })
-        .collect::<String>();
+        .collect::<Result<String>>()?;
 
     Ok(format!(
         "\
@@ -140,7 +141,7 @@ StandardError=journal
 [Install]
 WantedBy=default.target
 ",
-        cwd = cwd.display(), // systemd takes the rest of the line, and would keep quotes.
+        cwd = cwd, // systemd takes the rest of the line, and would keep quotes.
     ))
 }
 
