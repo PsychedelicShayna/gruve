@@ -293,6 +293,7 @@ impl View {
             }
             Event::Shaped { utt, text } if self.utt == Some(*utt) && self.is_current(envelope) => {
                 self.line.clean_up(text, now);
+                self.left_behind = self.left_behind.max(self.line.newest());
             }
             Event::Dictation { active } => self.dictate(*active, now),
 

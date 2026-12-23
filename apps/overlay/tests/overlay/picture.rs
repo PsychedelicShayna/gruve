@@ -627,6 +627,41 @@ fn a_late_text_does_not_enter_the_next_utterance() {
 }
 
 #[test]
+fn a_correction_after_the_clean_up_does_not_enter_the_next_utterance() {
+    let began = |utt, from| Event::UttBegan {
+        utt: UttId(utt),
+        began: Began::Key,
+        from,
+    };
+    let shaped = Event::Shaped {
+        utt: UttId(1),
+        text: "Good morning to everybody.".to_owned(),
+    };
+    let stage = |stage| Event::UttStage {
+        utt: UttId(1),
+        stage,
+    };
+    let mut lines = vec![event(950, began(1, 0))];
+    lines.extend(piece(1, 1000, 500));
+    lines.extend(piece(2, 2300, 500));
+    lines.extend(piece(3, 6000, 1000));
+    lines.extend([
+        event(2250, text(1, 1, "good morning")),
+        event(3550, text(2, 1, "to everybody")),
+        event(4500, stage(Stage::Settling)),
+        event(4600, shaped),
+        event(4610, stage(Stage::Sending)),
+        event(4700, text(1, 2, "could morning")),
+        event(6050, began(2, 5900 * 16)),
+        event(7750, text(3, 1, "good night")),
+    ]);
+    let mut player = play(lines);
+
+    player.advance_to(9000);
+    assert_eq!(text_of(&player.frame()), "good night");
+}
+
+#[test]
 fn speech_that_goes_on_when_a_dictation_begins_is_seen() {
     let mut lines = piece(1, 1000, 1000);
     lines.push(event(1300, Event::Dictation { active: true }));
