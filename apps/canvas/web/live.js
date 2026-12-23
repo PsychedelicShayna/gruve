@@ -12,7 +12,7 @@ const LONGEST = 60000;
 let handlers = { changed() {}, send: () => false, problem() {}, pointed: () => [], taken() {} };
 
 export const live = {
-  /** `off`, `calling` or `on`. The microphone is open whenever it is not off. */
+  /** `off`, `calling` or `on`. The microphone is closed whenever it is off. */
   state: 'off',
   /** The server has an assistant, so there may be a live voice. */
   there: false,
@@ -28,12 +28,28 @@ export const live = {
     this.hangUp();
   },
 
-  async call() {
+  /** Asks for a conversation. The microphone opens when the server says that no other window has one. */
+  call() {
     if (this.state !== 'off') return;
     // Otherwise the microphone would be open for nobody.
     if (!this.there) return handlers.problem('There is no assistant that could listen.');
     const mine = ++attempt;
     become('calling');
+    if (!handlers.send({ type: 'ring', call: mine })) return this.lose('The canvas is not running.');
+    this.wait('The assistant did not answer.');
+  },
+
+  /** Gives up unless something happens in time. */
+  wait(problem) {
+    const mine = attempt;
+    clearTimeout(patience);
+    patience = setTimeout(() => { if (mine === attempt && this.state === 'calling') this.lose(problem); }, LONGEST);
+  },
+
+  async open() {
+    const mine = attempt;
+    // How long the person takes to allow it is up to them.
+    clearTimeout(patience);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       // Meanwhile the person may have changed their mind.
@@ -61,7 +77,7 @@ export const live = {
       const pointed = handlers.pointed();
       if (!handlers.send({ type: 'call', call: mine, offer: peer.localDescription.sdp, pointed })) return this.lose('The canvas is not running.');
       [offered, told] = [true, JSON.stringify(pointed)];
-      patience = setTimeout(() => { if (mine === attempt && this.state === 'calling') this.lose('The live voice did not answer.'); }, LONGEST);
+      this.wait('The live voice did not answer.');
     } catch (error) {
       if (mine === attempt) this.lose(error.name === 'NotAllowedError' ? 'The browser does not let the canvas use the microphone.' : `The microphone cannot be used: ${error.message}`);
     }
@@ -111,6 +127,7 @@ export const live = {
     if (is === 'there') { this.there = true; handlers.changed(); }
     // What still comes from an earlier call says nothing about this one.
     if (this.state === 'off' || call !== attempt) return;
+    if (is === 'go' && !microphone) return this.open();
     if (is === 'taken') {
       told = '[]';
       handlers.taken();

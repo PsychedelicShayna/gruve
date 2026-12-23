@@ -1,6 +1,8 @@
 // A live conversation with a browser and a server that only pretend to be there.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 
+/** Whether the server lets a window open its microphone, and what it does then. */
+let free = true, going;
 let allowed, tracks, peers, sent, problems, connected, audios, pointed, taken, late = [];
 const wait = () => new Promise(resolve => setImmediate(resolve));
 const stream = () => {
@@ -37,25 +39,35 @@ beforeEach(() => {
   // The other tests in this process have their own browser.
   Object.assign(globalThis, pretend);
   live.over();
+  [free, going] = [true, undefined];
   [allowed, tracks, peers, sent, problems, connected, audios] = [async () => stream(), [], [], [], [], true, []];
   [pointed, taken, late] = [[], 0, []];
   live.there = true;
-  live.start({ changed() {}, pointed: () => pointed, taken: () => { taken++; pointed = []; }, send: message => { if (connected) sent.push(message); return connected; }, problem: text => problems.push(text) });
+  live.start({ changed() {}, pointed: () => pointed, taken: () => { taken++; pointed = []; }, send: message => {
+    if (!connected) return false;
+    if (message.type !== 'ring') sent.push(message);
+    else if (free) going = live.hear({ is: 'go', call: message.call });
+    else live.hear({ is: 'over', call: message.call, problem: 'You are already talking in another window.' });
+    return true;
+  }, problem: text => problems.push(text) });
 });
 afterEach(() => { live.over(); Object.assign(globalThis, before); });
+
+/** Calls, and waits until the microphone is open and the call is made. */
+const calls = () => { live.call(); return going; };
 
 /** The server answers the last call. */
 const hear = message => live.hear({ call: sent.findLast(({ type }) => type === 'call').call, ...message });
 
 async function talking() {
-  await live.call();
+  await calls();
   hear({ is: 'answer', sdp: 'theirs' });
   peers.at(-1).becomes('connected');
   peers.at(-1).ontrack({ streams: [{}] });
 }
 
 test('a call connects the microphone with the voice, and hanging up lets go of it', async () => {
-  const call = live.call();
+  const call = calls();
   expect(live.state).toBe('calling');
   await call;
   expect(sent).toEqual([{ type: 'call', call: expect.any(Number), offer: 'mine', pointed: [] }]);
@@ -74,7 +86,7 @@ test('a call connects the microphone with the voice, and hanging up lets go of i
 test('a call that was given up while the browser asked opens no microphone', async () => {
   let allow;
   allowed = () => new Promise(resolve => { allow = resolve; });
-  const call = live.call();
+  const call = calls();
   live.toggle();
   allow(stream());
   await call;
@@ -85,16 +97,16 @@ test('a call that was given up while the browser asked opens no microphone', asy
 
 test('whatever goes wrong, the microphone is closed and the person is told', async () => {
   allowed = () => Promise.reject(Object.assign(new Error('no'), { name: 'NotAllowedError' }));
-  await live.call();
+  await calls();
   expect(problems.pop()).toContain('does not let');
   allowed = async () => stream();
 
   connected = false;
-  await live.call();
+  await calls();
   expect(problems.pop()).toContain('not running');
   connected = true;
 
-  await live.call();
+  await calls();
   hear({ is: 'answer', sdp: 'nonsense' });
   await wait();
   expect(problems.pop()).toContain('no such thing');
@@ -107,7 +119,8 @@ test('whatever goes wrong, the microphone is closed and the person is told', asy
   hear({ is: 'over', problem: 'The live voice ended.' });
   expect(problems.pop()).toBe('The live voice ended.');
   expect(live.state).toBe('off');
-  expect(tracks).toHaveLength(4);
+  // Without a connection none was opened.
+  expect(tracks).toHaveLength(3);
   expect(tracks.every(track => track.stopped)).toBe(true);
 
   // What an old connection still reports is nobody's problem.
@@ -131,7 +144,7 @@ test('after "stop" the voice is silent until it says something new', async () =>
 
 test('without an assistant no microphone opens, however it is asked for', async () => {
   live.lost();
-  await live.call();
+  await calls();
   expect([live.state, tracks.length, sent]).toEqual(['off', 0, []]);
   expect(problems).toHaveLength(1);
   // The next server may have none either.
@@ -141,8 +154,26 @@ test('without an assistant no microphone opens, however it is asked for', async 
   expect([live.there, live.state, tracks[0].stopped]).toEqual([false, 'off', true]);
 });
 
+test('the microphone stays closed while another window has one', async () => {
+  free = false;
+  await calls();
+  expect([live.state, tracks, sent, problems]).toEqual(['off', [], [], ['You are already talking in another window.']]);
+  free = true;
+  await talking();
+  expect([live.state, tracks.length]).toEqual(['on', 1]);
+});
+
+test('an assistant that takes too long to say whether they may talk is given up', () => {
+  live.start({ changed() {}, pointed: () => [], taken() {}, send: message => sent.push(message), problem: text => problems.push(text) });
+  live.call();
+  expect([live.state, tracks]).toEqual(['calling', []]);
+  late.forEach(act => act());
+  expect([live.state, sent.at(-1).type]).toEqual(['off', 'hangup']);
+  expect(problems.pop()).toContain('did not answer');
+});
+
 test('a call that nobody answers ends by itself', async () => {
-  await live.call();
+  await calls();
   late.forEach(act => act());
   expect([live.state, tracks[0].stopped, sent.at(-1).type]).toEqual(['off', true, 'hangup']);
   expect(problems.pop()).toContain('did not answer');
@@ -155,7 +186,7 @@ test('news about an earlier call does not touch the new one', async () => {
   await talking();
   const { call } = sent[0];
   live.toggle();
-  await live.call();
+  await calls();
   pointed = [{ surface: 's', id: 'a' }];
   for (const is of ['over', 'answer', 'taken', 'quiet']) live.hear({ is, call, sdp: 'old', problem: null });
   expect([live.state, tracks[1].stopped, peers[1].answer, taken]).toEqual(['calling', false, undefined, 0]);
@@ -166,7 +197,7 @@ test('news about an earlier call does not touch the new one', async () => {
 test('the server always knows what is pointed at', async () => {
   const [a, b] = ['a', 'b'].map(id => [{ surface: 's', id }]);
   pointed = a;
-  const call = live.call();
+  const call = calls();
   // Before the call is made nobody would remember it, so it goes along with the call.
   live.point(pointed);
   await call;

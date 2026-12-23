@@ -48,6 +48,8 @@ enum Ask {
     /// What was said, the surfaces in view at that moment, and who is told when the voice has fallen silent for it.
     Say(Utterance, Vec<String>, Option<Arc<Ear>>),
     Stop(Option<Arc<Ear>>),
+    /// A viewport wants to open its microphone for a live conversation.
+    Ring(Caller),
     /// A viewport offers a connection for a live conversation, with what the person already points at.
     Call(String, Vec<Pointed>, Caller),
     HangUp(Page),
@@ -99,7 +101,12 @@ impl Assistant {
         let _ = self.asks.send(Ask::Stop(ear));
     }
 
-    /// Begins a live conversation. The caller hears how that goes.
+    /// Asks for a live conversation. The caller opens its microphone when it hears that it may.
+    pub fn ring(&self, caller: Caller) {
+        let _ = self.asks.send(Ask::Ring(caller));
+    }
+
+    /// Begins a live conversation after `ring`. The caller hears how that goes.
     pub fn call(&self, offer: String, pointed: Vec<Pointed>, caller: Caller) {
         let _ = self.asks.send(Ask::Call(offer, pointed, caller));
     }
@@ -132,7 +139,7 @@ pub fn at_once(hub: &Hub, text: &str, page: Option<&Page>) -> bool {
         Action::Call | Action::HangUp => {
             let what = json!({"type": "do", "what": if action == Action::Call { "call" } else { "hang-up" }});
             match page {
-                Some(page) => live::tell(page, &what),
+                Some(page) => page.tell(&what),
                 None if action == Action::HangUp => hub.tell(what),
                 None => hub.tell(json!({"type": "problem", "text": "There is no window that could listen."})),
             }
@@ -222,6 +229,8 @@ struct Conversation<C> {
     drafts: Vec<Writing>,
     line: Option<Line>,
     phone: Phone,
+    /// The viewport that may have its microphone open.
+    engaged: Option<Page>,
     /// It is busy with words from a live conversation, among others.
     spoken: bool,
     /// Such words came without what they are about: the surfaces in view and what was pointed at. It is told when it looks
@@ -246,6 +255,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             drafts: vec![],
             line: None,
             phone: Phone::Free,
+            engaged: None,
             spoken: false,
             untold: None,
         }
@@ -258,6 +268,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 ask = asks.recv() => match ask {
                     Some(Ask::Say(utterance, view, ear)) => self.say(utterance, view, ear).await,
                     Some(Ask::Stop(ear)) => self.stop(ear),
+                    Some(Ask::Ring(caller)) => self.ring(caller),
                     Some(Ask::Call(offer, pointed, caller)) => self.call_up(offer, pointed, caller).await,
                     Some(Ask::HangUp(page)) => self.hang_up(&page),
                     Some(Ask::Point(pointed, page)) => self.phone.point(pointed, &page),
