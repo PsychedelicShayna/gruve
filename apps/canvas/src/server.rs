@@ -10,9 +10,11 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, http::Uri};
+use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
 
 use crate::assistant::{self, Assistant, Utterance};
 use crate::hub::{Hand, Hub};
@@ -149,8 +151,11 @@ async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respons
 }
 
 async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
-    let mut held = None;
-    talk(&app, socket, &mut held).await;
+    let (mut held, ear) = (None, Arc::new(Ear::default()));
+    talk(&app, socket, &mut held, &ear).await;
+    if let Some(voice) = &app.voice {
+        voice.leave(&ear);
+    }
     if let Some((_, _, hand)) = held {
         app.hub.let_go(&hand);
     }
@@ -159,42 +164,55 @@ async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
 /// What the pointer of a viewport still drags: the surface, the thing, and the hand that has it.
 type Held = Option<(String, String, Hand)>;
 
-/// Runs until the viewport goes away.
-async fn talk(app: &App, mut socket: WebSocket, held: &mut Held) {
-    let (mut next, mut changes) = app.hub.watch();
-    let ear = Arc::new(Ear::default());
-    if let Some(voice) = &app.voice {
-        voice.stand_by(&ear);
-        next.push(json!({"type": "voice", "is": "there"}).to_string().into());
-    }
-    loop {
-        for message in next.drain(..) {
-            if socket.send(Message::Text(message.to_string().into())).await.is_err() {
-                return;
-            }
+/// Runs until the viewport goes away. Listening never waits for sending, so that it can be heard while it is behind.
+async fn talk(app: &App, socket: WebSocket, held: &mut Held, ear: &Arc<Ear>) {
+    let (mut sink, mut stream) = socket.split();
+    let (problems, mut trouble) = mpsc::unbounded_channel::<Arc<str>>();
+    let send = async {
+        let (mut next, mut changes) = app.hub.watch();
+        if let Some(voice) = &app.voice {
+            voice.stand_by(ear);
+            next.push(json!({"type": "voice", "is": "there"}).to_string().into());
+            // Otherwise the rest of what is being said would come without its words.
+            next.extend(app.hub.said().filter(|_| voice.busy()));
         }
-        tokio::select! {
-            change = changes.recv() => match change {
-                Ok(message) => next.push(message),
-                // Every picture is a whole one, so a slow viewport can skip to the present.
-                Err(RecvError::Lagged(_)) => (next, changes) = app.hub.watch(),
-                Err(RecvError::Closed) => return,
-            },
-            sound = ear.next() => {
-                if socket.send(sound_message(sound)).await.is_err() {
+        loop {
+            for message in next.drain(..) {
+                if sink.send(Message::Text(message.to_string().into())).await.is_err() {
                     return;
                 }
-            },
-            heard = socket.recv() => match heard {
-                Some(Ok(Message::Text(text))) => {
-                    if let Err(problem) = handle(app, &text, held, &ear) {
-                        next.push(json!({"type": "problem", "text": problem}).to_string().into());
+            }
+            tokio::select! {
+                // Falling silent comes before the words of the next answer. The sound is never far ahead, so everything
+                // else has its turn.
+                biased;
+                sound = ear.next() => {
+                    if sink.send(sound_message(sound)).await.is_err() {
+                        return;
                     }
-                }
-                Some(Ok(_)) => {}
-                Some(Err(_)) | None => return,
-            },
+                },
+                change = changes.recv() => match change {
+                    Ok(message) => next.push(message),
+                    // Every picture is a whole one, so a slow viewport can skip to the present.
+                    Err(RecvError::Lagged(_)) => (next, changes) = app.hub.watch(),
+                    Err(RecvError::Closed) => return,
+                },
+                Some(problem) = trouble.recv() => next.push(problem),
+            }
         }
+    };
+    let hear = async {
+        while let Some(Ok(message)) = stream.next().await {
+            if let Message::Text(text) = message
+                && let Err(problem) = handle(app, &text, held, ear)
+            {
+                let _ = problems.send(json!({"type": "problem", "text": problem}).to_string().into());
+            }
+        }
+    };
+    tokio::select! {
+        () = send => {},
+        () = hear => {},
     }
 }
 
@@ -209,6 +227,7 @@ fn sound_message(sound: Sound) -> Message {
         Sound::Ends => json!({"type": "voice", "is": "ends"}),
         Sound::Silent => json!({"type": "voice", "is": "silent"}),
         Sound::Hush => json!({"type": "voice", "is": "hush"}),
+        Sound::Answer { goes_on } => json!({"type": "voice", "is": "answer", "goes": goes_on}),
     };
     Message::Text(voice.to_string().into())
 }
@@ -220,16 +239,26 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>) -> Result<(), 
         // The voice follows the person to the viewport they use. If they only look at another one, it finishes first.
         voice.listen(ear, matches!(message, FromViewport::Say(_) | FromViewport::Stop));
     }
+    // The viewport has gone quiet for whatever was asked. This was nothing that ends what is being said.
+    let goes_on = || app.voice.iter().for_each(|voice| voice.answer(ear, true));
     match message {
-        FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text) => {}
+        FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text) => goes_on(),
         FromViewport::Say(utterance) => match assistant() {
-            Ok(assistant) => assistant.say(utterance),
+            Ok(_) if utterance.text.trim().is_empty() => goes_on(),
+            Ok(assistant) => assistant.say_from(utterance, Some(ear.clone())),
             Err(problem) => {
+                goes_on();
                 assistant::give_back(&app.hub, &utterance);
                 return Err(problem.into());
             }
         },
-        FromViewport::Stop => assistant()?.stop(),
+        FromViewport::Stop => match assistant() {
+            Ok(assistant) => assistant.stop(Some(ear.clone())),
+            Err(problem) => {
+                goes_on();
+                return Err(problem.into());
+            }
+        },
         FromViewport::Move { surface, id, to, live } => {
             let same = held.take_if(|(on, what, _)| *on == surface && *what == id);
             let hand = same.map(|(.., hand)| hand).unwrap_or_default();

@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use crate::hub::{Hub, Written};
 use crate::modules;
 use crate::stage::Thing;
-use crate::voice::{Sentences, Voice};
+use crate::voice::{Ear, Sentences, Voice};
 use draft::Draft;
 use instant::Action;
 pub use neopi::Launch;
@@ -42,9 +42,9 @@ pub struct Pointed {
 
 #[derive(Debug)]
 enum Ask {
-    /// What was said, and the surfaces in view at that moment.
-    Say(Utterance, Vec<String>),
-    Stop,
+    /// What was said, the surfaces in view at that moment, and who is told when the voice has fallen silent for it.
+    Say(Utterance, Vec<String>, Option<Arc<Ear>>),
+    Stop(Option<Arc<Ear>>),
 }
 
 /// The way into the conversation. It runs until this is dropped.
@@ -70,7 +70,12 @@ impl Assistant {
         Self { hub, asks }
     }
 
-    pub fn say(&self, mut utterance: Utterance) {
+    pub fn say(&self, utterance: Utterance) {
+        self.say_from(utterance, None);
+    }
+
+    /// `ear` is told when the voice has fallen silent for these words.
+    pub fn say_from(&self, mut utterance: Utterance, ear: Option<Arc<Ear>>) {
         if utterance.text.trim().is_empty() {
             return;
         }
@@ -79,11 +84,11 @@ impl Assistant {
         self.hub.tell(json!({"type": "heard", "text": utterance.text.trim(), "taken": taken}));
         let view = utterance.view.take().unwrap_or_else(|| self.hub.view());
         // The receiver only goes away with the process.
-        let _ = self.asks.send(Ask::Say(utterance, view));
+        let _ = self.asks.send(Ask::Say(utterance, view, ear));
     }
 
-    pub fn stop(&self) {
-        let _ = self.asks.send(Ask::Stop);
+    pub fn stop(&self, ear: Option<Arc<Ear>>) {
+        let _ = self.asks.send(Ask::Stop(ear));
     }
 }
 
@@ -203,8 +208,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         loop {
             tokio::select! {
                 ask = asks.recv() => match ask {
-                    Some(Ask::Say(utterance, view)) => self.say(utterance, view).await,
-                    Some(Ask::Stop) => self.stop().await,
+                    Some(Ask::Say(utterance, view, ear)) => self.say(utterance, view, ear).await,
+                    Some(Ask::Stop(ear)) => self.stop(ear).await,
                     None => return,
                 },
                 event = next_event(&mut self.neopi) => match event {
@@ -252,12 +257,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hub.tell(json!({"type": "problem", "text": problem}));
     }
 
-    async fn say(&mut self, utterance: Utterance, view: Vec<String>) {
+    async fn say(&mut self, utterance: Utterance, view: Vec<String>, ear: Option<Arc<Ear>>) {
         let text = utterance.text.trim();
         if instant::find(text) == Some(Action::Stop) {
-            return self.stop().await;
+            return self.stop(ear).await;
         }
         self.hush();
+        self.answer(ear);
         if let Some(line) = &mut self.line {
             line.interrupted = true;
         }
@@ -300,18 +306,27 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if news.is_empty() { String::new() } else { format!("[canvas]\n{}\n[/canvas]\n", news.join("\n")) }
     }
 
-    async fn stop(&mut self) {
+    async fn stop(&mut self, ear: Option<Arc<Ear>>) {
+        // First, because the assistant may take its time. From here on nothing it still says counts.
+        self.stopped = self.open;
+        self.hush();
+        self.answer(ear);
         if self.open > 0
             && let Some(neopi) = &mut self.neopi
         {
-            self.stopped = self.open;
+            self.unheard = 0;
             // Words that were waiting are gone, and with them what they told about the canvas.
             self.hub.forget_known();
             let sent = neopi.stop().await;
             self.check(sent);
         }
-        self.hush();
         self.settle();
+    }
+
+    fn answer(&self, ear: Option<Arc<Ear>>) {
+        if let (Some(voice), Some(ear)) = (&self.voice, ear) {
+            voice.answer(&ear, false);
+        }
     }
 
     fn hush(&self) {
@@ -331,9 +346,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let line = self.line.get_or_insert_with(|| Line { block, interrupted, ..Line::default() });
         line.text = text;
         let voice = self.voice.as_ref().filter(|_| !line.interrupted);
-        self.hub.tell(
-            json!({"type": "say", "line": line.block, "text": line.text, "done": done, "aloud": voice.is_some()}),
-        );
+        self.hub
+            .say(json!({"type": "say", "line": line.block, "text": line.text, "done": done, "aloud": voice.is_some()}));
         if let Some(voice) = voice {
             line.sentences.next(&line.block, &line.text, done).into_iter().for_each(|sentence| voice.say(sentence));
         }
@@ -346,7 +360,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn settle(&mut self) {
         self.drafts.clear();
         if let Some(line) = self.line.take() {
-            self.hub.tell(json!({"type": "say", "line": line.block, "text": line.text, "done": true}));
+            let aloud = self.voice.is_some() && !line.interrupted;
+            self.hub.say(json!({"type": "say", "line": line.block, "text": line.text, "done": true, "aloud": aloud}));
         }
         self.hub.draft(vec![]);
     }
@@ -373,6 +388,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
             }
             Event::Answered { problem } => self.answered(problem),
+            Event::Heard if self.stopped > 0 => {} // Words from before the stop are not the ones that are waited for.
             Event::Heard => {
                 self.unheard = self.unheard.saturating_sub(1);
                 self.unaware &= self.unheard > 0;
@@ -447,6 +463,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.open = self.open.saturating_sub(1);
         self.stopped = self.stopped.saturating_sub(1);
         self.missed |= problem.is_some();
+        // Words that were refused never reached it.
+        self.unheard = self.unheard.min(self.open);
         if self.open == 0 {
             (self.unheard, self.unaware) = (0, false);
             // Not earlier, because another prompt may still go by what is known.

@@ -207,7 +207,7 @@ async fn stopping_while_it_speaks_ends_the_caption() {
     let prompt = actor.receive().await;
     actor.update(0, json!({"type": "text_delta", "delta": "Once upon"})).await;
     assert_eq!(see(&mut viewport, "say").await["done"], false);
-    assistant.stop();
+    assistant.stop(None);
     let said = see(&mut viewport, "say").await;
     assert_eq!((&said["text"], &said["done"]), (&json!("Once upon"), &json!(true)));
     assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
@@ -387,7 +387,7 @@ async fn news_that_was_withdrawn_with_a_stop_is_told_again() {
     hub.edit(&[json!({"kind": "note", "id": "a", "text": "mine"})]).unwrap();
     assistant.say(say("look at this"));
     assert!(actor.receive().await["message"].as_str().unwrap().contains("mine"));
-    assistant.stop();
+    assistant.stop(None);
     assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
     assistant.say(say("now"));
     assert!(actor.receive().await["message"].as_str().unwrap().contains("mine"));
@@ -483,14 +483,51 @@ async fn sentences_are_said_as_soon_as_they_are_written_until_the_person_speaks(
     actor.update(3, json!({"type": "text_delta", "delta": "Now"})).await;
     while see(&mut viewport, "say").await["text"] != "Now" {}
 
-    assistant.stop();
+    assistant.stop(None);
     assert!(hear(&ear).await.is_empty());
     actor.update(3, json!({"type": "text_delta", "delta": " more. And more. "})).await;
     actor.finish(&prompt).await;
     actor.finish(&second).await;
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
-    assistant.stop();
+    assistant.stop(None);
     assert!(hear(&ear).await.is_empty());
+}
+
+#[tokio::test]
+async fn words_that_were_dropped_do_not_silence_the_next_answer() {
+    let ear = Arc::new(Ear::default());
+    let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
+    let (_hub, assistant, mut actor, mut viewport) = start_with(|hub| {
+        let voice = Voice::start(hub.clone(), ["sh", "-c", silent].map(String::from).into());
+        voice.stand_by(&ear);
+        Some(Arc::new(voice))
+    });
+    let heard = json!({"type": "message_start", "message": {"role": "user"}});
+    actor.greet().await;
+    assistant.say_from(say("first"), Some(ear.clone()));
+    // The voice falls silent before the viewport is told so.
+    assert!(hear(&ear).await.is_empty());
+    assert_eq!(ear.next().await, Sound::Answer { goes_on: false });
+    let first = actor.receive().await;
+    actor.send(heard.clone()).await;
+    actor.update(0, json!({"type": "text_delta", "delta": "One. And"})).await;
+    while see(&mut viewport, "say").await["text"] != "One. And" {}
+    // The second one is still waiting when everything is stopped.
+    assistant.say(say("second"));
+    let second = actor.receive().await;
+    assistant.stop(None);
+    assistant.say(say("third"));
+    actor.finish(&first).await;
+    actor.finish(&second).await;
+    actor.send(heard).await;
+    actor.update(1, json!({"type": "text_end", "content": "Three."})).await;
+    let shown = loop {
+        let shown = see(&mut viewport, "say").await;
+        if shown["text"] == "Three." {
+            break shown;
+        }
+    };
+    assert_eq!(shown["aloud"], true);
 }
 
 #[test]
