@@ -1,0 +1,52 @@
+# GRUVE segment dictation
+
+This standalone command only records when started with `--mic`. It prints one
+transcript on stdout and never types into another application. It uses the
+same saved sign-ins as the existing cloud clients. It requires Python 3.11+
+and PipeWire for microphone capture.
+
+From the repository root, build the detector once.
+
+```sh
+cargo build --release --locked --manifest-path hear/segments/Cargo.toml
+```
+
+Choose a file (16 kHz mono, signed 16-bit PCM WAV) or the default microphone.
+
+```sh
+PYTHONPATH="$PWD/core/python" python3 -P -m gruve.transcribe.dictation --provider soniox --wav speech.wav --realtime
+PYTHONPATH="$PWD/core/python" python3 -P -m gruve.transcribe.dictation --provider assemblyai --mic
+```
+
+**Press Ctrl-C once to stop.** Microphone capture continues for 320 ms to
+catch a word in progress. WAV input ends at EOF or Ctrl-C. A file cannot
+supply sounds beyond its end. Without `--realtime`, file processing runs
+as fast as possible. The language defaults to English. Use `--language auto`
+for automatic detection.
+
+A pause of 768 ms closes the current recording even when short. After
+`--soft 8` seconds, 128 ms of quiet is enough. At `--hard 15` seconds the
+recorder cuts regardless, rounding down to a 16 ms frame. If speech continues,
+the next file repeats 2.4 seconds. The soft limit is at least one second
+and at most the hard limit, which must be between 5 and 30 seconds.
+Idle silence opens no files or requests. There is no session timer.
+
+Up to four separate requests run concurrently. The draft joins matching
+words only where audio overlaps. If no reliable match is found, both pieces
+stay visible. Use `--events` to receive ordered JSON lines of
+`DictationEvent` instead of the final text. Replace entries by id and read
+in ascending id order. A pending entry at Done means recognition failed.
+Check the exit status before delivering any text.
+
+Audio stays in a private session directory under
+`$XDG_STATE_HOME/gruve/dictation` (default `~/.local/state/gruve/dictation`)
+until success. Failure leaves the files there, prints the location on stderr
+and withholds incomplete final text. Each numbered WAV can be replayed
+with `--wav`. Replaying can incur a new charge.
+
+Run the checks after building the release binary.
+
+```sh
+cargo test --locked --manifest-path hear/segments/Cargo.toml
+python3 core/python/run_tests.py transcribe/dictation
+```
