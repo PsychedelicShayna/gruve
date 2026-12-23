@@ -94,7 +94,7 @@ impl Provider {
         self.run(socket, audio, preview).await
     }
 
-    async fn run<S: AsyncRead + AsyncWrite + Unpin>(
+    async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         self,
         socket: WebSocketStream<S>,
         mut audio: impl AsyncRead + Unpin,
@@ -109,6 +109,7 @@ impl Provider {
                 });
                 timeout(TIMEOUT, tx.send(Message::text(config.to_string()))).await??;
             }
+            let mut samples = 0u64;
             loop {
                 let mut frame = vec![0; CHUNK];
                 let mut used = 0;
@@ -120,6 +121,7 @@ impl Provider {
                     used += n;
                 }
                 ensure!(used % 2 == 0, "truncated PCM sample");
+                samples += (used / 2) as u64;
                 if used > 0 {
                     // Pad a short last packet instead of throwing the end of a word away.
                     timeout(TIMEOUT, tx.send(Message::binary(frame))).await??;
@@ -138,20 +140,19 @@ impl Provider {
             for control in controls {
                 timeout(TIMEOUT, tx.send(Message::text(control))).await??;
             }
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, anyhow::Error>(samples)
         };
         tokio::pin!(upload);
-        let mut sent = false;
+        let mut sent = None;
         let mut transcript = Transcript::default();
         let mut deadline = tokio::time::Instant::now() + TIMEOUT;
         loop {
             let message = tokio::select! {
                 biased;
-                _ = tokio::time::sleep_until(deadline), if sent => bail!("provider finalization stalled"),
+                _ = tokio::time::sleep_until(deadline), if sent.is_some() => bail!("provider finalization stalled"),
                 next = rx.next() => next,
-                result = &mut upload, if !sent => {
-                    result?;
-                    sent=true;
+                result = &mut upload, if sent.is_none() => {
+                    sent=Some(result?);
                     deadline=tokio::time::Instant::now()+TIMEOUT;
                     continue;
                 }
@@ -160,8 +161,31 @@ impl Provider {
                 Some(Ok(Message::Text(data))) => {
                     let value: Value = serde_json::from_str(&data)?;
                     let before = transcript.revision;
-                    if transcript.update(self, value, &mut preview)? {
-                        ensure!(sent, "provider ended before all audio was sent");
+                    if transcript.update(self, &value, &mut preview)? {
+                        ensure!(sent.is_some(), "provider ended before all audio was sent");
+                        return Ok(transcript.text(self));
+                    }
+                    if let Some(samples) = sent
+                        && transcript.covers(self, &value, samples)
+                    {
+                        // Both end controls have been flushed. Let the peer drain
+                        // independently of submission, bounded even if it stalls.
+                        tokio::spawn(async move {
+                            let _ = timeout(TIMEOUT, async {
+                                while let Some(Ok(message)) = rx.next().await {
+                                    if message.is_close() {
+                                        break;
+                                    }
+                                    if let Message::Text(text) = message
+                                        && let Ok(end) = serde_json::from_str::<Value>(&text)
+                                        && (end["finished"] == true || end["type"] == "Termination")
+                                    {
+                                        break;
+                                    }
+                                }
+                            })
+                            .await;
+                        });
                         return Ok(transcript.text(self));
                     }
                     if transcript.revision != before {
@@ -176,12 +200,19 @@ impl Provider {
     }
 }
 
+#[derive(PartialEq)]
+struct Turn {
+    text: String,
+    ended: bool,
+    formatted: bool,
+}
+
 #[derive(Default)]
 struct Transcript {
     revision: u64,
     draft: String,
     finalized: String,
-    turns: BTreeMap<u64, (String, bool)>,
+    turns: BTreeMap<u64, Turn>,
 }
 
 impl Transcript {
@@ -191,17 +222,45 @@ impl Transcript {
             Provider::AssemblyAi => self
                 .turns
                 .values()
-                .map(|(s, _)| s.trim())
+                .map(|turn| turn.text.trim())
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join(" "),
         }
     }
 
+    fn covers(&self, provider: Provider, data: &Value, samples: u64) -> bool {
+        match provider {
+            Provider::Soniox => {
+                self.draft.is_empty()
+                    && data["tokens"].as_array().is_some_and(|tokens| {
+                        tokens
+                            .iter()
+                            .any(|token| token["text"] == "<fin>" && token["is_final"] == true)
+                    })
+            }
+            // A delayed endpoint for an earlier turn can arrive after ForceEndpoint.
+            // Require a final formatted turn covering the last real sample. Even a
+            // short unaccounted tail falls back to Termination.
+            Provider::AssemblyAi => {
+                data["type"] == "Turn"
+                    && data["end_of_turn"] == true
+                    && data["turn_is_formatted"] == true
+                    && data["turn_order"].as_u64() == self.turns.keys().next_back().copied()
+                    && self.turns.values().all(|turn| turn.ended && turn.formatted)
+                    && data["words"]
+                        .as_array()
+                        .and_then(|words| words.last())
+                        .and_then(|word| word["end"].as_u64())
+                        .is_some_and(|ms| ms >= samples.div_ceil(16))
+            }
+        }
+    }
+
     fn update(
         &mut self,
         provider: Provider,
-        data: Value,
+        data: &Value,
         preview: &mut impl FnMut(&str),
     ) -> Result<bool> {
         if !data["error_code"].is_null() || data["type"] == "Error" {
@@ -251,7 +310,11 @@ impl Transcript {
                     let text = data["transcript"]
                         .as_str()
                         .ok_or_else(|| anyhow!("missing transcript"))?;
-                    let turn = (text.to_owned(), data["end_of_turn"] == true);
+                    let turn = Turn {
+                        text: text.to_owned(),
+                        ended: data["end_of_turn"] == true,
+                        formatted: data["turn_is_formatted"] == true,
+                    };
                     if self.turns.get(&order) != Some(&turn) {
                         self.turns.insert(order, turn);
                         self.revision += 1;
@@ -260,7 +323,7 @@ impl Transcript {
                 }
                 let done = data["type"] == "Termination";
                 ensure!(
-                    !done || self.turns.values().all(|(_, finalized)| *finalized),
+                    !done || self.turns.values().all(|turn| turn.ended),
                     "unfinished AssemblyAI turn"
                 );
                 Ok(done)
@@ -301,7 +364,6 @@ mod tests {
             for data in [
                 json!({"tokens":[{"text":"We","is_final":true},{"text":" may","is_final":false}]}),
                 json!({"tokens":[{"text":" made it.","is_final":true},{"text":"<fin>","is_final":true}]}),
-                json!({"finished":true}),
             ] {
                 server.send(Message::text(data.to_string())).await.unwrap();
             }
@@ -318,7 +380,7 @@ mod tests {
             let data = json!({"type":"Turn","turn_order":n,"transcript":text});
             assert!(
                 !transcript
-                    .update(Provider::AssemblyAi, data, &mut |_| {})
+                    .update(Provider::AssemblyAi, &data, &mut |_| {})
                     .unwrap()
             );
         }
@@ -343,14 +405,14 @@ mod tests {
         let mut t = Transcript::default();
         t.update(
             Provider::AssemblyAi,
-            json!({"type":"Turn","turn_order":1,"transcript":"draft","end_of_turn":false}),
+            &json!({"type":"Turn","turn_order":1,"transcript":"draft","end_of_turn":false}),
             &mut |_| {},
         )
         .unwrap();
         assert!(
             t.update(
                 Provider::AssemblyAi,
-                json!({"type":"Termination"}),
+                &json!({"type":"Termination"}),
                 &mut |_| {}
             )
             .is_err()
@@ -411,5 +473,60 @@ mod tests {
             peer
         );
         assert!(result.unwrap_err().to_string().contains("stalled"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_formatted_turn_must_cover_every_real_sample_before_early_delivery() {
+        for (end, formatted, early) in [(101, true, true), (100, true, false), (101, false, false)]
+        {
+            let (a, b) = duplex(65536);
+            let client = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+            let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+            let audio = [1; CHUNK + 2];
+            let send = async {
+                let start = tokio::time::Instant::now();
+                let text = Provider::AssemblyAi
+                    .run(client, &audio[..], |_| {})
+                    .await
+                    .unwrap();
+                assert_eq!(start.elapsed() < Duration::from_secs(1), early);
+                assert_eq!(text, if early { "Done." } else { "Done. More." });
+            };
+            let peer = async {
+                while server.next().await.unwrap().unwrap()
+                    != Message::text(r#"{"type":"Terminate"}"#)
+                {}
+                let data = json!({"type":"Turn","turn_order":0,"end_of_turn":true,"turn_is_formatted":formatted,"transcript":"Done.","words":[{"end":end}]});
+                server.send(Message::text(data.to_string())).await.unwrap();
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if !early {
+                    let more = json!({"type":"Turn","turn_order":1,"end_of_turn":true,"transcript":"More."});
+                    server.send(Message::text(more.to_string())).await.unwrap();
+                }
+                server
+                    .send(Message::text(r#"{"type":"Termination"}"#))
+                    .await
+                    .unwrap();
+            };
+            tokio::join!(send, peer);
+        }
+    }
+
+    #[test]
+    fn earlier_turn_can_still_receive_a_formatting_revision() {
+        let mut t = Transcript::default();
+        let p = Provider::AssemblyAi;
+        let first = json!({"type":"Turn","turn_order":0,"end_of_turn":true,"turn_is_formatted":false,"transcript":"hello"});
+        let last = json!({"type":"Turn","turn_order":1,"end_of_turn":true,"turn_is_formatted":true,"transcript":"Bye.","words":[{"end":800}]});
+        t.update(p, &first, &mut |_| {}).unwrap();
+        t.update(p, &last, &mut |_| {}).unwrap();
+        assert!(!t.covers(p, &last, 12800));
+        let revision = json!({"type":"Turn","turn_order":0,"end_of_turn":true,"turn_is_formatted":true,"transcript":"Hello."});
+        t.update(p, &revision, &mut |_| {}).unwrap();
+        assert!(
+            t.update(p, &json!({"type":"Termination"}), &mut |_| {})
+                .unwrap()
+        );
+        assert_eq!(t.text(p), "Hello. Bye.");
     }
 }
