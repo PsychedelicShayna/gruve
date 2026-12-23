@@ -53,8 +53,8 @@ function connect() {
 }
 
 /** Several that come back one after the other are said again together. */
-function takeBack({ text, pointed, view }) {
-  const all = returned ? { text: `${returned.text} ${text}`, pointed: [...returned.pointed, ...pointed], view } : { text, pointed, view };
+function takeBack({ text, pointed: at, view }) {
+  const all = returned ? { text: `${returned.text} ${text}`, pointed: [...returned.pointed, ...at], view } : { text, pointed: at, view };
   if (!talk.takeBack(all.text, returned?.text)) return;
   views.forEach(view => view.pointed.clear());
   for (const { surface, id, part } of all.pointed) views.get(surface)?.pointAt(id, part);
