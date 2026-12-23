@@ -608,12 +608,27 @@ async fn a_large_message_is_put_together() {
         script
             .say_line("a library that writes where it should not")
             .await;
+        script.say_line("42").await;
+        script.say_bytes(b"\xff\xfe\n").await;
     }
     script.say(agent_end(true)).await;
     assert_eq!(
         hear_all(&mut assistant).await,
         [Event::TurnStarted, ended(&text, None)]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_that_arrives_in_parts_is_whole() {
+    let (mut assistant, mut script) = assistant(None).await;
+    let line = format!("{}\n", json!({"type": "agent_start"}));
+    let (first, second) = line.as_bytes().split_at(9);
+
+    // The first read is given up in the middle of the line.
+    script.say_bytes(first).await;
+    assert_eq!(hear_all(&mut assistant).await, []);
+    script.say_bytes(second).await;
+    assert_eq!(hear_all(&mut assistant).await, [Event::TurnStarted]);
 }
 
 #[tokio::test(start_paused = true)]

@@ -22,10 +22,11 @@ impl Script {
     }
 
     pub async fn say_line(&mut self, line: &str) {
-        self.frames
-            .write_all(format!("{line}\n").as_bytes())
-            .await
-            .unwrap();
+        self.say_bytes(format!("{line}\n").as_bytes()).await;
+    }
+
+    pub async fn say_bytes(&mut self, bytes: &[u8]) {
+        self.frames.write_all(bytes).await.unwrap();
     }
 
     /// The next command that arrives.

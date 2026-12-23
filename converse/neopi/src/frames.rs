@@ -7,7 +7,7 @@ use anyhow::{Context, bail, ensure};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use serde_json::Value;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, Lines};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
 /// The largest object that NeoPi sends in chunks.
 const MOST_BYTES: u64 = 64 * 1024 * 1024;
@@ -77,29 +77,33 @@ impl Unfinished {
 }
 
 pub struct Frames {
-    lines: Lines<Pin<Box<dyn AsyncBufRead + Send>>>,
+    output: Pin<Box<dyn AsyncBufRead + Send>>,
+    /// The part of the current line that has arrived.
+    line: Vec<u8>,
     unfinished: Option<Unfinished>,
 }
 
 impl Frames {
     pub fn new(output: impl AsyncBufRead + Send + 'static) -> Self {
-        let output: Pin<Box<dyn AsyncBufRead + Send>> = Box::pin(output);
         Self {
-            lines: output.lines(),
+            output: Box::pin(output),
+            line: vec![],
             unfinished: None,
         }
     }
 
     /// The next whole object. Fails once the output ends or makes no sense any more.
     ///
-    /// Dropped halfway by `select!`, this loses nothing: the reader keeps an unfinished line,
-    /// and `self` keeps an unfinished object.
+    /// Dropped halfway by `select!`, this loses nothing: `self` keeps an unfinished line and an
+    /// unfinished object.
     pub async fn next(&mut self) -> anyhow::Result<Value> {
         loop {
-            let line = self.lines.next_line().await?.context("the output ended")?;
+            self.output.read_until(b'\n', &mut self.line).await?;
+            let line = std::mem::take(&mut self.line);
+            ensure!(!line.is_empty(), "the output ended");
 
-            // Anything that is not JSON is stray output of some library.
-            let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+            // Anything that is not a JSON object is stray output of some library.
+            let Some(frame) = serde_json::from_slice(&line).ok().filter(Value::is_object) else {
                 continue;
             };
 
