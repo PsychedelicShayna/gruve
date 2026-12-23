@@ -45,7 +45,7 @@ impl Launch {
         }
         // Away from any project, whose settings would otherwise apply.
         command.current_dir(std::env::temp_dir());
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
         command
     }
 }
@@ -71,6 +71,7 @@ pub enum Event {
     },
     CallBegins {
         block: String,
+        call: String,
         tool: String,
     },
     CallGrows {
@@ -80,6 +81,8 @@ pub enum Event {
     /// A complete call, which waits for an answer.
     Call {
         id: String,
+        /// The name the assistant gave it when it began to write it.
+        call: String,
         tool: String,
         arguments: Value,
     },
@@ -93,6 +96,8 @@ pub struct NeoPi {
     output: Lines<Pin<Box<dyn AsyncBufRead + Send>>>,
     input: Pin<Box<dyn AsyncWrite + Send>>,
     prompts: u64,
+    /// The prompts that are not answered yet.
+    open: Vec<String>,
     /// Ends the process when dropped.
     _child: Option<Child>,
 }
@@ -107,7 +112,7 @@ impl NeoPi {
 
     pub fn over(output: impl AsyncBufRead + Send + 'static, input: impl AsyncWrite + Send + 'static) -> Self {
         let output: Pin<Box<dyn AsyncBufRead + Send>> = Box::pin(output);
-        Self { output: output.lines(), input: Box::pin(input), prompts: 0, _child: None }
+        Self { output: output.lines(), input: Box::pin(input), prompts: 0, open: vec![], _child: None }
     }
 
     /// Waits until the assistant is ready, then hands it the tools.
@@ -143,6 +148,7 @@ impl NeoPi {
         self.prompts += 1;
         // If the assistant is busy, the words reach it at the next opportunity instead of after everything else.
         let id = format!("prompt-{}", self.prompts);
+        self.open.push(id.clone());
         self.write(&json!({"id": id, "type": "prompt", "message": message, "streamingBehavior": "steer"})).await
     }
 
@@ -163,7 +169,13 @@ impl NeoPi {
         loop {
             // Dropped halfway by `select!`, this loses nothing: the reader keeps an unfinished line.
             let frame = self.read().await.ok()?;
-            if let Some(event) = understand(&frame) {
+            if let Some(problem) = outcome(&frame) {
+                // One that fails early can be reported in both ways, and counts once.
+                if let Some(i) = self.open.iter().position(|id| frame["id"] == **id) {
+                    self.open.remove(i);
+                    return Some(Event::Answered { problem });
+                }
+            } else if let Some(event) = understand(&frame) {
                 return Some(event);
             }
         }
@@ -185,6 +197,18 @@ impl NeoPi {
     }
 }
 
+/// Whether this ends a prompt, and with what problem. Usually a `prompt_result` does, but one that is not even accepted
+/// only gets a response.
+fn outcome(frame: &Value) -> Option<Option<String>> {
+    let (failed, message) = match frame["type"].as_str()? {
+        "prompt_result" => (frame["status"] == "error", &frame["error"]["message"]),
+        "response" if frame["success"] == false => (true, &frame["error"]),
+        "response" if frame["data"]["agentInvoked"] == false => (false, &Value::Null),
+        _ => return None,
+    };
+    Some(failed.then(|| message.as_str().unwrap_or("The assistant failed.").to_owned()))
+}
+
 fn understand(frame: &Value) -> Option<Event> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     match frame["type"].as_str()? {
@@ -194,21 +218,18 @@ fn understand(frame: &Value) -> Option<Event> {
             Some(match update["type"].as_str()? {
                 "text_delta" => Event::Say { block, delta: text(&update["delta"]) },
                 "text_end" => Event::Said { block, text: text(&update["content"]) },
-                "toolcall_start" => Event::CallBegins { block, tool: text(&update["block"]["name"]) },
+                "toolcall_start" => {
+                    let call = &update["block"];
+                    Event::CallBegins { block, call: text(&call["id"]), tool: text(&call["name"]) }
+                }
                 "toolcall_delta" => Event::CallGrows { block, delta: text(&update["delta"]) },
                 _ => return None,
             })
         }
         "host_tool_call" => {
             let arguments = frame["arguments"].clone();
-            Some(Event::Call { id: text(&frame["id"]), tool: text(&frame["toolName"]), arguments })
-        }
-        // Every prompt gets exactly one of these, also when it fails before it reaches the model.
-        "prompt_result" => {
-            let failed = frame["status"] == "error";
-            let problem =
-                failed.then(|| frame["error"]["message"].as_str().unwrap_or("The assistant failed.").to_owned());
-            Some(Event::Answered { problem })
+            let [id, call, tool] = ["id", "toolCallId", "toolName"].map(|field| text(&frame[field]));
+            Some(Event::Call { id, call, tool, arguments })
         }
         _ => None,
     }

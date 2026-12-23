@@ -4,11 +4,10 @@ mod draft;
 mod instant;
 mod neopi;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -27,7 +26,7 @@ pub struct Utterance {
     pub pointed: Vec<Pointed>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Pointed {
     pub surface: String,
     pub id: String,
@@ -35,12 +34,14 @@ pub struct Pointed {
 
 #[derive(Debug)]
 enum Ask {
-    Say(Utterance),
+    /// What was said, and the surfaces in view at that moment.
+    Say(Utterance, Vec<String>),
     Stop,
 }
 
 /// The way into the conversation. It runs until this is dropped.
 pub struct Assistant {
+    hub: Arc<Hub>,
     asks: mpsc::UnboundedSender<Ask>,
 }
 
@@ -52,13 +53,18 @@ impl Assistant {
 
     fn with(hub: Arc<Hub>, connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
-        tokio::spawn(Conversation::new(hub, connect).run(heard));
-        Self { asks }
+        tokio::spawn(Conversation::new(hub.clone(), connect).run(heard));
+        Self { hub, asks }
     }
 
     pub fn say(&self, utterance: Utterance) {
+        if utterance.text.trim().is_empty() {
+            return;
+        }
+        // At once, because the conversation may still be waiting for the assistant to start.
+        self.hub.tell(json!({"type": "heard", "text": utterance.text.trim(), "taken": true}));
         // The receiver only goes away with the process.
-        let _ = self.asks.send(Ask::Say(utterance));
+        let _ = self.asks.send(Ask::Say(utterance, self.hub.view()));
     }
 
     pub fn stop(&self) {
@@ -86,6 +92,11 @@ pub fn at_once(hub: &Hub, text: &str) -> bool {
     true
 }
 
+/// Gives words back to the viewport that nobody could take, so that they need not be said again.
+pub fn give_back(hub: &Hub, Utterance { text, pointed }: &Utterance) {
+    hub.tell(json!({"type": "unsaid", "text": text.trim(), "pointed": pointed}));
+}
+
 /// What the assistant is doing, shown by the line at the bottom of the viewport.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mood {
@@ -109,6 +120,13 @@ impl Mood {
     }
 }
 
+/// A paint call, by its place in the answer and by the assistant's name for it.
+struct Writing {
+    block: String,
+    call: String,
+    draft: Draft,
+}
+
 struct Conversation<C> {
     hub: Arc<Hub>,
     connect: C,
@@ -118,24 +136,15 @@ struct Conversation<C> {
     open: usize,
     /// How many of these the person stopped. What still arrives from them no longer counts.
     stopped: usize,
-    /// Paint calls that are still being written, by the assistant's own name for the block.
-    drafts: HashMap<String, Draft>,
-    /// The text of each block that is being said.
-    lines: HashMap<String, String>,
+    /// Paint calls that are not carried out yet, in the order they were written.
+    drafts: Vec<Writing>,
+    /// The block of text that is being said, and what there is of it.
+    line: Option<(String, String)>,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn new(hub: Arc<Hub>, connect: C) -> Self {
-        Self {
-            hub,
-            connect,
-            neopi: None,
-            mood: Mood::Away,
-            open: 0,
-            stopped: 0,
-            drafts: HashMap::new(),
-            lines: HashMap::new(),
-        }
+        Self { hub, connect, neopi: None, mood: Mood::Away, open: 0, stopped: 0, drafts: vec![], line: None }
     }
 
     async fn run(mut self, mut asks: mpsc::UnboundedReceiver<Ask>) {
@@ -143,7 +152,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         loop {
             tokio::select! {
                 ask = asks.recv() => match ask {
-                    Some(Ask::Say(utterance)) => self.say(utterance).await,
+                    Some(Ask::Say(utterance, view)) => self.say(utterance, view).await,
                     Some(Ask::Stop) => self.stop().await,
                     None => return,
                 },
@@ -191,19 +200,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hub.tell(json!({"type": "problem", "text": problem}));
     }
 
-    async fn say(&mut self, utterance: Utterance) {
+    async fn say(&mut self, utterance: Utterance, view: Vec<String>) {
         let text = utterance.text.trim();
-        if text.is_empty() {
-            return;
-        }
-        self.hub.tell(json!({"type": "heard", "text": text}));
         if instant::find(text) == Some(Action::Stop) {
             return self.stop().await;
         }
         if !self.wake().await {
-            return;
+            return give_back(&self.hub, &utterance);
         }
-        let message = format!("{}The person says: {text}", self.context(&utterance.pointed));
+        let message = format!("{}The person says: {text}", self.context(&view, &utterance.pointed));
         self.open += 1;
         self.feel(Mood::Thinking);
         if let Some(neopi) = &mut self.neopi {
@@ -212,9 +217,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
-    /// What happened on the canvas since the assistant last knew, and what the person points at.
-    fn context(&self, pointed: &[Pointed]) -> String {
-        let mut news = self.hub.news(self.open > 0);
+    /// What happened on the canvas since the assistant last knew, and what the person has in view and points at.
+    fn context(&self, view: &[String], pointed: &[Pointed]) -> String {
+        let mut news = self.hub.news(view, self.open > 0);
         let stage = self.hub.picture();
         for Pointed { surface, id } in pointed {
             if let Some(surface) = stage.surface(surface)
@@ -242,7 +247,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// Drops whatever was only half painted or half said.
     fn settle(&mut self) {
         self.drafts.clear();
-        for (line, text) in self.lines.drain() {
+        if let Some((line, text)) = self.line.take() {
             self.hub.tell(json!({"type": "say", "line": line, "text": text, "done": true}));
         }
         self.hub.draft(None);
@@ -273,37 +278,52 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             _ if self.stopped > 0 => {}
             Event::Say { block, delta } => {
                 self.feel(Mood::Speaking);
-                let line = self.lines.entry(block.clone()).or_default();
-                line.push_str(&delta);
-                self.hub.tell(json!({"type": "say", "line": block, "text": line, "done": false}));
+                // A block that never ended was a failed attempt, and the new one takes its place.
+                let before = self.line.take().filter(|(line, _)| *line == block).map(|(_, text)| text);
+                let text = before.unwrap_or_default() + &delta;
+                self.hub.tell(json!({"type": "say", "line": block, "text": text, "done": false}));
+                self.line = Some((block, text));
             }
             Event::Said { block, text } => {
-                self.lines.remove(&block);
+                self.line = None;
                 self.hub.tell(json!({"type": "say", "line": block, "text": text, "done": true}));
                 self.feel(Mood::Thinking);
             }
-            Event::CallBegins { block, tool } => {
+            Event::CallBegins { block, call, tool } => {
                 if tool == PAINT {
                     self.feel(Mood::Painting);
-                    self.drafts.insert(block, Draft::default());
+                    // What is left of an earlier message was never called.
+                    let message = |block: &str| block.rsplit_once(':').map(|(message, _)| message.to_owned());
+                    self.drafts.retain(|writing| message(&writing.block) == message(&block));
+                    self.drafts.push(Writing { block, call, draft: Draft::default() });
                 }
             }
             Event::CallGrows { block, delta } => {
-                if let Some(draft) = self.drafts.get_mut(&block)
-                    && draft.push(&delta)
-                {
-                    self.hub.draft(Some(draft.edits()));
+                let writing = self.drafts.iter_mut().find(|writing| writing.block == block);
+                if writing.is_some_and(|writing| writing.draft.push(&delta)) {
+                    self.show_drafts();
                 }
             }
-            Event::Call { id, tool, arguments } => {
-                self.drafts.clear();
+            Event::Call { id, call, tool, arguments } => {
                 let result = self.call(&tool, &arguments);
+                if tool == PAINT {
+                    self.drafts.retain(|writing| writing.call != call);
+                    self.show_drafts();
+                }
+                self.feel(Mood::Thinking);
                 if let Some(neopi) = &mut self.neopi {
                     let sent = neopi.answer(id, result).await;
                     self.check(sent);
                 }
-                self.feel(Mood::Thinking);
             }
+        }
+    }
+
+    /// An answer can hold several paint calls, and none is carried out before all are written. So they show together.
+    fn show_drafts(&self) {
+        let edits: Vec<Value> = self.drafts.iter().flat_map(|writing| writing.draft.edits()).cloned().collect();
+        if !edits.is_empty() {
+            self.hub.draft(Some(edits));
         }
     }
 
@@ -315,6 +335,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             self.feel(Mood::Idle);
         }
         if let Some(problem) = problem {
+            // The words, and the news with them, may never have reached the assistant.
+            self.hub.forget_known();
             self.hub.tell(json!({"type": "problem", "text": problem}));
         }
     }
@@ -355,7 +377,7 @@ fn tools() -> [Tool; 2] {
             description: "Change the canvas. The person sees each edit as soon as you have written it.",
             parameters: json!({
                 "type": "object",
-                "properties": {"edits": {"type": "array", "items": {"type": "object"}, "description": "Edits, in order"}},
+                "properties": {"edits": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "description": "Edits, in order"}},
                 "required": ["edits"],
             }),
         },

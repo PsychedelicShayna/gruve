@@ -37,6 +37,8 @@ struct State {
     /// The person turned to another surface and spoke while the assistant was busy. Until it is done, nobody can tell
     /// which of the two it means when it names none.
     unsure: bool,
+    /// The person turned to another surface while a draft was shown, and stays there until the answer is over.
+    turned: bool,
     /// Surfaces of which the assistant only heard the name, because they were out of view when it was told everything.
     untold: Vec<String>,
     /// What the assistant is doing.
@@ -73,13 +75,14 @@ impl State {
     /// Shows as many of the edits as already work, on top of the current stage.
     fn redraft(&mut self, edits: Vec<Value>) {
         // The last edit may name something that is yet to come, and then the picture before it is the best there is.
-        let stage = (0..=edits.len()).rev().find_map(|n| self.imagine(&edits[..n]).ok()).map(|a| a.stage);
+        let stage = (0..=edits.len()).rev().find_map(|n| self.imagine(&edits[..n]).ok()).map(|(a, _)| a.stage);
         self.draft = stage.map(|stage| (edits, stage));
     }
 
     /// The assistant's edits on the current stage. One that names no surface means the first in the view the assistant
-    /// knows, even if the person has looked elsewhere since. Their view then only changes if the edits say so.
-    fn imagine(&self, edits: &[Value]) -> Result<Applied, String> {
+    /// knows, even if the person has looked elsewhere since. Their view then only changes if the edits say so. Also returns
+    /// what the assistant takes to be in view afterwards.
+    fn imagine(&self, edits: &[Value]) -> Result<(Applied, Vec<String>), String> {
         let before_turning = edits.iter().take_while(|edit| !self.decides(edit));
         if self.unsure
             && let Some(i) = before_turning.map(|edit| &edit["surface"]).position(Value::is_null)
@@ -90,24 +93,24 @@ impl State {
                 i + 1
             ));
         }
-        let Some(known) = self.known.as_ref().filter(|known| known.shown != self.stage.shown) else {
-            return self.stage.apply(edits);
-        };
         let mut seen = self.stage.clone();
-        seen.shown.clone_from(&known.shown);
-        if seen.current().is_none() {
-            seen.shown.clear();
+        if let Some(known) = &self.known {
+            seen.shown.clone_from(&known.shown);
+            if seen.current().is_none() {
+                seen.shown.clear();
+            }
+            seen.shown.retain(|id| self.stage.surface(id).is_some());
         }
-        seen.shown.retain(|id| self.stage.surface(id).is_some());
         let mut applied = seen.apply(edits)?;
-        if !turns(edits) {
+        let view = applied.stage.shown.clone();
+        if self.turned || !turns(edits) {
             let mut shown = self.stage.shown.clone();
             shown.retain(|id| applied.stage.surface(id).is_some());
             if !shown.is_empty() {
                 applied.stage.shown = shown;
             }
         }
-        Ok(applied)
+        Ok((applied, view))
     }
 
     /// Whether it is clear after this edit which surface is the first in view. Opening one that exists may leave the order
@@ -177,6 +180,11 @@ impl Hub {
         state.draft.as_ref().map_or(&state.stage, |(_, stage)| stage).clone()
     }
 
+    /// The surfaces the person sees.
+    pub fn view(&self) -> Vec<String> {
+        self.picture().shown
+    }
+
     /// The canvas in words for the assistant, which from then on knows what is in view.
     pub fn look(&self) -> String {
         let state = &mut *self.state();
@@ -189,10 +197,11 @@ impl Hub {
     }
 
     /// Shows edits that the assistant is still writing, or stops showing them.
-    pub fn draft(&self, edits: Option<&[Value]>) {
+    pub fn draft(&self, edits: Option<Vec<Value>>) {
         let mut state = self.state();
+        state.turned &= edits.is_some();
         match edits {
-            Some(edits) => state.redraft(edits.to_vec()),
+            Some(edits) => state.redraft(edits),
             None if state.draft.take().is_none() => return,
             None => {}
         }
@@ -200,18 +209,25 @@ impl Hub {
     }
 
     /// Everything the assistant should hear about since it last did. After that it counts as known. A `busy` assistant
-    /// hears it at some later moment, and until then goes by what it knew before.
-    pub fn news(&self, busy: bool) -> Vec<String> {
+    /// hears it at some later moment, and until then goes by what it knew before. `view` is what the person had in view when
+    /// they spoke, which is what their words are about.
+    pub fn news(&self, view: &[String], busy: bool) -> Vec<String> {
         let state = &mut *self.state();
-        let turned = state.known.as_ref().is_some_and(|known| known.shown != state.stage.shown);
-        state.unsure = busy && (state.unsure || turned);
-        let known = state.known.replace(state.stage.clone());
-        let mut news = news::since(known.as_ref(), &state.stage);
-        let hidden = |id: &String| !state.stage.shown.contains(id);
+        let mut now = state.stage.clone();
+        let view: Vec<String> = view.iter().filter(|id| now.surface(id).is_some()).cloned().collect();
+        if !view.is_empty() {
+            now.shown = view;
+        }
+        let elsewhere = state.known.as_ref().is_some_and(|known| known.shown != now.shown);
+        state.unsure = busy && (state.unsure || elsewhere);
+        state.turned = false;
+        let known = state.known.replace(now.clone());
+        let mut news = news::since(known.as_ref(), &now);
+        let hidden = |id: &String| !now.shown.contains(id);
         if known.is_none() {
-            state.untold = state.stage.surfaces.iter().map(|s| s.id.clone()).filter(hidden).collect();
+            state.untold = now.surfaces.iter().map(|s| s.id.clone()).filter(hidden).collect();
         } else {
-            let seen = state.stage.in_view().filter(|s| state.untold.contains(&s.id));
+            let seen = now.in_view().filter(|s| state.untold.contains(&s.id));
             news.extend(seen.map(|s| format!("As it is now: {}", s.describe())));
             state.untold.retain(hidden);
         }
@@ -230,20 +246,20 @@ impl Hub {
         let drafted = state.draft.take().is_some();
         let before = state.stage.clone();
         let decided = edits.iter().any(|edit| state.decides(edit));
-        let result = state.imagine(edits).map(|applied| self.apply(&mut state, applied));
+        let result = state.imagine(edits).map(|(applied, view)| (self.apply(&mut state, applied), view));
         if result.is_err() && drafted {
             // Take back what was shown too early.
             let _ = self.viewports.send(state.message());
         }
         if let Some(known) = &state.known {
             let mut known = news::learn(known, &before, &state.stage);
-            if result.is_ok() && turns(edits) {
-                known.shown.clone_from(&state.stage.shown);
+            if let Ok((_, view)) = &result {
+                known.shown.clone_from(view);
                 state.unsure &= !decided;
             }
             state.known = Some(known);
         }
-        result
+        result.map(|(report, _)| report)
     }
 
     /// Applies a batch from anyone else.
@@ -275,6 +291,7 @@ impl Hub {
     pub fn show(&self, surfaces: &[String]) -> Result<(), String> {
         let mut state = self.state();
         state.stage = state.stage.apply(&[json!({"op": "show", "surfaces": surfaces})])?.stage;
+        state.turned |= state.draft.is_some();
         let _ = self.publish(&mut state);
         Ok(())
     }
@@ -401,6 +418,10 @@ mod tests {
         hub
     }
 
+    fn news(hub: &Hub, busy: bool) -> Vec<String> {
+        hub.news(&hub.view(), busy)
+    }
+
     fn position(hub: &Hub) -> [f32; 2] {
         hub.stage().current().unwrap().thing("a").unwrap().pos.unwrap()
     }
@@ -495,10 +516,10 @@ mod tests {
         let (_, mut later) = hub.watch();
         let edits =
             [json!({"kind": "note", "id": "b", "text": "b"}), json!({"kind": "link", "from": "a", "to": "soon"})];
-        hub.draft(Some(&edits[..1]));
+        hub.draft(Some(edits[..1].to_vec()));
         assert!(later.try_recv().unwrap().contains("\"thing\":\"b\""));
         // An edit that cannot work yet leaves the last good picture.
-        hub.draft(Some(&edits));
+        hub.draft(Some(edits.to_vec()));
         assert!(later.try_recv().unwrap().contains("\"thing\":\"b\""));
         assert!(hub.stage().current().unwrap().thing("b").is_none());
         assert!(hub.paint(&edits).is_err());
@@ -510,7 +531,7 @@ mod tests {
     fn a_draft_follows_what_the_person_changes_meanwhile() {
         let hub = hub();
         hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
-        hub.draft(Some(&[json!({"kind": "note", "id": "c", "text": "c"})]));
+        hub.draft(Some(vec![json!({"kind": "note", "id": "c", "text": "c"})]));
         assert!(hub.step(true));
         let picture = hub.picture();
         let has = |id| picture.current().unwrap().thing(id).is_some();
@@ -522,11 +543,11 @@ mod tests {
         let hub = hub();
         hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
         hub.edit(&[json!({"kind": "note", "id": "a", "text": "another"})]).unwrap();
-        hub.news(false);
+        news(&hub, false);
         hub.show(&["s".into()]).unwrap();
         let has = |stage: &Stage, surface: &str| stage.surface(surface).unwrap().thing("a").is_some();
         let edits = [json!({"op": "remove", "id": "a"})];
-        hub.draft(Some(&edits));
+        hub.draft(Some(edits.to_vec()));
         assert!(has(&hub.picture(), "s") && !has(&hub.picture(), "t"));
         hub.paint(&edits).unwrap();
         assert!(has(&hub.stage(), "s") && !has(&hub.stage(), "t"));
@@ -542,14 +563,33 @@ mod tests {
     }
 
     #[test]
+    fn a_person_who_turns_away_from_a_draft_stays_there() {
+        let hub = hub();
+        news(&hub, false);
+        let open = json!({"op": "open", "surface": "t", "module": "board"});
+        let note = |id: &str| json!({"kind": "note", "id": id, "text": id});
+        hub.draft(Some(vec![open.clone()]));
+        assert_eq!(hub.view(), ["t"]);
+        hub.show(&["s".into()]).unwrap();
+        assert_eq!(hub.view(), ["s"]);
+        hub.draft(Some(vec![open.clone(), note("b")]));
+        assert_eq!(hub.view(), ["s"]);
+        hub.paint(&[open, note("b")]).unwrap();
+        assert_eq!(hub.view(), ["s"]);
+        // The assistant goes on where it was.
+        hub.paint(&[note("c")]).unwrap();
+        assert_eq!(hub.stage().surface("t").unwrap().things.len(), 2);
+    }
+
+    #[test]
     fn a_hidden_surface_is_told_when_it_comes_into_view() {
         let hub = hub();
         hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
-        assert!(!hub.news(false).concat().contains("note text:\"a\""));
-        assert!(hub.news(false).is_empty());
+        assert!(!news(&hub, false).concat().contains("note text:\"a\""));
+        assert!(news(&hub, false).is_empty());
         hub.show(&["s".into()]).unwrap();
-        assert!(hub.news(false).concat().contains("note text:\"a\""));
-        assert!(hub.news(false).is_empty());
+        assert!(news(&hub, false).concat().contains("note text:\"a\""));
+        assert!(news(&hub, false).is_empty());
     }
 
     #[test]
@@ -557,9 +597,9 @@ mod tests {
         let hub = hub();
         hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
         hub.edit(&[json!({"kind": "note", "id": "a", "text": "another"})]).unwrap();
-        hub.news(false);
+        news(&hub, false);
         hub.show(&["s".into()]).unwrap();
-        hub.news(true);
+        news(&hub, true);
         let before = hub.stage();
         let error = hub.paint(&[json!({"op": "remove", "id": "a"})]).unwrap_err();
         assert!(error.contains("name the `surface`"), "{error}");
@@ -568,13 +608,13 @@ mod tests {
         assert_eq!(hub.stage().shown, ["s"]);
         // Opening what is in view already does not say which of several comes first.
         hub.show(&["s".into(), "t".into()]).unwrap();
-        hub.news(true);
+        news(&hub, true);
         let open = json!({"op": "open", "surface": "t", "title": "T"});
         assert!(hub.paint(&[open.clone(), json!({"op": "remove", "id": "a"})]).is_err());
         hub.paint(&[open]).unwrap();
         assert!(hub.paint(&[json!({"op": "remove", "id": "a"})]).is_err());
         // With the next words everyone agrees again.
-        hub.news(false);
+        news(&hub, false);
         hub.paint(&[json!({"op": "remove", "id": "a"})]).unwrap();
         assert!(hub.stage().surfaces.iter().all(|s| s.things.is_empty()));
     }

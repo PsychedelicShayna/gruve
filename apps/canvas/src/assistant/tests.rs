@@ -197,6 +197,69 @@ async fn stopping_while_it_speaks_ends_the_caption() {
 }
 
 #[tokio::test]
+async fn two_paint_calls_in_one_answer_show_together() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("draw"));
+    actor.receive().await;
+    let more = r#"{"edits":[{"kind":"note","id":"b","text":"More"}]}"#;
+    let count = |stage: &Value| stage["shown"][0]["scene"]["nodes"].as_array().map_or(0, Vec::len);
+    for (block, call, text, nodes) in [(0, "one", EDITS, 1), (1, "two", more, 2)] {
+        actor.update(block, json!({"type": "toolcall_start", "block": {"id": call, "name": "canvas_paint"}})).await;
+        actor.update(block, json!({"type": "toolcall_delta", "delta": text})).await;
+        assert_eq!(count(&see(&mut viewport, "stage").await), nodes);
+    }
+    for (call, text) in [("one", EDITS), ("two", more)] {
+        let arguments: Value = serde_json::from_str(text).unwrap();
+        let frame = json!({"type": "host_tool_call", "id": call, "toolCallId": call, "toolName": "canvas_paint", "arguments": arguments});
+        actor.send(frame).await;
+        assert_eq!(actor.receive().await["isError"], false);
+        assert_eq!(hub.picture().current().unwrap().things.len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn words_mean_what_was_in_view_when_they_were_said() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    for surface in ["b", "a"] {
+        let open = json!({"op": "open", "surface": surface, "module": "board"});
+        hub.edit(&[open, json!({"kind": "note", "id": "n", "text": surface})]).unwrap();
+    }
+    // The assistant is still starting.
+    assistant.say(say("remove number one"));
+    hub.show(&["b".into()]).unwrap();
+    actor.greet().await;
+    assert!(actor.receive().await["message"].as_str().unwrap().starts_with("[canvas]\nSurface `a`"));
+    let arguments = json!({"edits": [{"op": "remove", "id": "#1"}]});
+    actor.send(json!({"type": "host_tool_call", "id": "c", "toolName": "canvas_paint", "arguments": arguments})).await;
+    assert_eq!(actor.receive().await["isError"], false);
+    let left = |surface: &str| hub.stage().surface(surface).unwrap().things.len();
+    assert_eq!((left("a"), left("b")), (0, 1));
+    assert_eq!(hub.view(), ["b"]);
+}
+
+#[tokio::test]
+async fn a_prompt_that_is_refused_counts_once_and_its_news_is_told_again() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board", "title": "Plan"})]).unwrap();
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    actor.send(json!({"type": "response", "id": prompt["id"], "success": false, "error": "No key"})).await;
+    assert_eq!(see(&mut viewport, "problem").await["text"], "No key");
+    assistant.say(say("again"));
+    let next = actor.receive().await;
+    assert!(next["message"].as_str().unwrap().contains("Plan"));
+    // The late report of the first one does not end the second.
+    let failure = json!({"type": "prompt_result", "id": prompt["id"], "status": "error"});
+    actor.send(failure).await;
+    actor.update(0, json!({"type": "text_delta", "delta": "Yes"})).await;
+    while see(&mut viewport, "mood").await["mood"] != "speaking" {}
+    actor.finish(&next).await;
+    assert_eq!(see(&mut viewport, "mood").await["mood"], "idle");
+}
+
+#[tokio::test]
 async fn news_that_was_withdrawn_with_a_stop_is_told_again() {
     let (hub, assistant, mut actor, _viewport) = start();
     actor.greet().await;
@@ -240,4 +303,5 @@ async fn a_failure_is_shown_and_a_lost_assistant_is_missed_only_when_needed() {
     assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("stopped"));
     assistant.say(say("are you there"));
     assert_eq!(see(&mut viewport, "problem").await["text"], "The assistant could not start: it is gone");
+    assert_eq!(see(&mut viewport, "unsaid").await["text"], "are you there");
 }

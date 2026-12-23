@@ -170,7 +170,13 @@ fn handle(app: &App, text: &str, held: &mut Option<(String, String)>) -> Result<
     let assistant = || app.assistant.as_ref().ok_or("There is no assistant. Install NeoPi and start the canvas again.");
     match serde_json::from_str(text).map_err(|e| e.to_string())? {
         FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text) => {}
-        FromViewport::Say(utterance) => assistant()?.say(utterance),
+        FromViewport::Say(utterance) => match assistant() {
+            Ok(assistant) => assistant.say(utterance),
+            Err(problem) => {
+                assistant::give_back(&app.hub, &utterance);
+                return Err(problem.into());
+            }
+        },
         FromViewport::Stop => assistant()?.stop(),
         FromViewport::Move { surface, id, to, live } => {
             app.hub.gesture(&surface, &id, Gesture::Move(to), live)?;
