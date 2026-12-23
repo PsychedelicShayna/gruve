@@ -58,11 +58,10 @@ impl Assistant {
         conversation: Option<Conversation>,
         cause: u64,
     ) -> anyhow::Result<Self> {
-        neopi.greet(gruve_orders::tools(), &WANTED_EVENTS).await?;
+        let state = neopi.greet(gruve_orders::tools(), &WANTED_EVENTS).await?;
         ensure!(neopi.can(STOP), "this NeoPi is too old: it has no {STOP}");
 
         if let Some(conversation) = &conversation {
-            let state = neopi.request(json!({"type": "get_state"})).await?;
             remember_session(conversation, &state)?;
         }
 

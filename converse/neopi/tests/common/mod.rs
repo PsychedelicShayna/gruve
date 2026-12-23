@@ -47,6 +47,20 @@ impl Script {
 
     /// Everything up to the first prompt. Returns the tools and the event filter.
     pub async fn greet(&mut self) -> (Value, Value) {
+        let tools = self.take_tools().await;
+        self.grant(
+            "get_state",
+            json!({"sessionFile": "/nowhere/first.jsonl", "dumpTools": tools["tools"]}),
+        )
+        .await;
+        let filter = self
+            .grant("set_event_filter", json!({"messageUpdates": "delta"}))
+            .await;
+        (tools, filter)
+    }
+
+    /// The part of the greeting before NeoPi says which tools the assistant has.
+    pub async fn take_tools(&mut self) -> Value {
         self.say(json!({
             "type": "ready", "supportedProtocolVersions": [1, 2],
             "capabilities": ["background_jobs", "abort_and_restore_queue"],
@@ -57,11 +71,7 @@ impl Script {
         // Frames that nobody asked for arrive in between.
         self.say(json!({"type": "available_commands_update", "commands": []}))
             .await;
-        let tools = self.grant("set_host_tools", json!({"toolNames": []})).await;
-        let filter = self
-            .grant("set_event_filter", json!({"messageUpdates": "delta"}))
-            .await;
-        (tools, filter)
+        self.grant("set_host_tools", json!({"toolNames": []})).await
     }
 
     pub async fn end(mut self) {
@@ -84,16 +94,7 @@ pub fn neopi() -> (NeoPi, Script) {
 /// An assistant that has been greeted and has said so.
 pub async fn assistant(conversation: Option<Conversation>) -> (Assistant, Script) {
     let (neopi, mut script) = neopi();
-    let has_conversation = conversation.is_some();
-    let greeting = async {
-        script.greet().await;
-        if has_conversation {
-            script
-                .grant("get_state", json!({"sessionFile": "/nowhere/first.jsonl"}))
-                .await;
-        }
-    };
-    let (assistant, ()) = tokio::join!(Assistant::start(neopi, conversation, 1), greeting);
+    let (assistant, _) = tokio::join!(Assistant::start(neopi, conversation, 1), script.greet());
     let mut assistant = assistant.unwrap();
     assert_eq!(assistant.next().await.unwrap().event, Event::AgentUp);
     (assistant, script)

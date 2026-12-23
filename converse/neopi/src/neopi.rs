@@ -1,6 +1,7 @@
 //! The NeoPi process and its protocol: commands go in and frames come out, one JSON object
 //! per line. The protocol is described in NeoPi's `docs/rpc.md`.
 
+use std::collections::BTreeSet;
 use std::pin::Pin;
 
 use anyhow::{Context, anyhow, bail, ensure};
@@ -18,6 +19,12 @@ struct Process {
     /// Kills the process when dropped, so that the next one can have its session at once.
     /// The newest message may then be missing from the session.
     _child: Child,
+}
+
+/// The names in a list of tools, for comparing and for reading.
+fn name_tools(tools: &[Value]) -> BTreeSet<&str> {
+    let names = tools.iter().map(|tool| &tool["name"]);
+    names.map(|name| name.as_str().unwrap_or("?")).collect()
 }
 
 pub struct NeoPi {
@@ -68,8 +75,9 @@ impl NeoPi {
         }
     }
 
-    /// Waits until NeoPi is ready, hands it the tools, and says which events are wanted.
-    pub async fn greet(&mut self, tools: Vec<Value>, events: &[&str]) -> anyhow::Result<()> {
+    /// Waits until NeoPi is ready, hands it the tools, and says which events are wanted. Fails if
+    /// the assistant would have any other tool. Returns NeoPi's state.
+    pub async fn greet(&mut self, tools: Vec<Value>, events: &[&str]) -> anyhow::Result<Value> {
         let ready = loop {
             let frame = self.next_frame().await?;
             if frame["type"] == "ready" {
@@ -96,11 +104,24 @@ impl NeoPi {
         self.request(json!({"type": "set_host_tools", "tools": tools}))
             .await?;
 
+        // NeoPi can add tools of its own in spite of `--no-tools`, and nobody checks what those do.
+        let state = self
+            .request(json!({"type": "get_state", "includeDump": true}))
+            .await?;
+        let given = state["dumpTools"]
+            .as_array()
+            .context("this NeoPi does not say which tools the assistant has")?;
+        let (ours, given) = (name_tools(&tools), name_tools(given));
+        ensure!(
+            ours == given,
+            "the assistant should have the tools {ours:?}, but NeoPi gives it {given:?}"
+        );
+
         let filter = json!({
             "type": "set_event_filter", "events": events, "messageUpdates": "delta",
         });
         self.request(filter).await?;
-        Ok(())
+        Ok(state)
     }
 
     /// Whether it knows an optional command. Only after the greeting.
