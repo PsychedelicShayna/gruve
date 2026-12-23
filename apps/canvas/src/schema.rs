@@ -200,7 +200,7 @@ fn check(kind: Type, value: &Value) -> Result<Value, String> {
 }
 
 /// More than this cannot be told apart on a screen.
-const MAX_VALUES: usize = 400;
+pub const MAX_VALUES: usize = 400;
 
 /// A number, also if it was written as text. Whole numbers stay whole, so they read the same everywhere.
 fn amount(value: &Value) -> Option<Value> {

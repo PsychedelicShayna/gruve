@@ -211,7 +211,7 @@ export class View {
   }
 
   /**
-   * The thing under a point on the screen: the topmost, except that a line is easier to hit than what lies below it, and
+   * The thing under a point on the screen: the topmost, except that a line is easier to hit than what lies around it, and
    * something small shows through the empty middle of something bigger. Points of a line share the space where their
    * targets overlap.
    */
@@ -222,19 +222,23 @@ export class View {
     for (const actor of this.actors.values()) {
       const { node, leaving } = actor, [ax, ay, w, h] = node.area;
       // Where it is painted, which is not yet where it belongs while it glides.
-      const at = actor.done(now) ? node.at : actor.pose(now).at;
+      const pose = actor.done(now) ? null : actor.pose(now), at = pose?.at ?? node.at;
+      const shapes = pose ? pose.shapes.map(item => item.shape) : node.shapes;
       const [dx, dy] = [x - at[0] - ax, y - at[1] - ay];
       if (leaving || !node.thing) continue;
       if (node.traced) {
-        const touch = touched(node, x - at[0], y - at[1], REACH / this.camera.zoom);
+        const touch = touched(shapes, node.area, x - at[0], y - at[1], REACH / this.camera.zoom);
         if (!touch) continue;
-        if (touch.line !== undefined) {
-          if (found?.line <= touch.line) continue;
-        } else if (!touch.solid && found && (found.line !== undefined || found.area[2] * found.area[3] <= w * h)) continue;
+        // What is filled hides everything below it. Of lines, the nearest is meant.
+        if (!touch.solid && found) {
+          if (touch.line !== undefined) {
+            if (found.line <= touch.line) continue;
+          } else if (touch.hole || found.line !== undefined || found.area[2] * found.area[3] <= w * h) continue;
+        }
         [found, away] = [{ ...node, at, line: touch.line }, 0];
         continue;
       }
-      if (!((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || node.shapes.some(s => onArc(s, x - at[0], y - at[1])))) continue;
+      if (!((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || shapes.some(s => onArc(s, x - at[0], y - at[1])))) continue;
       const distance = Math.hypot(dx - w / 2, dy - h / 2);
       const alike = found?.part != null && node.part != null && found.area[2] === w && found.area[3] === h;
       if (alike && distance > away) continue;
@@ -426,9 +430,12 @@ const DRAW = {
 /** How far from a line a click still means it, in pixels. */
 const REACH = 9;
 
-/** Whether a point is on a line of a node, and how near, or on something filled, or in the empty middle of an outline. */
-function touched({ shapes, area: [ax, ay, w, h] }, x, y, reach) {
-  let line = Infinity, solid = false, inside = false;
+/**
+ * Whether a point is on a line of a node, and how near, or on something filled, or in the empty middle of an outline. The
+ * empty middle of something filled is a hole.
+ */
+function touched(shapes, [ax, ay, w, h], x, y, reach) {
+  let line = Infinity, solid = false, inside = false, filled = false;
   for (const { shape, points, width, outlines } of shapes) {
     if (shape === 'curve') {
       const flat = chain(points, x, y, reach + width / 2);
@@ -437,13 +444,14 @@ function touched({ shapes, area: [ax, ay, w, h] }, x, y, reach) {
       // A hand does not quite meet the point where it began.
       if (Math.hypot(flat[0][0] - flat.at(-1)[0], flat[0][1] - flat.at(-1)[1]) < 5) inside ||= crossings(flat, x, y) % 2 === 1;
     } else if (shape === 'blob') {
+      filled = true;
       solid ||= outlines.reduce((sum, points) => sum + crossings(chain(points, x, y, 0) || [], x, y), 0) % 2 === 1;
     } else if (shape === 'text') {
       inside ||= x >= ax && y >= ay && x <= ax + w && y <= ay + h;
     }
   }
-  if (line <= reach) return { line };
-  return solid || inside ? { solid } : null;
+  if (line <= reach) return { line, solid };
+  return solid || inside ? { solid, hole: filled && !solid } : null;
 }
 
 /** A curve as short straight lines, or nothing if it stays away from a point. */

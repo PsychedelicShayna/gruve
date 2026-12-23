@@ -248,6 +248,10 @@ talk.start({
     returned = null;
     return true;
   },
+  // Other words, or the same ones said anew, are about what is in view now.
+  edited() {
+    returned = null;
+  },
   /** Escape stops the assistant, or else takes back what was pointed at. */
   escape(busy) {
     if (!busy && [...views.values()].some(view => view.pointed.size)) point({});

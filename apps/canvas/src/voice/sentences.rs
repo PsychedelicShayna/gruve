@@ -77,9 +77,8 @@ fn end(text: &str, whole: bool) -> Option<usize> {
     if let Some(limit) = limit {
         // Rather a pause at a comma than silence, and rather between words than inside one.
         let part = &text[..limit];
-        let comma = part.match_indices([',', ';', ':', '–', '—', '，', '、']).map(|(at, mark)| at + mark.len());
-        let comma =
-            comma.filter(|at| *at > limit / 3 && !part[*at..].starts_with(|c: char| c.is_ascii_digit())).next_back();
+        let mut commas = part.match_indices([',', ';', ':', '–', '—', '，', '、']).map(|(at, mark)| at + mark.len());
+        let comma = commas.rfind(|at| *at > limit / 3 && !part[*at..].starts_with(|c: char| c.is_ascii_digit()));
         let space = part.rfind(char::is_whitespace);
         let cut = comma.or(space).filter(|at| *at > 0).unwrap_or(limit);
         return Some(text.len() - text[cut..].trim_start().len());

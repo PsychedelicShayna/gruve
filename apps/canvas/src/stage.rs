@@ -260,7 +260,7 @@ impl Stage {
     /// Applies all edits, or explains which one is wrong and changes nothing. `past` is what names have meant so far.
     pub fn apply_after(&self, past: &Names, edits: &[Value]) -> Result<Applied, String> {
         let mut stage = self.clone();
-        let mut names = Naming { past, new: Names::default() };
+        let mut names = Naming { past, new: Names::default(), view: &self.shown };
         let mut made = Vec::new();
         let mut touched: Vec<String> = Vec::new();
         // What was opened last is what the edits after it are about, even if something else stands first in view.
@@ -349,7 +349,7 @@ impl Stage {
                 let ids = take_ids(&mut edit, "id")?;
                 no_more(&op, &edit)?;
                 let ids: Vec<_> = ids.iter().map(|id| surface.resolve(id)).collect::<Result<_, _>>()?;
-                surface.module().removing(surface);
+                surface.module().removing(surface, &ids)?;
                 ids.iter().for_each(|id| surface.remove(id));
             }
             "tidy" => {
@@ -364,6 +364,10 @@ impl Stage {
                 self.surfaces.remove(index);
                 names.new.close(&id);
                 self.shown.retain(|s| *s != id);
+                if self.shown.is_empty() {
+                    // Back to what was there before, if the one that is gone was only passing through.
+                    self.shown = names.view.iter().filter(|id| self.surface(id).is_some()).cloned().collect();
+                }
                 if self.shown.is_empty() {
                     self.shown.extend(self.surfaces.last().map(|s| s.id.clone()));
                 }
@@ -433,6 +437,8 @@ impl Stage {
 struct Naming<'a> {
     past: &'a Names,
     new: Names,
+    /// What was in view before it.
+    view: &'a [String],
 }
 
 impl Naming<'_> {

@@ -15,11 +15,15 @@ let saying = null;
 export const talk = {
   typing: false,
 
-  /** `say(text)`, which returns whether the words are on their way, `escape(busy)`, and `changed()` when `typing` changed. */
+  /**
+   * `say(text)`, which returns whether the words are on their way, `edited()` when the person changes them, `escape(busy)`,
+   * and `changed()` when `typing` changed.
+   */
   start(given) {
     handlers = given;
     const words = $('words');
     words.addEventListener('input', event => {
+      handlers.edited();
       typed(words.value !== '');
       // Whatever changes the words, by a key or not, they may not be finished yet.
       snuff();
@@ -35,6 +39,7 @@ export const talk = {
         if (stops) voice.stop();
         if (stops || words.value === '') return handlers.escape(stops);
         words.value = '';
+        handlers.edited();
         typed(false);
       }
     });

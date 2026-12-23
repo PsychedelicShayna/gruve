@@ -58,6 +58,12 @@ test('what shows through a hole or an empty outline can be hit', () => {
   // Something filled hides what is behind it, also a line.
   const line = path('line', [[-90, 5], [90, 5]]), cover = path('cover', square(60), []);
   expect([at([line, cover], 0), at([cover, line], 0), at([line, cover], 85)]).toEqual(['cover', 'line', 'line']);
+  // Also if a line of its own, its border or a scribble, is a little farther away than the hidden one.
+  const hatched = { ...cover, shapes: [...cover.shapes, ...path('', [[-60, -4], [60, -4]]).shapes] };
+  expect([at([line, hatched], 0, 4), at([line, cover], 55, 5), at([hatched, line], 0, 4)]).toEqual(['cover', 'cover', 'line']);
+  // A hole belongs to what can be seen through it, even if that is bigger.
+  const wide = path('wide', square(90), []);
+  expect([at([wide, ring], 0), at([wide, ring], 60)]).toEqual(['wide', 'ring']);
 });
 
 test('a ring is drawn as long as any of it is in view', () => {
@@ -70,4 +76,18 @@ test('a ring is drawn as long as any of it is in view', () => {
   view.aim = { ...view.camera };
   view.draw(ctx, 1e6, 16, { numbers: 0, pixels: 1 });
   expect(arcs).toBeGreaterThan(0);
+});
+
+test('while a slice moves, it is meant where it is drawn', () => {
+  const slice = from => ({ ...card('slice', 0), area: [0, 0, 1, 1], shapes: [{ shape: 'arc', inner: 40, outer: 60, from, sweep: 0.5, fill: 'sky' }] });
+  const view = show([slice(0)]);
+  view.update({ nodes: [slice(3)], bounds: [-200, -100, 400, 200] }, 0);
+  Object.assign(view.actors.get('slice'), { start: performance.now(), length: 1e9 });
+  const around = view => Array.from({ length: 64 }, (_, i) => {
+    const angle = ((i + 0.5) / 64) * Math.PI * 2;
+    return view.hit(200 + 50 * Math.sin(angle), 100 - 50 * Math.cos(angle))?.thing;
+  });
+  const before = around(show([slice(0)]));
+  expect(before).toContain('slice');
+  expect(around(view)).toEqual(before);
 });

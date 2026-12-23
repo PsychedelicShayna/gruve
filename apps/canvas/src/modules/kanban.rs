@@ -93,8 +93,29 @@ impl Module for Kanban {
     }
 
     /// A task that was just moved beside another one is not in its old column any more, and must not go with it.
-    fn removing(&self, surface: &mut Surface) {
+    /// A task that was moved in the same batch must not go with the column it has left.
+    fn removing(&self, surface: &mut Surface, ids: &[String]) -> Result<(), String> {
+        let leaves =
+            |t: &&Thing| t.kind == "task" && t.props.contains_key("at") && ids.iter().any(|id| id == t.text("column"));
+        let leaving: Vec<&Thing> = surface.things.iter().filter(leaves).collect();
+        if leaving.is_empty() {
+            return Ok(());
+        }
+        for task in leaving {
+            let place = place_of(task);
+            let names = place.iter().flat_map(|p| p.neighbours());
+            if let Some(name) = names.into_iter().find(|name| surface.resolve(name).is_err()) {
+                return Err(format!(
+                    "task `{}` is placed beside `{name}`, which is not there yet, so its column is not known; add \
+                     `{name}` first, or remove `{}` at the end",
+                    task.id,
+                    task.text("column")
+                ));
+            }
+        }
+        check_places(surface)?;
         follow_neighbours(surface);
+        Ok(())
     }
 
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
@@ -186,6 +207,11 @@ fn check_places(surface: &Surface) -> Result<(), String> {
             && let Some(task) = all.iter().find(|t| t.kind != "column")
         {
             return Err(format!("column `{}` can only be beside a column, not beside task `{}`", thing.id, task.id));
+        }
+        if let [a, b] = all[..]
+            && a.id == b.id
+        {
+            return Err(format!("`{}` cannot be between `{}` and itself", thing.id, a.id));
         }
         // Follow every chain of requests. One that comes back asks for the impossible.
         let (mut open, mut seen) = (all.clone(), Vec::new());
@@ -472,12 +498,40 @@ mod tests {
     }
 
     #[test]
+    fn no_task_disappears_because_its_new_place_is_unclear() {
+        let new = json!({"kind": "task", "id": "e", "column": "done", "title": "E"});
+        let (to, remove) = (json!({"op": "set", "id": "a", "at": "above e"}), json!({"op": "remove", "id": "todo"}));
+        let refused = |edits: Value| plan().apply(edits.as_array().unwrap()).unwrap_err();
+        let error = refused(json!([to, remove, new]));
+        assert!(error.starts_with("Edit 2 is wrong") && error.contains("add `e` first"), "{error}");
+        for edits in [json!([to, new, remove]), json!([new, to, remove])] {
+            assert_eq!(order(&after(&plan(), edits), "done"), "dae");
+        }
+        // The same edits are refused with and without the removal.
+        let (a, b) =
+            (json!({"op": "set", "id": "a", "at": "above b"}), json!({"op": "set", "id": "b", "at": "above a"}));
+        for edits in [json!([a, b]), json!([a, b, remove])] {
+            assert!(refused(edits).contains("place one of them by its column"));
+        }
+        let apart = json!({"op": "set", "id": "a", "at": "between b and d"});
+        for edits in [json!([apart]), json!([apart, remove])] {
+            assert!(refused(edits).contains("different columns"));
+        }
+        // Removing something else is no reason to refuse.
+        let other = json!([to, {"op": "remove", "id": "c"}, new]);
+        assert_eq!(order(&after(&plan(), other), "done"), "dae");
+    }
+
+    #[test]
     fn places_that_contradict_each_other_are_refused_or_the_last_one_counts() {
         let refused = |edits: Value| plan().apply(edits.as_array().unwrap()).unwrap_err();
         let error =
             refused(json!([{"op": "set", "id": "a", "at": "above b"}, {"op": "set", "id": "b", "at": "above a"}]));
         assert!(error.contains("place one of them by its column"), "{error}");
         assert!(refused(json!([{"op": "set", "id": "a", "at": "above a"}])).contains("beside"));
+        assert!(
+            refused(json!([{"op": "set", "id": "a", "at": "between b and #4"}])).contains("between `b` and itself")
+        );
         assert!(refused(json!([{"op": "set", "id": "a", "at": "between b and d"}])).contains("different columns"));
         assert!(refused(json!([{"op": "set", "id": "todo", "at": "left of a"}])).contains("only be beside a column"));
         let back = json!([{"op": "set", "id": "a", "at": "above d"}, {"op": "set", "id": "a", "column": "todo"}]);

@@ -8,7 +8,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use super::{Gesture, Module};
 use crate::scene::{Enter, Node, Rect, Scene, Shape};
-use crate::schema::{Field, Kind, Type};
+use crate::schema::{Field, Kind, MAX_VALUES, Type};
 use crate::stage::{Surface, Thing};
 use crate::text::{self, Style};
 
@@ -112,6 +112,10 @@ impl Module for Chart {
         }
         for thing in &series {
             let values = values(thing);
+            // Edits cannot get here with more, but a saved canvas can.
+            if values.len() > MAX_VALUES {
+                return Err(format!("`values` of `{}` are more than {MAX_VALUES}", thing.id));
+            }
             if let Some((label, value)) = values.iter().find(|(_, v)| thing.text("as") == "donut" && *v < 0.0) {
                 return Err(format!("`{label}` of donut `{}` is {value}; a share cannot be negative", thing.id));
             }
@@ -335,7 +339,7 @@ impl<'a> Plot<'a> {
         let widest = plot.series.iter().flat_map(|s| &s.values).map(|(_, v)| text::width(&plot.write(*v), VALUE));
         let widest = widest.fold(0.0, f32::max);
         plot.written = match (bars, lines) {
-            (_, 0) => lying || (plot.labels.len() * side_by_side <= FEW && widest <= room),
+            (_, 0) => lying || (plot.labels.len() * bars.max(1) <= FEW && widest <= room),
             (0, 1) => plot.places.windows(2).all(|w| w[1] - w[0] >= widest + 16.0),
             _ => false,
         };
@@ -380,7 +384,7 @@ impl<'a> Plot<'a> {
             (self.low, self.high) = (low - air, high);
         } else {
             (self.low, self.high) = ((low / self.step).floor() * self.step, (high / self.step).ceil() * self.step);
-            self.ticks = Digits::for_all(self.grid());
+            self.ticks = Digits::apart(&self.grid().collect::<Vec<_>>());
         }
     }
 
@@ -672,9 +676,9 @@ impl<'a> Plot<'a> {
         let high = NAME.size * LEADING;
         let mut names: Vec<(&Thing, f32, String, Option<Shape>, String)> = Vec::new();
         for series in self.series.iter().filter(|s| !s.is_bar()) {
-            if let Some(last) = self.course(series).last() {
-                names.push((series.thing, last[1], series.thing.text("title").to_owned(), None, ink(&series.color)));
-            }
+            // One without any values stands at the bottom, so that it can still be seen and named.
+            let end = self.course(series).last().map_or_else(|| self.at(0.0, self.reach(self.low))[1], |last| last[1]);
+            names.push((series.thing, end, series.thing.text("title").to_owned(), None, ink(&series.color)));
         }
         let mut nodes = Vec::new();
         for goal in &self.goals {
@@ -890,6 +894,9 @@ fn nice(rough: f64) -> f64 {
     [1.0, 2.0, 2.5, 5.0, 10.0].map(|m| m * power).into_iter().find(|s| *s >= rough * 0.999).unwrap_or(rough)
 }
 
+/// More decimals than this no number has in a computer.
+const MOST: usize = 14;
+
 /// How exactly numbers are written that stand in one picture.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Digits {
@@ -905,14 +912,19 @@ impl Digits {
         let mut values: Vec<f64> = values.collect();
         values.sort_by(f64::total_cmp);
         // What only differs because computers calculate in binary is the same.
-        values.dedup_by(|a, b| (*a - *b).abs() <= a.abs().max(b.abs()) * 1e-12);
+        values.dedup_by(|a, b| (*a - *b).abs() <= a.abs().max(b.abs()) * 1e-14);
+        Self::apart(&values)
+    }
+
+    /// The same for values that all differ and are sorted.
+    fn apart(values: &[f64]) -> Self {
         let short = (0..=3).map(|more| Self { more, long: false });
-        let long = (0..=6).map(|more| Self { more, long: true });
+        let long = (0..=MOST).map(|more| Self { more, long: true });
         let apart = |digits: &Self| {
             let written: Vec<String> = values.iter().map(|v| digits.write(*v, "")).collect();
             written.windows(2).all(|w| w[0] != w[1])
         };
-        short.chain(long).find(apart).unwrap_or(Self { more: 6, long: true })
+        short.chain(long).find(apart).unwrap_or(Self { more: MOST, long: true })
     }
 
     fn write(self, value: f64, unit: &str) -> String {
@@ -1177,6 +1189,35 @@ mod tests {
     }
 
     #[test]
+    fn a_crowded_stack_has_a_scale_when_its_values_are_not_written() {
+        let values: serde_json::Map<String, Value> = (0..12).map(|i| (format!("m{i}"), json!(10 + i))).collect();
+        let bars = ["a", "b", "c"].map(|id| json!({"kind": "series", "id": id, "title": id, "values": values}));
+        let stage = chart(json!({"stack": "yes"}), bars.to_vec());
+        let count = |key: &str| {
+            let is_text = |s: &&Shape| matches!(s, Shape::Text { .. });
+            node(&stage, key).shapes.iter().filter(is_text).count()
+        };
+        assert!(count(" scale") > 2 || count("a m3") > 0, "no number can be read");
+    }
+
+    #[test]
+    fn a_line_without_values_still_has_its_name() {
+        let line =
+            |id: &str, values: Value| json!({"kind": "series", "id": id, "title": id, "as": "line", "values": values});
+        let stage = chart(json!({}), vec![line("one", json!({"a": 1, "b": 2})), line("two", json!({}))]);
+        assert!(!node(&stage, "two").shapes.is_empty());
+    }
+
+    #[test]
+    fn a_saved_chart_with_too_many_values_is_refused() {
+        let values: serde_json::Map<String, Value> = (0..=MAX_VALUES).map(|i| (format!("v{i}"), json!(i))).collect();
+        let stage = chart(json!({}), vec![sold(json!({"Jan": 50}))]);
+        let mut surface = stage.surfaces[0].clone();
+        surface.things[0].props.insert("values".into(), values.into());
+        assert!(Chart.settle(&mut surface).unwrap_err().contains("more than"));
+    }
+
+    #[test]
     fn numbers_read_like_people_write_them() {
         let one = |value: f64, unit| Digits::for_all([value].into_iter()).write(value, unit);
         assert_eq!(one(1234567.0, "€"), "€1.23M");
@@ -1204,7 +1245,7 @@ mod tests {
                 .flatten()
                 .collect::<Vec<_>>()
         };
-        for (low, high) in [(-0.001, 0.003), (1e9, 1e9 + 1.0)] {
+        for (low, high) in [(-0.001, 0.003), (1e9, 1e9 + 1.0), (1e12, 1e12 + 1.0), (1000.0000001, 1000.0000002)] {
             let line = |id: &str| json!({"kind": "series", "id": id, "as": "line", "values": {"a": low, "b": high}});
             let mut ticks = texts(&chart(json!({}), vec![line("one"), line("two")]));
             let count = ticks.len();
