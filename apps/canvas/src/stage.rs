@@ -244,7 +244,18 @@ impl Stage {
     pub fn looks_like(&self, other: &Stage) -> bool {
         let mut there = other.clone();
         there.surfaces.iter_mut().zip(&self.surfaces).for_each(|(there, here)| there.next_n = here.next_n);
-        *self == there
+        *self == there && self.in_same_order(other)
+    }
+
+    /// Two maps are equal whatever the order of their entries, but values are drawn in the order they were given.
+    fn in_same_order(&self, other: &Stage) -> bool {
+        let things = |stage: &Stage| stage.surfaces.iter().flat_map(|s| s.things.clone()).collect::<Vec<_>>();
+        things(self).iter().zip(things(other)).all(|(here, there)| {
+            here.props
+                .iter()
+                .filter_map(|(name, value)| value.as_object().zip(there.props.get(name)?.as_object()))
+                .all(|(here, there)| here.keys().eq(there.keys()))
+        })
     }
 
     /// Goes on counting where `names` is, so that a saved canvas does, too.
