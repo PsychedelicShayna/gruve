@@ -15,14 +15,13 @@ class AudioKeys(private val host: String, private val port: Int, private val tok
     @Volatile private var socket: Socket? = null
     private var worker: Thread? = null
 
-    private fun renew(): Long {
+    private fun renew(): SecureAudio {
         val grant = PinnedTls.connect(host, port, pin, opened = {
             socket = it
             if (closed) throw IOException("Audio stopped")
         }).use { s ->
             PortalProtocol.send(s.getOutputStream(), PortalProtocol.AUDIO, token)
             val reply = PortalProtocol.reply(DataInputStream(s.getInputStream()), PortalProtocol.AUDIO)
-            check(reply.status == 0) { "Audio key request rejected (${reply.status})" }
             JSONObject(reply.json)
         }
         socket = null
@@ -33,32 +32,35 @@ class AudioKeys(private val host: String, private val port: Int, private val tok
         val key = decodeHex(grant.getString("key"), 32)
         val next = try {
             SecureAudio(decodeHex(grant.getString("session_id"), 16), key,
-                decodeHex(grant.getString("nonce_prefix"), 8), life)
+                decodeHex(grant.getString("nonce_prefix"), 8), life, android.os.SystemClock::elapsedRealtimeNanos)
         } finally { key.fill(0) }
-        if (closed) throw IOException("Audio stopped")
-        current = next
-        return (life - 5000) * 4 / 5
+        synchronized(this) {
+            if (closed) throw IOException("Audio stopped")
+            current = next
+        }
+        return next
     }
 
     fun start() {
-        val firstDelay = renew()
-        worker = Thread({
+        val first = renew()
+        val thread = Thread({
             try {
-                var delay = firstDelay
-                while (!closed) {
-                    Thread.sleep(delay)
-                    if (!closed) delay = renew()
-                }
+                renewAudio(first, { closed }, renew = ::renew)
             } catch (e: Exception) {
                 if (!closed) {
                     failure = "Encrypted audio renewal failed: ${e.message}; restart streaming"
                     current = null
                 }
             }
-        }, "voiceportal-audio-keys").also { it.start() }
+        }, "voiceportal-audio-keys")
+        synchronized(this) {
+            if (closed) return
+            worker = thread
+            thread.start()
+        }
     }
 
-    fun close() {
+    @Synchronized fun close() {
         closed = true
         current = null
         runCatching { socket?.close() }

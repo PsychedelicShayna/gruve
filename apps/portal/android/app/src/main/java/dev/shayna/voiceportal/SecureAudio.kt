@@ -1,11 +1,13 @@
 package dev.shayna.voiceportal
 
+import java.util.function.LongSupplier
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /** One single-producer, non-resumable audio key. PCM and ciphertext share a buffer. */
-class SecureAudio(id: ByteArray, key: ByteArray, prefix: ByteArray, lifetimeMs: Long) {
+class SecureAudio(id: ByteArray, key: ByteArray, prefix: ByteArray, lifetimeMs: Long,
+                  private val clock: LongSupplier = LongSupplier(System::nanoTime)) {
     companion object {
         const val HEADER = 32
         const val TAG = 16
@@ -15,7 +17,7 @@ class SecureAudio(id: ByteArray, key: ByteArray, prefix: ByteArray, lifetimeMs: 
     private val secret = SecretKeySpec(key, "AES")
     private val nonce = ByteArray(12)
     private val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    private val expires = System.nanoTime() + (lifetimeMs - 5000) * 1_000_000
+    private val expires = clock.asLong + (lifetimeMs - 5000) * 1_000_000
     private var counter = 0L
     private var initializedBuffer: ByteArray? = null
     init {
@@ -23,8 +25,10 @@ class SecureAudio(id: ByteArray, key: ByteArray, prefix: ByteArray, lifetimeMs: 
         require(lifetimeMs in 10_000..600_000)
         prefix.copyInto(nonce)
     }
+    internal fun remainingMs() = ((expires - clock.asLong) / 1_000_000).coerceAtLeast(0)
+
     fun seal(packet: ByteArray, pcmBytes: Int): Int {
-        check(System.nanoTime() < expires) { "Encrypted audio key expired; restart streaming" }
+        check(clock.asLong < expires) { "Encrypted audio key expired; restart streaming" }
         check(counter < 0x1_0000_0000L) { "Encrypted audio sequence exhausted" }
         require(pcmBytes in 2..MAX_PCM && pcmBytes % 2 == 0 && packet.size == HEADER + pcmBytes + TAG)
         if (initializedBuffer !== packet) {
