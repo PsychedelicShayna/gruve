@@ -17,7 +17,7 @@ It needs Linux with user namespaces, `unshare`, `ip`, `tc` with the netem schedu
 
 ## The budget
 
-`budget.json` holds, for each scenario, the most it may cost: time without recognition, connections opened after stop, and bytes sent. `check` exits with 1 and names the scenario when a result goes over. A time may exceed its limit by 60 ms or 5%, whichever is more, because machines differ; the two counts do not depend on the machine.
+`budget.json` holds, for each scenario, the most it may cost: time without recognition, connections opened after stop, and bytes sent. `check` exits with 1 and names the scenario when a result goes over. A time may exceed its limit by 60 ms or 5%, whichever is more, because machines differ; the two counts do not depend on the machine and have no margin. Only a run with the default six samples can be checked, because the number of samples decides when recognition ends.
 
 After an improvement, `gruve-bench tighten result.json --budget budget.json` lowers the limits. It never raises one. Raising a limit means editing the file, where a reviewer sees it.
 

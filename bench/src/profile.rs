@@ -28,6 +28,9 @@ impl Profile {
     }
 }
 
+/// The budget holds for this many samples: another number ends recognition at other moments.
+pub const SAMPLES: usize = 6;
+
 pub const UPLINK_MBIT: u32 = 40;
 
 pub const PROFILES: [Profile; 4] = [

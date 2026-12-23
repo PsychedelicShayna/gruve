@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::lane::Sample;
+use crate::profile::SAMPLES;
 use crate::stages::Stage;
 
 /// Stand-in delays dominate, so the budget holds across machines to within this much.
@@ -128,6 +129,9 @@ impl Report {
             if variant.is_some_and(|v| v != name) {
                 continue;
             }
+            if group.len() != SAMPLES {
+                return Err(format!("{scenario}: {} samples; the budget holds for {SAMPLES}", group.len()).into());
+            }
             let limit = Limit {
                 overhead_ms: average(&group, Sample::overhead_ms).0.round(),
                 connections_after_stop: group.iter().map(|s| s.connections_after_stop).max().unwrap_or(0),
@@ -161,7 +165,7 @@ impl Report {
                 slips.push(format!("{scenario}: {} connections after stop; the budget is {}",
                                    now.connections_after_stop, limit.connections_after_stop));
             }
-            if now.bytes_sent as f64 > limit.bytes_sent as f64 * (1.0 + SLACK) {
+            if now.bytes_sent > limit.bytes_sent {
                 slips.push(format!("{scenario}: {} bytes sent; the budget is {}", now.bytes_sent, limit.bytes_sent));
             }
         }
@@ -193,7 +197,7 @@ mod tests {
             start_to_mic_ms: 100.0, stop_to_text_ms: 500.0 + overhead, stages: stages.collect(),
             connections_after_stop: connections, requests_after_stop: 4, bytes_sent: bytes,
         };
-        Report { machine: BTreeMap::new(), uplink_mbit: 40, samples: vec![sample] }
+        Report { machine: BTreeMap::new(), uplink_mbit: 40, samples: vec![sample; SAMPLES] }
     }
 
     #[test]
@@ -203,12 +207,16 @@ mod tests {
         report(1000.0, 5, 1000).tighten(&path, None).unwrap();
         let slips = |r: Report| r.check(&path, None).unwrap().len();
         let counts = [slips(report(1050.0, 4, 1000)), slips(report(1070.0, 4, 1000)),
-                      slips(report(1000.0, 5, 1000)), slips(report(1000.0, 4, 1100))];
+                      slips(report(1000.0, 5, 1000)), slips(report(1000.0, 4, 1001))];
         let mut missing = report(1000.0, 4, 1000);
-        missing.samples[0].scenario = "soniox/other".into();
+        missing.samples.iter_mut().for_each(|s| s.scenario = "soniox/other".into());
         let missing = slips(missing);
+        let mut short = report(1000.0, 4, 1000);
+        short.samples.pop();
+        let short = short.check(&path, None);
         fs::remove_file(&path).unwrap();
         assert_eq!(counts, [0, 1, 1, 1]);
         assert_eq!(missing, 1, "a scenario that was not measured is not a pass");
+        assert!(short.is_err(), "fewer samples end recognition at other moments");
     }
 }

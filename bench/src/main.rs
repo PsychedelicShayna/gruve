@@ -68,7 +68,7 @@ fn dictation(args: impl Iterator<Item = String>) -> Result<ExitCode> {
     if variants.is_empty() {
         return Err(format!("--variant is required\n{USAGE}").into());
     }
-    let samples: usize = options.one("samples").unwrap_or("6").parse()?;
+    let samples: usize = options.one("samples").map_or(Ok(profile::SAMPLES), str::parse)?;
     let lanes: usize = options.one("lanes").unwrap_or("3").parse()?;
     if samples == 0 || lanes == 0 {
         return Err("--samples and --lanes must be at least 1".into());
