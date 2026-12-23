@@ -55,8 +55,8 @@ pub struct Folders {
     memory: PathBuf,
     open: BTreeMap<UttId, Folder>,
     owners: BTreeMap<SegId, UttId>,
-    /// The newest typed text and its event, until its utterance begins.
-    typed: Option<(u64, String)>,
+    /// The newest typed text, until its utterance begins.
+    typed: Option<Envelope>,
 }
 
 impl Folders {
@@ -138,15 +138,18 @@ impl Folders {
     /// Keeps `order.json` true to what just happened.
     pub fn follow(&mut self, envelope: &Envelope) -> io::Result<()> {
         let event = &envelope.event;
-        if let Event::Typed { text } = event {
-            self.typed = Some((envelope.seq, text.clone()));
+        if let Event::Typed { .. } = event {
+            self.typed = Some(envelope.clone());
             return Ok(());
         }
         if let Event::UttBegan { utt, began, .. } = event {
-            let typed = self
-                .typed
-                .take_if(|(seq, _)| *began == Began::Typed && envelope.cause == Some(*seq));
-            return self.begin(*utt, *began, typed.map(|(_, text)| text));
+            let is_its_text =
+                |typed: &&Envelope| *began == Began::Typed && envelope.cause == Some(typed.seq);
+            let typed = self.typed.as_ref().filter(is_its_text).cloned();
+            self.begin(*utt, *began, envelope, typed.as_ref())?;
+            // Only now, so that trying again after an error still has the text.
+            self.typed.take_if(|_| typed.is_some());
+            return Ok(());
         }
         let utt = match event {
             Event::UttText { utt, .. }
@@ -204,7 +207,13 @@ impl Folders {
         folder.save()
     }
 
-    fn begin(&mut self, utt: UttId, began: Began, typed: Option<String>) -> io::Result<()> {
+    fn begin(
+        &mut self,
+        utt: UttId,
+        began: Began,
+        beginning: &Envelope,
+        typed: Option<&Envelope>,
+    ) -> io::Result<()> {
         // It can turn from speech in a window into a called or a released order.
         if let Some(folder) = self.open.get_mut(&utt) {
             folder.order.began = began;
@@ -213,17 +222,28 @@ impl Folders {
         let now = Timestamp::now();
         let path = self.memory.join(utt.0.to_string());
         files::make_folder(&path)?;
+        // Before order.json, without which the folder does not count. The text and the beginning
+        // are therefore both there after a crash, or neither.
+        if let Some(typed) = typed {
+            let mut heard = files::open_for_append(&path.join(HEARD))?;
+            files::append_line(&mut heard, typed)?;
+            files::append_line(&mut heard, beginning)?;
+        }
         let order = Order {
             utt,
             began,
-            for_us: false,
+            // Typed words were not overheard, so not even a crash right now may lose them.
+            for_us: typed.is_some(),
             ending: None,
             stage: Stage::Collecting,
             rest: None,
             segments: BTreeMap::new(),
             whole: None,
             cleaned: None,
-            typed,
+            typed: typed.and_then(|typed| match &typed.event {
+                Event::Typed { text } => Some(text.clone()),
+                _ => None,
+            }),
             began_at: now,
             changed_at: now,
         };

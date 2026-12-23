@@ -1,5 +1,7 @@
 //! The journal as the service uses it, with real folders and a real crash.
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
@@ -8,43 +10,14 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use common::{Places, UTT, all_text_in, numbered};
 use gruve_events::{
-    Began, Ending, Envelope, Event, Kind, Phrase, Problem, Rest, SegId, Stage, UttId, VERSION,
-    Window, Witness, WorkerId,
+    Began, Ending, Envelope, Event, Kind, Phrase, Problem, Rest, SegId, Stage, UttId, Window,
+    Witness, WorkerId,
 };
 use gruve_journal::{Journal, SAMPLE_RATE, Tidied};
 
-const UTT: UttId = UttId(7);
 const SEG: SegId = SegId(3);
-
-struct Places {
-    state: tempfile::TempDir,
-    runtime: tempfile::TempDir,
-}
-
-impl Places {
-    fn new() -> Places {
-        Places {
-            state: tempfile::tempdir().unwrap(),
-            runtime: tempfile::tempdir().unwrap(),
-        }
-    }
-
-    fn open(&self) -> Journal {
-        Journal::open(self.state.path(), self.runtime.path()).unwrap()
-    }
-}
-
-fn numbered(seq: u64, event: Event) -> Envelope {
-    Envelope {
-        v: VERSION,
-        seq,
-        mono_ms: seq * 10,
-        audio: 0,
-        cause: None,
-        event,
-    }
-}
 
 fn began(began: Began) -> Event {
     Event::UttBegan {
@@ -62,20 +35,6 @@ fn heard(seg: SegId, text: &str) -> Event {
         last: true,
         witness: Witness::Clear,
     }
-}
-
-/// Every file below the folder, as one text.
-fn all_text_in(folder: &Path) -> String {
-    let mut text = String::new();
-    for entry in fs::read_dir(folder).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            text += &all_text_in(&path);
-        } else {
-            text += &String::from_utf8_lossy(&fs::read(&path).unwrap());
-        }
-    }
-    text
 }
 
 #[test]
@@ -362,6 +321,7 @@ fn a_finished_order_goes_after_a_week_and_its_log_a_day_later() {
     let removed = Tidied {
         orders: 1,
         log_days: 1,
+        word_days: 0,
     };
     assert_eq!(journal.tidy(after(10)).unwrap(), removed);
     assert_eq!(places.open().history().unwrap(), []);

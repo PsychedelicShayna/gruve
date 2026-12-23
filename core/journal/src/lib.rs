@@ -1,11 +1,15 @@
 //! Keeps every order and what happened to it, so that nothing said to GRUVE is lost.
 //!
-//! Two places, with one rule about which words go where:
+//! Three places, with one rule about which words go where:
 //!
-//! - The **log** holds what happened, without anything that was heard.
+//! - The **log** holds what happened, without a single word that a person, a program or a model
+//!   wrote. It can reach back for a long time.
+//! - The **words** of the assistant, the workers and the desk are in a second log beside it,
+//!   which holds the same events in full and only for a week.
 //! - Each utterance has a **folder** with its recording, its words and its current state. The
 //!   folder begins in memory-backed storage. Only [`Journal::keep`] moves it to disk, so
 //!   overheard speech that was not meant for the assistant never gets there.
+//!   What was typed is meant for the assistant from its first moment.
 //!
 //! Speech that belongs to no utterance is not written anywhere.
 
@@ -14,6 +18,7 @@ mod folders;
 mod log;
 mod recording;
 mod tidy;
+mod words;
 
 use std::collections::VecDeque;
 use std::io;
@@ -23,6 +28,7 @@ use gruve_events::{Ending, Envelope, Event, SegId, UttId};
 
 use folders::Folders;
 use log::Log;
+use words::without_words;
 
 pub use folders::Order;
 pub use recording::SAMPLE_RATE;
@@ -33,6 +39,7 @@ const WAITING_LIMIT: usize = 256;
 
 pub struct Journal {
     log: Log,
+    words: Log,
     folders: Folders,
     waiting: VecDeque<Envelope>,
 }
@@ -52,14 +59,17 @@ impl Journal {
         }
         Ok(Journal {
             log: Log::open(&state.join("log"))?,
+            words: Log::open(&state.join("words"))?,
             folders,
             waiting: VecDeque::new(),
         })
     }
 
-    /// Everything that is still known, in order, for rebuilding the state after a restart.
+    /// Everything that is still known, in order, for rebuilding the state after a restart. An
+    /// event whose words are gone is still there, with empty texts.
     pub fn history(&self) -> io::Result<Vec<Envelope>> {
         let mut history = self.log.read()?;
+        history.extend(self.words.read()?);
         history.extend(
             self.folders
                 .read_heard()?
@@ -67,6 +77,14 @@ impl Journal {
                 .map(|(_, heard)| heard),
         );
         history.sort_by_key(|envelope| envelope.seq);
+        // Of an event that is there twice, the log has the one without words, and it came first.
+        history.dedup_by(|later, earlier| {
+            let is_same = later.seq == earlier.seq;
+            if is_same {
+                std::mem::swap(later, earlier);
+            }
+            is_same
+        });
         Ok(history)
     }
 
@@ -74,9 +92,21 @@ impl Journal {
     pub fn append(&mut self, envelope: &Envelope) -> io::Result<()> {
         match belongs_to(&envelope.event) {
             Home::Nowhere => Ok(()),
-            // A full disk must not keep the folder in memory from following, so try both.
+            // A full disk must not keep the folder in memory from following, so try both. The
+            // folder first: a restart must not find an order in the log that has no words yet.
             Home::Log => {
-                let logged = self.log.append(envelope);
+                let followed = self.folders.follow(envelope);
+                self.log.append(envelope)?;
+                followed
+            }
+            Home::LogAndWords => {
+                // The log first: a restart can do without the words, but not without the event.
+                let logged = self.log.append(&without_words(envelope));
+                self.words.append(envelope)?;
+                logged
+            }
+            Home::Typed => {
+                let logged = self.log.append(&without_words(envelope));
                 self.folders.follow(envelope)?;
                 logged
             }
@@ -125,7 +155,8 @@ impl Journal {
         self.folders.keep(utt)
     }
 
-    /// Deletes everything about the utterance except what the log says.
+    /// Deletes everything about the utterance except what the log says. What the assistant and
+    /// the workers wrote about it goes with the week's words.
     pub fn forget(&mut self, utt: UttId) -> io::Result<()> {
         self.folders.forget(utt)
     }
@@ -157,14 +188,19 @@ impl Journal {
     /// [`Journal::keep`] could not move, for example to a full disk, is tried again last. If it still cannot move,
     /// that is the error, although the clean-up is done.
     pub fn tidy(&mut self, now: jiff::Timestamp) -> io::Result<Tidied> {
-        tidy::tidy(&mut self.folders, &self.log, now)
+        tidy::tidy(&mut self.folders, &mut self.log, &mut self.words, now)
     }
 }
 
 /// Where an event is written.
 #[derive(PartialEq)]
 enum Home {
+    /// It carries no text.
     Log,
+    /// Somebody wrote the text in it, so the log gets it without, and the week's words in full.
+    LogAndWords,
+    /// The same, but its text belongs to the order that begins with it.
+    Typed,
     /// It carries words of this utterance.
     Utterance(UttId),
     /// It is about speech, whose utterance may not be known yet.
@@ -191,9 +227,20 @@ fn belongs_to(event: &Event) -> Home {
             utt,
             ending: Ending::Phrase(_),
         } => Home::Utterance(*utt),
-        // Every event is listed, so that a new one that carries words cannot slip in here.
+        Event::Typed { .. } => Home::Typed,
+        // A microphone's name and the assistant's name for a call are text like any other.
         Event::MicUp { .. }
-        | Event::MicDown { .. }
+        | Event::TurnEnded { .. }
+        | Event::ReportSeen { .. }
+        | Event::ToolCall { .. }
+        | Event::WorkerProgress { .. }
+        | Event::WorkerDone { .. }
+        | Event::DeskAsk { .. }
+        | Event::DeskDone { .. }
+        | Event::Held { .. }
+        | Event::Notice { .. } => Home::LogAndWords,
+        // Every event is listed, so that a new one that carries text cannot slip in here.
+        Event::MicDown { .. }
         | Event::PcAudio { .. }
         | Event::Dictation { .. }
         | Event::TextWholeFailed { .. }
@@ -206,18 +253,11 @@ fn belongs_to(event: &Event) -> Home {
         | Event::PromptRefused { .. }
         | Event::PromptDone { .. }
         | Event::TurnStarted
-        | Event::TurnEnded { .. }
         | Event::AgentRetry { .. }
         | Event::AgentAlive
         | Event::NewSessionDone { .. }
-        | Event::ReportSeen { .. }
-        | Event::ToolCall { .. }
         | Event::WorkerBegan { .. }
-        | Event::WorkerProgress { .. }
-        | Event::WorkerDone { .. }
-        | Event::DeskAsk { .. }
         | Event::DeskAskGone { .. }
-        | Event::DeskDone { .. }
         | Event::VoiceFirst { .. }
         | Event::VoiceSentence { .. }
         | Event::VoiceEnded { .. }
@@ -225,7 +265,6 @@ fn belongs_to(event: &Event) -> Home {
         | Event::CuePlayed { .. }
         | Event::User { .. }
         | Event::KeptChosen { .. }
-        | Event::Typed { .. }
         | Event::KeyTalk { .. }
         | Event::TimerFired { .. }
         | Event::Ear { .. }
@@ -234,8 +273,6 @@ fn belongs_to(event: &Event) -> Home {
         | Event::UttReopened { .. }
         | Event::UttStage { .. }
         | Event::UttRest { .. }
-        | Event::Held { .. }
-        | Event::RunOpen { .. }
-        | Event::Notice { .. } => Home::Log,
+        | Event::RunOpen { .. } => Home::Log,
     }
 }

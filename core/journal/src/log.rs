@@ -1,4 +1,4 @@
-//! The log of what happened: one file per day, one event per line, only ever appended to.
+//! A log: one file per day, one event per line, only ever appended to.
 
 use std::fs::{self, File};
 use std::io;
@@ -51,7 +51,9 @@ impl Log {
     }
 
     /// Removes the days before `first`.
-    pub fn remove_before(&self, first: Date) -> io::Result<usize> {
+    pub fn remove_before(&mut self, first: Date) -> io::Result<usize> {
+        // A file that is still open would keep its content although it has no name any more.
+        self.today.take_if(|(day, _)| *day < first);
         let mut removed = 0;
         for (day, path) in self.days()? {
             if day < first {
@@ -107,6 +109,14 @@ mod tests {
 
         assert_eq!(log.remove_before(date(2026, 3, 10)).unwrap(), 1);
         assert_eq!(log.read().unwrap(), [event(2), event(3)]);
+
+        assert_eq!(log.remove_before(date(2026, 3, 11)).unwrap(), 1);
+        log.append_on(date(2026, 3, 10), &event(4)).unwrap();
+        assert_eq!(
+            log.read().unwrap(),
+            [event(4)],
+            "it wrote to a deleted file"
+        );
     }
 
     #[test]
