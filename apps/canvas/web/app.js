@@ -43,7 +43,12 @@ const DO = {
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
 };
 
-const send = message => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
+/** Returns whether there is a connection to send it on. */
+function send(message) {
+  if (socket?.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify(message));
+  return true;
+}
 
 let noticeTimer;
 function notice(text, duration) {
@@ -213,8 +218,9 @@ talk.start({
   resized: arrange,
   say(text) {
     const pointed = [...views.values()].flatMap(view => [...view.pointed].map(id => ({ surface: view.id, id })));
+    if (!send({ type: 'say', text, pointed })) return false;
     views.forEach(view => view.pointed.clear());
-    send({ type: 'say', text, pointed });
+    return true;
   },
   /** Escape goes back one step at a time: first what was pointed at, then what the assistant is doing. */
   escape() {

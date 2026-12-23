@@ -11,7 +11,7 @@ let fade;
 export const talk = {
   typing: false,
 
-  /** `say(text)`, `escape()`, and `changed()` when `typing` changed. */
+  /** `say(text)`, which returns whether the words are on their way, `escape()`, and `changed()` when `typing` changed. */
   start(given) {
     handlers = given;
     const words = $('words');
@@ -19,9 +19,10 @@ export const talk = {
     words.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.isComposing) {
         const text = words.value.trim();
+        // Without a connection the words stay, so that nobody has to say them again.
+        if (text && !handlers.say(text)) return;
         words.value = '';
         typed(false);
-        if (text) handlers.say(text);
       }
       if (event.key === 'Escape') {
         if (words.value === '') handlers.escape();
@@ -36,9 +37,10 @@ export const talk = {
     requestAnimationFrame(wave);
   },
 
-  /** How much of the window's bottom the conversation takes. Short replies do not change it, so the picture keeps still. */
+  /** How much of the window's bottom the conversation takes. Short replies do not change it, so the picture keeps still,
+   * and a long one still leaves half of the window to the picture. */
   height() {
-    return Math.max(222, innerHeight - $('heard').getBoundingClientRect().top + 24);
+    return Math.min(innerHeight / 2, Math.max(222, innerHeight - $('heard').getBoundingClientRect().top + 24));
   },
 
   hear(message) {
@@ -52,17 +54,25 @@ export const talk = {
       show('said', message.text.trim());
       clearTimeout(fade);
       // Long enough to read it twice.
-      if (message.done) fade = setTimeout(() => ['said', 'heard'].forEach(id => $(id).classList.remove('on')), 5000 + message.text.length * 70);
+      if (message.done) fade = setTimeout(() => ['said', 'heard'].forEach(id => show(id, '')), 5000 + message.text.length * 70);
     }
   },
 };
 
 function show(id, text) {
+  const line = $(id);
+  line.classList.toggle('on', text !== '');
   if (text) {
-    $(id).textContent = text;
+    line.textContent = text;
     handlers.resized();
+  } else {
+    // Its room is free again once it has faded out.
+    setTimeout(() => {
+      if (line.classList.contains('on')) return;
+      line.textContent = '';
+      handlers.resized();
+    }, 500);
   }
-  $(id).classList.toggle('on', text !== '');
 }
 
 function typed(typing) {
