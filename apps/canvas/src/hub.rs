@@ -1,7 +1,8 @@
 //! The one live canvas: applies edits, remembers history, saves, and tells every open viewport.
 
-use std::fs::{File, TryLockError};
+use std::fs::{File, Permissions, TryLockError};
 use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -520,7 +521,10 @@ fn save(path: &Path, stage: &Stage) -> anyhow::Result<()> {
     }
     let partial = with_suffix(path, ".partial");
     let write = || {
-        let mut file = File::create(&partial)?;
+        // What is said to the assistant is private, so a new canvas is its owner's alone. Other permissions are kept.
+        let mode = std::fs::metadata(path).map_or(0o600, |file| file.permissions().mode() & 0o777);
+        let mut file = File::options().create(true).truncate(true).write(true).mode(0o600).open(&partial)?;
+        file.set_permissions(Permissions::from_mode(mode))?;
         file.write_all(serde_json::to_string(stage)?.as_bytes())?;
         file.sync_all()?;
         std::fs::rename(&partial, path)?;
@@ -1103,6 +1107,23 @@ mod tests {
         assert!(report.starts_with("Done. The canvas could not be saved"), "{report}");
         assert!(later.try_recv().unwrap().contains("\"type\":\"stage\""));
         assert!(later.try_recv().unwrap().contains("\"type\":\"problem\""));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn saving_keeps_the_permissions_and_a_new_canvas_is_private() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-private-{}", std::process::id()));
+        let file = folder.join("canvas.json");
+        let hub = Hub::open(Some(file.clone())).unwrap();
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        hub.edit(&[open("s")]).unwrap();
+        assert_eq!(mode(), 0o600);
+        for chosen in [0o640, 0o400] {
+            std::fs::set_permissions(&file, Permissions::from_mode(chosen)).unwrap();
+            hub.edit(&[note("s", "a")]).unwrap();
+            hub.edit(&[json!({"op": "remove", "id": "a"})]).unwrap();
+            assert_eq!(mode(), chosen);
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 
