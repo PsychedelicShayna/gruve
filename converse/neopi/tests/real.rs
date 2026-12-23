@@ -27,7 +27,7 @@ fn launch(folder: &TempDir) -> Launch {
 }
 
 async fn start(launch: &Launch) -> anyhow::Result<Assistant> {
-    Assistant::start(NeoPi::launch(launch)?, launch.conversation.clone()).await
+    Assistant::start(NeoPi::launch(launch)?, launch.conversation.clone(), 1).await
 }
 
 async fn wait_for(assistant: &mut Assistant, wanted: Event) {

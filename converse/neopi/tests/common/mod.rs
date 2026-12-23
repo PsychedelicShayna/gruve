@@ -89,7 +89,7 @@ pub async fn assistant(conversation: Option<Conversation>) -> (Assistant, Script
                 .await;
         }
     };
-    let (assistant, ()) = tokio::join!(Assistant::start(neopi, conversation), greeting);
+    let (assistant, ()) = tokio::join!(Assistant::start(neopi, conversation, 1), greeting);
     let mut assistant = assistant.unwrap();
     assert_eq!(assistant.next().await.unwrap().event, Event::AgentUp);
     (assistant, script)

@@ -57,11 +57,10 @@ fn ended(text: &str, error: Option<Problem>) -> Event {
 #[tokio::test(start_paused = true)]
 async fn it_hands_over_the_tools_and_asks_for_short_updates() {
     let (neopi, mut script) = neopi();
-    let (assistant, (tools, filter)) = tokio::join!(Assistant::start(neopi, None), script.greet());
-    assert_eq!(
-        assistant.unwrap().next().await.unwrap().event,
-        Event::AgentUp
-    );
+    let (assistant, (tools, filter)) =
+        tokio::join!(Assistant::start(neopi, None, CAUSE), script.greet());
+    let up = heard(Event::AgentUp, Some(CAUSE));
+    assert_eq!(assistant.unwrap().next().await, Some(up));
 
     let tools = tools["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
@@ -80,7 +79,7 @@ async fn a_refused_greeting_is_an_error() {
             .say(json!({"id": "negotiate_protocol", "type": "response", "success": false, "error": "Unsupported"}))
             .await;
     };
-    let (assistant, ()) = tokio::join!(Assistant::start(neopi, None), refuse);
+    let (assistant, ()) = tokio::join!(Assistant::start(neopi, None, CAUSE), refuse);
     let why = assistant.err().unwrap().to_string();
     assert_eq!(why, r#"NeoPi refused "negotiate_protocol": "Unsupported""#);
 }

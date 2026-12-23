@@ -41,10 +41,12 @@ pub struct Assistant {
 
 impl Assistant {
     /// Greets NeoPi. The first event is `agent.up`. `conversation` is the one it was launched
-    /// with.
+    /// with. Here and below, `cause` is the number of the event that led to the command, and
+    /// the answer comes back with it.
     pub async fn start(
         mut neopi: NeoPi,
         conversation: Option<Conversation>,
+        cause: u64,
     ) -> anyhow::Result<Self> {
         neopi.greet(gruve_orders::tools(), &WANTED_EVENTS).await?;
 
@@ -59,15 +61,13 @@ impl Assistant {
             listener: Listener::default(),
             events: VecDeque::from([Heard {
                 event: Event::AgentUp,
-                cause: None,
+                cause: Some(cause),
             }]),
             is_session_new: false,
             ended: None,
         })
     }
 
-    /// Here and below, `cause` is the number of the event that led to the command. The answer
-    /// comes back with it.
     pub async fn prompt(
         &mut self,
         prompt: PromptId,
