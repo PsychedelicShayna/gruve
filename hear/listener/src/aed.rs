@@ -68,7 +68,7 @@ impl AedTrait for FireRedAed {
         }
 
         let mut avg = [0.0f32; 3];
-        for row in probs.chunks_exact(3) {
+        for row in probs.as_chunks::<3>().0 {
             avg[0] += row[0];
             avg[1] += row[1];
             avg[2] += row[2];

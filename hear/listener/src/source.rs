@@ -129,7 +129,9 @@ impl StdinSource {
         let mut bytes = Vec::new();
         std::io::stdin().read_to_end(&mut bytes)?;
         let pcm = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect();
         Ok(Self {
@@ -236,7 +238,9 @@ fn read_chunk(stdout: &mut ChildStdout, chunk_bytes: usize) -> Option<Vec<i16>> 
         }
     }
     let pcm: Vec<i16> = bytes[..got]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
     (!pcm.is_empty()).then_some(pcm)
@@ -325,7 +329,8 @@ mod tests {
 
     #[test]
     fn stopping_keeps_everything_recorded_so_far() {
-        let written = std::env::temp_dir().join(format!("gruve-listen-test-{}", std::process::id()));
+        let written =
+            std::env::temp_dir().join(format!("gruve-listen-test-{}", std::process::id()));
         // More than the pipe can hold, with a part of a chunk at the end.
         let burst = 5 * 16_000 + 100;
         let signals = SignalsState::default();

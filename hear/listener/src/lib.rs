@@ -97,12 +97,11 @@ fn write_default_config(args: cli::ConfigArgs) -> Result<()> {
                     path.display()
                 );
             }
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    fs::create_dir_all(parent).with_context(|| {
-                        format!("creating config directory {}", parent.display())
-                    })?;
-                }
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("creating config directory {}", parent.display()))?;
             }
             fs::write(&path, config::DEFAULT_CONFIG_TOML)
                 .with_context(|| format!("writing default config {}", path.display()))?;

@@ -13,6 +13,7 @@ pub const DEFAULT_CONFIG_TOML: &str = include_str!("../listener.toml");
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct Config {
     pub models_dir: Option<PathBuf>,
     pub capture: CaptureConfig,
@@ -22,21 +23,6 @@ pub struct Config {
     pub aed: AedConfig,
     pub asr: AsrConfig,
     pub output: OutputConfig,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            models_dir: None,
-            capture: CaptureConfig::default(),
-            ring: RingConfig::default(),
-            gate: GateConfig::default(),
-            vad: VadConfig::default(),
-            aed: AedConfig::default(),
-            asr: AsrConfig::default(),
-            output: OutputConfig::default(),
-        }
-    }
 }
 
 impl Config {

@@ -49,13 +49,13 @@ impl VadTrait for FireRedVad {
         let first_segment = self.inner.push_samples(&samples)?;
         self.pushed_samples += pcm.len() as u64;
         for frame in self.inner.recent_frames() {
-            if frame.is_speech_start() {
-                if let Some(start) = frame.speech_start_frame() {
-                    events.push(VadEvent::SpeechStart {
-                        start_sample: ((start + 1) * 160) + self.timeline_offset,
-                        end_sample: ((frame.frame_index() + 1) * 160) + self.timeline_offset,
-                    });
-                }
+            if frame.is_speech_start()
+                && let Some(start) = frame.speech_start_frame()
+            {
+                events.push(VadEvent::SpeechStart {
+                    start_sample: ((start + 1) * 160) + self.timeline_offset,
+                    end_sample: ((frame.frame_index() + 1) * 160) + self.timeline_offset,
+                });
             }
         }
         if let Some(segment) = first_segment {
