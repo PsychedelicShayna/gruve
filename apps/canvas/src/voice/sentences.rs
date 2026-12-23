@@ -100,14 +100,45 @@ fn end(text: &str, whole: bool) -> Option<usize> {
     (whole && !text.is_empty()).then_some(text.len())
 }
 
-/// Where the [link](address) begins and ends that has this place in its address. No end if that is still to come.
+/// Where the [link](address) or the bare address begins and ends that this place is inside of. No end if that is still to
+/// come.
 fn address_around(text: &str, at: usize, whole: bool) -> Option<(usize, Option<usize>)> {
-    let links = text.match_indices("](").take_while(|(middle, _)| *middle < at);
-    links.filter_map(|(middle, _)| Some((text[..middle].rfind('[')?, middle + 2))).find_map(|(open, from)| {
-        let end = address_end(&text[from..]).map(|end| from + end);
-        let end = end.or_else(|| whole.then_some(text.len()));
-        end.is_none_or(|end| at < end).then_some((open, end))
-    })
+    let links = text.match_indices("](").filter_map(|(middle, _)| {
+        let from = middle + 2;
+        Some((text[..middle].rfind('[')?, address_end(&text[from..]).map(|end| from + end)))
+    });
+    // Words in such a bracket may turn out to be a link, unless there are too many of them.
+    let begun = text.rfind('[').filter(|open| {
+        let words = &text[*open..];
+        !whole && (words.ends_with(']') || !words.contains(']') && !text[..*open].trim().is_empty())
+    });
+    let bare = text.match_indices("://").map(|(middle, _)| {
+        let from = middle + 3;
+        (
+            text[..middle].trim_end_matches(|c: char| c.is_ascii_alphabetic()).len(),
+            bare_end(&text[from..]).map(|end| from + end),
+        )
+    });
+    let end = |end: Option<usize>| end.or_else(|| whole.then_some(text.len()));
+    let all = links.chain(begun.map(|open| (open, None))).chain(bare).map(|(open, to)| (open, end(to)));
+    all.filter(|(open, end)| *open < at && end.is_none_or(|end| at < end)).min_by_key(|(open, _)| *open)
+}
+
+/// How long an address is that stands in a text by itself, from its place on. `None` if it goes on until the end.
+fn bare_end(text: &str) -> Option<usize> {
+    let mut open = 0;
+    let end = text.char_indices().find(|(_, c)| match c {
+        '(' => {
+            open += 1;
+            false
+        }
+        ')' => {
+            open -= 1;
+            open < 0
+        }
+        c => c.is_whitespace() || matches!(c, '>' | '"'),
+    });
+    end.map(|(at, _)| at)
 }
 
 /// How long the address of a link is, with the bracket that ends it. It can have brackets itself.
@@ -286,7 +317,7 @@ fn without_addresses(text: &str) -> String {
         if address {
             found.push_str(before.trim_end_matches(|c: char| c.is_ascii_alphabetic()));
             let place = after.find(|c: char| c.is_whitespace() || "/?#)>\"".contains(c)).unwrap_or(after.len());
-            let all = after.find(|c: char| c.is_whitespace() || ")>\"".contains(c)).unwrap_or(after.len());
+            let all = bare_end(after).unwrap_or(after.len());
             let marks = &after[after[..all].trim_end_matches(['.', ',', '!', '?', ':', ';']).len()..all];
             found.push_str(after[..place].trim_end_matches(['.', ',', '!', '?', ':', ';']));
             found.push_str(marks);
@@ -412,15 +443,33 @@ mod tests {
     #[test]
     fn no_part_of_an_address_is_said() {
         let long = "x".repeat(340);
-        let text = format!("Look at [docs](https://example.org/{long}). Here.");
-        for size in [1, 7, 1000] {
-            let mut sentences = Sentences::default();
-            let ends = (0..text.len()).step_by(size).skip(1).map(|end| (end, false)).chain([(text.len(), true)]);
-            let said: Vec<_> = ends.flat_map(|(end, whole)| sentences.next("l", &text[..end], whole)).collect();
-            let said: Vec<_> = said.into_iter().map(|s| s.text).collect();
-            // It is too long to wait for its full stop.
-            assert_eq!(said.join(" "), "Look at docs Here.", "{size}");
+        let words = "word ".repeat(80);
+        for (text, right) in [
+            (format!("Look at [docs](https://example.org/{long}). Here."), "Look at docs Here.".to_owned()),
+            (format!("See [the docs](https://example.org/{long}). Here."), "See the docs Here.".into()),
+            (
+                format!("See [the docs, all of them](https://example.org/{long}). Here."),
+                "See the docs, all of them Here.".into(),
+            ),
+            (format!("[The docs](https://example.org/{long}) here."), "The docs here.".into()),
+            (format!("See https://example.org/{long} here."), "See example.org here.".into()),
+            (format!("See https://example.org/a_(b)/{long}, or not."), "See example.org, or not.".into()),
+            // A bracket with very many words is no link, and is said as it comes.
+            (format!("See [{words}] here."), format!("See [{}] here.", words.trim())),
+        ] {
+            for size in [1, 7, 1000] {
+                let mut sentences = Sentences::default();
+                let ends = (0..text.len()).step_by(size).skip(1).map(|end| (end, false)).chain([(text.len(), true)]);
+                let said: Vec<_> = ends.flat_map(|(end, whole)| sentences.next("l", &text[..end], whole)).collect();
+                let said: Vec<_> = said.into_iter().map(|s| s.text).collect();
+                // It is too long to wait for its full stop.
+                assert_eq!(said.join(" ").replace(" ]", "]"), right, "{size}");
+            }
         }
+        assert_eq!(
+            cut("See https://example.org/path_(more)/rest (or https://example.org/b)."),
+            ["See example.org (or example.org)."]
+        );
         assert_eq!(cut("See [docs](https://host/path_(more)/rest) now."), ["See docs now."]);
         assert_eq!(cut("See [docs](https://host/path_(more) now."), ["See docs now."]);
         assert_eq!(cut(&format!("[docs](https://host/{long}")), ["docs"]);

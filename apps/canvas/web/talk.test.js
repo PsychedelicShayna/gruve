@@ -490,3 +490,22 @@ test('marks do not make a short word long', () => {
   pass(3000);
   expect(sent).toEqual(['Maybe.']);
 });
+
+test('a stop right at the beginning leaves the line that was there', () => {
+  for (const ms of [30, 150, 500]) {
+    write('First sentence.', { line: `a${ms}` });
+    tell('begins', { line: `a${ms}`, from: 0, to: 15 });
+    sound(2);
+    tell('ends');
+    pass(ms);
+    write('Second sentence.', { line: `b${ms}` });
+    tell('begins', { line: `b${ms}`, from: 0, to: 16 });
+    talk.hear({ type: 'heard', text: 'stop', taken: false });
+    tell('hush');
+    pass(100);
+    expect(said.textContent + ahead.textContent).toBe('First sentence.');
+    pass(9000);
+    talk.hear({ type: 'heard', text: 'next', taken: true });
+    pass(2000);
+  }
+});
