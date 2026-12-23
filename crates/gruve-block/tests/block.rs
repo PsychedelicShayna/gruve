@@ -725,6 +725,24 @@ fn engine_warned_and_settled_error_allow_switching() {
 }
 
 #[test]
+fn engine_rejection_shows_over_an_older_error() {
+    for state in ["idle", "error"] {
+        let mut world = World::start();
+        push_and_wait(&world, &snap_error(state, "stage warning"), IDLE);
+        let current = expand(&mut world);
+        assert!(current.plain.contains("stage warning"));
+        world.stub().set_reply(r#"{"ok":false,"error":"busy"}"#);
+        let mark = world.frame_len();
+        cycle_request(&mut world, &current, 5, 1);
+        world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("busy"));
+        let mark = world.frame_len();
+        world.stub().push_line(&snap_error(state, "newer error"));
+        world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("newer error"));
+        world.assert_wire();
+    }
+}
+
+#[test]
 fn engine_and_focus_changes_invalidate_stale_clicks_even_with_identical_text() {
     let mut world = World::start();
     plant_cycle_dirs(&world.config);

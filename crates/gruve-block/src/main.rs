@@ -629,9 +629,9 @@ impl App {
     }
 
     fn apply_snap(&mut self, snap: Snapshot) {
-        let switched = self.snap.as_ref().is_some_and(|old| old.engine != snap.engine);
+        let changed = self.snap.as_ref().is_some_and(|old| old.engine != snap.engine || old.error != snap.error);
         let clear = match &self.notice_state {
-            Some(prev) => *prev != snap.state || switched,
+            Some(prev) => *prev != snap.state || changed,
             None => self.local_notice.is_some(),
         };
         if clear {
@@ -1075,14 +1075,12 @@ impl App {
     }
 
     fn notice(&self) -> Option<NoticeKind> {
-        if self.local_notice.as_deref() == Some(PROVIDER_BUSY) {
-            return Some(NoticeKind::Local(PROVIDER_BUSY.to_owned()));
+        // What the last click did comes before an error that was already showing.
+        if let Some(local) = &self.local_notice {
+            return Some(NoticeKind::Local(local.clone()));
         }
         if let Some(err) = self.snap.as_ref().and_then(|snap| snap.error.clone()) {
             return Some(NoticeKind::Error(sanitize_ascii(&err)));
-        }
-        if let Some(local) = &self.local_notice {
-            return Some(NoticeKind::Local(local.clone()));
         }
         if let Some(snap) = &self.snap {
             if snap.pipeline != "idle" {
