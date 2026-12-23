@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -28,10 +30,53 @@ type Format struct {
 	Channels int
 }
 
+// bytesPerSecond is 0 if the encoding is unknown.
+func (f Format) bytesPerSecond() int {
+	for _, size := range []struct {
+		name  string
+		bytes int
+	}{{"double", 8}, {"float", 4}, {"32", 4}, {"24", 3}, {"16", 2}, {"8", 1}} {
+		if strings.Contains(f.Encoding, size.name) {
+			return size.bytes * f.Rate * f.Channels
+		}
+	}
+	return 0
+}
+
 type Player struct {
 	handle   *C.mpv_handle
 	fifoPath string
 	fifo     *os.File
+	format   Format
+
+	endMu sync.Mutex
+	end   time.Time // When everything written so far has been heard.
+}
+
+// outputDelay is roughly how long mpv and the sound server hold a sample before it is heard.
+const outputDelay = 150 * time.Millisecond
+
+// Playing says whether written sound can still be heard. The FIFO alone holds 0.7 s of
+// speech, so a finished write does not mean silence. mpv is not asked; the sound is taken to
+// play without a break from the moment it was written.
+func (self *Player) Playing() bool {
+	self.endMu.Lock()
+	defer self.endMu.Unlock()
+	return time.Now().Before(self.end)
+}
+
+// willPlay notes that size more bytes are on their way.
+func (self *Player) willPlay(size int) {
+	rate := self.format.bytesPerSecond()
+	if rate == 0 {
+		return
+	}
+	self.endMu.Lock()
+	defer self.endMu.Unlock()
+	if start := time.Now().Add(outputDelay); self.end.Before(start) {
+		self.end = start
+	}
+	self.end = self.end.Add(time.Duration(size) * time.Second / time.Duration(rate))
 }
 
 func mpvErrorString(code C.int) string {
@@ -129,6 +174,7 @@ func (self *Player) WritePCM(ctx context.Context, data []byte) error {
 		n, err := fifo.Write(data)
 
 		if n > 0 {
+			self.willPlay(n)
 			data = data[n:]
 			continue
 		}
@@ -175,7 +221,13 @@ func (self *Player) Close() {
 // Stop interrupts MPV playback and recreates the FIFO so it's
 // ready for the next utterance.
 func (self *Player) Stop() {
-	if self == nil || self.handle == nil {
+	if self == nil {
+		return
+	}
+	self.endMu.Lock()
+	self.end = time.Time{}
+	self.endMu.Unlock()
+	if self.handle == nil {
 		return
 	}
 
@@ -186,8 +238,8 @@ func (self *Player) Stop() {
 
 // OnPipe makes a player that only writes to pipe, without mpv and without
 // sound, so that tests can read what would be played.
-func OnPipe(pipe *os.File) *Player {
-	return &Player{fifo: pipe}
+func OnPipe(pipe *os.File, format Format) *Player {
+	return &Player{fifo: pipe, format: format}
 }
 
 // Open starts a silent player. Its FIFO is kept in dir.
@@ -199,6 +251,7 @@ func Open(dir string, format Format) (*Player, error) {
 	player := &Player{
 		handle:   C.mpv_create(),
 		fifoPath: filepath.Join(dir, "player.raw"),
+		format:   format,
 	}
 
 	if player.handle == nil {
