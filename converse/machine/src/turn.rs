@@ -201,6 +201,8 @@ impl Machine {
         for prompted in &mut self.turn.prompts {
             prompted.is_taken_in = prompted.accepted && !prompted.is_done;
             prompted.is_answered &= prompted.is_done;
+            // What was shown before was about something else.
+            prompted.has_worked &= prompted.is_done;
         }
 
         // A report about the order before may have closed the run in the meantime.
@@ -324,10 +326,10 @@ impl Machine {
         }
     }
 
-    fn give_up_turn(&mut self) {
-        let accepted = self.leave_turn(|prompted| prompted.accepted);
     /// Stopping the assistant also ends what is on its way to it. Nobody knows whether that
     /// arrived, and an answer to it that still comes would be about the stop.
+    fn give_up_turn(&mut self) {
+        let prompts = self.leave_turn(|_| true);
         self.act(Effect::StopAgent);
         let (accepted, unconfirmed): (Vec<_>, _) =
             prompts.into_iter().partition(|prompted| prompted.accepted);

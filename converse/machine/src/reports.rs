@@ -85,6 +85,9 @@ impl Machine {
         }
 
         self.notify(words);
+        for prompted in &mut self.turn.prompts {
+            prompted.has_worked = true;
+        }
         let answer = "There is no voice yet. Your words are on their screen. End with a report.";
         self.answer(call, answer, false);
     }

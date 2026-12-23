@@ -31,6 +31,8 @@ pub(crate) struct Prompted {
     /// The person has learned where things stand since.
     pub(crate) is_answered: bool,
     pub(crate) is_done: bool,
+    /// The assistant did more than report while it had this.
+    pub(crate) has_worked: bool,
 }
 
 impl Prompted {
@@ -142,6 +144,7 @@ impl Machine {
             is_taken_in: false,
             is_answered: false,
             is_done: false,
+            has_worked: false,
         });
         self.act(Effect::Prompt { prompt, body });
         self.start_timer(Timer::Accept(prompt), self.limits.accept);
@@ -241,11 +244,11 @@ impl Machine {
         match order {
             Some(utt) => {
                 self.order_accepted(utt, was_given_up);
+                // An earlier attempt can be accepted late. That does not make it the newest.
+                let newest = self.turn.order.as_ref().map(|order| order.prompt);
                 self.turn.order = Some(CurrentOrder {
                     prompt: newest.map_or(prompt, |newest| newest.max(prompt)),
                     is_receipt_played: false,
-                // An earlier attempt can be accepted late. That does not make it the newest.
-                let newest = self.turn.order.as_ref().map(|order| order.prompt);
                     heard: Vec::new(),
                 });
             }
@@ -274,7 +277,9 @@ impl Machine {
         }
 
         self.clear_timer(Timer::Accept(prompt));
-        if let Some(refused) = self.take_prompt(prompt).filter(Prompted::is_still_needed) {
+        if let Some(mut refused) = self.take_prompt(prompt).filter(Prompted::is_still_needed) {
+            // It never arrived, so whatever was done was not for it.
+            refused.has_worked = false;
             self.put_back(refused, "U23", problem);
             self.complain_not_sent(problem, true);
         }
@@ -322,7 +327,11 @@ impl Machine {
                 if !failed.accepted {
                     self.turn.quiet_news.splice(0..0, failed.news);
                 }
-                self.keep_failed(utt, order_row, problem);
+                let why = match failed.has_worked {
+                    true => KeptWhy::MayHaveRun(problem),
+                    false => KeptWhy::NotSent(problem),
+                };
+                self.keep_failed(utt, order_row, why);
             }
             None => {
                 self.row("T22");
@@ -330,6 +339,17 @@ impl Machine {
                 self.turn.news_failed_seq = self.seq;
             }
         }
+    }
+
+    /// The assistant was stopped before it confirmed this, and may have read it all the same.
+    pub(crate) fn leave_unconfirmed(&mut self, prompted: Prompted) {
+        let Some(utt) = prompted.order else {
+            return self.put_back(prompted, "T22", Problem::Timeout);
+        };
+
+        self.clear_timer(Timer::Accept(prompted.prompt));
+        self.turn.quiet_news.splice(0..0, prompted.news);
+        self.keep_failed(utt, "U26", KeptWhy::MaybeSent);
     }
 
     /// Whether anything is kept because of it. What is already done cannot fail any more.
@@ -343,17 +363,6 @@ impl Machine {
         failed.retain(Prompted::is_still_needed);
         let is_anything_kept = !failed.is_empty();
         for prompted in failed {
-    /// The assistant was stopped before it confirmed this, and may have read it all the same.
-    pub(crate) fn leave_unconfirmed(&mut self, prompted: Prompted) {
-        let Some(utt) = prompted.order else {
-            return self.put_back(prompted, "T22", Problem::Timeout);
-        };
-
-        self.clear_timer(Timer::Accept(prompted.prompt));
-        self.turn.quiet_news.splice(0..0, prompted.news);
-        self.keep_failed(utt, "U26", KeptWhy::MaybeSent);
-    }
-
             self.put_back(prompted, "U26", problem);
         }
         is_anything_kept

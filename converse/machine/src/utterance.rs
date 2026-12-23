@@ -36,9 +36,9 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
-    /// Whether the assistant has certainly not received it, in any attempt.
+    /// Whether nothing can have come of it, in any attempt.
     pub(crate) fn did_not_arrive(&self) -> bool {
-        !self.utterance.resend && self.why != KeptWhy::MaybeSent
+        !self.utterance.resend && matches!(self.why, KeptWhy::NotSent(_))
     }
 }
 
@@ -327,11 +327,11 @@ impl Machine {
         self.open_run();
     }
 
-    /// Its prompt failed. Nothing but a report can have come of it.
-    pub(crate) fn keep_failed(&mut self, utt: UttId, row: &'static str, problem: Problem) {
+    /// Its prompt failed. `why` tells whether anything can have come of it.
+    pub(crate) fn keep_failed(&mut self, utt: UttId, row: &'static str, why: KeptWhy) {
         if self.utterances.find_open(utt).is_some() {
             self.row(row);
-            self.keep(utt, KeptWhy::NotSent(problem));
+            self.keep(utt, why);
         }
     }
 
