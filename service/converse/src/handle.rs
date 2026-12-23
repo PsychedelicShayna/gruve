@@ -1,10 +1,13 @@
 //! How the rest of the program reaches a running conversation.
 
 use std::collections::VecDeque;
+use std::sync::{Arc, OnceLock};
 
 use gruve_events::{Envelope, Event, Line, Snapshot, VERSION};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{mpsc, oneshot};
+
+use crate::clock::Clock;
 
 /// What arrives at the loop from outside.
 pub enum Input {
@@ -17,6 +20,12 @@ pub enum Input {
         after: Option<u64>,
         start: oneshot::Sender<Start>,
     },
+    End,
+}
+
+pub struct Arrived {
+    pub input: Input,
+    pub at_ms: u64,
 }
 
 /// Where a subscription begins. All parts are from the same moment, so nothing is missing or
@@ -30,31 +39,61 @@ pub struct Start {
 /// After the conversation has ended, every call returns nothing.
 #[derive(Clone)]
 pub struct Handle {
-    inputs: mpsc::UnboundedSender<Input>,
+    inputs: mpsc::UnboundedSender<Arrived>,
+    clock: Clock,
+    end: Arc<OnceLock<Snapshot>>,
 }
 
 impl Handle {
-    pub fn new(inputs: mpsc::UnboundedSender<Input>) -> Handle {
-        Handle { inputs }
+    pub fn new(
+        inputs: mpsc::UnboundedSender<Arrived>,
+        clock: Clock,
+        end: Arc<OnceLock<Snapshot>>,
+    ) -> Handle {
+        Handle { inputs, clock, end }
+    }
+
+    /// Nothing if the conversation has ended.
+    fn send(&self, input: Input) -> Option<()> {
+        let at_ms = self.clock.now_ms();
+        self.inputs.send(Arrived { input, at_ms }).ok()
     }
 
     /// Hands over an event and returns its number.
     pub async fn tell(&self, event: Event) -> Option<u64> {
         let (number, its_number) = oneshot::channel();
-        self.inputs.send(Input::Event { event, number }).ok()?;
+        self.send(Input::Event { event, number })?;
         its_number.await.ok()
     }
 
     async fn start_from(&self, after: Option<u64>) -> Option<Start> {
         let (start, its_start) = oneshot::channel();
-        self.inputs.send(Input::Subscribe { after, start }).ok()?;
+        self.send(Input::Subscribe { after, start })?;
         its_start.await.ok()
+    }
+
+    /// For a subscriber that has missed something. After the end, only a snapshot is left.
+    async fn start_again(&self) -> Option<Start> {
+        if let Some(start) = self.start_from(None).await {
+            return Some(start);
+        }
+        Some(Start {
+            snapshot: self.end.get()?.clone(),
+            missed: Vec::new(),
+            live: broadcast::Sender::new(1).subscribe(),
+        })
     }
 
     /// Follows the conversation. `after` is the last number that the subscriber has seen.
     pub async fn subscribe(&self, after: Option<u64>) -> Option<Subscription> {
         let start = self.start_from(after).await?;
         Some(Subscription::begin(self.clone(), start))
+    }
+
+    /// Ends the conversation. An order that is under way stays where it is in the journal.
+    pub fn end(&self) {
+        // If this fails, it has ended already.
+        let _ = self.send(Input::End);
     }
 }
 
@@ -94,7 +133,7 @@ impl Subscription {
             }
         }
         if self.is_behind {
-            let start = self.handle.start_from(None).await?;
+            let start = self.handle.start_again().await?;
             *self = Subscription::begin(self.handle.clone(), start);
         }
         self.ready.pop_front()

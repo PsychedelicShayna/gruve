@@ -6,17 +6,17 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::sync::{Arc, OnceLock};
 
-use gruve_events::{
-    Command, Effect, Envelope, Event, Outcome, Problem, Snapshot, SpeechId, WorkerId,
-};
+use gruve_events::{Effect, Envelope, Event, Outcome, Problem, Snapshot, SpeechId, WorkerId};
 use gruve_journal::Journal;
 use gruve_machine::{Limits, Machine};
 use tokio::sync::mpsc;
 
 use crate::Handle;
 use crate::clock::Clock;
-use crate::handle::{Input, Start};
+use crate::complain::complain;
+use crate::handle::{Arrived, Input, Start};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
 
@@ -44,28 +44,35 @@ pub struct Conversation {
     clock: Clock,
     /// The newest microphone sample. It stays at 0 until there is a listener.
     sample: u64,
-    inputs: mpsc::UnboundedReceiver<Input>,
+    inputs: mpsc::UnboundedReceiver<Arrived>,
+    /// How things stood at the end, for a subscriber that was behind by then.
+    end: Arc<OnceLock<Snapshot>>,
     /// Answers that were known at once, each with the event that asked.
     answers: VecDeque<(Event, u64)>,
-    /// The person knows that the current order is not on disk.
+    /// The person knows that what they last asked for is not on disk.
     is_disk_problem_told: bool,
 }
 
 impl Conversation {
+    /// The journal must be empty, because the numbers of events and orders begin at 1.
     pub fn new(journal: Journal) -> (Conversation, Handle) {
         let (sender, inputs) = mpsc::unbounded_channel();
+        let clock = Clock::start();
+        let end = Arc::default();
+        let handle = Handle::new(sender, clock, Arc::clone(&end));
         let conversation = Conversation {
             machine: Machine::new(Limits::default()),
             journal,
             stream: Stream::new(),
             timers: Timers::default(),
-            clock: Clock::start(),
+            clock,
             sample: 0,
             inputs,
+            end,
             answers: VecDeque::new(),
             is_disk_problem_told: false,
         };
-        (conversation, Handle::new(sender))
+        (conversation, handle)
     }
 
     fn now(&self) -> Moment {
@@ -83,7 +90,7 @@ impl Conversation {
         }
     }
 
-    /// An order goes on when the disk is full, but once per order the person hears of it.
+    /// Everything goes on when the disk is full, but once per order the person hears of it.
     fn check_saved(&mut self, saved: io::Result<()>, cause: u64) {
         let Err(why) = saved else { return };
         if self.is_disk_problem_told {
@@ -91,9 +98,9 @@ impl Conversation {
         }
 
         self.is_disk_problem_told = true;
-        eprintln!("gruve-converse: the journal: {why}");
+        complain("the journal", why);
         let notice = Event::Notice {
-            text: "The disk did not take it. The order goes on, but it is not saved.".to_owned(),
+            text: "The disk did not take it. Everything goes on, but it is not saved.".to_owned(),
             hint: None,
             problem: Some(Problem::Disk),
         };
@@ -102,7 +109,7 @@ impl Conversation {
 
     /// Everybody learns of the event, the journal first.
     fn publish(&mut self, event: Event, cause: Option<u64>) -> Envelope {
-        if let Event::Typed { .. } = event {
+        if let Event::Typed { .. } | Event::KeptChosen { send: true, .. } = event {
             self.is_disk_problem_told = false;
         }
 
@@ -198,9 +205,11 @@ impl Conversation {
         seq
     }
 
-    fn take_input(&mut self, input: Input) {
+    /// Returns whether the conversation goes on.
+    fn take_input(&mut self, input: Input) -> bool {
         // Whoever asked may be gone by the time of the answer. Then nobody needs it.
         match input {
+            Input::End => return false,
             Input::Event { event, number } => {
                 let seq = self.take(event, None);
                 let _ = number.send(seq);
@@ -214,33 +223,37 @@ impl Conversation {
                 });
             }
         }
+        true
     }
 
-    fn fire_due_timers(&mut self) {
-        while let Some((fired, cause)) = self.timers.take_due(self.now()) {
+    /// Fires the timers that were due at that moment.
+    fn fire_due_timers(&mut self, mono_ms: u64) {
+        let sample = self.sample;
+        while let Some((fired, cause)) = self.timers.take_due(Moment { mono_ms, sample }) {
             self.take(fired, Some(cause));
         }
     }
 
-    /// Runs until the person switches conversations off, or until nobody has a handle any more.
+    /// Runs until somebody ends it, or until nobody has a handle any more.
+    ///
+    /// Inputs and timers are taken in the order in which they came, however long the loop was
+    /// busy: an answer that was in time is not late because the disk was slow.
     pub async fn run(mut self) {
         loop {
             tokio::select! {
-                input = self.inputs.recv() => {
-                    let Some(input) = input else { return };
-                    let is_last = matches!(
-                        input,
-                        Input::Event { event: Event::User { command: Command::Off }, .. }
-                    );
-                    self.take_input(input);
-                    if is_last {
-                        return;
+                biased;
+                arrived = self.inputs.recv() => {
+                    let Some(Arrived { input, at_ms }) = arrived else { break };
+                    self.fire_due_timers(at_ms);
+                    if !self.take_input(input) {
+                        break;
                     }
                 }
                 () = self.clock.wait_until(self.timers.find_next_due_ms()) => {
-                    self.fire_due_timers();
+                    self.fire_due_timers(self.clock.now_ms());
                 }
             }
         }
+        let _ = self.end.set(self.snapshot());
     }
 }

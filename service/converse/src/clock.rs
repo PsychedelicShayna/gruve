@@ -7,6 +7,7 @@ use tokio::time::{Instant, sleep_until};
 
 /// Reads the system's clock once and then counts with tokio's, so that a test can let ten
 /// minutes pass in no time.
+#[derive(Clone, Copy)]
 pub struct Clock {
     started: Instant,
     started_ms: u64,

@@ -3,12 +3,17 @@
 
 mod common;
 
+use std::pin::pin;
+use std::time::Duration;
+
 use common::{begin, read_snapshot};
+use gruve_converse::Conversation;
 use gruve_events::{
-    CallId, Command, Envelope, Event, KeptWhy, Kind, Outcome, Problem, PromptId, Purpose, Report,
-    Rest, State, Timer, Tool, UttId, WorkerId,
+    CallId, Command, Envelope, Event, KeptWhy, Kind, Line, Outcome, Problem, PromptId, Purpose,
+    Report, Rest, State, Timer, Tool, UttId, WorkerId,
 };
-use gruve_journal::Order;
+use gruve_journal::{Journal, Order};
+use tokio::time::advance;
 
 const ORDER: &str = "Is the library open on Sundays?";
 
@@ -109,7 +114,12 @@ async fn timers_fire_when_they_are_due() {
     world.type_in(ORDER).await;
 
     // Nobody accepts the prompt.
-    let first = world.wait_for(is_timer).await.pop().unwrap();
+    let mut events = world.wait_for(is_timer).await;
+    let first = events.pop().unwrap();
+    let sent_by = events
+        .iter()
+        .find(|envelope| matches!(envelope.event, Event::JudgeFailed { .. }));
+    assert_eq!(first.cause, sent_by.map(|envelope| envelope.seq));
     let second = world.wait_for(is_timer).await.pop().unwrap();
     let accept = Timer::Accept(PromptId(1));
     for fired in [&first, &second] {
@@ -126,6 +136,52 @@ async fn timers_fire_when_they_are_due() {
             rest: Rest::Kept(KeptWhy::MaybeSent)
         }
     );
+}
+
+/// Tells a conversation that is too busy to look that its prompt was accepted: some time after
+/// the prompt, and some time before it looks again. Returns whether a timer came first.
+async fn accept_while_it_is_busy(before: Duration, after: Duration) -> bool {
+    let folder = tempfile::tempdir().unwrap();
+    let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
+    let (conversation, handle) = Conversation::new(journal);
+    // Not a task of its own, so it only runs where this test waits for it.
+    let mut running = pin!(conversation.run());
+    let text = ORDER.to_owned();
+    let prepare = async {
+        handle.tell(Event::AgentUp).await;
+        handle.tell(Event::Typed { text }).await;
+        handle.subscribe(None).await.unwrap()
+    };
+    let mut events = tokio::select! {
+        events = prepare => events,
+        () = &mut running => unreachable!(),
+    };
+    read_snapshot(&mut events).await;
+
+    advance(before).await;
+    let prompt = PromptId(1);
+    let mut accept = pin!(handle.tell(Event::PromptAccepted { prompt }));
+    tokio::select! {
+        biased;
+        _ = &mut accept => unreachable!(),
+        () = std::future::ready(()) => {}
+    }
+    advance(after).await;
+    tokio::select! {
+        _ = accept => {}
+        () = running => unreachable!(),
+    }
+    let Some(Line::Event(first)) = events.next().await else {
+        unreachable!()
+    };
+    is_timer(&first.event)
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_came_first_goes_first_however_busy_it_was() {
+    let (soon, late) = (Duration::from_secs(1), Duration::from_secs(60));
+    assert!(!accept_while_it_is_busy(soon, late).await);
+    assert!(accept_while_it_is_busy(late, soon).await);
 }
 
 /// An order that the assistant has taken and understood.
@@ -216,11 +272,7 @@ async fn a_full_disk_is_told_once_per_order() {
     }
     let mut events = world.handle.subscribe(Some(0)).await.unwrap();
     assert_eq!(read_snapshot(&mut events).await.kept.len(), 2);
-    world
-        .tell(Event::User {
-            command: Command::Off,
-        })
-        .await;
+    world.handle.end();
 
     let mut told = 0;
     while let Some(line) = events.next().await {
@@ -231,17 +283,18 @@ async fn a_full_disk_is_told_once_per_order() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn off_ends_everything() {
+async fn off_is_about_the_ear_and_leaves_the_rest_alone() {
     let mut world = begin().await;
-    world
-        .tell(Event::User {
-            command: Command::Off,
-        })
-        .await;
+    let command = Command::Off;
+    world.tell(Event::User { command }).await;
+    world.type_in(ORDER).await;
+    world.wait_for(is_kept).await;
+}
 
-    world
-        .wait_for(|event| matches!(event, Event::User { .. }))
-        .await;
+#[tokio::test(start_paused = true)]
+async fn after_the_end_nothing_comes_any_more() {
+    let mut world = begin().await;
+    world.handle.end();
     assert_eq!(world.events.next().await, None);
     let text = ORDER.to_owned();
     assert_eq!(world.handle.tell(Event::Typed { text }).await, None);

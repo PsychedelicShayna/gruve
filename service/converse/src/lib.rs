@@ -5,6 +5,7 @@
 //! it, and [`serve`] offers the same over a socket.
 
 mod clock;
+mod complain;
 mod conversation;
 mod handle;
 mod socket;
