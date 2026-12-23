@@ -169,3 +169,9 @@ impl Write for Timed {
         self.socket.flush()
     }
 }
+
+mod pairing;
+pub use pairing::{Credentials, Offer, Outcome};
+
+#[cfg(test)]
+mod tests;
