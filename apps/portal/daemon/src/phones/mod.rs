@@ -163,6 +163,9 @@ struct Inner {
 pub struct Registry(Arc<Inner>);
 
 impl Registry {
+    pub(crate) fn managed_path(&self) -> Option<&Path> {
+        self.0.path.as_deref()
+    }
     /// Explicit opt-out only. Never use this to recover from a failed open.
     pub fn legacy() -> Self {
         Self(Arc::new(Inner {

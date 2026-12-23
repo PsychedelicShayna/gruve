@@ -126,7 +126,17 @@ for the handshake, then two seconds for one request and reply.
 `tls_probe` is a development fixture. It listens on two ephemeral loopback
 ports and returns a synthetic health report and a supplied test credential.
 Its listener remains open after lockout or redemption to test rejections.
-Use a private pipe and temporary identities only. This fixture does not
-write the registry or install a service.
+Use a private pipe, temporary identities and a disposable registry. With
+`--issue` or `--issue-mic` the fixture writes that registry using
+`Offer::register`. It never opens an input listener.
+
+For per-phone pairing, pass `Offer::register` the same managed registry
+used for authentication. Provide the configured audio port, label (empty
+for an automatic name), shared audio credential and optional input policy.
+Use the validated input listeners and the same bounded peer check used by
+the input server. A denied peer or mismatched route receives only audio.
+Storage failures and missing receipts spend the invitation. The host gets
+the public ID on uncertain delivery and can reconcile through the roster.
+A legacy registry cannot issue a managed credential.
 
 See [registry writes](REGISTRY-WRITES.md) for the host API and Go interoperability test.
