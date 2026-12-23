@@ -307,6 +307,7 @@ impl X11Window {
                 // What was there is gone, so all of it has to be sent again.
                 if let Some(place) = self.place {
                     self.send(place, None)?;
+                    self.connection.flush()?;
                 }
             }
             Event::VisibilityNotify(_) => self.may_be_covered = true,
@@ -360,7 +361,6 @@ impl X11Window {
             32,
             &self.shown.bytes_of(&area),
         )?;
-        self.connection.flush()?;
         Ok(())
     }
 
@@ -431,7 +431,9 @@ impl Surface for X11Window {
         let is_new = self.place.is_none();
         self.place = Some(place);
         let before = std::mem::replace(&mut self.shown, picture);
-        self.send(place, (!is_new).then_some(&before))
+        self.send(place, (!is_new).then_some(&before))?;
+        self.connection.flush()?;
+        Ok(())
     }
 
     fn hide(&mut self) -> Result<(), Failure> {
