@@ -7,15 +7,17 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Result, bail};
 use gruve_events::Cue;
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
-    /// A dictation is about to begin, so a cue will follow soon.
+    /// Something is under way, so a cue may follow.
     GetReady,
     Play(Cue),
+    /// Nothing is under way any more.
+    Rest,
 }
 
 /// The part of the published state that decides about cues.
@@ -70,7 +72,9 @@ impl Status {
     }
 
     fn is_at_rest(&self) -> bool {
-        matches!(self.state.as_str(), "idle" | "error") && !self.has_text_under_way()
+        // "delivering" stays for good if the engine exits while a text still waits.
+        let has_stopped = matches!(self.state.as_str(), "idle" | "error" | "delivering");
+        has_stopped && !self.has_text_under_way()
     }
 }
 
@@ -102,10 +106,11 @@ impl Dictation {
 
     fn follow_text(&mut self, now: &Status) -> Vec<Cue> {
         let is_first_failure = self.last.pipeline != "error";
-        // Without a change of the state, or it is the recording that failed.
-        let is_failure_after_cleared_one =
-            self.last.error.is_none() && now.state == self.last.state;
-        if now.has_text_failure() && (is_first_failure || is_failure_after_cleared_one) {
+        // With a change of the state, or after it has failed, it is the recording that failed.
+        // Two failures with the same message look like one state that is sent twice.
+        let is_another_failure =
+            now.state == self.last.state && now.state != "error" && now.error != self.last.error;
+        if now.has_text_failure() && (is_first_failure || is_another_failure) {
             self.told_failure = now.error.clone();
             let is_recognition = now
                 .error
@@ -136,10 +141,10 @@ impl Dictation {
         Vec::new()
     }
 
-    fn follow_recording(&mut self, now: &Status) -> Option<Signal> {
+    fn follow_recording(&mut self, now: &Status) -> Option<Cue> {
         if now.state == self.last.state {
             let is_refused_start = now.is_refused_start_after(&self.last);
-            return is_refused_start.then_some(Signal::Play(Cue::ErrorEngine));
+            return is_refused_start.then_some(Cue::ErrorEngine);
         }
 
         match now.state.as_str() {
@@ -147,14 +152,12 @@ impl Dictation {
             "idle" | "starting" => {
                 self.is_recognising = false;
                 self.told_failure = None;
-                (now.state == "starting").then_some(Signal::GetReady)
+                None
             }
-            "recording" | "connected" if !self.last.is_recording() => {
-                Some(Signal::Play(Cue::Listening))
-            }
+            "recording" | "connected" if !self.last.is_recording() => Some(Cue::Listening),
             "transcribing" => {
                 self.is_recognising = true;
-                Some(Signal::Play(Cue::Transcribing))
+                Some(Cue::Transcribing)
             }
             "error" if now.error.is_none() || now.error != self.told_failure => {
                 self.told_failure = now.error.clone();
@@ -163,7 +166,7 @@ impl Dictation {
                 } else {
                     Cue::ErrorEngine
                 };
-                Some(Signal::Play(cue))
+                Some(cue)
             }
             _ => None,
         }
@@ -173,18 +176,26 @@ impl Dictation {
         if now.has_sound_failure() {
             now.error = self.last.error.clone();
         }
+        let was_at_rest = self.last.is_at_rest();
+        let has_begun = was_at_rest && !now.is_at_rest();
+        let has_ended = !was_at_rest && now.is_at_rest();
         let text = self.follow_text(&now);
         let recording = self.follow_recording(&now);
         self.last = now;
-        text.into_iter()
-            .map(Signal::Play)
-            .chain(recording)
-            .collect()
+
+        let cues = text.into_iter().chain(recording).map(Signal::Play);
+        let begin = has_begun.then_some(Signal::GetReady);
+        let end = has_ended.then_some(Signal::Rest);
+        begin.into_iter().chain(cues).chain(end).collect()
     }
 
     /// The connection is gone. If a dictation was under way, it is lost.
-    fn lose(&self) -> Option<Signal> {
-        (!self.last.is_at_rest()).then_some(Signal::Play(Cue::ErrorEngine))
+    fn lose(&self) -> Vec<Signal> {
+        if self.last.is_at_rest() {
+            Vec::new()
+        } else {
+            vec![Signal::Play(Cue::ErrorEngine), Signal::Rest]
+        }
     }
 }
 
@@ -200,16 +211,24 @@ pub fn follow_service(socket: &Path, mut signal: impl FnMut(Signal)) -> Result<(
         // The connection breaks off like this when the service is killed.
         let Ok(line) = line else { break };
         // The line itself stays out of the error, because it can contain dictated words.
-        let status: Status = serde_json::from_str(&line)
-            .ok()
-            .context("the service sent something unexpected")?;
+        let Ok(status) = serde_json::from_str::<Status>(&line) else {
+            if dictation.is_some_and(|dictation| !dictation.last.is_at_rest()) {
+                signal(Signal::Rest);
+            }
+            bail!("the service sent something unexpected");
+        };
         match &mut dictation {
             Some(dictation) => dictation.follow(status).into_iter().for_each(&mut signal),
-            None => dictation = Some(Dictation::join(status)),
+            None => {
+                if !status.is_at_rest() {
+                    signal(Signal::GetReady);
+                }
+                dictation = Some(Dictation::join(status));
+            }
         }
     }
     dictation
-        .and_then(|dictation| dictation.lose())
+        .map_or_else(Vec::new, |dictation| dictation.lose())
         .into_iter()
         .for_each(signal);
     Ok(())

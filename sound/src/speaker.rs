@@ -2,7 +2,7 @@
 
 use std::io::Cursor;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -27,9 +27,34 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(10);
 
 struct Quit;
 
+/// When the loss or the closing of the speaker was noticed, in nanoseconds of the monotonic clock.
+#[derive(Clone)]
+struct OpenUntil(Arc<AtomicU64>);
+
+impl OpenUntil {
+    const FURTHER_NOTICE: u64 = u64::MAX;
+
+    fn further_notice() -> OpenUntil {
+        OpenUntil(Arc::new(AtomicU64::new(OpenUntil::FURTHER_NOTICE)))
+    }
+
+    /// Later calls change nothing.
+    fn close(&self, now: Duration) {
+        self.0.fetch_min(now.as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    fn is_open(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == OpenUntil::FURTHER_NOTICE
+    }
+
+    fn was_open_at(&self, time: Duration) -> bool {
+        time.as_nanos() as u64 <= self.0.load(Ordering::Relaxed)
+    }
+}
+
 pub struct Speaker {
     quit: pw::channel::Sender<Quit>,
-    is_open: Arc<AtomicBool>,
+    open_until: OpenUntil,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -121,6 +146,7 @@ fn describe_format() -> Result<Vec<u8>> {
 fn run_stream(
     mixer: Mixer,
     quit: pw::channel::Receiver<Quit>,
+    open_until: &OpenUntil,
     started: &mpsc::Sender<Result<()>>,
 ) -> Result<()> {
     pw::init();
@@ -129,14 +155,18 @@ fn run_stream(
     let core = context.connect_rc(None).context("cannot reach PipeWire")?;
 
     let _quit = quit.attach(main_loop.loop_(), {
-        let main_loop = main_loop.clone();
-        move |Quit| main_loop.quit()
+        let (main_loop, open_until) = (main_loop.clone(), open_until.clone());
+        move |Quit| {
+            open_until.close(monotonic_now());
+            main_loop.quit();
+        }
     });
     let _core_listener = core
         .add_listener_local()
         .error({
-            let main_loop = main_loop.clone();
+            let (main_loop, open_until) = (main_loop.clone(), open_until.clone());
             move |_, _, _, message| {
+                open_until.close(monotonic_now());
                 eprintln!("gruve-sound: PipeWire: {message}");
                 main_loop.quit();
             }
@@ -162,9 +192,10 @@ fn run_stream(
         })
         .process(fill_buffer)
         .state_changed({
-            let main_loop = main_loop.clone();
+            let (main_loop, open_until) = (main_loop.clone(), open_until.clone());
             move |_, _, _, state| {
                 if let StreamState::Error(message) = state {
+                    open_until.close(monotonic_now());
                     eprintln!("gruve-sound: speaker: {message}");
                     main_loop.quit();
                 }
@@ -188,12 +219,12 @@ fn run_stream(
 
 /// Passes each report on when its cue has really ended, not when it was mixed. If the speaker is
 /// lost before that, the end was not heard and nobody is told.
-fn report_played(mut played: Consumer<Played>, listeners: &Listeners, is_open: &AtomicBool) {
+fn report_played(mut played: Consumer<Played>, listeners: &Listeners, open_until: &OpenUntil) {
     loop {
         let mixer_is_gone = played.is_abandoned();
         while let Ok(report) = played.pop() {
             thread::sleep(report.end.saturating_sub(monotonic_now()));
-            if is_open.load(Ordering::Relaxed) {
+            if open_until.was_open_at(report.end) {
                 listeners.tell(report);
             }
         }
@@ -208,32 +239,32 @@ impl Speaker {
     pub fn open(mixer: Mixer, played: Consumer<Played>, listeners: Listeners) -> Result<Speaker> {
         let (quit, quit_receiver) = pw::channel::channel();
         let (started, has_started) = mpsc::channel();
-        let is_open = Arc::new(AtomicBool::new(true));
+        let open_until = OpenUntil::further_notice();
 
         thread::Builder::new().name("sound-reports".into()).spawn({
-            let is_open = is_open.clone();
-            move || report_played(played, &listeners, &is_open)
+            let open_until = open_until.clone();
+            move || report_played(played, &listeners, &open_until)
         })?;
         let thread = thread::Builder::new().name("speaker".into()).spawn({
-            let is_open = is_open.clone();
+            let open_until = open_until.clone();
             move || {
-                if let Err(why) = run_stream(mixer, quit_receiver, &started) {
+                if let Err(why) = run_stream(mixer, quit_receiver, &open_until, &started) {
                     let _ = started.send(Err(why));
                 }
-                is_open.store(false, Ordering::Relaxed);
+                open_until.close(monotonic_now());
             }
         })?;
 
         has_started.recv().context("the speaker thread died")??;
         Ok(Speaker {
             quit,
-            is_open,
+            open_until,
             thread: Some(thread),
         })
     }
 
     pub fn is_open(&self) -> bool {
-        self.is_open.load(Ordering::Relaxed)
+        self.open_until.is_open()
     }
 }
 
@@ -254,31 +285,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cue_that_is_cut_off_with_the_speaker_is_not_reported() {
-        let (mut reports, played) = RingBuffer::new(2);
+    fn a_cue_is_reported_only_if_it_ended_before_the_speaker_was_lost() {
+        let (mut reports, receiver) = RingBuffer::new(2);
         let listeners = Listeners::default();
         let heard = listeners.add();
-        let is_open = Arc::new(AtomicBool::new(true));
-        let thread = thread::spawn({
-            let (listeners, is_open) = (listeners.clone(), is_open.clone());
-            move || report_played(played, &listeners, &is_open)
-        });
-
-        let report = |cue, end| Played {
-            cue,
-            asked_by: 0,
-            start: Duration::ZERO,
-            end,
-        };
-        let now = monotonic_now();
-        reports.push(report(Cue::Listening, now)).unwrap();
-        assert_eq!(heard.recv().unwrap().cue, Cue::Listening);
-
-        let later = now + Duration::from_millis(300);
-        reports.push(report(Cue::Sent, later)).unwrap();
-        is_open.store(false, Ordering::Relaxed);
+        let lost_at = monotonic_now();
+        for (cue, end) in [
+            (Cue::Listening, lost_at),
+            (Cue::Sent, lost_at + Duration::from_millis(1)),
+        ] {
+            let report = Played {
+                cue,
+                asked_by: 0,
+                start: Duration::ZERO,
+                end,
+            };
+            reports.push(report).unwrap();
+        }
         drop(reports);
-        thread.join().unwrap();
-        assert!(heard.try_recv().is_err());
+
+        let open_until = OpenUntil::further_notice();
+        open_until.close(lost_at);
+        open_until.close(lost_at + Duration::from_millis(2));
+        report_played(receiver, &listeners, &open_until);
+
+        let heard: Vec<Cue> = heard.try_iter().map(|played| played.cue).collect();
+        assert_eq!(heard, [Cue::Listening]);
     }
 }

@@ -13,8 +13,8 @@ type Step<'a> = (&'a str, &'a str, Option<&'a str>);
 
 const IDLE: Step = ("idle", "idle", None);
 
-/// Serves these states to one subscriber, then hangs up. Returns the cues that followed.
-fn cues_for(steps: &[Step]) -> Vec<Cue> {
+/// Serves these states to one subscriber, then hangs up. Returns the signals that followed.
+fn signals_for(steps: &[Step]) -> Vec<Signal> {
     let folder = TempDir::new().unwrap();
     let socket = folder.path().join("control.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -39,15 +39,18 @@ fn cues_for(steps: &[Step]) -> Vec<Cue> {
         }
     });
 
-    let mut cues = Vec::new();
-    follow_service(&socket, |signal| {
-        if let Signal::Play(cue) = signal {
-            cues.push(cue);
-        }
-    })
-    .unwrap();
+    let mut signals = Vec::new();
+    follow_service(&socket, |signal| signals.push(signal)).unwrap();
     service.join().unwrap();
-    cues
+    signals
+}
+
+fn cues_for(steps: &[Step]) -> Vec<Cue> {
+    let cue_of = |signal| match signal {
+        Signal::Play(cue) => Some(cue),
+        Signal::GetReady | Signal::Rest => None,
+    };
+    signals_for(steps).into_iter().filter_map(cue_of).collect()
 }
 
 #[test]
@@ -120,7 +123,7 @@ fn raw_text_after_a_failed_clean_up_is_heard_as_such() {
 #[test]
 fn each_failure_is_heard_once_and_says_where_it_happened() {
     let failed = Some("example failure");
-    let cases: [(&str, &[Step], &[Cue]); 9] = [
+    let cases: [(&str, &[Step], &[Cue]); 10] = [
         (
             "the engine does not start",
             &[IDLE, ("starting", "idle", None), ("error", "idle", failed)],
@@ -194,6 +197,17 @@ fn each_failure_is_heard_once_and_says_where_it_happened() {
                 ("error", "idle", Some("connection closed")),
             ],
             &[Cue::ErrorSend, Cue::Sent, Cue::ErrorEngine],
+        ),
+        (
+            "two phrases do not arrive, for different reasons",
+            &[
+                ("connected", "delivering", None),
+                ("connected", "error", failed),
+                ("connected", "error", Some("no input method")),
+                ("delivering", "error", Some("no input method")),
+                ("error", "error", Some("no input method")),
+            ],
+            &[Cue::ErrorSend, Cue::ErrorSend],
         ),
         (
             "one phrase does not arrive, then the rest cannot be recognised",
@@ -344,8 +358,13 @@ fn what_is_already_going_on_stays_silent() {
 fn a_service_that_vanishes_is_an_error_only_during_a_dictation() {
     assert_eq!(cues_for(&[IDLE]), []);
     assert_eq!(
-        cues_for(&[IDLE, ("recording", "idle", None)]),
-        [Cue::Listening, Cue::ErrorEngine]
+        signals_for(&[IDLE, ("recording", "idle", None)]),
+        [
+            Signal::GetReady,
+            Signal::Play(Cue::Listening),
+            Signal::Play(Cue::ErrorEngine),
+            Signal::Rest
+        ]
     );
     assert_eq!(
         cues_for(&[("idle", "delivering", None)]),
@@ -353,8 +372,8 @@ fn a_service_that_vanishes_is_an_error_only_during_a_dictation() {
     );
 }
 
-#[test]
-fn an_unexpected_line_is_reported_without_its_content() {
+/// Sends this state and then something unreadable. Returns the signals and the error.
+fn follow_until_unreadable(state: &'static str) -> (Vec<Signal>, String) {
     let folder = TempDir::new().unwrap();
     let socket = folder.path().join("control.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -362,12 +381,107 @@ fn an_unexpected_line_is_reported_without_its_content() {
         let (mut connection, _) = listener.accept().unwrap();
         let mut request = String::new();
         BufReader::new(&connection).read_line(&mut request).unwrap();
+        let status = json!({"state": state, "pipeline": "idle", "error": null});
+        writeln!(connection, "{status}").unwrap();
         writeln!(connection, "{{\"text\": \"an invented secret\"}}").unwrap();
     });
 
-    let why = format!("{:#}", follow_service(&socket, |_| ()).unwrap_err());
+    let mut signals = Vec::new();
+    let result = follow_service(&socket, |signal| signals.push(signal));
+    (signals, format!("{:#}", result.unwrap_err()))
+}
+
+#[test]
+fn an_unexpected_line_is_reported_without_its_content() {
+    // Whatever was going on, nothing more follows from this connection.
+    let (signals, why) = follow_until_unreadable("recording");
+    assert_eq!(signals, [Signal::GetReady, Signal::Rest]);
     assert!(
         why.contains("unexpected") && !why.contains("secret"),
         "{why}"
     );
+
+    // This repeats every second, and each `Rest` would keep the speaker open for longer.
+    let (signals, _) = follow_until_unreadable("idle");
+    assert_eq!(signals, []);
+}
+
+#[test]
+fn a_dictation_has_a_beginning_and_an_end_even_without_words() {
+    let start = [
+        IDLE,
+        ("starting", "idle", None),
+        ("connected", "idle", None),
+    ];
+    let began = [Signal::GetReady, Signal::Play(Cue::Listening)];
+
+    let without_words = [&start[..], &[("delivering", "idle", None), IDLE]].concat();
+    assert_eq!(
+        signals_for(&without_words),
+        [&began[..], &[Signal::Rest]].concat()
+    );
+
+    // A phrase in between does not end it.
+    let phrase = [
+        ("connected", "delivering", None),
+        ("connected", "idle", None),
+    ];
+    let with_phrase = [&start[..], &phrase, &[("delivering", "idle", None), IDLE]].concat();
+    assert_eq!(
+        signals_for(&with_phrase),
+        [&began[..], &[Signal::Play(Cue::Sent), Signal::Rest]].concat()
+    );
+}
+
+#[test]
+fn a_dictation_that_is_already_going_on_has_an_end_too() {
+    let steps = [
+        ("connected", "idle", None),
+        ("delivering", "idle", None),
+        IDLE,
+    ];
+    assert_eq!(signals_for(&steps), [Signal::GetReady, Signal::Rest]);
+}
+
+#[test]
+fn delivering_the_rest_of_a_broken_recording_counts_as_going_on() {
+    let failed = Some("example failure");
+    let signals = signals_for(&[
+        ("recording", "idle", None),
+        ("error", "idle", failed),
+        ("delivering", "delivering", failed),
+        ("delivering", "idle", None),
+        ("error", "idle", failed),
+    ]);
+    let expected = [
+        Signal::GetReady,
+        Signal::Play(Cue::ErrorEngine),
+        Signal::Rest,
+        Signal::GetReady,
+        Signal::Play(Cue::Sent),
+        Signal::Rest,
+    ];
+    assert_eq!(signals, expected);
+}
+
+#[test]
+fn text_that_is_delivered_after_the_engine_has_exited_has_an_end_too() {
+    let failed = Some("engine exited 1");
+    let signals = signals_for(&[
+        ("recording", "idle", None),
+        ("error", "idle", failed),
+        // The service stays like this until the next dictation.
+        ("delivering", "idle", failed),
+        ("delivering", "delivering", failed),
+        ("delivering", "idle", None),
+    ]);
+    let expected = [
+        Signal::GetReady,
+        Signal::Play(Cue::ErrorEngine),
+        Signal::Rest,
+        Signal::GetReady,
+        Signal::Play(Cue::Sent),
+        Signal::Rest,
+    ];
+    assert_eq!(signals, expected);
 }
