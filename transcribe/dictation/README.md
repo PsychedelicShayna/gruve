@@ -82,10 +82,14 @@ differently recognized word. A capital at the start of the next clip is
 allowed. The proposal keeps the spelling and capitalization of that clip.
 The candidate filter skips digits, common English cardinal numbers and
 words immediately following such amounts inside each excerpt.
-For a contextual correction it can choose
-a similar spelling already heard in the next segment. This needs both
-a likely change of meaning (at least 0.90) and a likely replacement
-(at least 0.95). The model returns probabilities, never free-form text.
+For contextual corrections, the draft considers similar words heard in the
+next segment, including names spelled one letter at a time. It can combine
+two short fragments of a name. For example, a later “spelled M A R C” can
+correct “Mark” in the previous segment. Each request includes at most 24
+words on each side. The model must agree that later speech clarifies the
+earlier term (at least 0.90) and that the proposed reading is right (at
+least 0.95). It returns probabilities, never free-form text. If the
+supporting words change, the draft restores the original reading.
 
 The draft accepts revisions only while recognition is underway. A late
 decision cannot hold up Stop, so the final pair may keep its deterministic

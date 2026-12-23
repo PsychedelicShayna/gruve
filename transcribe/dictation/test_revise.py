@@ -205,3 +205,30 @@ class Revisions(unittest.IsolatedAsyncioTestCase):
         decision.ask = AsyncMock(return_value=[1, 0, 0])
         await decision.review(2)
         self.assertEqual(decision.draft.transcript(), left + " " + right)
+
+    async def test_later_names_places_and_spelled_letters_supply_the_candidate(self):
+        for left, right, expected in [
+            ("Send the file to Shaun.", "Sean spells it S E A N.", "Send the file to Sean."),
+            ("His name is John.", "Jon spells it J O N.", "His name is Jon."),
+            ("Ask Mark.", "He spells it M A R C.", "Ask Marc."),
+            ("Ask Mark.", "He spells it M-A-R-C.", "Ask Marc."),
+            ("We landed in leads.", "Leeds is in Yorkshire.", "We landed in Leeds."),
+            ("Meet me in read ing.", "Reading is in Berkshire.", "Meet me in Reading."),
+            ("The get repository.", "Git shows no changes.", "The Git repository."),
+        ]:
+            with self.subTest(left=left, right=right):
+                decision, _ = draft(left, right)
+                decision.ask = AsyncMock(return_value=[0, 1, 1])
+                await decision.review(2)
+                self.assertEqual(decision.draft.parts[1], expected)
+                self.assertEqual(decision.draft.parts[2], right)
+
+    async def test_no_number_or_sentence_boundary_absorbed_by_a_spelling(self):
+        from .revise import alternative_word
+        for left, right in [
+            ("Take room one.", "Roomone."),
+            ("Read. Ing.", "Reading."),
+            ("Take 10 meters.", "Liters."),
+            ("Ask Mark.", "M A R C."),
+        ]:
+            self.assertIsNone(alternative_word(left.split(), right.split()))

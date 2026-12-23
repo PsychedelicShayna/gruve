@@ -56,37 +56,93 @@ def alternative_join(left, right):
 
 
 # These frequent near-matches tend to outrank names and misheard nouns.
-COMMON = frozenset("that this these those then them there their they what when where with have from some more".split())
+COMMON = frozenset("""
+that this these those then them there their they what when where with have from
+some more the and for his her was has you but out are our use why who how
+""".split())
+ENDINGS = ".,!?;:"
 
 
 def candidates(words):
     for i, word in enumerate(words):
-        plain = word.rstrip(".,!?;:")
+        plain = word.rstrip(ENDINGS)
         if quantity(plain) or (i and quantity(words[i - 1])):
             continue
-        if plain.isalpha() and 4 <= len(plain) <= 40 and plain.casefold() not in COMMON:
+        if plain.isalpha() and 3 <= len(plain) <= 40 and plain.casefold() not in COMMON:
             yield i, plain, plain.casefold()
 
 
+def spelling(words):
+    """Read explicitly introduced letters like 'spelled A N N E'."""
+    for i, word in enumerate(words):
+        if word.casefold().rstrip(":,") not in {"spells", "spelled", "spelling"}:
+            continue
+        letters = []
+        for item in words[i + 1:]:
+            token = item.rstrip(ENDINGS)
+            parts = token.split("-")
+            if all(len(c) == 1 and c.isalpha() for c in parts):
+                letters.extend(parts)
+                if token != item:
+                    break
+            elif letters or token.casefold() not in {"his", "her", "name", "it", "is"}:
+                break
+        if 3 <= len(letters) <= 20:
+            return "".join(letters).casefold()
+    return None
+
+
+def readings(words, i, term):
+    """Allow two short fragments of a name, never across punctuation."""
+    yield term, 1
+    if i + 1 >= len(words) or len(term) > 5 or not words[i].isalpha():
+        return
+    tail = words[i + 1].rstrip(ENDINGS)
+    if 2 <= len(tail) <= 8 and tail.isalpha() and not quantity(tail):
+        yield term + tail.casefold(), 2
+
+
 def alternative_word(left, right):
-    """Only propose a spelling the recognizer itself heard in later context."""
+    """Propose only a word heard or explicitly spelled in the later excerpt."""
     best = None
+    spelled = spelling(right)
     later = list(candidates(right))
+    if spelled and not quantity(spelled):
+        later.append((None, spelled.title(), spelled))
     for i, original, term in candidates(left):
-        for j, replacement, other in later:
-            if term == other or term + "s" == other or other + "s" == term:
-                continue
-            similarity = SequenceMatcher(None, term, other).ratio()
-            if similarity >= 0.6 and (best is None or similarity > best[0]):
-                best = similarity, i, j, original, replacement
+        # Do not expand one half of a split word while leaving the other
+        # half in place, even when punctuation prevents a combined edit.
+        preceding = left[i - 1].rstrip(ENDINGS).casefold() if i else ""
+        following = left[i + 1].rstrip(ENDINGS).casefold() if i + 1 < len(left) else ""
+        for piece, size in readings(left, i, term):
+            for j, replacement, other in later:
+                if term == other or term + "s" == other or other + "s" == term:
+                    continue
+                if size == 1 and other in (preceding + term, term + following):
+                    continue
+                if size == 2 and (not replacement[0].isupper() or piece[0] != other[0]
+                                  or piece[-1] != other[-1] or abs(len(piece) - len(other)) > 1):
+                    continue
+                similarity = SequenceMatcher(None, piece, other).ratio()
+                if similarity < (0.80 if size == 2 else 0.60):
+                    continue
+                # Prefer an explicit spelling, then a name within a sentence.
+                rank = similarity + (0.35 if spelled == other else 0)
+                if replacement.istitle() and original.istitle() and i > 0:
+                    rank += 0.18
+                if best is None or rank > best[0]:
+                    best = rank, i, j, size, original, replacement
     if best is None:
         return None
-    _, i, j, original, replacement = best
+    _, i, j, size, original, replacement = best
     if original[0].isupper():
         replacement = replacement[0].upper() + replacement[1:]
-    elif replacement.istitle() and (j == 0 or right[j-1].endswith((".", "!", "?"))):
+    elif (j is not None and len(replacement) > 3 and replacement.istitle()
+          and (j == 0 or right[j - 1].endswith((".", "!", "?")))
+          and (i == 0 or left[i - 1].casefold() not in {"at", "to", "in", "from", "near"})):
         replacement = replacement.lower()
-    return left[:i] + [replacement + left[i][len(original):]] + left[i+1:]
+    final = left[i + size - 1]
+    return left[:i] + [replacement + final[len(final.rstrip(ENDINGS)):]] + left[i + size:]
 
 
 class Decisions:
