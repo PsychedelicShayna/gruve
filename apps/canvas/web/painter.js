@@ -146,6 +146,9 @@ export class View {
     this.pointed = new Set();  // keys of the nodes the person points at
   }
 
+  /** Gives back what it holds outside of the page's own memory. */
+  close() {}
+
   update(scene, now, live) {
     const seen = new Set();
     let arrivals = 0;
@@ -486,7 +489,7 @@ export const DRAW = {
 };
 
 /** How far from a line a click still means it, in pixels. */
-const REACH = 9;
+export const REACH = 9;
 
 /**
  * Whether a point is on a line of a node, and how near, or on something filled, or in the empty middle of an outline. The

@@ -1,7 +1,7 @@
 // Scenes in three dimensions. A scene here is the same list of nodes as anywhere else; only its shapes are bodies, which
 // are lit and turned with WebGL. Labels, numbers and everything about arriving and moving are shared with the painter.
-import { color } from './palette.js';
-import { DRAW, View, drawNumber, lerp, rgba, still } from './painter.js';
+import { color, css } from './palette.js';
+import { DRAW, REACH, View, drawNumber, lerp, rgba, still } from './painter.js';
 
 const FOV = 0.62;
 /** How far a flat scene can be tipped, in radians: from just below the floor to straight above. */
@@ -42,8 +42,23 @@ class Mesh {
     }
   }
 
+  /** Every triangle faces the way its normals point, whichever way round its surface was made. */
   done() {
-    return { vertices: new Float32Array(this.vertices), triangles: new Uint32Array(this.triangles) };
+    const { vertices: v, triangles } = this;
+    const point = (i, from = 0) => [v[i * 6 + from], v[i * 6 + from + 1], v[i * 6 + from + 2]];
+    for (let i = 0; i < triangles.length; i += 3) {
+      const [a, b, c] = triangles.slice(i, i + 3), at = point(a);
+      const faces = cross(add(point(b), at, -1), add(point(c), at, -1));
+      if (dot(faces, add(add(point(a, 3), point(b, 3)), point(c, 3))) < 0) [triangles[i + 1], triangles[i + 2]] = [c, b];
+    }
+    const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < v.length; i++) {
+      if (i % 6 > 2) continue;
+      low[i % 6] = Math.min(low[i % 6], v[i]);
+      high[i % 6] = Math.max(high[i % 6], v[i]);
+    }
+    const half = low.map((l, i) => (high[i] - l) / 2);
+    return { vertices: new Float32Array(v), triangles: new Uint32Array(triangles), low, middle: add(low, half), half, radius: Math.hypot(...half) };
   }
 }
 
@@ -86,8 +101,10 @@ function solid({ form, size, axis, detail }) {
       const n = [Math.cos(a) * Math.cos(b), Math.sin(b), Math.sin(a) * Math.cos(b)];
       return [turned(axis, [Math.cos(a) * R + n[0] * r, n[1] * r, Math.sin(a) * R + n[2] * r]), turned(axis, n)];
     });
+    const course = Array.from({ length: 49 }, (_, i) => (i * Math.PI) / 24).map(a => turned(axis, [Math.cos(a) * R, 0, Math.sin(a) * R]));
+    return { ...mesh.done(), course };
   } else {
-    const high = size[axis] / 2, bottom = size[(axis + 1) % 3] / 2, top = bottom * detail;
+    const high = size[axis] / 2, bottom = size[(axis + 1) % 3] / 2 / Math.max(1, detail), top = bottom * detail;
     const r = Math.min(high, Math.max(bottom, top)) * 0.07, slope = Math.atan2(bottom - top, 2 * high);
     // The outline from the middle of the bottom to the middle of the top, as `[radius, height, angle of the normal]`.
     const edge = (radius, y, from, to) => [0, 0.33, 0.67, 1].map(t => {
@@ -100,8 +117,6 @@ function solid({ form, size, axis, detail }) {
       const way = [Math.sin(a), 0, Math.cos(a)];
       return [turned(axis, [way[0] * radius, y, way[2] * radius]), turned(axis, [way[0] * Math.cos(angle), Math.sin(angle), way[2] * Math.cos(angle)])];
     });
-    // A sheet runs from bottom to top here, so its triangles face inwards.
-    mesh.triangles.reverse();
   }
   return mesh.done();
 }
@@ -123,8 +138,9 @@ function smooth(points, closed) {
   return course;
 }
 
+/** A tube around its first point. */
 function tube({ points, thick, closed, heads }) {
-  const mesh = new Mesh(), course = smooth(points, closed), r = thick / 2;
+  const mesh = new Mesh(), course = smooth(points.map(p => add(p, points[0], -1)), closed), r = thick / 2;
   const total = course.slice(1).reduce((sum, p, i) => sum + Math.hypot(...add(p, course[i], -1)), 0);
   const long = Math.min(thick * 5, total * 0.4), wide = thick * 1.9;
   const way = i => {
@@ -170,12 +186,24 @@ function tube({ points, thick, closed, heads }) {
     return [add(p, n, r), n];
   });
   if (!heads[1]) cap(-1, 1); else cone(course.at(-1), way(course.length - 1));
-  return mesh.done();
+  return { ...mesh.done(), course };
 }
 
-const MESHES = { solid, tube };
+export const MESHES = { solid, tube };
+
+/** Bodies of the same form and size share a mesh, wherever they are and whatever their colour. */
+const keys = new WeakMap();
+function meshKey(shape) {
+  let key = keys.get(shape);
+  if (!key) {
+    const { fill, center, points, ...form } = shape;
+    keys.set(shape, (key = JSON.stringify([form, points?.map(p => add(p, points[0], -1))])));
+  }
+  return key;
+}
 
 // ---------- WebGL ----------
+// Everything is measured from the eye, so that small things keep their form far away from the origin.
 const BODY = [`#version 300 es
   layout(location = 0) in vec3 at; layout(location = 1) in vec3 normal;
   uniform mat4 see; uniform vec3 center; uniform float scale, swell;
@@ -186,11 +214,11 @@ const BODY = [`#version 300 es
     gl_Position = see * vec4(p, 1);
   }`, `#version 300 es
   precision highp float;
-  in vec3 n, p; uniform vec4 paint; uniform vec3 eye, shine; uniform float glow, flat_, light, thin;
+  in vec3 n, p; uniform vec4 paint; uniform vec3 shine; uniform float glow, flat_, light, thin;
   out vec4 result;
   void main() {
     if (flat_ > 0.5) { result = vec4(paint.rgb * paint.a, paint.a); return; }
-    vec3 look = normalize(eye - p), m = normalize(gl_FrontFacing ? n : -n);
+    vec3 look = normalize(-p), m = normalize(gl_FrontFacing ? n : -n);
     // The light hangs above the viewer's left shoulder and turns with them, so no side is ever in the dark.
     vec3 right = normalize(cross(vec3(0, 1, 0.0001), look));
     vec3 lamp = normalize(look * 0.75 + vec3(0, 1.0, 0) - right * 0.75);
@@ -237,6 +265,15 @@ function engine() {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('webgl2', { antialias: true, premultipliedAlpha: true, alpha: true });
   if (!context) return (gl = null);
+  try {
+    return (gl = prepare(canvas, context));
+  } catch (error) {
+    console.error(error);
+    return (gl = null);
+  }
+}
+
+function prepare(canvas, context) {
   const program = sources => {
     const made = context.createProgram();
     [context.VERTEX_SHADER, context.FRAGMENT_SHADER].forEach((kind, i) => {
@@ -261,10 +298,10 @@ function engine() {
   context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, context.LINEAR);
   context.bindFramebuffer(context.FRAMEBUFFER, below);
   context.framebufferTexture2D(context.FRAMEBUFFER, context.COLOR_ATTACHMENT0, context.TEXTURE_2D, shadow, 0);
-  gl = { canvas, context, body: program(BODY), floor: program(FLOOR), below, empty: context.createVertexArray(), lost: false };
+  const made = { canvas, context, body: program(BODY), floor: program(FLOOR), below, empty: context.createVertexArray() };
   // A driver can take everything away, for example after sleep. The next picture then starts from nothing.
   canvas.addEventListener('webglcontextlost', () => { gl = undefined; });
-  return gl;
+  return made;
 }
 
 function upload(context, mesh) {
@@ -278,10 +315,12 @@ function upload(context, mesh) {
     context.enableVertexAttribArray(i);
     context.vertexAttribPointer(i, 3, context.FLOAT, false, 24, i * 12);
   }
-  return { context, array, buffers, ...mesh };
+  mesh.gpu = { context, array, buffers };
 }
 
-function free({ context, array, buffers }) {
+function free({ gpu }) {
+  if (!gpu) return;
+  const { context, array, buffers } = gpu;
   context.deleteVertexArray(array);
   buffers.forEach(buffer => context.deleteBuffer(buffer));
 }
@@ -289,7 +328,19 @@ function free({ context, array, buffers }) {
 // ---------- the view ----------
 export class SpaceView extends View {
   meshes = new Map();
-  turning = 0;
+  bodies = [];               // what the last picture showed, from which things are picked
+  words = [];                // where its labels and numbers were on the screen
+
+  constructor(id) {
+    super(id);
+    // What did not work for an earlier view may work now.
+    if (gl === null) gl = undefined;
+  }
+
+  close() {
+    this.meshes.forEach(free);
+    this.meshes.clear();
+  }
 
   update(scene, now, live) {
     const first = !this.space;
@@ -312,7 +363,7 @@ export class SpaceView extends View {
     const camera = { target, yaw, pitch, far: 1 };
     // The distance from which every corner is inside the frame, from all sides if the scene turns.
     const outline = this.outline();
-    const size = Math.max(Math.hypot(...add(high, low, -1)), 1e-3);
+    const size = Math.hypot(...add(high, low, -1)) || 1;
     const [, , w, h] = this.frameAim, { top, side, bottom } = this.room();
     const covers = far => {
       const range = [Infinity, Infinity, -Infinity, -Infinity];
@@ -333,7 +384,7 @@ export class SpaceView extends View {
       if (range && (range[2] - range[0]) * w <= 2 * (w - 2 * side) && (range[3] - range[1]) * h <= 2 * (h - top - bottom)) far = middle; else near = middle;
     }
     // Things rarely lie evenly around the middle of what is seen of them, so the picture is moved to where it fits.
-    const range = covers(far);
+    const range = covers(far) || [0, 0, 0, 0];
     const shift = [-(range[0] + range[2]) / 2, -(range[1] + range[3]) / 2 + (bottom - top) / h];
     this.aim = { ...camera, far, size, shift };
     // The first look comes round the corner, which shows at once that there is a corner.
@@ -366,7 +417,6 @@ export class SpaceView extends View {
   /** Dragging turns the scene. */
   pan(dx, dy) {
     this.free = true;
-    this.turning = 0;
     this.aim.yaw -= dx * 0.008;
     this.aim.pitch = Math.min(TIP[1], Math.max(TIP[0], this.aim.pitch + dy * 0.008));
     Object.assign(this.camera, { yaw: this.aim.yaw, pitch: this.aim.pitch });
@@ -374,33 +424,58 @@ export class SpaceView extends View {
 
   zoom(factor) {
     this.free = true;
-    this.aim.far = Math.min(this.aim.size * 60, Math.max(this.aim.size * 0.2, this.aim.far / factor));
+    const { aim } = this;
+    aim.far = Math.min(aim.size * 60, Math.max(aim.size * 0.2, this.outside(aim) / factor));
+    aim.far = this.outside(aim);
+  }
+
+  /** How far away the camera has to be, at least as far as it is, so that it is not inside of something solid. */
+  outside(camera) {
+    let { far } = camera;
+    for (let i = 0; i < 8; i++) {
+      // What is nearer than this is not drawn.
+      const near = far * (1 - NEAR * 2), { front } = stand(camera), back = front.map(c => -c), from = add(camera.target, back, near);
+      const ways = this.bodies.filter(b => b.paint[3] >= 0.995 && !b.leaving).map(b => struck(b, from, back)).filter(way => way?.inside);
+      if (!ways.length) break;
+      far = ((near + Math.max(...ways.map(way => way.near))) / (1 - NEAR * 2)) * 1.001;
+    }
+    return far;
   }
 
   toSurface(x, y) {
     return [x, y];
   }
 
-  /** The nearest body under a point on the screen. */
+  /** What is under a point on the screen, or very near to it: a label, or else the nearest body. */
   hit(sx, sy) {
-    if (!this.camera) return null;
-    const [fx, fy, w, h] = this.frame, { eye, right, up, front, shift } = stand(this.camera);
+    if (!this.see) return null;
+    const label = this.words.find(({ box: [x, y, right, low] }) => sx >= x - 3 && sx <= right + 3 && sy >= y - 3 && sy <= low + 3);
+    let node = label?.node ?? this.under(sx, sy);
+    // A thin rod or ring is hard to hit exactly, so the nearest one is meant.
+    for (let i = 0, nearest = REACH; !node && i < this.bodies.length; i++) {
+      const { leaving, mesh, center, scale } = this.bodies[i];
+      if (leaving || !mesh.course) continue;
+      const away = beside(mesh.course.map(p => this.onScreen(add(center, p, scale))), sx, sy);
+      if (away < nearest) [nearest, node] = [away, this.bodies[i].node];
+    }
+    return node ? { ...node, at: [sx, sy] } : null;
+  }
+
+  under(sx, sy) {
+    const [fx, fy, w, h] = this.frame, { eye, right, up, front, shift } = stand(this.seen);
     const [x, y] = [((sx - fx) / w) * 2 - 1 - shift[0], 1 - ((sy - fy) / h) * 2 - shift[1]];
     const tall = Math.tan(FOV / 2);
     const way = unit(add(add(front, right, (x * tall * w) / h), up, y * tall));
-    let nearest = Infinity, found = null;
-    for (const { node, leaving } of this.actors.values()) {
-      if (leaving) continue;
-      for (const shape of node.shapes) {
-        const mesh = this.meshes.get(shape);
-        const at = mesh && struck(mesh, add(eye, shape.center || [0, 0, 0], -1), way);
-        if (at && at < nearest) [nearest, found] = [at, node];
-      }
-      const place = this.onScreen(this.spots.get(node.key)), [ax, ay, aw, ah] = node.area;
-      const words = node.shapes.some(s => s.shape === 'text');
-      if (words && place && Math.abs(sx - place[0]) < aw / 2 + 4 && Math.abs(sy - place[1] + (ah * 0.6 + 8)) < ah) return { ...node, at: [ax, ay] };
+    const struckAt = this.bodies.filter(body => !body.leaving).map(body => ({ body, ...struck(body, eye, way) })).filter(({ near }) => near);
+    struckAt.sort((a, b) => a.near - b.near);
+    let found = struckAt[0];
+    // Through glass you see, and mean, what is inside of it.
+    while (found && found.body.paint[3] < 0.995) {
+      const inside = struckAt.find(({ near }) => near > found.near && near < found.far);
+      if (!inside) break;
+      found = inside;
     }
-    return found && { ...found, at: [sx, sy] };
+    return found?.body.node;
   }
 
   onScreen(point) {
@@ -439,19 +514,50 @@ export class SpaceView extends View {
       if (this.lit.has(key)) moving = true;
       poses.push({ key, node: actor.node, leaving: actor.leaving, pose: actor.pose(now), glow: this.lit.has(key) ? this.glow(key, now) : 0 });
     }
-    this.see = lens(camera, w, h);
+    this.gather(poses);
+    this.seen = { ...camera, far: this.outside(camera) };
+    this.see = lens(this.seen, w, h);
     ctx.save();
     ctx.beginPath();
     ctx.rect(fx, fy, w, h);
     ctx.clip();
-    const drawn = this.drawBodies(poses, w, h, look.pixels);
+    const drawn = this.drawBodies(w, h, look.pixels);
     if (drawn) ctx.drawImage(drawn.canvas, 0, drawn.canvas.height - drawn.high, drawn.wide, drawn.high, fx, fy, w, h);
+    else if (this.bodies.length) this.excuse(ctx);
     this.drawLabels(ctx, poses, look);
     ctx.restore();
     return moving;
   }
 
-  drawBodies(poses, w, h, pixels) {
+  /** Says why there is nothing to see but words. */
+  excuse(ctx) {
+    const [fx, fy, w, h] = this.frame;
+    ctx.save();
+    ctx.translate(fx + w / 2, fy + h / 2 - 30);
+    const lines = ['This browser cannot draw in three dimensions.', 'Turn on WebGL 2, or ask for a flat drawing.'];
+    DRAW.text(ctx, { at: [0, 0], lines, size: 16, leading: 1.4, weight: 500, font: 'body', fill: 'soft', align: 'center' });
+    ctx.restore();
+  }
+
+  /** Finds out which bodies there are at this moment, and makes their meshes. */
+  gather(poses) {
+    const used = new Set();
+    this.bodies = [];
+    for (const { key, node, leaving, pose, glow } of poses) {
+      for (const { shape, alpha } of pose.shapes) {
+        if (!MESHES[shape.shape]) continue;
+        const name = meshKey(shape), whole = shape.shape === 'solid';
+        used.add(name);
+        if (!this.meshes.has(name)) this.meshes.set(name, MESHES[shape.shape](shape));
+        const [r, g, b, a] = rgba(shape.fill);
+        const paint = [r / 255, g / 255, b / 255, a * alpha * pose.alpha];
+        this.bodies.push({ key, node, leaving, mesh: this.meshes.get(name), round: shape.form === 'ball', center: whole ? shape.center : shape.points[0], scale: whole ? pose.scale : 1, part: whole ? 1 : pose.drawn, glow, thin: thinness(shape, this.aim.size), paint });
+      }
+    }
+    for (const [name, mesh] of this.meshes) if (!used.has(name)) { free(mesh); this.meshes.delete(name); }
+  }
+
+  drawBodies(w, h, pixels) {
     const made = engine();
     if (!made) return null;
     const { canvas, context: g, body, floor, below, empty } = made;
@@ -460,18 +566,8 @@ export class SpaceView extends View {
     if (canvas.height < high) canvas.height = high;
     const light = color('canvas')[0] > 128 ? 1 : 0;
     const { low, high: top } = this.space;
-    const used = new Set(), bodies = [];
-    for (const { key, pose, glow } of poses) {
-      for (const { shape, alpha } of pose.shapes) {
-        if (!MESHES[shape.shape]) continue;
-        used.add(shape);
-        let mesh = this.meshes.get(shape);
-        if (mesh?.context !== g) this.meshes.set(shape, (mesh = upload(g, MESHES[shape.shape](shape))));
-        const [r, gr, b, a] = rgba(shape.fill), center = shape.center || [0, 0, 0];
-        bodies.push({ key, mesh, center, scale: shape.center ? pose.scale : 1, part: shape.center ? 1 : pose.drawn, glow, thin: thinness(shape, this.aim.size), paint: [r / 255, gr / 255, b / 255, a * alpha * pose.alpha] });
-      }
-    }
-    for (const [shape, mesh] of this.meshes) if (!used.has(shape)) { free(mesh); this.meshes.delete(shape); }
+    const { bodies } = this, { eye } = this.see;
+    for (const { mesh } of bodies) if (mesh.gpu?.context !== g) upload(g, mesh);
 
     const send = ({ places }, values) => {
       for (const [name, value] of Object.entries(values)) {
@@ -482,15 +578,16 @@ export class SpaceView extends View {
         else g[`uniform${value.length}fv`](place, value);
       }
     };
-    const drawBody = ({ mesh, center, scale, part, glow, thin, paint }, more = {}) => {
-      send(body, { center, scale, glow, thin, paint, swell: 0, flat_: 0, ...more });
-      g.bindVertexArray(mesh.array);
-      g.drawElements(g.TRIANGLES, Math.ceil((mesh.triangles.length / 3) * part) * 3, g.UNSIGNED_INT, 0);
+    const drawBody = (item, more = {}, from = eye) => {
+      const { mesh, center, scale, glow, thin, paint } = item;
+      send(body, { center: add(center, from, -1), scale, glow, thin, paint, swell: 0, flat_: 0, ...more });
+      g.bindVertexArray(mesh.gpu.array);
+      g.drawElements(g.TRIANGLES, shownPart(item), g.UNSIGNED_INT, 0);
     };
 
     // Seen from above, every body leaves its outline on the floor, fainter the higher it hangs.
     const middle = [(low[0] + top[0]) / 2, low[1], (low[2] + top[2]) / 2];
-    const reach = Math.max(top[0] - low[0], top[2] - low[2], (top[1] - low[1]) * 0.6) * 1.15 + 1e-4;
+    const reach = Math.max(top[0] - low[0], top[2] - low[2], (top[1] - low[1]) * 0.6) * 1.15 || 1;
     g.enable(g.BLEND);
     g.disable(g.CULL_FACE);
     g.disable(g.DEPTH_TEST);
@@ -501,10 +598,10 @@ export class SpaceView extends View {
     g.clear(g.COLOR_BUFFER_BIT);
     g.blendEquation(g.MAX);
     const tall = Math.max(top[1] - low[1], reach * 0.5);
-    send(body, { see: [1 / reach, 0, 0, 0, 0, 0, 0, 0, 0, 1 / reach, 0, 0, -middle[0] / reach, -middle[2] / reach, 0, 1], eye: [0, 0, 0] });
+    send(body, { see: [1 / reach, 0, 0, 0, 0, 0, 0, 0, 0, 1 / reach, 0, 0, 0, 0, 0, 1] });
     for (const item of bodies) {
-      const [, , , a] = item.paint, height = item.mesh.lowest ??= lowest(item.mesh);
-      drawBody(item, { flat_: 1, paint: [0, 0, 0, a * Math.exp((-1.8 * Math.max(0, item.center[1] + height - low[1])) / tall)] });
+      const [, , , a] = item.paint, height = item.center[1] + item.mesh.low[1] - low[1];
+      drawBody(item, { flat_: 1, paint: [0, 0, 0, a * Math.exp((-1.8 * Math.max(0, height)) / tall)] }, middle);
     }
     g.blendEquation(g.FUNC_ADD);
     g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA);
@@ -514,15 +611,14 @@ export class SpaceView extends View {
     g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT);
     g.enable(g.DEPTH_TEST);
     g.enable(g.CULL_FACE);
-    const { eye } = stand(this.camera);
     const shine = light ? color('amber').slice(0, 3).map(c => c / 255) : [1, 1, 1];
-    send(body, { see: this.see, eye, shine, light });
+    send(body, { see: this.see.matrix, shine, light });
     const clear = bodies.filter(b => b.paint[3] < 0.995), whole = bodies.filter(b => b.paint[3] >= 0.995);
     whole.forEach(item => drawBody(item));
     // What is pointed at gets an edge: the same body, a little larger and seen from inside.
     g.cullFace(g.FRONT);
     const ink = color('ink').slice(0, 3).map(c => c / 255);
-    for (const item of bodies) if (this.pointed.has(item.key)) drawBody(item, { flat_: 1, paint: [...ink, 1], swell: (this.camera.far * Math.tan(FOV / 2) * 7) / h });
+    for (const item of bodies) if (this.pointed.has(item.key)) drawBody(item, { flat_: 1, paint: [...ink, 1], swell: (this.seen.far * Math.tan(FOV / 2) * 7) / h });
     g.cullFace(g.BACK);
 
     g.disable(g.CULL_FACE);
@@ -530,7 +626,7 @@ export class SpaceView extends View {
     g.useProgram(floor.made);
     g.bindVertexArray(empty);
     // Just below the lowest body, so that the two do not flicker.
-    send(floor, { see: this.see, middle: add(middle, [0, -0.002 * reach, 0]), reach: reach * 1.6, shadow: 0, ink: [...ink, light ? 0.035 : 0.075], dark: light ? 0.3 : 0.75 });
+    send(floor, { see: this.see.matrix, middle: add(add(middle, [0, -0.002 * reach, 0]), eye, -1), reach: reach * 1.6, shadow: 0, ink: [...ink, light ? 0.035 : 0.075], dark: light ? 0.3 : 0.75 });
     if (eye[1] > low[1]) g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
 
     g.enable(g.CULL_FACE);
@@ -538,12 +634,8 @@ export class SpaceView extends View {
     // Glass that lies exactly on something would flicker, so what is behind it wins.
     g.enable(g.POLYGON_OFFSET_FILL);
     g.polygonOffset(1, 2);
-    const from = item => Math.hypot(...add(item.center, eye, -1));
-    clear.sort((a, b) => from(b) - from(a)).forEach(item => {
-      // The far side first, then the near one.
-      g.cullFace(g.FRONT);
-      if (item.paint[3] < 0.9) drawBody(item);
-      g.cullFace(g.BACK);
+    layers(clear, eye).forEach(({ item, front }) => {
+      g.cullFace(front ? g.BACK : g.FRONT);
       drawBody(item);
     });
     g.disable(g.POLYGON_OFFSET_FILL);
@@ -551,43 +643,115 @@ export class SpaceView extends View {
     return { canvas, wide, high };
   }
 
-  /** Words face the viewer and keep their size. Where they would cover each other, the farther one moves up. */
+  /**
+   * Words face the viewer and keep their size. Where they would cover each other, the farther one moves up. Numbers go
+   * where there is room left, because each of them has to be readable.
+   */
   drawLabels(ctx, poses, look) {
-    const taken = [];
-    const placed = poses.map(({ key, node, leaving, pose, glow }) => ({ node, leaving, pose, glow, at: this.spots.has(key) ? this.onScreen(this.spots.get(key)) : null })).filter(item => item.at);
+    const taken = [], amber = color('amber'), solid = new Set(this.bodies.map(body => body.key));
+    const covers = ([x, y, right, low]) => taken.find(t => x < t[2] && right > t[0] && y < t[3] && low > t[1]);
+    const placed = poses.map(pose => ({ ...pose, at: this.spots.has(pose.key) ? this.onScreen(this.spots.get(pose.key)) : null })).filter(item => item.at);
     placed.sort((a, b) => a.at[2] - b.at[2]);
-    for (const { node, leaving, pose, glow, at } of placed) {
-      let rise = 0;
+    this.words = [];
+    for (const item of placed) {
+      const { key, node, leaving, pose, glow, at } = item;
       for (const { shape, alpha } of pose.shapes) {
         if (shape.shape !== 'text') continue;
         ctx.font = `${shape.weight} ${shape.size}px Figtree, system-ui, sans-serif`;
         const wide = Math.max(...shape.lines.map(line => ctx.measureText(line).width)) / 2 + 5, high = shape.lines.length * shape.size * shape.leading;
-        const box = () => [at[0] - wide, at[1] + shape.at[1] - rise, at[0] + wide, at[1] + shape.at[1] + high - rise];
-        const overlap = () => taken.find(t => { const b = box(); return b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1]; });
-        for (let i = 0, other; i < 6 && (other = overlap()); i++) rise += box()[3] - other[1] + 1;
-        taken.push(box());
+        const top = at[1] + shape.at[1], box = [at[0] - wide, top, at[0] + wide, top + high];
+        for (let i = 0, other; i < 6 && (other = covers(box)); i++) {
+          const rise = box[3] - other[1] + 1;
+          [box[1], box[3]] = [box[1] - rise, box[3] - rise];
+        }
+        taken.push(box);
+        item.below = shape.at[1] >= 0;
+        item.rise = top - box[1];
+        if (!leaving) this.words.push({ node, box });
         ctx.save();
-        ctx.translate(at[0], at[1] - rise);
+        ctx.translate(at[0], at[1] - item.rise);
         ctx.globalAlpha = pose.alpha * alpha * Math.min(1, pose.drawn * 1.5 - 0.5 || 1);
-        DRAW.text(ctx, glow ? { ...shape, fill: rgba(shape.fill).map((v, i) => lerp(v, color('amber')[i], glow)) } : shape);
+        DRAW.text(ctx, glow ? { ...shape, fill: rgba(shape.fill).map((v, i) => lerp(v, amber[i], glow)) } : shape);
+        // Words that float have no body that could get an edge.
+        if (this.pointed.has(key) && !solid.has(key)) {
+          ctx.strokeStyle = css(color('ink'));
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(-wide - 3, shape.at[1] - 3, wide * 2 + 6, high + 6, 9);
+          ctx.stroke();
+        }
         ctx.restore();
       }
-      if (look.numbers > 0.01 && node.n && !leaving) drawNumber(ctx, { ...node, at: [at[0], at[1] - rise], area: [0, 0, 0, 0], shapes: [] }, look.numbers, 1);
+    }
+    if (look.numbers <= 0.01) return;
+    const [fx, fy, w, h] = this.frame;
+    for (const { node, leaving, at, below, rise = 0 } of placed) {
+      if (!node.n || leaving) continue;
+      const wide = Math.max(26, 15 + String(node.n).length * 9) / 2 + 1;
+      const home = [at[0], at[1] - rise + (below ? -9 : 9)];
+      const room = SPOTS.map(([x, y]) => [home[0] + x * (wide * 2 + 2), home[1] + y * 29]).find(([x, y]) => {
+        const box = [x - wide, y - 14, x + wide, y + 14];
+        return !covers(box) && box[0] >= fx && box[1] >= fy && box[2] <= fx + w && box[3] <= fy + h;
+      });
+      const [x, y] = room || home, box = [x - wide, y - 14, x + wide, y + 14];
+      taken.push(box);
+      if (look.numbers > 0.5) this.words.push({ node, box });
+      if (Math.hypot(x - home[0], y - home[1]) > 1) {
+        // Away from its thing, a number says where it belongs.
+        ctx.strokeStyle = css(color('ink/50'));
+        ctx.globalAlpha = look.numbers;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(at[0], at[1]);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      drawNumber(ctx, { ...node, at: [x - 4, y - 2], area: [0, 0, 0, 0], shapes: [] }, look.numbers, 1);
     }
   }
 }
+
+/** How near a point on the screen is to a course there. */
+function beside(course, x, y) {
+  let nearest = Infinity;
+  for (let i = 1; i < course.length; i++) {
+    const [a, b] = [course[i - 1], course[i]];
+    if (!a || !b) continue;
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    const t = Math.min(1, Math.max(0, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+    nearest = Math.min(nearest, Math.hypot(x - a[0] - dx * t, y - a[1] - dy * t));
+  }
+  return nearest;
+}
+
+/** Where a number can go, in its own widths and heights: the nearest first, and rather up than down. */
+const SPOTS = [];
+for (let x = -5; x <= 5; x++) for (let y = -6; y <= 3; y++) SPOTS.push([x, y]);
+const far = ([x, y]) => Math.hypot(x, y > 0 ? y * 1.5 : y);
+SPOTS.sort((a, b) => far(a) - far(b));
+
+/**
+ * The near and the far sides of glass bodies, in the order in which they are seen from the back to the front. A glass
+ * inside another is behind the front of that one, and before its back.
+ */
+export function layers(items, eye) {
+  const sides = items.flatMap(item => {
+    const { mesh, scale } = item, way = add(add(item.center, mesh.middle, scale), eye, -1), away = Math.hypot(...way);
+    const parts = mesh.half.map((half, i) => (half * scale * way[i]) / (away || 1));
+    const deep = item.round ? Math.hypot(...parts) : parts.reduce((sum, part) => sum + Math.abs(part), 0);
+    return [{ item, front: false, away: away + deep }, { item, front: true, away: away - deep }];
+  });
+  return sides.sort((a, b) => b.away - a.away || a.front - b.front || (a.item.key < b.item.key ? -1 : 1));
+}
+
+/** How many corners of its triangles are drawn, while a tube still grows. */
+const shownPart = ({ mesh, part }) => Math.ceil((mesh.triangles.length / 3) * part) * 3;
 
 /** From 0 to 1, for tubes and rings that are thin compared to the whole scene. */
 function thinness({ thick, form, detail }, size) {
   const width = thick ?? (form === 'ring' ? detail : Infinity);
   return Math.min(0.8, Math.max(0, 1 - width / size / 0.03));
-}
-
-/** The lowest point of a body, relative to its centre. */
-function lowest({ vertices }) {
-  let low = Infinity;
-  for (let i = 1; i < vertices.length; i += 6) low = Math.min(low, vertices[i]);
-  return low;
 }
 
 /** Where the camera stands and which way it looks. `shift` moves the finished picture. */
@@ -597,37 +761,51 @@ function stand({ target, yaw, pitch, far, shift }) {
   return { eye: add(target, back, far), front: back.map(c => -c), right, up: cross(back, right), shift };
 }
 
-/** From space to the screen, column by column. */
-function lens(camera, w, h) {
+/** What is nearer to the eye than this part of its distance is not drawn. */
+const NEAR = 0.01;
+
+/** From space to the screen: where the eye is, and what happens to a point relative to it, column by column. */
+export function lens(camera, w, h) {
   const { eye, front, right, up, shift } = stand(camera);
-  const f = 1 / Math.tan(FOV / 2), near = camera.far * 0.02, far = camera.far * 6 + 1;
+  const f = 1 / Math.tan(FOV / 2), near = camera.far * NEAR, far = camera.far * 6 + (camera.size || 0) * 2;
   const [a, b] = [(near + far) / (near - far), (2 * near * far) / (near - far)];
   const rows = [
-    [...right.map((c, i) => (c * f * h) / w + front[i] * shift[0]), (-dot(right, eye) * f * h) / w - dot(front, eye) * shift[0]],
-    [...up.map((c, i) => c * f + front[i] * shift[1]), -dot(up, eye) * f - dot(front, eye) * shift[1]],
-    [...front.map(c => -c * a), dot(front, eye) * a + b],
-    [...front, -dot(front, eye)],
+    [...right.map((c, i) => (c * f * h) / w + front[i] * shift[0]), 0],
+    [...up.map((c, i) => c * f + front[i] * shift[1]), 0],
+    [...front.map(c => -c * a), b],
+    [...front, 0],
   ];
-  return new Float32Array([0, 1, 2, 3].flatMap(column => rows.map(row => row[column])));
+  return { eye, matrix: [0, 1, 2, 3].flatMap(column => rows.map(row => row[column])) };
 }
 
-function project(m, [x, y, z]) {
+export function project({ eye, matrix: m }, point) {
+  const [x, y, z] = add(point, eye, -1);
   const at = row => m[row] * x + m[row + 4] * y + m[row + 8] * z + m[row + 12], w = at(3);
   return [at(0) / w, at(1) / w, w];
 }
 
-/** How far along a ray from `from` a body is struck, or nothing. */
-function struck({ vertices: v, triangles }, from, way) {
-  let nearest = 0;
+/**
+ * Where a ray goes into a body and where it leaves it for the last time, and whether it begins `inside`. Nothing if it
+ * passes by.
+ */
+export function struck(body, eye, way) {
+  const { mesh: { vertices: v, triangles, middle, radius }, center, scale } = body;
+  const from = add(eye, center, -1).map(c => c / scale), to = add(middle, from, -1);
+  const along = dot(to, way), reach = radius * 1.001;
+  if (dot(to, to) - along * along > reach * reach || along < -reach) return null;
   const corner = i => [v[i * 6], v[i * 6 + 1], v[i * 6 + 2]];
-  for (let i = 0; i < triangles.length; i += 3) {
+  let near = Infinity, far = 0, inside = false;
+  for (let i = 0, end = shownPart(body); i < end; i += 3) {
     const a = corner(triangles[i]), ab = add(corner(triangles[i + 1]), a, -1), ac = add(corner(triangles[i + 2]), a, -1);
     const p = cross(way, ac), det = dot(ab, p);
-    if (Math.abs(det) < 1e-12) continue;
+    if (!det) continue;
     const s = add(from, a, -1), u = dot(s, p) / det;
     if (u < 0 || u > 1) continue;
     const q = cross(s, ab), w = dot(way, q) / det, t = dot(ac, q) / det;
-    if (w >= 0 && u + w <= 1 && t > 0 && (!nearest || t < nearest)) nearest = t;
+    if (w < 0 || u + w > 1 || t <= 0) continue;
+    // It meets the back of a triangle first if it comes from inside.
+    if (t < near) [near, inside] = [t, det < 0];
+    far = Math.max(far, t);
   }
-  return nearest;
+  return far ? { near: near * scale, far: far * scale, inside } : null;
 }

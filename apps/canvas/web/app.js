@@ -85,9 +85,12 @@ function update(message) {
   const now = performance.now();
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
-  for (const id of views.keys()) if (!shown.includes(id)) views.delete(id);
+  const drop = id => { views.get(id)?.close(); views.delete(id); };
+  for (const id of views.keys()) if (!shown.includes(id)) drop(id);
   for (const { id, scene, names } of message.shown) {
-    if (!views.has(id)) views.set(id, new (scene.space ? SpaceView : View)(id));
+    // The same name can come back as something else.
+    const Kind = scene.space ? SpaceView : View;
+    if (views.get(id)?.constructor !== Kind) { drop(id); views.set(id, new Kind(id)); }
     views.get(id).update(scene, now, message.live);
     views.get(id).names = names;
   }
