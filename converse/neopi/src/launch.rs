@@ -1,0 +1,62 @@
+//! How NeoPi is started.
+
+use std::path::PathBuf;
+use std::process::Stdio;
+
+use tokio::process::Command;
+
+use crate::Conversation;
+
+#[derive(Clone, Debug)]
+pub struct Launch {
+    pub program: PathBuf,
+    /// NeoPi's own default if absent.
+    pub model: Option<String>,
+    pub thinking: String,
+    /// The system prompt.
+    pub instructions: String,
+    /// Should be empty, or the settings of a project in it would apply.
+    pub working_folder: PathBuf,
+    /// Where the conversation is kept. If absent, it is forgotten when the process ends.
+    pub conversation: Option<Conversation>,
+}
+
+impl Launch {
+    pub(crate) fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command.args(["--mode", "rpc", "--exit-with-parent"]);
+
+        // The caller's tools are the only ones, and the caller checks what they do. NeoPi would
+        // otherwise ask somebody for permission before each call, and nobody would see it.
+        command.args(["--no-tools", "--approval-mode", "yolo"]);
+        command.args(["--no-title", "--no-lsp", "--no-mcp", "--no-extensions"]);
+        command.args(["--no-skills", "--no-rules", "--no-context-files"]);
+
+        match &self.conversation {
+            None => {
+                command.arg("--no-session");
+            }
+            Some(conversation) => {
+                command.arg("--session-dir").arg(conversation.folder());
+                match conversation.find_current() {
+                    Some(file) => command.arg("--session").arg(file),
+                    None => command.arg("--new-session"),
+                };
+            }
+        }
+
+        if let Some(model) = &self.model {
+            command.args(["--model", model]);
+        }
+        command.args(["--thinking", &self.thinking]);
+        command.args(["--system-prompt", &self.instructions]);
+
+        command
+            .current_dir(&self.working_folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command
+    }
+}

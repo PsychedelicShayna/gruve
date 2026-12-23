@@ -1,0 +1,120 @@
+//! The NeoPi process and its protocol: commands go in and frames come out, one JSON object
+//! per line. The protocol is described in NeoPi's `docs/rpc.md`.
+
+use std::pin::Pin;
+
+use anyhow::{Context, bail};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::Child;
+
+use crate::Launch;
+use crate::frames::Frames;
+use crate::stderr::LastWords;
+
+struct Process {
+    last_words: LastWords,
+    /// Ends the process when dropped.
+    _child: Child,
+}
+
+pub struct NeoPi {
+    frames: Frames,
+    input: Pin<Box<dyn AsyncWrite + Send>>,
+    process: Option<Process>,
+}
+
+impl NeoPi {
+    pub fn launch(launch: &Launch) -> anyhow::Result<Self> {
+        let mut child = launch
+            .command()
+            .spawn()
+            .with_context(|| format!("starting {}", launch.program.display()))?;
+        let output = child.stdout.take().context("no output")?;
+        let input = child.stdin.take().context("no input")?;
+        let errors = child.stderr.take().context("no error output")?;
+
+        let mut neopi = Self::over(BufReader::new(output), input);
+        neopi.process = Some(Process {
+            last_words: LastWords::listen(errors),
+            _child: child,
+        });
+        Ok(neopi)
+    }
+
+    /// Speaks the protocol over any pair of streams, so that a test needs no process.
+    pub fn over(
+        output: impl AsyncBufRead + Send + 'static,
+        input: impl AsyncWrite + Send + 'static,
+    ) -> Self {
+        Self {
+            frames: Frames::new(output),
+            input: Box::pin(input),
+            process: None,
+        }
+    }
+
+    /// Waits until NeoPi is ready, hands it the tools, and says which events are wanted.
+    pub async fn greet(&mut self, tools: Vec<Value>, events: &[&str]) -> anyhow::Result<()> {
+        while self.next_frame().await?["type"] != "ready" {}
+
+        // From here on, large frames arrive in chunks instead of being cut.
+        self.request(json!({"type": "negotiate_protocol", "protocolVersion": 2}))
+            .await?;
+
+        // An essential tool is in every request. Others may have to be discovered first.
+        let tools: Vec<_> = tools
+            .into_iter()
+            .map(|mut tool| {
+                tool["loadMode"] = json!("essential");
+                tool
+            })
+            .collect();
+        self.request(json!({"type": "set_host_tools", "tools": tools}))
+            .await?;
+
+        let filter = json!({
+            "type": "set_event_filter", "events": events, "messageUpdates": "delta",
+        });
+        self.request(filter).await?;
+        Ok(())
+    }
+
+    /// Sends a command and waits for what it returns. Every other frame that arrives meanwhile
+    /// is lost, so this is only for the time before the first prompt.
+    pub async fn request(&mut self, mut command: Value) -> anyhow::Result<Value> {
+        let kind = command["type"].clone();
+        command["id"] = kind.clone();
+        self.send(&command).await?;
+
+        loop {
+            let mut frame = self.next_frame().await?;
+            if frame["type"] != "response" || frame["id"] != kind {
+                continue;
+            }
+            if frame["success"] != true {
+                bail!("NeoPi refused {kind}: {}", frame["error"]);
+            }
+            return Ok(frame["data"].take());
+        }
+    }
+
+    /// Must not be dropped halfway, or NeoPi would receive half a command.
+    pub async fn send(&mut self, command: &Value) -> anyhow::Result<()> {
+        self.input
+            .write_all(format!("{command}\n").as_bytes())
+            .await?;
+        Ok(self.input.flush().await?)
+    }
+
+    /// The next frame, or the reason why there are no more. May be dropped halfway.
+    pub async fn next_frame(&mut self) -> anyhow::Result<Value> {
+        match (self.frames.next().await, &mut self.process) {
+            (Err(ended), Some(process)) => {
+                let last_words = process.last_words.explain().await;
+                Err(ended.context(last_words))
+            }
+            (frame, _) => frame,
+        }
+    }
+}

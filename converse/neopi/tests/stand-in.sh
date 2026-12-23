@@ -1,0 +1,21 @@
+#!/bin/sh
+# Stands in for NeoPi where a test needs a process. The model's name chooses the scene.
+case "$*" in
+*"--model locked"*)
+    echo "Warning: something unrelated" >&2
+    echo '{"type":"startup_error","code":"session_in_use","pid":4242,"sessionFile":"/nowhere/first.jsonl"}' >&2
+    exit 1
+    ;;
+*"--model talkative"*)
+    # More than a pipe holds. Without a reader, this never gets to the next line.
+    i=0
+    while [ $i -lt 4000 ]; do
+        echo "line $i of a long complaint about nothing in particular" >&2
+        i=$((i + 1))
+    done
+    echo '{"type":"ready"}'
+    ;;
+*"--model arguments"*)
+    for argument in "$@"; do echo "$argument" >&2; done
+    ;;
+esac
