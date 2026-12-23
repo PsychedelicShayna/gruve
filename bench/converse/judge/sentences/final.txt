@@ -1,0 +1,341 @@
+# Sentences for the final figures. Do not read the wording of the questions off these: try
+# wordings on practice.txt only. Every sentence is invented.
+# The README explains the format. Columns: complete, for us, needs speech.
+
+[yes-or-no follow-up]
+started by: window
+waits for: holding: Found the manual for the coffee grinder, 28 pages.
+order: Search for the manual of my coffee grinder.
+report: received: Searching for it.
+
+yes yes no  | Have you got it?
+yes yes no  | Is it in English?
+yes yes no  | Does it mention descaling?
+yes yes no  | Is that the right model?
+yes yes no  | Did you download it?
+yes yes no  | There's a chapter on cleaning in there, isn't there?
+
+[yes-or-no follow-up]
+started by: window
+waits for: holding: All 212 tests pass.
+order: Run the tests of the garden planner again.
+report: progress: Building it first.
+
+yes yes no  | So everything is green?
+yes yes no  | Did you run the slow ones too?
+yes yes no  | Are you finished?
+yes yes no  | Was the date bug in there
+yes yes no  | Did anything get skipped?
+yes yes no  | And there were no warnings?
+
+[yes-or-no follow-up]
+started by: continuation
+waits for: holding: Opened the concert page. Seats in row F are free.
+order: Open the page for the cello concert.
+
+yes yes no  | Are there two next to each other?
+yes yes no  | Is it on a weekend?
+yes yes no  | Can you see the stage from there?
+yes yes no  | Is it cheaper than last year?
+yes yes no  | Do they take cards?
+yes yes no  | Did you check the balcony as well?
+
+[thinking pause]
+started by: wake
+
+no yes no   | Please write an email to the.
+no yes no   | Right. So. The plan for tomorrow is.
+no yes no   | I was wondering if you could.
+no yes no   | Search for that film with. With the actor from.
+no yes no   | Okay. Um.
+no yes no   | The problem is. When I click on it.
+no yes no   | Open the document I was working on. The one about.
+no yes no   | Make a note that on Wednesday I have to.
+no yes no   | Give me a second to.
+no yes no   | If the parcel arrives before noon, then.
+
+[thinking pause]
+started by: key
+waits for: holding: Found 6 bicycles below 500.
+order: Look for used bicycles below 500.
+
+no yes no   | Show me the ones that are.
+no yes no   | All right. Then please.
+no yes no   | I like the blue one, although.
+no yes no   | Sort them by. Um. By.
+no yes no   | Can you ask the seller of the third one whether.
+no yes no   | The last one. No. The one before.
+no yes no   | Let's see. If I take the.
+no yes no   | Leave out everything that has.
+no yes yes  | How much would it cost to.
+no yes yes  | Tell me which of them. Which has the.
+
+[cut at an unnatural place]
+started by: wake
+
+no yes no   | switch the heating to
+no yes no   | drag the picture onto the
+no yes no   | copy the last line and paste it into
+no yes no   | remind me on Thursday to
+no yes no   | find the cheapest
+no yes no   | go to the third tab and click the
+no yes yes  | how long does it take to
+no yes yes  | tell me something about the history of
+no yes no   | increase the volume by
+no yes no   | when the download has finished I want you to
+no yes no   | replace every comma with a
+no yes yes  | who was the first person to
+
+[complete order]
+started by: wake
+
+yes yes no  | Switch the heating off.
+yes yes no  | Drag the picture onto the second screen.
+yes yes no  | Copy the last line
+yes yes no  | Remind me on Thursday to water the ferns.
+yes yes no  | Find the cheapest train to Bremen and hold on to it.
+yes yes no  | Go to the third tab.
+yes yes no  | Press escape.
+yes yes no  | Take a picture of this window and put it in the shared folder.
+yes yes no  | I want the chart to be blue instead of red.
+yes yes no  | Check whether the bakery is open on Sunday.
+yes yes no  | Turn the volume down
+yes yes no  | Undo that.
+yes yes no  | Start the washing machine program at six.
+yes yes no  | Delete the empty line at the end of the file.
+yes yes no  | Would you close all the tabs about bicycles?
+yes yes no  | Book the table for four people at half past seven.
+
+[list still going on]
+started by: wake
+
+no yes no   | First of all, save the file. Second.
+no yes no   | I have a few changes. The title should be bigger.
+no yes no   | Do this in order. Stop the server, delete the cache.
+no yes no   | Invite Marta, Pavel, and.
+no yes no   | Two corrections. In the first line, it should say June.
+no yes no   | One, open the map. Two, search for the harbour. Three.
+no yes no   | Pack the tent, the stove, the
+no yes no   | Start with the kitchen light, then the hallway, then
+
+[finished list]
+started by: wake
+
+yes yes no  | Invite Marta, Pavel and Inês to the meeting.
+yes yes no  | Stop the server, delete the cache, and start it again.
+yes yes no  | Three things. Save the file, close the editor, and lock the screen.
+yes yes no  | Open the map, search for the harbour and zoom in. That's it.
+
+[end phrase in the middle]
+started by: wake
+
+no yes no   | Take the lead and pass it over to
+no yes no   | Look over
+no yes no   | After that, submit the form with
+no yes no   | Could you run over the
+no yes no   | Add a line where I say thanks for
+no yes no   | Put the blue box over the
+no yes no   | Tell them thank you and that
+no yes no   | Read over the
+
+[end phrase at the end]
+started by: wake
+
+yes yes no  | Make a copy of the spreadsheet, over.
+yes yes no  | Turn the page, thanks.
+yes yes no  | Clear the search field, will you?
+yes yes no  | Rename the folder to autumn. Submit.
+yes yes yes | What is the weather like in Oslo, thank you.
+
+[short answer]
+started by: window
+waits for: needs_input: The table is free at 18:30 or at 20:15. Which one?
+order: Reserve a table at the noodle place for Friday.
+
+yes yes no  | The later one.
+yes yes no  | Half past six.
+yes yes no  | twenty fifteen
+yes yes no  | Whichever is quieter.
+yes yes no  | None of them.
+yes yes no  | The first one, please.
+
+[short answer]
+started by: window
+waits for: needs_input: The file exists already. Shall I replace it?
+order: Save the drawing as harbour.
+
+yes yes no  | Yes please.
+yes yes no  | No.
+yes yes no  | Do it.
+yes yes no  | No, call it harbour two.
+yes yes no  | Of course.
+yes yes no  | Wait with that.
+
+[wants to hear something]
+started by: wake
+
+yes yes yes | Read out the title of this page.
+yes yes yes | Tell me about the history of the lighthouse.
+yes yes yes | Describe what is on the screen.
+yes yes yes | Explain the second error to me.
+yes yes yes | Sum up my meetings for tomorrow.
+yes yes yes | Tell me a story about a fox.
+yes yes yes | Repeat the last sentence.
+
+[wants to hear something]
+started by: window
+waits for: holding: Found the interview with the beekeeper, 22 questions.
+order: Look for the interview with the beekeeper.
+
+yes yes yes | Start reading.
+yes yes yes | What are they saying about winter?
+yes yes yes | Read me the last three answers.
+yes yes yes | Give me the gist of it.
+yes yes yes | I'd like to hear the first question.
+yes yes yes | Tell me what the beekeeper recommends.
+yes yes no  | Let me know with a sound when the second part is out.
+
+[question that yes or no cannot answer]
+started by: wake
+
+yes yes yes | What day is the twelfth of March?
+yes yes yes | How much memory is this program using?
+yes yes yes | Why is the fan so loud?
+yes yes yes | Which file did I change last?
+yes yes yes | Where is the nearest pharmacy
+yes yes yes | How do you spell rhythm?
+yes yes yes | Who sent the last email?
+
+[question that yes or no cannot answer]
+started by: window
+waits for: declined: I cannot order from that shop.
+order: Order a new kettle from the shop on the corner.
+
+yes yes yes | Why can't you?
+yes yes yes | What would you need for that?
+yes yes yes | Where else can I get one?
+yes yes yes | How much is it there?
+yes yes yes | What can you do instead?
+yes yes yes | What's the reason?
+yes yes no  | Could you put it on my list then?
+
+[phone call]
+started by: window
+waits for: holding: Found the manual for the coffee grinder, 28 pages.
+order: Search for the manual of my coffee grinder.
+
+yes no no   | Good morning, I'm calling about the leaking tap.
+yes no no   | Yes, my customer number is four four seven one.
+yes no no   | All right, see you on Sunday then.
+yes no yes  | When are you landing?
+no no no    | Well, she said that if the weather
+
+[phone call]
+started by: window
+
+yes no no   | Hello? Hello, are you still there?
+yes no no   | No, you hang up first.
+yes no yes  | How was the trip?
+yes no no   | Right, right. Oh no. Really?
+no no no    | Let me just write that down, it was
+
+[someone in the room]
+started by: window
+waits for: holding: All 212 tests pass.
+order: Run the tests of the garden planner again.
+
+yes no no   | Could you hand me that towel?
+yes no no   | You look tired, darling.
+yes no no   | Wash your hands before we eat.
+yes no yes  | Who left the fridge open?
+yes no no   | Good boy, Pepper, sit!
+
+[someone in the room]
+started by: window
+
+yes no no   | Do you want some tea?
+yes no no   | Your brother called while you were out.
+yes no no   | Turn around, there's something on your back.
+yes no yes  | How was school today?
+no no no    | Can you help me carry the
+
+[dictated text]
+started by: window
+waits for: holding: Opened the concert page. Seats in row F are free.
+order: Open the page for the cello concert.
+
+yes no no   | Dear neighbours, on Saturday we will celebrate a birthday.
+yes no no   | The harbour was built in the eighteenth century.
+yes no no   | Yours sincerely, the garden club.
+no no no    | The second experiment showed that the
+
+[dictated text]
+started by: window
+
+yes no no   | Hi Lena, comma, the keys are under the blue pot, full stop.
+yes no no   | Next bullet point. Order more printer paper.
+yes no no   | The old man put down his lantern and listened.
+yes no no   | Diary entry. It snowed all day and I stayed inside.
+
+[video or radio]
+started by: window
+waits for: holding: Found 6 bicycles below 500.
+order: Look for used bicycles below 500.
+
+yes no no   | In this video I'll show you how to sharpen a kitchen knife.
+yes no no   | Hit the bell so you never miss an upload.
+yes no no   | The time is nine o'clock, here is the news.
+yes no no   | The emperor penguin can dive for more than twenty minutes.
+
+[video or radio]
+started by: window
+
+yes no no   | Use the code autumn for ten percent off.
+yes no no   | And that is the final whistle, two goals to one!
+yes no no   | Now fold the paper along the dotted line.
+no no no    | The minister announced today that the
+
+[woken by mistake]
+started by: wake
+
+yes no no   | She bought hers second-hand and it still works.
+yes no no   | It's in the repair shop until Tuesday.
+yes no no   | He teaches that at the evening school.
+no no no    | So I asked the man whether the
+yes no no   | We had one of those when I was little.
+
+[waiting and signals]
+started by: window
+waits for: holding: Found the interview with the beekeeper, 22 questions.
+order: Look for the interview with the beekeeper.
+
+yes yes no  | Wait until I've made some coffee.
+yes yes no  | One moment.
+yes yes no  | Perfect, we're done.
+yes yes no  | Save it for later.
+yes yes no  | Forget about it.
+
+[announces more]
+started by: wake
+
+no yes no   | I need some help with the garden plan.
+no yes no   | One more thing.
+no yes no   | You remember the invoice from the carpenter?
+no yes no   | I want to dictate a letter.
+no yes no   | All right, here comes the next one.
+no yes no   | Regarding the meeting on Friday.
+no yes no   | I've got two questions.
+no yes no   | There's a problem with the second chart.
+no yes no   | Please do the following.
+no yes no   | It's about the birthday present.
+
+[about the assistant, not to it]
+started by: window
+waits for: holding: Found 6 bicycles below 500.
+order: Look for used bicycles below 500.
+
+yes no no   | Look, it came up with six bicycles.
+yes no no   | I let the machine do the searching for me.
+yes no no   | Do you think the blue one is too big for you?
+yes no no   | Wait, it's telling me something, I'll be right with you.
+yes no yes  | How tall are you again, for the bike?
