@@ -83,7 +83,7 @@ async fn words_become_speech_and_paint() {
     assistant.say(say("  Put hello on a board "));
     assert_eq!(see(&mut viewport, "heard").await["text"], "Put hello on a board");
     let prompt = actor.receive().await;
-    assert_eq!(prompt["message"], "The person says: Put hello on a board");
+    assert_eq!(prompt["message"], "[canvas]\nThe canvas is empty.\n[/canvas]\nThe person says: Put hello on a board");
 
     actor.update(0, json!({"type": "text_delta", "delta": "Here "})).await;
     actor.update(0, json!({"type": "text_delta", "delta": "it is."})).await;
@@ -194,6 +194,22 @@ async fn stopping_while_it_speaks_ends_the_caption() {
     assert_eq!(see(&mut viewport, "say").await["text"], "Yes.");
     actor.finish(&next).await;
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn news_that_was_withdrawn_with_a_stop_is_told_again() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    assistant.say(say("hello"));
+    actor.receive().await;
+    hub.edit(&[json!({"kind": "note", "id": "a", "text": "mine"})]).unwrap();
+    assistant.say(say("look at this"));
+    assert!(actor.receive().await["message"].as_str().unwrap().contains("mine"));
+    assistant.stop();
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    assistant.say(say("now"));
+    assert!(actor.receive().await["message"].as_str().unwrap().contains("mine"));
 }
 
 #[test]

@@ -10,8 +10,7 @@ const MANY: usize = 8;
 /// The differences between the stage the assistant knows and the one there is.
 pub fn since(known: Option<&Stage>, now: &Stage) -> Vec<String> {
     let Some(known) = known else {
-        // An empty canvas goes without saying.
-        return if now.surfaces.is_empty() { vec![] } else { vec![now.describe()] };
+        return vec![now.describe()];
     };
     let mut news = Vec::new();
     for surface in &known.surfaces {
@@ -135,9 +134,9 @@ mod tests {
     }
 
     #[test]
-    fn a_new_assistant_hears_everything_and_an_empty_canvas_is_silent() {
+    fn a_new_assistant_hears_everything() {
         assert_eq!(since(None, &board()), [board().describe()]);
-        assert!(since(None, &Stage::default()).is_empty());
+        assert_eq!(since(None, &Stage::default()), ["The canvas is empty."]);
         assert!(since(Some(&board()), &board()).is_empty());
     }
 

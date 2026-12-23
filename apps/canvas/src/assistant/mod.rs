@@ -214,7 +214,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     /// What happened on the canvas since the assistant last knew, and what the person points at.
     fn context(&self, pointed: &[Pointed]) -> String {
-        let mut news = self.hub.news();
+        let mut news = self.hub.news(self.open > 0);
         let stage = self.hub.picture();
         for Pointed { surface, id } in pointed {
             if let Some(surface) = stage.surface(surface)
@@ -231,6 +231,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             && let Some(neopi) = &mut self.neopi
         {
             self.stopped = self.open;
+            // Words that were waiting are gone, and with them what they told about the canvas.
+            self.hub.forget_known();
             let sent = neopi.stop().await;
             self.check(sent);
         }

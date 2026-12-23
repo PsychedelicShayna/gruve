@@ -34,6 +34,9 @@ struct State {
     draft: Option<(Vec<Value>, Stage)>,
     /// The stage as the assistant knows it, or `None` if it knows nothing yet.
     known: Option<Stage>,
+    /// The person turned to another surface and spoke while the assistant was busy. Until it is done, nobody can tell
+    /// which of the two it means when it names none.
+    unsure: bool,
     /// What the assistant is doing.
     mood: &'static str,
 }
@@ -75,6 +78,16 @@ impl State {
     /// The assistant's edits on the current stage. One that names no surface means the first in the view the assistant
     /// knows, even if the person has looked elsewhere since. Their view then only changes if the edits say so.
     fn imagine(&self, edits: &[Value]) -> Result<Applied, String> {
+        let before_turning = edits.iter().take_while(|edit| !turns(std::slice::from_ref(edit)));
+        if self.unsure
+            && let Some(i) = before_turning.map(|edit| &edit["surface"]).position(Value::is_null)
+        {
+            return Err(format!(
+                "Edit {} is wrong: the person has turned to another surface, so name the `surface` in every edit. \
+                 Nothing was changed.",
+                i + 1
+            ));
+        }
         let Some(known) = self.known.as_ref().filter(|known| known.shown != self.stage.shown) else {
             return self.stage.apply(edits);
         };
@@ -158,6 +171,7 @@ impl Hub {
         if let Some(known) = &mut state.known {
             known.shown.clone_from(&state.stage.shown);
         }
+        state.unsure = false;
         state.stage.describe()
     }
 
@@ -172,16 +186,20 @@ impl Hub {
         let _ = self.viewports.send(state.message());
     }
 
-    /// Everything the assistant should hear about since it last did. After that it counts as known.
-    pub fn news(&self) -> Vec<String> {
+    /// Everything the assistant should hear about since it last did. After that it counts as known. A `busy` assistant
+    /// hears it at some later moment, and until then goes by what it knew before.
+    pub fn news(&self, busy: bool) -> Vec<String> {
         let state = &mut *self.state();
+        let turned = state.known.as_ref().is_some_and(|known| known.shown != state.stage.shown);
+        state.unsure = busy && (state.unsure || turned);
         let known = state.known.replace(state.stage.clone());
         news::since(known.as_ref(), &state.stage)
     }
 
-    /// For a new assistant, which has seen nothing yet.
+    /// For an assistant that has seen nothing yet, or may have missed something.
     pub fn forget_known(&self) {
-        self.state().known = None;
+        let mut state = self.state();
+        (state.known, state.unsure) = (None, false);
     }
 
     /// Applies a batch that the assistant wrote, in place of its draft. It knows what it wrote, so this is no news to it.
@@ -198,6 +216,7 @@ impl Hub {
             let mut known = news::learn(known, &before, &state.stage);
             if result.is_ok() && turns(edits) {
                 known.shown.clone_from(&state.stage.shown);
+                state.unsure = false;
             }
             state.known = Some(known);
         }
@@ -480,7 +499,7 @@ mod tests {
         let hub = hub();
         hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
         hub.edit(&[json!({"kind": "note", "id": "a", "text": "another"})]).unwrap();
-        hub.news();
+        hub.news(false);
         hub.show(&["s".into()]).unwrap();
         let has = |stage: &Stage, surface: &str| stage.surface(surface).unwrap().thing("a").is_some();
         let edits = [json!({"op": "remove", "id": "a"})];
@@ -497,6 +516,26 @@ mod tests {
         hub.paint(&[json!({"op": "show", "surfaces": ["t"]})]).unwrap();
         hub.paint(&[json!({"kind": "note", "id": "c", "text": "c"})]).unwrap();
         assert!(hub.stage().surface("t").unwrap().thing("c").is_some());
+    }
+
+    #[test]
+    fn a_busy_assistant_has_to_name_the_surface_after_the_person_turned_and_spoke() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+        hub.edit(&[json!({"kind": "note", "id": "a", "text": "another"})]).unwrap();
+        hub.news(false);
+        hub.show(&["s".into()]).unwrap();
+        hub.news(true);
+        let before = hub.stage();
+        let error = hub.paint(&[json!({"op": "remove", "id": "a"})]).unwrap_err();
+        assert!(error.contains("name the `surface`"), "{error}");
+        assert_eq!(hub.stage(), before);
+        hub.paint(&[json!({"op": "remove", "surface": "t", "id": "a"})]).unwrap();
+        assert_eq!(hub.stage().shown, ["s"]);
+        // With the next words everyone agrees again.
+        hub.news(false);
+        hub.paint(&[json!({"op": "remove", "id": "a"})]).unwrap();
+        assert!(hub.stage().surfaces.iter().all(|s| s.things.is_empty()));
     }
 
     #[test]
