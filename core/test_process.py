@@ -86,6 +86,11 @@ class SignalTests(unittest.TestCase):
         ended = process.Started(4_000_000_000, 1)  # Above the largest number that Linux gives.
         ended.send_group(signal.SIGKILL)
         self.group.assert_called_once_with(ended.pid, signal.SIGKILL)
+        self.group.side_effect = ProcessLookupError
+        for _ in range(2):  # Once it is gone, a later group with its number is not ours.
+            with self.assertRaises(ProcessLookupError):
+                ended.send_group(0)
+        self.assertEqual(self.group.call_count, 2)
 
     def test_a_leftover_file_does_not_name_another_program(self):
         started = self.sleeper().started

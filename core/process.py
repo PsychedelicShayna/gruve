@@ -54,6 +54,7 @@ class Started:
             raise ValueError(f'not the number of a process that we started: {pid!r}')
         self.pid = pid
         self.born = birth(pid) if born is None else born
+        self.group_ended = False
 
     def alive(self):
         """Also true for one that has ended but was not waited for."""
@@ -74,10 +75,15 @@ class Started:
         """To everything in the group that it leads, which can outlive it."""
         if self.pid == os.getpgrp():
             raise ValueError('refusing to signal our own process group')
-        # While the group exists, the system gives its number to no new process.
-        if birth(self.pid) not in (None, self.born):
-            raise ProcessLookupError(f'process {self.pid} has ended')
-        os.killpg(self.pid, number)
+        # While the group exists, the system gives its number to no new process. So without a leader
+        # it is still ours, unless it was already found to be gone.
+        if self.group_ended or birth(self.pid) not in (None, self.born):
+            raise ProcessLookupError(f'the group of process {self.pid} has ended')
+        try:
+            os.killpg(self.pid, number)
+        except ProcessLookupError:
+            self.group_ended = True
+            raise
 
 
 def remember(process):
