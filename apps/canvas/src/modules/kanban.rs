@@ -267,10 +267,11 @@ fn in_order<'a>(things: &[&'a Thing], axis: usize, pos: impl Fn(&Thing) -> Optio
     let mut asking = asking;
     while !asking.is_empty() {
         let placed = |id: &String| sorted.iter().position(|s| s.id == *id);
-        let ready = asking.iter().position(|t| beside(t).is_some_and(|(ids, _)| ids.iter().all(|id| placed(id).is_some())));
+        let ready =
+            asking.iter().position(|t| beside(t).is_some_and(|(ids, _)| ids.iter().all(|id| placed(id).is_some())));
         let thing = asking.remove(ready.unwrap_or(0));
-        let place = beside(thing)
-            .and_then(|(ids, after)| Some(ids.iter().filter_map(placed).min()? + usize::from(after)));
+        let place =
+            beside(thing).and_then(|(ids, after)| Some(ids.iter().filter_map(placed).min()? + usize::from(after)));
         sorted.insert(place.unwrap_or(sorted.len()), thing);
     }
     sorted
@@ -471,7 +472,8 @@ mod tests {
     #[test]
     fn places_that_contradict_each_other_are_refused_or_the_last_one_counts() {
         let refused = |edits: Value| plan().apply(edits.as_array().unwrap()).unwrap_err();
-        let error = refused(json!([{"op": "set", "id": "a", "at": "above b"}, {"op": "set", "id": "b", "at": "above a"}]));
+        let error =
+            refused(json!([{"op": "set", "id": "a", "at": "above b"}, {"op": "set", "id": "b", "at": "above a"}]));
         assert!(error.contains("place one of them by its column"), "{error}");
         assert!(refused(json!([{"op": "set", "id": "a", "at": "above a"}])).contains("beside"));
         assert!(refused(json!([{"op": "set", "id": "a", "at": "between b and d"}])).contains("different columns"));

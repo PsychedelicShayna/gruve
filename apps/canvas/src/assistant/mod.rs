@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 
 use crate::hub::{Hub, Written};
 use crate::modules;
-use crate::stage::{Seen, Thing};
+use crate::stage::Thing;
 use draft::Draft;
 use instant::Action;
 pub use neopi::Launch;
@@ -27,7 +27,7 @@ pub struct Utterance {
     pub pointed: Vec<Pointed>,
     /// The surfaces they had in view. Only the viewport they used knows this for sure; without one it is what is in view
     /// when the words arrive.
-    pub view: Option<Vec<Seen>>,
+    pub view: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -41,7 +41,7 @@ pub struct Pointed {
 #[derive(Debug)]
 enum Ask {
     /// What was said, and the surfaces in view at that moment.
-    Say(Utterance, Vec<Seen>),
+    Say(Utterance, Vec<String>),
     Stop,
 }
 
@@ -131,9 +131,8 @@ impl Mood {
 /// A paint call, by its place in the answer and by the assistant's name for it.
 struct Writing {
     block: String,
+    /// Empty if the assistant did not give it yet.
     call: String,
-    /// Not every model tells the tool before the arguments.
-    tool: Option<String>,
     /// When it was begun, from `Hub::begin`.
     begun: u64,
     draft: Draft,
@@ -144,8 +143,8 @@ struct Conversation<C> {
     connect: C,
     neopi: Option<NeoPi>,
     mood: Mood,
-    /// When the person last said something, from `Hub::begin`. A call of which the beginning was not seen counts as begun
-    /// then, so that it cannot turn the view away from what they turned to since.
+    /// When the person said what the assistant is busy with, from `Hub::begin`. A call of which the beginning was not seen
+    /// counts as begun then, so that it cannot turn the view away from what they turned to since.
     asked: u64,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
@@ -228,7 +227,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hub.tell(json!({"type": "problem", "text": problem}));
     }
 
-    async fn say(&mut self, utterance: Utterance, view: Vec<Seen>) {
+    async fn say(&mut self, utterance: Utterance, view: Vec<String>) {
         let text = utterance.text.trim();
         if instant::find(text) == Some(Action::Stop) {
             return self.stop().await;
@@ -237,8 +236,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return give_back(&self.hub, &utterance);
         }
         let message = format!("{}The person says: {text}", self.context(&view, &utterance.pointed));
+        if self.open == 0 {
+            self.asked = self.hub.begin();
+        }
         self.open += 1;
-        self.asked = self.hub.begin();
         self.feel(Mood::Thinking);
         if let Some(neopi) = &mut self.neopi {
             let sent = neopi.prompt(message).await;
@@ -247,13 +248,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     }
 
     /// What happened on the canvas since the assistant last knew, and what the person has in view and points at.
-    fn context(&self, view: &[Seen], pointed: &[Pointed]) -> String {
+    fn context(&self, view: &[String], pointed: &[Pointed]) -> String {
         let mut news = self.hub.news(view);
         let stage = self.hub.picture();
         for Pointed { surface, id, part } in pointed {
-            // A surface that took over the id can have a thing of the same id, too.
-            let replaced = view.iter().any(|seen| seen.surface == *surface && !stage.has(seen));
-            let thing = stage.surface(surface).filter(|_| !replaced).and_then(|s| s.thing(id));
+            let thing = stage.surface(surface).and_then(|s| s.thing(id));
             let known = |thing: &&Thing| match part {
                 Some(part) => thing.props.get("values").is_some_and(|values| values.get(part).is_some()),
                 None => true,
@@ -328,8 +327,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.feel(Mood::Thinking);
             }
             Event::CallBegins { block, call, tool } => {
-                let tool = Some(tool).filter(|tool| !tool.is_empty());
-                if tool.as_deref().is_none_or(|tool| tool == PAINT) {
+                // Not every model tells the tool before the arguments.
+                if tool == PAINT || tool.is_empty() {
                     self.feel(Mood::Painting);
                     // What is left of an earlier message was never called.
                     let message = |block: &str| block.rsplit_once(':').map(|(message, _)| message.to_owned());
@@ -338,7 +337,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     if self.drafts.len() < before {
                         self.hub.draft(self.written());
                     }
-                    self.drafts.push(Writing { block, call, tool, begun: self.hub.begin(), draft: Draft::default() });
+                    self.drafts.push(Writing { block, call, begun: self.hub.begin(), draft: Draft::default() });
                 }
             }
             Event::CallGrows { block, delta } => {
@@ -348,15 +347,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
             }
             Event::Call { id, call, tool, arguments } => {
-                let i = self.drafts.iter().position(|writing| writing.call == call);
+                // It may have begun without a name, or go by another one now.
+                let find = |is: &dyn Fn(&Writing) -> bool| self.drafts.iter().position(is).filter(|_| tool == PAINT);
+                let named = self.drafts.iter().position(|writing| writing.call == call);
+                let i = named
+                    .or_else(|| find(&|writing| writing.draft.arguments().as_ref() == Some(&arguments)))
+                    .or_else(|| find(&|writing| writing.call.is_empty()));
                 let begun = i.map_or(self.asked, |i| self.drafts.remove(i).begun);
-                if i.is_none() && tool == PAINT {
-                    // It may go by another name now. Calls come in the order they were written, so then it is the first
-                    // of those that were surely going to paint, and its draft must not stay beside it.
-                    if let Some(i) = self.drafts.iter().position(|writing| writing.tool.is_some()) {
-                        self.drafts.remove(i);
-                    }
-                }
                 let result = self.call(&tool, &arguments, begun);
                 self.feel(Mood::Thinking);
                 if let Some(neopi) = &mut self.neopi {
