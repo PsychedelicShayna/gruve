@@ -4,14 +4,13 @@
 //! where the service does. There, a question that is dropped halfway is withdrawn and the
 //! connection stays.
 
-use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use gruve_events::Problem;
 use reqwest::{Client, Response, StatusCode, redirect, retry};
-use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
+use serde::Serialize;
+use serde_json::{Value, value::RawValue};
 
 use crate::Key;
 
@@ -25,17 +24,7 @@ struct Request<'a, State> {
     questions: &'a RawValue,
 }
 
-#[derive(Deserialize)]
-struct Reply {
-    answers: HashMap<String, Answer>,
-}
-
-#[derive(Deserialize)]
-struct Answer {
-    noul: f32,
-}
-
-fn open_client() -> Client {
+fn open_client() -> reqwest::Result<Client> {
     Client::builder()
         .timeout(LIMIT)
         .pool_max_idle_per_host(1)
@@ -45,7 +34,12 @@ fn open_client() -> Client {
         // Words go to the configured address and nowhere else.
         .redirect(redirect::Policy::none())
         .build()
-        .expect("the client has no settings that can fail")
+}
+
+/// A number from 0 to 1 under exactly this name, or nothing.
+fn find_probability(reply: &Value, name: &str) -> Option<f64> {
+    let noul = reply.get("answers")?.get(name)?.get("noul")?.as_f64()?;
+    (0.0..=1.0).contains(&noul).then_some(noul)
 }
 
 fn name_refusal(status: StatusCode) -> Problem {
@@ -83,11 +77,12 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn new(service: Service) -> Self {
-        Self {
+    pub fn new(service: Service) -> Result<Self, Problem> {
+        let client = open_client().map_err(|_| Problem::Unknown)?;
+        Ok(Self {
             service,
-            client: Mutex::new(open_client()),
-        }
+            client: Mutex::new(client),
+        })
     }
 
     fn client(&self) -> Client {
@@ -97,7 +92,9 @@ impl Connection {
 
     /// After a change of network, a connection can look open and lead nowhere.
     fn replace_client(&self) {
-        *self.client.lock().unwrap_or_else(PoisonError::into_inner) = open_client();
+        if let Ok(client) = open_client() {
+            *self.client.lock().unwrap_or_else(PoisonError::into_inner) = client;
+        }
     }
 
     async fn send<State: Serialize>(
@@ -118,16 +115,19 @@ impl Connection {
             .await
     }
 
-    fn name_failure(&self, error: &reqwest::Error) -> Problem {
-        let problem = match error {
-            error if error.is_timeout() => Problem::Timeout,
-            error if error.is_decode() => Problem::Unknown,
-            _ => Problem::Network,
-        };
-        if problem != Problem::Unknown {
-            self.replace_client();
+    /// The connection failed or was too slow, so the next question gets a new one.
+    fn give_up_connection(&self, error: &reqwest::Error) -> Problem {
+        if error.is_builder() {
+            // Nothing was sent, because the address or the key cannot be used.
+            return Problem::Unknown;
         }
-        problem
+
+        self.replace_client();
+        if error.is_timeout() {
+            Problem::Timeout
+        } else {
+            Problem::Network
+        }
     }
 
     /// Asks once. The errors name a kind of problem only, because the service may repeat the
@@ -137,27 +137,23 @@ impl Connection {
         state: &impl Serialize,
         questions: &RawValue,
         names: [&str; COUNT],
-    ) -> Result<[f32; COUNT], Problem> {
+    ) -> Result<[f64; COUNT], Problem> {
         let response = self
             .send(state, questions)
             .await
-            .map_err(|error| self.name_failure(&error))?;
+            .map_err(|error| self.give_up_connection(&error))?;
         if response.status() != StatusCode::OK {
             return Err(name_refusal(response.status()));
         }
-        let reply: Reply = response
-            .json()
+        let body = response
+            .bytes()
             .await
-            .map_err(|error| self.name_failure(&error))?;
+            .map_err(|error| self.give_up_connection(&error))?;
+        let reply: Value = serde_json::from_slice(&body).map_err(|_| Problem::Unknown)?;
 
         let mut probabilities = [0.0; COUNT];
         for (probability, name) in probabilities.iter_mut().zip(names) {
-            *probability = reply
-                .answers
-                .get(name)
-                .map(|answer| answer.noul)
-                .filter(|noul| (0.0..=1.0).contains(noul))
-                .ok_or(Problem::Unknown)?;
+            *probability = find_probability(&reply, name).ok_or(Problem::Unknown)?;
         }
         Ok(probabilities)
     }

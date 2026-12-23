@@ -14,6 +14,8 @@ pub enum Reply {
     Refusal(u16, String),
     /// The question is read and never answered.
     Silence,
+    /// The answer breaks off, and so does the connection.
+    HalfAnAnswer,
 }
 
 #[derive(Default)]
@@ -93,6 +95,11 @@ impl StandIn {
             self.asked.notify_one();
 
             let (status, body) = match reply {
+                Reply::HalfAnAnswer => {
+                    let half = b"HTTP/1.1 200 OK\r\ncontent-length: 90\r\n\r\n{\"answers\":";
+                    stream.write_all(half).await.unwrap();
+                    break;
+                }
                 Reply::Json(body) => (200, body.to_string()),
                 Reply::Refusal(status, body) => (status, body),
                 Reply::Silence => {

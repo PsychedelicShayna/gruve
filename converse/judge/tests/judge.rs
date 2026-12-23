@@ -11,7 +11,7 @@ use stand_in::{Reply, StandIn};
 
 const ASK: AskId = AskId(7);
 
-fn coin(noul: f32) -> Reply {
+fn coin(noul: f64) -> Reply {
     Reply::Json(json!({"answers": {"coin": {"type": "noul", "noul": noul}}}))
 }
 
@@ -147,7 +147,12 @@ async fn only_the_newest_history_is_passed_on() {
 
 #[tokio::test]
 async fn one_question_tells_whether_a_model_answers_in_degrees() {
-    for (answer, is_usable) in [(0.0, false), (1.0, false), (0.5, true), (0.99, true)] {
+    for (answer, is_usable) in [
+        (0.0, false),
+        (1.0, false),
+        (0.5, true),
+        (0.999_999_99, true),
+    ] {
         let (stand_in, url) = StandIn::start([coin(answer)]).await;
         let problem = Judge::start(service(url)).await.err();
 
@@ -186,15 +191,15 @@ async fn a_late_answer_is_given_up_and_not_asked_for_again() {
 #[tokio::test]
 async fn a_dropped_question_is_withdrawn() {
     let (judge, stand_in) = start([Reply::Silence, verdict(0.9, 0.9, 0.1)]).await;
-    let begun = Instant::now();
     let too_early = heard("Open the");
 
     tokio::select! {
         _ = judge.ask(ASK, &too_early) => panic!("nobody answered"),
         () = stand_in.wait_until_asked() => {}
     }
-    stand_in.wait_until_hung_up().await;
-    assert!(begun.elapsed() < Duration::from_millis(1_400));
+    // Well before the limit would have ended it.
+    let hung_up = tokio::time::timeout(Duration::from_secs(1), stand_in.wait_until_hung_up());
+    hung_up.await.expect("the question went on");
 
     let next = judge.ask(ASK, &heard("Open the window list.")).await;
     assert!(matches!(next, Event::JudgeAnswer { .. }));
@@ -230,12 +235,24 @@ async fn a_redirect_is_no_answer() {
 }
 
 #[tokio::test]
+async fn an_answer_that_breaks_off_is_a_problem_of_the_network() {
+    let (judge, _) = start([Reply::HalfAnAnswer, verdict(0.9, 0.9, 0.1)]).await;
+    let problem = Problem::Network;
+    let answer = judge.ask(ASK, &heard("Open the window list.")).await;
+    assert_eq!(answer, Event::JudgeFailed { ask: ASK, problem });
+
+    let next = judge.ask(ASK, &heard("Open the window list.")).await;
+    assert!(matches!(next, Event::JudgeAnswer { .. }));
+}
+
+#[tokio::test]
 async fn an_answer_that_makes_no_sense_is_a_failure() {
     let replies = [
         json!({"answers": {"complete": {"noul": 0.9}, "for_us": {"noul": 0.9}}}),
         json!({"answers": {
-            "complete": {"noul": 1.5}, "for_us": {"noul": 0.9}, "needs_speech": {"noul": 0.1},
+            "complete": {"noul": 1.00000001}, "for_us": {"noul": 0.9}, "needs_speech": {"noul": 0.1},
         }}),
+        json!({"answers": {"complete": [0.9], "for_us": [0.9], "needs_speech": [0.1]}}),
         json!({"choices": [{"message": {"content": "yes"}}]}),
     ];
     let count = replies.len();
@@ -253,4 +270,10 @@ async fn without_a_service_the_start_fails_with_a_reason() {
     let nobody = "http://127.0.0.1:1/decisions".to_owned();
     let problem = Judge::start(service(nobody)).await.err().unwrap();
     assert_eq!(problem, Unusable::NoAnswer(Problem::Network));
+}
+
+#[tokio::test]
+async fn an_address_that_cannot_be_used_is_no_problem_of_the_network() {
+    let problem = Judge::start(service("no address".to_owned())).await.err();
+    assert_eq!(problem, Some(Unusable::NoAnswer(Problem::Unknown)));
 }

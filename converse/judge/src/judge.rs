@@ -28,7 +28,7 @@ impl Judge {
     ///
     /// Without a network this fails, and can be tried again.
     pub async fn start(service: Service) -> Result<Self, Unusable> {
-        let connection = Connection::new(service);
+        let connection = Connection::new(service).map_err(Unusable::NoAnswer)?;
         let [coin] = connection
             .ask(&"", read_questions(AT_START_UP), ["coin"])
             .await
@@ -53,9 +53,9 @@ impl Judge {
         match answer {
             Ok([complete, for_us, needs_speech]) => Event::JudgeAnswer {
                 ask,
-                complete,
-                for_us,
-                needs_speech,
+                complete: complete as f32,
+                for_us: for_us as f32,
+                needs_speech: needs_speech as f32,
             },
             Err(problem) => Event::JudgeFailed { ask, problem },
         }
@@ -67,7 +67,7 @@ impl Judge {
             .connection
             .ask(step, read_questions(ABOUT_DESK_STEP), ["asked_for"])
             .await?;
-        Ok(asked_for)
+        Ok(asked_for as f32)
     }
 }
 
