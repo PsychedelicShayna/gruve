@@ -1,10 +1,10 @@
-//! Typing on different keyboard layouts.
+//! Typing, clicking and scrolling.
 
 mod private_display;
 
 use std::process::Command;
 
-use gruve_desk::DeskStop;
+use gruve_desk::{Desk, DeskStop};
 use private_display::{PrivateDisplay, Reached, TestWindow, run};
 use x11rb::protocol::xproto::*;
 use xkeysym::Keysym;
@@ -86,4 +86,72 @@ fn text_is_refused_while_caps_lock_is_on() {
 
     assert!(matches!(stop, DeskStop::Refused(_)), "{stop:?}");
     assert!(window.collect().is_empty());
+}
+
+#[test]
+fn clicks_and_the_wheel_land_in_the_aimed_window() {
+    let display = PrivateDisplay::start();
+    let left = display.open_window("Left", 0);
+    let right = display.open_window("Right", 0);
+    left.fake(MOTION_NOTIFY_EVENT, 0, 50, 400, 0);
+    display.arrange(r#"[class="Right"] focus"#);
+    let mut desk = display.desk();
+    assert_eq!(desk.aim().unwrap().window, right.id);
+
+    run(&mut desk, r#"[{"do":"scroll","lines":2},{"do":"scroll","lines":-1},{"do":"click","x":7,"y":9,"button":3}]"#)
+        .unwrap();
+
+    let buttons = |window: &TestWindow| -> Vec<Reached> {
+        window
+            .collect()
+            .into_iter()
+            .filter(|event| matches!(event, Reached::Button { .. }))
+            .collect()
+    };
+    let reached = buttons(&right);
+    assert!(matches!(
+        reached[..],
+        [
+            Reached::Button { button: 5, .. },
+            Reached::Button { button: 5, .. },
+            Reached::Button { button: 4, .. },
+            Reached::Button {
+                button: 3,
+                x: 7,
+                y: 9
+            },
+        ]
+    ));
+    assert!(buttons(&left).is_empty());
+}
+
+#[test]
+fn a_click_never_hits_what_lies_on_top() {
+    let display = PrivateDisplay::start();
+    let window = display.open_window("Page", 0);
+    let mut desk = display.desk();
+    let area = desk.aim().unwrap().area;
+    let corner = Rectangle {
+        x: area.x as i16,
+        y: area.y as i16,
+        width: 100,
+        height: 100,
+    };
+    let above = TestWindow::open_above(&display.name, 0xffffff, corner);
+
+    let covered = run(&mut desk, r#"[{"do":"click","x":50,"y":50}]"#).unwrap_err();
+    let outside = run(&mut desk, r#"[{"do":"click","x":5000,"y":50}]"#).unwrap_err();
+    run(&mut desk, r#"[{"do":"click","x":150,"y":50}]"#).unwrap();
+
+    assert!(matches!(covered, DeskStop::Refused(_)), "{covered:?}");
+    assert!(matches!(outside, DeskStop::Refused(_)), "{outside:?}");
+    assert!(above.collect().is_empty());
+    assert_eq!(
+        window.collect(),
+        [Reached::Button {
+            button: 1,
+            x: 150,
+            y: 50
+        }]
+    );
 }

@@ -349,7 +349,11 @@ fn no_input_device_is_added() {
     let before = list_devices();
 
     let mut desk = display.desk();
-    run(&mut desk, r#"[{"do":"key","key":"Left"}]"#).unwrap();
+    run(
+        &mut desk,
+        r#"[{"do":"key","key":"Left"},{"do":"click","x":5,"y":5},{"do":"scroll","lines":2}]"#,
+    )
+    .unwrap();
     let during = list_devices();
     drop(desk);
 

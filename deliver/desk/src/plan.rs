@@ -10,13 +10,25 @@ use crate::keyboard::{Chord, Keyboard};
 
 const MOST_PRESSES: usize = 50;
 const MOST_CHARACTERS: usize = 2000;
+const MOST_NOTCHES: u16 = 50;
 const LONGEST_SERIES: Duration = Duration::from_secs(60);
 
 const BETWEEN_CHARACTERS: Duration = Duration::from_millis(10);
+const BETWEEN_NOTCHES: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
     Press(Chord),
+    /// Coordinates count from the corner of the aimed window.
+    Click {
+        x: i16,
+        y: i16,
+        button: u8,
+    },
+    /// One notch of the wheel.
+    Scroll {
+        down: bool,
+    },
     Picture,
     /// Only the time before it matters.
     Nothing,
@@ -72,7 +84,29 @@ fn split_step(step: &Step, keyboard: &Keyboard) -> Result<(Vec<Act>, Duration), 
             }
             Ok((acts, BETWEEN_CHARACTERS))
         }
-        Step::Scroll { .. } | Step::Click { .. } => refused("this desk cannot use the mouse yet"),
+        Step::Scroll { lines } => {
+            if lines.unsigned_abs() > MOST_NOTCHES {
+                return refused(format!("more than {MOST_NOTCHES} turns of the wheel"));
+            }
+            let notch = Act::Scroll { down: *lines > 0 };
+            Ok((
+                vec![notch; usize::from(lines.unsigned_abs())],
+                BETWEEN_NOTCHES,
+            ))
+        }
+        Step::Click { x, y, button } => {
+            let (Ok(x), Ok(y), 1..=3) = (i16::try_from(*x), i16::try_from(*y), *button) else {
+                return refused(format!("no click with button {button} at {x}, {y}"));
+            };
+            Ok((
+                vec![Act::Click {
+                    x,
+                    y,
+                    button: *button,
+                }],
+                Duration::ZERO,
+            ))
+        }
     }
 }
 
@@ -87,7 +121,7 @@ pub(crate) fn plan(steps: &[Step], keyboard: &Keyboard) -> Result<Vec<TimedAct>,
         }
 
         let (acts, gap) = split_step(step, keyboard)?;
-        if matches!(step, Step::Key { .. }) {
+        if matches!(step, Step::Key { .. } | Step::Click { .. }) {
             presses += acts.len();
         }
 

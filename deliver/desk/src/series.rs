@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use x11rb::protocol::xproto::{
-    ConnectionExt, GrabMode, GrabStatus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, KeyButMask,
+    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt, GrabMode, GrabStatus, KEY_PRESS_EVENT,
+    KEY_RELEASE_EVENT, KeyButMask, MOTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 use crate::DeskStop;
-use crate::aim::{Atoms, find_window_in_front};
+use crate::aim::{Atoms, find_area, find_window_in_front};
 use crate::capture::{Shot, capture};
 use crate::keyboard::Chord;
 use crate::plan::{Act, TimedAct};
@@ -25,6 +26,12 @@ const BETWEEN_LOOKS: Duration = Duration::from_millis(5);
 
 /// A desk that shakes moves the mouse a little. A hand moves it further.
 const POINTER_SHAKES: i32 = 10;
+
+/// Window managers may hold back a click until they have handled it themselves.
+const LONGEST_CLICK: Duration = Duration::from_millis(500);
+
+const WHEEL_UP: u8 = 4;
+const WHEEL_DOWN: u8 = 5;
 
 /// Held or locked, these change what our keys mean.
 const MODIFIERS: [KeyButMask; 4] = [
@@ -55,7 +62,7 @@ pub(crate) struct Series<'a> {
     window: u32,
     stop: &'a AtomicBool,
     watch: Watch<'a>,
-    /// Where the pointer was at the start.
+    /// Where the pointer was at the start, or where this series put it.
     pointer: (i16, i16),
     done: u16,
 }
@@ -114,6 +121,23 @@ impl<'a> Series<'a> {
         Ok(answer.status == GrabStatus::ALREADY_GRABBED)
     }
 
+    fn is_pointer_taken(&self) -> Result<bool, DeskStop> {
+        let answer = self
+            .connection
+            .grab_pointer(
+                false,
+                self.unseen,
+                x11rb::protocol::xproto::EventMask::NO_EVENT,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                x11rb::CURRENT_TIME,
+            )?
+            .reply()?;
+        Ok(answer.status == GrabStatus::ALREADY_GRABBED)
+    }
+
     fn has_person_acted(&mut self) -> Result<bool, DeskStop> {
         let keys = self.connection.query_keymap()?.reply()?.keys;
         let pointer = self.connection.query_pointer(self.root)?.reply()?;
@@ -160,9 +184,9 @@ impl<'a> Series<'a> {
         }
     }
 
-    fn send(&self, kind: u8, detail: u8) -> Result<(), DeskStop> {
+    fn send(&self, kind: u8, detail: u8, x: i16, y: i16) -> Result<(), DeskStop> {
         self.connection
-            .xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, self.root, 0, 0, 0)?;
+            .xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, self.root, x, y, 0)?;
         Ok(())
     }
 
@@ -170,10 +194,93 @@ impl<'a> Series<'a> {
         let down = chord.modifiers.iter().chain([&chord.key]);
         for key in down.clone() {
             self.watch.announce(Pressed::Key(*key));
-            self.send(KEY_PRESS_EVENT, *key)?;
+            self.send(KEY_PRESS_EVENT, *key, 0, 0)?;
         }
         for key in down.rev() {
-            self.send(KEY_RELEASE_EVENT, *key)?;
+            self.send(KEY_RELEASE_EVENT, *key, 0, 0)?;
+        }
+        Ok(())
+    }
+
+    fn press_button(&mut self, button: u8) -> Result<(), DeskStop> {
+        self.watch.announce(Pressed::Button(button));
+        self.send(BUTTON_PRESS_EVENT, button, 0, 0)?;
+        self.send(BUTTON_RELEASE_EVENT, button, 0, 0)
+    }
+
+    /// Whether a click at this point of the screen would reach the aimed window.
+    fn is_on_top_at(&self, x: i16, y: i16) -> Result<bool, DeskStop> {
+        let mut current = self.root;
+
+        while current != self.window {
+            let below = self
+                .connection
+                .translate_coordinates(self.root, current, x, y)?
+                .reply()?
+                .child;
+            if below == x11rb::NONE {
+                return Ok(false);
+            }
+            current = below;
+        }
+
+        Ok(!self.is_pointer_taken()?)
+    }
+
+    fn move_pointer(&mut self, x: i16, y: i16) -> Result<(), DeskStop> {
+        if !self.is_on_top_at(x, y)? {
+            return Err(DeskStop::Refused(
+                "something else lies over that place in the window".to_owned(),
+            ));
+        }
+        self.send(MOTION_NOTIFY_EVENT, 0, x, y)?;
+        self.pointer = (x, y);
+        Ok(())
+    }
+
+    fn click(&mut self, x: i16, y: i16, button: u8) -> Result<(), DeskStop> {
+        let area = find_area(self.connection, self.root, self.window)?;
+        let is_inside = (0..area.width as i32).contains(&i32::from(x))
+            && (0..area.height as i32).contains(&i32::from(y));
+        let place = (
+            i16::try_from(area.x + i32::from(x)),
+            i16::try_from(area.y + i32::from(y)),
+        );
+
+        let (true, (Ok(x), Ok(y))) = (is_inside, place) else {
+            let why = format!(
+                "after {} presses, {x}, {y} is outside the window",
+                self.done
+            );
+            return Err(DeskStop::Refused(why));
+        };
+        self.move_pointer(x, y)?;
+        self.press_button(button)
+    }
+
+    /// The wheel acts on the window under the pointer, so the pointer has to be there first.
+    fn scroll(&mut self, down: bool) -> Result<(), DeskStop> {
+        if !self.is_on_top_at(self.pointer.0, self.pointer.1)? {
+            let area = find_area(self.connection, self.root, self.window)?;
+            let middle = (
+                area.x + area.width as i32 / 2,
+                area.y + area.height as i32 / 2,
+            );
+            self.move_pointer(middle.0 as i16, middle.1 as i16)?;
+        }
+        self.press_button(if down { WHEEL_DOWN } else { WHEEL_UP })
+    }
+
+    /// Waits until the release of our own button has taken effect. Until then it would look
+    /// as if the person held it.
+    fn wait_for_release(&self) -> Result<(), DeskStop> {
+        let start = Instant::now();
+        while start.elapsed() < LONGEST_CLICK {
+            let state = self.connection.query_pointer(self.root)?.reply()?.mask;
+            if !has_any(state, &BUTTONS) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
         Ok(())
     }
@@ -181,6 +288,8 @@ impl<'a> Series<'a> {
     fn perform(&mut self, act: &Act) -> Result<(), DeskStop> {
         match act {
             Act::Press(chord) => self.press_keys(chord)?,
+            Act::Click { x, y, button } => self.click(*x, *y, *button)?,
+            Act::Scroll { down } => self.scroll(*down)?,
             Act::Picture | Act::Nothing => return Ok(()),
         }
         self.done += 1;
@@ -201,6 +310,9 @@ impl<'a> Series<'a> {
             self.perform(&timed.act)?;
             drop(held);
 
+            if matches!(timed.act, Act::Click { .. } | Act::Scroll { .. }) {
+                self.wait_for_release()?;
+            }
             if timed.act == Act::Picture {
                 let shot = capture(self.connection, self.root, self.window)?;
                 last = shot.taken;
