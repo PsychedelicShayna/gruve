@@ -2,8 +2,8 @@
 //!
 //! Workers read pages that anyone may have written, and window titles come from such pages
 //! too. Their words must never look like GRUVE's own. A report therefore stands between data
-//! marks that it cannot contain, a line in it that poses as a heading is marked as a quotation,
-//! and everything quoted within a line stays within that line.
+//! marks that it cannot contain, with every line marked as a quotation. Everything quoted
+//! within a line stays within that line.
 
 use gruve_events::{Aloud, Began, Kind, News, OrderFacts, Outcome, Prompting, Words, WorkerId};
 use serde::Serialize;
@@ -14,8 +14,11 @@ use crate::worker_name;
 /// The most characters of a worker's report that the assistant receives.
 pub const REPORT_LIMIT: usize = 12_000;
 
-/// The most characters of a title, a note or a progress line.
-const QUOTE_LIMIT: usize = 300;
+/// The most characters of anything that stands within a line: a title, a note, a reason.
+const LINE_LIMIT: usize = 300;
+
+/// The most characters of a text for reading aloud. The rest is only for the person's ears.
+const ALOUD_LIMIT: usize = 200;
 
 /// What the machine cannot know.
 #[derive(Clone, Debug, Default)]
@@ -66,21 +69,24 @@ fn name_choice(choice: impl Serialize) -> String {
     }
 }
 
-/// Puts text on one line. Line breaks of every kind count as spaces.
-fn make_one_line(text: &str) -> String {
+/// Puts text on one line and cuts it there. Line breaks of every kind count as spaces.
+fn make_one_line(text: &str, most_characters: usize) -> String {
     let words: Vec<_> = text
         .split(|character: char| character.is_whitespace() || character.is_control())
         .filter(|word| !word.is_empty())
         .collect();
-    words.join(" ")
+    let line = words.join(" ");
+
+    match line.char_indices().nth(most_characters) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
 }
 
 /// Text in quotation marks that it cannot close itself.
-fn quote(text: &str) -> String {
-    let line = make_one_line(text).replace('"', "'");
-    let quoted: String = line.chars().take(QUOTE_LIMIT).collect();
-    let cut = if quoted.len() < line.len() { "…" } else { "" };
-    format!("\"{quoted}{cut}\"")
+fn quote(text: &str, most_characters: usize) -> String {
+    let line = make_one_line(text, most_characters).replace('"', "'");
+    format!("\"{line}\"")
 }
 
 /// The first characters of a text, and how many it has in all if some are missing.
@@ -91,25 +97,15 @@ fn cut_report(report: &str) -> (&str, Option<usize>) {
     }
 }
 
-/// Whether a line inside a report poses as one of the headings that this file writes.
-fn looks_like_heading(line: &str) -> bool {
-    let words = line
-        .trim_start_matches(|character: char| !character.is_alphanumeric())
-        .to_lowercase();
-    words.starts_with("gruve order") || words.starts_with("gruve news")
-}
-
-/// The part of a report that is passed on, with every false heading marked as a quotation.
-fn make_report_safe(report: &str) -> String {
+/// Marks every line as a quotation. A list of what a false heading may look like would never be
+/// complete.
+fn quote_lines(report: &str) -> String {
     let lines: Vec<_> = report
         .replace("\r\n", "\n")
         .split([
             '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
         ])
-        .map(|line| match looks_like_heading(line) {
-            true => format!("> {line}"),
-            false => line.to_owned(),
-        })
+        .map(|line| format!("> {line}"))
         .collect();
     lines.join("\n")
 }
@@ -162,7 +158,7 @@ fn render_running(worker: WorkerId, surroundings: &Surroundings) -> String {
     if let Some(facts) = surroundings.find_worker(worker) {
         line += &format!(", {} s", facts.running_seconds);
         if let Some(last_line) = &facts.last_line {
-            line += &format!(", {}", quote(last_line));
+            line += &format!(", {}", quote(last_line, LINE_LIMIT));
         }
     }
 
@@ -177,13 +173,19 @@ fn render_order(order: &OrderFacts, surroundings: &Surroundings) -> String {
     ];
 
     if let Some(window) = &surroundings.window {
-        let program = make_one_line(&window.program);
-        lines.push(format!("window then: {} ({program})", quote(&window.title)));
+        let program = make_one_line(&window.program, LINE_LIMIT);
+        lines.push(format!(
+            "window then: {} ({program})",
+            quote(&window.title, LINE_LIMIT)
+        ));
     }
 
     if let Some(held) = &order.held {
         let state = name_choice(held.state);
-        lines.push(format!("you hold: {state} {}", quote(&held.note)));
+        lines.push(format!(
+            "you hold: {state} {}",
+            quote(&held.note, LINE_LIMIT)
+        ));
     }
 
     for worker in &order.workers {
@@ -244,7 +246,7 @@ fn render_aloud(worker: WorkerId, aloud: &Aloud) -> String {
         "{} has a text ready to be read aloud: {} characters, begins {}.",
         worker_name(worker),
         aloud.chars,
-        quote(&aloud.begins)
+        quote(&aloud.begins, ALOUD_LIMIT)
     )
 }
 
@@ -265,7 +267,7 @@ fn render_report(report: &str, mark: &str) -> String {
 
     format!(
         "{notice}--- data {mark} ---\n{}\n--- end {mark} ---\n",
-        make_report_safe(passed_on)
+        quote_lines(passed_on)
     )
 }
 
@@ -294,13 +296,20 @@ fn render_item(item: &News, surroundings: &Surroundings, mark: &str) -> String {
         News::SpeechFinished => "speech finished, heard in full.".to_owned(),
         News::SpeechFailed => "speech failed; the text is on their screen.".to_owned(),
         News::Asked { what, .. } => {
-            format!("asked them to allow: {}. Waiting.", make_one_line(what))
+            format!(
+                "asked them to allow: {}. Waiting.",
+                make_one_line(what, LINE_LIMIT)
+            )
         }
         News::Refused { what, why } if what.trim().is_empty() => {
-            format!("refused: {}.", make_one_line(why))
+            format!("refused: {}.", make_one_line(why, LINE_LIMIT))
         }
         News::Refused { what, why } => {
-            format!("refused: {}: {}.", make_one_line(what), make_one_line(why))
+            format!(
+                "refused: {}: {}.",
+                make_one_line(what, LINE_LIMIT),
+                make_one_line(why, LINE_LIMIT)
+            )
         }
         News::Unreported => {
             "your turn ended and they learned nothing. Report where things stand.".to_owned()

@@ -2,8 +2,8 @@
 w1 has a text ready to be read aloud: 4200 characters, begins "First reply, from".
 w1 scout finished.
 --- data 7f3a ---
-Two replies.
-The first is the longest.
+> Two replies.
+> The first is the longest.
 --- end 7f3a ---
 w2 hands failed.
 w3 builder stopped by the person.
