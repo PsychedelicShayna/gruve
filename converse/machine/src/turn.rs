@@ -210,8 +210,11 @@ impl Machine {
 
         self.turn.is_failure_heard = false;
         self.stop_awaiting_a_turn();
+        let mut is_begun = false;
         for prompted in &mut self.turn.prompts {
-            prompted.is_taken_in = prompted.accepted && !prompted.is_done;
+            // Whether the turn also reads the ones behind it is only known from their own results.
+            prompted.is_taken_in = prompted.accepted && !prompted.is_done && !is_begun;
+            is_begun |= prompted.is_taken_in;
             prompted.is_answered &= prompted.is_done;
             // What was shown before was about something else.
             prompted.has_worked &= prompted.is_done;
