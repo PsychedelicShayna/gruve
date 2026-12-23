@@ -92,6 +92,7 @@ impl Machine {
     /// A stopped worker is gone. It cannot be given more work, and what it still says is stale.
     fn stop_worker(&mut self, id: WorkerId) {
         self.workers.retain(|worker| worker.id != id);
+        self.refuse_asks_of(id);
         self.act(Effect::StopWorker { worker: id });
     }
 
@@ -300,7 +301,11 @@ impl Machine {
             worker.aloud = Some(aloud.to_owned());
         }
         let from_before = worker.is_from_before;
+        let is_finished = !worker.is_running();
 
+        if is_finished {
+            self.refuse_asks_of(id);
+        }
         self.note_activity();
         self.tell(News::Worker {
             worker: id,

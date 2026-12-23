@@ -1,5 +1,7 @@
 //! Questions about a desktop step that needs the person's word.
 
+use std::collections::BTreeSet;
+
 use gruve_events::{AskId, Cue, Effect, News, Problem, State, UttId, Window, WorkerId};
 
 use crate::Machine;
@@ -9,6 +11,7 @@ use crate::workers::Worker;
 #[derive(Debug)]
 pub(crate) struct Ask {
     pub(crate) ask: AskId,
+    worker: Option<WorkerId>,
     pub(crate) what: String,
     pub(crate) serious: bool,
     /// The order behind the step, if it is certain.
@@ -20,6 +23,8 @@ pub(crate) struct Asks {
     pub(crate) open: Vec<Ask>,
     /// Allowed, and not carried out yet.
     allowed: Vec<Ask>,
+    /// Every question that has ever come, so that a repeated one is not asked again.
+    known: BTreeSet<AskId>,
 }
 
 fn take(asks: &mut Vec<Ask>, ask: AskId) -> Option<Ask> {
@@ -35,7 +40,7 @@ impl Machine {
         what: &str,
         serious: bool,
     ) {
-        if self.asks.open.iter().any(|known| known.ask == ask) {
+        if !self.asks.known.insert(ask) {
             return;
         }
 
@@ -55,6 +60,7 @@ impl Machine {
 
         self.asks.open.push(Ask {
             ask,
+            worker,
             what: what.to_owned(),
             serious,
             order,
@@ -68,10 +74,31 @@ impl Machine {
         });
     }
 
+    /// The question is settled, so the assistant need not hear that it is open.
+    fn withdraw_news_of(&mut self, ask: AskId) {
+        let news = &mut self.turn.unsent_news;
+        news.retain(|item| !matches!(item, News::Asked { ask: asked, .. } if *asked == ask));
+        self.turn.news_is_due &= !news.is_empty();
+    }
+
+    /// The worker behind them is gone or has finished, so nobody waits for the answer.
+    pub(crate) fn refuse_asks_of(&mut self, worker: WorkerId) {
+        let asks = std::mem::take(&mut self.asks.open);
+        let (pointless, open): (Vec<_>, _) =
+            asks.into_iter().partition(|ask| ask.worker == Some(worker));
+        self.asks.open = open;
+
+        for Ask { ask, .. } in pointless {
+            self.withdraw_news_of(ask);
+            self.act(Effect::AnswerAsk { ask, allow: false });
+        }
+    }
+
     /// Whoever asked does not wait any longer.
     pub(crate) fn desk_ask_gone(&mut self, ask: AskId) {
         if let Some(gone) = take(&mut self.asks.open, ask) {
             self.row("ask.gone");
+            self.withdraw_news_of(ask);
             self.tell(News::Refused {
                 what: gone.what,
                 why: "nobody answered in time".to_owned(),
@@ -86,6 +113,7 @@ impl Machine {
         };
 
         self.row("ask.answered");
+        self.withdraw_news_of(ask.ask);
         self.act(Effect::AnswerAsk {
             ask: ask.ask,
             allow,
