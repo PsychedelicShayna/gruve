@@ -1,11 +1,11 @@
 [Unit]
-Description=Bnuuy local and xAI speech selection dispatcher
+Description=GRUVE voice selection and reading aloud
 After=bnuuy-tts.service
 Requires=bnuuy-tts.service
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/bnuuy-voice daemon
+ExecStart=%h/.local/bin/gruve speak daemon
 Restart=on-failure
 UMask=0077
 

@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
-from bnuuy_voice.__main__ import Controller
+from .__main__ import Controller
 
 
 class IndicatorTests(unittest.TestCase):
@@ -11,7 +11,7 @@ class IndicatorTests(unittest.TestCase):
         controller.choice = 'local:af_aoede'
         controller.worker = None
         controller.error = None
-        with patch('bnuuy_voice.__main__.local_command', side_effect=AssertionError('local subprocess forbidden')):
+        with patch('gruve.speak.dispatch.__main__.local_command', side_effect=AssertionError('local subprocess forbidden')):
             self.assertEqual(controller.handle({'command': 'indicator'}), {
                 'choice': 'local:af_aoede', 'xai_phase': None, 'error': None,
             })

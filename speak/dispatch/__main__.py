@@ -15,14 +15,17 @@ import sys
 import tempfile
 import warnings
 
-from . import xai_tts
 from .voice_card import choose_local_voice, validate_tweaks
+from ..cloud import xai
+from ...core.paths import python_path
+from ...core.process import installed
 
 PHONON = 'local:phonon-31m'
+COMMAND = [sys.executable, '-P', '-m', 'gruve.speak.dispatch']
 
 
 def local_command(command, *arguments):
-    binary = os.environ.get('BNUUY_TTS_BIN', str(Path.home() / '.local/bin/bnuuy-tts'))
+    binary = os.environ.get('BNUUY_TTS_BIN') or str(installed('gruve-voices', 'bnuuy-tts'))
     return subprocess.run([binary, command, *arguments], capture_output=True, text=True, timeout=70)
 
 
@@ -65,7 +68,7 @@ def resolve_choice(choice):
 
 def roster(offline=True, preferred=None):
     result = local_voices(preferred)
-    voices = xai_tts.list_voices(offline=offline)
+    voices = xai.list_voices(offline=offline)
     priority = {'altair': 0, 'kepler': 1}
     voices.sort(key=lambda voice: priority.get(voice['id'].casefold(), 2))
     result.extend({'id': 'xai:' + v['id'], 'name': 'xAI · ' + v['name']} for v in voices)
@@ -199,7 +202,7 @@ class Controller:
         (self.job / 'text').write_text(text)
         (self.job / 'text').chmod(0o600)
         with (self.job / 'worker.log').open('wb') as log:
-            self.worker = subprocess.Popen([sys.executable, '-m', 'bnuuy_voice', '_worker', self.choice[4:], str(self.job)], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+            self.worker = subprocess.Popen([*COMMAND, '_worker', self.choice[4:], str(self.job)], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
         return self.status()
 
 
@@ -236,7 +239,7 @@ def daemon(args):
         with socketserver.UnixStreamServer(str(address), Handler) as server:
             address.chmod(0o600)
             server.timeout = 0.2
-            print('bnuuy-voice READY', flush=True)
+            print('gruve speak READY', flush=True)
             while not stopping:
                 server.handle_request()
                 control.reap()
@@ -251,7 +254,7 @@ def select(args):
     status = request(args.runtime, {'command': 'status'})
     current = status['choice']
     try:
-        discovery = subprocess.run([sys.executable, '-m', 'bnuuy_voice', '_discover', current], capture_output=True, text=True, timeout=3)
+        discovery = subprocess.run([*COMMAND, '_discover', current], capture_output=True, text=True, timeout=3)
         if discovery.returncode:
             raise RuntimeError(discovery.stderr.strip() or 'Discovery failed')
         voices = json.loads(discovery.stdout)
@@ -281,9 +284,9 @@ def select(args):
 def play_xai(text, voice, playing):
     # mpv starts while the first sentence is synthesised, so its start-up is not waited for.
     player = subprocess.Popen(['mpv', '--no-video', '--no-terminal', '--demuxer=rawaudio', '--demuxer-rawaudio-format=s16le',
-        '--demuxer-rawaudio-channels=1', f'--demuxer-rawaudio-rate={xai_tts.RATE}', '-'], stdin=subprocess.PIPE)
+        '--demuxer-rawaudio-channels=1', f'--demuxer-rawaudio-rate={xai.RATE}', '-'], stdin=subprocess.PIPE)
     try:
-        for chunk in xai_tts.stream(text, voice):
+        for chunk in xai.stream(text, voice):
             player.stdin.write(chunk)
             player.stdin.flush()
             playing.touch()
@@ -298,7 +301,7 @@ def play_xai(text, voice, playing):
         raise RuntimeError(f'mpv exited {code}')
 
 
-def main():
+def _run():
     if len(sys.argv) > 1 and sys.argv[1] == '_discover':
         with warnings.catch_warnings(record=True) as notices:
             warnings.simplefilter('always')
@@ -312,7 +315,7 @@ def main():
         folder = Path(folder)
         play_xai((folder / 'text').read_text(), voice, folder / 'playing')
         return
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog='gruve speak', description=__doc__)
     parser.add_argument('--runtime', type=Path, default=Path(os.environ.get('XDG_RUNTIME_DIR', f'/tmp/bnuuy-voice-{os.getuid()}')) / 'bnuuy-voice')
     parser.add_argument('--state', type=Path, default=Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'bnuuy-voice/selection.json')
     parser.add_argument('--refresh', action='store_true', help='Explicitly refresh the xAI voice roster (network)')
@@ -320,15 +323,21 @@ def main():
     parser.add_argument('choice', nargs='?')
     args = parser.parse_args()
     if args.refresh:
-        xai_tts.list_voices(refresh=True)
+        xai.list_voices(refresh=True)
     if args.command == 'daemon': daemon(args)
     elif args.command == 'select': select(args)
     elif args.command == 'voices': print(json.dumps(roster(), indent=2))
     else: print(json.dumps(request(args.runtime, {'command': args.command, 'choice': args.choice}), indent=2))
 
 
-if __name__ == '__main__':
-    try: main()
+def main():
+    os.environ['PYTHONPATH'] = python_path()  # The worker and the voice discovery import this package too.
+    try: _run()
     except (Exception, KeyboardInterrupt) as error:
-        print('bnuuy-voice: ' + (str(error) or 'interrupted'), file=sys.stderr)
-        raise SystemExit(1)
+        print('gruve speak: ' + (str(error) or 'interrupted'), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

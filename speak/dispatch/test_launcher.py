@@ -1,36 +1,50 @@
+"""The installed command must reach the dispatcher, and the dispatcher its own helpers."""
+import json
 import os
-import shutil
-import subprocess
-import sys
-import tempfile
-import unittest
 from pathlib import Path
+import subprocess
+import tempfile
+import time
+import unittest
 
-LAUNCHER = Path(__file__).resolve().parents[1] / 'bin/bnuuy-voice'
+LAUNCHER = Path(__file__).resolve().parents[2] / 'service/bin/gruve'
 
 
 class LauncherTests(unittest.TestCase):
-    def test_finds_the_sign_in_package_in_every_layout(self):
-        for name, stt in {
-            'repository': 'engines/stt',
-            'standalone': 'engines/bnuuy-stt',
-            'bundle': 'engines/dispatch/source/bnuuy-stt',
-        }.items():
-            with self.subTest(layout=name), tempfile.TemporaryDirectory() as directory:
-                base = Path(directory).resolve()
-                launcher = base / 'engines/dispatch/bin/bnuuy-voice'
-                package = base / 'engines/dispatch/bnuuy_voice'
-                expected = base / stt / 'bnuuy_stt'
-                for folder in (launcher.parent, package, expected):
-                    folder.mkdir(parents=True)
-                shutil.copy2(LAUNCHER, launcher)
-                (expected / '__init__.py').touch()
-                (package / '__init__.py').touch()
-                (package / '__main__.py').write_text('import bnuuy_stt; print(bnuuy_stt.__file__)')
-                environment = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
-                result = subprocess.run([sys.executable, str(launcher)], env=environment, cwd=base,
-                                        capture_output=True, text=True)
-                self.assertEqual(result.stdout.strip(), str(expected / '__init__.py'), result.stderr)
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.environment = {key: value for key, value in os.environ.items() if key not in ('PYTHONPATH', 'BNUUY_VOICE_ACCESS_TOKEN_FILE')}
+        self.environment |= {'HOME': str(self.root), 'XDG_CACHE_HOME': str(self.root), 'XDG_RUNTIME_DIR': str(self.root)}
+
+    def run_command(self, command, *arguments):
+        return subprocess.run([command, *arguments], env=self.environment, cwd=self.root,
+                              capture_output=True, text=True, timeout=20)
+
+    def test_both_names_start_the_dispatcher(self):
+        old = self.root / 'bnuuy-voice'
+        old.symlink_to(LAUNCHER)
+        for command in ([LAUNCHER, 'speak'], [old]):
+            with self.subTest(command=command):
+                result = self.run_command(*command, '--help')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('gruve speak', result.stdout)
+
+    def test_discovery_and_worker_processes_find_their_code(self):
+        # A failure here would otherwise be hidden behind the cached list of voices.
+        (self.root / 'bnuuy-voice').mkdir()
+        (self.root / 'bnuuy-voice/xai-voices.json').write_text(json.dumps(
+            {'fetched_at': time.time(), 'voices': [{'voice_id': 'fixture', 'name': 'Fixture'}]}))
+        fake = self.root / 'voices'
+        fake.write_text('#!/bin/sh\nexit 0\n')
+        fake.chmod(0o755)
+        self.environment['BNUUY_TTS_BIN'] = str(fake)
+        result = self.run_command(LAUNCHER, 'speak', '_discover')
+        self.assertEqual(json.loads(result.stdout), [{'id': 'xai:fixture', 'name': 'xAI · Fixture'}], result.stderr)
+        # No sign-in exists here, so the worker must fail on that and not on an import.
+        (self.root / 'text').write_text('hello')
+        self.environment |= {'XDG_DATA_HOME': str(self.root), 'XDG_CONFIG_HOME': str(self.root)}
+        result = self.run_command(LAUNCHER, 'speak', '_worker', 'fixture', str(self.root))
+        self.assertIn('Not enrolled', result.stderr)
 
 
 if __name__ == '__main__':

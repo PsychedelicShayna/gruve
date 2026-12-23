@@ -14,7 +14,7 @@ import time
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 # Built or foreign code, and the old whiteboard, which has its own test command.
-SKIP = {'archive', 'node_modules', 'target', 'vendor'} | {'engines'}  # The voice picker's tests, until it moves here.
+SKIP = {'archive', 'node_modules', 'target', 'vendor'}
 
 
 def find(parts):

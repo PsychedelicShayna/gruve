@@ -20,15 +20,9 @@ import time
 import uuid
 
 from . import auth_path, load, locked_store, save
+from ..paths import python_path
 
 CALLER_WAIT = 45.0
-
-
-def _environment() -> dict:
-    """The caller may have found this package without PYTHONPATH; the worker needs it there."""
-    package = str(Path(__file__).resolve().parents[1] / "python")
-    others = [path for path in os.environ.get("PYTHONPATH", "").split(os.pathsep) if path and path != package]
-    return os.environ | {"PYTHONPATH": os.pathsep.join([*others, package])}
 
 
 def _remaining(deadline: float) -> float:
@@ -90,7 +84,7 @@ def token_from_store() -> str:
             process = subprocess.Popen(
                 [sys.executable, "-P", "-m", "gruve.core.signin.refresh_worker", "--guard-fd", str(fd), "--generation", generation],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True, pass_fds=(fd,), env=_environment(),
+                start_new_session=True, pass_fds=(fd,), env=os.environ | {"PYTHONPATH": python_path()},
             )
             # close(), NEVER LOCK_UN: the child inherited this same flock owner.
             os.close(fd)

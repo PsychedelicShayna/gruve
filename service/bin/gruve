@@ -3,5 +3,13 @@
 import sys
 from pathlib import Path
 sys.path[0] = str(Path(__file__).resolve().parents[2] / 'core/python')
-from gruve.service.__main__ import main
+
+if sys.argv[1:2] == ['speak']:
+    del sys.argv[1]
+    from gruve.speak.dispatch.__main__ import main
+elif Path(sys.argv[0]).name == 'bnuuy-voice':
+    # Temporary: key bindings and units still use the name from before GRUVE.
+    from gruve.speak.dispatch.__main__ import main
+else:
+    from gruve.service.__main__ import main
 raise SystemExit(main())

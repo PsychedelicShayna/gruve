@@ -1,4 +1,4 @@
-"""Native xAI TTS; credential rotation belongs exclusively to bnuuy_stt.auth.xai.
+"""Native xAI TTS; credential rotation belongs exclusively to core/signin.
 
 Sources checked 2026-09-09:
 https://docs.x.ai/developers/model-capabilities/audio/text-to-speech
@@ -59,7 +59,7 @@ def _open(connection, token: str, path: str, payload: dict | None = None):
                            "Authorization": f"Bearer {token}",
                            "Content-Type": "application/json",
                            "Accept": "application/json" if payload is None else "audio/wav",
-                           "User-Agent": "bnuuy-voice/0.1",
+                           "User-Agent": "gruve/0.1",
                        })
     response = connection.getresponse()
     if not 200 <= response.status < 300:
@@ -69,7 +69,7 @@ def _open(connection, token: str, path: str, payload: dict | None = None):
 
 
 def _token() -> str:
-    from bnuuy_stt.auth.xai import access_token
+    from ...core.signin.xai import access_token
     return access_token()
 
 
