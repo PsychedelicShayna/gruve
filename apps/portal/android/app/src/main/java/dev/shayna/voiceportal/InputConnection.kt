@@ -16,6 +16,7 @@ internal fun inputFailure(error: Exception): String {
     val causes = generateSequence<Throwable>(error) { it.cause }.take(8).toList()
     return when {
         causes.any { it is CertificateException || it is SSLPeerUnverifiedException } -> "Check PC identity\n≡ › Setup"
+        error is InputRejected && error.status == 5 -> "Input unavailable\nCheck the PC"
         error is InputRejected && error.status == 7 -> "PC input busy\nRetrying…"
         error is InputRejected -> "PC rejected input\n≡ › Setup"
         error is UnknownHostException -> "PC not found · Retrying…"
