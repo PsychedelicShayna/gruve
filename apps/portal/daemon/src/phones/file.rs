@@ -2,11 +2,13 @@
 use super::RegistryError::{self, Invalid, Unsafe};
 use regex::Regex;
 use rustix::fs::{Mode, OFlags, open, openat};
-use serde::Deserialize;
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
+use std::marker::PhantomData;
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -19,6 +21,7 @@ const MAX_PHONES: usize = 128;
 pub(super) struct Book {
     pub version: u32,
     pub shared_enabled: bool,
+    #[serde(deserialize_with = "phone_list")]
     pub phones: Vec<Phone>,
 }
 
@@ -29,6 +32,31 @@ pub(super) struct Phone {
     pub name: String,
     pub audio_verifier: String,
     pub input_verifier: Option<String>,
+}
+
+// Derived struct decoders also accept positional arrays. Restrict the
+// registry and every record to the named JSON objects understood by Go.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Named<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Named<T> {
+            type Value = Object<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a registry object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        deserializer.deserialize_map(Named(PhantomData))
+    }
+}
+
+fn phone_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Phone>, D::Error> {
+    let phones = Vec::<Object<Phone>>::deserialize(deserializer)?;
+    Ok(phones.into_iter().map(|phone| phone.0).collect())
 }
 
 #[derive(PartialEq, Eq)]
@@ -137,7 +165,7 @@ pub(super) fn read_book_at(dir: &File, name: &OsStr) -> Result<(Book, Snapshot),
     if bytes.len() as u64 > LIMIT {
         return Err(Invalid);
     }
-    let book = serde_json::from_slice(&bytes).map_err(|_| Invalid)?;
+    let Object(book) = serde_json::from_slice(&bytes).map_err(|_| Invalid)?;
     let snapshot = validate(&book)?;
     Ok((book, snapshot))
 }
