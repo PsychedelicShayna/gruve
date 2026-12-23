@@ -159,7 +159,10 @@ busy arbitration with clipboard commands, and actual release acknowledgments.
 It must refuse unsafe combinations for the current keyboard layout.
 
 Every initialized session calls `Sink::release` before relinquishing its
-slot, including on disconnect, dispatch error or panic unwind. Holds can
+slot, including on disconnect, dispatch error or panic unwind. CLOSE
+succeeds only after confirmed cleanup. A release error or panic during
+the active session latches admission closed. Create a fresh service only
+once the host has verified the desktop is safe. Holds can
 include an uncertain click or press. Release only owned physical inputs,
 including any transient downs inside the adapter. Never replay actions.
 The library cannot recover from a killed process, panic abort or a hung

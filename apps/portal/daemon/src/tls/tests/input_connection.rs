@@ -146,3 +146,47 @@ fn lost_connection_stops_long_text_between_completed_groups() {
         assert!(read.try_recv().is_err());
     });
 }
+
+#[test]
+fn a_failed_release_denies_close_success_and_latches_admission_closed() {
+    struct Fault(bool);
+    impl Sink for Fault {
+        fn dispatch(&mut self, _: Event<'_>) -> Result<(), SinkError> {
+            if self.0 {
+                panic!("synthetic dispatch panic");
+            }
+            Ok(())
+        }
+        fn release(&mut self, holds: &Holds) -> Result<(), SinkError> {
+            assert_eq!(holds.buttons().collect::<Vec<_>>(), [1]);
+            Err(SinkError::Failed)
+        }
+    }
+    let (endpoint, cfg) = identity();
+    for panic in [false, true] {
+        let service = Service::new(
+            Registry::legacy(),
+            Token::new(b"test-only").unwrap(),
+            |_| true,
+            move || Ok(Box::new(Fault(panic))),
+        );
+        let (socket, server) = pair();
+        let mut c = connect(Arc::clone(&cfg), socket);
+        thread::scope(|scope| {
+            let task = scope.spawn(|| endpoint.serve_input(server, &service));
+            check(&mut c, 16, &[], Status::Success);
+            if panic {
+                c.write_all(&control_request(18, b"test-only", &[1, 1]))
+                    .unwrap();
+                assert!(task.join().is_err());
+            } else {
+                check(&mut c, 18, &[1, 1], Status::Success);
+                check(&mut c, 21, &[], Status::OperationFailed);
+                assert!(task.join().unwrap().is_err());
+            }
+        });
+        let (mut other, peer) = pair();
+        endpoint.serve_input(peer, &service).unwrap();
+        assert_eq!(other.read(&mut [0]).unwrap(), 0);
+    }
+}

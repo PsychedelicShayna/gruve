@@ -146,6 +146,7 @@ impl Service {
         Ok(Some(Lease {
             service: self,
             permit: permit.clone(),
+            pending_release: false,
         }))
     }
 }
@@ -153,6 +154,7 @@ impl Service {
 struct Lease<'a> {
     service: &'a Service,
     permit: Permit,
+    pending_release: bool,
 }
 impl Lease<'_> {
     fn valid(&self) -> bool {
@@ -161,7 +163,11 @@ impl Lease<'_> {
 }
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        self.service.owner.lock().unwrap().socket = None;
+        let mut owner = self.service.owner.lock().unwrap();
+        // A failed release or an unwinding adapter may still own physical
+        // inputs. Only the host can establish a safe replacement service.
+        owner.stopped |= self.pending_release;
+        owner.socket = None;
     }
 }
 
@@ -216,7 +222,7 @@ impl Endpoint {
             )?;
         } else if request != Request::Open {
             reply(&mut io, op, Status::NotOpen, Some("open input first"))?;
-        } else if let Some(lease) = service.claim(&io.sock.socket, &permit)? {
+        } else if let Some(mut lease) = service.claim(&io.sock.socket, &permit)? {
             if !lease.valid() {
                 return Ok(());
             }
@@ -227,9 +233,20 @@ impl Endpoint {
                         holds: Holds::default(),
                         closed: false,
                     };
-                    let result = session.run(&mut io, &lease, token);
-                    session.close()?;
+                    lease.pending_release = true;
+                    let mut close_requested = false;
+                    let result = session.run(&mut io, &lease, token, &mut close_requested);
+                    if let Err(error) = session.close() {
+                        if close_requested {
+                            let _ = failure(&mut io, 21, SinkError::Failed);
+                        }
+                        return Err(error);
+                    }
+                    lease.pending_release = false;
                     result?;
+                    if close_requested {
+                        reply(&mut io, 21, Status::Success, None)?;
+                    }
                 }
                 Err(error) => failure(&mut io, op, error)?,
             }
@@ -290,7 +307,13 @@ impl Session {
         Ok(())
     }
 
-    fn run(&mut self, io: &mut Secure, lease: &Lease<'_>, token: Token) -> io::Result<()> {
+    fn run(
+        &mut self,
+        io: &mut Secure,
+        lease: &Lease<'_>,
+        token: Token,
+        close_requested: &mut bool,
+    ) -> io::Result<()> {
         if !lease.valid() {
             return Ok(());
         }
@@ -312,7 +335,8 @@ impl Session {
                 Ok(frame) => frame,
             };
             if request == Request::Close {
-                return reply(io, op, Status::Success, None);
+                *close_requested = true;
+                return Ok(());
             }
             if !self.sink.healthy() {
                 return failure(io, op, SinkError::Failed);
