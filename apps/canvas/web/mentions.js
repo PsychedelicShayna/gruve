@@ -144,8 +144,11 @@ function find(text, things, whole, owners) {
     });
     coming ||= longer;
     if (fits) {
-      add(fits.things, at, at + fits.name.length, coming || asks(fits.name, at));
-      at += fits.name.length;
+      const end = at + fits.name.length, last = said[end - 1];
+      // "Budget 1" can become "Budget 1,200", which is something else.
+      const counts = /\d$/.test(last.word) && GOES_ON.test(text.slice(last.to));
+      add(fits.things, at, end, coming || counts || asks(fits.name, at));
+      at = end;
       continue;
     }
     const only = owners.get(said[at].word);
