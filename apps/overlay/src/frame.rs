@@ -224,15 +224,16 @@ fn visible_without(missing: f32) -> f32 {
 }
 
 fn draw_status(view: &View, now: u64) -> Option<ShownStatus> {
-    let (before, begins, present) = view.status_at(now);
+    let (before, present) = view.status_at(now);
 
-    // The line before goes first, then the present one comes.
-    let is_going = begins > 0 && now < begins + STATUS_FADES_MS && before.is_some();
-    let (status, opacity) = if is_going {
-        (before?, 1.0 - passed(now, begins, STATUS_FADES_MS))
+    // The line before goes first, as far as it had come. Then the present one comes.
+    let (status, opacity) = if now < present.appears {
+        let before = before?;
+        let goes = passed(now, present.begins, STATUS_FADES_MS);
+        let reached = before.opacity_at(present.begins);
+        (before.line.as_ref()?, reached * (1.0 - goes))
     } else {
-        let comes = begins + before.map_or(0, |_| STATUS_FADES_MS);
-        (present?, passed(now, comes, STATUS_FADES_MS))
+        (present.line.as_ref()?, present.opacity_at(now))
     };
     let time_left = status.closes.map(|(begins, ends)| {
         let lasts = ends.saturating_sub(begins).max(1);
@@ -260,11 +261,12 @@ fn draw_sound(view: &View, now: u64) -> Option<ShownSound> {
     let goes = passed(now, sound.until - STATUS_FADES_MS, STATUS_FADES_MS);
 
     // Beside a status line it needs room. The panel may still be growing, or be full.
-    let (before, begins, present) = view.status_at(now);
-    let going = before.filter(|_| now < begins + STATUS_FADES_MS);
-    let status = [going, present]
+    let (before, present) = view.status_at(now);
+    let going = before.filter(|_| now < present.appears);
+    let status = going
         .into_iter()
-        .flatten()
+        .chain([present])
+        .filter_map(|status| status.line.as_ref())
         .filter_map(|status| status.rows(view.line.columns).pop())
         .map(|last| last.columns())
         .fold(0.0, f32::max);

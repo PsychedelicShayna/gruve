@@ -164,6 +164,31 @@ fn a_status_line_that_is_replaced_at_once_does_not_flash() {
 }
 
 #[test]
+fn a_status_line_goes_from_where_it_had_come() {
+    let notice =
+        r#"{"type":"notice","text":"Your order is saved.","hint":null,"problem":"network"}"#;
+    let mut player = Player::over([
+        line(1000, r#"{"type":"dictation","active":true}"#),
+        line(2000, r#"{"type":"speech.start","seg":1,"sample":32000}"#),
+        line(4000, notice),
+        line(4030, &serious_ask("click “Send”")),
+        line(6000, r#"{"type":"agent.alive"}"#),
+    ]);
+
+    player.advance_to(3999);
+    assert_eq!(player.frame().status, None);
+    let mut brightest: f32 = 0.0;
+    while player.advance(4) && player.now < 4400 {
+        let status = player
+            .frame()
+            .status
+            .filter(|status| status.line.text == "Your order is saved.");
+        brightest = brightest.max(status.map_or(0.0, |status| status.opacity));
+    }
+    assert!(brightest > 0.1 && brightest < 0.3, "{brightest}");
+}
+
+#[test]
 fn a_problem_is_one_sentence_that_goes_after_a_while() {
     let notice = r#"{"type":"notice","text":"The network is down. Your order is saved.","hint":"try again","problem":"network"}"#;
     let nothing = r#"{"type":"agent.alive"}"#;
