@@ -75,6 +75,15 @@ class SafeguardTests(unittest.TestCase):
             time.sleep(.01)
         self.assertFalse(running(left))
 
+    def test_clears_away_an_orphan_that_ends_meanwhile(self):
+        script = ('import os, subprocess, sys, time\n'
+                  'made = subprocess.run([sys.executable, "-c", sys.argv[1]], capture_output=True, text=True).stdout\n'
+                  'end = time.monotonic() + 5\n'
+                  'while os.path.exists(f"/proc/{int(made)}") and time.monotonic() < end: time.sleep(.01)\n'
+                  'raise SystemExit(os.path.exists(f"/proc/{int(made)}"))')
+        result = subprocess.run([sys.executable, CONTAIN, sys.executable, '-c', script, LEAVES.replace('60', '0.1')])
+        self.assertEqual(result.returncode, 0)
+
     def test_passes_on_how_the_command_ended(self):
         for code in 0, 3:
             self.assertEqual(subprocess.run([sys.executable, CONTAIN, sys.executable, '-c', f'raise SystemExit({code})']).returncode, code)

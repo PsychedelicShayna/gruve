@@ -39,6 +39,15 @@ def end_all():
         time.sleep(.02)
 
 
+def wait_for(process):
+    """How it ended. Orphans that end before it are cleared away, or the tests would see them as still there."""
+    while True:
+        pid, status = os.waitpid(-1, 0)
+        if pid == process.pid:
+            process.returncode = os.waitstatus_to_exitcode(status)
+            return process.returncode
+
+
 def stop(number, _):
     raise SystemExit(128 + number)
 
@@ -51,7 +60,7 @@ def main(command):
     for number in signal.SIGTERM, signal.SIGINT, signal.SIGHUP:
         signal.signal(number, stop)
     try:
-        status = subprocess.run(command).returncode
+        status = wait_for(subprocess.Popen(command))
         deadline = time.monotonic() + GRACE
         while (left := children()) and time.monotonic() < deadline:
             time.sleep(.02)
