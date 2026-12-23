@@ -168,9 +168,16 @@ impl StandIn {
                     return ok(json!({"id": "job", "status": "processing"}));
                 }
                 job.noticed.get_or_insert(first_byte);
-                ok(json!({"id": "job", "status": "completed", "text": TRANSCRIPT}))
+                // Soniox gives the text only in the request after this one.
+                let text = if self.profile.provider == "assemblyai" { json!(TRANSCRIPT) } else { json!(null) };
+                ok(json!({"id": "job", "status": "completed", "text": text}))
             }
-            ("soniox", "GET", "/v1/transcriptions/job/transcript") => ok(json!({"id": "job", "text": TRANSCRIPT})),
+            ("soniox", "GET", "/v1/transcriptions/job/transcript") => {
+                if state.log.jobs.last().is_none_or(|job| now < job.done) {
+                    return refuse(served, "the job is not finished");
+                }
+                ok(json!({"id": "job", "text": TRANSCRIPT}))
+            }
             ("soniox" | "assemblyai", "DELETE", _) => Reply { status: 204, body: json!(null), at: served },
             ("openai", "POST", "/v1/audio/transcriptions") | ("xai", "POST", "/v1/stt") => {
                 let Some(seconds) = audio_seconds(body) else { return refuse(served, "unreadable audio") };
