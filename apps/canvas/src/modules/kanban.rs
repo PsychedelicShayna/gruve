@@ -83,7 +83,7 @@ impl Module for Kanban {
     }
 
     /// The last word about a task counts: a column that is named later replaces a place beside another task.
-    fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>) {
+    fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>, _before: Option<&Thing>) {
         if given.contains_key("column")
             && !given.contains_key("at")
             && let Some(thing) = surface.things.iter_mut().find(|t| t.id == id)

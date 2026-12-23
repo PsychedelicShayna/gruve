@@ -99,14 +99,16 @@ impl Module for Sketch {
     }
 
     /// A path is where its data says. Drawn anew, it goes there, wherever else the things around it go.
-    fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>) {
+    fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>, before: Option<&Thing>) {
         if (given.contains_key("d") || given.contains_key("at"))
             // `null` clears where it was, which is just what drawing it anew does.
             && given.get("at").is_none_or(Value::is_null)
             && let Some(thing) = surface.things.iter_mut().find(|t| t.id == id)
             && let Some(own) = extent(thing).1
-            // It may also have been drawn anew by an edit before this one.
-            && (given.contains_key("d") || thing.pos.is_some_and(|pos| pos != own))
+            // It may also have been drawn anew by an edit before this one, which put it there or somewhere else.
+            && (given.contains_key("d")
+                || thing.pos.is_some_and(|pos| pos != own)
+                || before.and_then(at) == Some(&json!(own)))
         {
             thing.props.insert("at".into(), json!(own));
         }
@@ -687,6 +689,11 @@ mod tests {
         let cleared = json!({"op": "set", "id": "roof", "at": null});
         let moved = house().apply(&[drawn, cleared.clone()]).unwrap().stage;
         assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[5.0, 10.0], [5.0, 5.0]]);
+        // Also if its new centre is the old one, and it still stays where it was drawn.
+        let same = json!({"op": "set", "id": "roof", "d": "M300 255 L400 155 L500 255 Z"});
+        let goes = json!({"op": "set", "id": "house", "at": [500, 400]});
+        let moved = house().apply(&[same, cleared.clone(), goes]).unwrap().stage;
+        assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[400.0, 205.0], [400.0, 200.0]]);
         // By itself that says nothing about a path, which still goes with the house.
         let goes = json!({"op": "set", "id": "house", "at": [500, 400]});
         let moved = house().apply(&[cleared, goes]).unwrap().stage;

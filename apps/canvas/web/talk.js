@@ -114,6 +114,7 @@ export const talk = {
   /** What has not been heard by now will not be. */
   hushed() {
     for (const line of lines.values()) line.hushed ||= line.aloud;
+    if (lines.has(saying?.line)) lines.get(saying.line).shown = true;
     // The next words can come before the next picture, and they are not what was being said.
     const over = saying;
     saying = null;
@@ -266,8 +267,8 @@ function follow() {
 /** Shows the latest text while the voice is silent. If it is going to be heard, its words light up only then. */
 function unsaid() {
   const all = [...lines];
-  // After "stop" the words stay of which something was heard, and not those that were still to come.
-  const [id, line] = all.findLast(([, line]) => !line.hushed || line.heard !== undefined) || all.at(-1) || [];
+  // After "stop" the words stay of which something was heard, or that were about to be, and not those still to come.
+  const [id, line] = all.findLast(([, line]) => !line.hushed || line.heard !== undefined) || all.find(([, line]) => line.shown) || all.at(-1) || [];
   if (!line) return;
   // What the person did not want to hear stays as it is.
   const dark = () => say(line.text, line.heard ?? 0, line.text.length, line.most ?? 0);
