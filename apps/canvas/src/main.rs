@@ -11,6 +11,7 @@ mod schema;
 mod server;
 mod stage;
 mod text;
+mod voice;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -19,20 +20,22 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 
 use assistant::{Assistant, Launch};
+use voice::Voice;
 
 const USAGE: &str = "\
 gruve-canvas: a viewport a voice assistant can paint on while you talk to it
 
 usage: gruve-canvas [options]
 
-  --port N     listen on 127.0.0.1:N (default 8790)
-  --file PATH  keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json)
-  --no-file    do not save anything
+  --port N             listen on 127.0.0.1:N (default 8790)
+  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json)
+  --no-file            do not save anything
   --assistant PROGRAM  NeoPi or OMP (default: the first of npi-nightly, npi, neopi and omp on PATH)
   --no-assistant       start without one; the canvas can still be used by hand
   --model NAME         the assistant's model (default: the one NeoPi is set to)
   --thinking LEVEL     how long it may think before it answers (default low)
-  --web DIR    serve the viewport's files from DIR, to work on them without rebuilding
+  --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments
+  --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
 ";
 
 struct Options {
@@ -42,6 +45,8 @@ struct Options {
     assistant: Option<PathBuf>,
     model: Option<String>,
     thinking: String,
+    /// The speech engine's command line.
+    voice: Option<Vec<String>>,
 }
 
 /// `None` when help was asked for.
@@ -53,6 +58,7 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
         assistant: Launch::find_program(),
         model: None,
         thinking: "low".into(),
+        voice: None,
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
@@ -64,6 +70,7 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
             "--no-assistant" => options.assistant = None,
             "--model" => options.model = Some(value()?),
             "--thinking" => options.thinking = value()?,
+            "--voice" => options.voice = Some(voice::command(&value()?)?),
             "--web" => options.web = Some(value()?.into()),
             "-h" | "--help" => return Ok(None),
             _ => bail!("unknown option {arg}\n\n{USAGE}"),
@@ -73,9 +80,13 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
 }
 
 fn default_file() -> Option<PathBuf> {
+    Some(data_dir()?.join("gruve/canvas.json"))
+}
+
+/// Where programs keep their data for this person.
+fn data_dir() -> Option<PathBuf> {
     let set = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let data = set("XDG_DATA_HOME").or_else(|| Some(set("HOME")?.join(".local/share")))?;
-    Some(data.join("gruve/canvas.json"))
+    set("XDG_DATA_HOME").or_else(|| Some(set("HOME")?.join(".local/share")))
 }
 
 #[tokio::main]
@@ -95,8 +106,9 @@ async fn main() -> anyhow::Result<()> {
         thinking: options.thinking,
         instructions,
     });
-    let assistant = launch.map(|launch| Assistant::start(hub.clone(), launch));
-    let app = Arc::new(server::App { hub, assistant, web: options.web });
+    let voice = options.voice.map(|command| Arc::new(Voice::start(hub.clone(), command)));
+    let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), launch));
+    let app = Arc::new(server::App { hub, assistant, voice, web: options.web });
     println!("GRUVE Canvas: http://{}", listener.local_addr()?);
     let stop = async {
         let _ = tokio::signal::ctrl_c().await;

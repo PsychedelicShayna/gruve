@@ -6,6 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, 
 use tokio::sync::broadcast::Receiver;
 
 use super::*;
+use crate::voice::{Ear, Sound};
 
 /// The assistant's side of the connection.
 struct Actor {
@@ -46,13 +47,17 @@ impl Actor {
 }
 
 fn start() -> (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>) {
+    start_with(|_| None)
+}
+
+fn start_with(voice: impl FnOnce(&Arc<Hub>) -> Option<Arc<Voice>>) -> (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>) {
     let hub = Arc::new(Hub::open(None).unwrap());
     let (canvas, actor) = duplex(1 << 16);
     let (read, write) = split(canvas);
     let connection = Mutex::new(Some(NeoPi::over(BufReader::new(read), write)));
     let viewport = hub.watch().1;
     let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
-    let assistant = Assistant::with(hub.clone(), connect);
+    let assistant = Assistant::with(hub.clone(), voice(&hub), connect);
     let (read, output) = split(actor);
     (hub, assistant, Actor { input: BufReader::new(read).lines(), output }, viewport)
 }
@@ -195,6 +200,47 @@ async fn stopping_aborts_the_answer_and_takes_back_the_draft() {
 }
 
 #[tokio::test]
+async fn stopping_does_not_wait_for_an_assistant_that_reads_nothing() {
+    let ear = Arc::new(Ear::default());
+    let (_hub, assistant, mut actor, _viewport) = start_with(|hub| {
+        let voice = Voice::start(hub.clone(), ["sh", "-c", "echo READY; cat > /dev/null"].map(String::from).into());
+        voice.stand_by(&ear);
+        Some(Arc::new(voice))
+    });
+    actor.greet().await;
+    // More than the connection holds, and nobody reads it.
+    assistant.say(say(&"long ".repeat(40_000)));
+    assistant.stop(Some(ear.clone()));
+    let answered = async { while ear.next().await != (Sound::Answer { goes_on: false }) {} };
+    tokio::time::timeout(Duration::from_secs(2), answered).await.expect("the stop waits");
+    assert!(actor.receive().await["message"].as_str().unwrap().len() > 100_000);
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+}
+
+#[tokio::test]
+async fn an_assistant_that_cannot_be_written_to_is_lost_at_once() {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let mut viewport = hub.watch().1;
+    let ((output, mut says), (input, hears)) = (duplex(1 << 16), duplex(1 << 16));
+    let connection = Mutex::new(Some(NeoPi::over(BufReader::new(output), input)));
+    let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
+    let assistant = Assistant::with(hub, None, connect);
+    let mut hears = BufReader::new(hears).lines();
+    says.write_all(b"{\"type\":\"ready\"}\n").await.unwrap();
+    for id in ["tools", "events"] {
+        hears.next_line().await.unwrap();
+        says.write_all(format!("{{\"type\":\"response\",\"id\":\"{id}\",\"success\":true}}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    // It still could say something, but nothing reaches it any more.
+    drop(hears);
+    assistant.say(say("hello"));
+    assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("stopped"));
+}
+
+#[tokio::test]
 async fn stopping_while_it_speaks_ends_the_caption() {
     let (_hub, assistant, mut actor, mut viewport) = start();
     actor.greet().await;
@@ -202,7 +248,7 @@ async fn stopping_while_it_speaks_ends_the_caption() {
     let prompt = actor.receive().await;
     actor.update(0, json!({"type": "text_delta", "delta": "Once upon"})).await;
     assert_eq!(see(&mut viewport, "say").await["done"], false);
-    assistant.stop();
+    assistant.stop(None);
     let said = see(&mut viewport, "say").await;
     assert_eq!((&said["text"], &said["done"]), (&json!("Once upon"), &json!(true)));
     assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
@@ -382,7 +428,7 @@ async fn news_that_was_withdrawn_with_a_stop_is_told_again() {
     hub.edit(&[json!({"kind": "note", "id": "a", "text": "mine"})]).unwrap();
     assistant.say(say("look at this"));
     assert!(actor.receive().await["message"].as_str().unwrap().contains("mine"));
-    assistant.stop();
+    assistant.stop(None);
     assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
     assistant.say(say("now"));
     assert!(actor.receive().await["message"].as_str().unwrap().contains("mine"));
@@ -418,6 +464,111 @@ async fn a_failure_is_shown_and_a_lost_assistant_is_missed_only_when_needed() {
     assert_eq!(see(&mut viewport, "problem").await["text"], "The assistant could not start: it is gone");
     let unsaid = see(&mut viewport, "unsaid").await;
     assert_eq!((&unsaid["text"], &unsaid["view"]), (&json!("are you there"), &json!([])));
+}
+
+/// The sentences a viewport hears, until the voice is told to be quiet.
+async fn hear(ear: &Ear) -> Vec<String> {
+    let mut sentences = vec![];
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), ear.next()).await.expect("nothing was heard") {
+            Sound::Begins(sentence) => sentences.push(sentence.text),
+            Sound::Hush => return sentences,
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn sentences_are_said_as_soon_as_they_are_written_until_the_person_speaks() {
+    let ear = Arc::new(Ear::default());
+    let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
+    let (_hub, assistant, mut actor, mut viewport) = start_with(|hub| {
+        let voice = Voice::start(hub.clone(), ["sh", "-c", silent].map(String::from).into());
+        voice.stand_by(&ear);
+        Some(Arc::new(voice))
+    });
+    let heard = json!({"type": "message_start", "message": {"role": "user"}});
+    let sentence = async || loop {
+        match tokio::time::timeout(Duration::from_secs(10), ear.next()).await.expect("nothing was heard") {
+            Sound::Begins(sentence) => return sentence.text,
+            other => assert_ne!(other, Sound::Hush),
+        }
+    };
+    actor.greet().await;
+    assistant.say(say("hello"));
+    assert!(hear(&ear).await.is_empty());
+    let prompt = actor.receive().await;
+    actor.send(heard.clone()).await;
+    actor.update(0, json!({"type": "text_delta", "delta": "Here it is. And th"})).await;
+    assert_eq!(sentence().await, "Here it is.");
+
+    assistant.say(say("no wait"));
+    assert!(hear(&ear).await.is_empty());
+    let second = actor.receive().await;
+    // What still belongs to the old answer is shown, but not said over the person's words.
+    actor.update(0, json!({"type": "text_delta", "delta": "is too. "})).await;
+    actor.update(0, json!({"type": "text_end", "content": "Here it is. And this too. "})).await;
+    actor.update(1, json!({"type": "text_end", "content": "One more thing."})).await;
+    let shown = loop {
+        let shown = see(&mut viewport, "say").await;
+        if shown["text"] == "One more thing." {
+            break shown;
+        }
+    };
+    assert_eq!(shown["aloud"], false);
+    // From here on it has heard them, although both prompts are answered only at the end.
+    actor.send(heard).await;
+    actor.update(2, json!({"type": "text_delta", "delta": "All right"})).await;
+    actor.update(2, json!({"type": "text_end", "content": "All right"})).await;
+    assert_eq!(sentence().await, "All right");
+    actor.update(3, json!({"type": "text_delta", "delta": "Now"})).await;
+    while see(&mut viewport, "say").await["text"] != "Now" {}
+
+    assistant.stop(None);
+    assert!(hear(&ear).await.is_empty());
+    actor.update(3, json!({"type": "text_delta", "delta": " more. And more. "})).await;
+    actor.finish(&prompt).await;
+    actor.finish(&second).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    assistant.stop(None);
+    assert!(hear(&ear).await.is_empty());
+}
+
+#[tokio::test]
+async fn words_that_were_dropped_do_not_silence_the_next_answer() {
+    let ear = Arc::new(Ear::default());
+    let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
+    let (_hub, assistant, mut actor, mut viewport) = start_with(|hub| {
+        let voice = Voice::start(hub.clone(), ["sh", "-c", silent].map(String::from).into());
+        voice.stand_by(&ear);
+        Some(Arc::new(voice))
+    });
+    let heard = json!({"type": "message_start", "message": {"role": "user"}});
+    actor.greet().await;
+    assistant.say_from(say("first"), Some(ear.clone()));
+    // The voice falls silent before the viewport is told so.
+    assert!(hear(&ear).await.is_empty());
+    assert_eq!(ear.next().await, Sound::Answer { goes_on: false });
+    let first = actor.receive().await;
+    actor.send(heard.clone()).await;
+    actor.update(0, json!({"type": "text_delta", "delta": "One. And"})).await;
+    while see(&mut viewport, "say").await["text"] != "One. And" {}
+    // The second one is still waiting when everything is stopped.
+    assistant.say(say("second"));
+    let second = actor.receive().await;
+    assistant.stop(None);
+    assistant.say(say("third"));
+    actor.finish(&first).await;
+    actor.finish(&second).await;
+    actor.send(heard).await;
+    actor.update(1, json!({"type": "text_end", "content": "Three."})).await;
+    let shown = loop {
+        let shown = see(&mut viewport, "say").await;
+        if shown["text"] == "Three." {
+            break shown;
+        }
+    };
+    assert_eq!(shown["aloud"], true);
 }
 
 #[test]

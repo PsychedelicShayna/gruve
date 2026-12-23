@@ -54,6 +54,8 @@ struct State {
     untold: Vec<String>,
     /// What the assistant is doing.
     mood: &'static str,
+    /// What it said last, as the viewports were told.
+    said: Option<Arc<str>>,
 }
 
 /// What drags one thing, from the moment a pointer takes it until it is released. It is over early if someone undoes the
@@ -203,6 +205,17 @@ impl Hub {
     pub fn watch(&self) -> (Vec<Arc<str>>, broadcast::Receiver<Arc<str>>) {
         let state = self.state();
         (vec![state.message(), mood_message(state.mood)], self.viewports.subscribe())
+    }
+
+    /// Sends what the assistant says, and keeps it for viewports that come while it is still being heard.
+    pub fn say(&self, message: Value) {
+        let message: Arc<str> = message.to_string().into();
+        self.state().said = Some(message.clone());
+        let _ = self.viewports.send(message);
+    }
+
+    pub fn said(&self) -> Option<Arc<str>> {
+        self.state().said.clone()
     }
 
     /// Sends something that is not part of the canvas to every viewport.
@@ -492,6 +505,11 @@ fn lock(path: &Path) -> anyhow::Result<File> {
     // Its content is left alone, in case someone has a file of that name.
     let file = File::options().create(true).truncate(false).write(true).open(&beside);
     let file = file.with_context(|| format!("cannot write {}", beside.display()))?;
+    // A process that is just being started holds the lock with us for a moment, and one that is ending still has it.
+    let mut tries = 0..20;
+    while matches!(file.try_lock(), Err(TryLockError::WouldBlock)) && tries.next().is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     file.try_lock().map_err(|error| match error {
         TryLockError::WouldBlock => {
             anyhow!("{} is open in another canvas; use --file for a different one, or --no-file", path.display())

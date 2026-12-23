@@ -2,6 +2,7 @@
 import { color, css, setTheme } from './palette.js';
 import { View } from './painter.js';
 import { talk } from './talk.js';
+import { voice } from './voice.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -21,9 +22,12 @@ setTheme(localStorage.getItem('theme') || (prefersLight.matches ? 'light' : 'dar
 let socket, retry = 400;
 function connect() {
   socket = new WebSocket(`ws://${location.host}/live`);
+  socket.binaryType = 'arraybuffer';
   socket.onopen = () => { retry = 400; notice(''); };
   socket.onmessage = ({ data }) => {
+    if (data instanceof ArrayBuffer) return voice.play(data);
     const message = JSON.parse(data);
+    if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'stage') update(message);
     if (message.type === 'problem') notice(message.text, 7000);
     if (message.type === 'do') DO[message.what]?.();
@@ -39,6 +43,7 @@ function connect() {
     talk.hear(message);
   };
   socket.onclose = () => {
+    voice.lost();
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
@@ -51,6 +56,8 @@ const DO = {
   'no-numbers': () => { numbersKept = false; look(); },
   fit: () => { shown.forEach(id => views.get(id).fit()); wake(); },
   light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
+  aloud: () => { voice.turn(true); notice('Voice on', 1500); },
+  silent: () => { voice.turn(false); notice('Voice off', 1500); },
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
 };
 
@@ -206,6 +213,7 @@ function point({ view, key }) {
   returned = null;
   if (!key) views.forEach(v => v.pointed.clear());
   else if (!view.pointed.delete(key)) view.pointed.add(key);
+  talk.linger();
   wake();
 }
 
@@ -229,6 +237,8 @@ function look() {
   numbersAim = numbersKept || talk.typing ? 1 : 0;
   wake();
 }
+
+voice.start({ began: () => talk.wake(), hushed: () => talk.hushed(), blocked: () => notice('Press any key to hear the voice.', 7000) });
 
 /** Other words, or the same ones said anew, are about what is in view now, and not about what was pointed at then. */
 function edited() {

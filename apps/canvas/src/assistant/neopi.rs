@@ -3,13 +3,15 @@
 //! The protocol is described in NeoPi's `docs/rpc.md`. OMP speaks the same one and is the fallback.
 
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::process::Stdio;
 
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, Command};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 /// Programs to look for, best first.
 const PROGRAMS: &[&str] = &["npi-nightly", "npi", "neopi", "omp"];
@@ -86,6 +88,8 @@ pub enum Event {
         tool: String,
         arguments: Value,
     },
+    /// Words of the person have reached the assistant. If it was busy, that takes until its next message.
+    Heard,
     /// The assistant finished with a prompt.
     Answered {
         problem: Option<String>,
@@ -94,7 +98,10 @@ pub enum Event {
 
 pub struct NeoPi {
     output: Lines<Pin<Box<dyn AsyncBufRead + Send>>>,
-    input: Pin<Box<dyn AsyncWrite + Send>>,
+    input: mpsc::UnboundedSender<String>,
+    /// Writes what is put in there. It ends when this is dropped, even if nobody reads any more, and by itself only when
+    /// it can write no more.
+    writer: JoinSet<()>,
     prompts: u64,
     /// The prompts that are not answered yet.
     open: Vec<String>,
@@ -112,7 +119,17 @@ impl NeoPi {
 
     pub fn over(output: impl AsyncBufRead + Send + 'static, input: impl AsyncWrite + Send + 'static) -> Self {
         let output: Pin<Box<dyn AsyncBufRead + Send>> = Box::pin(output);
-        Self { output: output.lines(), input: Box::pin(input), prompts: 0, open: vec![], _child: None }
+        let (lines, mut waiting) = mpsc::unbounded_channel::<String>();
+        let mut writer = JoinSet::new();
+        writer.spawn(async move {
+            let mut input = pin!(input);
+            while let Some(line) = waiting.recv().await {
+                if input.write_all(line.as_bytes()).await.is_err() || input.flush().await.is_err() {
+                    return;
+                }
+            }
+        });
+        Self { output: output.lines(), input: lines, writer, prompts: 0, open: vec![], _child: None }
     }
 
     /// Waits until the assistant is ready, then hands it the tools.
@@ -126,13 +143,13 @@ impl NeoPi {
             })
             .collect();
         self.request(json!({"id": "tools", "type": "set_host_tools", "tools": tools})).await?;
-        let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_update"], "messageUpdates": "delta"});
+        let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_start", "message_update"], "messageUpdates": "delta"});
         self.request(events).await
     }
 
     /// Sends a command and waits for its response. Only for the time before the first prompt.
     async fn request(&mut self, command: Value) -> anyhow::Result<()> {
-        self.write(&command).await?;
+        self.write(&command)?;
         loop {
             let frame = self.read().await?;
             if frame["type"] == "response" && frame["id"] == command["id"] {
@@ -144,24 +161,24 @@ impl NeoPi {
         }
     }
 
-    pub async fn prompt(&mut self, message: String) -> anyhow::Result<()> {
+    pub fn prompt(&mut self, message: String) -> anyhow::Result<()> {
         self.prompts += 1;
         // If the assistant is busy, the words reach it at the next opportunity instead of after everything else.
         let id = format!("prompt-{}", self.prompts);
         self.open.push(id.clone());
-        self.write(&json!({"id": id, "type": "prompt", "message": message, "streamingBehavior": "steer"})).await
+        self.write(&json!({"id": id, "type": "prompt", "message": message, "streamingBehavior": "steer"}))
     }
 
     /// Ends the answer, together with words that still wait for their turn. A plain `abort` would go on with those.
-    pub async fn stop(&mut self) -> anyhow::Result<()> {
-        self.write(&json!({"type": "abort_and_restore_queue"})).await
+    pub fn stop(&mut self) -> anyhow::Result<()> {
+        self.write(&json!({"type": "abort_and_restore_queue"}))
     }
 
-    pub async fn answer(&mut self, call: String, result: Result<String, String>) -> anyhow::Result<()> {
+    pub fn answer(&mut self, call: String, result: Result<String, String>) -> anyhow::Result<()> {
         let is_error = result.is_err();
         let text = result.unwrap_or_else(|error| error);
         let content = json!({"content": [{"type": "text", "text": text}]});
-        self.write(&json!({"type": "host_tool_result", "id": call, "result": content, "isError": is_error})).await
+        self.write(&json!({"type": "host_tool_result", "id": call, "result": content, "isError": is_error}))
     }
 
     /// The next thing the assistant does, or `None` once it is gone.
@@ -183,7 +200,12 @@ impl NeoPi {
 
     async fn read(&mut self) -> anyhow::Result<Value> {
         loop {
-            let line = self.output.next_line().await?.ok_or_else(|| anyhow!("it ended"))?;
+            let line = tokio::select! {
+                biased;
+                line = self.output.next_line() => line?.ok_or_else(|| anyhow!("it ended"))?,
+                // Without this, words would be waiting for an answer that never comes.
+                Some(_) = self.writer.join_next() => bail!("it takes no more input"),
+            };
             // Anything that is not JSON is stray output of some library.
             if let Ok(frame) = serde_json::from_str(&line) {
                 return Ok(frame);
@@ -191,9 +213,9 @@ impl NeoPi {
         }
     }
 
-    async fn write(&mut self, command: &Value) -> anyhow::Result<()> {
-        self.input.write_all(format!("{command}\n").as_bytes()).await?;
-        Ok(self.input.flush().await?)
+    /// Never waits, because an assistant that is slow to read must not keep the person from stopping it.
+    fn write(&self, command: &Value) -> anyhow::Result<()> {
+        self.input.send(format!("{command}\n")).map_err(|_| anyhow!("it takes no more input"))
     }
 }
 
@@ -212,6 +234,7 @@ fn outcome(frame: &Value) -> Option<Option<String>> {
 fn understand(frame: &Value) -> Option<Event> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     match frame["type"].as_str()? {
+        "message_start" => (frame["message"]["role"] == "user").then_some(Event::Heard),
         "message_update" => {
             let update = &frame["assistantMessageEvent"];
             let block = format!("{}:{}", text(&frame["messageId"]), update["contentIndex"]);

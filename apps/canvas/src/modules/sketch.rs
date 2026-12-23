@@ -529,7 +529,7 @@ impl Hand {
         let first = self.near(stroke.points[0], 1.0);
         let mut points = vec![first];
         let mut at = stroke.points[0];
-        for piece in stroke.points[1..].chunks_exact(3) {
+        for piece in stroke.points[1..].as_chunks::<3>().0 {
             let length = (piece[2][0] - at[0]).hypot(piece[2][1] - at[1]);
             let (loose, tight) = ((length * 0.018).clamp(0.3, 3.2), (length * 0.012).clamp(0.2, 1.6));
             points.extend([self.near(piece[0], loose), self.near(piece[1], loose), self.near(piece[2], tight)]);
@@ -561,7 +561,7 @@ impl Hand {
             let mut crossings: Vec<f32> =
                 crossing.map(|[a, b]| a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0])).collect();
             crossings.sort_by(f32::total_cmp);
-            for pair in crossings.chunks_exact(2) {
+            for pair in crossings.as_chunks::<2>().0 {
                 let inset = 2.0f32.min((pair[1] - pair[0]) / 3.0);
                 let (left, right) = (pair[0] + inset, pair[1] - inset);
                 let joins = |(_, last, at): &&mut (Vec<_>, [f32; 2], usize)| {
