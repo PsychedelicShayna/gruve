@@ -206,6 +206,19 @@ fn the_underline_waits_when_a_text_grows_during_its_reveal() {
     }
 }
 
+/// Known letters never stand on unknown ones.
+#[track_caller]
+fn check_overlap(player: &Player) {
+    let glyphs = player.frame().glyphs;
+    for unknown in glyphs.iter().filter(|glyph| is_unknown(glyph)) {
+        let is_free = |known: &&Glyph| {
+            known.row != unknown.row || (known.column - unknown.column).abs() > 0.99
+        };
+        let mut known = glyphs.iter().filter(|glyph| !is_unknown(glyph));
+        assert!(known.all(|known| is_free(&known)), "at {}", player.now);
+    }
+}
+
 /// The beginning goes, so the last words fade out far away, or glide, while new ones are unknown.
 #[test]
 fn unknown_letters_wait_until_the_words_before_them_have_moved() {
@@ -222,13 +235,7 @@ fn unknown_letters_wait_until_the_words_before_them_have_moved() {
         while player.now < 3500 {
             player.advance(FRAME_MS);
             check_underline(&player);
-
-            let glyphs = player.frame().glyphs;
-            for unknown in glyphs.iter().filter(|glyph| is_unknown(glyph)) {
-                let is_free = |known: &&Glyph| (known.column - unknown.column).abs() > 0.99;
-                let mut known = glyphs.iter().filter(|glyph| !is_unknown(glyph));
-                assert!(known.all(|known| is_free(&known)), "at {}", player.now);
-            }
+            check_overlap(&player);
         }
         assert_eq!(text_of(&player.frame()), "call Sam tomorrow");
     }

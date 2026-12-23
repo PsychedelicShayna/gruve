@@ -1,5 +1,7 @@
 //! The picture of one moment.
 
+use std::ops::Range;
+
 use crate::{
     line::{
         APPEARING_MS, Arrival, LEAVING_MS, Letter, Line, Piece, SETTLED_MS, UNDERLINE_FADES_MS,
@@ -82,8 +84,6 @@ struct Drawing<'line> {
     now: u64,
     top: f32,
     opacity: f32,
-    /// Before this cell, known letters are still moving.
-    moves_until: f32,
     glyphs: Vec<Glyph>,
 }
 
@@ -108,13 +108,20 @@ impl Drawing<'_> {
     }
 
     /// Draws unknown letters from one cell up to another. The last one appears gradually.
-    fn put_unknown(&mut self, unknown: Unknown, first: usize, cells: (f32, f32), opacity: f32) {
+    fn put_unknown(
+        &mut self,
+        unknown: Unknown,
+        first: usize,
+        cells: (f32, f32),
+        room: &Range<f32>,
+        opacity: f32,
+    ) {
         let (begin, end) = cells;
         let count = (end - begin).max(0.0).ceil() as usize;
 
         for index in 0..count {
             let cell = begin + index as f32;
-            if cell < self.moves_until {
+            if !room.contains(&cell) {
                 continue;
             }
             let ink = Ink {
@@ -157,9 +164,14 @@ impl Drawing<'_> {
     fn put_piece(&mut self, piece: &Piece, begin: f32, seed: u64) {
         let unknown = Unknown::new(seed, piece.seg, self.now);
         let (begin, end) = piece.unknown_cells(begin, self.now);
+        let room = if piece.has_unknown_letters(self.now) {
+            self.line.room_for_unknown(piece, self.now)
+        } else {
+            0.0..f32::MAX
+        };
 
         if piece.letters.is_empty() {
-            self.put_unknown(unknown, 0, (begin, end), piece.unfaded(self.now));
+            self.put_unknown(unknown, 0, (begin, end), &room, piece.unfaded(self.now));
             return;
         }
 
@@ -184,7 +196,7 @@ impl Drawing<'_> {
                     color: GREY,
                     opacity: (end - cell_of(letter)).clamp(0.0, 1.0) * visible,
                 };
-                if cell_at(place, columns) >= self.moves_until {
+                if room.contains(&cell_at(place, columns)) {
                     self.put(unknown.letter(index), place, ink, 0.0);
                 }
             }
@@ -199,12 +211,13 @@ impl Drawing<'_> {
         }
 
         // Before its turn, a piece with a text still looks as if it had none.
-        let first = if is_revealing {
-            piece.letters.len()
+        let (first, begin) = if is_revealing {
+            // What comes after the words is a new word.
+            (piece.letters.len() + 1, free + 1.0)
         } else {
-            first_unknown
+            (first_unknown, free)
         };
-        self.put_unknown(unknown, first, (free, end), 1.0);
+        self.put_unknown(unknown, first, (begin, end), &room, 1.0);
     }
 
     fn put_leaving(&mut self) {
@@ -287,7 +300,6 @@ pub fn frame(view: &View, now_ms: u64, seed: u64) -> Frame {
         now: now_ms,
         top: view.line.top.at(now_ms),
         opacity: view.text_opacity.at(now_ms),
-        moves_until: view.line.moves_until(now_ms),
         glyphs: Vec::new(),
     };
 

@@ -4,6 +4,8 @@
 //! each letter gets a place and a moment at which it settles. Whenever a text changes, letters
 //! that survive glide to their new places, and only the others are exchanged.
 
+use std::ops::Range;
+
 use gruve_events::SegId;
 
 use crate::{
@@ -162,6 +164,8 @@ impl Letter {
 /// A letter that is no longer part of the text.
 #[derive(Clone, Copy, Debug)]
 pub struct Leaving {
+    /// The piece it was in.
+    seg: SegId,
     pub letter: char,
     pub place: Place,
     pub since: u64,
@@ -447,24 +451,38 @@ impl Line {
         })
     }
 
-    /// The end of the last cell in which a known letter is moving or fading. Before it, unknown
-    /// letters wait.
-    pub fn moves_until(&self, now: u64) -> f32 {
-        let moved = self
-            .pieces
-            .iter()
-            .flat_map(|piece| &piece.letters)
-            .filter_map(|letter| letter.in_the_way(now));
-        let removed = self
-            .leaving
-            .iter()
-            .filter(|gone| now < gone.since + LEAVING_MS)
-            .map(|gone| gone.place);
+    /// The cells in which unknown letters of a piece can be seen now. While letters before them
+    /// are still on their way, they wait. They never cover the words after them.
+    pub fn room_for_unknown(&self, piece: &Piece, now: u64) -> Range<f32> {
+        let cell = |place: Place| cell_at(place, self.columns);
+        let is_before = |seg: SegId| seg <= piece.seg;
+        let removed = |before: bool| {
+            let leaving = self.leaving.iter();
+            leaving
+                .filter(move |gone| is_before(gone.seg) == before)
+                .filter(move |gone| now < gone.since + LEAVING_MS)
+                .map(|gone| gone.place)
+        };
+        let letters = |before: bool| {
+            let pieces = self.pieces.iter();
+            pieces
+                .filter(move |other| is_before(other.seg) == before)
+                .flat_map(|other| &other.letters)
+        };
 
-        moved
-            .chain(removed)
-            .map(|place| cell_at(place, self.columns) + 1.0)
-            .fold(0.0, f32::max)
+        let from = letters(true)
+            .filter_map(|letter| letter.in_the_way(now))
+            .chain(removed(true))
+            .map(|place| cell(place) + 1.0)
+            .fold(0.0, f32::max);
+        let to = letters(false)
+            .filter(|letter| letter.letter != ' ' && letter.is_known(now))
+            .map(|letter| letter.standing(now).0)
+            .chain(removed(false))
+            .map(cell)
+            .fold(f32::MAX, f32::min);
+
+        from..to
     }
 
     /// Forgets the oldest pieces.
@@ -518,7 +536,7 @@ impl Line {
     fn into_leaving(mut self, now: u64) -> Vec<Leaving> {
         let top = self.top.target() as usize;
         for piece in std::mem::take(&mut self.pieces) {
-            self.let_go(piece.letters, now);
+            self.let_go(piece.seg, piece.letters, now);
         }
 
         self.leaving
@@ -604,7 +622,8 @@ impl Line {
         piece.fades_at = Some(piece.fades_at.map_or(now, |planned| planned.min(now)));
 
         let gone = std::mem::take(&mut piece.letters);
-        self.let_go(gone, now);
+        let seg = piece.seg;
+        self.let_go(seg, gone, now);
     }
 
     /// Short sounds before this piece fade away, because no text is coming for them. A longer
@@ -649,13 +668,14 @@ impl Line {
         self.arrange(now);
     }
 
-    fn let_go(&mut self, letters: impl IntoIterator<Item = Letter>, now: u64) {
+    fn let_go(&mut self, seg: SegId, letters: impl IntoIterator<Item = Letter>, now: u64) {
         self.leaving.retain(|gone| now < gone.since + LEAVING_MS);
 
         let gone = letters
             .into_iter()
             .filter(|letter| letter.letter != ' ' && letter.is_known(now))
             .map(|letter| Leaving {
+                seg,
                 letter: letter.letter,
                 place: letter.standing(now).0,
                 since: now,
@@ -772,7 +792,8 @@ impl Line {
             .filter(|(_, survived)| !survived)
             .map(|(letter, _)| letter)
             .collect();
-        self.let_go(gone, now);
+        let seg = self.pieces[index].seg;
+        self.let_go(seg, gone, now);
         self.settled_at = self.settled_at.max(now + LEAVING_MS + APPEARING_MS);
     }
 
