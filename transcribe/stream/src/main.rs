@@ -5,6 +5,7 @@ use clap::{Parser, ValueEnum};
 use gruve_dictation::{DictationEvent, SegId, SegmentState};
 use gruve_live::{Provider, Rejected};
 use std::{
+    cell::Cell,
     fs::File,
     io::{self, Write},
     os::unix::fs::FileExt,
@@ -106,10 +107,10 @@ async fn pump(file: &File, span: &Span, mut pipe: tokio::io::DuplexStream) -> Re
     Ok(())
 }
 
-fn backoff(attempt: usize, err: &anyhow::Error) -> Option<Duration> {
+fn backoff(attempt: usize, waited_for_limit: &mut bool, err: &anyhow::Error) -> Option<Duration> {
     if let Some(r) = err.downcast_ref::<Rejected>() {
         if r.rate_limited {
-            return (attempt == 0).then_some(Duration::from_secs(60));
+            return (!std::mem::replace(waited_for_limit, true)).then_some(Duration::from_secs(60));
         }
         if matches!(r.code, Some(400..=407 | 409..=499 | 1008)) {
             return None;
@@ -129,6 +130,7 @@ async fn transcribe(
     draft: &watch::Sender<String>,
 ) -> Result<String> {
     let mut attempt = 0;
+    let mut waited_for_limit = false;
     loop {
         let (writer, reader) = duplex(32000);
         let stream = provider.transcribe(key, reader, |text| {
@@ -138,7 +140,7 @@ async fn transcribe(
             Ok((text, ())) => return Ok(text),
             Err(err) => {
                 draft.send_replace(String::new());
-                let Some(delay) = backoff(attempt, &err) else {
+                let Some(delay) = backoff(attempt, &mut waited_for_limit, &err) else {
                     return Err(err);
                 };
                 attempt += 1;
@@ -169,8 +171,25 @@ fn event(span: &Span, id: SegId, text: String, done: bool) -> DictationEvent {
     }
 }
 
+// A pipe cannot see the producer's exit status. Leave the unconfirmed
+// range pending on cancellation or failure so Done never submits partial text.
+fn finish(outstanding: &Cell<(SegId, u64)>, file: &File, success: bool) -> Result<()> {
+    if !success {
+        let (id, from) = outstanding.get();
+        emit(DictationEvent::Segment {
+            id,
+            from,
+            to: file.metadata()?.len() / 2,
+            state: SegmentState::Pending,
+            text: String::new(),
+        })?;
+    }
+    emit(DictationEvent::Done)
+}
+
 async fn recognize(
-    file: File,
+    file: &File,
+    outstanding: &Cell<(SegId, u64)>,
     mut spans: mpsc::UnboundedReceiver<Span>,
     provider: Provider,
     key: &str,
@@ -179,8 +198,9 @@ async fn recognize(
     let mut pieces = Vec::new();
     while let Some(span) = spans.recv().await {
         let id = SegId(pieces.len() as u64 + 1);
+        outstanding.set((id, span.from));
         let (draft, mut previews) = watch::channel(String::new());
-        let request = transcribe(&file, &span, provider, key, &draft);
+        let request = transcribe(file, &span, provider, key, &draft);
         tokio::pin!(request);
         let mut end = span.end.clone();
         let closed = async { while end.changed().await.is_ok() {} };
@@ -203,6 +223,7 @@ async fn recognize(
             emit(event(&span, id, text, result.is_ok()))?;
         }
         pieces.push(result?);
+        outstanding.set((SegId(id.0 + 1), *span.end.borrow()));
     }
     Ok(pieces
         .into_iter()
@@ -224,7 +245,8 @@ async fn main() -> Result<()> {
     let capture = Capture::new(file.try_clone()?, tx);
     // Keep capture off the output thread. A slow reader must not stall the recorder.
     let mut recording = tokio::spawn(async move { capture.record(args.wav.as_deref()).await });
-    let request = recognize(file, rx, provider, &key, args.events);
+    let outstanding = Cell::new((SegId(1), 0));
+    let request = recognize(&file, &outstanding, rx, provider, &key, args.events);
     tokio::pin!(request);
     let (stopped, text) = tokio::select! {
         done=&mut recording=>{
@@ -232,6 +254,7 @@ async fn main() -> Result<()> {
             let text=tokio::select! {
                 text=&mut request=>text,
                 _=tokio::signal::ctrl_c()=>{
+                    if args.events {finish(&outstanding,&file,false)?;}
                     eprintln!("Transcription cancelled. Recording retained.");
                     std::process::exit(130);
                 }
@@ -246,7 +269,7 @@ async fn main() -> Result<()> {
         }
     };
     if args.events {
-        emit(DictationEvent::Done)?;
+        finish(&outstanding, &file, stopped.is_ok() && text.is_ok())?;
     }
     let stopped = stopped?;
     let text = text?;
@@ -331,9 +354,15 @@ mod tests {
                 rate_limited: code == 429,
             })
         };
-        assert_eq!(backoff(0, &error(429)), Some(Duration::from_secs(60)));
-        assert!(backoff(0, &error(401)).is_none());
-        assert!(backoff(4, &error(408)).is_some());
-        assert!(backoff(7, &error(408)).is_none());
+        let mut waited = false;
+        assert!(backoff(0, &mut waited, &anyhow::anyhow!("dropped")).is_some());
+        assert_eq!(
+            backoff(1, &mut waited, &error(429)),
+            Some(Duration::from_secs(60))
+        );
+        assert!(backoff(2, &mut waited, &error(429)).is_none());
+        assert!(backoff(0, &mut waited, &error(401)).is_none());
+        assert!(backoff(4, &mut waited, &error(408)).is_some());
+        assert!(backoff(7, &mut waited, &error(408)).is_none());
     }
 }
