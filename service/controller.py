@@ -10,8 +10,11 @@ import uuid
 from dataclasses import dataclass
 from .engine_specs import engine_spec
 from .pipeline import Home, deliver
+from ..core.control import peer
 from ..core.engines import engine_names
+from ..core.files import save
 from ..core.process import processor_time, recorders, run
+from ..hear.stuck import Watch
 
 
 # Long enough for xAI Capture.stop to SIGINT and finalize the WAV (it waits
@@ -20,12 +23,6 @@ ENGINE_ERROR_STOP_TIMEOUT = 10
 # For a listener whose recorder can't be seen: it sends a cut-off phrase only as its last
 # act and then closes the connection, about 0.1 s later.
 LIVE_ACTION_WAIT = 1
-# After Stop, the listener works through everything it recorded. Measured with a backlog of about
-# 50 s on a shared core, a healthy one was silent for up to 34 s between phrases but never
-# went half a second without using the processor, also while loading its model. It took up
-# to about three times the backlog.
-LISTENER_STALL = 15
-LISTENER_LIMIT = 600
 
 
 class SpeechMissing(RuntimeError):
@@ -115,11 +112,7 @@ class Controller:
             queue.put_nowait(data)
 
     def persist(self, name):
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.state_path.with_suffix('.tmp')
-        temp.write_text(json.dumps({'engine': name}))
-        temp.chmod(0o600)
-        temp.replace(self.state_path)
+        save(self.state_path, json.dumps({'engine': name}))
 
     def spec(self, name=None):
         return engine_spec(name or self.state['engine'], self.config['engines'])
@@ -426,8 +419,7 @@ class Controller:
     async def _wait_listener(self, proc, session):
         """Wait while the listener works through its backlog; says why if it has to be ended."""
         now = asyncio.get_running_loop().time
-        started = changed = now()
-        seen = None
+        watch = Watch()
         while True:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(proc.wait(), .25)
@@ -435,13 +427,8 @@ class Controller:
             if self.state['state'] != 'transcribing' and (not session.recorders or session.recorder_lost()):
                 await self.publish(state='transcribing')
             # Phrases can be far apart. Any line counts, so it could report progress itself.
-            progress = processor_time(proc.pid), session.lines
-            if progress != seen:
-                seen, changed = progress, now()
-            if now() - changed >= LISTENER_STALL:
-                return f'made no progress for {LISTENER_STALL} s after Stop'
-            if now() - started >= LISTENER_LIMIT:
-                return f'was still not finished {LISTENER_LIMIT} s after Stop'
+            if reason := watch.stuck((processor_time(proc.pid), session.lines)):
+                return reason
             if self.shutdown_deadline is not None and now() >= self.shutdown_deadline:
                 return 'was still not finished at shutdown'
 
@@ -737,10 +724,7 @@ class Controller:
 
     async def speech(self, reader, writer):
         # Only the launched engine can write speech. Linux peer credentials prevent stray clients.
-        import socket
-        import struct
-        peer = writer.get_extra_info('socket')
-        pid, uid, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        pid, uid = peer(writer.get_extra_info('socket'))
         # create_subprocess_exec may still be completing when its child connects.
         for _ in range(100):
             if self.proc:
@@ -805,14 +789,7 @@ class Controller:
 
     def keep_transcript(self, text):
         # Last raw transcript survives any preset or input-method failure.
-        path = self.state_path.with_name('last-transcript.txt')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix('.tmp')
-        temp.unlink(missing_ok=True)
-        temp.touch(mode=0o600, exist_ok=False)
-        temp.write_text(text)
-        temp.chmod(0o600)
-        temp.replace(path)
+        save(self.state_path.with_name('last-transcript.txt'), text)
 
     async def accept(self, text, session=None):
         """Queue speech with the recording it belongs to, for _permit_action."""

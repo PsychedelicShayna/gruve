@@ -1,11 +1,12 @@
 """The settings file."""
-import os
 from pathlib import Path
 import tomllib
 
+from .paths import DICTATION, config_home
+
 
 def config_path() -> Path:
-    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'bnuuy-stt/config.toml'
+    return config_home() / DICTATION / 'config.toml'
 
 
 def load_config(path):

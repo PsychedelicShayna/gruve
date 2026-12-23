@@ -7,17 +7,17 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import socket
 import socketserver
-import struct
 import subprocess
 import sys
 import tempfile
 import warnings
 
-from .voice_card import choose_local_voice, validate_tweaks
+from .voice_card import choose_local_voice, rofi, validate_tweaks
 from ..cloud import xai
-from ...core.paths import python_path
+from ...core import control
+from ...core.files import save
+from ...core.paths import SPEECH, python_path, runtime_folder, state_home
 from ...core.process import installed
 
 PHONON = 'local:phonon-31m'
@@ -75,22 +75,9 @@ def roster(offline=True, preferred=None):
     return result
 
 
-def atomic(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value) + '\n')
-    temporary.chmod(0o600)
-    temporary.replace(path)
-
-
 def request(runtime, message):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-        stream.settimeout(75)
-        stream.connect(str(runtime / 'control.sock'))
-        stream.sendall(json.dumps(message).encode() + b'\n')
-        response = json.loads(stream.makefile('rb').readline())
-    if not response['ok']: raise RuntimeError(response['error'])
-    return response['result']
+    # The dispatcher does one thing at a time, and loading a local voice can take 70 seconds.
+    return control.request(runtime, message, connect=75, reply=75)
 
 
 class Controller:
@@ -174,7 +161,7 @@ class Controller:
             if choice.startswith('local:'):
                 self.ensure_local_voice(choice, tweaks)
                 self.tweaks[choice] = tweaks
-            atomic(self.args.state, {'choice': choice, 'tweaks': self.tweaks})
+            save(self.args.state, json.dumps({'choice': choice, 'tweaks': self.tweaks}) + '\n')
             self.choice = choice
             self.error = None
             return self.status()
@@ -211,19 +198,18 @@ def daemon(args):
     args.runtime.chmod(0o700)
     lock = (args.runtime / 'owner.lock').open('a')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    control = Controller(args)
+    controller = Controller(args)
     address = args.runtime / 'control.sock'
     address.unlink(missing_ok=True)
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             self.request.settimeout(5)
-            _, uid, _ = struct.unpack('3i', self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if uid != os.getuid(): return
+            if control.peer(self.request)[1] != os.getuid(): return
             try:
                 line = self.rfile.readline(65537)
                 if len(line) > 65536: raise ValueError('Control request too large')
-                result = {'ok': True, 'result': control.handle(json.loads(line))}
+                result = {'ok': True, 'result': controller.handle(json.loads(line))}
             except Exception as error:
                 result = {'ok': False, 'error': str(error)}
             try: self.wfile.write(json.dumps(result).encode() + b'\n')
@@ -242,9 +228,9 @@ def daemon(args):
             print('gruve speak READY', flush=True)
             while not stopping:
                 server.handle_request()
-                control.reap()
+                controller.reap()
     finally:
-        control.stop_worker()
+        controller.stop_worker()
         address.unlink(missing_ok=True)
         lock.close()
 
@@ -264,12 +250,9 @@ def select(args):
         error = 'Using cached/documented xAI voices: ' + str(exc)
     if error: print(error, file=sys.stderr)
     selected = next((i for i, voice in enumerate(voices) if voice['id'] == current), 0)
-    command = ['rofi', '-dmenu', '-i', '-no-sort', '-no-custom', '-format', 'i', '-p', 'Speak with', '-selected-row', str(selected)]
-    if error: command.extend(['-mesg', error])
-    result = subprocess.run(command, input='\n'.join(v['name'] for v in voices) + '\n', text=True, capture_output=True)
-    if result.returncode == 1: return
-    if result.returncode: raise RuntimeError(result.stderr.strip() or 'Rofi failed')
-    index = int(result.stdout.strip())
+    picked = rofi([v['name'] for v in voices], '-p', 'Speak with', '-selected-row', str(selected), *(['-mesg', error] if error else []))
+    if picked is None: return
+    index = int(picked)
     if not 0 <= index < len(voices): raise ValueError('Invalid picker selection')
     voice = voices[index]
     message = {'command': 'choose', 'choice': voice['id']}
@@ -316,8 +299,8 @@ def _run():
         play_xai((folder / 'text').read_text(), voice, folder / 'playing')
         return
     parser = argparse.ArgumentParser(prog='gruve speak', description=__doc__)
-    parser.add_argument('--runtime', type=Path, default=Path(os.environ.get('XDG_RUNTIME_DIR', f'/tmp/bnuuy-voice-{os.getuid()}')) / 'bnuuy-voice')
-    parser.add_argument('--state', type=Path, default=Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'bnuuy-voice/selection.json')
+    parser.add_argument('--runtime', type=Path, default=runtime_folder(SPEECH))
+    parser.add_argument('--state', type=Path, default=state_home() / SPEECH / 'selection.json')
     parser.add_argument('--refresh', action='store_true', help='Explicitly refresh the xAI voice roster (network)')
     parser.add_argument('command', choices=['daemon', 'select', 'choose', 'toggle', 'stop', 'status', 'voices'])
     parser.add_argument('choice', nargs='?')

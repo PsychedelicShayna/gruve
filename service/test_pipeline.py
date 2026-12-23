@@ -116,18 +116,6 @@ class PipelineTest(unittest.TestCase):
         self.home.active_input.unlink()
         self.assertEqual(self.home.resolve().input_method.name, 'ctrl-shift-v')
 
-    def test_cycle_wraps_through_input_methods_and_raw_preset(self):
-        self.assertEqual(self.home.input_names(), ['capture', 'ctrl-shift-v', 'ctrl-v', 'type'])
-        seen = []
-        for _ in range(4):
-            self.home.cycle('input')
-            seen.append(self.home.input_method())
-        self.assertEqual(seen, ['ctrl-shift-v', 'ctrl-v', 'type', 'capture'])
-        presets = [None, *self.home.preset_names()]
-        for expected in presets[1:] + presets[:1]:
-            self.home.cycle('preset')
-            self.assertEqual(self.home.preset(), expected)
-
 
 if __name__ == '__main__':
     unittest.main()

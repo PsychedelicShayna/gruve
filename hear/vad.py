@@ -2,10 +2,11 @@
 from functools import cache
 import hashlib
 import math
-import os
 from pathlib import Path
 import tempfile
 import wave
+
+from ..core.paths import DICTATION, data_home
 
 
 RATE = 16000
@@ -41,8 +42,7 @@ def load_session():
         import onnxruntime as ort
     except Exception:
         raise RuntimeError("Silero VAD requires working Python numpy and onnxruntime packages") from None
-    root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    model = root / "bnuuy-stt/silero-v6.2.onnx"
+    model = data_home() / DICTATION / "silero-v6.2.onnx"
     try:
         with model.open("rb") as source:
             if hashlib.file_digest(source, "sha256").hexdigest() != MODEL_SHA256:

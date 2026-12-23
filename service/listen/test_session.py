@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from . import routes, session
+from ...hear import stuck
 
 
 class CueTests(unittest.TestCase):
@@ -62,7 +63,7 @@ class StopTests(unittest.TestCase):
                 config = {'daemon': {'pid_file': f'{base}/listener.pid', 'route_pid_file': f'{base}/route.pid',
                                      'state_file': f'{base}/state.toml', 'socket': f'{base}/socket'}}
                 started = time.monotonic()
-                with patch.multiple(session, LISTENER_STALL=stall, LISTENER_LIMIT=limit):
+                with patch.multiple(stuck, STALL=stall, LIMIT=limit):
                     self.assertTrue(session.stop(config, sound=False))
                 took = time.monotonic() - started
                 reaper.join(5)

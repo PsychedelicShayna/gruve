@@ -8,7 +8,7 @@ import shutil
 import tempfile
 import uuid
 
-from ..core.paths import state_home
+from ..core.paths import DICTATION, state_home
 
 # Historical recording retention: persistent, disk-backed, never /tmp.
 # Quantity matters more than age: keep at least this many recordings even if
@@ -19,7 +19,7 @@ FAILED_KEEP_MIN = 3
 
 
 def recordings_dir() -> Path:
-    directory = state_home() / "bnuuy-stt/recordings"
+    directory = state_home() / DICTATION / "recordings"
     directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory.parent.chmod(0o700)
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -60,7 +60,7 @@ def prune_recordings() -> None:
 
 def retain_failed_audio(audio: Path) -> Path:
     """Keep at most three failed WAVs / 128 MiB, private to this application."""
-    directory = state_home() / "bnuuy-stt/failed-audio"
+    directory = state_home() / DICTATION / "failed-audio"
     directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory.parent.chmod(0o700)
     directory.mkdir(mode=0o700, exist_ok=True)

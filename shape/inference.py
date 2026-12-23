@@ -1,10 +1,9 @@
 """Filter authoring via the local, TLS-authenticated NeoProxy Responses API."""
 import http.client
 import json
-import os
-from pathlib import Path
 import ssl
 
+from ..core.paths import config_home
 from ..core.signin.keys import load_key
 
 
@@ -22,10 +21,9 @@ def _request(model: str, instructions: str, prompt: str, *, effort: str | None =
     if effort:
         body['reasoning'] = {'effort': effort}
     headers = {'Authorization': 'Bearer ' + load_key('neoproxy'), 'Content-Type': 'application/json'}
-    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     try:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_verify_locations(cafile=config / 'neoproxy/tls/root-ca.crt')
+        context.load_verify_locations(cafile=config_home() / 'neoproxy/tls/root-ca.crt')
         # Direct loopback connection: never follow redirects or inherit HTTP proxies.
         conn = http.client.HTTPSConnection('127.0.0.1', 8800, context=context, timeout=180)
         try:

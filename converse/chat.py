@@ -2,25 +2,14 @@
 from __future__ import annotations
 
 import argparse
-import re
 import subprocess
 import sys
 import uuid
 
 from ..core.paths import listener_socket
 from ..core.process import installed
-from ..hear.phrases import receive
+from ..hear.phrases import receive, split_key
 from ..shape.styles.xai import respond, rewrite
-
-SUBMIT_PHRASES: tuple[str, ...] = (
-    "carriage return",
-    "press enter",
-    "hit enter",
-    "submit",
-    "send",
-    "enter",
-    "return",
-)
 
 CHAT_INSTRUCTIONS = """\
 You are in a voice conversation with the user.
@@ -43,23 +32,6 @@ Return only the rewritten user message. No commentary.
 
 def eprint(text: str) -> None:
     print(text, file=sys.stderr, flush=True)
-
-
-def comparable_text(text: str) -> str:
-    return re.sub(r"[^\w\s-]", "", text.lower()).strip()
-
-
-def split_submit(text: str) -> tuple[str, bool]:
-    stripped = text.strip()
-    comparable = comparable_text(stripped)
-    for phrase in SUBMIT_PHRASES:
-        if comparable == phrase:
-            return "", True
-        if comparable.endswith(" " + phrase):
-            keep_words = len(comparable[: -len(phrase)].rstrip().split())
-            original_words = stripped.split()
-            return " ".join(original_words[:keep_words]).strip(), True
-    return stripped, False
 
 
 def speak(text: str) -> None:
@@ -103,9 +75,12 @@ class Chat:
         if self.ns.submit_mode == "immediate":
             self.submit(text)
             return
-        prefix, submit = split_submit(text)
-        if prefix:
-            self.buffer.append(prefix)
+        said, key = split_key(text)
+        submit = key == "Return"
+        if not submit:
+            said = text  # Any other key is just a word here.
+        if said:
+            self.buffer.append(said)
             eprint(f"so far: {' '.join(self.buffer)}")
         if submit:
             text = " ".join(self.buffer)

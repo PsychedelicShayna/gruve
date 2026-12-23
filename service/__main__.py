@@ -6,21 +6,20 @@ import sys
 from pathlib import Path
 from .pipeline import Home
 from ..core.control import request, subscribe
-from ..core.paths import python_path, state_home
+from ..core.paths import DICTATION, python_path, runtime_folder, state_home
 from ..core.settings import config_path, load_config
 
 
 def main():
     os.environ['PYTHONPATH'] = python_path()  # Engines and filters import this package too.
     parser = argparse.ArgumentParser(prog='gruve', epilog='`gruve speak` chooses voices and reads the selected text aloud; see `gruve speak --help`. Delivery is configured by the directory holding --config: presets/, input-methods/, and the active-preset / active-input-method symlinks.')
-    parser.add_argument('--runtime', type=Path, default=Path(os.environ.get('XDG_RUNTIME_DIR', f'/tmp/bnuuy-stt-{os.getuid()}'))/'bnuuy-stt')
+    parser.add_argument('--runtime', type=Path, default=runtime_folder(DICTATION))
     parser.add_argument('--config', type=Path, default=config_path())
-    parser.add_argument('--state', type=Path, default=state_home()/'bnuuy-stt/selection.json')
+    parser.add_argument('--state', type=Path, default=state_home()/DICTATION/'selection.json')
     sub = parser.add_subparsers(dest='command', required=True)
     for name in ('daemon', 'start', 'stop', 'toggle', 'status', 'subscribe'):
         sub.add_parser(name)
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
-    sub.add_parser('bar', help='i3blocks persistent block: left click opens the config folder, right click cycles the input method, scroll cycles presets, middle click configures')
     sub.add_parser('configure', help='rofi picker for the engine, input method and preset')
     sub.add_parser('filters', help='Manage dictation filters and generate or edit stages with a prompt')
     method = sub.add_parser('input', help='Show or select the active input method')
@@ -58,10 +57,6 @@ def main():
             asyncio.run(Controller(load_config(args.config), args.runtime, args.state, home.root).serve())
         elif args.command == 'subscribe':
             subscribe(args.runtime)
-        elif args.command == 'bar':
-            from ..apps.bar.indicator import Bar
-            Bar(args.runtime, home, [sys.executable, '-P', '-m', 'gruve.service', '--runtime', str(args.runtime),
-                                     '--config', str(args.config), 'configure']).run()
         elif args.command == 'configure':
             from ..apps.bar.picker import configure
             configure(home, args.runtime)

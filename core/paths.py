@@ -1,8 +1,15 @@
-"""Where files live on disk."""
+"""Where files live on disk.
+
+The folder names are from before GRUVE. They stay for now, because an installed GRUVE finds its
+settings, sign-ins and sockets under them, and so do the status bar and the local voices.
+"""
 import os
 from pathlib import Path
 
 PACKAGE = str(Path(__file__).resolve().parent / "python")
+DICTATION = "bnuuy-stt"
+SPEECH = "bnuuy-voice"
+LISTENER = "eva-ears"
 
 
 def python_path() -> str:
@@ -14,16 +21,41 @@ def python_path() -> str:
     return os.pathsep.join([*others, PACKAGE])
 
 
+def _home(variable: str, default: str) -> Path:
+    """A folder of the XDG base directory rules, by which an empty variable counts as unset."""
+    return Path(os.environ.get(variable) or Path.home() / default)
+
+
+def config_home() -> Path:
+    return _home("XDG_CONFIG_HOME", ".config")
+
+
+def data_home() -> Path:
+    return _home("XDG_DATA_HOME", ".local/share")
+
+
 def state_home() -> Path:
-    return Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
+    return _home("XDG_STATE_HOME", ".local/state")
+
+
+def cache_home() -> Path:
+    return _home("XDG_CACHE_HOME", ".cache")
+
+
+def runtime_folder(name: str) -> Path:
+    """Where a service has its sockets."""
+    return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/{name}-{os.getuid()}") / name
 
 
 def listener_home() -> Path:
-    """The listener's settings, models, routes and sockets. The names are from before GRUVE, and
-    stay for now because an installed listener uses them."""
+    """The listener's settings, models, routes and sockets."""
     if value := os.environ.get("EVA_EARS_HOME"):
         return Path(value).expanduser()
-    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share").expanduser() / "eva-ears"
+    return data_home().expanduser() / LISTENER
+
+
+def listener_settings() -> Path:
+    return listener_home() / "eva-ears.toml"
 
 
 def listener_socket() -> Path:

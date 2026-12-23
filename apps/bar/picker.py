@@ -13,7 +13,7 @@ def configure(home, runtime):
     method, preset = home.input_method(), home.preset()
     rows, actions = [], []
     try:
-        catalog = request(runtime, {'command': 'engines'})
+        catalog = request(runtime, {'command': 'engines'}, reply=2)  # Not worth a wait: the rest works without it.
     except (OSError, RuntimeError, json.JSONDecodeError):
         catalog = {'engine': None, 'engines': []}
     current = catalog['engine']

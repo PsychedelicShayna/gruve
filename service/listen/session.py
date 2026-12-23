@@ -19,15 +19,13 @@ from pathlib import Path
 from typing import Any
 
 from . import routes as route_lib
-from ...core.paths import python_path
+from ...core.files import save
+from ...core.paths import listener_settings, listener_socket, python_path
 from ...core.process import installed, processor_time
+from ...hear.stuck import Watch
 
 
-# How long a stopped listener may go without progress, and may take in all, to transcribe what it has
-# recorded. service/controller.py has the same rule and limits; keep them equal.
-LISTENER_STALL = 15
-LISTENER_LIMIT = 600
-# How long the route may then take for what it has received. Waiting for a server, it shows no
+# How long the route may take, once the listener has ended, for what it has received. Waiting for a server, it shows no
 # progress; the longest that a route itself waits for a silent server is 180 s (converse/chat.py).
 ROUTE_LIMIT = 200
 PASTE_TIME = 1.0
@@ -125,8 +123,6 @@ def read_state(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def write_state(config: dict[str, Any], values: dict[str, Any]) -> None:
-    path = state_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     for key, value in values.items():
         if isinstance(value, bool):
@@ -136,10 +132,7 @@ def write_state(config: dict[str, Any], values: dict[str, Any]) -> None:
         else:
             rendered = repr(str(value))
         lines.append(f"{key} = {rendered}")
-    # Another --stop may be reading it.
-    new = path.with_name(f"{path.name}.{os.getpid()}")
-    new.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    new.replace(path)
+    save(state_path(config), "\n".join(lines) + "\n")  # Another --stop may be reading it.
 
 
 def sound_path(config: dict[str, Any], name: str) -> Path:
@@ -167,11 +160,10 @@ def play_sound(config: dict[str, Any], name: str) -> None:
     )
 
 
-def stop_process(pid: int, *, timeout: float = 3.0, limit: float | None = None) -> bool:
+def stop_process(pid: int, *, timeout: float = 3.0, listener: bool = False) -> bool:
     """Ask it to end, and kill it after `timeout` seconds; says whether it ended by itself.
 
-    With `limit`, only seconds in which it used no processor time count towards `timeout`, and it
-    is also killed after `limit` seconds in all.
+    A `listener` may take as long as it makes progress instead (hear/stuck.py).
     """
     if not pid_alive(pid):
         return True
@@ -183,13 +175,9 @@ def stop_process(pid: int, *, timeout: float = 3.0, limit: float | None = None) 
         os.kill(pid, signal.SIGTERM)
     except OSError:
         os.kill(pid, signal.SIGTERM)
-    started = changed = time.monotonic()
-    seen = None
+    watch, deadline = Watch(), time.monotonic() + timeout
     while pid_alive(pid):
-        now = time.monotonic()
-        if limit is not None and (used := processor_time(pid)) != seen:
-            seen, changed = used, now
-        if now - changed >= timeout or (limit is not None and now - started >= limit):
+        if watch.stuck(processor_time(pid)) if listener else time.monotonic() >= deadline:
             break
         time.sleep(0.05)
     else:
@@ -273,7 +261,7 @@ def start(config: dict[str, Any]) -> int:
     route_lib.ensure_active_route()
     route, preset = route_lib.read_active_route()
     daemon = table(config, "daemon")
-    socket_path = Path(str(daemon.get("socket") or route_lib.data_dir() / "eva-ears.sock"))
+    socket_path = Path(str(daemon.get("socket") or listener_socket()))
     route_log = Path(str(daemon.get("route_log_file") or route_lib.data_dir() / "route.log"))
     daemon_log = Path(str(daemon.get("log_file") or route_lib.data_dir() / "i3eva.log"))
     route_log.parent.mkdir(parents=True, exist_ok=True)
@@ -307,7 +295,7 @@ def start(config: dict[str, Any]) -> int:
     daemon_cmd = [
         binary,
         "--config",
-        str(daemon.get("config") or route_lib.data_dir() / "eva-ears.toml"),
+        str(daemon.get("config") or listener_settings()),
         "--source",
         str(daemon.get("source") or "mic"),
         "--output",
@@ -381,7 +369,7 @@ def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False) -
             stop_process(pid, timeout=0)
         eprint("the listener was ended before it had finished; the end may be missing")
     else:
-        if daemon_pid and not stop_process(daemon_pid, timeout=LISTENER_STALL, limit=LISTENER_LIMIT):
+        if daemon_pid and not stop_process(daemon_pid, listener=True):
             if not replaced():
                 eprint("the listener did not finish and was ended; the last words may be missing")
         if route_pid and not replaced():

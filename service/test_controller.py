@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from . import controller
 from .controller import Controller
 from .pipeline import Home
+from ..hear import stuck
 
 ENGINE = '''import json,socket,sys,time,pathlib,os,threading
 s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1])
@@ -294,8 +294,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
             await self.call('engine', name='invalid')
         self.assertIs(self.controller.proc, proc)
         self.events.clear()
-        (self.root/'state.tmp').mkdir()
-        with self.assertRaises(RuntimeError):
+        with patch('gruve.service.controller.save', side_effect=OSError('disk full')), self.assertRaisesRegex(RuntimeError, 'disk full'):
             await self.call('engine', name='soniox')
         self.assertIsNotNone(proc.returncode)
         self.assertEqual((await self.call('status'))['engine'], 'fixture')
@@ -591,7 +590,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.use_recorder()
         (self.root/'backlog').touch()
         for name, text in (('parakeet', 'one b c two'), ('parakeet-classic', 'onebctwo')):
-            with self.subTest(name), patch.object(controller, 'LISTENER_STALL', .8):
+            with self.subTest(name), patch.object(stuck, 'STALL', .8):
                 (self.root/'output').write_text('')
                 await self.start_listener(name)
                 await self.call('stop')
@@ -603,8 +602,8 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_listener_that_stops_working_or_never_finishes_is_ended(self):
         (self.root/'destination-release').touch()
         self.use_recorder()
-        for mode, limit, reason in (('stuck', 'LISTENER_STALL', 'made no progress'), ('spin', 'LISTENER_LIMIT', 'was still not finished')):
-            with self.subTest(mode), patch.object(controller, limit, .8):
+        for mode, limit, reason in (('stuck', 'STALL', 'made no progress'), ('spin', 'LIMIT', 'was still not finished')):
+            with self.subTest(mode), patch.object(stuck, limit, .8):
                 (self.root/mode).touch()
                 await self.start_listener('parakeet')
                 pid = self.controller.proc.pid
@@ -638,7 +637,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.use_recorder()
         (self.root/'stuck').touch()
         for late in (False, True):  # With and without a command that is refused after the stop.
-            with self.subTest(late=late), patch.object(controller, 'LISTENER_STALL', .8):
+            with self.subTest(late=late), patch.object(stuck, 'STALL', .8):
                 (self.root/'ran').write_text('')
                 if late:
                     (self.root/'backlog').touch()
@@ -967,8 +966,8 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.root/'last-transcript.txt').read_text(), 'one two')
 
     async def test_shutdown_deadline_keeps_phrases_still_waiting(self):
-        (self.root/'last-transcript.tmp').write_text('stale')
-        (self.root/'last-transcript.tmp').chmod(0o644)
+        (self.root/'last-transcript.txt').write_text('stale')
+        (self.root/'last-transcript.txt').chmod(0o644)
         for text in ('first', 'second', 'third'):  # The destination is gated shut.
             await self.controller.accept(text)
         with self.assertRaisesRegex(RuntimeError, 'drain timed out'):
