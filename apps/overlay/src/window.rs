@@ -63,6 +63,7 @@ x11rb::atom_manager! {
     Atoms: AtomsCookie {
         _NET_ACTIVE_WINDOW,
         _NET_CLIENT_LIST,
+        WM_STATE,
         _NET_WM_NAME,
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_NOTIFICATION,
@@ -296,24 +297,20 @@ impl X11Window {
     /// A tiling manager such as i3 wraps even ordinary applications in
     /// override-redirect frames. The application inside is a managed client.
     fn is_frame(&self, window: Window) -> Result<bool, Failure> {
-        let clients = self
-            .connection
-            .get_property(
-                false,
-                self.root,
-                self.atoms._NET_CLIENT_LIST,
-                AtomEnum::WINDOW,
-                0,
-                u32::MAX,
-            )?
-            .reply()?;
-        let Some(mut clients) = clients.value32() else {
+        // i3 can omit applications that start full-screen from _NET_CLIENT_LIST.
+        let Some(tree) = existing(self.connection.query_tree(window)?.reply())? else {
             return Ok(false);
         };
-        let Ok(tree) = self.connection.query_tree(window)?.reply() else {
-            return Ok(false);
-        };
-        Ok(clients.any(|client| tree.children.contains(&client)))
+        let state = self.atoms.WM_STATE;
+        for child in tree.children {
+            let reply = self
+                .connection
+                .get_property(false, child, state, state, 0, 1)?;
+            if existing(reply.reply())?.is_some_and(|property| property.type_ == state) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn cover_may_have_changed(&self, event: &Event) -> bool {

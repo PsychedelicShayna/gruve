@@ -8,7 +8,10 @@ use std::{
 };
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{ConnectionExt, CreateWindowAux, ImageFormat, MapState, WindowClass},
+    protocol::xproto::{
+        ConnectionExt, CreateWindowAux, ImageFormat, MapState, PropMode, WindowClass,
+    },
+    wrapper::ConnectionExt as _,
 };
 
 struct Process(Child);
@@ -134,6 +137,39 @@ fn lock_discards_the_picture_and_late_corrections() {
         &CreateWindowAux::new().override_redirect(1),
     )
     .unwrap();
+    // A full-screen i3 frame can have a managed child missing from _NET_CLIENT_LIST.
+    let client = x.generate_id().unwrap();
+    x.create_window(
+        0,
+        client,
+        locker,
+        0,
+        0,
+        800,
+        600,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap();
+    let state = x
+        .intern_atom(false, b"WM_STATE")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    x.change_property32(PropMode::REPLACE, client, state, state, &[1, 0])
+        .unwrap();
+    x.map_window(client).unwrap();
+    x.map_window(locker).unwrap().check().unwrap();
+    sleep(Duration::from_millis(200));
+    assert!(
+        visible(panel),
+        "a managed full-screen window erased the dictation"
+    );
+    x.unmap_window(locker).unwrap();
+    x.destroy_window(client).unwrap();
     x.map_window(locker).unwrap().check().unwrap();
     eventually(|| !visible(panel));
     send(begin);
