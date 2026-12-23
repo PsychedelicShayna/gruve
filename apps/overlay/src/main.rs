@@ -32,6 +32,8 @@ const DEFAULT_SIZE: f32 = 21.0;
 const SIZES: RangeInclusive<f32> = 6.0..=100.0;
 const FRAME: Duration = Duration::from_micros(16_667);
 
+/// A recording can end in the middle of something. The picture may finish for this long.
+const FINISHES: Duration = Duration::from_secs(3);
 type Failure = Box<dyn Error + Send + Sync>;
 
 struct Options {
@@ -107,6 +109,37 @@ fn wait(happenings: &Receiver<Happening>, due: Option<Instant>) -> Option<Happen
 }
 
 /// Everything that is shown, and what it is shown on.
+/// When to draw next.
+struct Schedule {
+    due: Option<Instant>,
+    /// Two pictures are at least one frame apart.
+    earliest: Instant,
+}
+
+impl Schedule {
+    fn new(now: Instant) -> Schedule {
+        Schedule {
+            due: None,
+            earliest: now,
+        }
+    }
+
+    /// Something new has happened, so whatever was planned for later does not count any more.
+    fn draw_soon(&mut self) {
+        self.due = Some(self.earliest);
+    }
+
+    /// The picture of `now` is shown, and stays valid for `valid`.
+    fn has_drawn(&mut self, now: Instant, valid: Option<Duration>) {
+        self.earliest = now + FRAME;
+        self.due = valid.map(|valid| self.earliest.max(now + valid));
+    }
+
+    fn is_due(&self) -> bool {
+        self.due.is_some_and(|due| due <= Instant::now())
+    }
+}
+
 struct Show<S: Surface> {
     view: View,
     surface: S,
@@ -119,13 +152,12 @@ struct Show<S: Surface> {
 }
 
 impl<S: Surface> Show<S> {
-    /// Draws the present moment, and returns when it has to be drawn again.
-    fn draw(&mut self) -> Result<Option<Instant>, Failure> {
+    /// Draws the present moment, and returns how long that picture is valid.
+    fn draw(&mut self) -> Result<Option<Duration>, Failure> {
         let Some(clock) = self.clock else {
             return Ok(None);
         };
 
-        let began = Instant::now();
         let now = clock.now_ms();
         let frame = frame(&self.view, now, self.seed);
 
@@ -143,7 +175,7 @@ impl<S: Surface> Show<S> {
         }
 
         let next = self.view.next_change(now);
-        Ok(next.map(|ms| began + FRAME.max(Duration::from_millis(ms - now))))
+        Ok(next.map(|ms| Duration::from_millis(ms - now)))
     }
 }
 
@@ -167,18 +199,18 @@ fn run(options: &Options) -> Result<(), Failure> {
     let (sender, happenings) = channel();
     follow_stream(&options.stream, sender.clone())?;
     follow_screen(connection, sender);
-    let mut has_ended = false;
-    let mut redraw = None;
+    let mut schedule = Schedule::new(Instant::now());
+    let mut ends: Option<Instant> = None;
 
     loop {
-        let raise = show.surface.next_raise();
-        let due = redraw.into_iter().chain(raise).min();
-        if has_ended && redraw.is_none() {
+        if ends.is_some_and(|ends| schedule.due.is_none() || ends <= Instant::now()) {
             return show.surface.hide();
         }
 
         let first = wait(&happenings, due);
         for happening in first.into_iter().chain(happenings.try_iter()) {
+        let raise = show.surface.next_raise();
+        let due = schedule.due.into_iter().chain(raise).chain(ends).min();
             match happening {
                 Happening::Stream(line, clock) => {
                     let now = match &line {
@@ -187,11 +219,11 @@ fn run(options: &Options) -> Result<(), Failure> {
                     };
                     show.view.follow(&line, now);
                     show.clock = Some(clock);
-                    redraw = Some(redraw.unwrap_or_else(Instant::now));
+                    schedule.draw_soon();
                 }
                 Happening::StreamEnded(result) => {
                     result?;
-                    has_ended = true;
+                    ends = Some(Instant::now() + FINISHES);
                 }
                 Happening::Screen(event) => show.surface.notice(&event)?,
                 Happening::ScreenGone(error) => return Err(error),
@@ -199,8 +231,10 @@ fn run(options: &Options) -> Result<(), Failure> {
         }
 
         show.surface.stay_on_top()?;
-        if redraw.is_some_and(|due| due <= Instant::now()) {
-            redraw = show.draw()?;
+        if schedule.is_due() {
+            let now = Instant::now();
+            let valid = show.draw()?;
+            schedule.has_drawn(now, valid);
         }
     }
 }
@@ -217,5 +251,34 @@ fn main() -> ExitCode {
             eprintln!("gruve-overlay: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_does_not_wait_for_what_was_planned_before() {
+        let now = Instant::now();
+        let mut schedule = Schedule::new(now);
+
+        schedule.has_drawn(now, Some(Duration::from_secs(8)));
+        assert_eq!(schedule.due, Some(now + Duration::from_secs(8)));
+        schedule.draw_soon();
+        assert_eq!(schedule.due, Some(now + FRAME));
+    }
+
+    #[test]
+    fn pictures_are_a_frame_apart() {
+        let now = Instant::now();
+        let mut schedule = Schedule::new(now);
+
+        schedule.has_drawn(now, Some(Duration::ZERO));
+        assert_eq!(schedule.due, Some(now + FRAME));
+        schedule.has_drawn(now, None);
+        assert_eq!(schedule.due, None);
+        schedule.draw_soon();
+        assert_eq!(schedule.due, Some(now + FRAME));
     }
 }
