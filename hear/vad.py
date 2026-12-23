@@ -61,6 +61,7 @@ class SpeechScan:
         import numpy as np
 
         self.session = session
+        self.trim_end = False  # Also cut a short silence at the very end.
         self.workdir = raw.parent
         self.temporary = None
         self.buffer = bytearray(FRAME * 2)
@@ -75,7 +76,8 @@ class SpeechScan:
         self.reader = raw.open("rb", buffering=0)
 
     def _end_gap(self, trailing: bool):
-        if self.quiet_start is not None and self.samples - self.quiet_start >= MIN_GAP:
+        shortest = PADDING + 1 if trailing and self.trim_end else MIN_GAP
+        if self.quiet_start is not None and self.samples - self.quiet_start >= shortest:
             start = self.quiet_start + (PADDING if self.quiet_start else 0)
             end = self.samples - (0 if trailing else PADDING)
             self.cuts.append((start, end))
@@ -113,6 +115,20 @@ class SpeechScan:
         except Exception:
             # Keep recording. Report failure only after the original is archived.
             self.failed = True
+
+    def if_stopped_now(self) -> list | None:
+        """The parts finish would keep, or None while someone is speaking.
+
+        Stays the same for the whole pause when the end is trimmed.
+        """
+        if self.failed or not self.quiet_start or self.samples - self.quiet_start < PADDING:
+            return None
+        kept, offset = [], 0
+        for start, end in self.cuts:
+            if start > offset:
+                kept.append((offset, start))
+            offset = end
+        return kept + [(offset, self.quiet_start + PADDING)]
 
     def finish(self, audio: Path) -> Path | None:
         try:

@@ -119,6 +119,37 @@ class BatchTests(unittest.TestCase):
                          {"text": "words", "start_ms": 0, "end_ms": 1536, "label": "speech"})
         self.archive()
 
+    def test_local_engine_gets_a_head_start_at_pauses_but_nothing_is_delivered_before_stop(self):
+        guesses = []
+
+        def prepare(raw, spans):
+            self.peer.sendall.assert_not_called()
+            guesses.append(spans)
+
+        self.provider.PREPARES, self.provider.on_segment, self.provider.prepare = True, None, prepare
+        heard = []
+
+        def transcribe(path, *args):
+            with wave.open(str(path), "rb") as audio:
+                heard.append(audio.readframes(audio.getnframes()))
+            return "words"
+
+        self.provider.transcribe_recording.side_effect = transcribe
+        # Speech, a pause, and nothing more: the guess is what is transcribed.
+        self.load.return_value = Scores([1] * 20 + [0] * 28)
+        self.drive("start", "stop")
+        end = 20 * 512 + vad.PADDING
+        self.assertEqual(guesses, [[(0, end)]])
+        self.assertEqual(heard, [self.pcm[:end * 2]])
+        self.peer.sendall.assert_called_once()
+
+    def test_speaking_again_abandons_the_guess(self):
+        self.provider.PREPARES, self.provider.on_segment, self.provider.prepare = True, None, Mock()
+        self.load.return_value = Scores([1] * 20 + [0] * 13 + [1] * 15)
+        self.drive("start", "unknown", "stop")
+        self.assertEqual([call.args[1] for call in self.provider.prepare.call_args_list],
+                         [[(0, 20 * 512 + vad.PADDING)], None])
+
     def test_preflight_failure_never_opens_microphone(self):
         self.provider.preflight.side_effect = RuntimeError("missing key")
         events = self.drive("start")

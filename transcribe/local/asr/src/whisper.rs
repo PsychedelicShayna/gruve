@@ -1,6 +1,13 @@
+use std::ffi::c_void;
 use std::path::Path;
 
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+
+use crate::early::{key, Early};
+
+unsafe extern "C" fn outdated(early: *mut c_void) -> bool {
+    (*early.cast::<Early>()).outdated()
+}
 
 pub(crate) struct Whisper {
     context: WhisperContext,
@@ -38,13 +45,36 @@ impl Whisper {
         Ok(Self { context, params })
     }
 
-    pub(crate) fn decode(&self, mut samples: Vec<f32>) -> Result<String, ()> {
+    /// None if the audio was a guess that turned out wrong.
+    pub(crate) fn decode(&self, mut samples: Vec<f32>, early: &mut Early) -> Result<Option<String>, ()> {
+        let audio = key(&samples);
+        let recorded = samples.len();
+        if let Some(text) = early.get(audio) {
+            let text = text.to_owned();
+            early.report(audio, 0..recorded, false);
+            return Ok(Some(text));
+        }
+        if early.outdated() {
+            return Ok(None);
+        }
         if samples.len() < 16_000 {
             samples.resize(16_000, 0.0);
         }
         // Keep context across whisper.cpp's own windows, never across recordings.
         let mut state = self.context.create_state().map_err(|_| ())?;
-        state.full(self.params.clone(), &samples).map_err(|_| ())?;
+        let mut params = self.params.clone();
+        // SAFETY: `early` outlives this call to `full`, the only user of `params`,
+        // and nothing changes it meanwhile. The crate's safe setter is not used
+        // because it hands the callback a pointer of the wrong type.
+        unsafe {
+            params.set_abort_callback(Some(outdated));
+            params.set_abort_callback_user_data(std::ptr::from_mut(early).cast());
+        }
+        let decoded = state.full(params, &samples);
+        if early.outdated() {
+            return Ok(None);
+        }
+        decoded.map_err(|_| ())?;
         let mut text = String::new();
         for segment in state.as_iter() {
             let part = segment.to_str().map_err(|_| ())?.trim();
@@ -55,6 +85,8 @@ impl Whisper {
                 text.push_str(part);
             }
         }
-        Ok(text)
+        early.keep(audio, &text);
+        early.report(audio, 0..recorded, false);
+        Ok(Some(text))
     }
 }

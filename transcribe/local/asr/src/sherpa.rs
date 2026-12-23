@@ -6,6 +6,8 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+use crate::early::{key, Early};
+
 const RATE: usize = 16_000;
 const CHUNK: usize = RATE * 160 / 1000;
 const PADDING: usize = RATE * 600 / 1000;
@@ -62,22 +64,40 @@ impl Parakeet {
         OfflineRecognizer::create(&config).map(Self).ok_or(())
     }
 
-    pub fn transcribe(&self, mut samples: &[f32]) -> Result<String, ()> {
+    /// None if the audio was a guess that turned out wrong.
+    pub fn transcribe(&self, mut samples: &[f32], early: &mut Early) -> Result<Option<String>, ()> {
         let mut text = String::new();
         // Sherpa permits only one accept_waveform call per offline stream.
         let mut padded = Vec::with_capacity(samples.len().min(WINDOW) + PADDING);
+        let mut end = 0;
         while !samples.is_empty() {
             let (window, remaining) = samples.split_at(window_len(samples));
+            samples = remaining;
+            let start = end;
+            end += window.len();
+            // Every window but the last stays as it is however long speech goes on.
+            let is_final = !remaining.is_empty();
+            let window_key = key(window);
+            if let Some(segment) = early.get(window_key) {
+                append(&mut text, segment);
+                early.report(window_key, start..end, is_final);
+                continue;
+            }
+            if !is_final && early.outdated() {
+                return Ok(None);
+            }
             padded.clear();
             padded.extend_from_slice(window);
             padded.resize(window.len() + PADDING, 0.0);
             let stream = self.0.create_stream();
             stream.accept_waveform(RATE as i32, &padded);
             self.0.decode(&stream);
-            append(&mut text, &stream.get_result().ok_or(())?.text);
-            samples = remaining;
+            let segment = stream.get_result().ok_or(())?.text;
+            append(&mut text, &segment);
+            early.keep(window_key, &segment);
+            early.report(window_key, start..end, is_final);
         }
-        Ok(text)
+        Ok(Some(text))
     }
 }
 

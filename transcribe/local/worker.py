@@ -30,12 +30,13 @@ class LocalProvider:
             raise ValueError("Unsupported local model")
         self.model = model
         self.language = language
-        self.TRIM_SILENCE = model != NEMOTRON
+        self.TRIM_SILENCE = self.PREPARES = model != NEMOTRON
         self.root = weights.model_root()
         self.worker = None
         self.pending = bytearray()
         self.ready = False
         self.started = False
+        self.on_segment = None  # Called with each segment's text while recording.
         # Warm up before the runner advertises idle. Installation errors belong
         # to start, so an unprovisioned engine can still be switched away from.
         with contextlib.suppress(RuntimeError):
@@ -74,6 +75,12 @@ class LocalProvider:
                         worker.kill()
 
     def _reply(self, deadline: float) -> dict:
+        # Segments still arriving after Stop are part of the full text anyway.
+        while (reply := self._line(deadline)).get("state") == "segment":
+            pass
+        return reply
+
+    def _line(self, deadline: float) -> dict:
         # Buffered readline can block beyond the deadline on a partial line,
         # or hide a second complete reply from select when ready races started.
         stream = self.worker.stdout
@@ -120,6 +127,28 @@ class LocalProvider:
     def begin_capture(self, raw: Path) -> None:
         if self.model == NEMOTRON:
             self._exchange("begin", BEGIN_TIMEOUT, command="begin", path=str(raw))
+
+    def prepare(self, raw: Path, spans: list | None) -> None:
+        """Let the worker decode what the recording would be if it ended now.
+
+        Only a head start: the worker answers nothing, and transcribe_recording
+        reuses the text only for exactly the same audio.
+        """
+        request = {"command": "abandon"} if spans is None else {
+            "command": "prepare", "path": str(raw), "spans": spans, "report": self.on_segment is not None}
+        # A dead worker is reported when the recording is transcribed.
+        with contextlib.suppress(OSError):
+            self.worker.stdin.write((json.dumps(request, ensure_ascii=False) + "\n").encode())
+
+    def read_segments(self) -> None:
+        """Pass on what the worker has reported so far, without waiting for more."""
+        with contextlib.suppress(OSError, EOFError, ValueError, RecursionError):
+            while b"\n" in self.pending or select.select([self.worker.stdout], [], [], 0)[0]:
+                reply = self._line(time.monotonic() + 1)
+                if reply == {"state": "ready"}:
+                    self.ready = True
+                elif reply.pop("state") == "segment":
+                    self.on_segment(reply)
 
     def wait_ready(self) -> None:
         if not self.ready:

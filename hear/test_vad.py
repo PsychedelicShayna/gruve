@@ -115,6 +115,33 @@ class SpeechScanTests(unittest.TestCase):
                     with wave.open(str(prepared), "rb") as result:
                         self.assertEqual(result.getnframes(), 512 + 4000)
 
+    def test_what_a_pause_predicts_is_what_stopping_in_it_keeps(self):
+        pcm = np.arange(120 * 512, dtype="<i2").tobytes()
+        scores = [0] * 5 + [1] * 10 + [0] * 45 + [1] * 10 + [0] * 12 + [1] * 8 + [0] * 30
+        self.assertEqual(len(scores), 120)
+        predictions = 0
+        for frames in range(1, 121):
+            with self.subTest(frames=frames):
+                self.raw.write_bytes(pcm[:frames * 1024])
+                scan = self.scan(Scores(scores))
+                scan.trim_end = True
+                for _ in range(frames):
+                    scan.advance(limit=1)
+                spans = scan.if_stopped_now()
+                self.archive()
+                prepared = scan.finish(self.audio)
+                if spans is None:
+                    continue
+                predictions += 1
+                with wave.open(str(prepared), "rb") as result:
+                    kept = result.readframes(result.getnframes())
+                self.assertEqual(kept, b"".join(pcm[start * 2:end * 2] for start, end in spans))
+                self.assertGreater(end := spans[-1][1], 0)
+                self.assertLessEqual(end, frames * 512)
+                scan.close()
+        # All of each pause except its first quarter second.
+        self.assertEqual(predictions, (45 - 7) + (12 - 7) + (30 - 7))
+
     def test_silence_even_short_or_partial_skips_upload(self):
         for length in (1, 512, 20000):
             with self.subTest(length=length):

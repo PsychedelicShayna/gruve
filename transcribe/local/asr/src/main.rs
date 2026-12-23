@@ -1,16 +1,22 @@
+mod early;
 mod sherpa;
 mod whisper;
 
 use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use hound::{SampleFormat, WavReader};
-use serde_json::Value;
+use serde_json::{json, Value};
+
+use early::{key, Early, Guess, Segment};
 
 const NEMOTRON: &str = "nemotron-streaming-en-0.6b";
 const PARAKEET: &str = "parakeet-tdt-0.6b-v3";
@@ -67,7 +73,11 @@ fn reply(state: &str, text: Option<&str>) -> Result<(), ()> {
 enum Request {
     Begin(File),
     Finish,
-    Transcribe(PathBuf),
+    /// The recording would be this audio if it ended now. Needs no answer.
+    Prepare(Guess),
+    /// Speech went on, so the last guess was wrong.
+    Abandon,
+    Transcribe(Vec<f32>),
 }
 
 type Requests = Receiver<Result<Request, ()>>;
@@ -78,13 +88,57 @@ fn request(line: &str, online: bool, recording: bool) -> Result<Request, ()> {
     match (msg["command"].as_str(), online, recording) {
         (Some("begin"), true, false) => Ok(Request::Begin(File::open(path()?).map_err(|_| ())?)),
         (Some("finish"), true, true) => Ok(Request::Finish),
-        (Some("transcribe"), false, false) => Ok(Request::Transcribe(path()?.into())),
+        (Some("transcribe"), false, false) => {
+            let wav = WavReader::open(path()?).map_err(|_| ())?;
+            Ok(Request::Transcribe(samples(wav)?))
+        }
+        // Only a head start: the capture may already be gone, and that is no error.
+        (Some("prepare"), false, false) => Ok(File::open(path()?)
+            .map_err(|_| ())
+            .and_then(|raw| guess(&raw, &msg))
+            .map_or(Request::Abandon, Request::Prepare)),
+        (Some("abandon"), false, false) => Ok(Request::Abandon),
         _ => Err(()),
     }
 }
 
-fn control(online: bool) -> Requests {
-    let (tx, rx) = mpsc::sync_channel(1);
+/// Reads the given parts of a raw recording that is still growing.
+fn guess(raw: &File, msg: &Value) -> Result<Guess, ()> {
+    let available = raw.metadata().map_err(|_| ())?.len() / 2;
+    let (mut pcm, mut spans) = (Vec::new(), Vec::new());
+    for range in msg["spans"].as_array().ok_or(())? {
+        let start = range[0].as_u64().ok_or(())?;
+        let end = range[1].as_u64().filter(|end| *end <= available).ok_or(())?;
+        let len = end.checked_sub(start).ok_or(())?;
+        spans.push(start..end);
+        let mut bytes = vec![0; len as usize * 2];
+        raw.read_exact_at(&mut bytes, start * 2).map_err(|_| ())?;
+        pcm.extend(
+            bytes
+                .chunks_exact(2)
+                .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0),
+        );
+    }
+    let report = msg["report"].as_bool().unwrap_or(false);
+    Ok(Guess { pcm, spans, report })
+}
+
+fn report(segment: Segment) {
+    let ms = |samples: u64| samples * 1000 / 16_000;
+    let line = json!({
+        "state": "segment",
+        "start_ms": ms(segment.start),
+        "end_ms": ms(segment.end),
+        "text": segment.text.trim(),
+        "final": segment.is_final,
+    });
+    // If nobody reads this, the reply to the recording itself will fail too.
+    let _ = writeln!(io::stdout().lock(), "{line}");
+}
+
+fn control(online: bool, wanted: Arc<AtomicU64>) -> Requests {
+    // Unbounded, so a request is seen while an outdated guess is being decoded.
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut recording = false;
         for line in io::stdin().lock().lines() {
@@ -94,6 +148,13 @@ fn control(online: bool) -> Requests {
             recording = matches!(req, Ok(Request::Begin(_)));
             if recording && reply("started", None).is_err() {
                 return;
+            }
+            match &req {
+                Ok(Request::Prepare(Guess { pcm, .. }) | Request::Transcribe(pcm)) => {
+                    wanted.store(key(pcm), Ordering::Relaxed);
+                }
+                Ok(Request::Abandon) => wanted.store(0, Ordering::Relaxed),
+                _ => (),
             }
             let failed = req.is_err();
             if tx.send(req).is_err() || failed {
@@ -120,15 +181,29 @@ fn samples<R: Read>(mut wav: WavReader<R>) -> Result<Vec<f32>, ()> {
     Ok(pcm)
 }
 
-fn offline(rx: Requests, decode: impl Fn(Vec<f32>) -> Result<String, ()>) -> Result<(), ()> {
+fn offline(
+    rx: Requests,
+    wanted: Arc<AtomicU64>,
+    decode: impl Fn(Vec<f32>, &mut Early) -> Result<Option<String>, ()>,
+) -> Result<(), ()> {
     reply("ready", None)?;
+    let mut early = Early::new(wanted, Box::new(report));
     for req in rx {
-        let Request::Transcribe(path) = req? else {
-            return Err(());
-        };
-        let pcm = samples(WavReader::open(path).map_err(|_| ())?)?;
-        let text = decode(pcm)?;
-        reply("done", Some(&text))?;
+        match req? {
+            Request::Prepare(guess) => {
+                early.guess(&guess);
+                // A failed guess costs nothing: the recording itself is decoded later.
+                let _ = decode(guess.pcm, &mut early);
+            }
+            Request::Abandon => (),
+            Request::Transcribe(pcm) => {
+                early.required();
+                let text = decode(pcm, &mut early)?.ok_or(())?;
+                reply("done", Some(&text))?;
+                early.clear();
+            }
+            Request::Begin(_) | Request::Finish => return Err(()),
+        }
     }
     Ok(())
 }
@@ -163,16 +238,17 @@ fn online(rx: Requests, dir: &Path) -> Result<(), ()> {
 
 fn run() -> Result<(), ()> {
     let opts = options(std::env::args().skip(1))?;
-    let rx = control(opts.model == NEMOTRON);
+    let wanted = Arc::new(AtomicU64::new(0));
+    let rx = control(opts.model == NEMOTRON, wanted.clone());
     match opts.model.as_str() {
         NEMOTRON => online(rx, &opts.dir),
         PARAKEET => {
             let model = sherpa::Parakeet::load(&opts.dir)?;
-            offline(rx, |pcm| model.transcribe(&pcm))
+            offline(rx, wanted, |pcm, early| model.transcribe(&pcm, early))
         }
         _ => {
             let model = whisper::Whisper::load(&opts.dir, &opts.model, &opts.language)?;
-            offline(rx, |pcm| model.decode(pcm))
+            offline(rx, wanted, |pcm, early| model.decode(pcm, early))
         }
     }
 }
@@ -217,7 +293,9 @@ mod tests {
     fn command_order_and_model_are_checked_before_acknowledgement() {
         let begin = r#"{"command":"begin","path":"/dev/null"}"#;
         let finish = r#"{"command":"finish"}"#;
-        let transcribe = r#"{"command":"transcribe","path":"a.wav"}"#;
+        let path = std::env::temp_dir().join(format!("bnuuy-asr-order-{}.wav", std::process::id()));
+        std::fs::write(&path, wav(16_000)).unwrap();
+        let transcribe = &json!({"command": "transcribe", "path": path}).to_string();
         assert!(request(begin, true, false).is_ok());
         assert!(request(begin, true, true).is_err());
         assert!(request(begin, false, false).is_err());
@@ -225,7 +303,30 @@ mod tests {
         assert!(request(finish, true, true).is_ok());
         assert!(request(transcribe, true, false).is_err());
         assert!(request(transcribe, false, false).is_ok());
+        std::fs::remove_file(path).unwrap();
         assert!(request(r#"{"command":"begin"}"#, true, false).is_err());
+    }
+
+    #[test]
+    fn a_guess_joins_its_parts_and_is_dropped_if_the_audio_is_not_there() {
+        let path = std::env::temp_dir().join(format!("bnuuy-asr-guess-{}.pcm", std::process::id()));
+        let pcm: Vec<u8> = (0..10i16).flat_map(|n| (n * 1024).to_le_bytes()).collect();
+        std::fs::write(&path, pcm).unwrap();
+        let prepare = |spans: Value, path: &Path| {
+            let line = json!({"command": "prepare", "path": path, "spans": spans, "report": true});
+            request(&line.to_string(), false, false).unwrap()
+        };
+        let Request::Prepare(guess) = prepare(json!([[1, 3], [8, 10]]), &path) else {
+            panic!("expected a guess");
+        };
+        assert_eq!(guess.pcm, [1.0, 2.0, 8.0, 9.0].map(|n| n / 32.0));
+        assert_eq!(guess.spans, [1..3, 8..10]);
+        assert!(guess.report);
+        for spans in [json!([[8, 11]]), json!([[3, 1]]), json!(null), json!([["a", 1]])] {
+            assert!(matches!(prepare(spans, &path), Request::Abandon));
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(prepare(json!([[1, 3]]), &path), Request::Abandon));
     }
 
     fn wav(rate: u32) -> Vec<u8> {

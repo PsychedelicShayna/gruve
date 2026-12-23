@@ -126,6 +126,43 @@ class LocalTests(unittest.TestCase):
             self.assertEqual([call.args for call in exchange.call_args_list],
                              [("load", 120), ("transcribe", 2), ("transcribe", 4)])
 
+    def test_segments_are_passed_on_only_while_recording_and_only_when_wanted(self):
+        self.install('''
+            print('{"state":"ready"}', flush=True)
+            for line in sys.stdin:
+                command = json.loads(line)
+                if command['command'] == 'prepare':
+                    assert command['spans'] == [[0, 5]]
+                    if command['report']:
+                        print('{"state":"segment","start_ms":0,"end_ms":5,"text":"one","final":false}', flush=True)
+                elif command['command'] == 'transcribe':
+                    print('{"state":"segment","start_ms":0,"end_ms":5,"text":"late","final":true}', flush=True)
+                    print('{"state":"done","text":"one two"}', flush=True)
+        ''')
+        with wave.open(str(self.wav), "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", ""))
+        provider = self.provider("whisper-base")
+        provider.prepare(self.raw, [(0, 5)])
+        provider.prepare(self.raw, None)
+        self.assertEqual(self.transcribe(provider), "one two")
+        heard = []
+        provider.on_segment = heard.append
+        provider.prepare(self.raw, [(0, 5)])
+        local.select.select([provider.worker.stdout], [], [], 2)
+        provider.read_segments()
+        self.assertEqual(self.transcribe(provider), "one two")
+        self.assertEqual(heard, [{"start_ms": 0, "end_ms": 5, "text": "one", "final": False}])
+
+    def test_worker_death_during_a_head_start_is_reported_at_the_end(self):
+        self.install("sys.exit(1)")
+        provider = self.provider("whisper-base")
+        provider.on_segment = self.fail
+        provider.worker.wait(timeout=2)
+        provider.prepare(self.raw, [(0, 5)])
+        provider.read_segments()
+        with self.assertRaisesRegex(RuntimeError, "^whisper-base: load failed$"):
+            self.transcribe(provider)
+
     def test_invalid_done_never_exposes_reply_and_reaps_worker(self):
         self.install('''
             input()
