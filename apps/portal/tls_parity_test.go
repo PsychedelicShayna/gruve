@@ -52,7 +52,7 @@ func newTLSPeer(t *testing.T, cfg config, issued, rust string) *tlsPeer {
 	return startTLS(t, cfg, issued, rust, "")
 }
 
-func startTLS(t *testing.T, cfg config, issued, rust, mode string) *tlsPeer {
+func fixturePeer(t *testing.T, cfg *config) *tlsPeer {
 	t.Helper()
 	dir := t.TempDir()
 	pin, err := provisionIdentity(dir)
@@ -69,6 +69,13 @@ func startTLS(t *testing.T, cfg config, issued, rust, mode string) *tlsPeer {
 		}
 		return errors.New("unexpected fixture identity")
 	}}
+	return p
+}
+
+func startTLS(t *testing.T, cfg config, issued, rust, mode string) *tlsPeer {
+	t.Helper()
+	p := fixturePeer(t, &cfg)
+	dir := filepath.Dir(cfg.TLSCert)
 	if rust != "" {
 		if !filepath.IsAbs(rust) {
 			t.Fatal("Rust probe must have an absolute path")
