@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::schema::{check, without_nulls};
-use crate::{result_tool, tools};
+use crate::{result_tool, tools, worker_name};
 
 #[derive(Deserialize)]
 struct SpeakArguments {
@@ -64,8 +64,13 @@ fn read_worker(name: Option<String>) -> Result<Option<WorkerId>, String> {
         return Ok(None);
     };
 
-    match name.strip_prefix('w').map(str::parse) {
-        Some(Ok(number)) => Ok(Some(WorkerId(number))),
+    let number = name
+        .strip_prefix('w')
+        .and_then(|number| number.parse().ok());
+
+    // Reading a number also accepts `+1` and `01`, which name no worker.
+    match number.map(WorkerId) {
+        Some(worker) if worker_name(worker) == name => Ok(Some(worker)),
         _ => Err("`worker` must be the name of a worker, for example w1.".to_owned()),
     }
 }
@@ -189,10 +194,8 @@ pub fn read_call(name: &str, arguments: &Value) -> Tool {
     })
 }
 
-/// Reads a worker's call of `result`. The error is a sentence for the worker.
-pub fn read_result(arguments: &Value) -> Result<WorkerResult, String> {
-    let arguments: ResultArguments = read_checked(arguments, &result_tool()["parameters"])
-        .map_err(|why| format!("{why} Correct the call and repeat it."))?;
+fn read_work(arguments: &Value) -> Result<WorkerResult, String> {
+    let arguments: ResultArguments = read_checked(arguments, &result_tool()["parameters"])?;
 
     if is_blank(&arguments.report) {
         return Err("`report` is empty. Say what you found, or why it failed.".to_owned());
@@ -209,4 +212,9 @@ pub fn read_result(arguments: &Value) -> Result<WorkerResult, String> {
         report: arguments.report,
         aloud: rm_blank(arguments.aloud),
     })
+}
+
+/// Reads a worker's call of `result`. The error is a sentence for the worker.
+pub fn read_result(arguments: &Value) -> Result<WorkerResult, String> {
+    read_work(arguments).map_err(|why| format!("{why} Correct the call and repeat it."))
 }

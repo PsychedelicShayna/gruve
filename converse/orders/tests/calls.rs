@@ -223,6 +223,11 @@ fn a_bad_call_is_explained() {
             "`worker` must be the name of a worker, for example w1.",
         ),
         (
+            "speak",
+            json!({"purpose": "reading", "worker": "w01"}),
+            "`worker` must be the name of a worker, for example w1.",
+        ),
+        (
             "delegate",
             json!({"task": " "}),
             "Write down the `task`, or give `steps`.",
@@ -326,7 +331,8 @@ fn a_worker_hands_in_its_result() {
     let silent = json!({"outcome": "failed", "report": " "});
     assert_eq!(
         read_result(&silent).unwrap_err(),
-        "`report` is empty. Say what you found, or why it failed."
+        "`report` is empty. Say what you found, or why it failed. \
+         Correct the call and repeat it."
     );
 }
 
