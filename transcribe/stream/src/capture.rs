@@ -4,6 +4,7 @@ use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
+use std::os::unix::process::ExitStatusExt;
 use std::{fs::File, io::Write, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::AsyncReadExt,
@@ -165,7 +166,10 @@ impl Capture {
         }
         let status = timeout(Duration::from_secs(3), child.wait()).await??;
         ensure!(
-            stopped.is_some() && self.gate.position > 0,
+            stopped.is_some()
+                && self.gate.position > 0
+                && (matches!(status.code(), Some(0 | 1 | 130))
+                    || status.signal() == Some(Signal::SIGINT as i32)),
             "recorder exited unexpectedly ({status})"
         );
         Ok(stopped.unwrap())

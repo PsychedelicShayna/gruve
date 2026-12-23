@@ -14,7 +14,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncWriteExt, duplex},
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::Instant,
 };
 
@@ -48,7 +48,7 @@ fn key(name: &str) -> Result<String> {
         .output().context("start the GRUVE sign-in reader")?;
     ensure!(
         output.status.success() && !output.stdout.is_empty(),
-        "cannot read GRUVE {name} sign-in (set PYTHONPATH to core/python)"
+        "cannot read GRUVE {name} sign-in. Set PYTHONPATH to core/python and run python3 -m gruve.core.signin.keys {name}"
     );
     String::from_utf8(output.stdout).map_err(|_| anyhow::anyhow!("invalid sign-in"))
 }
@@ -106,6 +106,69 @@ async fn pump(file: &File, span: &Span, mut pipe: tokio::io::DuplexStream) -> Re
     Ok(())
 }
 
+fn backoff(attempt: usize, err: &anyhow::Error) -> Option<Duration> {
+    if let Some(r) = err.downcast_ref::<Rejected>() {
+        if r.rate_limited {
+            return (attempt == 0).then_some(Duration::from_secs(60));
+        }
+        if matches!(r.code, Some(400..=407 | 409..=499 | 1008)) {
+            return None;
+        }
+    }
+    [250, 1000, 2000, 4000, 8000, 15000, 30000]
+        .get(attempt)
+        .copied()
+        .map(Duration::from_millis)
+}
+
+async fn transcribe(
+    file: &File,
+    span: &Span,
+    provider: Provider,
+    key: &str,
+    draft: &watch::Sender<String>,
+) -> Result<String> {
+    let mut attempt = 0;
+    loop {
+        let (writer, reader) = duplex(32000);
+        let stream = provider.transcribe(key, reader, |text| {
+            draft.send_replace(text.to_owned());
+        });
+        match tokio::try_join!(stream, pump(file, span, writer)) {
+            Ok((text, ())) => return Ok(text),
+            Err(err) => {
+                draft.send_replace(String::new());
+                let Some(delay) = backoff(attempt, &err) else {
+                    return Err(err);
+                };
+                attempt += 1;
+                eprintln!("Reconnecting in {} ms (retry {attempt})", delay.as_millis());
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+}
+
+fn event(span: &Span, id: SegId, text: String, done: bool) -> DictationEvent {
+    // Copy the offset before writing. A blocked overlay must never hold a
+    // read lock on the recorder's progress.
+    let state = if done {
+        SegmentState::Text
+    } else if span.end.has_changed().is_err() {
+        SegmentState::Pending
+    } else {
+        SegmentState::Listening
+    };
+    let to = *span.end.borrow();
+    DictationEvent::Segment {
+        id,
+        from: span.from,
+        to,
+        state,
+        text,
+    }
+}
+
 async fn recognize(
     file: File,
     mut spans: mpsc::UnboundedReceiver<Span>,
@@ -116,51 +179,30 @@ async fn recognize(
     let mut pieces = Vec::new();
     while let Some(span) = spans.recv().await {
         let id = SegId(pieces.len() as u64 + 1);
-        let update = |state, text: &str| -> Result<()> {
-            if events {
-                emit(DictationEvent::Segment {
-                    id,
-                    from: span.from,
-                    to: *span.end.borrow(),
-                    state,
-                    text: text.to_owned(),
-                })?;
-            }
-            Ok(())
-        };
-        update(SegmentState::Listening, "")?;
-        let mut attempt = 0;
-        loop {
-            let (writer, reader) = duplex(32000);
-            let mut output = Ok(());
-            let stream = provider.transcribe(key, reader, |text| {
-                if output.is_ok() {
-                    output = update(SegmentState::Listening, text);
-                }
-            });
-            let result = tokio::try_join!(stream, pump(&file, &span, writer));
-            output?;
-            match result {
-                Ok((text, ())) => {
-                    update(SegmentState::Text, &text)?;
-                    pieces.push(text);
-                    break;
-                }
-                Err(err) => {
-                    let refusal = err.downcast_ref::<Rejected>();
-                    let permanent = refusal.is_some_and(|r| {
-                        !r.rate_limited && matches!(r.code, Some(400..=499 | 1008))
-                    });
-                    if attempt == 2 || permanent {
-                        update(SegmentState::Pending, "")?;
-                        return Err(err);
-                    }
-                    attempt += 1;
-                    eprintln!("Reconnecting for span {} (retry {attempt})", id.0);
-                    tokio::time::sleep(Duration::from_millis(250 * attempt)).await;
-                }
-            }
+        let (draft, mut previews) = watch::channel(String::new());
+        let request = transcribe(&file, &span, provider, key, &draft);
+        tokio::pin!(request);
+        let mut end = span.end.clone();
+        let closed = async { while end.changed().await.is_ok() {} };
+        tokio::pin!(closed);
+        let mut pending = false;
+        if events {
+            emit(event(&span, id, String::new(), false))?;
         }
+        let result = loop {
+            tokio::select! {
+                result=&mut request=>break result,
+                _=&mut closed, if events && !pending=>pending=true,
+                _=previews.changed(), if events=>{}
+            }
+            let text = previews.borrow_and_update().clone();
+            emit(event(&span, id, text, false))?;
+        };
+        if events {
+            let text = result.as_ref().cloned().unwrap_or_default();
+            emit(event(&span, id, text, result.is_ok()))?;
+        }
+        pieces.push(result?);
     }
     Ok(pieces
         .into_iter()
@@ -181,12 +223,28 @@ async fn main() -> Result<()> {
     let (tx, rx) = mpsc::unbounded_channel();
     let capture = Capture::new(file.try_clone()?, tx);
     // Keep capture off the output thread. A slow reader must not stall the recorder.
-    let recording = tokio::spawn(async move { capture.record(args.wav.as_deref()).await });
-    let text = recognize(file, rx, provider, &key, args.events).await;
-    if text.is_err() && !recording.is_finished() {
-        eprintln!("Transcription failed. Audio is still recording to disk. Press Ctrl+C to stop.");
-    }
-    let stopped = recording.await?;
+    let mut recording = tokio::spawn(async move { capture.record(args.wav.as_deref()).await });
+    let request = recognize(file, rx, provider, &key, args.events);
+    tokio::pin!(request);
+    let (stopped, text) = tokio::select! {
+        done=&mut recording=>{
+            let stopped=done?;
+            let text=tokio::select! {
+                text=&mut request=>text,
+                _=tokio::signal::ctrl_c()=>{
+                    eprintln!("Transcription cancelled. Recording retained.");
+                    std::process::exit(130);
+                }
+            };
+            (stopped,text)
+        }
+        result=&mut request=>{
+            if result.is_err() && !recording.is_finished(){
+                eprintln!("Transcription failed. Audio is still recording to disk. Press Ctrl+C to stop.");
+            }
+            (recording.await?,result)
+        }
+    };
     if args.events {
         emit(DictationEvent::Done)?;
     }
@@ -230,5 +288,52 @@ mod tests {
             assert_eq!(received.unwrap(), 6402);
             assert_eq!(bytes, vec![2; 6402]);
         }
+    }
+
+    #[test]
+    fn a_closed_span_stays_pending_during_replay() {
+        let (tx, end) = watch::channel(12);
+        let span = Span { from: 1, end };
+        let draft = event(&span, SegId(1), "draft".into(), false);
+        tx.send_replace(42);
+        drop(tx);
+        assert!(matches!(
+            draft,
+            DictationEvent::Segment {
+                state: SegmentState::Listening,
+                to: 12,
+                ..
+            }
+        ));
+        assert!(matches!(
+            event(&span, SegId(1), String::new(), false),
+            DictationEvent::Segment {
+                state: SegmentState::Pending,
+                to: 42,
+                ..
+            }
+        ));
+        assert!(matches!(
+            event(&span, SegId(1), "done".into(), true),
+            DictationEvent::Segment {
+                state: SegmentState::Text,
+                to: 42,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_timeout_can_recover_but_an_invalid_key_cannot() {
+        let error = |code| {
+            anyhow::Error::new(Rejected {
+                code: Some(code),
+                rate_limited: code == 429,
+            })
+        };
+        assert_eq!(backoff(0, &error(429)), Some(Duration::from_secs(60)));
+        assert!(backoff(0, &error(401)).is_none());
+        assert!(backoff(4, &error(408)).is_some());
+        assert!(backoff(7, &error(408)).is_none());
     }
 }
