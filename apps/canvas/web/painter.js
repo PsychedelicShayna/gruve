@@ -534,13 +534,16 @@ function drawRing(ctx, node, zoom) {
 /** The number a person says to mean this thing. It keeps its size on the screen at any zoom. */
 function drawNumber(ctx, node, alpha, zoom) {
   // A link has no corner to sit on, so its number is smaller and rests just above the middle.
-  const link = node.shapes[0]?.shape === 'curve', [ax, ay] = node.area;
+  const [first] = node.shapes, link = first?.shape === 'curve', [ax, ay, , tall] = node.area;
   ctx.save();
-  ctx.translate(node.at[0] + (link ? 0 : ax + 4), node.at[1] + (link ? ay - 5 / zoom : ay + 2));
-  ctx.scale(1 / zoom, 1 / zoom);
-  ctx.globalAlpha = alpha;
   ctx.font = `700 ${link ? 12 : 15}px ${FONTS.body}`;
   const text = String(node.n), high = link ? 19 : 26, wide = Math.max(high, ctx.measureText(text).width + high * 0.55);
+  // Bare words have no corner either, and it would cover how they begin, so it goes before them.
+  const [x, y] = link ? [0, ay - 5 / zoom]
+    : first?.shape === 'text' && first.at[0] - ax < 1 ? [ax - (wide / 2 + 4) / zoom, ay + Math.min(tall / 2, 16)] : [ax + 4, ay + 2];
+  ctx.translate(node.at[0] + x, node.at[1] + y);
+  ctx.scale(1 / zoom, 1 / zoom);
+  ctx.globalAlpha = alpha;
   ctx.beginPath();
   ctx.roundRect(-wide / 2, -high / 2, wide, high, high / 2);
   ctx.fillStyle = css(color(link ? 'canvas' : 'ink'));
