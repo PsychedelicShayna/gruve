@@ -376,7 +376,7 @@ impl Machine {
 
     /// Whether the person knows where things stand, or will learn it without another reminder.
     fn is_settled(&self, over: &[Prompted]) -> bool {
-        over.last().is_none_or(|newest| newest.is_answered)
+        over.iter().all(|prompted| prompted.is_answered)
             || self.turn.is_failure_heard
             || self.turn.news_is_due
     }
