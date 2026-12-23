@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -57,6 +58,16 @@ class AgentTests(unittest.TestCase):
         for script in ('read request', 'sleep 4 & read request'):  # The second leaves a program that holds its output.
             with self.subTest(script), patch.object(acp, 'DRAIN_TIME', .2):
                 self.fails_open_and_later_calls(['sh', '-c', script])
+
+    def test_a_long_request_does_not_wait_for_a_program_the_agent_left_behind(self):
+        with patch.object(acp, 'DRAIN_TIME', .2):
+            connection = acp.Agent(['sh', '-c', 'sleep 5 <&0 & head -c 1 >/dev/null'], '.')
+            self.addCleanup(connection.proc.stdout.close)
+            self.addCleanup(connection.close)
+            begun = time.monotonic()
+            with self.assertRaisesRegex(RuntimeError, 'the agent has ended'):
+                connection.call('session/prompt', {'text': 'x' * 1_000_000})
+            self.assertLess(time.monotonic() - begun, 3)
 
     def fails_open_and_later_calls(self, argv):
         connection = acp.Agent(argv, '.')

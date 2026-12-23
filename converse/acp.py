@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
+import select
 import subprocess
+import sys
 import threading
 import tomllib
 from pathlib import Path
@@ -39,15 +42,15 @@ class Agent:
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            text=True,
             encoding="utf-8",
             errors="replace",
-            bufsize=1,
         )
         if self.proc.stdin is None or self.proc.stdout is None:
             raise RuntimeError("could not talk to the agent")
         self.stdin = self.proc.stdin
         self.stdout = self.proc.stdout
+        os.set_blocking(self.stdin.fileno(), False)
+        self.write_lock = threading.Lock()
         self.next_id = 1
         self.pending: dict[int, queue.Queue[dict[str, Any]]] = {}
         self.pending_lock = threading.Lock()
@@ -58,8 +61,14 @@ class Agent:
         threading.Thread(target=self._watch, daemon=True).start()
 
     def _write(self, msg: dict[str, Any]) -> None:
-        self.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
-        self.stdin.flush()
+        """Wait until it has room, but not once it has ended: a program it left behind can keep a full pipe open."""
+        rest = (json.dumps(msg, ensure_ascii=False) + "\n").encode()
+        with self.write_lock:
+            while rest:
+                if self.ended:
+                    raise BrokenPipeError("the agent has ended")
+                if select.select([], [self.stdin], [], 0.2)[1]:
+                    rest = rest[os.write(self.stdin.fileno(), rest):]
 
     def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         with self.pending_lock:
@@ -110,6 +119,7 @@ class Agent:
             except json.JSONDecodeError:
                 continue
             if "id" in msg and "method" in msg:
+                print(f"refused {msg['method']}, which the agent asked for: GRUVE cannot answer it yet", file=sys.stderr, flush=True)
                 self._write(
                     {
                         "jsonrpc": "2.0",

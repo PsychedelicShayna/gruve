@@ -522,6 +522,10 @@ func (s *Server) ensureAgent() error {
 				s.addEvent(ev)
 			}
 		},
+		OnRequest: func(method string, _ json.RawMessage) (any, *acp.RPCError) {
+			s.addEvent(Event{Type: "status", Text: "refused " + method + ", which the agent asked for: GRUVE cannot answer it yet"})
+			return nil, nil
+		},
 		OnExit: func(error) {
 			s.mu.Lock()
 			s.dead = true

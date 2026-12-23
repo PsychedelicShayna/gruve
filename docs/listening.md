@@ -43,7 +43,7 @@ PYTHONPATH=core/python python3 -m gruve.shape.styles.rewrite --style narikiri --
 
 ## Agents
 
-**An agent acts on what it hears, and it can mishear.** GRUVE therefore comes with no agent and starts none until you name one in `~/.local/share/eva-ears/agent.toml`. Be careful with one that runs commands without asking.
+**An agent acts on what it hears, and it can mishear.** GRUVE therefore comes with no agent and starts none until you name one in `~/.local/share/eva-ears/agent.toml`. Be careful with one that runs commands without asking. One that asks first cannot get an answer yet: GRUVE refuses every such request, and says so in `route.log` or in the pager's window.
 
 ```toml
 argv = ["opencode", "acp"]   # any program that speaks the Agent Client Protocol
