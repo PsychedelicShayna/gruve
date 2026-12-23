@@ -91,6 +91,34 @@ fn lock_discards_the_picture_and_late_corrections() {
     };
     eventually(|| children().into_iter().any(visible));
     let panel = children()[0];
+    // A tooltip can disappear between QueryTree and GetWindowAttributes.
+    // Vary its lifetime to exercise both sides of that race.
+    for delay in 0..40 {
+        let tip = x.generate_id().unwrap();
+        x.create_window(
+            0,
+            tip,
+            root,
+            300,
+            300,
+            60,
+            20,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().override_redirect(1),
+        )
+        .unwrap();
+        x.map_window(tip).unwrap().check().unwrap();
+        sleep(Duration::from_millis(4));
+        x.unmap_window(tip).unwrap();
+        x.flush().unwrap();
+        sleep(Duration::from_micros(delay * 10));
+        x.destroy_window(tip).unwrap().check().unwrap();
+    }
+    sleep(Duration::from_millis(100));
+    assert!(visible(panel), "closing a tooltip erased the dictation");
+
     let locker = x.generate_id().unwrap();
     x.create_window(
         0,

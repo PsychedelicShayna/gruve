@@ -10,8 +10,9 @@ use ab_glyph::FontArc;
 use x11rb::{
     NONE,
     connection::Connection,
+    errors::ReplyError,
     protocol::{
-        Event,
+        ErrorKind, Event,
         randr::{ConnectionExt as _, MonitorInfo},
         shape::SK,
         xfixes::ConnectionExt as _,
@@ -35,6 +36,20 @@ const WIDEST_PANEL: f32 = 0.95;
 const RAISE_EVERY: Duration = Duration::from_millis(500);
 
 type Failure = Box<dyn Error + Send + Sync>;
+
+/// A window can close after QueryTree. Only ignore the errors that mean it
+/// disappeared. On any other failure we cannot safely keep showing speech.
+fn existing<T>(reply: Result<T, ReplyError>) -> Result<Option<T>, Failure> {
+    match reply {
+        Ok(value) => Ok(Some(value)),
+        Err(ReplyError::X11Error(error))
+            if matches!(error.error_kind, ErrorKind::Window | ErrorKind::Drawable) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
 
 /// Something frames can be shown on.
 pub trait Surface {
@@ -316,15 +331,15 @@ impl X11Window {
             pending.push((child, self.connection.get_window_attributes(child)?));
         }
         for (child, reply) in pending {
-            let Ok(state) = reply.reply() else {
-                return Ok(true);
+            let Some(state) = existing(reply.reply())? else {
+                continue;
             };
             if state.override_redirect
                 && state.map_state == MapState::VIEWABLE
                 && state.class == WindowClass::INPUT_OUTPUT
             {
-                let Ok(size) = self.connection.get_geometry(child)?.reply() else {
-                    return Ok(true);
+                let Some(size) = existing(self.connection.get_geometry(child)?.reply())? else {
+                    continue;
                 };
                 let left = i32::from(size.x);
                 let top = i32::from(size.y);
@@ -351,14 +366,15 @@ impl X11Window {
             .rev()
             .take_while(|id| *id != self.window)
         {
-            let Ok(state) = self.connection.get_window_attributes(window)?.reply() else {
-                return Ok(None);
+            let Some(state) = existing(self.connection.get_window_attributes(window)?.reply())?
+            else {
+                continue;
             };
             if state.map_state != MapState::VIEWABLE || state.class == WindowClass::INPUT_ONLY {
                 continue;
             }
-            let Ok(size) = self.connection.get_geometry(window)?.reply() else {
-                return Ok(None);
+            let Some(size) = existing(self.connection.get_geometry(window)?.reply())? else {
+                continue;
             };
             let other = Rect {
                 x: size.x.into(),
@@ -366,8 +382,8 @@ impl X11Window {
                 width: size.width.into(),
                 height: size.height.into(),
             };
-            if place.overlaps(other) {
-                return Ok((!state.override_redirect || self.is_frame(window)?).then_some(window));
+            if place.overlaps(other) && (!state.override_redirect || self.is_frame(window)?) {
+                return Ok(Some(window));
             }
         }
         Ok(None)
