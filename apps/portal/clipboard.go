@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type sessionKind int
@@ -465,9 +466,45 @@ func (d *desktop) paste(ctx context.Context, s session, m pasteMethod, text []by
 	if err != nil {
 		return err
 	}
-	if m != pasteType {
-		text = nil
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	_, err = d.run(ctx, c, s.env, text)
-	return err
+	// Finish the in-flight key sequence, including modifier restoration.
+	// Keep the original timeout as a last resort for a hung process.
+	if m != pasteType {
+		_, err = d.run(context.WithoutCancel(ctx), c, s.env, nil)
+		return err
+	}
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), typeTimeout)
+	defer cancel()
+	return typeInChunks(ctx, text, 32, func(part []byte) error {
+		_, err := d.run(bounded, c, s.env, part)
+		return err
+	})
+}
+
+// Managed sessions stop between short complete commands. Both protocols
+// validate UTF-8 before dispatch. Keep one command for local and legacy use.
+func typeInChunks(ctx context.Context, text []byte, runes int, emit func([]byte) error) error {
+	if ctx.Done() == nil {
+		return emit(text)
+	}
+	for len(text) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n := 0
+		for range runes {
+			if n == len(text) {
+				break
+			}
+			_, size := utf8.DecodeRune(text[n:])
+			n += size
+		}
+		if err := emit(text[:n]); err != nil {
+			return err
+		}
+		text = text[n:]
+	}
+	return nil
 }

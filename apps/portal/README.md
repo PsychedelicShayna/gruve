@@ -116,7 +116,10 @@ The registry holds names and credential verifiers. Keep it private, owned by
 the service user and mode 0600. Keep its directory writable only by that user.
 Use the commands to edit it. Services watch for replacements and also recheck
 every 250 ms. Removal drops audio grants and shuts down active input, including
-held-button cleanup. Events already delivered to the desktop cannot be undone.
+held-button cleanup. To avoid leaving a key pressed, a running typing command
+finishes its current group of up to four characters for input or 32 for clipboard
+typing. No further group starts after cancellation. Events already delivered
+to the desktop cannot be undone.
 If a configured file becomes unreadable, services drop access until it is
 restored. Restoring stale files can restore revoked access. Removing the
 configuration key or rolling back to an old binary can enable shared access

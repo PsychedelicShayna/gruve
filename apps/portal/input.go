@@ -229,15 +229,6 @@ func (s *inputServer) handle(c net.Conn) {
 		portalError(c, q.op, clipSetFailed, "input injector unavailable")
 		return
 	}
-	// Closing the socket alone would let a long TEXT continue typing.
-	// Terminate this session's injector and reuse the existing release-only
-	// cleanup path for held keys and buttons.
-	proc := injector.cmd.Process
-	stopInjector := context.AfterFunc(lifetime, func() {
-		injector.closing.Store(true)
-		proc.Kill()
-	})
-	defer stopInjector()
 	if !owner.valid() {
 		return
 	}
@@ -247,7 +238,12 @@ func (s *inputServer) handle(c net.Conn) {
 	peer := c.RemoteAddr().String()
 	logf("input: authenticated OPEN accepted from TCP peer %s", peer)
 	reason := "connection closed by phone"
-	defer func() { logf("input: tcp session %s ended: %s", peer, reason) }()
+	defer func() {
+		if !owner.valid() {
+			reason = "phone access revoked"
+		}
+		logf("input: tcp session %s ended: %s", peer, reason)
+	}()
 	// The 2 s handshake deadline must not outlive OPEN: it also bounded every
 	// later reply write, so the first event after 2 s silently killed the
 	// session. The reader sets its own read deadlines; writes get a fresh
@@ -277,6 +273,9 @@ func (s *inputServer) handle(c net.Conn) {
 					return
 				}
 			case <-injector.done:
+				if !owner.valid() {
+					return
+				}
 				s.control.health.fail("input", fmt.Errorf("xdotool exited"))
 				reason = "input injector exited"
 				return
@@ -324,7 +323,9 @@ func (s *inputServer) handle(c net.Conn) {
 				return
 			}
 			if q.op == portalText {
-				err = injector.typeText(q.body)
+				// Each barrier lets xdotool complete key-up and restore modifiers.
+				// Killing a healthy process between key events can leave keys down.
+				err = typeInChunks(lifetime, q.body, 4, injector.typeText)
 			} else {
 				err = injector.barrier()
 				if err == nil {
@@ -332,6 +333,9 @@ func (s *inputServer) handle(c net.Conn) {
 				}
 			}
 			s.control.mu.Unlock()
+			if !owner.valid() {
+				return
+			}
 			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if err != nil {
 				s.control.health.fail("input", fmt.Errorf("input operation failed"))
@@ -386,6 +390,9 @@ func (s *inputServer) handle(c net.Conn) {
 				}
 			}
 			s.control.mu.Unlock()
+			if !owner.valid() {
+				return
+			}
 			if err != nil {
 				s.control.health.fail("input", err)
 				portalError(c, q.op, clipSetFailed, err.Error())

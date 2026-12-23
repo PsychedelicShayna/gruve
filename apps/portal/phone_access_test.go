@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -214,6 +215,11 @@ func TestPhoneClipboardRevokedDuringBody(t *testing.T) {
 // button in a regular headless test. No desktop or display server is used.
 func TestPhoneRevocationCancelsTypingAndReleasesButton(t *testing.T) {
 	dir := t.TempDir()
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PORTAL_SLEEP", sleep)
 	t.Setenv("PATH", dir)
 	t.Setenv("PORTAL_MARKER", filepath.Join(dir, "released"))
 	for tool, script := range map[string]string{
@@ -224,7 +230,13 @@ keycode 133 = Super_L'`,
 		"xdotool": `if [ "$1" != "-" ]; then printf '%s' "$*" > "$PORTAL_MARKER"; exit; fi
 while IFS= read -r action; do
   case "$action" in
-    type*) : > "$PORTAL_MARKER.typing"; read -r more || exit ;;
+    type*)
+       if [ -e "$PORTAL_MARKER.typing" ]; then : > "$PORTAL_MARKER.moved"; fi
+       : > "$PORTAL_MARKER.typing"
+       while [ ! -e "$PORTAL_MARKER.complete" ]; do "$PORTAL_SLEEP" 0.01; done
+       printf 'X=0\nY=0\nSCREEN=0\nWINDOW=0\n' ;;
+    mouseup*) printf '%s' "$action" > "$PORTAL_MARKER"
+       printf 'X=0\nY=0\nSCREEN=0\nWINDOW=0\n' ;;
     mousemove*) : > "$PORTAL_MARKER.moved" ;;
   esac
 done`,
@@ -287,7 +299,10 @@ done`,
 	if _, err := c.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
 		t.Fatal("revoked input connection still active")
 	}
-	waitInputFile(t, marker, []byte("mouseup 1"))
+	if err := os.WriteFile(marker+".complete", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitInputFile(t, marker, []byte("mouseup 1 getmouselocation --shell"))
 	if _, err := os.Stat(marker + ".moved"); !os.IsNotExist(err) {
 		t.Fatal("queued motion dispatched after revocation")
 	}
@@ -320,15 +335,28 @@ func TestPhoneClipboardRevokedAfterCopy(t *testing.T) {
 				t.Fatal("unexpected command after copy")
 			}
 			cancel()
-			if lifetime.Err() == nil {
-				t.Fatal("clipboard typing can outlive revocation")
+			if lifetime.Err() != nil {
+				t.Fatal("interrupted key-up")
 			}
 			return nil, lifetime.Err()
 		}
-		status, _ := serverFor(&cfg, d, cfg.Token).applyFor(p, tc.method, []byte("synthetic"))
+		status, _ := serverFor(&cfg, d, cfg.Token).applyFor(p, tc.method, bytes.Repeat([]byte("語"), 65))
 		cancel()
 		if status != tc.want || (calls == 2) != tc.duringPaste {
 			t.Fatal("wrong clipboard state after cancellation")
 		}
+	}
+}
+
+func TestPhoneTextBoundaries(t *testing.T) {
+	data := []byte("ab😀c語de⛄f")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var chunks []string
+	if err := typeInChunks(ctx, data, 4, func(part []byte) error {
+		chunks = append(chunks, string(part))
+		return nil
+	}); err != nil || len(chunks) != 3 || chunks[0] != "ab😀c" || chunks[1] != "語de⛄" || chunks[2] != "f" {
+		t.Fatal("split UTF-8 text")
 	}
 }
