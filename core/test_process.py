@@ -114,19 +114,30 @@ class RuleTests(unittest.TestCase):
     def test_a_test_is_recognised_without_our_runner(self):
         code = 'from gruve.core import process; import os; print(process.testing(), os.environ.get("GRUVE_TEST"))'
         env = {key: value for key, value in os.environ.items() if key != 'GRUVE_TEST'}
+        env['PATH'] = os.pathsep.join(folder for folder in env['PATH'].split(os.pathsep) if folder != str(process.REFUSING))
 
         def says(*command):
-            result = subprocess.run([sys.executable, *command], env=env, capture_output=True, text=True)
+            result = subprocess.run([sys.executable, *command], env=env, capture_output=True, text=True, timeout=60)
             return result.stdout.split() + result.stderr.split()[-1:]
         self.assertEqual(says('-c', code), ['False', 'None'])
         self.assertEqual(says('-c', f'import sys, types; sys.modules["pytest"] = types.ModuleType("pytest"); {code}'), ['True', 'direct'])
         with TemporaryDirectory() as folder:
             recorders = 'pw-record', 'arecord', 'parec'
-            code += (f'\nfrom gruve.hear import recorder\nimport subprocess\nfor name in {recorders}:\n'
+            code += (f'\nfrom gruve.hear import recorder\nimport shutil, subprocess\nfor name in {recorders}:\n'
+                     '    assert shutil.which(name) == str(process.REFUSING / name)  # Before it is started.\n'
                      '    print(subprocess.run([name], capture_output=True, text=True).stderr.strip().replace(" ", "-"))')
             Path(folder, 'example.py').write_text(f'{code}\nimport unittest\nclass T(unittest.TestCase):\n    def test(self): pass\n')
             env['PYTHONPATH'] = os.pathsep.join([folder, env['PYTHONPATH']])
-            self.assertEqual(says('-m', 'unittest', 'example'), ['True', 'direct', *['a-test-may-not-record'] * 3, 'OK'])
+            for mark in 'direct', '1':  # Someone may set it by hand.
+                self.assertEqual(says('-m', 'unittest', 'example'), ['True', mark, *['a-test-may-not-record'] * 3, 'OK'])
+                env['GRUVE_TEST'] = '1'
+
+    def test_no_test_runs_where_the_real_recorder_could_be_started(self):
+        with TemporaryDirectory() as folder, patch.object(process, 'REFUSING', Path(folder)):
+            for name in 'arecord', 'pw-record', 'parec':
+                Path(folder, name).write_text('#!/bin/sh\n')  # Not executable, as after a careless copy.
+            with self.assertRaisesRegex(RuntimeError, 'could record'):
+                process.path_in_test('/usr/bin')
 
     def test_the_test_of_the_runner_does_not_run_without_it(self):
         env = {key: value for key, value in os.environ.items() if key != 'GRUVE_TEST'}

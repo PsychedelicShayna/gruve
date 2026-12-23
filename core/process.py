@@ -26,13 +26,22 @@ def without_installed(path):
                            if os.path.isabs(folder) and not Path(os.path.realpath(folder)).is_relative_to(own))
 
 
+REFUSING = Path(__file__).with_name('refusing')
+
+
 def path_in_test(path):
     """PATH for a test: recorders that refuse come first, and nothing that the user installed is left."""
-    return f"{Path(__file__).with_name('refusing')}{os.pathsep}{without_installed(path)}"
+    path = f'{REFUSING}{os.pathsep}{without_installed(path)}'
+    for name in (*RECORDERS, 'parec'):
+        if shutil.which(name, path=path) != str(REFUSING / name):  # The system would go on to the real one.
+            raise RuntimeError(f'no test can run here: {REFUSING / name} is not executable, so it could record')
+    return path
 
 
-if testing() and not os.environ.get('GRUVE_TEST'):  # Our runner has done the same already.
-    os.environ |= {'GRUVE_TEST': 'direct', 'PATH': path_in_test(os.environ.get('PATH', os.defpath))}
+if testing():
+    os.environ.setdefault('GRUVE_TEST', 'direct')
+    if str(REFUSING) not in os.environ.get('PATH', '').split(os.pathsep):  # A test may have put its own recorder before it.
+        os.environ['PATH'] = path_in_test(os.environ.get('PATH', os.defpath))
 
 
 def birth(pid):
