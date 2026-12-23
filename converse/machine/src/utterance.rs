@@ -207,7 +207,7 @@ impl Machine {
             None => {
                 self.play(Cue::Say(State::No));
                 if self.utterances.any_open() {
-                    self.notify_with_hint("The assistant already works on it.", "stop");
+                    self.notify_with_hint("The assistant already has it.", "stop");
                 }
             }
         }
