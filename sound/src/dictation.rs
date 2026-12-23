@@ -1,0 +1,169 @@
+//! Translates the state of the dictation service into cues.
+//!
+//! The service publishes its whole state as one JSON line whenever something changes. Only the
+//! changes matter here. Whatever is already going on when the connection opens stays silent.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use gruve_events::Cue;
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    /// A dictation is about to begin, so a cue will follow soon.
+    GetReady,
+    Play(Cue),
+}
+
+/// The part of the published state that decides about cues.
+#[derive(Clone, Debug, Deserialize)]
+struct Status {
+    /// The recording: `idle`, `starting`, `recording` or `connected`, `transcribing`,
+    /// `delivering`, `error`.
+    state: String,
+    /// The text: `idle`, `processing <step>`, `delivering`, `error`.
+    pipeline: String,
+    error: Option<String>,
+}
+
+impl Status {
+    fn is_recording(&self) -> bool {
+        // An engine that listens in phrases reports "connected".
+        matches!(self.state.as_str(), "recording" | "connected")
+    }
+
+    fn is_cleaning_up(&self) -> bool {
+        self.pipeline.starts_with("processing")
+    }
+
+    fn has_text_under_way(&self) -> bool {
+        self.is_cleaning_up() || self.pipeline == "delivering"
+    }
+
+    fn is_at_rest(&self) -> bool {
+        matches!(self.state.as_str(), "idle" | "error") && !self.has_text_under_way()
+    }
+}
+
+/// Follows one connection to the service.
+struct Dictation {
+    last: Status,
+    /// Recording is over and recognition has begun.
+    is_recognising: bool,
+    /// The service repeats a failure when it winds up. Once is enough to hear.
+    failure_was_told: bool,
+}
+
+impl Dictation {
+    fn join(status: Status) -> Dictation {
+        let is_recognising = status.state == "transcribing";
+        let failure_was_told = status.pipeline == "error";
+        Dictation {
+            last: status,
+            is_recognising,
+            failure_was_told,
+        }
+    }
+
+    fn follow_text(&mut self, now: &Status) -> Vec<Cue> {
+        if now.pipeline == "error" && self.last.pipeline != "error" {
+            self.failure_was_told = true;
+            let is_recognition = now
+                .error
+                .as_ref()
+                .is_some_and(|why| why.starts_with("speech:"));
+            return vec![if is_recognition {
+                Cue::ErrorTranscribe
+            } else {
+                Cue::ErrorSend
+            }];
+        }
+        if now.is_cleaning_up() && !self.last.is_cleaning_up() {
+            return vec![Cue::Transcribed];
+        }
+        if now.pipeline == "idle" && self.last.has_text_under_way() {
+            // Delivered. An error beside it says that clean-up failed and the raw text went out.
+            return match now.error {
+                Some(_) => vec![Cue::Raw, Cue::Sent],
+                None => vec![Cue::Sent],
+            };
+        }
+        Vec::new()
+    }
+
+    fn follow_recording(&mut self, now: &Status) -> Option<Signal> {
+        if now.state == self.last.state {
+            return None;
+        }
+
+        match now.state.as_str() {
+            "starting" => {
+                self.is_recognising = false;
+                self.failure_was_told = false;
+                Some(Signal::GetReady)
+            }
+            "recording" | "connected" if !self.last.is_recording() => {
+                Some(Signal::Play(Cue::Listening))
+            }
+            "transcribing" => {
+                self.is_recognising = true;
+                Some(Signal::Play(Cue::Transcribing))
+            }
+            "error" if !self.failure_was_told => {
+                self.failure_was_told = true;
+                let cue = if self.is_recognising {
+                    Cue::ErrorTranscribe
+                } else {
+                    Cue::ErrorEngine
+                };
+                Some(Signal::Play(cue))
+            }
+            _ => None,
+        }
+    }
+
+    fn follow(&mut self, now: Status) -> Vec<Signal> {
+        let text = self.follow_text(&now);
+        let recording = self.follow_recording(&now);
+        self.last = now;
+        text.into_iter()
+            .map(Signal::Play)
+            .chain(recording)
+            .collect()
+    }
+
+    /// The connection is gone. If a dictation was under way, it is lost.
+    fn lose(&self) -> Option<Signal> {
+        (!self.last.is_at_rest()).then_some(Signal::Play(Cue::ErrorEngine))
+    }
+}
+
+/// Subscribes to the service and passes on signals until the connection ends.
+///
+/// It only listens: nothing it sends changes the service.
+pub fn follow_service(socket: &Path, mut signal: impl FnMut(Signal)) -> Result<()> {
+    let mut connection = UnixStream::connect(socket)?;
+    connection.write_all(b"{\"command\":\"subscribe\"}\n")?;
+
+    let mut dictation: Option<Dictation> = None;
+    for line in BufReader::new(connection).lines() {
+        // The connection breaks off like this when the service is killed.
+        let Ok(line) = line else { break };
+        // The line itself stays out of the error, because it can contain dictated words.
+        let status: Status = serde_json::from_str(&line)
+            .ok()
+            .context("the service sent something unexpected")?;
+        match &mut dictation {
+            Some(dictation) => dictation.follow(status).into_iter().for_each(&mut signal),
+            None => dictation = Some(Dictation::join(status)),
+        }
+    }
+    dictation
+        .and_then(|dictation| dictation.lose())
+        .into_iter()
+        .for_each(signal);
+    Ok(())
+}

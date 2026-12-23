@@ -4,6 +4,7 @@
 //! and synthesized when it is loaded, so the repository holds no audio. [`Sound`] plays the
 //! cues one after another, on the speaker or on a [`Tape`] in memory.
 
+pub mod dictation;
 mod level;
 mod mixer;
 mod pack;
