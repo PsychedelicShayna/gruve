@@ -7,13 +7,13 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Result, bail};
 use gruve_events::Cue;
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
-    /// A dictation is about to begin, so a cue will follow soon.
+    /// A dictation is about to begin or already going on, so a cue will follow.
     GetReady,
     Play(Cue),
     /// The dictation is over, so nothing follows until the next one.
@@ -105,6 +105,7 @@ impl Dictation {
     fn follow_text(&mut self, now: &Status) -> Vec<Cue> {
         let is_first_failure = self.last.pipeline != "error";
         // With a change of the state, it is the recording that failed.
+        // Two failures with the same message look like one state that is sent twice.
         let is_another_failure =
             now.state == self.last.state && now.state != "error" && now.error != self.last.error;
         if now.has_text_failure() && (is_first_failure || is_another_failure) {
@@ -208,12 +209,18 @@ pub fn follow_service(socket: &Path, mut signal: impl FnMut(Signal)) -> Result<(
         // The connection breaks off like this when the service is killed.
         let Ok(line) = line else { break };
         // The line itself stays out of the error, because it can contain dictated words.
-        let status: Status = serde_json::from_str(&line)
-            .ok()
-            .context("the service sent something unexpected")?;
+        let Ok(status) = serde_json::from_str::<Status>(&line) else {
+            signal(Signal::Rest);
+            bail!("the service sent something unexpected");
+        };
         match &mut dictation {
             Some(dictation) => dictation.follow(status).into_iter().for_each(&mut signal),
-            None => dictation = Some(Dictation::join(status)),
+            None => {
+                if !status.is_at_rest() {
+                    signal(Signal::GetReady);
+                }
+                dictation = Some(Dictation::join(status));
+            }
         }
     }
     dictation

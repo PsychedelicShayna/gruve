@@ -379,11 +379,15 @@ fn an_unexpected_line_is_reported_without_its_content() {
         writeln!(connection, "{{\"text\": \"an invented secret\"}}").unwrap();
     });
 
-    let why = format!("{:#}", follow_service(&socket, |_| ()).unwrap_err());
+    let mut signals = Vec::new();
+    let result = follow_service(&socket, |signal| signals.push(signal));
+    let why = format!("{:#}", result.unwrap_err());
     assert!(
         why.contains("unexpected") && !why.contains("secret"),
         "{why}"
     );
+    // Whatever was going on, nothing more follows from this connection.
+    assert_eq!(signals, [Signal::Rest]);
 }
 
 #[test]
@@ -411,4 +415,14 @@ fn a_dictation_has_a_beginning_and_an_end_even_without_words() {
         signals_for(&with_phrase),
         [&began[..], &[Signal::Play(Cue::Sent), Signal::Rest]].concat()
     );
+}
+
+#[test]
+fn a_dictation_that_is_already_going_on_has_an_end_too() {
+    let steps = [
+        ("connected", "idle", None),
+        ("delivering", "idle", None),
+        IDLE,
+    ];
+    assert_eq!(signals_for(&steps), [Signal::GetReady, Signal::Rest]);
 }
