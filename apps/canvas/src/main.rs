@@ -3,6 +3,7 @@
 mod assistant;
 mod hub;
 mod modules;
+mod names;
 mod news;
 mod path;
 mod scene;
