@@ -185,11 +185,16 @@ test('Escape first stops the voice, also when it is only on its way or its words
   expect(voice.busy).toBe(true);
 });
 
-test('whoever changes the words hears of it, and whoever only moves in them does not', () => {
+test('whoever changes the words hears of it, and whoever only moves in them or adds to them does not', () => {
   const before = edits;
   words.tell('keydown', { key: 'ArrowLeft' });
   expect(edits).toBe(before);
   type('x');
+  type('y');
+  expect(edits).toBe(before);
+  words.tell('beforeinput');
+  words.value = 'x';
+  words.tell('input', { inputType: 'deleteContentBackward', data: null });
   expect(edits).toBe(before + 1);
   words.tell('keydown', { key: 'Escape' });
   expect([edits, words.value]).toEqual([before + 2, '']);
@@ -454,6 +459,18 @@ test('in a live conversation the words show while they are said, and new ones ta
   expect(said.textContent).toBe('');
 });
 
+test('half a sentence of a live conversation goes away after its end', () => {
+  talk.hear({ type: 'heard', text: 'Tell me', live: 5 });
+  talk.hear({ type: 'say', line: 'live-1-6', text: 'Well, the Moon', done: false, aloud: false });
+  pass(20000);
+  expect(said.textContent).toBe('Well, the Moon');
+  talk.ended();
+  pass(3000);
+  expect(said.textContent).toBe('Well, the Moon');
+  pass(6000);
+  expect(said.textContent).toBe('');
+});
+
 test('a spoken stop leaves the words that were being said, although more was written', () => {
   write('First one.', { line: 'a' });
   tell('begins', { line: 'a', from: 0, to: 10 });
@@ -507,13 +524,20 @@ test('marks do not make a short word long', () => {
 
 test('words come back only to where they do not mix with others', () => {
   expect(talk.takeBack('Make it larger.')).toBe(true);
-  expect(talk.takeBack('Make it larger. And blue.', 'Make it larger.')).toBe(true);
-  expect(words.value).toBe('Make it larger. And blue.');
+  expect(talk.takeBack('And blue.', 'Make it larger.')).toBe(true);
+  expect(words.value).toBe('Make it larger. And blue. ');
   expect(talk.takeBack('Hello.')).toBe(false);
-  expect(words.value).toBe('Make it larger. And blue.');
+  expect(words.value).toBe('Make it larger. And blue. ');
   // They wait for the person, who may no longer want them.
   pass(5000);
   expect(sent).toEqual([]);
+});
+
+test('what is dictated after words that came back is a sentence of its own', () => {
+  talk.takeBack('Make this red.');
+  type('Make this red. ');
+  pass(3000);
+  expect(sent).toEqual(['Make this red. Make this red.']);
 });
 
 test('a stop right at the beginning leaves the line that was there', () => {
