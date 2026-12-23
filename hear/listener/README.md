@@ -64,6 +64,8 @@ If the events are not read, about a minute and a half of speech is held back. Th
 
 A file plays at the pace of speech, so it can stand in for a microphone.
 
+SIGUSR1 mutes and unmutes here too, but it does not discard a phrase: muted sound counts as silence, and the words before the mute are still transcribed and can be read back.
+
 ### Control
 
 With `--control PATH` the microphone stays closed until another program opens it. That program connects to the Unix socket at PATH and sends one JSON line per request:
