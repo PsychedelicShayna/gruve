@@ -174,10 +174,13 @@ export class View {
   hit(sx, sy) {
     const [x, y] = this.toSurface(sx, sy);
     let found = null;
-    for (const { node, leaving } of this.actors.values()) {
-      const [ax, ay, w, h] = node.area;
-      const [dx, dy] = [x - node.at[0] - ax, y - node.at[1] - ay];
-      if (!leaving && node.thing && dx >= 0 && dy >= 0 && dx <= w && dy <= h) found = node;
+    const now = performance.now();
+    for (const actor of this.actors.values()) {
+      const { node, leaving } = actor, [ax, ay, w, h] = node.area;
+      // Where it is painted, which is not yet where it belongs while it glides.
+      const at = actor.done(now) ? node.at : actor.pose(now).at;
+      const [dx, dy] = [x - at[0] - ax, y - at[1] - ay];
+      if (!leaving && node.thing && dx >= 0 && dy >= 0 && dx <= w && dy <= h) found = { ...node, at };
     }
     return found;
   }
