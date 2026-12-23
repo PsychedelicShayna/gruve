@@ -5,7 +5,6 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from unittest.mock import patch
 
@@ -104,7 +103,8 @@ class StreamTests(unittest.TestCase):
                 list(audio)
 
     def test_nothing_more_is_requested_after_a_failure(self):
-        pieces, asked, release = xai_tts.pieces(PAGE), [], threading.Event()
+        pieces, asked = xai_tts.pieces(PAGE), []
+        second, release = threading.Event(), threading.Event()
         self.assertGreater(len(pieces), 3)
         self.addCleanup(release.set)
 
@@ -113,6 +113,7 @@ class StreamTests(unittest.TestCase):
             if payload['text'] == pieces[0]:
                 self.assertTrue(release.wait(10))
                 return Response(wav(b'ok'))
+            second.set()
             raise ConnectionResetError
 
         with patch.object(xai_tts, '_open', side_effect=answer):
@@ -120,8 +121,7 @@ class StreamTests(unittest.TestCase):
             audio, heard = xai_tts.stream(PAGE, 'ara'), []
             reader = threading.Thread(target=lambda: heard.append(next(audio)))
             reader.start()
-            while len(asked) < 2:
-                time.sleep(0.01)
+            self.assertTrue(second.wait(10))
             # The failing thread leaves; the other still waits for the first piece.
             for thread in set(threading.enumerate()) - before - {reader}:
                 thread.join(0.3)
