@@ -2,7 +2,7 @@
 
 Rules that made one engine better and should hold for every engine they suit. When adding an engine, go through this list. When a new trick works, add it here with the place it was proven.
 
-Most of the code these rules come from [has not been imported yet](../README.md). Names such as `bnuuy-tts` are the older projects, as they were on 2026-12-23. That is newer than the two submodules pinned here: they have no Phonon, and their only dictation engines are xAI and Eva Ears.
+The dictation and speech engines these rules come from [have not been imported yet](../README.md). Names such as `bnuuy-tts` are the older projects, as they were on 2026-12-23. That is newer than the two submodules pinned here: they have no Phonon, and their only dictation engines are xAI and Eva Ears.
 
 ## Speed
 
