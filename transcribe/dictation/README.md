@@ -68,3 +68,21 @@ The filter waits for Done and EOF. It prints the ordered text once if every
 entry has been recognized. Producers must leave a pending entry on failure,
 including a capture failure after a successful reply. Without `--overlay`
 the filter writes conversation envelopes for `gruve-overlay play /dev/stdin`.
+
+## Optional decisions
+
+Build with `cargo build --release --locked --manifest-path converse/judge/Cargo.toml --bin gruve-joins`.
+Add `--judge` to send short excerpts of adjacent transcripts to Jev through
+OpenRouter using the saved sign-in. Without this switch no text goes to a
+decision service. Neither mode runs a general cleanup filter.
+
+The recorder determines whether the audio overlaps. The judge can approve
+an alternative join for a repeated phrase with matching ends and one
+differently recognized word. For a contextual correction it can choose
+a similar spelling already heard in the next segment. This needs both
+a likely change of meaning (at least 0.90) and a likely replacement
+(at least 0.95). The model returns probabilities, never free-form text.
+
+The draft accepts revisions only while recognition is underway. A late
+decision cannot hold up Stop, so the final pair may keep its deterministic
+join. This also happens when the service is unavailable or its queue fills.

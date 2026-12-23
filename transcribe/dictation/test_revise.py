@@ -1,0 +1,85 @@
+import asyncio
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from .compose import Draft
+from .revise import Decisions
+
+
+def draft(first, second, overlap=False):
+    events = []
+    text = Draft(events.append)
+    for number, words in enumerate([first, second], 1):
+        start = (number - 1) * (80000 if overlap else 118400)
+        text.heard({"type": "segment", "id": number, "state": "pending", "text": "",
+                    "from": start, "to": start + 118400})
+        text.answer(number, words)
+    return Decisions(text), events
+
+
+class Revisions(unittest.IsolatedAsyncioTestCase):
+    async def test_join_only_on_known_unmatched_audio_overlap(self):
+        for overlap in [True, False]:
+            decision, events = draft("we saw the yellow firms today", "the yellow ferns today again", overlap)
+            decision.ask = AsyncMock(return_value=[0.99, 0.05, 0.10])
+            await decision.review(2)
+            self.assertEqual(decision.draft.parts[1], "we saw" if overlap else "we saw the yellow firms today")
+            self.assertEqual(events[-1]["state"], "corrected" if overlap else "text")
+
+    async def test_a_context_change_and_the_specific_replacement_must_both_be_likely(self):
+        for scores in (None, [], [0, 0.4, 1], [0, 1, 0.4], [0, float("nan"), 1], [0, 0.92, 0.97]):
+            decision, _ = draft("Water the firms.", "Those ferns by the door.")
+            decision.ask = AsyncMock(return_value=scores)
+            await decision.review(2)
+            self.assertEqual(decision.draft.parts[1],
+                             "Water the ferns." if scores == [0, 0.92, 0.97] else "Water the firms.")
+            self.assertEqual(decision.draft.parts[2], "Those ferns by the door.")
+
+    async def test_late_and_slow_answers_never_replace_text(self):
+        decision, _ = draft("Water the firms", "Those ferns")
+        async def stale(pair):
+            decision.draft.parts[2] = "Different words"
+            return [0, 1, 1]
+        decision.ask = stale
+        await decision.review(2)
+        self.assertEqual(decision.draft.parts[1], "Water the firms")
+        blocked = asyncio.Event()
+        with patch.object(decision, "run", blocked.wait):
+            decision.heard(2)
+            await asyncio.sleep(0)
+            await asyncio.wait_for(decision.close(), 0.1)
+        self.assertTrue(decision.task.cancelled())
+        self.assertEqual(decision.draft.transcript(), "Water the firms Different words")
+
+    async def test_no_model_request_without_an_actionable_proposal(self):
+        decision, _ = draft("One two three.", "A new day.")
+        decision.ask = AsyncMock(return_value=[1, 1, 1])
+        await decision.review(2)
+        decision.ask.assert_not_called()
+
+    async def test_close_reaps_a_stalled_judge_after_a_real_reply(self):
+        import sys
+        from . import revise
+
+        decision, events = draft("Water the firms.", "Those ferns by the door.")
+        launch = asyncio.create_subprocess_exec
+
+        async def helper(program, **kwargs):
+            self.assertEqual(program, revise.JUDGE)
+            return await launch(sys.executable, "-c",
+                                "import sys, time; input(); print('[0,1,1]', flush=True); time.sleep(30)",
+                                **kwargs)
+
+        with patch.object(asyncio, "create_subprocess_exec", helper):
+            try:
+                decision.heard(2)
+                async with asyncio.timeout(3):
+                    while events[-1]["state"] != "corrected":
+                        await asyncio.sleep(0.01)
+                decision.draft.parts[2] = "Those firms across the road."
+                decision.heard(2)
+                await asyncio.sleep(0)
+            finally:
+                await asyncio.wait_for(decision.close(), 1)
+        self.assertIsNotNone(decision.process.returncode)
+        self.assertEqual(decision.draft.transcript(), "Water the ferns. Those firms across the road.")

@@ -39,6 +39,7 @@ class Draft:
         self.raw = {}
         self.cuts = {}
         self.parts = {}
+        self.revisions = {}
 
     def heard(self, event):
         if event["state"] == "pending":
@@ -61,10 +62,17 @@ class Draft:
         start = self.cuts.get(index, (0, 0))[1]
         end = self.cuts.get(index + 1, (len(words), 0))[0]
         text = " ".join(words[start:end] if start <= end else words)
+        previous, revised = self.revisions.get(index, (None, None))
+        if text == previous:
+            text = revised
         if self.parts.get(index) != text:
             state = "corrected" if index in self.parts else "text"
             self.parts[index] = text
             self.emit(dict(self.pending[index], state=state, text=text))
+
+    def revise(self, index, text):
+        self.revisions[index] = (self.parts[index], text)
+        self.refresh(index)
 
     def finish(self):
         self.emit({"type": "done"})
