@@ -73,7 +73,7 @@ def candidates(words):
             yield i, plain, plain.casefold()
 
 
-def spelling(words, truncated):
+def spelling(words):
     """Read explicitly introduced letters like 'spelled A N N E'."""
     for i, word in enumerate(words):
         if word.casefold().rstrip(":,") not in {"spells", "spelled", "spelt", "spelling"}:
@@ -85,16 +85,20 @@ def spelling(words, truncated):
             if all(len(c) == 1 and c.isalpha() for c in parts):
                 if letters and letters[0].isupper() and token.islower():
                     break
-                if token == "I" and len(letters) >= 3 and j + 1 < len(words) and len(words[j + 1]) > 2:
+                if item == "I" and len(letters) >= 3 and j + 1 < len(words) and len(words[j + 1]) > 2:
                     break
                 letters.extend(parts)
-                if item.endswith(("!", "?")):
-                    break
+                if item.endswith((".", "!", "?")):
+                    # Only continue a dotted series such as M. A. R. C.
+                    if not (len(item) == 2 and j + 1 < len(words)
+                            and re.fullmatch(r"[^\W\d_]\.", words[j + 1])):
+                        break
             elif letters or token.casefold() not in {"his", "her", "name", "it", "is"}:
                 break
         else:
-            if truncated:
-                return None
+            # Both the excerpt limit and a pause between letters can
+            # produce a convincing prefix. Never use an unfinished run.
+            return None
         if 3 <= len(letters) <= 20:
             return "".join(letters).casefold()
     return None
@@ -110,10 +114,10 @@ def readings(words, i, term):
         yield term + tail.casefold(), 2
 
 
-def alternative_word(left, right, *, truncated=False):
+def alternative_word(left, right):
     """Propose only a word heard or explicitly spelled in the later excerpt."""
     best = None
-    spelled = spelling(right, truncated)
+    spelled = spelling(right)
     later = list(candidates(right))
     if spelled and not quantity(spelled):
         later.append((None, spelled, spelled))
@@ -129,7 +133,10 @@ def alternative_word(left, right, *, truncated=False):
                 if size == 1 and len(other) > len(term):
                     if other.startswith(term) and len(following) >= 2 and other.endswith(following[-2:]):
                         continue
-                    if other.endswith(term) and preceding and other.startswith(preceding[0]):
+                    if other == spelled:
+                        if other == preceding + term:
+                            continue
+                    elif other.endswith(term) and preceding and other.startswith(preceding[0]):
                         continue
                 if size == 2 and (piece != other or not replacement[0].isupper()):
                     continue
@@ -147,14 +154,17 @@ def alternative_word(left, right, *, truncated=False):
     _, i, j, size, original, replacement = best
     if original[0].isupper():
         replacement = replacement[0].upper() + replacement[1:]
-    elif j is not None and replacement.istitle() and replacement.casefold() != spelled:
+    elif j is not None and replacement.istitle():
+        confirmed_name = (replacement.casefold() == spelled and j + 1 < len(right)
+                          and right[j + 1].casefold() == "spells")
         onset = j == 0 or right[j - 1].endswith((".", "!", "?"))
         previous = left[i - 1].casefold() if i else ""
         destination = (previous == "to" and i >= 2 and left[i - 2].casefold() in
                        {"way", "flight", "train", "trip", "drove", "flying", "going", "travel"})
         location = (destination or previous in {"at", "in", "from", "near"}
-                    or [word.casefold() for word in right[j + 1:j + 3]] == ["is", "in"])
-        if onset and not location and replacement not in {"Git", "Python", "Docker"}:
+                    or previous not in {"a", "the", "some"} and
+                    [word.casefold() for word in right[j + 1:j + 3]] == ["is", "in"])
+        if onset and not confirmed_name and not location and replacement not in {"Git", "Python", "Docker"}:
             replacement = replacement.lower()
     final = left[i + size - 1]
     return left[:i] + [replacement + final[len(final.rstrip(ENDINGS)):]] + left[i + size:]
@@ -197,14 +207,13 @@ class Decisions:
     async def review(self, right):
         left = right - 1
         earlier, later = self.draft.parts[left], self.draft.parts[right]
-        before, following = earlier.split(), later.split()
-        after = following[:24]
+        before, after = earlier.split(), later.split()[:24]
         a = before[-24:]
         if not a or not after or any(len(word) > 128 for word in a + after):
             return
         unmatched = self.draft.cuts.get(right) == (len(self.draft.raw[left]), 0)
         join = alternative_join(a, after) if unmatched else None
-        correction = alternative_word(a, after, truncated=len(following) > 24)
+        correction = alternative_word(a, after)
         if join is None and correction is None:
             return
         pair = {"earlier": " ".join(a), "later": " ".join(after),

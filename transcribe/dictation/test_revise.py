@@ -256,3 +256,32 @@ class Revisions(unittest.IsolatedAsyncioTestCase):
         await decision.review(2)
         decision.ask.assert_not_called()
         self.assertEqual(decision.draft.parts[1], "Ask Allie.")
+
+    async def test_spelling_ends_at_a_sentence_boundary(self):
+        from .revise import alternative_word
+        for left, later, expected in [
+            ("Ask Tony.", "She spells it T O N I. She lives nearby.", "Ask Toni."),
+            ("Ask Mark.", "He spells it M A R C. A friend called.", "Ask Marc."),
+            ("Call Allie.", "Callie spells it C A L L I E.", "Call Callie."),
+            ("We need the flower.", "Flour is in the cupboard.", "We need the flour."),
+            ("We need to site the paper.", "Cite is spelled C I T E.", "We need to cite the paper."),
+        ]:
+            with self.subTest(left=left):
+                self.assertEqual(alternative_word(left.split(), later.split()), expected.split())
+
+    async def test_no_guess_at_an_unfinished_spelling_in_either_order(self):
+        for before in (True, False):
+            decision, _ = draft("Ask Mark.", "He spells it M A R")
+            text = decision.draft
+            def continue_spelling():
+                text.heard({"type": "segment", "id": 3, "state": "pending", "text": "",
+                            "from": 236800, "to": 247800})
+                text.answer(3, "C.")
+            if before:
+                continue_spelling()
+            decision.ask = AsyncMock(return_value=[0, 1, 1])
+            await decision.review(2)
+            if not before:
+                continue_spelling()
+            self.assertEqual(text.parts[1], "Ask Mark.")
+            decision.ask.assert_not_called()

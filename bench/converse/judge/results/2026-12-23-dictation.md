@@ -16,3 +16,5 @@ I required context at least 0.90 and correction at least 0.95 in the same reply.
 | openai/gpt-6-luna-decisions | 18 | 0 | 60 | 307 ms | $0.007019 |
 
 The draft proposed 53 of the 60 expected edits. Both services received 89 candidate requests and a startup question. One Jev call returned no decision, counted as a miss. Timings exclude the first reply, which took 1.70 s for Jev and 0.68 s for Luna including startup. Costs sum the usage reported for this replay. Repeated calls can score differently, especially near a threshold. Keep Jev for now. The results do not predict an error rate on new speakers or languages.
+
+The candidate generator preserves the conventional initial capitals in Git, Docker and Python. These examples informed that choice. It skips a spelling that reaches a clip boundary without a closing word or final punctuation, since another letter may follow.
