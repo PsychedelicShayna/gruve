@@ -1,6 +1,6 @@
 //! Private differential test fixture. Only use disposable credentials on stdin.
 use std::io::{self, BufRead, Write};
-use voiceportald::{
+use gruve_link::{
     Token,
     phones::{Permit, Registry, Scope},
 };

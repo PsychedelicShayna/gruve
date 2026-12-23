@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use voiceportald::{
+use gruve_link::{
     Token,
     audio::{
         MAX_PACKET, Sessions,

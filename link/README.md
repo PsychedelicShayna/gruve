@@ -1,12 +1,19 @@
-# voiceportald
+# Phone link
 
 Turns an Android phone into a microphone and control surface for a Linux
-workstation over ZeroTier or Tailscale. Audio is AES-256-GCM over UDP; clipboard,
+workstation over ZeroTier or Tailscale. The app on the phone is
+[Voice Portal](../apps/phone); this folder is the receiver on the workstation.
+The Go program in `go/` is the one in use, and a Rust one
+[is being written](PORTING.md). Audio is AES-256-GCM over UDP; clipboard,
 doctor, key provisioning and input use mandatory pinned TLS. The daemon feeds
 decrypted PCM into a local PipeWire source named **Voice Portal (phone mic)**.
 
+The Go program, its service and its settings folder are still called
+`voiceportald`, a name from before GRUVE. That is temporary: installed phones
+and computers use it until the Rust one replaces it.
+
 ```
-phone mic → AudioRecord → AES-GCM UDP → voiceportald → local FIFO → PipeWire → apps
+phone mic → AudioRecord → AES-GCM UDP → receiver → local FIFO → PipeWire → apps
 ```
 
 ## Workstation

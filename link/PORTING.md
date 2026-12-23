@@ -1,4 +1,4 @@
-# Voice Portal receiver
+# Porting the phone receiver to Rust
 
 The Go executable still serves the Android app. This Rust library can decode
 VPCT v1 control and VPCL v1 clipboard requests from an established TLS
@@ -7,11 +7,11 @@ serves host-supplied connections without binding a listener or performing
 desktop operations. The independent Cargo workspace lets contributors
 test the port with just this directory and the shared fixtures.
 
-Run these checks on Linux from `apps/portal`.
+Run these checks on Linux from `link`.
 
 ```sh
-go test -race ./...
-cargo test --locked --manifest-path daemon/Cargo.toml
+(cd go && go test -race ./...)
+cargo test --locked
 ```
 
 The Rust tests share `testdata/portal-vectors.txt` and
