@@ -726,20 +726,23 @@ impl Line {
             return;
         };
 
-        let room = if last.is_growing(now) {
-            ROOM_AHEAD
+        let cells = end as f32 - last.space_after;
+        let rows_for = |cells: f32| (cells / self.columns as f32).ceil().max(1.0) as usize;
+        let top_for = |cells: f32| rows_for(cells).saturating_sub(VISIBLE_ROWS) as f32;
+        let with_room = cells + ROOM_AHEAD;
+        let cells = if last.is_growing(now) {
+            with_room
         } else {
-            0.0
+            cells
         };
-        let cells = end as f32 - last.space_after + room;
-        let needed = (cells / self.columns as f32).ceil().max(1.0) as usize;
-        let mut top = needed.saturating_sub(VISIBLE_ROWS) as f32;
-        let mut rows = needed.min(VISIBLE_ROWS) as f32;
+        let mut top = top_for(cells);
+        let mut rows = rows_for(cells).min(VISIBLE_ROWS) as f32;
 
-        // Rows come but do not go while somebody speaks, or the picture would be restless.
-        // The cleaned text is final, so there they may.
+        // While somebody speaks, the panel does not shrink, or the picture would be restless.
+        // Rows that have left come back only if a text was clearly shorter than its guess. The
+        // cleaned text is final, so there everything may move.
         if self.cleaned_up_to != Some(last.seg) {
-            top = top.max(self.top.target());
+            top = self.top.target().clamp(top, top_for(with_room));
             rows = rows.max(self.rows.target());
         }
 
