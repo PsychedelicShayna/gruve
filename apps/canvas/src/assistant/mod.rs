@@ -221,8 +221,10 @@ struct Conversation<C> {
     asked: u64,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
-    /// How many of these have not reached the assistant yet.
-    unheard: usize,
+    /// How many prompts there were.
+    prompts: u64,
+    /// The words of those that have not reached the assistant yet, in the order they were said.
+    unheard: Vec<(u64, Utterance)>,
     /// It still answers what was said before the person spoke again, which is only shown.
     unaware: bool,
     /// How many of these the person stopped. What still arrives from them no longer counts.
@@ -254,7 +256,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             mood: Mood::Away,
             asked: 0,
             open: 0,
-            unheard: 0,
+            prompts: 0,
+            unheard: vec![],
             unaware: false,
             stopped: 0,
             missed: false,
@@ -321,12 +324,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn lost(&mut self, problem: &str) {
         self.neopi = None;
         (self.open, self.stopped, self.missed) = (0, 0, false);
-        (self.unheard, self.unaware) = (0, false);
+        self.unaware = false;
         (self.spoken, self.untold) = (false, None);
         self.cut_off();
         self.settle();
         self.feel(Mood::Away);
         self.hub.tell(json!({"type": "problem", "text": problem}));
+        for (_, words) in std::mem::take(&mut self.unheard) {
+            give_back(&self.hub, &words);
+        }
     }
 
     async fn say(&mut self, utterance: Utterance, view: Vec<String>, ear: Option<Arc<Ear>>) {
@@ -341,18 +347,22 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         // Until the words have reached it, the assistant goes on with an answer that they interrupt.
         self.unaware |= self.open > 0;
-        if !self.wake().await {
-            return give_back(&self.hub, &Utterance { view: Some(view), ..utterance });
+        let awake = self.wake().await;
+        let utterance = Utterance { view: Some(view), ..utterance };
+        if !awake {
+            return give_back(&self.hub, &utterance);
         }
-        let message = format!("{}The person says: {text}", self.context(&view, &utterance.pointed));
+        let view = utterance.view.as_deref().unwrap_or_default();
+        let message = format!("{}The person says: {}", self.context(view, &utterance.pointed), utterance.text.trim());
         if self.open == 0 {
             self.asked = self.hub.begin();
         }
         self.open += 1;
-        self.unheard += 1;
+        self.prompts += 1;
+        self.unheard.push((self.prompts, utterance));
         self.feel(Mood::Thinking);
         if let Some(neopi) = &mut self.neopi {
-            let sent = neopi.prompt(message);
+            let sent = neopi.prompt(self.prompts, message);
             self.check(sent);
         }
     }
@@ -387,7 +397,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if self.open > 0
             && let Some(neopi) = &mut self.neopi
         {
-            self.unheard = 0;
+            self.unheard.clear();
             // Words that were waiting are gone, and with them what they told about the canvas.
             self.hub.forget_known();
             let sent = neopi.stop();
@@ -468,13 +478,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     self.check(sent);
                 }
             }
-            Event::Answered { problem } => self.answered(problem),
+            Event::Answered { prompt, problem, dropped } => self.answered(prompt, problem, dropped),
+            // The results of what was stopped can still come, also after the next answer has begun.
+            Event::Stopped => self.stopped = 0,
             Event::Spoken { text, begins } => self.spoken(&text, begins),
             Event::Live(_) => {}                   // `run` deals with it.
             Event::Heard if self.stopped > 0 => {} // Words from before the stop are not the ones that are waited for.
             Event::Heard => {
-                self.unheard = self.unheard.saturating_sub(1);
-                self.unaware &= self.unheard > 0;
+                self.unheard.drain(..1.min(self.unheard.len()));
+                self.unaware &= !self.unheard.is_empty();
             }
             _ if self.stopped > 0 => {}
             Event::Say { block, delta } => {
@@ -546,18 +558,21 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.drafts.iter().map(written).collect()
     }
 
-    fn answered(&mut self, problem: Option<String>) {
+    fn answered(&mut self, prompt: Option<u64>, problem: Option<String>, dropped: bool) {
         self.open = self.open.saturating_sub(1);
         self.stopped = self.stopped.saturating_sub(1);
+        // A stop clears what is unheard, so nobody wanted these words dropped.
+        let unheard = self.unheard.iter().position(|(n, _)| Some(*n) == prompt).map(|i| self.unheard.remove(i).1);
+        let problem =
+            problem.or_else(|| (dropped && unheard.is_some()).then(|| "The assistant did not get to that.".into()));
         self.missed |= problem.is_some();
         // The live voice tells only what answers live words, and what they were about is of no use to others.
         if !self.neopi.as_ref().is_some_and(NeoPi::answers_live) {
             (self.spoken, self.untold) = (false, None);
         }
-        // Words that were refused never reached it.
-        self.unheard = self.unheard.min(self.open);
         if self.open == 0 {
-            (self.unheard, self.unaware) = (0, false);
+            self.unheard.clear();
+            self.unaware = false;
             // Not earlier, because another prompt may still go by what is known.
             if std::mem::take(&mut self.missed) {
                 self.hub.forget_known();
@@ -567,6 +582,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         if let Some(problem) = problem {
             self.hub.tell(json!({"type": "problem", "text": problem}));
+            // Words that were refused never reached it.
+            if let Some(words) = unheard {
+                give_back(&self.hub, &words);
+            }
         }
     }
 

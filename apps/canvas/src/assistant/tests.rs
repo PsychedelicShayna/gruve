@@ -246,6 +246,79 @@ async fn an_assistant_that_cannot_be_written_to_is_lost_at_once() {
     drop(hears);
     assistant.say(say("hello"));
     assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("stopped"));
+    assert_eq!(see(&mut viewport, "unsaid").await["text"], "hello");
+}
+
+#[tokio::test]
+async fn words_that_did_not_reach_a_lost_assistant_come_back() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    let at = || vec![Pointed { surface: "s".into(), id: "a".into(), part: None }];
+    for (words, pointed) in [("draw a house", vec![]), ("make this red", at()), ("and larger", vec![])] {
+        assistant.say(Utterance { pointed, ..say(words) });
+        actor.receive().await;
+    }
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    drop(actor);
+    // It knew the first, and the others come back in order, with what they were about.
+    let back = see(&mut viewport, "unsaid").await;
+    assert_eq!((&back["text"], &back["pointed"][0]["id"]), (&json!("make this red"), &json!("a")));
+    assert_eq!(back["view"], json!(["s"]));
+    assert_eq!(see(&mut viewport, "unsaid").await["text"], "and larger");
+}
+
+#[tokio::test]
+async fn words_after_a_stop_count_as_soon_as_it_has_stopped() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("draw a house"));
+    let first = actor.receive().await;
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    assistant.say(say("stop"));
+    assistant.say(say("replace it"));
+    let stop = actor.receive().await;
+    let second = actor.receive().await;
+    actor.send(json!({"type": "response", "id": stop["id"], "success": true, "data": {}})).await;
+    // The result of what was stopped can come after the next answer has begun.
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    actor.update(0, json!({"type": "text_delta", "delta": "With"})).await;
+    assert_eq!(see(&mut viewport, "say").await["text"], "With");
+    actor.send(json!({"type": "prompt_result", "id": first["id"], "status": "aborted"})).await;
+    actor.update(0, json!({"type": "text_delta", "delta": " what?"})).await;
+    assert_eq!(see(&mut viewport, "say").await["text"], "With what?");
+    assert_ne!(first["id"], second["id"]);
+    drop(actor);
+    // It had begun to answer these words, so they do not come back.
+    while see(&mut viewport, "mood").await["mood"] != "away" {}
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    while let Ok(message) = viewport.try_recv() {
+        assert!(!message.contains("unsaid"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn words_that_the_assistant_dropped_by_itself_come_back() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("make it red"));
+    let prompt = actor.receive().await;
+    // A live voice can take over before the assistant has begun with it.
+    actor.send(json!({"type": "prompt_result", "id": prompt["id"], "status": "aborted"})).await;
+    assert_eq!(see(&mut viewport, "unsaid").await["text"], "make it red");
+    // Unless the person stopped it.
+    assistant.say(say("make it blue"));
+    let prompt = actor.receive().await;
+    assistant.say(say("stop"));
+    actor.receive().await;
+    actor.send(json!({"type": "prompt_result", "id": prompt["id"], "status": "aborted"})).await;
+    loop {
+        let message: Value = serde_json::from_str(&viewport.recv().await.unwrap()).unwrap();
+        assert_ne!(message["type"], "unsaid");
+        if message["mood"] == "idle" && viewport.is_empty() {
+            break;
+        }
+    }
 }
 
 #[tokio::test]
@@ -414,6 +487,7 @@ async fn a_prompt_that_is_refused_counts_once_and_its_news_is_told_again() {
     let prompt = actor.receive().await;
     actor.send(json!({"type": "response", "id": prompt["id"], "success": false, "error": "No key"})).await;
     assert_eq!(see(&mut viewport, "problem").await["text"], "No key");
+    assert_eq!(see(&mut viewport, "unsaid").await["text"], "hello");
     assistant.say(say("again"));
     let next = actor.receive().await;
     assert!(next["message"].as_str().unwrap().contains("Plan"));

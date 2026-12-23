@@ -185,7 +185,7 @@ test('Escape first stops the voice, also when it is only on its way or its words
   expect(voice.busy).toBe(true);
 });
 
-test('whoever changes the words hears of it, and whoever only moves in them does not', () => {
+test('whoever changes the words is heard, and whoever only moves in them is not', () => {
   const before = edits;
   words.tell('keydown', { key: 'ArrowLeft' });
   expect(edits).toBe(before);
@@ -515,6 +515,24 @@ test('marks do not make a short word long', () => {
   for (const letter of 'Maybe. ') { type(letter); pass(10); }
   pass(3000);
   expect(sent).toEqual(['Maybe.']);
+});
+
+test('words come back only to where they do not mix with others', () => {
+  expect(talk.takeBack('Make it larger.')).toBe(true);
+  expect(talk.takeBack('And blue.', 'Make it larger.')).toBe(true);
+  expect(words.value).toBe('Make it larger. And blue. ');
+  expect(talk.takeBack('Hello.')).toBe(false);
+  expect(words.value).toBe('Make it larger. And blue. ');
+  // They wait for the person, who may no longer want them.
+  pass(5000);
+  expect(sent).toEqual([]);
+});
+
+test('what is dictated after words that came back is a sentence of its own', () => {
+  talk.takeBack('Make this red.');
+  type('Make this red. ');
+  pass(3000);
+  expect(sent).toEqual(['Make this red. Make this red.']);
 });
 
 test('a stop right at the beginning leaves the line that was there', () => {
