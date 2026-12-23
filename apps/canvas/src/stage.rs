@@ -192,12 +192,13 @@ pub struct Applied {
 impl Stage {
     /// Reads a saved stage, and refuses one that this version could not paint.
     pub fn load(text: &str) -> Result<Self, String> {
-        let stage: Stage = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        for surface in &stage.surfaces {
-            modules::find(&surface.module).ok_or_else(|| format!("unknown module `{}`", surface.module))?;
-            for thing in &surface.things {
-                surface.kind(&thing.kind)?;
-            }
+        let mut stage: Stage = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        for surface in &mut stage.surfaces {
+            let module =
+                modules::find(&surface.module).ok_or_else(|| format!("unknown module `{}`", surface.module))?;
+            // The checks every batch of edits goes through. They change nothing in a stage that passed them before.
+            surface.link_up()?;
+            module.settle(surface)?;
         }
         match stage.shown.iter().find(|id| stage.surface(id).is_none()) {
             Some(id) => Err(format!("shows `{id}`, which does not exist")),
@@ -553,5 +554,7 @@ pub mod tests {
         assert_eq!(Stage::load(&serde_json::to_string(&stage).unwrap()).unwrap(), stage);
         let broken = serde_json::to_string(&stage).unwrap().replace("\"module\":\"board\"", "\"module\":\"gone\"");
         assert_eq!(Stage::load(&broken).unwrap_err(), "unknown module `gone`");
+        let circle = serde_json::to_string(&stage).unwrap().replace("[\"a\",\"b\"]", "[\"g\"]");
+        assert!(Stage::load(&circle).unwrap_err().contains("cannot hold `g`"));
     }
 }
