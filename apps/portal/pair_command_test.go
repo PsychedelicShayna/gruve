@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"image/png"
 	"net/netip"
 	"os"
@@ -21,6 +22,7 @@ func TestPairInvitationAndPrivateImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := defaultConfig()
+	cfg.Listen = ":18080"
 	cfg.TLSCert = filepath.Join(dir, "server-cert.pem")
 	cfg.TLSKey = filepath.Join(dir, "server-key.pem")
 	o := testPairOffer(t, cfg)
@@ -68,7 +70,7 @@ func TestPairInvitationAndPrivateImage(t *testing.T) {
 	defer output.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := pairCommand(ctx, o.cfg, server, "127.0.0.1", 0, output); err == nil {
+	if err := pairCommand(ctx, o.cfg, server, "127.0.0.1", 0, output); !errors.Is(err, context.Canceled) {
 		t.Fatal("ignored cancellation")
 	}
 	files, err := filepath.Glob(filepath.Join(dir, "voiceportal-*.png"))
@@ -76,7 +78,19 @@ func TestPairInvitationAndPrivateImage(t *testing.T) {
 		t.Fatal("temporary QR survived cancellation")
 	}
 	data, err := os.ReadFile(output.Name())
-	if err != nil || strings.ContainsAny(string(data), "\x1b█▀▄") || strings.Contains(string(data), o.cfg.Token) {
+	if err != nil || !strings.Contains(string(data), "Temporary PNG: ") || strings.ContainsAny(string(data), "\x1b█▀▄") || strings.Contains(string(data), o.cfg.Token) {
 		t.Fatal("QR leaked to redirected output")
+	}
+}
+
+func TestPairTerminalRejectsNonTTY(t *testing.T) {
+	t.Setenv("TERM", "xterm")
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if pairTerminal(f) {
+		t.Fatal("treated a character device as a terminal")
 	}
 }

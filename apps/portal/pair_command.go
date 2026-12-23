@@ -12,6 +12,8 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"syscall"
+	"unsafe"
 
 	"rsc.io/qr"
 )
@@ -34,6 +36,14 @@ func (o *pairOffer) invitation(hosts []netip.Addr, port uint16, server *tls.Conf
 		return "", errors.New("cannot create pairing invitation")
 	}
 	return "VP1:" + string(body), nil
+}
+
+// A character device can also be a log sink. Check the Linux terminal
+// attributes before writing any QR modules to stdout.
+func pairTerminal(out *os.File) bool {
+	var attr syscall.Termios
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, out.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&attr)))
+	return errno == 0 && os.Getenv("TERM") != "dumb"
 }
 
 // Two module rows per character. Set both colors so dark terminal themes
@@ -119,7 +129,7 @@ func pairCommand(ctx context.Context, cfg *config, server *tls.Config, explicit 
 		access += ", input on allowed routes"
 	}
 	result, err := func() (pairResult, error) {
-		if info, statErr := out.Stat(); statErr == nil && info.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb" {
+		if pairTerminal(out) {
 			io.WriteString(out, "\x1b[?1049h\x1b[2J\x1b[H")
 			defer io.WriteString(out, "\x1b[?1049l")
 			io.WriteString(out, terminalQR(code))
