@@ -350,7 +350,7 @@ func (s *Server) handleText(text, rawLine string) {
 		s.handleComposerPlease(text, fields, norm)
 		return
 	}
-	if norm[0] == "composer" {
+	if len(norm) > 0 && norm[0] == "composer" {
 		s.handleComposer(text, fields, norm)
 		return
 	}
@@ -735,6 +735,14 @@ func (s *Server) ensureViewer() {
 	s.windowPID = cmd.Process.Pid
 	s.status = "pager visible"
 	s.mu.Unlock()
+	go func() {
+		cmd.Wait() // Until then a closed window still counts as a living process, so as a visible pager.
+		s.mu.Lock()
+		if s.windowPID == cmd.Process.Pid {
+			s.windowPID = 0
+		}
+		s.mu.Unlock()
+	}()
 	s.broadcast()
 }
 
