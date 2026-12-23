@@ -177,21 +177,7 @@ func TestPhoneAccess(t *testing.T) {
 	other(true)
 	start := time.Now()
 	f.cli("-remove-phone", a.id())
-	must(t, input.SetReadDeadline(time.Now().Add(800*time.Millisecond)))
-	if n, err := input.Read(make([]byte, 1)); n != 0 || err == nil || os.IsTimeout(err) {
-		t.Fatal("idle input connection was not revoked")
-	}
-	t.Logf("removal through input disconnect: %v", time.Since(start))
-	// Bound the wait well below the receiver's ordinary two-second sender lease.
-	for end := time.Now().Add(500 * time.Millisecond); ; time.Sleep(5 * time.Millisecond) {
-		events, readErr := os.ReadFile(filepath.Join(filepath.Dir(f.config), "input"))
-		if bytes.Contains(events, []byte("mouseup 1")) {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatalf("held button was not released: %q %v", events, readErr)
-		}
-	}
+	f.checkDisconnect(input, start)
 	for _, address := range []string{primary, secondary} {
 		f.control(address, 1, a.Token, 2)
 		f.control(address, 2, a.Token, 2)
@@ -207,10 +193,7 @@ func TestPhoneAccess(t *testing.T) {
 		t.Fatal("replacement did not beat the ordinary sender timeout")
 	}
 	t.Logf("both receivers rejected old grants and accepted replacements after %v", time.Since(start))
-	keep := f.connect(f.input)
-	if st, _ := f.request(keep, 16, b.Input, nil); st != 0 {
-		t.Fatalf("surviving input open: %d", st)
-	}
+	keep := f.reopen(b.Input)
 	f.cli("-retire-shared")
 	if st, _ := f.request(keep, 20, b.Input, nil); st != 0 {
 		t.Fatal("retiring shared access disconnected individual phone")
@@ -222,5 +205,62 @@ func TestPhoneAccess(t *testing.T) {
 	final := f.cli("-list-phones")
 	if bytes.Contains(final, []byte(a.id())) || !bytes.Contains(final, []byte(b.id())) || !bytes.Contains(final, []byte(`"shared_enabled":false`)) {
 		t.Fatal("incorrect final roster")
+	}
+}
+
+// Exercise both ways to remove a live session. The receiver admits a single
+// controller, so retirement with an individual controller is a separate case.
+func TestRetireActiveSharedInput(t *testing.T) {
+	f := newFixture(t)
+	f.start(true)
+	keep := f.pair("Keep")
+	input := f.connect(f.input)
+	if st, _ := f.request(input, 16, sharedInput, nil); st != 0 {
+		t.Fatalf("shared input open: %d", st)
+	}
+	if st, _ := f.request(input, 18, sharedInput, []byte{1, 1}); st != 0 {
+		t.Fatalf("shared button down: %d", st)
+	}
+	start := time.Now()
+	f.cli("-retire-shared")
+	f.checkDisconnect(input, start)
+	f.control(f.input, 16, sharedInput, 2)
+	f.reopen(keep.Input)
+}
+
+// The injector exits after mouse-up. Only a briefly busy session is expected
+// until the old process has been reaped and the single controller slot freed.
+func (f *fixture) reopen(token string) net.Conn {
+	f.Helper()
+	for until := time.Now().Add(500 * time.Millisecond); ; time.Sleep(5 * time.Millisecond) {
+		c := f.connect(f.input)
+		st, _ := f.request(c, 16, token, nil)
+		if st == 0 {
+			return c
+		}
+		c.Close()
+		if st != 7 || time.Now().After(until) {
+			f.Fatalf("surviving input open: %d", st)
+		}
+	}
+}
+
+func (f *fixture) checkDisconnect(input net.Conn, start time.Time) {
+	t := f.T
+	t.Helper()
+	must(t, input.SetReadDeadline(time.Now().Add(800*time.Millisecond)))
+	if n, err := input.Read(make([]byte, 1)); n != 0 || err == nil || os.IsTimeout(err) {
+		t.Fatal("idle input connection was not revoked")
+	}
+	t.Logf("command through input disconnect: %v", time.Since(start))
+	// Bound the wait well below the receiver's ordinary two-second sender lease.
+	for end := time.Now().Add(500 * time.Millisecond); ; time.Sleep(5 * time.Millisecond) {
+		events, readErr := os.ReadFile(filepath.Join(filepath.Dir(f.config), "input"))
+		if bytes.Contains(events, []byte("mouseup 1")) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("held button was not released: %q %v", events, readErr)
+		}
 	}
 }

@@ -18,4 +18,6 @@ audio server, configuration or credentials are needed.
 It checks that two individual registrations and shared credentials can coexist on
 one IP, that removal disconnects live input and releases a held button, and
 that both receivers reject revoked audio grants before their ordinary sender
-timeout. The remaining phone must still work after shared access is retired.
+timeout. Retiring shared access must disconnect a shared controller, release
+its held button and leave an individually paired phone able to take over. If
+the individual phone already controls input, retirement must leave it connected.
