@@ -1,3 +1,6 @@
+//! Parakeet, the recogniser of the listener. It is a library, so its model stays in the memory of
+//! the one program that uses it.
+
 use std::{
     path::Path,
     thread::{self, JoinHandle},
@@ -5,8 +8,23 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use parakeet_rs::{ExecutionConfig, ParakeetUnified};
+use serde::Deserialize;
 
-use crate::{config::AsrConfig, traits::Asr as AsrTrait, vad::int16_to_f32};
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct AsrConfig {
+    pub intra_threads: usize,
+    pub inter_threads: usize,
+}
+
+impl Default for AsrConfig {
+    fn default() -> Self {
+        Self {
+            intra_threads: 2,
+            inter_threads: 1,
+        }
+    }
+}
 
 /// Loading takes seconds, so it starts with the session, while the first phrase is still being
 /// spoken. The first transcription waits for whatever is left of it.
@@ -20,7 +38,7 @@ impl Parakeet {
         let model_dir = models_dir.join("parakeet");
         let (intra, inter) = (config.intra_threads, config.inter_threads);
         eprintln!(
-            "gruve-listen: loading Parakeet ASR from {}",
+            "loading Parakeet from {}",
             model_dir.display()
         );
         let loading = thread::Builder::new()
@@ -36,6 +54,12 @@ impl Parakeet {
             loading: Some(loading),
             inner: None,
         })
+    }
+
+    /// `pcm` is mono at 16 kHz.
+    pub fn transcribe(&mut self, pcm: &[i16]) -> Result<String> {
+        let samples = pcm.iter().map(|&s| s as f32 / 32_768.0).collect();
+        Ok(self.get()?.transcribe_audio(samples, 16_000, 1)?)
     }
 
     fn get(&mut self) -> Result<&mut ParakeetUnified> {
@@ -55,12 +79,5 @@ impl Drop for Parakeet {
         if let Some(loading) = self.loading.take() {
             let _ = loading.join();
         }
-    }
-}
-
-impl AsrTrait for Parakeet {
-    fn transcribe(&mut self, pcm: &[i16]) -> Result<String> {
-        let samples = int16_to_f32(pcm);
-        Ok(self.get()?.transcribe_audio(samples, 16_000, 1)?)
     }
 }

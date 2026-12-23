@@ -1,5 +1,4 @@
 mod aed;
-mod asr;
 mod cli;
 mod config;
 mod output;
@@ -17,7 +16,7 @@ use std::{fs, io::Write};
 use anyhow::{Context, Result, bail};
 use clap_complete::generate;
 
-pub use traits::{Aed, Asr, Label, OutputSink, SampleSource, Segment, Vad, VadEvent};
+pub use traits::{Aed, Label, OutputSink, SampleSource, Segment, Vad, VadEvent};
 
 pub fn run() -> Result<()> {
     let cli = cli::Cli::parse();

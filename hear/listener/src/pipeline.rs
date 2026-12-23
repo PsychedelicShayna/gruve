@@ -1,13 +1,13 @@
 use std::{collections::VecDeque, path::PathBuf};
 
 use anyhow::{Context, Result};
+use gruve_parakeet::Parakeet;
 
 use crate::{
     aed::FireRedAed,
-    asr::Parakeet,
     config::{Config, GateConfig},
     ring::RingBuffer,
-    traits::{Aed, Asr, Label, OutputSink, Segment, Vad, VadEvent},
+    traits::{Aed, Label, OutputSink, Segment, Vad, VadEvent},
     vad::FireRedVad,
 };
 

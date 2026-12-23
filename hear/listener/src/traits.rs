@@ -49,10 +49,6 @@ pub trait Aed {
     fn classify(&mut self, pcm: &[i16]) -> Result<Label>;
 }
 
-pub trait Asr {
-    fn transcribe(&mut self, pcm: &[i16]) -> Result<String>;
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct Segment {
     pub text: String,

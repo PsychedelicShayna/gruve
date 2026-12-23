@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use gruve_parakeet::AsrConfig;
 use serde::Deserialize;
 
 use crate::{cli::RunArgs, paths};
@@ -160,22 +161,6 @@ impl Default for AedConfig {
         Self {
             enabled: true,
             min_speech_prob: 0.5,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub struct AsrConfig {
-    pub intra_threads: usize,
-    pub inter_threads: usize,
-}
-
-impl Default for AsrConfig {
-    fn default() -> Self {
-        Self {
-            intra_threads: 2,
-            inter_threads: 1,
         }
     }
 }

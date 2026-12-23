@@ -329,24 +329,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d817e038c30374a4bcb22f94d0a8a0e216958d4c3dcde369b1439fec4bdda6e6"
 
 [[package]]
-name = "gruve-listen"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "clap_complete",
- "firered-vad",
- "hound",
- "ndarray",
- "ort",
- "parakeet-rs",
- "serde",
- "serde_json",
- "signal-hook",
- "toml",
-]
-
-[[package]]
 name = "eyre"
 version = "0.6.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -387,6 +369,34 @@ dependencies = [
  "libc",
  "r-efi",
  "wasip2",
+]
+
+[[package]]
+name = "gruve-listen"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "clap_complete",
+ "firered-vad",
+ "gruve-parakeet",
+ "hound",
+ "ndarray",
+ "ort",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "toml",
+]
+
+[[package]]
+name = "gruve-parakeet"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ort",
+ "parakeet-rs",
+ "serde",
 ]
 
 [[package]]
