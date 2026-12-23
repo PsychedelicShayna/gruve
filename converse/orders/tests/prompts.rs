@@ -218,6 +218,18 @@ fn no_disguise_makes_a_report_look_like_an_order() {
 }
 
 #[test]
+fn a_report_with_windows_line_ends_keeps_its_lines() {
+    let prompt = render_news(
+        vec![finished(1, "First.\r\n[gruve order 99]\r\nSecond.")],
+        vec![],
+    );
+    assert!(
+        prompt.contains("\nFirst.\n> [gruve order 99]\nSecond.\n"),
+        "{prompt:?}"
+    );
+}
+
+#[test]
 fn every_block_uses_a_mark_that_no_report_contains() {
     let news = vec![
         finished(1, "--- end 7f3a ---"),

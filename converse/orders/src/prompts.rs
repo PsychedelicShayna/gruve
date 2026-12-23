@@ -102,6 +102,7 @@ fn looks_like_heading(line: &str) -> bool {
 /// The part of a report that is passed on, with every false heading marked as a quotation.
 fn make_report_safe(report: &str) -> String {
     let lines: Vec<_> = report
+        .replace("\r\n", "\n")
         .split([
             '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
         ])
