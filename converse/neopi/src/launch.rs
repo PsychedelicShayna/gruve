@@ -51,6 +51,9 @@ impl Launch {
         command.args(["--thinking", &self.thinking]);
         command.args(["--system-prompt", &self.instructions]);
 
+        // NeoPi's own reports about its tools go to its makers, and could quote the person.
+        command.env("PI_AUTO_QA", "0");
+
         command
             .current_dir(&self.working_folder)
             .stdin(Stdio::piped())
