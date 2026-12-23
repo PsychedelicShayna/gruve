@@ -72,7 +72,7 @@ type Server struct {
 	alacritty     string
 	windowTitle   string
 	self          string
-	windowPID     int
+	windowPID     int // Only a window that we started ourselves, until it has closed.
 	agent         *acp.Client
 	session       string
 	ended         *bool // Whether this agent has. Each has its own, so one that ends late says nothing about the next.
@@ -782,13 +782,7 @@ func (s *Server) ensureSingleVisibleViewer() bool {
 		s.broadcast()
 		return false
 	}
-	if len(pids) == 1 {
-		s.mu.Lock()
-		s.windowPID = pids[0]
-		s.mu.Unlock()
-		return true
-	}
-	return false
+	return len(pids) == 1
 }
 
 func (s *Server) viewerPIDs() []int {
