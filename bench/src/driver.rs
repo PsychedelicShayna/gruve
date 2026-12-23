@@ -98,7 +98,8 @@ impl Controller {
         let command = setup.root.join("bin/bnuuy-stt");
         let path = format!("{}:{}", tools.display(), std::env::var("PATH")?);
         let mut daemon = Self::cli(setup.python, &command, home);
-        daemon.arg("daemon").env("PATH", path).env("SSL_CERT_FILE", setup.authority)
+        // Python looks for the engine in the working directory first.
+        daemon.arg("daemon").current_dir(setup.root).env("PATH", path).env("SSL_CERT_FILE", setup.authority)
             .env("BNUUY_VOICE_ACCESS_TOKEN_FILE", home.join("xai-token.json"))
             .env(clip::SOCKET, &socket).env(clip::CLIP, setup.clip)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(fs::File::create(home.join("daemon.log"))?);

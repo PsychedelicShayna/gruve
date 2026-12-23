@@ -75,7 +75,11 @@ fn dictation(args: impl Iterator<Item = String>) -> Result<ExitCode> {
     }
     let clips = absolute(options.one("clips").unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/clips")))?;
     let silero = absolute(options.one("silero")?)?;
-    let python = PathBuf::from(options.one("python").unwrap_or("python3"));
+    let mut python = PathBuf::from(options.one("python").unwrap_or("python3"));
+    if python.components().count() > 1 {
+        // Engines run from their own directory. Links stay, because a virtual environment is found by them.
+        python = std::path::absolute(python)?;
+    }
     let only: Vec<&str> = options.all("only").collect();
 
     let mut running = Vec::new();
