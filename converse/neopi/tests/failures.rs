@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use gruve_events::{Event, Problem, PromptId};
 use gruve_neopi::{Assistant, Delivery, Launch};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -27,13 +27,8 @@ async fn provide(status: &'static str, body: &'static str) -> u16 {
         while let Ok((mut stream, _)) = listener.accept().await {
             tokio::spawn(async move {
                 // Hanging up before the request has arrived would look like a lost connection.
-                let mut request = vec![0; 1 << 20];
-                let mut length = 0;
-                while !request[..length].ends_with(b"}") {
-                    match stream.read(&mut request[length..]).await {
-                        Ok(more) if more > 0 => length += more,
-                        _ => return,
-                    }
+                if read_request(&mut stream).await.is_none() {
+                    return;
                 }
 
                 let kind = match status {
@@ -50,6 +45,30 @@ async fn provide(status: &'static str, body: &'static str) -> u16 {
         }
     });
     port
+}
+
+/// Reads one request to its end. Returns nothing if the connection ends before that.
+async fn read_request(stream: &mut TcpStream) -> Option<()> {
+    let mut stream = BufReader::new(stream);
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if stream.read_line(&mut line).await.ok()? == 0 {
+            return None;
+        }
+        match line.trim_end().split_once(": ") {
+            Some((name, value)) if name.eq_ignore_ascii_case("content-length") => {
+                length = value.parse().ok()?;
+            }
+            Some(_) => {}
+            // The first line has no colon, and an empty one ends the headers.
+            None if line.trim_end().is_empty() => break,
+            None => {}
+        }
+    }
+
+    stream.read_exact(&mut vec![0; length]).await.ok()?;
+    Some(())
 }
 
 /// NeoPi with settings of its own, in which the provider at `port` is the only one.
