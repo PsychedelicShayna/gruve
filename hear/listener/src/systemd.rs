@@ -113,7 +113,6 @@ fn unit_text(args: &SystemdInstallArgs) -> Result<String> {
         "\
 [Unit]
 Description=gruve-listen local speech transcription daemon
-Documentation=file://{readme}
 After=graphical-session.target sound.target
 # Temporary: the same service under its name from before GRUVE. Both would use the same microphone and files.
 Conflicts=eva-ears.service
@@ -131,7 +130,6 @@ StandardError=journal
 [Install]
 WantedBy=default.target
 ",
-        readme = cwd.join("README.md").display(),
         cwd = systemd_quote(&cwd.display().to_string()),
     ))
 }
