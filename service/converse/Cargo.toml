@@ -10,6 +10,8 @@ anyhow = "1"
 gruve-events = { path = "../../core/events" }
 gruve-journal = { path = "../../core/journal" }
 gruve-machine = { path = "../../converse/machine" }
+gruve-neopi = { path = "../../converse/neopi" }
+gruve-orders = { path = "../../converse/orders" }
 gruve-sound = { path = "../../sound" }
 rustix = { version = "1.1", features = ["time"] }
 serde = { version = "1", features = ["derive"] }

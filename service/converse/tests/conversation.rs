@@ -6,7 +6,7 @@ mod common;
 use std::pin::pin;
 use std::time::Duration;
 
-use common::{begin, find_cues, prepare, read_snapshot};
+use common::{begin, find_cues, prepare, read_snapshot, without_a_program};
 use gruve_events::{
     CallId, Command, Envelope, Event, KeptWhy, Line, Problem, PromptId, Purpose, Report, Rest,
     State, Timer, Tool, UttId,
@@ -65,11 +65,11 @@ async fn every_event_has_a_number_and_a_cause() {
 
     assert!(events[1..].iter().all(|envelope| envelope.cause.is_some()));
 
-    // The journal says the same.
+    // The journal says the same, and may already be further.
     let state = world.folder.path().join("state");
     let journal = Journal::open(&state, &world.folder.path().join("run")).unwrap();
     let saved = journal.history().unwrap();
-    assert_eq!(saved, events);
+    assert_eq!(saved[..events.len()], events);
 
     let cause_of = |wanted: &str| {
         let is_wanted = |envelope: &&Envelope| {
@@ -149,7 +149,7 @@ async fn timers_fire_when_they_are_due() {
 /// the prompt, and some time before it looks again. Returns whether a timer came first.
 async fn accept_while_it_is_busy(before: Duration, after: Duration) -> bool {
     let folder = tempfile::tempdir().unwrap();
-    let (conversation, handle) = prepare(&folder);
+    let (conversation, handle) = prepare(&folder, without_a_program());
     // Not a task of its own, so it only runs where this test waits for it.
     let mut running = pin!(conversation.run());
     let text = ORDER.to_owned();

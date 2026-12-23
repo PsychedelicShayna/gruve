@@ -2,9 +2,11 @@
 
 #![allow(dead_code, reason = "every test file uses its own part of this")]
 
+pub mod neopi;
+
 use std::time::Duration;
 
-use gruve_converse::{Conversation, Handle, Speaker, Subscription};
+use gruve_converse::{Conversation, Handle, Launcher, Speaker, Subscription};
 use gruve_events::{Cue, Envelope, Event, Line, Snapshot};
 use gruve_journal::Journal;
 use gruve_sound::{Pack, Tape};
@@ -28,16 +30,25 @@ pub async fn read_snapshot(events: &mut Subscription) -> Snapshot {
     }
 }
 
-/// A conversation that does not run yet.
-pub fn prepare(folder: &TempDir) -> (Conversation, Handle) {
-    let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
-    let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-    Conversation::new(journal, speaker)
+/// A conversation whose assistant cannot be started.
+pub async fn begin() -> World {
+    begin_with(without_a_program()).await
 }
 
-pub async fn begin() -> World {
+pub fn without_a_program() -> Launcher {
+    Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }))
+}
+
+/// A conversation that does not run yet.
+pub fn prepare(folder: &TempDir, launcher: Launcher) -> (Conversation, Handle) {
+    let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
+    let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
+    Conversation::new(journal, launcher, speaker)
+}
+
+pub async fn begin_with(launcher: Launcher) -> World {
     let folder = tempfile::tempdir().unwrap();
-    let (conversation, handle) = prepare(&folder);
+    let (conversation, handle) = prepare(&folder, launcher);
     tokio::spawn(conversation.run());
 
     let mut events = handle.subscribe(None).await.unwrap();
