@@ -1,6 +1,8 @@
 """Ordered, replaceable contributions to a single dictation."""
 import re
 
+from .repair import REACH, resolve
+
 
 def letters(word):
     return re.fullmatch(r"[^\W\d_](?:[-.,][^\W\d_])*[.,;:!?]*", word)
@@ -37,7 +39,8 @@ def boundary(left, right):
 
 
 class Draft:
-    def __init__(self, emit):
+    def __init__(self, emit, *, resolve_corrections=False):
+        self.resolve_corrections = resolve_corrections
         self.emit = emit
         self.pending = {}
         self.raw = {}
@@ -57,15 +60,25 @@ class Draft:
             if (left in self.raw and right in self.raw and
                     self.pending[left]["to"] - self.pending[right]["from"] > 5120):
                 self.cuts[right] = boundary(self.raw[left], self.raw[right])
-        for index in (number - 1, number, number + 1):
+        # Aligning a cut can change either neighbor. A spoken correction
+        # can reach across a few more replies if they arrived out of order.
+        radius = 1 + REACH if self.resolve_corrections else 1
+        for index in range(number - radius, number + radius + 1):
             if index in self.raw:
                 self.refresh(index)
 
-    def original(self, index):
+    def aligned(self, index):
+        if index not in self.raw:
+            return []
         words = self.raw[index]
         start = self.cuts.get(index, (0, 0))[1]
         end = self.cuts.get(index + 1, (len(words), 0))[0]
-        return " ".join(words[start:end] if start <= end else words)
+        return words[start:end] if start <= end else words
+
+    def original(self, index):
+        if self.resolve_corrections:
+            return resolve(index, self.aligned, self.raw)
+        return " ".join(self.aligned(index))
 
     def refresh(self, index):
         text = self.original(index)

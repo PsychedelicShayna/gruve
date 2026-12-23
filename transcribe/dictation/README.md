@@ -94,3 +94,20 @@ supporting words change, the draft restores the original reading.
 The draft accepts revisions only while recognition is underway. A late
 decision cannot hold up Stop, so the final pair may keep its deterministic
 join. This also happens when the service is unavailable or its queue fills.
+
+## Spoken changes of mind
+
+By default GRUVE keeps both parts of “Tuesday, no, Wednesday” even with
+`--judge`. Add `--resolve-corrections` to keep just “Wednesday”. This
+independent option runs locally, with no extra service or sign-in.
+
+The rule recognizes a weekday followed by another weekday, or a month
+followed by another month. The cues are “no”, “I mean”, “make that”,
+“no, I mean” and “no, make that”. The old and new words can be in one
+result or up to four segment boundaries apart. For “I mean” and “make
+that” alone, GRUVE looks for punctuation or a clip boundary before the cue.
+
+The rule relies on English wording, capitalization and punctuation. It
+skips likely negations and new clauses, which can also leave a real
+correction unresolved. Ambiguous speech can still be misread. Names,
+quantities and general rewrites remain outside this rule.
