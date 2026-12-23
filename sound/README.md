@@ -8,7 +8,7 @@ This folder has the sounds. Nothing plays them yet.
 
 - **Glass** (`engine.*`), high and held: GRUVE itself. It listens, it recognised the text, it delivered it.
 - **Bell** (`say.*`), lower and struck: the assistant. Bells that end *high* wait for you. Bells that come *home low* are finished.
-- A **buzz** (`error.*`) means that something broke. The number of buzzes says what.
+- A **buzz** means that something broke. In `error.*`, one, two or three short buzzes, or a single long one, say what. A short buzz in `engine.raw` only means that clean-up failed.
 
 [`packs/default/pack.toml`](packs/default/pack.toml) lists every cue with its meaning. The sounds are written as notes and synthesized when they are loaded. They have short, straight tones without glides, because speech detectors take glides for words.
 
@@ -37,7 +37,8 @@ silent = true
 
 - `voice` is `glass` or `bell`. In `notes`, `C5:80` is a note of 80 ms, `.40` a gap of 40 ms, and `buzz:100` a buzz.
 - Files are WAV and lie in `root`, or beside `pack.toml` if there is no `root`.
-- `extends` names another pack folder, or `default`.
+- The loudest point of a sound lies between -60 and -2 dBTP. Many files are louder; lower them with `trim_db`.
+- `extends` names another pack folder, or `default`. Like `root`, it starts from the folder of the pack.
 - A broken cue keeps the sound of the pack below it and is mentioned in the log. An error cannot be made silent.
 - Engine cues last at most 2 seconds, assistant cues 3.
 

@@ -4,7 +4,7 @@
 # peak_dbtp is the loudest point of the whole cue.
 #
 # Rule for the bells: ending high means "I wait for you", coming home low means "finished".
-# Rule for the errors: the number of buzzes is the message.
+# Rule for the errors: count the buzzes. One, two or three short ones, or a single long one.
 
 format = 1
 name = "GRUVE default"
@@ -61,7 +61,7 @@ voice = "glass"
 notes = "A5:60 .30 buzz:60"
 peak_dbtp = -27.1
 
-# --- Errors: one glass note, then buzzes to count ---
+# --- Errors: one glass note, then the buzzes ---
 
 # Could not be turned into text.
 [cue."error.transcribe"]
