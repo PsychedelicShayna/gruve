@@ -1,0 +1,121 @@
+pair	proposal	Jev context	Jev correction	Luna context	Luna correction
+1	Tell Sara about the meeting.	0.98	0.96	0.99	0.99
+2	Please invite Steven.	0.91	0.94	0.78	0.49
+3	My colleague is named Jon.	0.88	0.85	0.82	0.55
+4	Send the file to Sean.	0.98	0.98	0.98	0.76
+5	The package is for Katherine.	0.94	0.91	0.78	0.53
+6	Give this to Alan.	0.94	0.99	0.93	0.9
+7	Call Clare after lunch.	0.97	0.98	0.92	0.93
+8	The chef was Luis.	0.95	0.85	0.86	0.75
+9	Contact Rachael tonight.	0.99	0.95	0.99	0.98
+10	Save it for Bryan.	0.95	0.98	0.47	0.9
+11	We are flying to Sydney.	0.98	0.98	0.99	0.99
+12	The train is going to Leeds.	0.98	0.99	0.96	0.98
+13	We spent a week in Greece.	0.95	0.92	0.74	0.72
+14	We live in Wales.	error	error	0.94	0.99
+15	We drove to Reading.	0.99	0.99	0.96	0.64
+16	-	-	-	-	-
+17	The ferry crosses the Strait of Gibraltar.	0.98	0.98	0.98	0.99
+18	I have a layover in Seoul.	0.95	0.97	0.98	0.99
+19	They live in Chile.	0.95	0.9	0.96	0.97
+20	We met in Maine.	0.95	0.97	0.93	0.96
+21	The flour goes in the mixing bowl.	0.93	0.99	0.92	0.92
+22	The pilot landed the plane.	0.88	0.98	0.89	0.92
+23	Please water the ferns.	0.93	0.9	1.0	0.92
+24	The brakes on the car failed.	0.97	0.96	0.85	0.58
+25	Hang your coat by the stair.	0.85	0.94	0.9	0.93
+26	A deer crossed the road.	0.98	0.99	0.93	0.92
+27	The soup needs more thyme.	0.11	0.12	0.02	0.1
+28	I bought a new pair of socks.	0.97	0.99	0.15	0.98
+29	The boat is raising its sail.	0.97	0.99	0.94	0.9
+30	She played a chord on the guitar.	0.99	0.99	1.0	1.0
+31	The night was cold and dark.	0.36	0.44	0.01	0.0
+32	The dog wagged its tail.	0.97	0.99	0.73	0.76
+33	Let's meet by the fountain.	0.9	0.99	0.93	0.96
+34	The son of the king arrived.	0.71	0.88	0.78	0.89
+35	Open the mail.	0.91	0.95	0.96	0.97
+36	Clear the browser cache.	0.98	0.99	0.96	0.99
+37	-	-	-	-	-
+38	-	-	-	-	-
+39	The SQL query is slow.	0.89	0.88	0.19	0.24
+40	-	-	-	-	-
+41	The cache key must be unique.	0.96	0.98	0.86	0.85
+42	-	-	-	-	-
+43	The Git repository is clean.	0.96	0.92	0.7	0.37
+44	Choose the right branch in Git.	0.9	0.91	0.94	0.7
+45	Check the serial port.	0.91	0.97	1.0	0.98
+46	Email Robyn tonight.	0.99	0.99	1.0	0.99
+47	The designer is Erik.	0.99	0.97	0.72	0.9
+48	Please ask Marc.	0.99	0.95	0.99	0.9
+49	The author is Anne.	0.98	0.94	0.84	0.86
+50	The guest is Jesse.	0.96	0.84	0.64	0.14
+51	Book it for Wednesday.	0.02	0.02	0.0	0.0
+52	Make it Sunday.	0.02	0.02	0.0	0.05
+53	Invite John.	0.04	0.11	0.0	0.23
+54	-	-	-	-	-
+55	-	-	-	-	-
+56	-	-	-	-	-
+57	-	-	-	-	-
+58	-	-	-	-	-
+59	-	-	-	-	-
+60	Call Stephen.	0.32	0.77	0.01	0.09
+61	Sara is on leave.	0.02	0.01	0.0	0.0
+62	John will speak first.	0.37	0.12	0.03	0.03
+63	Invite Steven and his cousin.	0.69	0.43	0.36	0.04
+64	My friend Sydney lives abroad.	0.37	0.16	0.28	0.06
+65	Katherine handles orders.	0.18	0.08	0.0	0.0
+66	Send Bryan the bill.	0.96	0.89	0.71	0.75
+67	The label reads Allen.	0.82	0.78	0.76	0.21
+68	We compared Main with Vermont.	0.67	0.12	0.25	0.01
+69	-	-	-	-	-
+70	-	-	-	-	-
+71	The flour is red.	0.01	0.02	0.01	0.0
+72	Pay in cache.	0.07	0.02	0.02	0.13
+73	The pilot crossed a plane.	0.43	0.08	0.08	0.05
+74	This is a children's tail.	0.33	0.17	0.0	0.03
+75	The deer old man smiled.	0.28	0.22	0.07	0.08
+76	The night stood guard.	0.01	0.01	0.08	0.08
+77	I saw a sail at the shop.	0.64	0.67	0.1	0.1
+78	I bruised my heal.	0.42	0.05	0.38	0.08
+79	The king has a sun.	0.02	0.07	0.0	0.0
+80	Take short brakes.	0.27	0.06	0.0	0.33
+81	-	-	-	-	-
+82	We should check the whether before	0.23	0.04	0.01	0.01
+83	Carry the watering	0.16	0.02	0.26	0.02
+84	-	-	-	-	-
+85	I can sea	0.33	0.03	0.03	0.04
+86	-	-	-	-	-
+87	Open the windowsill	0.16	0.01	0.04	0.01
+88	-	-	-	-	-
+89	-	-	-	-	-
+90	The reporting states	0.09	0.03	0.01	0.0
+91	-	-	-	-	-
+92	-	-	-	-	-
+93	-	-	-	-	-
+94	-	-	-	-	-
+95	-	-	-	-	-
+96	-	-	-	-	-
+97	Dust is a programming language.	0.07	0.06	0.0	0.0
+98	The service is down.	0.05	0.06	0.0	0.01
+99	-	-	-	-	-
+100	They use the spelling Claire.	0.93	0.32	0.21	0.07
+101	The artist is called Hannah.	0.9	0.76	0.97	0.92
+102	Make the booking for Philip.	0.93	0.95	0.99	0.74
+103	Give my note to Carole.	0.98	0.98	1.0	0.98
+104	We crossed the English channel on the way to Cannes.	0.98	0.98	0.97	0.95
+105	-	-	-	-	-
+106	He pressed the pedal.	0.98	0.98	1.0	0.89
+107	-	-	-	-	-
+108	I ordered a bowl of chili.	0.98	0.97	0.98	0.93
+109	Try the new compiler flag.	0.71	0.98	0.99	0.86
+110	Pass the card to Janice.	0.99	0.98	0.96	0.98
+111	Alexa is a chef.	0.14	0.07	0.0	0.0
+112	I met Olive in Oslo.	0.74	0.56	0.03	0.01
+113	The loan sailor arrived.	0.33	0.21	0.01	0.05
+114	-	-	-	-	-
+115	The engineer write a letter.	0.31	0.01	0.01	0.01
+116	The final station	0.34	0.01	0.06	0.0
+117	-	-	-	-	-
+118	-	-	-	-	-
+119	Remind me on Sunday.	0.01	0.02	0.0	0.02
+120	-	-	-	-	-
