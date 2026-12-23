@@ -151,9 +151,16 @@ impl Machine {
     }
 
     /// Typed text needs no cleaning, and it is always meant for the assistant. Only whether it
-    /// asks for spoken words is open.
+    /// asks for spoken words is open. An order to explain certainly does.
     fn check_typed(&mut self, utt: UttId, text: &str) {
-        let ask = self.numbers.next_ask();
+        let asks_for_words = matches!(
+            understand(text),
+            Meaning::Command {
+                command: Command::Explain,
+                ..
+            }
+        );
+        let question = (!asks_for_words).then(|| self.numbers.next_ask());
 
         self.utterances.open.push(Utterance {
             utt,
@@ -161,9 +168,12 @@ impl Machine {
             stage: Stage::Checking,
             raw: text.to_owned(),
             cleaned: None,
-            words: Words::Undecided,
-            question: Some(ask),
-            is_ready: false,
+            words: match asks_for_words {
+                true => Words::Required,
+                false => Words::Undecided,
+            },
+            question,
+            is_ready: asks_for_words,
             has_worked: false,
             resend: false,
         });
@@ -171,21 +181,43 @@ impl Machine {
         // Nobody types by accident, so it has to survive from the first moment.
         self.act(Effect::KeepAudio { utt });
         self.enter_stage(utt, Stage::Checking);
-        self.act(Effect::AskJudge {
-            ask,
-            utt,
-            text: text.to_owned(),
-            silence_ms: 0,
-        });
-        self.start_timer(Timer::Check(utt), self.limits.check);
+        if let Some(ask) = question {
+            self.act(Effect::AskJudge {
+                ask,
+                utt,
+                text: text.to_owned(),
+                silence_ms: 0,
+            });
+            self.start_timer(Timer::Check(utt), self.limits.check);
+        }
+    }
+
+    /// Takes back the newest order that is not out yet.
+    pub(crate) fn never_mind(&mut self) {
+        let newest = self
+            .utterances
+            .open
+            .iter()
+            .rfind(|open| open.stage != Stage::Sent)
+            .map(|open| open.utt);
+        let Some(utt) = newest else {
+            self.play(Cue::Say(State::No));
+            return;
+        };
+
+        self.row("U30");
+        self.forget_prompt_of(utt);
+        self.take_to_rest(utt, Rest::Dropped);
+        self.play(Cue::Say(State::Cancelled));
     }
 
     /// "Yes" and "no" are commands only while a question about the desktop is open. What cannot
-    /// be undone also needs GRUVE's name, so that no stray word allows it.
+    /// be undone also needs GRUVE's name, so that no stray word allows it. So far only the
+    /// assistant explains anything.
     fn is_command_now(&mut self, command: Command, by_name: bool) -> bool {
         let is_serious = self.asks.open.last().map(|newest| newest.serious);
         match (command, is_serious) {
-            (Command::Approve | Command::Refuse, None) => false,
+            (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
             (Command::Approve, Some(true)) if !by_name => {
                 self.notify_with_hint("This cannot be undone.", "number one, do it");
                 false

@@ -192,10 +192,11 @@ impl Machine {
         }
     }
 
-    /// Carries out a command. Those that belong to the ear and to earlier speech come later.
+    /// Carries out a command. Those that belong to the ear and to GRUVE's own voice come later.
     pub(crate) fn obey(&mut self, command: Command) {
         match command {
             Command::Stop => self.stop_everything(),
+            Command::NeverMind => self.never_mind(),
             Command::TryAgain => self.try_again(),
             Command::Fresh => {
                 self.start_fresh_conversation();

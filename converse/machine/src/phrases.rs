@@ -29,9 +29,12 @@ const FRESH: &[&str] = &["fresh", "conversation"];
 const COMMANDS: &[(&[&str], Command)] = &[
     (&["stop"], Command::Stop),
     (&["cancel", "that"], Command::Stop),
+    (&["never", "mind"], Command::NeverMind),
     (&["try", "again"], Command::TryAgain),
     (&["send", "it"], Command::TryAgain),
     (FRESH, Command::Fresh),
+    (&["explain"], Command::Explain),
+    (&["why"], Command::Explain),
     (&["yes"], Command::Approve),
     (&["do", "it"], Command::Approve),
     (&["go", "ahead"], Command::Approve),
@@ -206,6 +209,11 @@ mod tests {
             ("yes, do it", Command::Approve, false),
             ("Number one, make it so.", Command::Approve, true),
             ("Don’t", Command::Refuse, false),
+            ("Computer,stop", Command::Stop, true),
+            ("Never mind.", Command::NeverMind, false),
+            ("Computer, why?", Command::Explain, true),
+            ("number-one: do it", Command::Approve, true),
+            ("No. 1, do it.", Command::Approve, true),
         ];
         for (text, command, by_name) in commands {
             let meaning = Meaning::Command { command, by_name };
@@ -218,6 +226,8 @@ mod tests {
         let orders = [
             "stop the kitchen timer",
             "do it tomorrow",
+            "explain the first one",
+            "never mind the dog",
             "yes, the second one",
             "computer",
             "number one, thank you",

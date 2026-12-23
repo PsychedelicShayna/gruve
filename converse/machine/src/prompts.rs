@@ -203,6 +203,7 @@ impl Machine {
         self.turn.prompts = others;
 
         for prompted in forgotten.into_iter().filter(|prompted| !prompted.accepted) {
+            self.clear_timer(Timer::Accept(prompted.prompt));
             self.turn.quiet_news.splice(0..0, prompted.news);
         }
     }
