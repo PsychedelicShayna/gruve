@@ -110,13 +110,12 @@ impl State {
         Ok(applied)
     }
 
-    /// Whether it is clear after this edit which surface is the first in view. Opening one that is in view already
-    /// leaves the order as it is.
+    /// Whether it is clear after this edit which surface is the first in view. Opening one that exists may leave the order
+    /// as it is.
     fn decides(&self, edit: &Value) -> bool {
-        let in_view = |id: &str| self.known.as_ref().is_some_and(|known| known.shown.iter().any(|shown| shown == id));
         match edit["op"].as_str() {
             Some("show") => true,
-            Some("open") => edit["surface"].as_str().is_some_and(|id| !in_view(id)),
+            Some("open") => edit["surface"].as_str().is_some_and(|id| self.stage.surface(id).is_none()),
             _ => false,
         }
     }
