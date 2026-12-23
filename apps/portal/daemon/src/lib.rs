@@ -4,6 +4,7 @@
 use std::io::Read;
 use subtle::ConstantTimeEq;
 
+pub mod clipboard;
 pub mod control;
 
 const MAX_TEXT: usize = 1 << 20;
