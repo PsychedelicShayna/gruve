@@ -1,5 +1,6 @@
 //! The one live canvas: applies edits, remembers history, saves, and tells every open viewport.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -17,6 +18,8 @@ pub struct Hub {
     state: Mutex<State>,
     viewports: broadcast::Sender<Arc<str>>,
     file: Option<PathBuf>,
+    /// Held for as long as the canvas is open.
+    _lock: Option<File>,
 }
 
 #[derive(Default)]
@@ -61,6 +64,7 @@ impl State {
 impl Hub {
     /// Opens the canvas saved in `file`, or an empty one. Without a file nothing is saved.
     pub fn open(file: Option<PathBuf>) -> anyhow::Result<Self> {
+        let lock = file.as_deref().map(lock).transpose()?;
         let stage = match &file {
             Some(path) if path.exists() => {
                 let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -70,7 +74,8 @@ impl Hub {
             }
             _ => Stage::default(),
         };
-        Ok(Self { state: Mutex::new(State { stage, ..State::default() }), viewports: broadcast::channel(64).0, file })
+        let state = Mutex::new(State { stage, ..State::default() });
+        Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -157,6 +162,20 @@ impl Hub {
             problem
         })
     }
+}
+
+/// Keeps a second canvas away from the same file, because each would overwrite what the other saved.
+fn lock(path: &Path) -> anyhow::Result<File> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    // A file of its own, because saving replaces the canvas file.
+    let beside = path.with_extension("json.lock");
+    let file = File::create(&beside).with_context(|| format!("cannot write {}", beside.display()))?;
+    file.try_lock().map_err(|_| {
+        anyhow!("{} is open in another canvas; use --file for a different one, or --no-file", path.display())
+    })?;
+    Ok(file)
 }
 
 /// Writes beside the file and renames, so that a crash leaves the old or the new canvas and never half of one.
@@ -260,7 +279,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("gruve-canvas-test-{}", std::process::id())).join("canvas.json");
         let hub = Hub::open(Some(path.clone())).unwrap();
         hub.edit(&[json!({"op": "open", "surface": "s", "module": "board", "title": "Kept"})]).unwrap();
-        assert_eq!(Hub::open(Some(path.clone())).unwrap().stage(), hub.stage());
+        assert!(Hub::open(Some(path.clone())).is_err(), "only one canvas at a time");
+        let stage = hub.stage();
+        drop(hub);
+        assert_eq!(Hub::open(Some(path.clone())).unwrap().stage(), stage);
         std::fs::write(&path, "{").unwrap();
         assert!(Hub::open(Some(path.clone())).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
