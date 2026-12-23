@@ -25,6 +25,8 @@ pub(crate) struct Asks {
     allowed: Vec<Ask>,
     /// Every question that has ever come, so that a repeated one is not asked again.
     known: BTreeSet<AskId>,
+    /// Nothing may be done any more in their name, although their workers may go on.
+    stopped_orders: BTreeSet<UttId>,
 }
 
 fn take(asks: &mut Vec<Ask>, ask: AskId) -> Option<Ask> {
@@ -53,7 +55,8 @@ impl Machine {
             Some(_) => (running.is_some(), running.and_then(Worker::find_order)),
             None => (self.turn.order.is_some(), self.turn.find_certain_order()),
         };
-        if !is_wanted {
+        let is_stopped = order.is_some_and(|order| self.asks.stopped_orders.contains(&order));
+        if !is_wanted || is_stopped {
             self.act(Effect::AnswerAsk { ask, allow: false });
             return;
         }
@@ -82,10 +85,19 @@ impl Machine {
     }
 
     /// The worker behind them is gone or has finished, so nobody waits for the answer.
+        self.refuse_asks(|ask| ask.worker == Some(worker));
+    }
+
+    /// The order was stopped. That takes back the permission for everything done in its name.
+    pub(crate) fn refuse_asks_for(&mut self, order: UttId) {
+        self.asks.stopped_orders.insert(order);
+        self.refuse_asks(|ask| ask.order == Some(order));
+    }
+
+    fn refuse_asks(&mut self, is_pointless: impl Fn(&Ask) -> bool) {
     pub(crate) fn refuse_asks_of(&mut self, worker: WorkerId) {
         let asks = std::mem::take(&mut self.asks.open);
-        let (pointless, open): (Vec<_>, _) =
-            asks.into_iter().partition(|ask| ask.worker == Some(worker));
+        let (pointless, open): (Vec<_>, _) = asks.into_iter().partition(is_pointless);
         self.asks.open = open;
 
         for Ask { ask, .. } in pointless {

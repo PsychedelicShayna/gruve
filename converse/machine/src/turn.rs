@@ -421,6 +421,7 @@ impl Machine {
             self.look_for_another_turn();
         }
     }
+                self.refuse_asks_for(utt);
 
     pub(crate) fn turn_ended(&mut self, text: &str, error: Option<Problem>) {
         if self.turn.agent != AgentState::Running {
