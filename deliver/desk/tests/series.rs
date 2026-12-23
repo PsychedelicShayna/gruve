@@ -10,7 +10,6 @@ use gruve_desk::{Desk, DeskStop};
 use gruve_events::Step;
 use private_display::{PrivateDisplay, Reached, TestWindow, run, run_in, wait_for};
 use x11rb::connection::Connection;
-use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
 use xkeysym::Keysym;
 
@@ -167,54 +166,11 @@ fn presses_of_other_programs_end_the_series_even_with_the_same_key() {
 fn a_real_keyboard_ends_the_series() {
     let display = PrivateDisplay::start();
     let window = display.open_window("Video", RED);
-    window
-        .connection
-        .xinput_xi_query_version(2, 2)
-        .unwrap()
-        .reply()
-        .unwrap();
-    let devices = window
-        .connection
-        .xinput_xi_query_device(0u16)
-        .unwrap()
-        .reply()
-        .unwrap();
-    let keyboard = devices
-        .infos
-        .iter()
-        .find(|device| device.name == b"Xvfb keyboard")
-        .unwrap()
-        .deviceid;
-    window
-        .connection
-        .xinput_open_device(keyboard as u8)
-        .unwrap()
-        .reply()
-        .unwrap();
-    let first_event = x11rb::connection::RequestConnection::extension_information(
-        &window.connection,
-        xinput::X11_EXTENSION_NAME,
-    )
-    .unwrap()
-    .unwrap()
-    .first_event;
+    let keyboard = window.open_keyboard();
     let key = window.keycode_of(Keysym::Shift_L);
 
     let stop = interrupt(&display, || {
-        window.fake(
-            first_event + xinput::DEVICE_KEY_PRESS_EVENT,
-            key,
-            0,
-            0,
-            keyboard as u8,
-        );
-        window.fake(
-            first_event + xinput::DEVICE_KEY_RELEASE_EVENT,
-            key,
-            0,
-            0,
-            keyboard as u8,
-        );
+        keyboard.press_and_release(&window, key);
     });
 
     let DeskStop::PersonActed { done } = stop else {

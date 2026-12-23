@@ -2,9 +2,12 @@
 
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
+use x11rb::protocol::xinput::ConnectionExt as _;
 use x11rb::protocol::xproto::{ConnectionExt, KeyButMask};
 use x11rb::rust_connection::RustConnection;
 use xkeysym::Keysym;
+
+use crate::watch::find_devices;
 
 /// The core keymap lists two layouts: levels 1 and 2 of each, then levels 3 and 4 of each.
 const LEVELS_OF_LAYOUT: [[usize; 4]; 2] = [[0, 1, 4, 5], [2, 3, 6, 7]];
@@ -46,6 +49,9 @@ fn older_name(name: &str) -> &str {
 }
 
 impl Keyboard {
+    /// Reads the layout of the built-in test device. The server switches to it with our first
+    /// press, and it can differ from the layout of the keyboard on the table.
+    ///
     /// Returns `None` if a third or fourth layout is active, which the core keymap leaves out.
     pub(crate) fn read(
         connection: &RustConnection,
@@ -54,8 +60,10 @@ impl Keyboard {
         let setup = connection.setup();
         let first_keycode = setup.min_keycode;
         let count = setup.max_keycode - first_keycode + 1;
+        let device = find_devices(connection, "Virtual core XTEST keyboard")?;
+        let device = device.first().copied().unwrap_or_default() as u8;
         let mapping = connection
-            .get_keyboard_mapping(first_keycode, count)?
+            .xinput_get_device_key_mapping(device, first_keycode, count)?
             .reply()?;
         let state = connection.query_pointer(root)?.reply()?.mask;
         let layout = usize::from(u16::from(state) >> 13 & 0b11);

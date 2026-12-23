@@ -45,19 +45,23 @@ fn listen(
     connection.flush()
 }
 
-fn find_test_devices(connection: &RustConnection) -> Result<Vec<u16>, ReplyError> {
+/// The built-in devices whose name starts with `name`.
+pub(crate) fn find_devices(
+    connection: &RustConnection,
+    name: &str,
+) -> Result<Vec<u16>, ReplyError> {
     let devices = connection.xinput_xi_query_device(0u16)?.reply()?;
     Ok(devices
         .infos
         .iter()
-        .filter(|device| device.name.starts_with(b"Virtual core XTEST"))
+        .filter(|device| device.name.starts_with(name.as_bytes()))
         .map(|device| device.deviceid)
         .collect())
 }
 
 impl<'a> Watch<'a> {
     pub(crate) fn start(connection: &'a RustConnection, root: u32) -> Result<Self, ReplyError> {
-        let test_devices = find_test_devices(connection)?;
+        let test_devices = find_devices(connection, "Virtual core XTEST")?;
         listen(
             connection,
             root,

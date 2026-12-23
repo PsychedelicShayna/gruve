@@ -53,6 +53,30 @@ fn text_arrives_letter_by_letter_on_different_layouts() {
 }
 
 #[test]
+fn text_is_right_even_if_the_keyboard_on_the_table_has_a_layout_of_its_own() {
+    let display = PrivateDisplay::start();
+    let window = display.open_window("Editor", 0);
+    set_layout(&display, "us");
+    let keyboard = window.open_keyboard();
+    let status = Command::new("setxkbmap")
+        .args(["-display", &display.name, "-device"])
+        .args([&keyboard.device.to_string(), "de"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    keyboard.press_and_release(&window, window.keycode_of(Keysym::x));
+    window.collect();
+
+    run(
+        &mut display.desk(),
+        r#"[{"do":"text","text":"lazy (yes)"}]"#,
+    )
+    .unwrap();
+
+    assert_eq!(typed(&window), "lazy (yes)");
+}
+
+#[test]
 fn shortcuts_and_shifted_keys_carry_their_modifiers() {
     let display = PrivateDisplay::start();
     let window = display.open_window("Editor", 0);

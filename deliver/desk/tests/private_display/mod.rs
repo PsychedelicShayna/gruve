@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 use gruve_desk::{Aim, Desk, DeskStop, Picture, X11Desk};
 use gruve_events::Step;
 use tempfile::TempDir;
-use x11rb::connection::Connection;
+use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
+use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -355,6 +356,33 @@ impl TestWindow {
         self.connection.sync().unwrap();
     }
 
+    /// The keyboard on the table, as far as an invisible display has one.
+    pub fn open_keyboard(&self) -> RealKeyboard {
+        let connection = &self.connection;
+        let version = connection.xinput_xi_query_version(2, 2).unwrap();
+        version.reply().unwrap();
+        let devices = connection.xinput_xi_query_device(0u16).unwrap();
+        let device = devices
+            .reply()
+            .unwrap()
+            .infos
+            .iter()
+            .find(|device| device.name == b"Xvfb keyboard")
+            .unwrap()
+            .deviceid as u8;
+        let opened = connection.xinput_open_device(device).unwrap();
+        opened.reply().unwrap();
+        let first_event = connection
+            .extension_information(xinput::X11_EXTENSION_NAME)
+            .unwrap()
+            .unwrap()
+            .first_event;
+        RealKeyboard {
+            device,
+            first_event,
+        }
+    }
+
     pub fn keycode_of(&self, wanted: xkeysym::Keysym) -> u8 {
         let setup = self.connection.setup();
         let count = setup.max_keycode - setup.min_keycode + 1;
@@ -370,5 +398,21 @@ impl TestWindow {
             .position(|keysym| *keysym == wanted.raw())
             .unwrap();
         setup.min_keycode + (place / usize::from(mapping.keysyms_per_keycode)) as u8
+    }
+}
+
+pub struct RealKeyboard {
+    pub device: u8,
+    first_event: u8,
+}
+
+impl RealKeyboard {
+    pub fn press_and_release(&self, window: &TestWindow, key: u8) {
+        for kind in [
+            xinput::DEVICE_KEY_PRESS_EVENT,
+            xinput::DEVICE_KEY_RELEASE_EVENT,
+        ] {
+            window.fake(self.first_event + kind, key, 0, 0, self.device);
+        }
     }
 }
