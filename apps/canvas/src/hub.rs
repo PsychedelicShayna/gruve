@@ -102,7 +102,12 @@ impl Hub {
             state.advance(applied.stage);
         }
         let saved = self.publish(&state);
-        let added: Vec<_> = applied.added.iter().map(|(_, n, id)| format!("#{n} {id}")).collect();
+        // With several surfaces in view it is not obvious where something went.
+        let several = state.stage.shown.len() > 1;
+        let name = |(surface, n, id): &(String, u32, String)| {
+            if several { format!("#{n} {id} on `{surface}`") } else { format!("#{n} {id}") }
+        };
+        let added: Vec<_> = applied.added.iter().map(name).collect();
         let done = if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) };
         Ok(saved.map_or_else(|problem| format!("{done} {problem}"), |()| done.clone()))
     }
@@ -284,6 +289,14 @@ mod tests {
         assert_eq!(hub.stage().shown, ["s"]);
         assert!(hub.step(false));
         assert!(hub.stage().surface("t").unwrap().thing("b").is_some());
+    }
+
+    #[test]
+    fn the_report_names_the_surface_when_several_are_in_view() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+        hub.show(&["s".into(), "t".into()]).unwrap();
+        assert_eq!(hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap(), "Done. New: #2 b on `s`.");
     }
 
     #[test]
