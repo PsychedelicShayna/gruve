@@ -280,6 +280,40 @@ async fn a_call_without_a_proper_beginning_does_not_turn_the_view() {
 }
 
 #[tokio::test]
+async fn a_finished_call_replaces_its_beginning_whatever_it_was_called() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    actor.greet().await;
+    assistant.say(say("hello"));
+    actor.receive().await;
+    let note = |text: &str| json!({"kind": "note", "text": text});
+    // One that looks and does not say so yet, and two that paint, of which the end has not come through.
+    actor.update(0, json!({"type": "toolcall_start", "block": {}})).await;
+    for (block, text) in [(1, "first"), (2, "second")] {
+        let start = json!({"id": format!("early-{block}"), "name": "canvas_paint"});
+        actor.update(block, json!({"type": "toolcall_start", "block": start})).await;
+        let delta = format!(r#"{{"surface":"s","edits":[{},"#, note(text));
+        actor.update(block, json!({"type": "toolcall_delta", "delta": delta})).await;
+    }
+    let texts = |stage: &Value| {
+        let text = stage.to_string();
+        ["first", "second"].map(|word| text.matches(&format!("\"{word}\"")).count())
+    };
+    while texts(&see(&mut viewport, "stage").await) != [1, 1] {}
+    let mut call = async |tool: &str, arguments: Value| {
+        let frame = json!({"type": "host_tool_call", "id": "c", "toolName": tool, "arguments": arguments});
+        actor.send(frame).await;
+        actor.receive().await["isError"].clone()
+    };
+    assert_eq!(call("canvas_look", json!({})).await, false);
+    let wrong = json!({"surface": "s", "edits": [note("first"), {"op": "?"}]});
+    assert_eq!(call("canvas_paint", wrong).await, true);
+    assert_eq!(hub.picture().current().unwrap().things.len(), 1);
+    assert_eq!(call("canvas_paint", json!({"surface": "s", "edits": [note("second")]})).await, false);
+    assert_eq!(hub.picture().current().unwrap().things.len(), 1);
+}
+
+#[tokio::test]
 async fn words_mean_what_was_in_view_when_they_were_said() {
     let (hub, assistant, mut actor, _viewport) = start();
     for surface in ["b", "a"] {
@@ -381,7 +415,8 @@ async fn a_failure_is_shown_and_a_lost_assistant_is_missed_only_when_needed() {
     assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("stopped"));
     assistant.say(say("are you there"));
     assert_eq!(see(&mut viewport, "problem").await["text"], "The assistant could not start: it is gone");
-    assert_eq!(see(&mut viewport, "unsaid").await["text"], "are you there");
+    let unsaid = see(&mut viewport, "unsaid").await;
+    assert_eq!((&unsaid["text"], &unsaid["view"]), (&json!("are you there"), &json!([])));
 }
 
 #[test]
