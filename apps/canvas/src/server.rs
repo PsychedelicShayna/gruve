@@ -125,7 +125,16 @@ async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respons
     upgrade.on_upgrade(move |socket| serve_viewport(app, socket))
 }
 
-async fn serve_viewport(app: Arc<App>, mut socket: WebSocket) {
+async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
+    let mut dragging = false;
+    talk(&app, socket, &mut dragging).await;
+    if dragging {
+        app.hub.let_go();
+    }
+}
+
+/// Runs until the viewport goes away. `dragging` tells whether its pointer was still down.
+async fn talk(app: &App, mut socket: WebSocket, dragging: &mut bool) {
     let (first, mut changes) = app.hub.watch();
     let mut next = Some(first);
     loop {
@@ -146,7 +155,7 @@ async fn serve_viewport(app: Arc<App>, mut socket: WebSocket) {
             },
             heard = socket.recv() => match heard {
                 Some(Ok(Message::Text(text))) => {
-                    if let Err(problem) = handle(&app, &text) {
+                    if let Err(problem) = handle(app, &text, dragging) {
                         next = Some(json!({"type": "problem", "text": problem}).to_string().into());
                     }
                 }
@@ -157,9 +166,12 @@ async fn serve_viewport(app: Arc<App>, mut socket: WebSocket) {
     }
 }
 
-fn handle(app: &App, text: &str) -> Result<(), String> {
+fn handle(app: &App, text: &str, dragging: &mut bool) -> Result<(), String> {
     match serde_json::from_str(text).map_err(|e| e.to_string())? {
-        FromViewport::Move { surface, id, to, live } => app.hub.gesture(&surface, &id, Gesture::Move(to), live),
+        FromViewport::Move { surface, id, to, live } => {
+            *dragging = live;
+            app.hub.gesture(&surface, &id, Gesture::Move(to), live)
+        }
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or_else(|| "Nothing to undo.".into()),
         FromViewport::Redo => app.hub.step(false).then_some(()).ok_or_else(|| "Nothing to redo.".into()),
         FromViewport::Show { surfaces } => app.hub.edit(&[json!({"op": "show", "surfaces": surfaces})]).map(drop),

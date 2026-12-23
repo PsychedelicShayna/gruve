@@ -24,8 +24,8 @@ struct State {
     stage: Stage,
     past: Vec<Stage>,
     future: Vec<Stage>,
-    /// A drag is under way: its steps so far are one change.
-    dragging: bool,
+    /// The surface and thing of a drag under way: its steps so far are one change.
+    dragging: Option<(String, String)>,
 }
 
 impl State {
@@ -49,7 +49,7 @@ impl State {
         json!({
             "type": "stage",
             // The pointer is in charge during a drag, so the painter follows it instead of gliding after it.
-            "live": self.dragging,
+            "live": self.dragging.is_some(),
             "shown": shown.collect::<Vec<_>>(),
             "surfaces": all.collect::<Vec<_>>(),
         })
@@ -91,7 +91,7 @@ impl Hub {
     pub fn edit(&self, edits: &[Value]) -> Result<String, String> {
         let mut state = self.state();
         let applied = state.stage.apply(edits)?;
-        state.dragging = false;
+        state.dragging = None;
         state.advance(applied.stage);
         self.publish(&state);
         let added: Vec<_> = applied.added.iter().map(|(_, n, id)| format!("#{n} {id}")).collect();
@@ -107,14 +107,23 @@ impl Hub {
             edit["surface"] = json!(surface);
         }
         let next = state.stage.apply(&edits)?.stage;
-        if state.dragging {
+        let target = Some((surface.to_owned(), id.to_owned()));
+        if state.dragging == target {
             state.stage = next;
         } else {
             state.advance(next);
         }
-        state.dragging = live;
+        state.dragging = target.filter(|_| live);
         self.publish(&state);
         Ok(())
+    }
+
+    /// Ends a drag whose viewport went away before the pointer was released.
+    pub fn let_go(&self) {
+        let mut state = self.state();
+        if state.dragging.take().is_some() {
+            self.publish(&state);
+        }
     }
 
     /// Steps back, or forward again. Returns whether there was anywhere to go.
@@ -125,7 +134,7 @@ impl Hub {
         let Some(mut stage) = from.pop() else { return false };
         stage.keep_numbers(&state.stage);
         to.push(std::mem::replace(&mut state.stage, stage));
-        state.dragging = false;
+        state.dragging = None;
         self.publish(state);
         true
     }
@@ -133,7 +142,7 @@ impl Hub {
     fn publish(&self, state: &State) {
         // Nobody watching is fine.
         let _ = self.viewports.send(state.message());
-        if state.dragging {
+        if state.dragging.is_some() {
             return;
         }
         if let Some(path) = &self.file
@@ -185,6 +194,18 @@ mod tests {
         assert_eq!(position(&hub), start);
         assert!(hub.step(false));
         assert_eq!(position(&hub), [60.0, 0.0]);
+    }
+
+    #[test]
+    fn a_drag_that_never_ended_stays_apart_from_the_next_one() {
+        let hub = hub();
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        hub.gesture("s", "a", Gesture::Move([500.0, 0.0]), true).unwrap();
+        hub.gesture("s", "b", Gesture::Move([900.0, 0.0]), true).unwrap();
+        hub.let_go();
+        assert!(hub.watch().0.contains("\"live\":false"));
+        hub.step(true);
+        assert_eq!(position(&hub), [500.0, 0.0]);
     }
 
     #[test]
