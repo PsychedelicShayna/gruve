@@ -1,7 +1,7 @@
 package dev.shayna.voiceportal
 
 /** Owned by a single capture on the main thread. A new capture gets its own state. */
-internal class CaptureAccess(startedAt: Long) {
+internal class CaptureAccess(startedAt: Long, private val individual: Boolean) {
     private var next = startedAt + INTERVAL
     private var pending = false
     var denied = false
@@ -10,12 +10,12 @@ internal class CaptureAccess(startedAt: Long) {
     fun observe(status: Int?, now: Long) {
         // Only a fully received auth rejection from the pinned peer is conclusive.
         // Disabled health, busy receivers, network loss and TLS errors are not denials.
-        if (status == 2) denied = true
+        if (individual && status == 2) denied = true
         if (status != null) next = now + INTERVAL
     }
 
     fun beginProbe(now: Long): Boolean {
-        if (denied || pending || now < next) return false
+        if (!individual || denied || pending || now < next) return false
         pending = true
         next = now + INTERVAL
         return true

@@ -44,6 +44,37 @@ class PairingTlsTest : AndroidTestCase() {
         }
     }
 
+    fun testAccessDenialRequiresCompletePinnedHealthReply() = withPeer { listener, pin ->
+        for (scenario in listOf("denied", "truncated", "wrong pin", "disabled")) {
+            val peer = FutureTask {
+                listener.accept().use {
+                    it.soTimeout = 5000
+                    val input = DataInputStream(it.getInputStream())
+                    if (scenario == "wrong pin") {
+                        try { assertEquals(-1, input.read()) } catch (_: IOException) { }
+                    } else {
+                        val request = ByteArray(52)
+                        input.readFully(request)
+                        assertEquals(PortalProtocol.HEALTH, request[5].toInt())
+                        DataOutputStream(it.getOutputStream()).apply {
+                            writeBytes("VPCR")
+                            write(byteArrayOf(1, PortalProtocol.HEALTH.toByte(), if (scenario == "disabled") 3 else 2, 0))
+                            writeInt(2)
+                            if (scenario != "truncated") writeBytes("{}")
+                            flush()
+                        }
+                    }
+                }
+            }
+            Thread(peer).start()
+            val identity = if (scenario == "wrong pin") "0".repeat(64) else pin
+            val result = Doctor.check(Doctor.Target("test", loopback, listener.localPort, "fixture", identity))
+            peer.get(6, TimeUnit.SECONDS)
+            val expected = when (scenario) { "denied" -> 2; "disabled" -> 3; else -> null }
+            assertEquals(expected, result.accessStatus)
+        }
+    }
+
     fun testWrongPinReleasesNothing() = withPeer { listener, _ ->
         val received = FutureTask {
             listener.accept().use {

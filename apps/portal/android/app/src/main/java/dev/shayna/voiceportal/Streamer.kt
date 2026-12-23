@@ -67,7 +67,7 @@ class Streamer(
     /** Set while the spectrogram watches this source; capture never waits on it. */
     @Volatile var spectrum: Spectrogram? = null
 
-    internal val access = CaptureAccess(android.os.SystemClock.elapsedRealtime())
+    internal val access = CaptureAccess(android.os.SystemClock.elapsedRealtime(), isPhoneToken(token))
     private val keys = AudioKeys(host, port, token, pin)
 
     @Volatile private var running = false

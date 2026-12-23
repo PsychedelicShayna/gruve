@@ -310,7 +310,8 @@ class MainActivity : Activity() {
                 if (editing) setEditing(false)
                 showScreen(Screen.SETUP)
             } else {
-                prefs.edit().putBoolean(StreamService.PREF_VOICE_ENABLED, true).apply()
+                prefs.edit().putBoolean(StreamService.PREF_VOICE_ENABLED, true)
+                    .remove(StreamService.PREF_ACCESS_DENIED).apply()
                 start()
             }
         }

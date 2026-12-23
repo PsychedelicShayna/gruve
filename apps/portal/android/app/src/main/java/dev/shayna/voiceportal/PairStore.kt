@@ -5,9 +5,12 @@ import java.security.MessageDigest
 
 private val phoneToken = Regex("vp1_[A-Za-z0-9_-]{28}")
 
+// Only the PC verifies access. This shape opts new profiles into phone-side status checks.
+internal fun isPhoneToken(token: String) = phoneToken.matches(token)
+
 /** Public display label only. Never use this to authenticate or infer a grant of access. */
 internal fun pairedPhoneId(token: String): String? {
-    if (!phoneToken.matches(token)) return null
+    if (!isPhoneToken(token)) return null
     val domain = "voiceportal-phone-id-v1:"
     val id = MessageDigest.getInstance("SHA-256").digest((domain + token).toByteArray(Charsets.US_ASCII))
     return id.take(8).joinToString("") { "%02x".format(it) }
