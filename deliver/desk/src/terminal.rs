@@ -99,9 +99,15 @@ fn note_terminals(process: &Path, found: &mut Terminal) -> Result<()> {
     let mut result = Ok(());
 
     for entry in fs::read_dir(process.join("fd"))? {
-        let descriptor = entry.and_then(|entry| Ok((fs::read_link(entry.path())?, entry)));
-        match descriptor {
-            Ok((target, entry)) => {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                result = Err(error);
+                continue;
+            }
+        };
+        match fs::read_link(entry.path()) {
+            Ok(target) => {
                 if target == Path::new("/dev/ptmx") || target == Path::new("/dev/pts/ptmx") {
                     let details = process.join("fdinfo").join(entry.file_name());
                     found.is_running = true;
@@ -181,10 +187,15 @@ mod tests {
             .find(|place| place.exists());
         fs::copy(sleep.unwrap(), &program).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o111)).unwrap();
-        let mut helper = Command::new(&program).arg("60").spawn().unwrap();
+        let mut helper = Command::new(&program)
+            .arg("60")
+            .spawn()
+            .expect("programs must be allowed to run in the temporary folder");
         // The system closes it off a moment after the start.
-        let is_closed_off =
-            wait_until(&|| fs::read_dir(format!("/proc/{}/fd", helper.id())).is_err());
+        let is_closed_off = wait_until(&|| {
+            fs::read_dir(format!("/proc/{}/fd", helper.id()))
+                .is_err_and(|error| error.kind() == ErrorKind::PermissionDenied)
+        });
         let found = look_into(own);
         helper.kill().unwrap();
         helper.wait().unwrap();
