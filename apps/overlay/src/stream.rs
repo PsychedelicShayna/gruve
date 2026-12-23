@@ -37,30 +37,39 @@ impl StreamClock {
 }
 
 /// Hands over every line when its time has come, until the stream ends or `take` returns
-/// false. The first event sets the clock.
+/// false. The first event sets the clock. A snapshot before it has no time of its own, so it
+/// waits for that event.
 pub fn follow(
     source: impl BufRead,
     mut take: impl FnMut(Line, StreamClock) -> bool,
 ) -> io::Result<()> {
     let mut clock = None;
+    let mut waiting = None;
 
     for line in source.lines() {
         let line: Line = serde_json::from_str(&line?)?;
-        let clock = match &line {
-            Line::Event(envelope) => {
-                let clock =
-                    *clock.get_or_insert_with(|| StreamClock::starting_at(envelope.mono_ms));
-                clock.wait_until(envelope.mono_ms);
-                clock
+        let now = match (&line, clock) {
+            (Line::Event(envelope), _) => {
+                let now = *clock.get_or_insert_with(|| StreamClock::starting_at(envelope.mono_ms));
+                now.wait_until(envelope.mono_ms);
+                now
             }
-            Line::Snapshot { .. } => clock.unwrap_or_else(|| StreamClock::starting_at(0)),
+            (Line::Snapshot { .. }, Some(clock)) => clock,
+            (Line::Snapshot { .. }, None) => {
+                waiting = Some(line);
+                continue;
+            }
         };
 
-        if !take(line, clock) {
-            break;
+        let goes_on = waiting.take().is_none_or(|snapshot| take(snapshot, now)) && take(line, now);
+        if !goes_on {
+            return Ok(());
         }
     }
 
+    if let Some(snapshot) = waiting {
+        take(snapshot, StreamClock::starting_at(0));
+    }
     Ok(())
 }
 
@@ -84,7 +93,26 @@ mod tests {
         })
         .expect("the stream is valid");
 
-        assert!(times[1] < 5060 && times[2] >= 5060, "{times:?}");
+        assert!(times[0] >= 5000 && times[2] >= 5060, "{times:?}");
+    }
+
+    #[test]
+    fn a_snapshot_is_on_the_clock_of_the_first_event() {
+        let snapshot = include_str!("../../../core/events/tests/examples/snapshot.jsonl").trim();
+        let event = r#"{"v":1,"seq":1,"mono_ms":600000,"audio":0,"cause":null,"event":{"type":"agent.up"}}"#;
+        let read = |stream: &str| {
+            let mut lines = Vec::new();
+            follow(stream.as_bytes(), |line, clock| {
+                lines.push((matches!(line, Line::Snapshot { .. }), clock.began_ms));
+                true
+            })
+            .expect("the stream is valid");
+            lines
+        };
+
+        let both = format!("{snapshot}\n{event}");
+        assert_eq!(read(&both), [(true, 600_000), (false, 600_000)]);
+        assert_eq!(read(snapshot), [(true, 0)]);
     }
 
     #[test]
