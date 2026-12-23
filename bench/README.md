@@ -51,6 +51,6 @@ A moment that fits several stages counts for the first in the table, so the stag
 - **Start to microphone** is reported but has no budget. The cold figure depends on how busy the machine is, and all lanes start their engines at once.
 - The benchmark says nothing about accuracy.
 
-**Noise**: the same code entered as both variants differed by 0 to 34 ms on average over six samples, with 95% intervals from ±7 to ±93 ms. A difference inside its interval is nothing.
+**Noise**: the same code entered as both variants differed by 0 to 34 ms on average over six samples, with 95% intervals from ±7 to ±93 ms. A difference smaller than its own interval is inconclusive.
 
 `results/2026-12-23-baseline.json` is the starting point: bnuuy-stt at `71b962f`, before any speed-up. Print it with `gruve-bench show`.
