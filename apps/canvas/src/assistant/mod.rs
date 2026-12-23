@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 use crate::hub::{Hub, Written};
 use crate::modules;
+use crate::stage::Thing;
 use draft::Draft;
 use instant::Action;
 pub use neopi::Launch;
@@ -34,6 +35,8 @@ pub struct Utterance {
 pub struct Pointed {
     pub surface: String,
     pub id: String,
+    /// The part of the thing, as its node calls it.
+    pub part: Option<String>,
 }
 
 #[derive(Debug)]
@@ -249,9 +252,17 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn context(&self, view: &[String], pointed: &[Pointed]) -> String {
         let mut news = self.hub.news(view);
         let stage = self.hub.picture();
-        for Pointed { surface, id } in pointed {
-            news.push(match stage.surface(surface).and_then(|s| s.thing(id)) {
-                Some(thing) => format!("The person points at #{} `{id}` on `{surface}`.", thing.n),
+        for Pointed { surface, id, part } in pointed {
+            let thing = stage.surface(surface).and_then(|s| s.thing(id));
+            let known = |thing: &&Thing| match part {
+                Some(part) => thing.props.get("values").is_some_and(|values| values.get(part).is_some()),
+                None => true,
+            };
+            news.push(match thing.filter(known) {
+                Some(thing) => {
+                    let part = part.as_ref().map(|part| format!("\"{part}\" in ")).unwrap_or_default();
+                    format!("The person points at {part}#{} `{id}` on `{surface}`.", thing.n)
+                }
                 None => "The person points at something that is gone.".into(),
             });
         }

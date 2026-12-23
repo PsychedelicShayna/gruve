@@ -75,6 +75,10 @@ pub enum Enter {
     Pop,
     /// Strokes are drawn from start to end.
     Draw,
+    /// Grows upwards or downwards out of the node's origin.
+    Rise,
+    /// Grows sideways out of the node's origin.
+    Reach,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -114,6 +118,10 @@ pub enum Shape {
         /// Arrow heads at the start and at the end.
         heads: [bool; 2],
     },
+    /// The surface between a curve, given like the points of `Curve`, and a level line. It fades towards that line.
+    Area { points: Vec<[f32; 2]>, base: f32, fill: Paint },
+    /// A part of a ring around the node's origin. Angles are in radians, clockwise from the right.
+    Arc { inner: f32, outer: f32, from: f32, sweep: f32, fill: Paint },
     Text {
         /// The point the first line hangs from: its top, and its left or centre.
         at: [f32; 2],
@@ -145,6 +153,21 @@ impl Shape {
             halo: None,
         }
     }
+
+    /// The same text with its lines centred on the point.
+    pub fn centered(mut self) -> Self {
+        if let Shape::Text { align, .. } = &mut self {
+            *align = Align::Center;
+        }
+        self
+    }
+
+    pub fn with_halo(mut self, paint: impl Into<Paint>) -> Self {
+        if let Shape::Text { halo, .. } = &mut self {
+            *halo = Some(paint.into());
+        }
+        self
+    }
 }
 
 /// Something that appears, moves and disappears as one.
@@ -155,6 +178,9 @@ pub struct Node {
     /// The thing this node shows, if a person can point at it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thing: Option<String>,
+    /// Which part of the thing this is, in the thing's own words, such as the label of a value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
     /// The thing's call number.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub n: Option<u32>,

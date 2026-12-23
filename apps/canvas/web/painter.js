@@ -21,14 +21,35 @@ function between(a, b, t) {
     return { ...b, rect: lerpAll(a.rect, b.rect, t), r: lerp(a.r, b.r, t), fill: paint('fill'), stroke: paint('stroke') };
   }
   if (b.shape === 'curve') {
-    if (a.points.length !== b.points.length || a.dashed !== b.dashed) return null;
-    return { ...b, points: b.points.map((p, i) => lerpAll(a.points[i], p, t)), width: lerp(a.width, b.width, t), stroke: paint('stroke') };
+    if (a.dashed !== b.dashed) return null;
+    return { ...b, points: course(a.points, b.points, t), width: lerp(a.width, b.width, t), stroke: paint('stroke') };
+  }
+  if (b.shape === 'area') return { ...b, points: course(a.points, b.points, t), base: lerp(a.base, b.base, t), fill: paint('fill') };
+  if (b.shape === 'arc') {
+    const [inner, outer, from, sweep] = lerpAll([a.inner, a.outer, a.from, a.sweep], [b.inner, b.outer, b.from, b.sweep], t);
+    return { ...b, inner, outer, from, sweep, fill: paint('fill') };
   }
   if (b.shape === 'text') {
     if (a.lines.join('\n') !== b.lines.join('\n') || a.weight !== b.weight || a.align !== b.align) return null;
     return { ...b, at: lerpAll(a.at, b.at, t), size: lerp(a.size, b.size, t), fill: paint('fill') };
   }
   return null;
+}
+
+/** Curves with more segments grow out of the end of those with fewer. */
+function course(a, b, t) {
+  const point = (points, i) => points[Math.min(i, points.length - 1)];
+  return Array.from({ length: Math.max(a.length, b.length) }, (_, i) => lerpAll(point(a, i), point(b, i), t));
+}
+
+/** A shape on its way out of the node's origin, along one axis. Text moves but is never squeezed. */
+function grown(shape, t, axis) {
+  const on = point => point.map((v, i) => (i === axis ? v * t : v));
+  if (shape.shape === 'rect') {
+    const [x, y, w, h] = shape.rect;
+    return { ...shape, rect: axis ? [x, y * t, w, h * t] : [x * t, y, w * t, h] };
+  }
+  return shape.at ? { ...shape, at: on(shape.at) } : shape;
 }
 
 const rgba = paint => (typeof paint === 'string' ? color(paint) : paint);
@@ -94,7 +115,8 @@ class Actor {
       if (t < 1) for (const old of from.shapes.slice(node.shapes.length)) shapes.push({ shape: old.shape, alpha: old.alpha * (1 - e) });
       return { at: lerpAll(from.at, node.at, e), alpha: lerp(from.alpha, 1, e), scale: lerp(from.scale, 1, e), drawn: lerp(from.drawn, 1, e), shapes };
     }
-    const shapes = node.shapes.map(shape => ({ shape, alpha: 1 }));
+    const axis = { reach: 0, rise: 1 }[node.enter];
+    const shapes = node.shapes.map(shape => ({ shape: axis === undefined || t === 1 ? shape : grown(shape, glide(t), axis), alpha: 1 }));
     const pop = node.enter === 'pop';
     return { at: node.at, alpha: clamp(t * 2.5, 0, 1), scale: pop ? lerp(0.8, 1, overshoot(t)) : 1, drawn: node.enter === 'draw' ? glide(t) : 1, shapes };
   }
@@ -113,7 +135,7 @@ export class View {
     this.free = false;         // the person moved the camera, so it stays where they put it
     this.bounds = [0, 0, 0, 0];
     this.floor = 0;            // how much of the frame's bottom belongs to the conversation
-    this.pointed = new Set();  // things the person points at
+    this.pointed = new Set();  // keys of the nodes the person points at
   }
 
   update(scene, now, live) {
@@ -176,21 +198,36 @@ export class View {
     return [(sx - fx - fw / 2) / camera.zoom + camera.x, (sy - fy - fh / 2) / camera.zoom + camera.y];
   }
 
-  has(thing) {
-    return [...this.actors.values()].some(actor => actor.node.thing === thing && !actor.leaving);
+  /** What a node stands for, or nothing if it is gone: a thing, or a part of one. */
+  meaning(key) {
+    const actor = this.actors.get(key);
+    return actor && !actor.leaving && { id: actor.node.thing, part: actor.node.part };
   }
 
-  /** The topmost thing under a point on the screen. */
+  /** Points at a thing, or at a part of one. */
+  pointAt(id, part) {
+    for (const [key, { node, leaving }] of this.actors) if (!leaving && node.thing === id && (node.part ?? null) === (part ?? null)) this.pointed.add(key);
+  }
+
+  /** The topmost thing under a point on the screen. Points of a line share the space where their targets overlap. */
   hit(sx, sy) {
     const [x, y] = this.toSurface(sx, sy);
-    let found = null;
+    let found = null, away = 0;
     const now = performance.now();
     for (const actor of this.actors.values()) {
-      const { node, leaving } = actor, [ax, ay, w, h] = node.area;
+      const { node, leaving } = actor;
+      // What has not begun to appear cannot be meant.
+      if (now < actor.start && !actor.from) continue;
       // Where it is painted, which is not yet where it belongs while it glides.
-      const at = actor.done(now) ? node.at : actor.pose(now).at;
+      const pose = actor.done(now) ? null : actor.pose(now), at = pose?.at ?? node.at;
+      const shapes = pose ? pose.shapes.map(item => soFar(item.shape, pose.drawn)) : node.shapes;
+      const [ax, ay, w, h] = pose ? areaNow(node, shapes) : node.area;
       const [dx, dy] = [x - at[0] - ax, y - at[1] - ay];
-      if (!leaving && node.thing && dx >= 0 && dy >= 0 && dx <= w && dy <= h) found = { ...node, at };
+      if (leaving || !node.thing || !((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || shapes.some(s => onArc(s, x - at[0], y - at[1])))) continue;
+      const distance = Math.hypot(dx - w / 2, dy - h / 2);
+      const alike = found?.part != null && node.part != null && found.area[2] === node.area[2] && found.area[3] === node.area[3];
+      if (alike && distance > away) continue;
+      [found, away] = [{ ...node, at }, distance];
     }
     return found;
   }
@@ -230,7 +267,7 @@ export class View {
       if (ended && !inSight(actor.node, seen)) continue;
       drawPose(ctx, pose, look.pixels * camera.zoom);
     }
-    for (const { node, leaving } of this.actors.values()) if (!leaving && this.pointed.has(node.thing)) drawRing(ctx, node, camera.zoom);
+    for (const { node, leaving } of this.actors.values()) if (!leaving && this.pointed.has(node.key)) drawRing(ctx, node, camera.zoom);
     if (look.numbers > 0.01) {
       for (const { node, leaving } of this.actors.values()) if (node.n && !leaving) drawNumber(ctx, node, look.numbers, camera.zoom);
     }
@@ -257,7 +294,8 @@ function inSight(node, [left, top, right, bottom]) {
   const [ax, ay, w, h] = node.area, [x, y] = node.at;
   const box = [x + ax, y + ay, x + ax + w, y + ay + h];
   for (const shape of node.shapes) {
-    for (const [px, py] of shape.points || []) {
+    const round = shape.outer ? [[-shape.outer, -shape.outer], [shape.outer, shape.outer]] : [];
+    for (const [px, py] of shape.points || round) {
       box[0] = Math.min(box[0], x + px); box[1] = Math.min(box[1], y + py);
       box[2] = Math.max(box[2], x + px); box[3] = Math.max(box[3], y + py);
     }
@@ -314,6 +352,37 @@ const DRAW = {
     if (heads[0]) arrow(ctx, part[0], part[1], width);
   },
 
+  area(ctx, { points, base, fill }, drawn) {
+    const part = drawn < 1 ? partOf(points, Math.max(drawn, 0.001)) : points;
+    const far = part.reduce((far, [, y]) => (Math.abs(y - base) > Math.abs(far - base) ? y : far), base);
+    const [r, g, b, a] = rgba(fill), fade = ctx.createLinearGradient(0, far, 0, base);
+    fade.addColorStop(0, css([r, g, b, a * 0.42]));
+    fade.addColorStop(1, css([r, g, b, a * 0.04]));
+    ctx.fillStyle = fade;
+    ctx.beginPath();
+    ctx.moveTo(part[0][0], base);
+    ctx.lineTo(...part[0]);
+    for (let i = 1; i < part.length; i += 3) ctx.bezierCurveTo(...part[i], ...part[i + 1], ...part[i + 2]);
+    ctx.lineTo(part.at(-1)[0], base);
+    ctx.fill();
+  },
+
+  arc(ctx, { inner, outer, from, sweep, fill }, drawn) {
+    const end = from + sweep * drawn;
+    if (end - from < 0.0005) return;
+    ctx.beginPath();
+    ctx.arc(0, 0, outer, from, end);
+    ctx.arc(0, 0, inner, end, from, true);
+    ctx.closePath();
+    ctx.fillStyle = css(rgba(fill));
+    ctx.fill();
+    // A seam in the colour of the canvas keeps neighbours apart.
+    ctx.strokeStyle = css(color('canvas'));
+    ctx.lineWidth = sweep < 6.28 ? 4 : 0.01;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  },
+
   text(ctx, { at: [x, y], lines, size, leading, weight, font, fill, align, halo }) {
     ctx.font = `${weight} ${size}px ${FONTS[font]}`;
     ctx.textAlign = align;
@@ -331,6 +400,25 @@ const DRAW = {
     });
   },
 };
+
+/** The part of a shape that is there while it is being drawn. */
+function soFar(shape, drawn) {
+  if (drawn >= 1) return shape;
+  if (shape.shape === 'arc') return { ...shape, sweep: shape.sweep * drawn };
+  return shape.shape === 'curve' ? { ...shape, points: partOf(shape.points, Math.max(drawn, 0.001)) } : shape;
+}
+
+/** The area of a node whose box is still growing: its edges are as far from the box as they will be in the end. */
+function areaNow({ area, shapes: ends }, shapes) {
+  const box = all => all.find(({ shape }) => shape === 'rect')?.rect, [now, end] = [box(shapes), box(ends)];
+  return now && end ? area.map((v, i) => v + now[i] - end[i]) : area;
+}
+
+function onArc({ shape, inner, outer, from, sweep }, x, y) {
+  if (shape !== 'arc') return false;
+  const away = Math.hypot(x, y), turn = (((Math.atan2(y, x) - from) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  return away >= inner && away <= outer && turn <= sweep;
+}
 
 function arrow(ctx, [x, y], [bx, by], width) {
   const angle = Math.atan2(y - by, x - bx), long = 5 + width * 2.6;
@@ -354,26 +442,31 @@ function drawRing(ctx, node, zoom) {
 
 /** The number a person says to mean this thing. It keeps its size on the screen at any zoom. */
 function drawNumber(ctx, node, alpha, zoom) {
-  // A link has no corner to sit on, so its number is smaller and rests just above the middle.
-  const link = node.shapes[0]?.shape === 'curve', [ax, ay] = node.area;
+  // A link has no corner to sit on, so its number is smaller and rests just above the middle. Neither have bare words, and
+  // it would cover how they begin, so it follows them.
+  const { shapes, area: [ax, ay, broad, tall] } = node;
+  const words = shapes.every(({ shape }) => shape === 'curve' || shape === 'text')
+    && shapes.some(({ shape, at, align }) => shape === 'text' && align !== 'center' && at[0] - ax < 1);
+  const link = shapes[0]?.shape === 'curve', small = link || words;
   ctx.save();
-  ctx.translate(node.at[0] + (link ? 0 : ax + 4), node.at[1] + (link ? ay - 5 / zoom : ay + 2));
+  ctx.font = `700 ${small ? 12 : 15}px ${FONTS.body}`;
+  const text = String(node.n), high = small ? 19 : 26, wide = Math.max(high, ctx.measureText(text).width + high * 0.55);
+  const [x, y] = words ? [ax + broad + (wide / 2 + 5) / zoom, ay + tall / 2] : link ? [0, ay - 5 / zoom] : [ax + 4, ay + 2];
+  ctx.translate(node.at[0] + x, node.at[1] + y);
   ctx.scale(1 / zoom, 1 / zoom);
   ctx.globalAlpha = alpha;
-  ctx.font = `700 ${link ? 12 : 15}px ${FONTS.body}`;
-  const text = String(node.n), high = link ? 19 : 26, wide = Math.max(high, ctx.measureText(text).width + high * 0.55);
   ctx.beginPath();
   ctx.roundRect(-wide / 2, -high / 2, wide, high, high / 2);
-  ctx.fillStyle = css(color(link ? 'canvas' : 'ink'));
+  ctx.fillStyle = css(color(small ? 'canvas' : 'ink'));
   ctx.fill();
-  if (link) {
+  if (small) {
     ctx.strokeStyle = css(color('ink/50'));
     ctx.lineWidth = 1.2;
     ctx.stroke();
   }
-  ctx.fillStyle = css(color(link ? 'ink' : 'canvas'));
+  ctx.fillStyle = css(color(small ? 'ink' : 'canvas'));
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
-  ctx.fillText(text, 0, link ? 4.2 : 5.3);
+  ctx.fillText(text, 0, small ? 4.2 : 5.3);
   ctx.restore();
 }

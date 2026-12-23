@@ -13,7 +13,7 @@ const MAX_THINGS: usize = 1000;
 const MAX_SURFACES: usize = 40;
 
 /// Anything that can be pointed at and talked about.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Thing {
     pub id: String,
     /// The number a person sees and says: `#3`. It stays with the thing and is never reused on its surface.
@@ -23,6 +23,22 @@ pub struct Thing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pos: Option<[f32; 2]>,
     pub props: Map<String, Value>,
+}
+
+impl PartialEq for Thing {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |(name, value)| other.props.get(name).is_some_and(|there| same(value, there));
+        (&self.id, self.n, &self.kind, self.pos) == (&other.id, other.n, &other.kind, other.pos)
+            && self.props.len() == other.props.len()
+            && self.props.iter().all(same)
+    }
+}
+
+/// Whether two fields say the same. To JSON, an object is the same in any order, but values are drawn in the order they
+/// were given.
+pub fn same(one: &Value, other: &Value) -> bool {
+    let keys = |value: &Value| value.as_object().map(|object| object.keys().cloned().collect::<Vec<_>>());
+    one == other && keys(one) == keys(other)
 }
 
 impl Thing {

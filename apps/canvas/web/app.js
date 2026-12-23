@@ -32,7 +32,7 @@ function connect() {
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid' && talk.takeBack(message.text)) {
       views.forEach(view => view.pointed.clear());
-      for (const { surface, id } of message.pointed) views.get(surface)?.pointed.add(id);
+      for (const { surface, id, part } of message.pointed) views.get(surface)?.pointAt(id, part);
       returned = message;
       wake();
     }
@@ -80,7 +80,7 @@ function update(message) {
     views.get(id).update(scene, now, message.live);
   }
   $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
-  for (const view of views.values()) for (const id of view.pointed) if (!view.has(id)) view.pointed.delete(id);
+  for (const view of views.values()) for (const key of view.pointed) if (!view.meaning(key)) view.pointed.delete(key);
   $('welcome').classList.toggle('on', message.shown.every(s => !s.title && !s.scene.nodes.length));
   document.title = message.shown[0]?.title ? `${message.shown[0].title} · GRUVE Canvas` : 'GRUVE Canvas';
   arrange();
@@ -161,7 +161,7 @@ canvas.addEventListener('pointerdown', event => {
   canvas.setPointerCapture(event.pointerId);
   const node = event.button === 0 ? view.hit(event.clientX, event.clientY) : null;
   const [x, y] = view.toSurface(event.clientX, event.clientY);
-  held = { pointer: event.pointerId, view, x: event.clientX, y: event.clientY, moved: false, thing: node?.thing, node: node?.drag ? node : null, grip: node && [x - node.at[0], y - node.at[1]] };
+  held = { pointer: event.pointerId, view, x: event.clientX, y: event.clientY, moved: false, key: node?.key, node: node?.drag ? node : null, grip: node && [x - node.at[0], y - node.at[1]] };
 });
 
 canvas.addEventListener('pointermove', event => {
@@ -202,10 +202,10 @@ for (const name of ['pointerup', 'pointercancel']) {
 }
 
 /** A click points at a thing, so that "this" has a meaning. Another click takes it back. */
-function point({ view, thing }) {
+function point({ view, key }) {
   returned = null;
-  if (!thing) views.forEach(v => v.pointed.clear());
-  else if (!view.pointed.delete(thing)) view.pointed.add(thing);
+  if (!key) views.forEach(v => v.pointed.clear());
+  else if (!view.pointed.delete(key)) view.pointed.add(key);
   wake();
 }
 
@@ -232,7 +232,7 @@ function look() {
 
 /** Other words, or the same ones said anew, are about what is in view now, and not about what was pointed at then. */
 function edited() {
-  for (const { surface, id } of returned?.pointed || []) views.get(surface)?.pointed.delete(id);
+  if (returned) views.forEach(view => view.pointed.clear());
   returned = null;
   wake();
 }
@@ -241,7 +241,7 @@ talk.start({
   changed: look,
   resized: arrange,
   say(text) {
-    const pointed = [...views.values()].flatMap(view => [...view.pointed].map(id => ({ surface: view.id, id })));
+    const pointed = [...views.values()].flatMap(view => [...view.pointed].map(key => ({ surface: view.id, ...view.meaning(key) })));
     const same = returned?.view && returned.text === text;
     if (!send({ type: 'say', text, ...(same ? { pointed: returned.pointed, view: returned.view } : { pointed, view: shown }) })) return false;
     returned = null;

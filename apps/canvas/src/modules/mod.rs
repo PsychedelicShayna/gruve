@@ -4,6 +4,7 @@
 //! and gestures are shared, so adding one means adding a file here and a line in [`ALL`].
 
 mod board;
+mod chart;
 mod layered;
 
 use serde_json::{Value, json};
@@ -52,7 +53,7 @@ pub trait Module: Sync {
     }
 }
 
-pub const ALL: &[&dyn Module] = &[&board::Board];
+pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart];
 
 pub fn find(name: &str) -> Option<&'static dyn Module> {
     ALL.iter().copied().find(|m| m.name() == name)
@@ -101,7 +102,10 @@ mod tests {
             let stage = Stage::default().apply(&edits).unwrap().stage;
             let surface = stage.current().unwrap();
             assert_eq!(surface.module, module.name());
-            assert_eq!(module.paint(surface).nodes.len(), surface.things.len());
+            let nodes = module.paint(surface).nodes;
+            for thing in &surface.things {
+                assert!(nodes.iter().any(|n| n.thing.as_ref() == Some(&thing.id)), "{} is not painted", thing.id);
+            }
         }
     }
 
