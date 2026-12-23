@@ -31,16 +31,36 @@ gruve listen route --set dictation:paste    # a route and one of its presets
 |---|---|
 | `dictation` | Pastes or types it. A phrase that ends with "enter", "submit" or "send" also presses Return. |
 | `rewrite` | Has a model at xAI clean it up or rewrite it in a [style](../shape/styles/styles.toml), then pastes it. |
+| `chat` | Sends it to Grok and speaks the answer with the local voice. |
+| `agent` | Sends it to a coding agent, in one session that stays open. The answers go to `route.log`. |
+| `agent-pager` | Shows an agent at work in a window that you direct by voice. While the window is hidden, speech is pasted. |
 
-`rewrite` sends the text to xAI. It uses the key in `XAI_API_KEY`, or otherwise the sign-in that is described in [dictation.md](dictation.md). It needs the Python package `requests`. To try a style without the listener:
+`rewrite`, `chat` and `agent:terminal` send the text to xAI. They use the key in `XAI_API_KEY`, or otherwise the sign-in that is described in [dictation.md](dictation.md). They need the Python package `requests`. To try a style without the listener:
 
 ```sh
 PYTHONPATH=core/python python3 -m gruve.shape.styles.rewrite --style narikiri --text 'I walk in and wave hello'
 ```
 
+## Agents
+
+**An agent acts on what it hears, and it can mishear.** GRUVE therefore comes with no agent and starts none until you name one in `~/.local/share/eva-ears/agent.toml`. Be careful with one that runs commands without asking.
+
+```toml
+argv = ["opencode", "acp"]   # any program that speaks the Agent Client Protocol
+cwd = "~"
+```
+
+`agent-pager` also needs its own program: `go build -o ~/.local/bin/gruve-pager ./converse/pager`. It opens an Alacritty window and understands:
+
+- "Composer please appear" and "Composer please disappear"
+- "Composer execute" sends what you have said since the last time
+- "Composer interrupt" and "Composer clear context"
+
+## Your own routes
+
 A route is a TOML file in `service/listen/routes/`. It names the Python module that receives the phrases, its arguments, and presets that change some of them. The module gets `--socket` and reads the phrases with `hear/phrases.py`.
 
-Your own routes go in `~/.local/share/eva-ears/routes/<name>/route.toml`, with `entry = "main.py"` for a program beside it, or `module` for a Python module. One with the same `id` as a route of GRUVE replaces it.
+Yours go in `~/.local/share/eva-ears/routes/<name>/route.toml`, with `entry = "main.py"` for a program beside it, or `module` for a Python module. One with the same `id` as a route of GRUVE replaces it.
 
 ## Settings
 
