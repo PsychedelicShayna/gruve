@@ -3,8 +3,10 @@ import os
 from pathlib import Path
 import sys
 root = Path(__file__).resolve().parents[1]
-stt = root / 'source/bnuuy-stt'
-if not stt.is_dir(): stt = root.parent / 'bnuuy-stt'
+# The xAI voices use bnuuy-stt's sign-in. It is bundled in the ZIP, engines/stt in
+# this repository, or bnuuy-stt beside a standalone checkout.
+candidates = [root / 'source/bnuuy-stt', root.parent / 'stt', root.parent / 'bnuuy-stt']
+stt = next((path for path in candidates if (path / 'bnuuy_stt').is_dir()), candidates[-1])
 paths = [str(root), str(stt)]
 if os.environ.get('PYTHONPATH'): paths.append(os.environ['PYTHONPATH'])
 os.environ['PYTHONPATH'] = os.pathsep.join(paths)

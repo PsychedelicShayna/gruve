@@ -14,6 +14,14 @@ The xAI STT engine requires independent enrollment, network access and `pw-recor
 
 Kokoros' upstream README states Apache licensing; Kokoro weights are Apache-2.0. License evidence and attribution are under licenses/. This archive preserves an existing personal native installation, not a newly audited third-party binary distribution. Native dependencies carry their own terms (including eSpeak); do not infer that the whole binary is Apache-only or publicly redistribute without a complete dependency/source-license audit.
 
+## Tests
+
+The tests use fakes, so they play nothing and need no network, voice models or running services.
+
+```
+python3 -m unittest discover -s tests -t .
+```
+
 ## Pick and speak
 
 `bnuuy-voice select` opens Rofi with individual local entries such as
@@ -88,7 +96,7 @@ No speech-service restart is needed or performed.
 
 The default xAI credential store is the independent app-owned STT auth store. An explicitly selected temporary `BNUUY_VOICE_ACCESS_TOKEN_FILE=/path/to/auth.json` lets the shared accessor read an existing access token **without refreshing, rewriting, or copying its token chain**. Missing/expired tokens fail rather than silently falling back. Configure that environment only when intended, including in the user service environment; credentials and that choice are never bundled. Do not turn the temporary override into a dependency on another app's refresh lifecycle.
 
-Source-checkout installation: keep bnuuy-voice and bnuuy-stt as siblings, then `python3 install-source.py --hotkeys` installs the relocatable dispatcher launcher/unit and updates the existing i3 config with backups. It does not activate services or reload i3. The TTS migration installer calls this too; therefore the source checkout—not just the ZIP—is operational. Omit `--hotkeys` to leave bindings unchanged.
+Source-checkout installation: the launcher takes the xAI sign-in code from `engines/stt` in this repository, or from a `bnuuy-stt` checkout beside a standalone copy. `python3 install-source.py --hotkeys` installs the relocatable dispatcher launcher/unit and updates the existing i3 config with backups. It does not activate services or reload i3. The TTS migration installer calls this too; therefore the source checkout—not just the ZIP—is operational. Omit `--hotkeys` to leave bindings unchanged.
 
 ## Build this ZIP
 
