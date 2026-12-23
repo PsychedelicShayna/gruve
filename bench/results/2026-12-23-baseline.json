@@ -11,20 +11,20 @@
       "index": 0,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 673.18438,
-      "stop_to_text_ms": 5765.4162830000005,
+      "start_to_mic_ms": 362.212372,
+      "stop_to_text_ms": 5749.666983,
       "stages": {
-        "connecting": 1776.4382420000002,
-        "exchanging": 458.170932,
-        "local": 11.873116,
-        "recognising": 2264.96,
-        "stopping": 72.85147,
-        "unnoticed": 0.005429,
-        "uploading": 1181.117094
+        "connecting": 1777.545755,
+        "exchanging": 458.174313,
+        "local": 8.576206,
+        "recognising": 2262.56,
+        "stopping": 61.668583,
+        "unnoticed": 0.003716,
+        "uploading": 1181.13841
       },
       "connections_after_stop": 4,
       "requests_after_stop": 4,
-      "bytes_sent": 452124
+      "bytes_sent": 450204
     },
     {
       "scenario": "assemblyai/paused",
@@ -32,20 +32,20 @@
       "index": 1,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 787.8137830000001,
-      "stop_to_text_ms": 5755.671939,
+      "start_to_mic_ms": 372.914544,
+      "stop_to_text_ms": 5765.380112,
       "stages": {
-        "connecting": 1369.52905,
-        "exchanging": 458.178068,
-        "local": 11.507667,
-        "recognising": 2664.96,
-        "stopping": 70.548645,
-        "unnoticed": 0.018645,
-        "uploading": 1180.929864
+        "connecting": 1376.327396,
+        "exchanging": 458.159238,
+        "local": 7.747703,
+        "recognising": 2662.56,
+        "stopping": 79.401331,
+        "unnoticed": 0.004691,
+        "uploading": 1181.179753
       },
       "connections_after_stop": 4,
       "requests_after_stop": 4,
-      "bytes_sent": 452124
+      "bytes_sent": 450204
     },
     {
       "scenario": "assemblyai/paused",
@@ -53,20 +53,20 @@
       "index": 2,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 590.526211,
-      "stop_to_text_ms": 7782.322319000001,
+      "start_to_mic_ms": 355.925339,
+      "stop_to_text_ms": 7724.550143,
       "stages": {
-        "connecting": 1936.678977,
-        "exchanging": 458.13398200000006,
-        "local": 13.191017,
-        "recognising": 3064.96,
-        "stopping": 64.08870499999999,
-        "unnoticed": 1064.224035,
-        "uploading": 1181.045603
+        "connecting": 1944.199265,
+        "exchanging": 458.148319,
+        "local": 8.404436,
+        "recognising": 3062.5600000000004,
+        "stopping": 59.096957,
+        "unnoticed": 1011.153924,
+        "uploading": 1180.9872420000002
       },
       "connections_after_stop": 5,
       "requests_after_stop": 5,
-      "bytes_sent": 452124
+      "bytes_sent": 450204
     },
     {
       "scenario": "assemblyai/paused",
@@ -74,20 +74,20 @@
       "index": 3,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 75.745138,
-      "stop_to_text_ms": 7718.538613,
+      "start_to_mic_ms": 55.173684,
+      "stop_to_text_ms": 7755.346033000001,
       "stages": {
-        "connecting": 1938.196857,
-        "exchanging": 458.121308,
-        "local": 4.71679,
-        "recognising": 3464.16,
-        "stopping": 60.693691,
-        "unnoticed": 611.741055,
-        "uploading": 1180.908912
+        "connecting": 1951.860007,
+        "exchanging": 458.36359,
+        "local": 10.016902,
+        "recognising": 3462.56,
+        "stopping": 60.812032,
+        "unnoticed": 630.681958,
+        "uploading": 1181.051544
       },
       "connections_after_stop": 5,
       "requests_after_stop": 5,
-      "bytes_sent": 451484
+      "bytes_sent": 450204
     },
     {
       "scenario": "assemblyai/paused",
@@ -95,20 +95,20 @@
       "index": 4,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 118.181025,
-      "stop_to_text_ms": 7717.731205,
+      "start_to_mic_ms": 51.962277,
+      "stop_to_text_ms": 7741.498118,
       "stages": {
-        "connecting": 1939.153708,
-        "exchanging": 458.209888,
-        "local": 6.9777260000000005,
-        "recognising": 3864.16,
-        "stopping": 55.326757,
-        "unnoticed": 212.965979,
-        "uploading": 1180.937147
+        "connecting": 1954.1992189999996,
+        "exchanging": 458.370823,
+        "local": 4.872727,
+        "recognising": 3862.56,
+        "stopping": 56.673406,
+        "unnoticed": 223.830093,
+        "uploading": 1180.99185
       },
       "connections_after_stop": 5,
       "requests_after_stop": 5,
-      "bytes_sent": 451484
+      "bytes_sent": 450204
     },
     {
       "scenario": "assemblyai/paused",
@@ -116,20 +116,20 @@
       "index": 5,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 63.634272,
-      "stop_to_text_ms": 7720.792467,
+      "start_to_mic_ms": 53.767734999999995,
+      "stop_to_text_ms": 7756.052188,
       "stages": {
-        "connecting": 1744.2644409999998,
-        "exchanging": 458.186445,
-        "local": 12.955153,
-        "recognising": 4264.16,
-        "stopping": 60.334892,
-        "unnoticed": 0.004807,
-        "uploading": 1180.886729
+        "connecting": 1779.3358970000002,
+        "exchanging": 458.325234,
+        "local": 11.048387,
+        "recognising": 4262.56,
+        "stopping": 63.358990000000006,
+        "unnoticed": 0.003642,
+        "uploading": 1181.420038
       },
       "connections_after_stop": 5,
       "requests_after_stop": 5,
-      "bytes_sent": 451484
+      "bytes_sent": 450204
     },
     {
       "scenario": "assemblyai/short",
@@ -137,20 +137,20 @@
       "index": 0,
       "cold": true,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 683.24254,
-      "stop_to_text_ms": 5334.042866,
+      "start_to_mic_ms": 349.900755,
+      "stop_to_text_ms": 5355.691233,
       "stages": {
-        "connecting": 1941.231495,
-        "exchanging": 458.1315939999999,
-        "local": 16.28724,
-        "recognising": 1874.6,
-        "stopping": 59.354043,
-        "unnoticed": 225.410492,
-        "uploading": 759.028002
+        "connecting": 1942.662049,
+        "exchanging": 458.212123,
+        "local": 22.181867,
+        "recognising": 1873.0,
+        "stopping": 68.447977,
+        "unnoticed": 232.277387,
+        "uploading": 758.90983
       },
       "connections_after_stop": 4,
       "requests_after_stop": 4,
-      "bytes_sent": 139836
+      "bytes_sent": 138556
     },
     {
       "scenario": "assemblyai/short",
@@ -158,20 +158,20 @@
       "index": 1,
       "cold": true,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 698.098086,
-      "stop_to_text_ms": 5324.089721,
+      "start_to_mic_ms": 378.750434,
+      "stop_to_text_ms": 5332.86601,
       "stages": {
-        "connecting": 1762.747152,
-        "exchanging": 458.18220600000006,
-        "local": 13.964738,
-        "recognising": 2274.6000000000004,
-        "stopping": 55.452056,
-        "unnoticed": 0.078687,
-        "uploading": 759.064882
+        "connecting": 1770.948661,
+        "exchanging": 458.133645,
+        "local": 6.63782,
+        "recognising": 2273.0,
+        "stopping": 65.271211,
+        "unnoticed": 0.006759,
+        "uploading": 758.8679139999999
       },
       "connections_after_stop": 4,
       "requests_after_stop": 4,
-      "bytes_sent": 139836
+      "bytes_sent": 138556
     },
     {
       "scenario": "assemblyai/short",
@@ -179,20 +179,20 @@
       "index": 2,
       "cold": true,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 647.1644090000001,
-      "stop_to_text_ms": 5361.5260610000005,
+      "start_to_mic_ms": 373.142366,
+      "stop_to_text_ms": 5338.0507020000005,
       "stages": {
-        "connecting": 1370.29209,
-        "exchanging": 458.151772,
-        "local": 35.373165,
-        "recognising": 2675.4,
-        "stopping": 63.146868999999995,
-        "unnoticed": 0.061116,
-        "uploading": 759.101049
+        "connecting": 1380.77286,
+        "exchanging": 458.136206,
+        "local": 8.965191,
+        "recognising": 2673.0,
+        "stopping": 58.288445,
+        "unnoticed": 0.003742,
+        "uploading": 758.884258
       },
       "connections_after_stop": 4,
       "requests_after_stop": 4,
-      "bytes_sent": 140476
+      "bytes_sent": 138556
     },
     {
       "scenario": "assemblyai/short",
@@ -200,20 +200,20 @@
       "index": 3,
       "cold": false,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 62.037965,
-      "stop_to_text_ms": 7294.880373,
+      "start_to_mic_ms": 58.302174,
+      "stop_to_text_ms": 7307.037825,
       "stages": {
-        "connecting": 1934.984398,
-        "exchanging": 458.186089,
-        "local": 5.549657,
-        "recognising": 3075.3999999999996,
-        "stopping": 64.07637600000001,
-        "unnoticed": 997.514078,
-        "uploading": 759.1697750000001
+        "connecting": 1940.788601,
+        "exchanging": 458.286341,
+        "local": 3.4627169999999996,
+        "recognising": 3073.0000000000005,
+        "stopping": 65.79554999999999,
+        "unnoticed": 1006.807017,
+        "uploading": 758.897599
       },
       "connections_after_stop": 5,
       "requests_after_stop": 5,
-      "bytes_sent": 140476
+      "bytes_sent": 138556
     },
     {
       "scenario": "assemblyai/short",
@@ -221,20 +221,20 @@
       "index": 4,
       "cold": false,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 53.990747,
-      "stop_to_text_ms": 7296.782925,
+      "start_to_mic_ms": 52.024145,
+      "stop_to_text_ms": 7306.362283,
       "stages": {
-        "connecting": 1934.4127430000003,
-        "exchanging": 458.175508,
-        "local": 4.7981739999999995,
-        "recognising": 3475.4000000000005,
-        "stopping": 64.502902,
-        "unnoticed": 600.2895050000001,
-        "uploading": 759.2040930000001
+        "connecting": 1941.194755,
+        "exchanging": 458.158894,
+        "local": 3.897112,
+        "recognising": 3473.0,
+        "stopping": 65.079122,
+        "unnoticed": 606.612051,
+        "uploading": 758.420349
       },
       "connections_after_stop": 5,
       "requests_after_stop": 5,
-      "bytes_sent": 140476
+      "bytes_sent": 138556
     },
     {
       "scenario": "assemblyai/short",
@@ -242,20 +242,20 @@
       "index": 5,
       "cold": false,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 58.395704,
-      "stop_to_text_ms": 7296.874284,
+      "start_to_mic_ms": 52.898391,
+      "stop_to_text_ms": 7305.62704,
       "stages": {
-        "connecting": 1934.629567,
-        "exchanging": 458.179988,
-        "local": 5.651398,
-        "recognising": 3875.4,
-        "stopping": 64.25056,
-        "unnoticed": 199.602491,
-        "uploading": 759.1602800000001
+        "connecting": 1943.154597,
+        "exchanging": 458.210892,
+        "local": 4.825791000000001,
+        "recognising": 3873.0,
+        "stopping": 62.056247,
+        "unnoticed": 205.731566,
+        "uploading": 758.647947
       },
       "connections_after_stop": 5,
       "requests_after_stop": 5,
-      "bytes_sent": 140476
+      "bytes_sent": 138556
     },
     {
       "scenario": "openai/paused",
@@ -263,20 +263,20 @@
       "index": 0,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 430.895659,
-      "stop_to_text_ms": 1571.87772,
+      "start_to_mic_ms": 375.241393,
+      "stop_to_text_ms": 1556.375856,
       "stages": {
-        "connecting": 38.249743,
-        "exchanging": 155.569349,
-        "local": 12.260162,
-        "recognising": 1164.96,
-        "stopping": 68.616235,
+        "connecting": 35.565205000000006,
+        "exchanging": 155.692667,
+        "local": 8.972695,
+        "recognising": 1162.56,
+        "stopping": 61.725425,
         "unnoticed": 0.0,
-        "uploading": 132.222231
+        "uploading": 131.859864
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 452397
+      "bytes_sent": 450477
     },
     {
       "scenario": "openai/paused",
@@ -284,20 +284,20 @@
       "index": 1,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 743.054398,
-      "stop_to_text_ms": 1577.559529,
+      "start_to_mic_ms": 358.79256100000003,
+      "stop_to_text_ms": 1565.292794,
       "stages": {
-        "connecting": 38.467366000000005,
-        "exchanging": 155.567284,
-        "local": 13.025529,
-        "recognising": 1164.96,
-        "stopping": 73.259142,
+        "connecting": 35.560422,
+        "exchanging": 155.659083,
+        "local": 13.274549,
+        "recognising": 1162.56,
+        "stopping": 66.395636,
         "unnoticed": 0.0,
-        "uploading": 132.28020800000002
+        "uploading": 131.84310399999998
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 452397
+      "bytes_sent": 450477
     },
     {
       "scenario": "openai/paused",
@@ -305,20 +305,20 @@
       "index": 2,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 697.550334,
-      "stop_to_text_ms": 1571.3728549999998,
+      "start_to_mic_ms": 366.702045,
+      "stop_to_text_ms": 1564.1678190000002,
       "stages": {
-        "connecting": 38.369489,
-        "exchanging": 155.567711,
-        "local": 12.114778,
-        "recognising": 1164.96,
-        "stopping": 68.056761,
+        "connecting": 38.048693,
+        "exchanging": 155.650614,
+        "local": 13.998984,
+        "recognising": 1162.56,
+        "stopping": 61.874418,
         "unnoticed": 0.0,
-        "uploading": 132.304116
+        "uploading": 132.03511
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 452397
+      "bytes_sent": 450477
     },
     {
       "scenario": "openai/paused",
@@ -326,20 +326,20 @@
       "index": 3,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 66.729531,
-      "stop_to_text_ms": 1554.413256,
+      "start_to_mic_ms": 56.517751999999994,
+      "stop_to_text_ms": 1554.737827,
       "stages": {
-        "connecting": 35.283596,
-        "exchanging": 155.578832,
-        "local": 9.104946,
-        "recognising": 1164.16,
-        "stopping": 58.282728,
+        "connecting": 37.406296,
+        "exchanging": 155.57923100000002,
+        "local": 8.177006,
+        "recognising": 1162.56,
+        "stopping": 59.191590000000005,
         "unnoticed": 0.0,
-        "uploading": 132.00315400000002
+        "uploading": 131.82370400000002
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 451757
+      "bytes_sent": 450477
     },
     {
       "scenario": "openai/paused",
@@ -347,20 +347,20 @@
       "index": 4,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 92.675469,
-      "stop_to_text_ms": 1550.008929,
+      "start_to_mic_ms": 57.862613,
+      "stop_to_text_ms": 1555.287151,
       "stages": {
-        "connecting": 36.579918000000006,
-        "exchanging": 155.641595,
-        "local": 3.4540050000000004,
-        "recognising": 1164.16,
-        "stopping": 58.160003,
+        "connecting": 36.703571,
+        "exchanging": 155.661265,
+        "local": 8.652379,
+        "recognising": 1162.56,
+        "stopping": 59.869502999999995,
         "unnoticed": 0.0,
-        "uploading": 132.013408
+        "uploading": 131.84043300000002
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 451757
+      "bytes_sent": 450477
     },
     {
       "scenario": "openai/paused",
@@ -368,20 +368,20 @@
       "index": 5,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 85.377467,
-      "stop_to_text_ms": 1549.359372,
+      "start_to_mic_ms": 58.0117,
+      "stop_to_text_ms": 1554.693838,
       "stages": {
-        "connecting": 35.800301,
-        "exchanging": 155.560578,
-        "local": 3.787162,
-        "recognising": 1164.16,
-        "stopping": 58.053386,
+        "connecting": 37.396132,
+        "exchanging": 155.583506,
+        "local": 9.666091,
+        "recognising": 1162.56,
+        "stopping": 57.631731,
         "unnoticed": 0.0,
-        "uploading": 131.99794500000002
+        "uploading": 131.856378
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 451757
+      "bytes_sent": 450477
     },
     {
       "scenario": "soniox/paused",
@@ -389,20 +389,20 @@
       "index": 0,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 846.456595,
-      "stop_to_text_ms": 4075.390988,
+      "start_to_mic_ms": 369.628411,
+      "stop_to_text_ms": 4055.309259999999,
       "stages": {
-        "connecting": 1216.878429,
-        "exchanging": 445.2973510000001,
-        "local": 26.463979,
-        "recognising": 1564.96,
-        "stopping": 80.449441,
+        "connecting": 1222.554487,
+        "exchanging": 435.585185,
+        "local": 10.28335,
+        "recognising": 1562.5599999999995,
+        "stopping": 83.32343300000001,
         "unnoticed": 0.0,
-        "uploading": 741.341788
+        "uploading": 741.0028050000001
       },
       "connections_after_stop": 5,
       "requests_after_stop": 5,
-      "bytes_sent": 452266
+      "bytes_sent": 450346
     },
     {
       "scenario": "soniox/paused",
@@ -410,20 +410,20 @@
       "index": 1,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 789.634407,
-      "stop_to_text_ms": 5110.888723,
+      "start_to_mic_ms": 344.091648,
+      "stop_to_text_ms": 5090.917766,
       "stages": {
-        "connecting": 1622.6917990000002,
-        "exchanging": 447.216815,
-        "local": 15.719219999999998,
-        "recognising": 1965.76,
-        "stopping": 89.874129,
-        "unnoticed": 228.083526,
-        "uploading": 741.543234
+        "connecting": 1630.433915,
+        "exchanging": 447.24610000000007,
+        "local": 13.52448,
+        "recognising": 1962.56,
+        "stopping": 59.584740999999994,
+        "unnoticed": 236.586084,
+        "uploading": 740.982446
       },
       "connections_after_stop": 6,
       "requests_after_stop": 6,
-      "bytes_sent": 452906
+      "bytes_sent": 450346
     },
     {
       "scenario": "soniox/paused",
@@ -431,20 +431,20 @@
       "index": 2,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 561.612492,
-      "stop_to_text_ms": 5085.626779,
+      "start_to_mic_ms": 361.49974,
+      "stop_to_text_ms": 5122.969342,
       "stages": {
-        "connecting": 1451.364382,
-        "exchanging": 447.2777860000001,
-        "local": 12.995449,
-        "recognising": 2364.96,
-        "stopping": 67.7587,
-        "unnoticed": 0.0044610000000000006,
-        "uploading": 741.266001
+        "connecting": 1472.899289,
+        "exchanging": 447.508398,
+        "local": 11.793246000000002,
+        "recognising": 2362.56,
+        "stopping": 87.119716,
+        "unnoticed": 0.003056,
+        "uploading": 741.085637
       },
       "connections_after_stop": 6,
       "requests_after_stop": 6,
-      "bytes_sent": 452266
+      "bytes_sent": 450346
     },
     {
       "scenario": "soniox/paused",
@@ -452,20 +452,20 @@
       "index": 3,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 82.712075,
-      "stop_to_text_ms": 6141.348022,
+      "start_to_mic_ms": 55.674152,
+      "stop_to_text_ms": 6178.041587,
       "stages": {
-        "connecting": 1626.579296,
-        "exchanging": 447.252105,
-        "local": 6.1671320000000005,
-        "recognising": 2764.9599999999996,
-        "stopping": 63.005909,
-        "unnoticed": 491.641314,
-        "uploading": 741.7422660000001
+        "connecting": 1638.709926,
+        "exchanging": 447.496447,
+        "local": 12.882413,
+        "recognising": 2762.5599999999995,
+        "stopping": 59.537695,
+        "unnoticed": 515.196332,
+        "uploading": 741.658774
       },
       "connections_after_stop": 7,
       "requests_after_stop": 7,
-      "bytes_sent": 452266
+      "bytes_sent": 450346
     },
     {
       "scenario": "soniox/paused",
@@ -473,20 +473,20 @@
       "index": 4,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 81.43410399999999,
-      "stop_to_text_ms": 6142.443957,
+      "start_to_mic_ms": 52.979006000000005,
+      "stop_to_text_ms": 6184.182857,
       "stages": {
-        "connecting": 1632.382972,
-        "exchanging": 447.195817,
-        "local": 8.934532,
-        "recognising": 3164.1600000000003,
-        "stopping": 58.073716999999995,
-        "unnoticed": 90.442874,
-        "uploading": 741.254045
+        "connecting": 1639.481201,
+        "exchanging": 448.433657,
+        "local": 13.771928,
+        "recognising": 3162.56,
+        "stopping": 61.318319,
+        "unnoticed": 117.257218,
+        "uploading": 741.360534
       },
       "connections_after_stop": 7,
       "requests_after_stop": 7,
-      "bytes_sent": 451626
+      "bytes_sent": 450346
     },
     {
       "scenario": "soniox/paused",
@@ -494,20 +494,20 @@
       "index": 5,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 86.85727299999999,
-      "stop_to_text_ms": 6135.762802,
+      "start_to_mic_ms": 52.685225,
+      "stop_to_text_ms": 6160.375368,
       "stages": {
-        "connecting": 1319.6385260000002,
-        "exchanging": 447.184287,
-        "local": 8.375952000000002,
-        "recognising": 3564.1600000000003,
-        "stopping": 55.11091,
-        "unnoticed": 0.023015,
-        "uploading": 741.270112
+        "connecting": 1345.810664,
+        "exchanging": 447.4579120000001,
+        "local": 10.502854,
+        "recognising": 3562.5600000000004,
+        "stopping": 52.783736,
+        "unnoticed": 0.012471,
+        "uploading": 741.2477309999999
       },
       "connections_after_stop": 7,
       "requests_after_stop": 7,
-      "bytes_sent": 451626
+      "bytes_sent": 450346
     },
     {
       "scenario": "soniox/short",
@@ -515,20 +515,20 @@
       "index": 0,
       "cold": true,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 806.574463,
-      "stop_to_text_ms": 3765.121167,
+      "start_to_mic_ms": 377.855414,
+      "stop_to_text_ms": 3774.98738,
       "stages": {
-        "connecting": 1596.032281,
-        "exchanging": 447.218084,
-        "local": 9.30115,
-        "recognising": 1174.6,
-        "stopping": 58.569604,
-        "unnoticed": 0.02989,
-        "uploading": 479.370158
+        "connecting": 1605.292852,
+        "exchanging": 447.32040200000006,
+        "local": 7.541365000000001,
+        "recognising": 1173.0000000000002,
+        "stopping": 62.458007,
+        "unnoticed": 0.004572,
+        "uploading": 479.370182
       },
       "connections_after_stop": 5,
       "requests_after_stop": 5,
-      "bytes_sent": 139978
+      "bytes_sent": 138698
     },
     {
       "scenario": "soniox/short",
@@ -536,20 +536,20 @@
       "index": 1,
       "cold": true,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 704.754985,
-      "stop_to_text_ms": 3772.200265,
+      "start_to_mic_ms": 368.361192,
+      "stop_to_text_ms": 3774.060565,
       "stages": {
-        "connecting": 1225.737617,
-        "exchanging": 419.200812,
-        "local": 15.665684999999998,
-        "recognising": 1574.6,
-        "stopping": 57.682713,
+        "connecting": 1226.543652,
+        "exchanging": 426.375275,
+        "local": 12.124865,
+        "recognising": 1573.0,
+        "stopping": 57.003735,
         "unnoticed": 0.0,
-        "uploading": 479.313438
+        "uploading": 479.013038
       },
       "connections_after_stop": 5,
       "requests_after_stop": 5,
-      "bytes_sent": 139978
+      "bytes_sent": 138698
     },
     {
       "scenario": "soniox/short",
@@ -557,20 +557,20 @@
       "index": 2,
       "cold": true,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 781.794959,
-      "stop_to_text_ms": 4841.662625999999,
+      "start_to_mic_ms": 335.988951,
+      "stop_to_text_ms": 4848.689850999999,
       "stages": {
-        "connecting": 1635.317724,
-        "exchanging": 447.194599,
-        "local": 27.114757,
-        "recognising": 1974.6,
-        "stopping": 56.249839,
-        "unnoticed": 221.867893,
-        "uploading": 479.317814
+        "connecting": 1629.712664,
+        "exchanging": 447.414068,
+        "local": 22.774826,
+        "recognising": 1973.0,
+        "stopping": 67.616253,
+        "unnoticed": 229.076809,
+        "uploading": 479.095231
       },
       "connections_after_stop": 6,
       "requests_after_stop": 6,
-      "bytes_sent": 139978
+      "bytes_sent": 138698
     },
     {
       "scenario": "soniox/short",
@@ -578,20 +578,20 @@
       "index": 3,
       "cold": false,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 60.997211,
-      "stop_to_text_ms": 4815.147293,
+      "start_to_mic_ms": 54.11305,
+      "stop_to_text_ms": 4830.525745,
       "stages": {
-        "connecting": 1442.295749,
-        "exchanging": 447.235475,
-        "local": 6.430230999999999,
-        "recognising": 2375.4,
-        "stopping": 64.25228299999999,
-        "unnoticed": 0.016392,
-        "uploading": 479.517163
+        "connecting": 1463.820802,
+        "exchanging": 447.25083699999993,
+        "local": 12.644431,
+        "recognising": 2373.0,
+        "stopping": 54.559924,
+        "unnoticed": 0.002865,
+        "uploading": 479.246886
       },
       "connections_after_stop": 6,
       "requests_after_stop": 6,
-      "bytes_sent": 140618
+      "bytes_sent": 138698
     },
     {
       "scenario": "soniox/short",
@@ -599,20 +599,20 @@
       "index": 4,
       "cold": false,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 59.805034,
-      "stop_to_text_ms": 5908.607375,
+      "start_to_mic_ms": 62.441077,
+      "stop_to_text_ms": 5883.279057000001,
       "stages": {
-        "connecting": 1659.656422,
-        "exchanging": 447.234674,
-        "local": 6.806627000000001,
-        "recognising": 2775.3999999999996,
-        "stopping": 64.035422,
-        "unnoticed": 475.86929,
-        "uploading": 479.60494
+        "connecting": 1628.4471639999997,
+        "exchanging": 447.325736,
+        "local": 8.084824,
+        "recognising": 2773.0000000000005,
+        "stopping": 56.087772,
+        "unnoticed": 490.927131,
+        "uploading": 479.40643
       },
       "connections_after_stop": 7,
       "requests_after_stop": 7,
-      "bytes_sent": 140618
+      "bytes_sent": 138698
     },
     {
       "scenario": "soniox/short",
@@ -620,20 +620,20 @@
       "index": 5,
       "cold": false,
       "audio_ms": 4325.0,
-      "start_to_mic_ms": 57.943757,
-      "stop_to_text_ms": 5878.900384,
+      "start_to_mic_ms": 60.310059,
+      "stop_to_text_ms": 5887.720267,
       "stages": {
-        "connecting": 1620.040971,
-        "exchanging": 447.22602300000005,
-        "local": 5.8549500000000005,
-        "recognising": 3175.400000000001,
-        "stopping": 65.150002,
-        "unnoticed": 85.75034500000001,
-        "uploading": 479.478093
+        "connecting": 1628.459032,
+        "exchanging": 447.34201999999993,
+        "local": 7.941692999999999,
+        "recognising": 3173.0,
+        "stopping": 61.161266,
+        "unnoticed": 90.445228,
+        "uploading": 479.371028
       },
       "connections_after_stop": 7,
       "requests_after_stop": 7,
-      "bytes_sent": 140618
+      "bytes_sent": 138698
     },
     {
       "scenario": "xai/paused",
@@ -641,20 +641,20 @@
       "index": 0,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 360.19627399999996,
-      "stop_to_text_ms": 1490.2010429999998,
+      "start_to_mic_ms": 198.883678,
+      "stop_to_text_ms": 1472.162741,
       "stages": {
-        "connecting": 36.179256,
-        "exchanging": 155.562223,
-        "local": 8.228109,
-        "recognising": 1070.4,
-        "stopping": 69.95056,
+        "connecting": 36.447872,
+        "exchanging": 155.57173999999998,
+        "local": 7.892811999999999,
+        "recognising": 1068.0,
+        "stopping": 54.757565,
         "unnoticed": 0.0,
-        "uploading": 149.88089499999998
+        "uploading": 149.492752
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 536647
+      "bytes_sent": 534727
     },
     {
       "scenario": "xai/paused",
@@ -662,20 +662,20 @@
       "index": 1,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 279.500257,
-      "stop_to_text_ms": 1488.903826,
+      "start_to_mic_ms": 189.13371,
+      "stop_to_text_ms": 1468.7992379999998,
       "stages": {
-        "connecting": 36.746977,
-        "exchanging": 155.574124,
-        "local": 9.222166,
-        "recognising": 1070.4,
-        "stopping": 67.02145499999999,
+        "connecting": 35.462832999999996,
+        "exchanging": 155.58044800000002,
+        "local": 5.279730000000001,
+        "recognising": 1068.0,
+        "stopping": 55.099048999999994,
         "unnoticed": 0.0,
-        "uploading": 149.939104
+        "uploading": 149.377178
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 536647
+      "bytes_sent": 534727
     },
     {
       "scenario": "xai/paused",
@@ -683,20 +683,20 @@
       "index": 2,
       "cold": true,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 368.992713,
-      "stop_to_text_ms": 1486.555297,
+      "start_to_mic_ms": 153.348494,
+      "stop_to_text_ms": 1489.945351,
       "stages": {
-        "connecting": 36.1807,
-        "exchanging": 155.565429,
-        "local": 8.09642,
-        "recognising": 1070.4,
-        "stopping": 66.42313800000001,
+        "connecting": 35.889446,
+        "exchanging": 155.690382,
+        "local": 11.74927,
+        "recognising": 1068.0,
+        "stopping": 69.179924,
         "unnoticed": 0.0,
-        "uploading": 149.88961
+        "uploading": 149.436329
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 536647
+      "bytes_sent": 534727
     },
     {
       "scenario": "xai/paused",
@@ -704,20 +704,20 @@
       "index": 3,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 69.033237,
-      "stop_to_text_ms": 1481.425558,
+      "start_to_mic_ms": 59.726673,
+      "stop_to_text_ms": 1472.634444,
       "stages": {
-        "connecting": 36.443025,
-        "exchanging": 155.583043,
-        "local": 9.194729,
-        "recognising": 1069.6,
-        "stopping": 60.912389999999995,
+        "connecting": 36.874446,
+        "exchanging": 155.605322,
+        "local": 6.193149999999999,
+        "recognising": 1068.0,
+        "stopping": 56.403848,
         "unnoticed": 0.0,
-        "uploading": 149.69237099999998
+        "uploading": 149.557678
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 536007
+      "bytes_sent": 534727
     },
     {
       "scenario": "xai/paused",
@@ -725,20 +725,20 @@
       "index": 4,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 70.244192,
-      "stop_to_text_ms": 1477.255585,
+      "start_to_mic_ms": 55.49344,
+      "stop_to_text_ms": 1473.122804,
       "stages": {
-        "connecting": 35.349291,
-        "exchanging": 155.56952700000002,
-        "local": 8.684838,
-        "recognising": 1069.6,
-        "stopping": 58.405743,
+        "connecting": 37.618598000000006,
+        "exchanging": 155.593887,
+        "local": 5.725386,
+        "recognising": 1068.0,
+        "stopping": 56.555234000000006,
         "unnoticed": 0.0,
-        "uploading": 149.646186
+        "uploading": 149.62969900000002
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 536007
+      "bytes_sent": 534727
     },
     {
       "scenario": "xai/paused",
@@ -746,20 +746,20 @@
       "index": 5,
       "cold": false,
       "audio_ms": 16700.0,
-      "start_to_mic_ms": 61.431065,
-      "stop_to_text_ms": 1474.369506,
+      "start_to_mic_ms": 59.899046,
+      "stop_to_text_ms": 1473.145781,
       "stages": {
-        "connecting": 35.282823,
-        "exchanging": 155.59250999999998,
-        "local": 3.446812,
-        "recognising": 1069.6,
-        "stopping": 60.786279,
+        "connecting": 36.4318,
+        "exchanging": 155.58437899999998,
+        "local": 6.563501,
+        "recognising": 1068.0,
+        "stopping": 56.911893,
         "unnoticed": 0.0,
-        "uploading": 149.661082
+        "uploading": 149.654208
       },
       "connections_after_stop": 1,
       "requests_after_stop": 1,
-      "bytes_sent": 536007
+      "bytes_sent": 534727
     }
   ]
 }
