@@ -42,7 +42,11 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), [{'id': 'xai:fixture', 'name': 'xAI · Fixture'}], result.stderr)
         # No sign-in exists here, so the worker must fail on that and not on an import.
         (self.root / 'text').write_text('hello')
-        self.environment |= {'XDG_DATA_HOME': str(self.root), 'XDG_CONFIG_HOME': str(self.root)}
+        player = self.root / 'mpv'  # The real one takes long to start on a busy machine.
+        player.write_text('#!/bin/sh\ncat > /dev/null\n')
+        player.chmod(0o755)
+        self.environment |= {'XDG_DATA_HOME': str(self.root), 'XDG_CONFIG_HOME': str(self.root),
+                             'PATH': f"{self.root}{os.pathsep}{os.environ['PATH']}"}
         result = self.run_command(LAUNCHER, 'speak', '_worker', 'fixture', str(self.root))
         self.assertIn('Not enrolled', result.stderr)
 
