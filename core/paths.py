@@ -22,6 +22,12 @@ def python_path() -> str:
     return os.pathsep.join([PACKAGE, *others])
 
 
+def command_line(module: str) -> str:
+    """How a person runs a module of ours from any folder, for messages."""
+    import shlex
+    return f"PYTHONPATH={shlex.quote(PACKAGE)} python3 -m {module}"
+
+
 def _home(variable: str, default: str) -> Path:
     """A folder of the XDG base directory rules, by which an empty variable counts as unset."""
     return Path(os.environ.get(variable) or Path.home() / default)

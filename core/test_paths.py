@@ -38,6 +38,10 @@ class PathsTest(unittest.TestCase):
             paths.listener_settings().touch()
             self.assertEqual(paths.listener_options(), ["--config", str(paths.listener_settings())])
 
+    def test_a_command_in_a_message_can_be_pasted(self):
+        with patch.object(paths, "PACKAGE", "/my code/python"):
+            self.assertEqual(paths.command_line("gruve.part"), "PYTHONPATH='/my code/python' python3 -m gruve.part")
+
     def test_programs_we_start_import_this_package_and_nothing_from_their_folder(self):
         with patch.dict(os.environ, {"PYTHONPATH": os.pathsep.join(["/other", "", ".", "below", paths.PACKAGE])}):
             self.assertEqual(paths.python_path(), os.pathsep.join([paths.PACKAGE, "/other"]))

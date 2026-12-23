@@ -9,10 +9,10 @@ import stat
 import subprocess
 import sys
 
-from ..paths import DICTATION, PACKAGE, config_home
+from ..paths import DICTATION, command_line, config_home
 
 _PROVIDERS = ("assemblyai", "soniox", "elevenlabs", "openai", "openrouter", "neoproxy")
-_COMMAND = f"PYTHONPATH={PACKAGE} python3 -m gruve.core.signin.keys"
+_COMMAND = command_line("gruve.core.signin.keys")
 
 
 def _failure(provider: str) -> str:
