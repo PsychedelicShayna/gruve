@@ -1,0 +1,23 @@
+{
+  "name": "result",
+  "label": "result",
+  "description": "Hand in your work. This is the only way to finish: nothing else you write reaches anyone. Say what you found or did, and what is missing. Call it once, at the end.",
+  "parameters": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["outcome", "report"],
+    "properties": {
+      "outcome": {
+        "type": "string",
+        "enum": ["done", "partly", "failed"],
+        "description": "done: everything asked for. partly: some of it; name what is missing. failed: nothing usable; give the reason."
+      },
+      "report": {"type": "string", "description": "The facts, with exact names, numbers and addresses. At most 12,000 characters are passed on."},
+      "aloud": {
+        "type": "string",
+        "maxLength": 60000,
+        "description": "Only if you were asked for a text to be read aloud: that text, word for word, without markdown or links."
+      }
+    }
+  }
+}

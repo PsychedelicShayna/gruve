@@ -1,0 +1,86 @@
+[
+  {
+    "name": "report",
+    "label": "report",
+    "description": "Tell the person where things stand. This is the only way they learn it, because they cannot see your text. It is also how you receive their next instruction: when you wait for them, report the state that says so. Report what is true now, not what you hope. One call per change.",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "note"],
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": ["received", "progress", "yes", "no", "holding", "needs_input", "unclear", "declined", "failed", "cancelled", "complete"],
+          "description": "received: I understood the order and begin. progress: a step is done, more follows. yes / no: the answer to their question. holding: done, I have the result, what should I do with it? needs_input: I cannot go on without a decision or help. unclear: I did not understand. declined: I will not or cannot do this. failed: I tried and it did not work. cancelled: stopped as they asked. complete: finished, and nothing is left for either of us."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "One plain sentence: what happened, what you hold, what you need, or the real reason why not."
+        }
+      }
+    }
+  },
+  {
+    "name": "speak",
+    "label": "speak",
+    "description": "Say words aloud to the person. Use it when they asked to hear, be told or have something explained, or when the order says words: required. Otherwise use report. Write for the ear: full sentences, no markdown, no links, no code. It returns at once.",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["purpose"],
+      "properties": {
+        "text": {"type": "string", "maxLength": 12000, "description": "Your own words. Leave it out when you name a worker."},
+        "worker": {"type": "string", "description": "Read the text this worker left for reading aloud, for example w1. It is read word for word; you need not repeat it."},
+        "purpose": {
+          "type": "string",
+          "enum": ["reading", "answer", "question"],
+          "description": "reading: the reading itself was the job; you are told when it has ended. answer: they may reply, but need not. question: you need their reply."
+        }
+      }
+    }
+  },
+  {
+    "name": "delegate",
+    "label": "delegate",
+    "description": "Give work to a worker, continue one, or stop one. Workers know nothing about this conversation, so write down everything they need: exact names, numbers, wording, and what to bring back. It returns at once; the outcome arrives later as a message.",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task"],
+      "properties": {
+        "task": {"type": "string", "description": "Complete instructions. May be empty if steps alone are the job. With stop, the reason."},
+        "kind": {
+          "type": "string",
+          "enum": ["scout", "hands", "builder"],
+          "description": "For a new worker. scout: searches and reads the web, and looks at pictures you have taken. hands: looks at and operates the window the person was in. builder: files and shell in one folder, only if they asked for such work."
+        },
+        "steps": {
+          "type": "array",
+          "maxItems": 20,
+          "description": "Exact actions in the window the person was in, done at once with exact timing before the worker begins. Pictures go to the worker. Use this whenever they gave exact keys or times.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["do"],
+            "properties": {
+              "do": {"type": "string", "enum": ["key", "wait", "picture", "text", "scroll", "click"]},
+              "key": {"type": "string", "description": "X11 key name, such as Left, space, Page_Down or ctrl+l"},
+              "times": {"type": "integer", "minimum": 1, "maximum": 20},
+              "gap_ms": {"type": "integer", "minimum": 20, "maximum": 2000},
+              "ms": {"type": "integer", "minimum": 0, "maximum": 5000},
+              "text": {"type": "string", "maxLength": 2000},
+              "lines": {"type": "integer", "minimum": -50, "maximum": 50},
+              "x": {"type": "integer"},
+              "y": {"type": "integer"},
+              "button": {"type": "integer", "minimum": 1, "maximum": 3}
+            }
+          }
+        },
+        "worker": {"type": "string", "description": "Continue or stop this worker, for example w1."},
+        "folder": {"type": "string", "description": "builder only: the folder they named."},
+        "stop": {"type": "boolean"}
+      }
+    }
+  }
+]
