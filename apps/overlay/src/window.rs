@@ -139,7 +139,10 @@ fn create_window(
 
     let nothing = connection.generate_id()?;
     connection.xfixes_create_region(nothing, &[])?;
-    connection.xfixes_set_window_shape_region(window, SK::INPUT, 0, 0, nothing)?;
+    // A window that takes clicks would be worse than none.
+    connection
+        .xfixes_set_window_shape_region(window, SK::INPUT, 0, 0, nothing)?
+        .check()?;
     connection.xfixes_destroy_region(nothing)?;
 
     let name = b"GRUVE overlay";
@@ -216,9 +219,6 @@ impl X11Window {
         })
     }
 
-    /// The middle of the window that has the focus.
-    fn find_focus(&self) -> Result<Option<(i32, i32)>, Failure> {
-        let connection = &self.connection;
     fn find_monitors(&self) -> Result<Vec<Rect>, Failure> {
         let found = self.connection.randr_get_monitors(self.root, true)?;
         Ok(found.reply()?.monitors.iter().map(Rect::from).collect())
@@ -231,6 +231,9 @@ impl X11Window {
         Ok(self.painter.count_columns(narrowest as f32 * WIDEST_PANEL))
     }
 
+    /// The middle of the window that has the focus.
+    fn find_focus(&self) -> Result<Option<(i32, i32)>, Failure> {
+        let connection = &self.connection;
         let property = self.atoms._NET_ACTIVE_WINDOW;
         let active = connection
             .get_property(false, self.root, property, AtomEnum::WINDOW, 0, 1)?
