@@ -132,9 +132,11 @@ export class View {
   }
 
   place(frame) {
+    // This runs after every message. During a drag the camera has to stay, or the thing slides away under the pointer.
+    const same = this.aim && frame.every((v, i) => v === this.frameAim[i]);
     this.frameAim = frame;
     this.frame ??= frame;
-    if (!this.free) this.fit();
+    if (!this.free && !same) this.fit();
   }
 
   /** Brings everything into view. */
