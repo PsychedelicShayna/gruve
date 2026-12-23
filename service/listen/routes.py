@@ -157,7 +157,9 @@ def read_active_route() -> tuple[Route, str]:
     link = active_link()
     if not link.exists():
         ensure_active_route()
-    return route_from_config(link.resolve()), read_active_preset()
+    chosen = route_from_config(link.resolve())
+    # A route that a person has added since then under the same name takes the place of ours.
+    return next((route for route in discover_routes() if route.route_id == chosen.route_id), chosen), read_active_preset()
 
 
 def ensure_active_route(default_route: str = "dictation", default_preset: str = "paste") -> None:

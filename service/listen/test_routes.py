@@ -35,13 +35,12 @@ class RouteTests(unittest.TestCase):
                 self.assertIn(values['style'], styles['styles'])
                 self.assertIn(values.get('profile', styles['defaults']['profile']), styles['profiles'])
 
-    def test_an_installed_route_replaces_one_of_ours_and_can_be_chosen(self):
+    def test_an_installed_route_replaces_one_of_ours_that_was_already_chosen(self):
+        routes.set_active_route(next(route for route in routes.discover_routes() if route.route_id == 'dictation'))
         own = self.home / 'routes/dictation'
         own.mkdir(parents=True)
         (own / 'main.py').touch()
         (own / 'route.toml').write_text('[route]\nid = "dictation"\n[arguments]\naction = ["type"]\n')
-        route, = [route for route in routes.discover_routes() if route.route_id == 'dictation']
-        routes.set_active_route(route)
         chosen, preset = routes.read_active_route()
         self.assertEqual(routes.route_command(chosen, preset, Path('s'))[1:],
                          [str(own.resolve() / 'main.py'), '--socket', 's', '--action', 'type'])
