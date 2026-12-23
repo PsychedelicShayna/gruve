@@ -229,7 +229,7 @@ talk.start({
   resized: arrange,
   say(text) {
     const pointed = [...views.values()].flatMap(view => [...view.pointed].map(key => ({ surface: view.id, ...view.meaning(key) })));
-    return send({ type: 'say', text, pointed });
+    return send({ type: 'say', text, pointed, view: shown });
   },
   /** Escape stops the assistant, or else takes back what was pointed at. */
   escape(busy) {

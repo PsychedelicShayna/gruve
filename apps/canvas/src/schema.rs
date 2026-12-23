@@ -25,6 +25,8 @@ pub enum Type {
     Size,
     /// SVG path data.
     Outline,
+    /// How many of something.
+    Count,
     /// A list of words that are not ids. One word may stand alone.
     Texts,
     /// Numbers by label, in the order given. Given again, it changes the labels it names, and `null` removes one.
@@ -111,6 +113,12 @@ pub fn merge(
                 let mut all = into.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
                 all.append(changes);
                 all.retain(|_, v| !v.is_null());
+                if all.len() > MAX_VALUES {
+                    return Err(format!(
+                        "`{name}` of {owner} would have {} values; it can have {MAX_VALUES}",
+                        all.len()
+                    ));
+                }
                 value = Value::Object(all);
             }
             into.insert(name.clone(), value);
@@ -148,16 +156,22 @@ fn check(kind: Type, value: &Value) -> Result<Value, String> {
             Some(name) if names.contains(&name) => Ok(value.clone()),
             _ => Err(format!("one of {}", names.join(", "))),
         },
-        Type::Number => amount(value).ok_or_else(|| "a number".into()),
+        Type::Number => amount(value).ok_or_else(|| "a number between -1e15 and 1e15".into()),
         Type::Size => {
             let sides = value.as_array().filter(|s| s.len() == 2);
             let fits = |s: &Value| s.as_f64().is_some_and(|n| (1.0..=10_000.0).contains(&n));
-            sides.filter(|s| s.iter().all(fits)).map(|s| json!(s)).ok_or_else(|| "[width, height]".into())
+            sides
+                .filter(|s| s.iter().all(fits))
+                .map(|s| json!(s))
+                .ok_or_else(|| "[width, height], each from 1 to 10000".into())
         }
         Type::Outline => match value.as_str().and_then(path::parse) {
             Some(_) => Ok(value.clone()),
             None => Err("SVG path data such as \"M10 80 L60 20 Q90 0 120 80 Z\"".into()),
         },
+        Type::Count => amount(value)
+            .filter(|n| n.as_u64().is_some_and(|n| n < 1000))
+            .ok_or_else(|| "a whole number from 0 to 999".into()),
         Type::Texts => match value {
             Value::String(_) => Ok(json!([value])),
             Value::Array(items) if items.iter().all(Value::is_string) => Ok(value.clone()),
@@ -171,8 +185,11 @@ fn check(kind: Type, value: &Value) -> Result<Value, String> {
                 });
                 checked.collect::<Option<Map<_, _>>>()
             });
-            let expected =
-                || format!("an object such as {{\"Jan\": 12, \"Feb\": 8.5}} with at most {MAX_VALUES} numbers");
+            let expected = || {
+                format!(
+                    "an object such as {{\"Jan\": 12, \"Feb\": 8.5}} with at most {MAX_VALUES} numbers between -1e15 and 1e15"
+                )
+            };
             values.flatten().map(Value::Object).ok_or_else(expected)
         }
         Type::Place => match Place::parse(value) {
