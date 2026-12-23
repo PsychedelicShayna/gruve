@@ -1,7 +1,9 @@
 //! Credential checks for the Go v1 phone registry. The host chooses when
-//! to reload between checks while serving managed sessions.
+//! to reload, or keeps a [Watcher] alive while serving managed sessions.
 //! No token, verifier or registry contents appear in diagnostic output.
 mod file;
+mod watch;
+pub use watch::Watcher;
 
 use crate::Token;
 use file::{Snapshot, Verifiers};
@@ -227,3 +229,6 @@ impl Registry {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
