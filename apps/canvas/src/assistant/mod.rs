@@ -132,6 +132,10 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
         Action::Undo => hub.step(true),
         Action::Redo => hub.step(false),
         Action::Viewport(what) => {
+            if what == "silent" {
+                // It also closes a microphone, and that has to come after a call that is still on its way.
+                pages.iter().for_each(|page| page.tell(&json!({"type": "do", "what": "hang-up"})));
+            }
             hub.tell(json!({"type": "do", "what": what}));
             true
         }
