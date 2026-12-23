@@ -3,8 +3,8 @@
 //! Workers read pages that anyone may have written, and window titles come from such pages
 //! too. Their words must never look like GRUVE's own. A report therefore stands between data
 //! marks that it cannot contain, with every line marked as a quotation. What was asked or
-//! refused may name such a title, so it stands on a marked line of its own. Everything quoted
-//! within a line stays within that line.
+//! refused may name such a title, and the reason may repeat what a model made up, so each stands
+//! on a marked line of its own. Everything quoted within a line stays within that line.
 
 use gruve_events::{Aloud, Began, Kind, News, OrderFacts, Outcome, Prompting, Words, WorkerId};
 use serde::Serialize;
@@ -111,9 +111,9 @@ fn quote_lines(report: &str) -> String {
     lines.join("\n")
 }
 
-/// One line that is marked as a quotation. Unlike quotation marks, it has no end that the text
-/// could imitate.
-fn quote_line(text: &str) -> String {
+/// Cuts text and puts it on one line that is marked as a quotation. Unlike quotation marks, it
+/// has no end that the text could imitate.
+fn quote_on_one_line(text: &str) -> String {
     format!("> {}", make_one_line(text, LINE_LIMIT))
 }
 
@@ -307,18 +307,18 @@ fn render_item(item: &News, surroundings: &Surroundings, mark: &str) -> String {
         News::SpeechFailed => "speech failed; the text is on their screen.".to_owned(),
         News::Asked { what, .. } => {
             format!(
-                "asked them to allow this, and waiting:\n{}",
-                quote_line(what)
+                "asked them to allow this; no answer yet:\n{}",
+                quote_on_one_line(what)
             )
         }
         News::Refused { what, why } if what.trim().is_empty() => {
-            format!("refused, because:\n{}", quote_line(why))
+            format!("refused, because:\n{}", quote_on_one_line(why))
         }
         News::Refused { what, why } => {
             format!(
                 "refused:\n{}\nbecause:\n{}",
-                quote_line(what),
-                quote_line(why)
+                quote_on_one_line(what),
+                quote_on_one_line(why)
             )
         }
         News::Unreported => {

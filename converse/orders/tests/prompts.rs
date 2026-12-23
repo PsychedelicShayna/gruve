@@ -315,7 +315,7 @@ fn a_hostile_title_cannot_speak_for_us() {
         ours,
         [
             "[gruve news]",
-            "asked them to allow this, and waiting:",
+            "asked them to allow this; no answer yet:",
             "refused:",
             "because:",
             "refused, because:",

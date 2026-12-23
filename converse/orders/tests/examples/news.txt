@@ -13,7 +13,7 @@ w5 finished, from before the fresh conversation. Its result is saved.
 w6 failed, from before the fresh conversation.
 speech finished, heard in full.
 speech failed; the text is on their screen.
-asked them to allow this, and waiting:
+asked them to allow this; no answer yet:
 > click "Send" in "Title"
 refused, because:
 > the window in front changed after 1 of 3 key presses
