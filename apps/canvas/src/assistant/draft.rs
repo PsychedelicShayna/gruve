@@ -92,13 +92,27 @@ impl Draft {
     /// How many edits show that these are the arguments of the finished call, or nothing if they are another's.
     pub fn grew_into(&self, arguments: &Value) -> Option<usize> {
         let whole = arguments["edits"].as_array()?;
-        let same = whole.starts_with(&self.edits) && self.surface().is_none_or(|id| arguments["surface"] == id);
+        let same = self.edits.len() <= whole.len()
+            && self.edits.iter().zip(whole).all(|(ours, theirs)| alike(ours, theirs))
+            && self.surface().is_none_or(|id| arguments["surface"] == id);
         Some(self.edits.len()).filter(|_| same)
     }
 
     /// The surface the call names for all its edits.
     pub fn surface(&self) -> Option<&str> {
         self.surface.as_deref()
+    }
+}
+
+/// Whether two values mean the same. On the way through JavaScript, `10.0` becomes `10`.
+fn alike(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| alike(a, b)),
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| alike(a, b)))
+        }
+        _ => a == b,
     }
 }
 

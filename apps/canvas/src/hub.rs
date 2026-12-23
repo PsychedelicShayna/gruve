@@ -273,7 +273,8 @@ impl Hub {
                 }
                 let stays = written.call <= state.turned && written.edits.iter().any(brings_into_view);
                 let mut report = self.apply(&mut state, applied);
-                if stays {
+                let picture = state.draft.as_ref().map_or(&state.stage, |(_, stage)| stage);
+                if stays && state.chosen.iter().all(|id| picture.surface(id).is_some()) {
                     report +=
                         &format!(" The view stays with the person, who turned to `{}`.", state.chosen.join("`, `"));
                 }
@@ -307,7 +308,6 @@ impl Hub {
         if !applied.stage.looks_like(&state.stage) {
             state.advance(applied.stage);
         }
-        state.stage.count_on(&state.names);
         let saved = self.publish(state);
         // With several surfaces in view it is not obvious where something went.
         let several = state.stage.shown.len() > 1;
@@ -379,8 +379,7 @@ impl Hub {
         let mut state = self.state();
         let state = &mut *state;
         let (from, to) = if back { (&mut state.past, &mut state.future) } else { (&mut state.future, &mut state.past) };
-        let Some(mut stage) = from.pop() else { return false };
-        stage.count_on(&state.names);
+        let Some(stage) = from.pop() else { return false };
         to.push(std::mem::replace(&mut state.stage, stage));
         state.dragging = None;
         let _ = self.publish(state);
@@ -390,6 +389,7 @@ impl Hub {
     /// Tells the viewports and saves. The change stands even if it cannot be saved, but then everyone hears about it.
     fn publish(&self, state: &mut State) -> Result<(), String> {
         state.refresh_draft();
+        state.stage.count_on(&state.names);
         // Nobody watching is fine.
         let _ = self.viewports.send(state.message());
         if state.dragging.is_some() {
@@ -652,11 +652,23 @@ mod tests {
     #[test]
     fn what_comes_and_goes_at_once_is_not_a_step() {
         let hub = hub();
+        hub.edit(&[open("last")]).unwrap();
+        hub.show(&["s".into()]).unwrap();
+        hub.edit(&[note("s", "x")]).unwrap();
         assert!(hub.step(true));
         hub.edit(&[open("t"), json!({"op": "close", "surface": "t"})]).unwrap();
+        assert_eq!(hub.view(), ["s"]);
         assert!(hub.step(false));
         hub.edit(&[note("s", "b"), json!({"op": "remove", "surface": "s", "id": "b"})]).unwrap();
-        assert_eq!(hub.edit(&[note("s", "c")]).unwrap(), "Done. New: #3 c.");
+        assert_eq!(hub.edit(&[note("s", "c")]).unwrap(), "Done. New: #4 c.");
+    }
+
+    #[test]
+    fn a_call_that_makes_no_sense_is_only_refused() {
+        let hub = hub();
+        let call = hub.begin();
+        hub.draft(vec![written(call, &[json!({"surface": "s", "kind": "note", "text": "x"})])]);
+        assert!(hub.paint(&written(call, &[json!("oops")]), vec![]).unwrap_err().contains("an edit is an object"));
     }
 
     #[test]
@@ -763,6 +775,15 @@ mod tests {
         hub.show(&["v".into()]).unwrap();
         hub.draft(vec![]);
         assert_eq!(hub.view(), ["t"]);
+    }
+
+    #[test]
+    fn the_view_does_not_stay_with_a_surface_that_is_closed() {
+        let hub = hub();
+        let call = hub.begin();
+        hub.show(&["s".into()]).unwrap();
+        let report = hub.paint(&written(call, &[open("c"), json!({"op": "close", "surface": "s"})]), vec![]).unwrap();
+        assert_eq!((report.as_str(), hub.view()), ("Done.", vec!["c".to_owned()]));
     }
 
     #[test]
