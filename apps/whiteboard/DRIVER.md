@@ -1,5 +1,8 @@
 # Drive the idea board
 
+> **Reference copy.** Read the note at the top of [README.md](README.md) before running anything here: by default these
+> commands act on a whiteboard that is already in use.
+
 The human supplies meaning. Translate their request into the smallest suitable commands and send promptly. The browser owns animation, layout and physics. You need this contract and object ids, not the implementation.
 
 ## Start and inspect
