@@ -176,7 +176,9 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
             saved -> {
                 val access = if (session.input) "Microphone and remote input set up." else "Microphone set up. Remote input is unavailable on this connection."
                 val receipt = if (result == PairResult.SAVED_NO_ACK) " The PC may have missed confirmation." else ""
-                message("Paired with your PC", "$access Your mic is off.$receipt")
+                val phoneId = getSharedPreferences("settings", MODE_PRIVATE).savedPhoneId()
+                val label = phoneId?.let { getString(R.string.phone_paired, it) }.orEmpty()
+                message("Paired with your PC", "$access Your mic is off.$receipt$label")
             }
             session.running -> message("Connecting…", "Checking the PC identity and saving your connection.")
             result == PairResult.UNREACHABLE -> message("Couldn’t reach the PC", "Check your network and the PC firewall. If the code expired, create a new one.")

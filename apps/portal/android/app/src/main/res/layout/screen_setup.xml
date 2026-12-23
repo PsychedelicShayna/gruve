@@ -33,6 +33,10 @@
                 android:textColor="@color/text"
                 android:textSize="28sp" />
 
+            <TextView android:id="@+id/setup_phone_id" style="@style/SetupLabel"
+                android:fontFamily="monospace" android:textColor="@color/text_dim"
+                android:saveEnabled="false" android:visibility="gone" />
+
             <Button android:id="@+id/setup_scan" style="@style/SetupLink"
                 android:text="@string/pair_start" android:layout_width="match_parent" />
 

@@ -66,6 +66,7 @@ class MainActivity : Activity() {
     private lateinit var micTitle: TextView
     private lateinit var micDetail: TextView
     private lateinit var micDetails: View
+    private var micDetailsScreen = Screen.AUDIO
     private lateinit var micIcon: android.widget.ImageView
     private lateinit var toggle: Button
     private lateinit var status: TextView
@@ -298,7 +299,7 @@ class MainActivity : Activity() {
 
         micDetails.setOnClickListener {
             if (editing) setEditing(false)
-            showScreen(Screen.AUDIO)
+            showScreen(micDetailsScreen)
         }
         val toggleMic = View.OnClickListener {
             // A service transition may have happened since the last half-second tick.
@@ -310,7 +311,8 @@ class MainActivity : Activity() {
                 if (editing) setEditing(false)
                 showScreen(Screen.SETUP)
             } else {
-                prefs.edit().putBoolean(StreamService.PREF_VOICE_ENABLED, true).apply()
+                prefs.edit().putBoolean(StreamService.PREF_VOICE_ENABLED, true)
+                    .remove(StreamService.PREF_ACCESS_DENIED).apply()
                 start()
             }
         }
@@ -653,7 +655,17 @@ class MainActivity : Activity() {
         Thread({
             val pool = Executors.newFixedThreadPool(targets.size.coerceIn(1, 5))
             val answer = try {
-                pool.invokeAll(targets.map { java.util.concurrent.Callable { Doctor.check(it) } }).map { it.get() }
+                pool.invokeAll(targets.mapIndexed { index, target ->
+                    java.util.concurrent.Callable {
+                        val result = Doctor.check(target)
+                        // Report the base reply to its capture as soon as it arrives.
+                        // An input-only save invalidates the UI, not this mic check.
+                        if (index == 0 && captured.isNotEmpty()) handler.post {
+                            captured.first().access.observe(result.accessStatus, SystemClock.elapsedRealtime())
+                        }
+                        result
+                    }
+                }).map { it.get() }
             } finally { pool.shutdown() }
             handler.post {
                 healthBusy = false
@@ -736,7 +748,6 @@ class MainActivity : Activity() {
         field.post { field.requestRectangleOnScreen(android.graphics.Rect(0, 0, field.width, field.height)) }
     }
 
-    /** Refill on entry. A rotation restores the in-memory draft after this step. */
     private fun hasProfile() = !prefs.getString("token", "").isNullOrEmpty() ||
         !prefs.getString("input_token", "").isNullOrEmpty()
 
@@ -751,9 +762,11 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(this, PairActivity::class.java), REQUEST_PAIR)
         }
         if (!hasProfile()) return scan()
+        val previous = prefs.savedPhoneId()
+        val notice = if (previous == null) "" else getString(R.string.phone_replace, previous)
         AlertDialog.Builder(this)
             .setTitle("Replace this PC?")
-            .setMessage("A successful scan replaces the saved microphone and remote input settings. Only scan a code you created on a trusted PC.")
+            .setMessage(getString(R.string.phone_replace_intro) + notice)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Scan code") { _, _ -> scan() }
             .show()
@@ -770,7 +783,13 @@ class MainActivity : Activity() {
         showScreen(Screen.INPUT)
     }
 
+    /** Refill on entry. A rotation restores the in-memory draft after this step. */
     private fun fillSetupFields() {
+        val phoneId = prefs.savedPhoneId()
+        findViewById<TextView>(R.id.setup_phone_id).apply {
+            visibility = if (phoneId == null) View.GONE else View.VISIBLE
+            text = phoneId?.let { getString(R.string.phone_id, it) }
+        }
         host.setText(prefs.getString("host", ""))
         port.setText(prefs.getInt("port", 47225).toString())
         token.setText(prefs.getString("token", ""))
@@ -784,7 +803,7 @@ class MainActivity : Activity() {
         for (field in setupFields()) field.error = null
     }
 
-    private fun saveSetup() {
+    private fun saveSetup(confirmedRemoval: String? = null) {
         for (field in setupFields()) field.error = null
         val streaming = StreamService.streamers.isNotEmpty()
         val savedToken = prefs.getString("token", "").orEmpty()
@@ -812,6 +831,8 @@ class MainActivity : Activity() {
             } catch (_: javax.net.ssl.SSLPeerUnverifiedException) {
                 return setupError(serverPin, R.string.setup_bad_pin)
             }
+            if (h != savedHost() || p != prefs.getInt("port", 47225) || audio != savedToken || pin != savedPin())
+                changes.remove(StreamService.PREF_ACCESS_DENIED)
             changes.putString("host", h).putInt("port", p).putString("token", audio).putString("server_pin", pin)
         }
         val ih = inputHost.text.toString().trim()
@@ -821,6 +842,17 @@ class MainActivity : Activity() {
             if (ip !in 1..65535) return setupError(inputPort, R.string.bad_input_port)
             if (!remote.matches(HEX32)) return setupError(inputToken, R.string.bad_input_token)
             if (remote == audio) return setupError(inputToken, R.string.setup_distinct)
+        }
+        val previous = if (audio != savedToken) pairedPhoneId(savedToken) else null
+        if (previous != null && previous != confirmedRemoval) {
+            // Re-read and validate on confirmation. Rotation or dismissal leaves the ID in place.
+            AlertDialog.Builder(this)
+                .setTitle(R.string.phone_changed)
+                .setMessage(getString(R.string.phone_remove, previous))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.setup_save) { _, _ -> saveSetup(previous) }
+                .show()
+            return
         }
         if (ip in 1..65535) changes.putInt("input_port", ip)
         changes.putString("input_host", ih).putString("input_token", remote).apply()
@@ -854,7 +886,7 @@ class MainActivity : Activity() {
         handler.post {
             if (generation != inputGeneration) return@post
             connecting = !connected
-            lastInputFailure = message
+            lastInputFailure = if (connected) "" else message
             if (!connected) {
                 modifiers = 0; dx = 0f; dy = 0f; wheel.fill(0)
                 handler.removeCallbacks(motion); motionPosted = false
@@ -868,6 +900,7 @@ class MainActivity : Activity() {
         if (!visible || input != null || !inputConfigured()) { renderInput(); return }
         val pin = savedPin() ?: run { renderInput(); return }
         val generation = ++inputGeneration
+        lastInputFailure = ""
         connecting = true
         val link = InputConnection(pin, reporter(generation))
         input = link
@@ -923,7 +956,12 @@ class MainActivity : Activity() {
     private fun hintDisconnected() {
         if (SystemClock.elapsedRealtime() - lastHintAt < 4000) return
         lastHintAt = SystemClock.elapsedRealtime()
-        Toast.makeText(this, R.string.hint_disconnected, Toast.LENGTH_SHORT).show()
+        val hint = when {
+            !inputConfigured() || savedPin() == null -> getString(R.string.hint_disconnected)
+            connecting -> lastInputFailure.ifEmpty { getString(R.string.input_unknown) }
+            else -> getString(R.string.input_unknown)
+        }
+        Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
     }
 
     /**
@@ -1320,12 +1358,13 @@ class MainActivity : Activity() {
             capture.isNotEmpty() || audioConfigured(), capture.size, capture.count { it.error != null },
             capture.count { it.lastSequence != null }, age, results.map { it.output },
         )
+        val denied = state == MicStatus.OFF && prefs.getBoolean(StreamService.PREF_ACCESS_DENIED, false)
         val action = when (state) {
             MicStatus.SETUP -> "Set up"
-            MicStatus.OFF -> "Start mic"
+            MicStatus.OFF -> if (denied) "Retry mic" else "Start mic"
             else -> "Stop mic"
         }
-        val color = when (state) {
+        val color = if (denied) R.color.danger else when (state) {
             MicStatus.LIVE -> R.color.accent
             MicStatus.FAILED, MicStatus.PARTIAL -> R.color.danger
             MicStatus.OFF, MicStatus.SETUP, MicStatus.STARTING, MicStatus.CHECKING -> R.color.text
@@ -1333,13 +1372,19 @@ class MainActivity : Activity() {
         }
         micIcon.setColorFilter(getColor(color))
         micTitle.setTextColor(getColor(color))
-        micTitle.text = state.title
-        micDetail.text = state.detail
-        micDetails.contentDescription = "${state.title}. ${state.detail}. Open audio settings"
+        micDetailsScreen = if (denied) Screen.SETUP else Screen.AUDIO
+        micTitle.text = if (denied) "PC denied mic access" else state.title
+        micDetail.text = if (denied) "Open Setup ›" else state.detail
+        micDetails.contentDescription = if (denied) "Microphone off. PC denied access. Open Setup"
+            else "${state.title}. ${state.detail}. Open audio settings"
         if (micAction.text != action) micAction.text = action
         micAction.isActivated = capture.isNotEmpty()
         if (state == MicStatus.SETUP) toggle.text = action
-        val idle = if (state == MicStatus.OFF) idleHealth(age, baseHealth()?.audioHealthy) else state.detail
+        val idle = when {
+            denied -> "PC denied access · Check Setup"
+            state == MicStatus.OFF -> idleHealth(age, baseHealth()?.audioHealthy)
+            else -> state.detail
+        }
         status.text = "${state.title} · $idle" + (age?.let { " · checked ${it / 1000}s ago" } ?: "")
     }
 

@@ -12,9 +12,10 @@ object Doctor {
     data class Pc(val sourceName: String, val inputEnabled: Boolean, val clipboardEnabled: Boolean, val inputError: String?)
 
     /** [reachable] is true once something answered the TCP port; [pc] is set only for a full health reply. */
-    data class Result(val name: String, val port: Int, val detail: String, val receiving: Boolean, val reachable: Boolean, val pc: Pc?, val output: PcOutput? = null, val audioHealthy: Boolean? = null)
+    data class Result(val name: String, val port: Int, val detail: String, val receiving: Boolean, val reachable: Boolean, val pc: Pc?, val output: PcOutput? = null, val audioHealthy: Boolean? = null, val accessStatus: Int? = null)
 
     fun check(t: Target): Result {
+        var accessStatus: Int? = null
         var connected = false
         var pc: Pc? = null
         fun probe(): JSONObject {
@@ -23,6 +24,7 @@ object Doctor {
                 connected = true
                 PortalProtocol.send(s.getOutputStream(), PortalProtocol.HEALTH, t.token, PortalProtocol.health(t.udpPort, t.sequence))
                 val reply = PortalProtocol.reply(DataInputStream(s.getInputStream()), PortalProtocol.HEALTH)
+                accessStatus = reply.status
                 if (reply.status != 0) error(when (reply.status) { 2 -> "Daemon reachable; token rejected"; 3 -> "Daemon reachable; health disabled"; else -> "Daemon reachable; health status ${reply.status}: ${reply.json}" })
                 val root = JSONObject(reply.json)
                 val audio = root.getJSONObject("audio")
@@ -61,7 +63,7 @@ object Doctor {
             val levels = a.optJSONObject("levels")?.let { "\nPC peak %.1f dBFS / RMS %.1f dBFS".format(it.getDouble("peak_dbfs"), it.getDouble("rms_dbfs")) } ?: ""
             val error = a.optJSONObject("last_error")?.let { "\nLast ${it.optString("component")} error: ${it.optString("message")} (${it.optLong("age_ms")} ms ago)" } ?: ""
             val age = if (a.isNull("last_packet_age_ms")) "never" else "${a.getLong("last_packet_age_ms")} ms ago"
-            Result(t.name, t.port, "$local$title\n${t.host}:${t.port} · ${a.getString("source_name")}\nToken accepted · ${a.getString("output")}\n${a.optInt("accepted_recent")} packets / 2s · last $age\nReceived ${a.getString("received_total")} · written ${a.getString("written_total")} · dropped ${a.getString("dropped_total")} · late ${a.getString("late_total")}$levels$error", receiving, true, pc, output, !problem)
+            Result(t.name, t.port, "$local$title\n${t.host}:${t.port} · ${a.getString("source_name")}\nToken accepted · ${a.getString("output")}\n${a.optInt("accepted_recent")} packets / 2s · last $age\nReceived ${a.getString("received_total")} · written ${a.getString("written_total")} · dropped ${a.getString("dropped_total")} · late ${a.getString("late_total")}$levels$error", receiving, true, pc, output, !problem, accessStatus)
         } catch (e: Exception) {
             val tls = e is SSLException && e !is SSLPeerUnverifiedException
             val layer = when {
@@ -70,7 +72,7 @@ object Doctor {
                 connected -> "Pinned server reachable; "
                 else -> "Cannot reach ${t.host}:${t.port}; check address, VPN/route, firewall and daemon. "
             }
-            Result(t.name, t.port, layer + (e.message ?: e.javaClass.simpleName), false, connected || tls, pc)
+            Result(t.name, t.port, layer + (e.message ?: e.javaClass.simpleName), false, connected || tls, pc, accessStatus = accessStatus)
         }
     }
 }

@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 
 /**
  * Hosts the Streamers as a microphone foreground service so capture continues
@@ -40,6 +41,7 @@ class StreamService : Service() {
         /** Index into Streamer.SOURCES, or SOURCE_ALL. */
         const val EXTRA_SOURCE = "source"
         const val SOURCE_ALL = -1
+        const val PREF_ACCESS_DENIED = "audio_access_denied"
         const val PREF_VOICE_ENABLED = "voice_enabled"
         private const val CHANNEL = "stream"
         private const val NOTIFICATION_ID = 1
@@ -56,9 +58,39 @@ class StreamService : Service() {
         override fun run() {
             val list = streamers
             if (list.isEmpty()) return
+            val base = list.first()
+            if (base.access.denied) {
+                stopDenied(list)
+                return
+            }
+            if (base.access.beginProbe(SystemClock.elapsedRealtime())) probe(list)
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(list))
             handler.postDelayed(this, 2000)
         }
+    }
+
+    // Foreground health checks normally cover this. Keep one base-port check
+    // during screen-off capture too, independent of the number of sources.
+    private fun probe(capture: List<Streamer>) {
+        val base = capture.first()
+        Thread({
+            val answer = Doctor.check(Doctor.Target(base.name, base.host, base.port, base.token, base.pin))
+            handler.post {
+                if (capture !== streamers) return@post
+                base.access.endProbe(answer.accessStatus, SystemClock.elapsedRealtime())
+                if (base.access.denied) stopDenied(capture)
+            }
+        }, "voiceportal-access").start()
+    }
+
+    private fun stopDenied(capture: List<Streamer>) {
+        if (capture !== streamers) return
+        handler.removeCallbacks(statusTicker)
+        getSharedPreferences("settings", MODE_PRIVATE).edit()
+            .putBoolean(PREF_VOICE_ENABLED, false)
+            .putBoolean(PREF_ACCESS_DENIED, true)
+            .apply()
+        stopSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -99,7 +131,7 @@ class StreamService : Service() {
         } else listOf(
             Streamer(host, basePort, token, pin, Streamer.SOURCES[chosen].second, Streamer.SOURCES[chosen].first),
         )
-        if (!automatic) prefs.edit().putBoolean(PREF_VOICE_ENABLED, true).apply()
+        if (!automatic) prefs.edit().putBoolean(PREF_VOICE_ENABLED, true).remove(PREF_ACCESS_DENIED).apply()
         handler.removeCallbacks(statusTicker)
         streamers.forEach { it.stop() }
         wifiLock?.takeIf { it.isHeld }?.release()

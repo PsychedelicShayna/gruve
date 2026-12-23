@@ -17,4 +17,10 @@
     <string name="pair_expires">Scan the code within 90 seconds. Only scan codes you created on a trusted PC.</string>
     <string name="pair_start">Scan PC code</string>
     <string name="pair_manual">Enter details manually</string>
+    <string name="phone_id">Phone ID · %1$s</string>
+    <string name="phone_paired">\n\nPhone ID · %1$s\nMatch this ID in the phone list on your PC to name or remove this pairing.</string>
+    <string name="phone_replace_intro">A successful scan replaces the saved microphone and remote input settings. Only scan a code you created on a trusted PC.</string>
+    <string name="phone_replace">\n\nTo revoke the old pairing, remove ID %1$s from the phone list on its PC.</string>
+    <string name="phone_changed">Previous pairing</string>
+    <string name="phone_remove">Changing settings here does not revoke access on the PC. To revoke the previous pairing, remove ID %1$s from its phone list.</string>
 </resources>
