@@ -488,7 +488,7 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>, names: &mut Naming) 
     match existing {
         Some(i) => {
             let pos = surface.things[i].pos;
-            surface.things[i] = Thing { id, n, kind: kind.name.into(), pos, props };
+            surface.things[i] = Thing { id: id.clone(), n, kind: kind.name.into(), pos, props };
         }
         None => {
             if surface.things.len() >= MAX_THINGS {
@@ -500,10 +500,10 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>, names: &mut Naming) 
             surface.next_n = surface.next_n.max(n + 1);
             names.new.give(&surface.id, &id, n);
             surface.things.push(Thing { id: id.clone(), n, kind: kind.name.into(), pos: None, props });
-            return Ok(Some(id).filter(|_| nameless));
         }
     }
-    Ok(None)
+    surface.module().edited(surface, &id, &edit);
+    Ok(Some(id).filter(|_| nameless))
 }
 
 /// Ids appear inside spoken places and links, so they are single plain words.

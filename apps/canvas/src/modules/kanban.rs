@@ -92,7 +92,6 @@ impl Module for Kanban {
         }
     }
 
-    /// A task that was just moved beside another one is not in its old column any more, and must not go with it.
     /// A task that was moved in the same batch must not go with the column it has left.
     fn removing(&self, surface: &mut Surface, ids: &[String]) -> Result<(), String> {
         let leaves =

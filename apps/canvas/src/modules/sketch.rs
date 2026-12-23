@@ -4,7 +4,7 @@
 //! like a proposal rather than a result, so it invites changes. The wobble depends only on the thing's id, so a shape
 //! keeps its character while it is moved and edited.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Gesture, Module};
 use crate::path::{self, Stroke, line, towards};
@@ -98,6 +98,17 @@ impl Module for Sketch {
         false
     }
 
+    /// A path is where its data says. Drawn anew, it goes there, wherever else the things around it go.
+    fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>) {
+        if given.contains_key("d")
+            && !given.contains_key("at")
+            && let Some(thing) = surface.things.iter_mut().find(|t| t.id == id)
+            && let Some(own) = extent(thing).1
+        {
+            thing.props.insert("at".into(), json!(own));
+        }
+    }
+
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
         for thing in &surface.things {
             // An edit cannot bring one, but a saved canvas can.
@@ -143,24 +154,12 @@ impl Module for Sketch {
 
 /// Gives every shape its centre. Parts follow what they are on, unless the same batch places them.
 fn place(surface: &mut Surface) -> Result<(), String> {
-    // A path that was just drawn is where its data says, wherever else the things around it go.
-    let mut placed = Vec::new();
-    for thing in surface.things.iter_mut().filter(|t| t.kind == "path") {
-        let own = extent(thing).1;
-        if thing.pos == own {
-            continue;
-        }
-        match own {
-            // Drawn anew, it takes its parts along.
-            Some(own) if thing.pos.is_some() => {
-                thing.props.entry("at").or_insert_with(|| json!(own));
-            }
-            _ => thing.pos = own,
-        }
-        placed.push(thing.id.clone());
+    // What a file says about where a path is counts less than its data.
+    for thing in surface.things.iter_mut().filter(|t| t.kind == "path" && at(t).is_none()) {
+        thing.pos = extent(thing).1;
     }
     let wish = |t: &Thing| t.props.get("at").and_then(Place::parse);
-    placed.extend(surface.things.iter().filter(|t| at(t).is_some()).map(|t| t.id.clone()));
+    let placed: Vec<String> = surface.things.iter().filter(|t| at(t).is_some()).map(|t| t.id.clone()).collect();
     loop {
         // Whether a thing is where it stays: nothing moves it any more, neither itself nor what it is part of.
         let settled = |id: &str| {
@@ -304,7 +303,13 @@ fn written(thing: &Thing) -> (Vec<String>, [f32; 2], Style) {
         style.size = SIZES.into_iter().find(fits).unwrap_or(SIZES[SIZES.len() - 1]);
     }
     let size = style.size;
-    let lines = if words.trim().is_empty() { vec![] } else { text::wrap(words, style, widest) };
+    let mut lines = if words.trim().is_empty() { vec![] } else { text::wrap(words, style, widest) };
+    // What does not fit even in the smallest letters is cut off.
+    let most = given.map_or(usize::MAX, |[_, high]| ((high / (size * LEADING)) as usize).max(1));
+    if lines.len() > most && thing.kind != "text" {
+        lines.truncate(most);
+        lines[most - 1] = text::clip(&(lines[most - 1].clone() + " …"), style, widest).replace(" …", "…");
+    }
     let wide = lines.iter().map(|l| text::width(l, style)).fold(0.0, f32::max);
     let high = lines.len() as f32 * size * LEADING;
     (lines, [wide, high], style)
@@ -635,8 +640,25 @@ mod tests {
             assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[500.0, 225.0], [500.0, 220.0]]);
         }
         let flag = json!({"kind": "path", "id": "flag", "on": "house", "d": "M500 100 L540 110 L500 120 Z"});
+        let house_at = house_goes.clone();
         for edits in [vec![flag.clone(), house_goes.clone()], vec![house_goes, flag]] {
             assert_eq!(pos(&house().apply(&edits).unwrap().stage, "flag"), [520.0, 110.0]);
+        }
+        // Also if the new shape has its centre just where the old one had it.
+        let same = json!({"op": "set", "id": "roof", "d": "M300 255 L400 155 L500 255 Z"});
+        for mut edits in [vec![same.clone(), house_at.clone()], vec![house_at, same]] {
+            for op in ["set", "put"] {
+                for edit in edits.iter_mut().filter(|edit| edit["id"] == "roof") {
+                    edit["op"] = json!(op);
+                    edit["kind"] = if op == "put" { json!("path") } else { Value::Null };
+                    edit["on"] = json!("house");
+                }
+                edits.iter_mut().for_each(|edit| {
+                    edit.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+                });
+                let moved = house().apply(&edits).unwrap().stage;
+                assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[400.0, 205.0], [400.0, 200.0]]);
+            }
         }
         let both = json!({"op": "set", "id": "roof", "d": "M0 0 L10 0 L10 20 Z", "at": [410, 215]});
         let moved = house().apply(&[both]).unwrap().stage;
@@ -788,6 +810,15 @@ mod tests {
             let (lines, [wide, high], style) = written(stage.current().unwrap().thing("x").unwrap());
             assert!(wide <= size[0] as f32 && high <= size[1] as f32, "{lines:?} {wide} {high}");
             assert!(style.size < SIZES[0] && lines.join(" ") == text, "{lines:?} {}", style.size);
+        }
+        // At some point not even that helps.
+        for (text, size) in
+            [("Pay electricity bill", [30, 30]), ("incomprehensible", [20, 8]), ("a b c d e f", [12, 12])]
+        {
+            let stage = sketch(json!([{"kind": "box", "id": "x", "text": text, "size": size}]));
+            let (lines, [wide, high], _) = written(stage.current().unwrap().thing("x").unwrap());
+            assert!(wide <= size[0] as f32 && (high <= size[1] as f32 || lines.len() == 1), "{lines:?} {wide} {high}");
+            assert!(lines.last().unwrap().ends_with('…'), "{lines:?}");
         }
     }
 
