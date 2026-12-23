@@ -1,0 +1,483 @@
+//! What the assistant reports, and what it sends, against a scripted NeoPi.
+
+mod common;
+
+use std::time::Duration;
+
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
+use common::{assistant, hear_all, neopi};
+use gruve_events::{CallId, Event, Problem, PromptId, Report, State, Tool};
+use gruve_neopi::{Assistant, Conversation, Delivery};
+use serde_json::{Value, json};
+use tokio::time::sleep;
+
+const FIRST: PromptId = PromptId(7);
+
+fn done(prompt: PromptId, error: Option<Problem>, aborted: bool) -> Event {
+    Event::PromptDone {
+        prompt,
+        error,
+        aborted,
+    }
+}
+
+fn accepted(id: &str) -> Value {
+    json!({"id": id, "type": "response", "command": "prompt", "success": true, "data": {"userEntryId": "3f9a1c07"}})
+}
+
+fn result(id: &str, status: &str) -> Value {
+    json!({"type": "prompt_result", "id": id, "agentInvoked": true, "status": status, "sessionSettled": true})
+}
+
+fn message(text: &str) -> Value {
+    json!({"type": "message_end", "message": {
+        "role": "assistant", "stopReason": "stop",
+        "content": [{"type": "thinking", "thinking": "Hm."}, {"type": "text", "text": text}],
+    }})
+}
+
+fn agent_end(yielded: bool) -> Value {
+    json!({"type": "agent_end", "messages": [], "isTerminal": yielded, "yielded": yielded})
+}
+
+fn ended(text: &str, error: Option<Problem>) -> Event {
+    Event::TurnEnded {
+        text: text.to_owned(),
+        error,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_hands_over_the_tools_and_asks_for_short_updates() {
+    let (neopi, mut script) = neopi();
+    let (assistant, (tools, filter)) = tokio::join!(Assistant::start(neopi, None), script.greet());
+    assert_eq!(assistant.unwrap().next().await, Some(Event::AgentUp));
+
+    let tools = tools["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
+    assert_eq!(names, ["report", "speak", "delegate"]);
+    assert!(tools.iter().all(|tool| tool["loadMode"] == "essential"));
+    assert_eq!(filter["messageUpdates"], "delta");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_greeting_is_an_error() {
+    let (neopi, mut script) = neopi();
+    let refuse = async {
+        script.say(json!({"type": "ready"})).await;
+        script.hear().await;
+        script
+            .say(json!({"id": "negotiate_protocol", "type": "response", "success": false, "error": "Unsupported"}))
+            .await;
+    };
+    let (assistant, ()) = tokio::join!(Assistant::start(neopi, None), refuse);
+    let why = assistant.err().unwrap().to_string();
+    assert_eq!(why, r#"NeoPi refused "negotiate_protocol": "Unsupported""#);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_interrupts_and_news_waits() {
+    let (mut assistant, mut script) = assistant(None).await;
+
+    assistant
+        .prompt(FIRST, "An order.", Delivery::Interrupt)
+        .await
+        .unwrap();
+    let order = json!({"id": "prompt-7", "type": "prompt", "message": "An order.", "streamingBehavior": "steer"});
+    assert_eq!(script.hear().await, order);
+
+    assistant
+        .prompt(PromptId(8), "News.", Delivery::AfterTurn)
+        .await
+        .unwrap();
+    assert_eq!(script.hear().await["streamingBehavior"], "followUp");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_runs_from_its_start_to_its_result() {
+    let (mut assistant, mut script) = assistant(None).await;
+    assistant
+        .prompt(FIRST, "An order.", Delivery::Interrupt)
+        .await
+        .unwrap();
+
+    script.say(accepted("prompt-7")).await;
+    script.say(json!({"type": "agent_start"})).await;
+    script.say(message("Looking.")).await;
+    script.say(json!({"type": "message_end", "message": {"role": "toolResult", "content": [{"type": "text", "text": "Noted."}]}})).await;
+    script.say(message("Reported complete.")).await;
+    script.say(agent_end(true)).await;
+    script.say(result("prompt-7", "completed")).await;
+
+    let expected = [
+        Event::PromptAccepted { prompt: FIRST },
+        Event::TurnStarted,
+        ended("Reported complete.", None),
+        done(FIRST, None, false),
+    ];
+    assert_eq!(hear_all(&mut assistant).await, expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_without_a_report_still_brings_its_text() {
+    // The machine asks for the missing report; what it needs for that is here.
+    let (mut assistant, mut script) = assistant(None).await;
+    script.say(json!({"type": "agent_start"})).await;
+    script.say(message("I found it.")).await;
+    script.say(agent_end(true)).await;
+    assert_eq!(
+        hear_all(&mut assistant).await,
+        [Event::TurnStarted, ended("I found it.", None)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_prompt_is_reported_once() {
+    let (mut assistant, mut script) = assistant(None).await;
+    assistant
+        .prompt(FIRST, "An order.", Delivery::Interrupt)
+        .await
+        .unwrap();
+
+    let error = "No API key found for example.\n\nUse /login, set an API key environment variable";
+    script.say(json!({"id": "prompt-7", "type": "response", "command": "prompt", "success": false, "error": error})).await;
+    // NeoPi reports an early failure in up to three ways.
+    script.say(result("prompt-7", "error")).await;
+    script.say(accepted("prompt-7")).await;
+
+    let expected = [Event::PromptRefused {
+        prompt: FIRST,
+        problem: Problem::SignIn,
+    }];
+    assert_eq!(hear_all(&mut assistant).await, expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_after_acceptance_ends_the_prompt_with_its_reason() {
+    let cases = [
+        (
+            json!({"message": "Payment required", "httpStatus": 402, "retryable": false}),
+            Problem::Usage,
+        ),
+        (
+            json!({"message": "You have hit your usage limit", "httpStatus": 429, "retryable": false}),
+            Problem::Usage,
+        ),
+        (
+            json!({"message": "Usage preflight blocked: 5h window for x; reserve policy is fail-closed.", "retryable": false}),
+            Problem::Usage,
+        ),
+        (
+            json!({"message": "Cost cap", "code": "cost_cap", "retryable": false}),
+            Problem::Usage,
+        ),
+        (
+            json!({"message": "Too many requests", "httpStatus": 429, "retryable": true}),
+            Problem::Network,
+        ),
+        (
+            json!({"message": "Overloaded", "httpStatus": 529, "retryable": true}),
+            Problem::Network,
+        ),
+        (
+            json!({"message": "Unable to connect", "retryable": true}),
+            Problem::Network,
+        ),
+        (
+            json!({"message": "Invalid token", "httpStatus": 401, "retryable": false}),
+            Problem::SignIn,
+        ),
+        (
+            json!({"message": "Bad request", "httpStatus": 400, "retryable": false}),
+            Problem::Agent,
+        ),
+    ];
+    for (error, problem) in cases {
+        let (mut assistant, mut script) = assistant(None).await;
+        assistant
+            .prompt(FIRST, "An order.", Delivery::Interrupt)
+            .await
+            .unwrap();
+        script.say(accepted("prompt-7")).await;
+        // The older form comes first and says less.
+        script.say(json!({"id": "prompt-7", "type": "response", "command": "prompt", "success": false, "error": "failed"})).await;
+        let mut failure = result("prompt-7", "error");
+        failure["error"] = error.clone();
+        script.say(failure).await;
+
+        let expected = [
+            Event::PromptAccepted { prompt: FIRST },
+            done(FIRST, Some(problem), false),
+        ];
+        assert_eq!(hear_all(&mut assistant).await, expected, "{error}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stopped_prompt_is_aborted_and_not_failed() {
+    let (mut assistant, mut script) = assistant(None).await;
+    assistant
+        .prompt(FIRST, "An order.", Delivery::Interrupt)
+        .await
+        .unwrap();
+    script.hear().await;
+    script.say(accepted("prompt-7")).await;
+
+    assistant.stop().await.unwrap();
+    assert_eq!(script.hear().await["type"], "abort_and_restore_queue");
+    script.say(result("prompt-7", "aborted")).await;
+
+    let expected = [
+        Event::PromptAccepted { prompt: FIRST },
+        done(FIRST, None, true),
+    ];
+    assert_eq!(hear_all(&mut assistant).await, expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_is_seen_before_it_is_called() {
+    let (mut assistant, mut script) = assistant(None).await;
+    let arguments = json!({"state": "received", "note": "Looking for the article."});
+    script.say(json!({
+        "type": "message_update", "messageId": "msg-1", "message": {"role": "assistant"},
+        "assistantMessageEvent": {"type": "toolcall_end", "contentIndex": 0,
+            "toolCall": {"type": "toolCall", "id": "toolu_1", "name": "report", "arguments": arguments}},
+    })).await;
+    script.say(json!({"type": "host_tool_call", "id": "55", "toolCallId": "toolu_1", "toolName": "report", "arguments": arguments})).await;
+    script.say(json!({"type": "host_tool_call", "id": "56", "toolCallId": "toolu_2", "toolName": "report", "arguments": {}})).await;
+
+    let call = CallId("toolu_1".to_owned());
+    let report = Report {
+        state: State::Received,
+        note: "Looking for the article.".to_owned(),
+    };
+    let events = hear_all(&mut assistant).await;
+    assert_eq!(
+        events[0],
+        Event::ReportSeen {
+            call: call.clone(),
+            report: report.clone()
+        }
+    );
+    assert_eq!(
+        events[1],
+        Event::ToolCall {
+            call: call.clone(),
+            tool: Tool::Report(report)
+        }
+    );
+    assert!(matches!(
+        &events[2],
+        Event::ToolCall {
+            tool: Tool::Invalid { .. },
+            ..
+        }
+    ));
+
+    // The answer goes to the name that NeoPi gave the call, which is another one.
+    assistant.answer(&call, "Noted.", false).await.unwrap();
+    let answer = script.hear().await;
+    assert_eq!(
+        (&answer["type"], &answer["id"]),
+        (&json!("host_tool_result"), &json!("55"))
+    );
+    assert_eq!(answer["result"]["content"][0]["text"], "Noted.");
+    assert_eq!(answer["isError"], false);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_call_gets_no_answer() {
+    let (mut assistant, mut script) = assistant(None).await;
+    script.say(json!({"type": "host_tool_call", "id": "55", "toolCallId": "toolu_1", "toolName": "report", "arguments": {}})).await;
+    script
+        .say(json!({"type": "host_tool_cancel", "id": "57", "targetId": "55"}))
+        .await;
+    hear_all(&mut assistant).await;
+
+    assistant
+        .answer(&CallId("toolu_1".to_owned()), "Noted.", false)
+        .await
+        .unwrap();
+    assistant.probe().await.unwrap();
+    assert_eq!(script.hear().await["type"], "get_state");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_goes_on_with_the_same_turn() {
+    let (mut assistant, mut script) = assistant(None).await;
+    let retry = |delay: u64, why: &str| json!({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": delay, "errorMessage": why});
+    script.say(json!({"type": "agent_start"})).await;
+    script.say(json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Overloaded", "errorStatus": 529}})).await;
+    script.say(agent_end(false)).await;
+    script.say(retry(2000, "529 Overloaded")).await;
+    script.say(json!({"type": "agent_start"})).await;
+    script
+        .say(retry(3_600_000, "429 You have hit your usage limit"))
+        .await;
+    script.say(message("Done.")).await;
+    script.say(agent_end(true)).await;
+
+    let expected = [
+        Event::TurnStarted,
+        Event::AgentRetry {
+            delay_ms: 2000,
+            usage: false,
+        },
+        Event::AgentRetry {
+            delay_ms: 3_600_000,
+            usage: true,
+        },
+        ended("Done.", None),
+    ];
+    assert_eq!(hear_all(&mut assistant).await, expected);
+
+    assistant.abort_retry().await.unwrap();
+    assert_eq!(script.hear().await["type"], "abort_retry");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_turn_says_why() {
+    let (mut assistant, mut script) = assistant(None).await;
+    script.say(json!({"type": "agent_start"})).await;
+    script.say(json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Payment required", "errorStatus": 402}})).await;
+    script.say(agent_end(true)).await;
+    assert_eq!(
+        hear_all(&mut assistant).await,
+        [Event::TurnStarted, ended("", Some(Problem::Usage))]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_session_is_done_once_its_file_is_noted() {
+    let folder = tempfile::tempdir().unwrap();
+    let conversation = Conversation::in_folder(folder.path()).unwrap();
+    let (mut assistant, mut script) = assistant(Some(conversation.clone())).await;
+    let second = folder.path().join("second.jsonl");
+    std::fs::write(&second, "").unwrap();
+
+    // A turn that the change of session cuts off.
+    script.say(json!({"type": "agent_start"})).await;
+    assistant.new_session().await.unwrap();
+    script
+        .grant("new_session", json!({"cancelled": false}))
+        .await;
+    assert_eq!(hear_all(&mut assistant).await, [Event::TurnStarted]);
+
+    script
+        .grant("get_state", json!({"sessionFile": second}))
+        .await;
+    assert_eq!(
+        hear_all(&mut assistant).await,
+        [ended("", None), Event::NewSessionDone { ok: true }]
+    );
+    assert_eq!(conversation.find_current(), Some(second.clone()));
+
+    assistant.new_session().await.unwrap();
+    script
+        .grant("new_session", json!({"cancelled": true}))
+        .await;
+    script
+        .grant("get_state", json!({"sessionFile": "/nowhere/third.jsonl"}))
+        .await;
+    assert_eq!(
+        hear_all(&mut assistant).await,
+        [Event::NewSessionDone { ok: false }]
+    );
+    assert_eq!(conversation.find_current(), Some(second));
+}
+
+#[tokio::test(start_paused = true)]
+async fn signs_of_life_come_at_most_once_a_second() {
+    let (mut assistant, mut script) = assistant(None).await;
+    let mut signs = 0;
+    for _ in 0..30 {
+        script.say(json!({"type": "tool_execution_start"})).await;
+        while let Ok(event) = tokio::time::timeout(Duration::from_millis(1), assistant.next()).await
+        {
+            assert_eq!(event, Some(Event::AgentAlive));
+            signs += 1;
+        }
+        sleep(Duration::from_millis(99)).await;
+    }
+    assert_eq!(signs, 3);
+
+    sleep(Duration::from_secs(90)).await;
+    assistant.probe().await.unwrap();
+    script.grant("get_state", json!({})).await;
+    assert_eq!(assistant.next().await, Some(Event::AgentAlive));
+}
+
+/// The lines in which NeoPi sends an object that is too large for one.
+fn in_chunks(frame: &Value, count: usize) -> Vec<Value> {
+    let bytes = frame.to_string().into_bytes();
+    let chunks = bytes.chunks(bytes.len().div_ceil(count));
+    chunks
+        .enumerate()
+        .map(|(index, chunk)| {
+            json!({
+                "type": "rpc_chunk", "chunkId": "rpc-1", "index": index, "count": count,
+                "byteLength": bytes.len(), "data": BASE64_STANDARD.encode(chunk),
+            })
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_large_message_is_put_together() {
+    let (mut assistant, mut script) = assistant(None).await;
+    // Two bytes per letter, and an odd offset, so that a chunk ends inside one.
+    let text = "é".repeat(700_000);
+    script.say(json!({"type": "agent_start"})).await;
+    for chunk in in_chunks(&message(&text), 6) {
+        script.say(chunk).await;
+        script
+            .say_line("a library that writes where it should not")
+            .await;
+    }
+    script.say(agent_end(true)).await;
+    assert_eq!(
+        hear_all(&mut assistant).await,
+        [Event::TurnStarted, ended(&text, None)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broken_run_of_chunks_ends_the_assistant() {
+    let whole = in_chunks(&message("Hello."), 3);
+    let changed = |index: usize, field: &str, value: Value| {
+        let mut chunks = whole.clone();
+        chunks[index][field] = value;
+        chunks
+    };
+    let cases = [
+        vec![whole[0].clone(), whole[2].clone()],
+        vec![whole[1].clone()],
+        vec![whole[0].clone(), agent_end(true)],
+        changed(1, "chunkId", json!("rpc-2")),
+        changed(1, "data", json!("?")),
+        changed(0, "byteLength", json!(1_u64 << 40)),
+    ];
+    for frames in cases {
+        let (mut assistant, mut script) = assistant(None).await;
+        for frame in frames {
+            script.say(frame).await;
+        }
+        let down = Event::AgentDown {
+            problem: Problem::Agent,
+        };
+        assert_eq!(hear_all(&mut assistant).await, [down]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn its_end_is_reported_once() {
+    let (mut assistant, script) = assistant(None).await;
+    script.end().await;
+    let down = Event::AgentDown {
+        problem: Problem::Agent,
+    };
+    assert_eq!(assistant.next().await, Some(down));
+    assert_eq!(assistant.next().await, None);
+    assert_eq!(assistant.why_it_ended(), Some("the output ended"));
+}
