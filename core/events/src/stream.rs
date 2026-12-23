@@ -18,7 +18,9 @@ pub struct Envelope {
     pub mono_ms: u64,
     /// The newest microphone sample known when this was published.
     pub audio: u64,
-    /// The event that led to this one.
+    /// The event that led to this one. An answer to an effect always names the event for which
+    /// the machine returned that effect. When an utterance goes on after its ending, this is
+    /// how a late answer about the shorter text is told from the current one.
     pub cause: Option<u64>,
     pub event: Event,
 }

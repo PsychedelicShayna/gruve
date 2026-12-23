@@ -85,7 +85,7 @@ pub enum Event {
     },
     #[serde(rename = "text.failed")]
     TextFailed { seg: SegId, problem: Problem },
-    /// The whole utterance, recognised in one pass.
+    /// The whole utterance, recognised in one pass. The envelope's `cause` tells which pass.
     #[serde(rename = "text.whole")]
     TextWhole { utt: UttId, text: String },
     #[serde(rename = "text.whole_failed")]
