@@ -92,7 +92,7 @@ Edits, in a list that applies completely or not at all:
 - {"op":"tidy"} arranges the surface again.
 - {"op":"show","surfaces":[IDS]} puts one or more surfaces in view.
 - {"op":"close","surface":ID} deletes a surface.
-Edits go to the first surface in view unless they name another with "surface":ID. Fields marked * are required.
+Edits go to the surface opened before them in the same list, or else to the first one in view, unless they name another with "surface":ID. Fields marked * are required.
 "##;
 
 #[cfg(test)]

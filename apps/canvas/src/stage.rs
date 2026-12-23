@@ -245,9 +245,17 @@ impl Stage {
     pub fn apply(&self, edits: &[Value]) -> Result<Applied, String> {
         let mut stage = self.clone();
         let mut touched: Vec<String> = Vec::new();
+        // What was opened last is what the edits after it are about, even if something else stands first in view.
+        let mut opened = None;
         for (i, edit) in edits.iter().enumerate() {
-            let surface =
-                stage.edit(edit).map_err(|e| format!("Edit {} is wrong: {e}. Nothing was changed.", i + 1))?;
+            let surface = stage
+                .edit(edit, opened.as_ref())
+                .map_err(|e| format!("Edit {} is wrong: {e}. Nothing was changed.", i + 1))?;
+            match edit["op"].as_str() {
+                Some("open") => opened = surface.clone(),
+                Some("show" | "close") => opened = None,
+                _ => {}
+            }
             touched.extend(surface.filter(|id| !touched.contains(id)));
         }
         let mut added = Vec::new();
@@ -264,8 +272,8 @@ impl Stage {
         Ok(Applied { stage, added })
     }
 
-    /// Applies one edit and returns the surface whose things it changed.
-    fn edit(&mut self, edit: &Value) -> Result<Option<String>, String> {
+    /// Applies one edit and returns the surface whose things it changed. Unless the edit names one, that is `opened`.
+    fn edit(&mut self, edit: &Value, opened: Option<&String>) -> Result<Option<String>, String> {
         let mut edit = edit.as_object().ok_or("an edit is an object such as {\"op\":\"put\", ...}")?.clone();
         // `put` is by far the most common edit, so it may be left out.
         let op = take_text(&mut edit, "op")?.unwrap_or_else(|| "put".into());
@@ -291,6 +299,7 @@ impl Stage {
             return Err("`close` needs a `surface`, because it deletes it".into());
         }
         let id = named
+            .or_else(|| opened.cloned())
             .or_else(|| self.current().map(|s| s.id.clone()))
             .ok_or("nothing is open yet; start with {\"op\":\"open\", ...}")?;
         let missing = self.no_surface(&id);
@@ -583,6 +592,11 @@ pub mod tests {
         let edits = [json!({"op": "open", "surface": "plan"}), json!({"kind": "note", "text": "x"})];
         let applied = stage.apply(&edits).unwrap();
         assert_eq!(applied.stage.shown, ["plan"]);
+        assert_eq!(applied.added, [("plan".to_owned(), 5, "note-5".to_owned())]);
+        // The same holds when it is in view already, but not first.
+        let both = stage.apply(&[json!({"op": "show", "surfaces": ["other", "plan"]})]).unwrap().stage;
+        let applied = both.apply(&edits).unwrap();
+        assert_eq!(applied.stage.shown, ["other", "plan"]);
         assert_eq!(applied.added, [("plan".to_owned(), 5, "note-5".to_owned())]);
     }
 
