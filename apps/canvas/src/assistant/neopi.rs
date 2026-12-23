@@ -94,7 +94,11 @@ pub enum Event {
     Answered {
         prompt: Option<u64>,
         problem: Option<String>,
+        /// It was broken off, perhaps before it began.
+        dropped: bool,
     },
+    /// It has done what it was told to stop. Whatever it says from here on belongs to later words.
+    Stopped,
     /// Words from a live conversation have reached the assistant. `begins` unless it is already busy with such words. Then
     /// one `Answered` follows for all of them.
     Spoken {
@@ -127,6 +131,8 @@ pub struct NeoPi {
     /// The prompts that are not answered yet.
     open: Vec<u64>,
     calls: u64,
+    /// How often it was told to stop and has not said yet that it did.
+    stops: usize,
     /// It is busy with words from a live conversation. These are no prompts.
     spoken: bool,
     /// Ends the process when dropped.
@@ -153,7 +159,16 @@ impl NeoPi {
                 }
             }
         });
-        Self { output: output.lines(), input: lines, writer, open: vec![], calls: 0, spoken: false, _child: None }
+        Self {
+            output: output.lines(),
+            input: lines,
+            writer,
+            open: vec![],
+            calls: 0,
+            stops: 0,
+            spoken: false,
+            _child: None,
+        }
     }
 
     /// Waits until the assistant is ready, then hands it the tools.
@@ -194,7 +209,8 @@ impl NeoPi {
 
     /// Ends the answer, together with words that still wait for their turn. A plain `abort` would go on with those.
     pub fn stop(&mut self) -> anyhow::Result<()> {
-        self.write(&json!({"type": "abort_and_restore_queue"}))
+        self.stops += 1;
+        self.write(&json!({"id": STOP, "type": "abort_and_restore_queue"}))
     }
 
     /// Begins a live conversation with the viewport whose offer this is. Returns the number of the call.
@@ -228,18 +244,23 @@ impl NeoPi {
             let frame = self.read().await.ok()?;
             if let Some(event) = live(&frame) {
                 return Some(Event::Live(event));
+            } else if frame["type"] == "response" && frame["id"] == STOP {
+                self.stops = self.stops.saturating_sub(1);
+                if self.stops == 0 && frame["success"] == true {
+                    return Some(Event::Stopped);
+                }
             } else if let Some(text) = spoken(&frame) {
                 return Some(Event::Spoken { text, begins: !std::mem::replace(&mut self.spoken, true) });
             } else if let Some(problem) = end(&frame) {
                 if std::mem::take(&mut self.spoken) {
-                    return Some(Event::Answered { prompt: None, problem });
+                    return Some(Event::Answered { prompt: None, problem, dropped: false });
                 }
             } else if let Some(problem) = outcome(&frame) {
                 // One that fails early can be reported in both ways, and counts once.
                 let prompt = frame["id"].as_str().and_then(|id| id.strip_prefix(PROMPT)?.parse().ok());
                 if let Some(i) = self.open.iter().position(|open| Some(*open) == prompt) {
                     self.open.remove(i);
-                    return Some(Event::Answered { prompt, problem });
+                    return Some(Event::Answered { prompt, problem, dropped: frame["status"] == "aborted" });
                 }
             } else if let Some(event) = understand(&frame) {
                 return Some(event);
@@ -271,6 +292,7 @@ impl NeoPi {
 const PROMPT: &str = "prompt-";
 const CALL: &str = "live-";
 const HANG_UP: &str = "hang-up";
+const STOP: &str = "stop";
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()

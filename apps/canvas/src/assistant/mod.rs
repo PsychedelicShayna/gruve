@@ -466,7 +466,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     self.check(sent);
                 }
             }
-            Event::Answered { prompt, problem } => self.answered(prompt, problem),
+            Event::Answered { prompt, problem, dropped } => self.answered(prompt, problem, dropped),
+            // The results of what was stopped can still come, also after the next answer has begun.
+            Event::Stopped => self.stopped = 0,
             Event::Spoken { text, begins } => self.spoken(&text, begins),
             Event::Live(_) => {}                   // `run` deals with it.
             Event::Heard if self.stopped > 0 => {} // Words from before the stop are not the ones that are waited for.
@@ -549,11 +551,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.drafts.iter().map(written).collect()
     }
 
-    fn answered(&mut self, prompt: Option<u64>, problem: Option<String>) {
+    fn answered(&mut self, prompt: Option<u64>, problem: Option<String>, dropped: bool) {
         self.open = self.open.saturating_sub(1);
         self.stopped = self.stopped.saturating_sub(1);
-        self.missed |= problem.is_some();
+        // A stop clears what is unheard, so nobody wanted these words dropped.
         let unheard = self.unheard.iter().position(|(n, _)| Some(*n) == prompt).map(|i| self.unheard.remove(i).1);
+        let problem =
+            problem.or_else(|| (dropped && unheard.is_some()).then(|| "The assistant did not get to that.".into()));
+        self.missed |= problem.is_some();
         // The live voice tells only what answers live words, and what they were about is of no use to others.
         if !self.neopi.as_ref().is_some_and(NeoPi::answers_live) {
             (self.spoken, self.untold) = (false, None);

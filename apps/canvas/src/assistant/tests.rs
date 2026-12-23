@@ -268,6 +268,59 @@ async fn words_that_did_not_reach_a_lost_assistant_come_back() {
 }
 
 #[tokio::test]
+async fn words_after_a_stop_count_as_soon_as_it_has_stopped() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("draw a house"));
+    let first = actor.receive().await;
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    assistant.say(say("stop"));
+    assistant.say(say("replace it"));
+    let stop = actor.receive().await;
+    let second = actor.receive().await;
+    actor.send(json!({"type": "response", "id": stop["id"], "success": true, "data": {}})).await;
+    // The result of what was stopped can come after the next answer has begun.
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    actor.update(0, json!({"type": "text_delta", "delta": "With"})).await;
+    assert_eq!(see(&mut viewport, "say").await["text"], "With");
+    actor.send(json!({"type": "prompt_result", "id": first["id"], "status": "aborted"})).await;
+    actor.update(0, json!({"type": "text_delta", "delta": " what?"})).await;
+    assert_eq!(see(&mut viewport, "say").await["text"], "With what?");
+    assert_ne!(first["id"], second["id"]);
+    drop(actor);
+    // It had begun to answer these words, so they do not come back.
+    while see(&mut viewport, "mood").await["mood"] != "away" {}
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    while let Ok(message) = viewport.try_recv() {
+        assert!(!message.contains("unsaid"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn words_that_the_assistant_dropped_by_itself_come_back() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("make it red"));
+    let prompt = actor.receive().await;
+    // A live voice can take over before the assistant has begun with it.
+    actor.send(json!({"type": "prompt_result", "id": prompt["id"], "status": "aborted"})).await;
+    assert_eq!(see(&mut viewport, "unsaid").await["text"], "make it red");
+    // Unless the person stopped it.
+    assistant.say(say("make it blue"));
+    let prompt = actor.receive().await;
+    assistant.say(say("stop"));
+    actor.receive().await;
+    actor.send(json!({"type": "prompt_result", "id": prompt["id"], "status": "aborted"})).await;
+    loop {
+        let message: Value = serde_json::from_str(&viewport.recv().await.unwrap()).unwrap();
+        assert_ne!(message["type"], "unsaid");
+        if message["mood"] == "idle" && viewport.is_empty() {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
 async fn stopping_while_it_speaks_ends_the_caption() {
     let (_hub, assistant, mut actor, mut viewport) = start();
     actor.greet().await;
