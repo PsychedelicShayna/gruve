@@ -108,11 +108,11 @@ fn rel_target(dir: &str, name: &OsStr) -> OsString {
     target
 }
 
-/// `GRUVE_BLOCK_TEST_PAUSE=<path>`: after the owned temp symlink exists and
+/// `GRUVE_BAR_TEST_PAUSE=<path>`: after the owned temp symlink exists and
 /// before rename, atomically publish that path (one line, absolute temp path,
 /// trailing newline) and block until the harness unlinks it.
 fn test_pause(temp: &Path) -> io::Result<()> {
-    let Some(path) = std::env::var_os("GRUVE_BLOCK_TEST_PAUSE") else {
+    let Some(path) = std::env::var_os("GRUVE_BAR_TEST_PAUSE") else {
         return Ok(());
     };
     if path.is_empty() {

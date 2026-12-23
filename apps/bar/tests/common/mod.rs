@@ -53,7 +53,7 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 fn scratch(label: &str) -> PathBuf {
     let n = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "gruve-block-{label}-{}-{n}",
+        "gruve-bar-{label}-{}-{n}",
         std::process::id()
     ));
     fs::create_dir_all(&path).unwrap_or_else(|e| panic!("mkdir {}: {e}", path.display()));
@@ -568,7 +568,7 @@ impl World {
             None
         };
 
-        let bin = env!("CARGO_BIN_EXE_gruve-block");
+        let bin = env!("CARGO_BIN_EXE_gruve-bar");
         let mut cmd = Command::new(bin);
         cmd.env_clear();
         cmd.env("HOME", &home);
@@ -577,7 +577,7 @@ impl World {
         cmd.env("USER", "gruve-test");
         cmd.env("GRUVE_TEST_LAUNCHER_LOG", &launcher_log);
         if opts.timescale {
-            cmd.env("GRUVE_BLOCK_TIMESCALE", "0.05");
+            cmd.env("GRUVE_BAR_TIMESCALE", "0.05");
         }
         // Safety: never inherit the live XDG runtime. Callers that must observe
         // the unset-XDG default (A12 print-paths) pass clear_xdg and no --runtime.

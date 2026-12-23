@@ -1,4 +1,4 @@
-//! Acceptance suite A1–A12. Drives `gruve-block` as a black box.
+//! Acceptance suite A1–A12. Drives `gruve-bar` as a black box.
 //! Cell counts are literals from the font table, never `text::cells`.
 
 mod common;
@@ -154,7 +154,7 @@ fn a1_glyph_table() {
 /// never `$XDG_RUNTIME_DIR/bnuuy-stt`.
 fn offline_world() -> World {
     let runtime = std::env::temp_dir().join(format!(
-        "gruve-block-offline-{}-{}",
+        "gruve-bar-offline-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1042,7 +1042,7 @@ fn a7_cycling() {
 #[test]
 fn a7_interleave_pause_hook() {
     let pause_dir = std::env::temp_dir().join(format!(
-        "gruve-block-pause-{}-{}",
+        "gruve-bar-pause-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1052,7 +1052,7 @@ fn a7_interleave_pause_hook() {
     fs::create_dir_all(&pause_dir).unwrap();
     let pause = pause_dir.join("paused");
     let mut world = World::start_with(WorldOpts {
-        extra_env: vec![("GRUVE_BLOCK_TEST_PAUSE".into(), pause.display().to_string())],
+        extra_env: vec![("GRUVE_BAR_TEST_PAUSE".into(), pause.display().to_string())],
         ..WorldOpts::default()
     });
     world.track_dir(pause_dir);
@@ -1070,7 +1070,7 @@ fn a7_interleave_pause_hook() {
         }
         if start.elapsed() > Duration::from_secs(2) {
             panic!(
-                "GRUVE_BLOCK_TEST_PAUSE file was not published at {} — block must write the temp path there after symlink() and before rename(), and block until it is unlinked",
+                "GRUVE_BAR_TEST_PAUSE file was not published at {} — block must write the temp path there after symlink() and before rename(), and block until it is unlinked",
                 pause.display()
             );
         }
@@ -1426,7 +1426,7 @@ fn a11_dedup() {
 
 #[test]
 fn a12_print_paths_and_isolation() {
-    let home = std::env::temp_dir().join(format!("gruve-block-home-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("gruve-bar-home-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).unwrap();
     let uid = uid();
@@ -1443,8 +1443,8 @@ fn a12_print_paths_and_isolation() {
     );
     assert!(home_entries(&home).is_empty(), "print-paths wrote under HOME: {:?}", home_entries(&home));
 
-    let xdg_runtime = std::env::temp_dir().join(format!("gruve-block-xdg-rt-{}", std::process::id()));
-    let xdg_config = std::env::temp_dir().join(format!("gruve-block-xdg-cfg-{}", std::process::id()));
+    let xdg_runtime = std::env::temp_dir().join(format!("gruve-bar-xdg-rt-{}", std::process::id()));
+    let xdg_config = std::env::temp_dir().join(format!("gruve-bar-xdg-cfg-{}", std::process::id()));
     fs::create_dir_all(&xdg_runtime).unwrap();
     fs::create_dir_all(&xdg_config).unwrap();
     let (status, out, err) = run_print_paths(
@@ -1501,7 +1501,7 @@ fn a12_print_paths_and_isolation() {
 }
 
 fn run_print_paths(home: &std::path::Path, extra: &[(&str, &str)]) -> (std::process::ExitStatus, String, String) {
-    let bin = env!("CARGO_BIN_EXE_gruve-block");
+    let bin = env!("CARGO_BIN_EXE_gruve-bar");
     let mut cmd = Command::new(bin);
     cmd.env_clear();
     cmd.env("HOME", home);

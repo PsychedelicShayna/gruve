@@ -1,4 +1,4 @@
-//! gruve-block: persistent i3blocks voice indicator.
+//! gruve-bar: persistent i3blocks voice indicator.
 //! Sends subscribe/start/stop/engine-cycle. Never toggle. Never touches the microphone.
 
 mod home;
@@ -244,7 +244,7 @@ fn home_dir() -> PathBuf {
 }
 
 fn timescale() -> f64 {
-    std::env::var("GRUVE_BLOCK_TIMESCALE")
+    std::env::var("GRUVE_BAR_TIMESCALE")
         .ok()
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|f| f.is_finite() && *f > 0.0)
@@ -291,7 +291,7 @@ impl App {
             last_line: String::new(),
             stdin_buf: Vec::new(),
             stdin_discard: false,
-            log_path: std::env::var_os("GRUVE_BLOCK_LOG").map(PathBuf::from),
+            log_path: std::env::var_os("GRUVE_BAR_LOG").map(PathBuf::from),
             delivery: Delivery {
                 preset: "raw".to_string(),
                 method: "?".to_string(),

@@ -63,9 +63,9 @@ impl World {
                 }
             }));
         }
-        let mut child = Command::new(env!("CARGO_BIN_EXE_gruve-block"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gruve-bar"))
             .arg("--tts").arg("--voice-runtime").arg(&root).arg("--tts-control").arg(root.join("tts.sock"))
-            .env("GRUVE_BLOCK_TIMESCALE", "0.02").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            .env("GRUVE_BAR_TIMESCALE", "0.02").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
         let (send, lines) = mpsc::channel();
         threads.push(thread::spawn(move || {
@@ -170,7 +170,7 @@ fn stalled_local_daemon_does_not_hide_or_freeze_state() {
 #[test]
 fn exits_when_stdin_is_not_a_pipe() {
     let root = std::env::temp_dir().join(format!("gruve-tts-test-{}-eof", std::process::id()));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_gruve-block"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gruve-bar"))
         .arg("--tts").arg("--voice-runtime").arg(&root).arg("--tts-control").arg(root.join("tts.sock"))
         .stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
     for _ in 0..200 {

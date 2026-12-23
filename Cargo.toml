@@ -1,4 +1,4 @@
 [workspace]
 resolver = "2"
-members = ["crates/gruve-block"]
+members = ["apps/bar"]
 exclude = ["bnuuy-tts", "bnuuy-stt"]
