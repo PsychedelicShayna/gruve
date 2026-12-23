@@ -242,8 +242,10 @@ impl Machine {
             Some(utt) => {
                 self.order_accepted(utt, was_given_up);
                 self.turn.order = Some(CurrentOrder {
-                    prompt,
+                    prompt: newest.map_or(prompt, |newest| newest.max(prompt)),
                     is_receipt_played: false,
+                // An earlier attempt can be accepted late. That does not make it the newest.
+                let newest = self.turn.order.as_ref().map(|order| order.prompt);
                     heard: Vec::new(),
                 });
             }
