@@ -1,8 +1,35 @@
-"""Receive the listener's phrases on a Unix socket."""
+"""Receive the listener's phrases on a Unix socket, and find the key named at the end of one."""
 import json
+import re
 import socket
 import sys
 from pathlib import Path
+
+# Words at the end of a phrase that stand for a key, by the name the key has in X11.
+KEYS = {
+    "carriage return": "Return",
+    "press enter": "Return",
+    "hit enter": "Return",
+    "submit": "Return",
+    "send": "Return",
+    "enter": "Return",
+    "return": "Return",
+    "escape": "Escape",
+    "esc": "Escape",
+    "tab": "Tab",
+    "backspace": "BackSpace",
+    "delete": "Delete",
+}
+
+
+def split_key(text):
+    """A phrase without the key named at its end, and that key: "Ship it. Press enter." is "Ship it.", "Return"."""
+    words = re.sub(r"[^\w\s-]", "", text.lower()).strip()
+    for name, key in KEYS.items():
+        if words == name or words.endswith(" " + name):
+            keep = len(words.removesuffix(name).split())
+            return " ".join(text.split()[:keep]), key
+    return text, None
 
 
 def phrase(line):

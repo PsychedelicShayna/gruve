@@ -4,28 +4,11 @@ a phrase may end with ("... enter")."""
 from __future__ import annotations
 
 import argparse
-import re
 import subprocess
 from typing import Callable
 
 from ..core.paths import listener_socket
-from ..hear.phrases import receive
-
-
-TRAILING_KEYS: tuple[tuple[str, str], ...] = (
-    ("carriage return", "Return"),
-    ("press enter", "Return"),
-    ("hit enter", "Return"),
-    ("submit", "Return"),
-    ("send", "Return"),
-    ("enter", "Return"),
-    ("return", "Return"),
-    ("escape", "Escape"),
-    ("esc", "Escape"),
-    ("tab", "Tab"),
-    ("backspace", "BackSpace"),
-    ("delete", "Delete"),
-)
+from ..hear.phrases import receive, split_key
 
 
 def run(*argv: str, input_text: str | None = None) -> None:
@@ -66,22 +49,6 @@ def type_with_xdotool(text: str) -> None:
     run("xdotool", "type", "--clearmodifiers", "--delay", "0", text)
 
 
-def trailing_word_recognizer(text: str, mode: str = "keep-prefix") -> tuple[str, str | None]:
-    """Return (text_without_command, xdotool_key_or_none)."""
-    stripped = text.strip()
-    comparable = re.sub(r"[^\w\s-]", "", stripped.lower()).strip()
-    for phrase, key in TRAILING_KEYS:
-        if comparable == phrase:
-            return "", key
-        if comparable.endswith(" " + phrase):
-            if mode == "command-only":
-                return "", key
-            keep_words = len(comparable[: -len(phrase)].rstrip().split())
-            original_words = stripped.split()
-            return " ".join(original_words[:keep_words]).strip(), key
-    return text, None
-
-
 def keypress(key: str) -> None:
     run("xdotool", "key", "--clearmodifiers", key)
 
@@ -106,7 +73,9 @@ def handle_text(
 ) -> None:
     key: str | None = None
     if recognize_key:
-        text, key = trailing_word_recognizer(text, trailing_key_mode)
+        text, key = split_key(text)
+        if key and trailing_key_mode == "command-only":
+            text = ""
     if text:
         for action in actions:
             action(text)
