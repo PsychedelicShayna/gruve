@@ -5,10 +5,13 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::sync::Arc;
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use voiceportald::{
     Token,
-    audio::{MAX_PACKET, SenderGate, Sessions},
+    audio::{
+        MAX_PACKET, Sessions,
+        output::{Delivery, PcmOutput, Receiver},
+    },
     phones::Registry,
     tls::Endpoint,
 };
@@ -29,27 +32,32 @@ fn sockets() -> io::Result<(TcpListener, UdpSocket)> {
     Err(io::ErrorKind::AddrInUse.into())
 }
 
+struct DigestOutput(String);
+impl PcmOutput for DigestOutput {
+    fn demanded(&self) -> io::Result<bool> {
+        Ok(true)
+    }
+    fn queued_bytes(&self) -> io::Result<u64> {
+        Ok(0)
+    }
+    fn write_frame(&mut self, pcm: &[u8]) -> io::Result<()> {
+        self.0 = format!("{:x}", Sha256::digest(pcm));
+        Ok(())
+    }
+}
+
 fn sink(udp: UdpSocket, sessions: Arc<Sessions>) -> io::Result<()> {
-    let mut gate = SenderGate::default();
+    let mut rx = Receiver::new(&sessions, Duration::from_millis(150))?;
+    let mut digest = DigestOutput(String::new());
     let mut buf = [0; MAX_PACKET + 1];
     let mut out = io::stdout().lock();
     loop {
         let (n, peer) = udp.recv_from(&mut buf)?;
-        let now = Instant::now();
-        let frame = sessions.open(peer.ip(), &mut buf[..n], now);
-        if let Ok(frame) = frame
-            && gate.admit(peer, &frame, now)
-            && let Some(pcm) = frame.pcm()
-        {
-            writeln!(
-                out,
-                "ok {} {} {:x}",
-                frame.sequence(),
-                pcm.len(),
-                Sha256::digest(pcm)
-            )?;
-        } else {
-            writeln!(out, "rejected")?;
+        match rx.receive(peer, &mut buf[..n], Instant::now(), &mut digest)? {
+            Delivery::Written { sequence, bytes } => {
+                writeln!(out, "ok {sequence} {bytes} {}", digest.0)?
+            }
+            _ => writeln!(out, "rejected")?,
         }
         out.flush()?;
     }
