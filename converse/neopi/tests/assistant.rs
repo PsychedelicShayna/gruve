@@ -422,89 +422,73 @@ async fn a_retry_goes_on_with_the_same_turn() {
     assert_eq!(script.hear().await["type"], "abort_retry");
 }
 
-/// The failure has no status, so only NeoPi's wish to repeat the request tells what it is. The
-/// turn ends before the prompt's result arrives, and both must say the same.
-#[tokio::test(start_paused = true)]
-async fn a_lost_connection_is_not_a_crash() {
-    let failure = json!({"type": "message_end", "message": {
-        "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Unable to connect",
-    }});
-    let retry = json!({
-        "type": "auto_retry_start", "delayMs": 2000, "errorMessage": "Unable to connect",
-    });
-
-    // Given up while waiting, or after the last attempt.
-    for last_attempt in [None, Some(failure.clone())] {
-        let (mut assistant, mut script) = assistant(None).await;
-        script.say(json!({"type": "agent_start"})).await;
-        script.say(failure.clone()).await;
-        script.say(retry.clone()).await;
-        if let Some(failure) = last_attempt {
-            script.say(failure).await;
-        }
-        script.say(agent_end(true)).await;
-
-        let retried = Event::AgentRetry {
-            delay_ms: 2000,
-            usage: false,
-        };
-        let expected = [
-            Event::TurnStarted,
-            retried,
-            ended("", Some(Problem::Network)),
-        ];
-        assert_eq!(hear_all(&mut assistant).await, expected);
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_earlier_retry_does_not_excuse_another_failure() {
-    let failure = |why: &str, status: Option<u64>| {
-        json!({"type": "message_end", "message": {
-            "role": "assistant", "content": [], "stopReason": "error",
-            "errorMessage": why, "errorStatus": status,
-        }})
-    };
-    let retry = json!({
-        "type": "auto_retry_start", "delayMs": 2000, "errorMessage": "Unable to connect",
-    });
-    let endings = [
-        // The repeated request succeeds, and a later one fails.
-        vec![message("Looking."), failure("Broken", None)],
-        // The repeated request fails for another reason.
-        vec![failure("Bad request", Some(400))],
-    ];
-
-    for ending in endings {
-        let (mut assistant, mut script) = assistant(None).await;
-        script.say(json!({"type": "agent_start"})).await;
-        script.say(failure("Unable to connect", None)).await;
-        script.say(retry.clone()).await;
-        for frame in ending {
-            script.say(frame).await;
-        }
-        script.say(agent_end(true)).await;
-
-        let events = hear_all(&mut assistant).await;
-        assert_eq!(events.last(), Some(&ended("", Some(Problem::Agent))));
-    }
-}
-
+/// The turn ends before the prompt's result arrives, so its message has to tell the problem. The
+/// numbers are what NeoPi 19.0.0 sent, except for the negative one, which its source allows.
 #[tokio::test(start_paused = true)]
 async fn a_failed_turn_says_why() {
+    let cases = [
+        // A lost connection has no status. Only NeoPi's own judgement tells what it is.
+        ("ECONNRESET", None, 135_168, Problem::Network),
+        ("Too large: timeout", None, -2_147_348_480, Problem::Network),
+        ("JSON Parse error", None, 0, Problem::Agent),
+        ("Unknown parameter", Some(400), 400, Problem::Agent),
+        ("Payment required", Some(402), 528_384, Problem::Usage),
+        ("Invalid API key", Some(401), 16_781_312, Problem::SignIn),
+    ];
+    for (why, status, id, problem) in cases {
+        let (mut assistant, mut script) = assistant(None).await;
+        script.say(json!({"type": "agent_start"})).await;
+        script
+            .say(json!({"type": "message_end", "message": {
+                "role": "assistant", "content": [], "stopReason": "error",
+                "errorMessage": why, "errorStatus": status, "errorId": id,
+            }}))
+            .await;
+        script.say(agent_end(true)).await;
+        assert_eq!(
+            hear_all(&mut assistant).await,
+            [Event::TurnStarted, ended("", Some(problem))],
+            "{why}"
+        );
+    }
+}
+
+/// When a connection to a gateway fails, NeoPi 19.0.0 sends the message before it has judged it.
+#[tokio::test(start_paused = true)]
+async fn a_failure_can_be_judged_at_the_end_of_the_turn() {
     let (mut assistant, mut script) = assistant(None).await;
+    assistant
+        .prompt(FIRST, "An order.", Delivery::Interrupt, CAUSE)
+        .await
+        .unwrap();
+    script.say(accepted("prompt-7-41")).await;
+
+    let mut message = json!({
+        "role": "assistant", "content": [{"type": "text", "text": "The key is 1234."}],
+        "stopReason": "error", "errorMessage": "Unable to connect.",
+    });
     script.say(json!({"type": "agent_start"})).await;
     script
-        .say(json!({"type": "message_end", "message": {
-            "role": "assistant", "content": [], "stopReason": "error",
-            "errorMessage": "Payment required", "errorStatus": 402,
-        }}))
+        .say(json!({"type": "message_end", "message": message}))
         .await;
-    script.say(agent_end(true)).await;
-    assert_eq!(
-        hear_all(&mut assistant).await,
-        [Event::TurnStarted, ended("", Some(Problem::Usage))]
-    );
+
+    // Here a secret is still hidden.
+    message["content"][0]["text"] = json!("The key is $$K$$.");
+    message["errorId"] = json!(135_168);
+    let mut end = agent_end(true);
+    end["messages"] = json!([message, {"role": "toolResult"}]);
+    script.say(end).await;
+    let mut result = result("prompt-7-41", "error");
+    result["error"] = json!({"message": "Unable to connect.", "retryable": true});
+    script.say(result).await;
+
+    let expected = [
+        Event::PromptAccepted { prompt: FIRST },
+        Event::TurnStarted,
+        ended("The key is 1234.", Some(Problem::Network)),
+        done(FIRST, Some(Problem::Network), false),
+    ];
+    assert_eq!(hear_all(&mut assistant).await, expected);
 }
 
 #[tokio::test(start_paused = true)]
