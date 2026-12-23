@@ -30,6 +30,9 @@ pub fn tidy(folders: &mut Folders, log: &Log, now: Timestamp) -> io::Result<Tidi
     let first_needed = oldest_order.unwrap_or(now).min(now - FINISHED_FOR);
     let log_days = log.remove_before(first_needed.to_zoned_datetime(TimeZone::system()).date())?;
 
+    // Last, because the clean-up may have made room.
+    folders.finish_moves()?;
+
     Ok(Tidied {
         orders: old.len(),
         log_days,
@@ -74,6 +77,7 @@ mod tests {
         Order {
             utt: UttId(utt),
             began: Began::Key,
+            for_us: true,
             ending: None,
             stage: Stage::Sent,
             rest,

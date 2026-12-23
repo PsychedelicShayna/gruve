@@ -129,7 +129,8 @@ impl Journal {
         self.folders.recording(utt)
     }
 
-    /// Removes what is old. Orders that were not carried out always stay.
+    /// Removes what is old. Orders that were not carried out always stay. An order that
+    /// [`Journal::keep`] could not move, for example to a full disk, is tried again.
     pub fn tidy(&mut self, now: jiff::Timestamp) -> io::Result<Tidied> {
         tidy::tidy(&mut self.folders, &self.log, now)
     }

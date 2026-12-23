@@ -21,6 +21,8 @@ const HEARD: &str = "heard.jsonl";
 pub struct Order {
     pub utt: UttId,
     pub began: Began,
+    /// It is meant for the assistant, so it belongs on disk.
+    pub for_us: bool,
     pub ending: Option<Ending>,
     pub stage: Stage,
     /// Empty while it is still on its way.
@@ -89,27 +91,33 @@ impl Folders {
             owners: BTreeMap::new(),
             typed: None,
         };
-        folders.settle_what_was_in_memory()?;
+        // On a full disk they stay in memory for now, and `tidy` tries again.
+        let _ = folders.finish_moves();
+        folders.forget_undecided()?;
         Ok(folders)
     }
 
-    /// Finishes the moves to disk that a crash cut short, and deletes what was undecided.
-    fn settle_what_was_in_memory(&mut self) -> io::Result<()> {
-        let in_memory: Vec<UttId> = self
+    /// Moves what is meant for the assistant to disk, if that did not work before.
+    pub fn finish_moves(&mut self) -> io::Result<()> {
+        let waiting: Vec<UttId> = self
             .open
             .values()
-            .filter(|folder| !folder.on_disk)
+            .filter(|folder| folder.order.for_us && !folder.on_disk)
             .map(|folder| folder.order.utt)
             .collect();
-        for utt in in_memory {
-            if self.place_on_disk(&self.open[&utt].order).exists() {
-                self.keep(utt)?;
-            } else {
-                self.open.remove(&utt);
+        waiting.into_iter().try_for_each(|utt| self.keep(utt))
+    }
+
+    fn forget_undecided(&mut self) -> io::Result<()> {
+        self.open
+            .retain(|_, folder| folder.on_disk || folder.order.for_us);
+        for entry in fs::read_dir(&self.memory)? {
+            let path = entry?.path();
+            if !self.open.values().any(|folder| folder.path == path) {
+                fs::remove_dir_all(path)?;
             }
         }
-        fs::remove_dir_all(&self.memory)?;
-        files::make_folder(&self.memory)
+        Ok(())
     }
 
     fn place_on_disk(&self, order: &Order) -> PathBuf {
@@ -196,6 +204,7 @@ impl Folders {
         let order = Order {
             utt,
             began,
+            for_us: false,
             ending: None,
             stage: Stage::Collecting,
             rest: None,
@@ -288,13 +297,12 @@ impl Folders {
             recording.write_down()?;
         }
 
-        let is_second_try = kept.exists();
+        // Written down first, so that a later start knows it even if the copy fails.
+        folder.order.for_us = true;
+        folder.save()?;
         if let Err(why) = copy(&folder.path, &kept) {
-            // It goes on in memory, and nothing half finished stays behind. Only after a crash
-            // does the half copy stay: it is what tells the next start to try again.
-            if !is_second_try {
-                let _ = fs::remove_dir_all(&kept);
-            }
+            // It goes on in memory, and nothing half finished stays behind.
+            let _ = fs::remove_dir_all(&kept);
             return Err(why);
         }
         let in_memory = std::mem::replace(&mut folder.path, kept);
