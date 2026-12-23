@@ -110,10 +110,11 @@ impl Machine {
     }
 
     fn send_prompt(&mut self, order: Option<UttId>) {
-        let mut news = self.take_unconfirmed_news();
-        news.append(&mut self.turn.quiet_news);
-        // News that waits for the end of a turn is not dragged into it by an order.
-        if !(self.turn.is_open() && self.turn.news_is_due) {
+        // News waits for the end of a turn, and is not dragged into it by an order.
+        let mut news = Vec::new();
+        if !self.turn.is_open() {
+            news = self.take_unconfirmed_news();
+            news.append(&mut self.turn.quiet_news);
             news.append(&mut self.turn.unsent_news);
             self.turn.news_is_due = false;
         }
