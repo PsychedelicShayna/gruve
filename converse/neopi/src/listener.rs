@@ -127,7 +127,10 @@ impl Listener {
             "agent_start" => events.extend(self.begin_turn()),
             // The agent goes on by itself, for example to retry.
             "agent_end" if frame["yielded"] == false => {}
-            "agent_end" => events.extend(self.end_turn()),
+            "agent_end" => {
+                self.read_last_message(&frame["messages"]);
+                events.extend(self.end_turn());
+            }
             "message_end" => self.read_message(&frame["message"]),
             "message_update" => events.extend(read_update(&frame["assistantMessageEvent"])),
             "notice" => self.read_notice(frame),
@@ -217,6 +220,15 @@ impl Listener {
             .collect();
 
         turn.error = (message["stopReason"] == "error").then(|| name_message_problem(message));
+    }
+
+    /// NeoPi judges some failures only after their message has ended. It then repeats the message,
+    /// with its judgement, at the end of the turn. The prompt's result comes from there as well.
+    fn read_last_message(&mut self, messages: &Value) {
+        let mut messages = messages.as_array().into_iter().flatten();
+        if let Some(message) = messages.rfind(|message| message["role"] == "assistant") {
+            self.read_message(message);
+        }
     }
 
     /// The same source also warns before the limit is reached.

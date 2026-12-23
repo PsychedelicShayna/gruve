@@ -18,6 +18,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+/// A gateway of NeoPi's own kind. NeoPi judges its failures later than those of a provider.
+const NO_GATEWAY: &str = "no connection to a gateway";
+
 /// A provider that gives every request the same answer. Returns its port.
 async fn provide(status: &'static str, body: &'static str) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -71,8 +74,9 @@ async fn read_request(stream: &mut TcpStream) -> Option<()> {
     Some(())
 }
 
-/// NeoPi with settings of its own, in which the provider at `port` is the only one.
-fn launch(folder: &Path, port: u16) -> Launch {
+/// NeoPi with settings of its own, in which the provider at `port` is the only one. `transport`
+/// is empty, or chooses another way to reach it.
+fn launch(folder: &Path, port: u16, transport: &str) -> Launch {
     let settings = folder.join("agent");
     let working_folder = folder.join("empty");
     fs::create_dir_all(&settings).unwrap();
@@ -80,7 +84,8 @@ fn launch(folder: &Path, port: u16) -> Launch {
 
     let provider = format!(
         "{{\"providers\": {{\"stand-in\": {{\"baseUrl\": \"http://127.0.0.1:{port}/v1\", \
-         \"api\": \"openai-completions\", \"auth\": \"none\", \"models\": [{{\"id\": \"mute\", \
+         \"api\": \"openai-completions\", {transport} \"auth\": \"none\", \
+         \"models\": [{{\"id\": \"mute\", \
          \"name\": \"Mute\", \"input\": [\"text\"], \"contextWindow\": 100000, \
          \"maxTokens\": 1000}}]}}}}}}"
     );
@@ -108,9 +113,9 @@ fn launch(folder: &Path, port: u16) -> Launch {
 }
 
 /// What the turn and the prompt say about the same failure.
-async fn fail(port: u16) -> (Option<Problem>, Option<Problem>) {
+async fn fail(port: u16, transport: &str) -> (Option<Problem>, Option<Problem>) {
     let folder = tempfile::tempdir().unwrap();
-    let mut assistant = Assistant::launch(&launch(folder.path(), port), 1)
+    let mut assistant = Assistant::launch(&launch(folder.path(), port, transport), 1)
         .await
         .unwrap();
     assistant
@@ -140,6 +145,7 @@ async fn a_turn_and_its_prompt_name_the_same_problem() {
     let request = r#"{"error": {"message": "Unknown parameter"}}"#;
     let cases = [
         ("no connection", nobody, Problem::Network),
+        (NO_GATEWAY, nobody, Problem::Network),
         (
             "quota",
             provide("429 Too Many Requests", quota).await,
@@ -173,7 +179,11 @@ async fn a_turn_and_its_prompt_name_the_same_problem() {
     let mut runs = JoinSet::new();
     for (name, port, problem) in cases {
         runs.spawn(async move {
-            let said = timeout(Duration::from_secs(90), fail(port)).await;
+            let transport = match name {
+                NO_GATEWAY => r#""transport": "pi-native","#,
+                _ => "",
+            };
+            let said = timeout(Duration::from_secs(90), fail(port, transport)).await;
             (name, said.expect(name), (Some(problem), Some(problem)))
         });
     }

@@ -453,6 +453,42 @@ async fn a_failed_turn_says_why() {
     }
 }
 
+/// When a connection to a gateway fails, NeoPi 19.0.0 sends the message before it has judged it.
+#[tokio::test(start_paused = true)]
+async fn a_failure_can_be_judged_at_the_end_of_the_turn() {
+    let (mut assistant, mut script) = assistant(None).await;
+    assistant
+        .prompt(FIRST, "An order.", Delivery::Interrupt, CAUSE)
+        .await
+        .unwrap();
+    script.say(accepted("prompt-7-41")).await;
+
+    let mut message = json!({
+        "role": "assistant", "content": [{"type": "text", "text": ""}], "stopReason": "error",
+        "errorMessage": "Unable to connect.",
+    });
+    script.say(json!({"type": "agent_start"})).await;
+    script
+        .say(json!({"type": "message_end", "message": message}))
+        .await;
+
+    message["errorId"] = json!(135_168);
+    let mut end = agent_end(true);
+    end["messages"] = json!([message, {"role": "toolResult"}]);
+    script.say(end).await;
+    let mut result = result("prompt-7-41", "error");
+    result["error"] = json!({"message": "Unable to connect.", "retryable": true});
+    script.say(result).await;
+
+    let expected = [
+        Event::PromptAccepted { prompt: FIRST },
+        Event::TurnStarted,
+        ended("", Some(Problem::Network)),
+        done(FIRST, Some(Problem::Network), false),
+    ];
+    assert_eq!(hear_all(&mut assistant).await, expected);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_turn_that_reaches_the_cost_cap_fails_for_usage() {
     for (level, error) in [("error", Some(Problem::Usage)), ("warning", None)] {
