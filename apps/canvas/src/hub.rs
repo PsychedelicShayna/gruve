@@ -644,7 +644,7 @@ mod tests {
         hub.draft(vec![wrong.clone(), right.clone()]);
         assert!(hub.paint(&wrong, vec![right.clone()]).is_err());
         assert!(hub.edit(&[note("s", "c"), json!({"op": "?", "surface": "s"})]).is_err());
-        assert_eq!(hub.edit(&[nameless.clone()]).unwrap(), "Done. New: #4 note-4.");
+        assert_eq!(hub.edit(std::slice::from_ref(&nameless)).unwrap(), "Done. New: #4 note-4.");
         assert_eq!(hub.paint(&right, vec![]).unwrap(), "Done. New: #2 note-2, #3 note-3.");
         assert_eq!(hub.edit(&[nameless]).unwrap(), "Done. New: #5 note-5.");
     }
