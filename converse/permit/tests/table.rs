@@ -99,6 +99,9 @@ fn whatever_may_send_delete_or_close_is_confirmed() {
             (key("ctrl+w"), Confirm),
             (key("alt+F4"), Confirm),
             (key("ctrl+v"), Confirm),
+            (key("ctrl+minus"), Confirm),
+            (key("Escape"), Confirm),
+            (click(2), Confirm),
             (text("sent at once\n"), Confirm),
             (text("next\tfield"), Confirm),
         ],
@@ -117,7 +120,7 @@ fn unknown_steps_are_confirmed() {
             (key("Left, which is harmless"), Confirm),
             (key("\n"), Confirm),
             (click(0), Confirm),
-            (click(8), Confirm),
+            (click(4), Confirm),
         ],
     );
 }
@@ -170,7 +173,8 @@ fn everything_in_a_terminal_is_confirmed() {
         "konsole",
         "com.mitchellh.ghostty",
         "st-256color",
-        "foot",
+        "org.kde.yakuake",
+        "PuTTY",
     ];
     let terminals = known_by_class.map(|class| Window { class, ..BROWSER });
     let known_by_process = Window {
@@ -196,6 +200,20 @@ fn everything_in_a_terminal_is_confirmed() {
 }
 
 #[test]
+fn a_chat_program_is_no_terminal() {
+    let mattermost = Window {
+        class: "Mattermost",
+        program: "mattermost-desk",
+        ..BROWSER
+    };
+
+    check(
+        &mattermost,
+        &[(Step::Picture, Free), (text("hello"), Named)],
+    );
+}
+
+#[test]
 fn a_window_without_any_name_is_confirmed() {
     let nameless = Window {
         class: "",
@@ -210,7 +228,7 @@ fn a_window_without_any_name_is_confirmed() {
 
 #[test]
 fn nothing_is_allowed_near_a_password() {
-    let guarded = [
+    let classes = [
         // Password managers.
         "KeePassXC",
         "Bitwarden",
@@ -219,15 +237,26 @@ fn nothing_is_allowed_near_a_password() {
         // Login prompts.
         "Pinentry-gtk-2",
         "Polkit-gnome-authentication-agent-1",
-        "lxqt-policykit-agent",
         "ssh-askpass",
-        "gcr-prompter",
-        "lxqt-sudo",
-        "sddm-greeter-qt",
+        "lightdm-gtk-greeter",
         // Lock screens.
         "i3lock",
         "XScreenSaver",
-        "kscreenlocker_greet",
+    ];
+    // The kernel cuts these names after 15 characters.
+    let processes = [
+        "keepassxc",
+        "polkit-gnome-au",
+        "lxqt-policykit-",
+        "gnome-ssh-askpa",
+        "lxqt-openssh-as",
+        "gcr-prompter",
+        "lxqt-sudo",
+        "sddm-greeter-qt",
+        "lightdm-gtk-gre",
+        "xfce4-screensav",
+        "cinnamon-screen",
+        "kscreenlocker_g",
     ];
     let password_field = Window {
         focus: Focus::Password,
@@ -239,8 +268,8 @@ fn nothing_is_allowed_near_a_password() {
         runs_terminal: true,
         focus: Focus::Password,
     };
-    let guarded_by_class = guarded.map(|class| Window { class, ..BROWSER });
-    let guarded_by_process = guarded.map(|program| Window {
+    let guarded_by_class = classes.map(|class| Window { class, ..BROWSER });
+    let guarded_by_process = processes.map(|program| Window {
         class: "renamed",
         program,
         ..BROWSER
@@ -260,6 +289,7 @@ fn nothing_is_allowed_near_a_password() {
 #[test]
 fn the_judge_can_only_settle_what_the_person_may_have_named() {
     assert_eq!(settle(Named, Some(0.90)), Free);
+    assert_eq!(settle(Named, Some(1.0)), Free);
     assert_eq!(settle(Named, Some(0.89)), Confirm);
     assert_eq!(settle(Named, Some(f32::NAN)), Confirm);
     assert_eq!(settle(Named, Some(90.0)), Confirm);

@@ -1,4 +1,4 @@
-//! The rules must not be able to look anything up or act. Another dependency could change that.
+//! No other dependency may creep in: one could give the rules a clock, a network or a desktop.
 
 use std::process::Command;
 

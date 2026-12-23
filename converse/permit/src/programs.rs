@@ -6,8 +6,8 @@
 
 use crate::Window;
 
-/// Password managers, password prompts and lock screens.
-const SECRET_PARTS: [&str; 20] = [
+/// Password managers, password prompts, login screens and lock screens.
+const SECRET_PARTS: [&str; 22] = [
     // Password managers.
     "keepass",
     "bitwarden",
@@ -21,15 +21,17 @@ const SECRET_PARTS: [&str; 20] = [
     "seahorse",
     "kwallet",
     "world.secrets",
-    // Prompts.
+    // Prompts. Some are shortened so that they also match a name that was cut.
     "pinentry",
     "polkit",
     "policykit",
-    "askpass",
+    "askpa",
+    "openssh-as",
     "gcr-prompter",
-    "sddm-greeter",
-    // Lock screens.
-    "screensaver",
+    // Login and lock screens.
+    "greeter",
+    "screensav",
+    "cinnamon-screen",
     "screenlocker",
 ];
 
@@ -40,23 +42,33 @@ const SECRET_NAMES: [&str; 12] = [
     "kdesudo",
     "lxqt-sudo",
     "lxsudo",
+    "lightdm-gtk-gre",
     "i3lock",
     "slock",
     "xlock",
     "xsecurelock",
-    "swaylock",
     "light-locker",
 ];
 
-/// Most terminals carry "term" in their name. A program that only happens to do so costs one
-/// needless question.
-const TERMINAL_PARTS: [&str; 4] = ["term", "konsole", "ghostty", "rxvt"];
+/// "term" alone would be too short: Mattermost is no terminal.
+const TERMINAL_PARTS: [&str; 12] = [
+    "terminal",
+    "terminator",
+    "terminology",
+    "termite",
+    "xterm",
+    "wezterm",
+    "retro-term",
+    "rxvt",
+    "konsole",
+    "ghostty",
+    "yakuake",
+    "blackbox",
+];
 
-const TERMINAL_NAMES: [&str; 18] = [
+const TERMINAL_NAMES: [&str; 17] = [
     "alacritty",
     "contour",
-    "foot",
-    "footclient",
     "guake",
     "hyper",
     "kgx",
@@ -64,6 +76,7 @@ const TERMINAL_NAMES: [&str; 18] = [
     "org.gnome.console",
     "org.gnome.ptyxis",
     "ptyxis",
+    "putty",
     "rio",
     "sakura",
     "st",

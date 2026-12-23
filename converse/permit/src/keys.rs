@@ -16,12 +16,12 @@ const MOVING: [&str; 11] = [
     "Next",
 ];
 
-/// Shortcuts that look around: find, go back, change the tab or the zoom. Shortcuts that send,
-/// close, delete, save or paste are left out on purpose.
-const LOOKING_AROUND: [&str; 22] = [
+/// Shortcuts that look around: find, go back, change the tab. Shortcuts that send, close,
+/// delete, save or paste are left out on purpose, also if they do so only in some programs:
+/// Escape closes dialogs, and ctrl+minus deletes cells in a spreadsheet.
+const LOOKING_AROUND: [&str; 18] = [
     "Tab",
     "shift+Tab",
-    "Escape",
     "F11",
     "alt+Left",
     "alt+Right",
@@ -36,9 +36,6 @@ const LOOKING_AROUND: [&str; 22] = [
     "ctrl+f",
     "ctrl+l",
     "ctrl+t",
-    "ctrl+0",
-    "ctrl+plus",
-    "ctrl+minus",
     "shift+space",
     "shift+slash",
 ];

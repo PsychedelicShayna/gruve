@@ -26,7 +26,8 @@ pub struct Window<'a> {
     pub class: &'a str,
     /// The name of its process. Empty if it is not known.
     pub program: &'a str,
-    /// A shell or another text program runs inside it, whatever it is called.
+    /// A shell or another text program runs inside it, whatever it is called. Say `true` if
+    /// this cannot be found out.
     pub runs_terminal: bool,
     pub focus: Focus,
 }
@@ -46,6 +47,9 @@ fn classify_key(key: &str, times: u8, focus: Focus) -> Class {
 }
 
 /// How much permission `step` needs in `window`.
+///
+/// The answer holds for this step only, and only if `window` was looked at right before it.
+/// Every step can move the focus, so ask again for the next one.
 pub fn classify(step: &Step, window: &Window) -> Class {
     let is_nameless = window.class.is_empty() && window.program.is_empty();
 
@@ -63,7 +67,8 @@ pub fn classify(step: &Step, window: &Window) -> Class {
         // A line break sends the message in many programs, and a tab leaves the field.
         Step::Text { text } if text.contains(char::is_control) => Class::Confirm,
         Step::Text { .. } => Class::Named,
-        Step::Click { button: 1..=3, .. } => Class::Named,
+        // The middle button pastes text that nobody has seen, or closes a tab.
+        Step::Click { button: 1 | 3, .. } => Class::Named,
         Step::Click { .. } => Class::Confirm,
     }
 }
