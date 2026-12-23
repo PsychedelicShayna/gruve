@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ffi::CStr;
 use std::io;
 use std::rc::Rc;
 use std::thread::{self, JoinHandle};
@@ -23,9 +24,9 @@ use pw::types::ObjectType;
 use crate::steady::Steady;
 
 /// The class of every stream that a program plays.
-const PLAYBACK_STREAM: &str = "Stream/Output/Audio";
+const PLAYBACK_STREAM: &CStr = c"Stream/Output/Audio";
 /// The node name of GRUVE's only stream, which `sound/` opens for cues and speech.
-const OWN_STREAM: &str = "gruve-sound";
+const OWN_STREAM: &CStr = c"gruve-sound";
 /// How long to wait before looking for a PipeWire that is not there.
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -55,20 +56,23 @@ struct Connection {
     _core: CoreRc,
 }
 
-fn is_from_another_program(global: &GlobalObject<&DictRef>) -> bool {
-    let property = |key| global.props.and_then(|props| props.get(key));
-    global.type_ == ObjectType::Node
-        && property(*pw::keys::MEDIA_CLASS) == Some(PLAYBACK_STREAM)
-        && property(*pw::keys::NODE_NAME) != Some(OWN_STREAM)
+/// Looks at no other value than this one, because another may be a title.
+fn find_property<'a>(properties: &'a DictRef, name: &CStr) -> Option<&'a CStr> {
+    // SAFETY: both pointers are valid during the call, and the name ends with a zero.
+    let value = unsafe { pw::spa::sys::spa_dict_lookup(properties.as_raw_ptr(), name.as_ptr()) };
+    // SAFETY: it is empty or a text that ends with a zero and lives as long as the properties.
+    (!value.is_null()).then(|| unsafe { CStr::from_ptr(value) })
 }
 
-/// Compares only the names of the properties. One of the values may be a title.
+fn is_from_another_program(global: &GlobalObject<&DictRef>) -> bool {
+    let property = |name| global.props.and_then(|props| find_property(props, name));
+    global.type_ == ObjectType::Node
+        && property(c"media.class") == Some(PLAYBACK_STREAM)
+        && property(c"node.name") != Some(OWN_STREAM)
+}
+
 fn has_link_group(properties: &DictRef) -> bool {
-    // SAFETY: both pointers are valid during the call, and the name ends with a zero.
-    let value = unsafe {
-        pw::spa::sys::spa_dict_lookup(properties.as_raw_ptr(), c"node.link-group".as_ptr())
-    };
-    !value.is_null()
+    find_property(properties, c"node.link-group").is_some()
 }
 
 fn follow_stream(
