@@ -176,3 +176,80 @@ async fn new_words_get_a_new_engine_if_the_old_one_hangs_in_words_nobody_wants()
     assert!(viewport.try_recv().is_err());
     std::fs::remove_file(flag).unwrap();
 }
+
+#[tokio::test]
+async fn an_engine_that_never_comes_to_an_end_keeps_nobody_waiting() {
+    let endless = r"while :; do printf '\004\000\000\000abcd'; sleep 0.05; done";
+    let flag = std::env::temp_dir().join(format!("gruve-canvas-endless-{}", std::process::id()));
+    let _ = std::fs::remove_file(&flag);
+    let script = format!("if [ -e {0} ]; then {ENGINE}; else touch {0}; {1}; fi", flag.display(), warm(endless));
+    let (voice, ear, _hub) = start(&script);
+    voice.say(sentence("Never ends."));
+    assert_eq!(next(&ear).await, Sound::Comes);
+    assert_eq!(next(&ear).await, Sound::Begins(sentence("Never ends.")));
+    next(&ear).await;
+    voice.hush();
+    voice.say(sentence("New words."));
+    while next(&ear).await != Sound::Hush {}
+    assert_eq!(next(&ear).await, Sound::Comes);
+    hear(&ear, "New words.").await;
+    std::fs::remove_file(flag).unwrap();
+
+    // Also if somebody still wants to hear it, or if it is only the warm-up.
+    for script in [warm(endless), format!("echo READY; {endless}")] {
+        let (voice, ear, hub) = start(&script);
+        let mut viewport = hub.watch().1;
+        voice.say(sentence("Never ends."));
+        let told = timeout(Duration::from_secs(6), viewport.recv()).await.unwrap().unwrap();
+        assert!(told.contains("did not come to an end"), "{told}");
+        while next(&ear).await != Sound::Silent {}
+    }
+}
+
+#[tokio::test]
+async fn another_viewport_goes_on_in_the_middle_of_a_sentence() {
+    let slow = r#"while read -r line; do
+        printf '\004\000\000\000%.4s' "$line"; sleep 0.4; printf '\004\000\000\000rest\000\000\000\000'; done"#;
+    for leaves in [true, false] {
+        let (voice, one, _hub) = start(&warm(slow));
+        let two = Arc::new(Ear::default());
+        voice.stand_by(&two);
+        voice.say(sentence("Over here."));
+        assert_eq!(next(&one).await, Sound::Comes);
+        assert_eq!(next(&one).await, Sound::Begins(sentence("Over here.")));
+        assert_eq!(next(&one).await, Sound::Samples(b"Over".into()));
+        // Whoever waits for an answer gets it, wherever the voice goes.
+        voice.answer(&one, true);
+        if leaves {
+            voice.leave(&one);
+        } else {
+            voice.listen(&two, true);
+        }
+        assert_eq!(next(&two).await, Sound::Comes);
+        assert_eq!(next(&two).await, Sound::Begins(sentence("Over here.")));
+        assert_eq!(next(&two).await, Sound::Samples(b"rest".into()));
+        assert_eq!(next(&two).await, Sound::Ends);
+        assert_eq!(next(&two).await, Sound::Silent);
+        assert_eq!(next(&one).await, Sound::Answer { goes_on: true });
+    }
+}
+
+#[tokio::test]
+async fn a_failure_from_before_does_not_end_what_is_new() {
+    let flag = std::env::temp_dir().join(format!("gruve-canvas-late-{}", std::process::id()));
+    let _ = std::fs::remove_file(&flag);
+    let dies = warm("read -r line; sleep 0.2; exit 1");
+    let script = format!("if [ -e {0} ]; then {ENGINE}; else touch {0}; {dies}; fi", flag.display());
+    let (voice, ear, _hub) = start(&script);
+    voice.say(sentence("Old."));
+    assert_eq!(next(&ear).await, Sound::Comes);
+    assert_eq!(next(&ear).await, Sound::Begins(sentence("Old.")));
+    // This thread does not let the speaker run, so that it finds both at once.
+    std::thread::sleep(Duration::from_millis(400));
+    voice.hush();
+    voice.say(sentence("New round."));
+    assert_eq!(next(&ear).await, Sound::Hush);
+    assert_eq!(next(&ear).await, Sound::Comes);
+    hear(&ear, "New round.").await;
+    std::fs::remove_file(flag).unwrap();
+}

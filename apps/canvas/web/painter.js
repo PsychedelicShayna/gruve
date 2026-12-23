@@ -242,9 +242,11 @@ export class View {
     const now = performance.now();
     for (const actor of this.actors.values()) {
       const { node, leaving } = actor, [ax, ay, w, h] = node.area;
+      // What has not begun to appear cannot be meant.
+      if (now < actor.start && !actor.from) continue;
       // Where it is painted, which is not yet where it belongs while it glides.
       const pose = actor.done(now) ? null : actor.pose(now), at = pose?.at ?? node.at;
-      const shapes = pose ? pose.shapes.map(item => item.shape) : node.shapes;
+      const shapes = pose ? pose.shapes.map(item => soFar(item.shape, pose.drawn)) : node.shapes;
       const [dx, dy] = [x - at[0] - ax, y - at[1] - ay];
       if (leaving || !node.thing) continue;
       if (node.traced) {
@@ -534,6 +536,13 @@ function crossings(flat, x, y) {
     if (ay > y !== by > y && x < ax + ((y - ay) / (by - ay)) * (bx - ax)) count++;
   });
   return count;
+}
+
+/** The part of a shape that is there while it is being drawn. */
+function soFar(shape, drawn) {
+  if (drawn >= 1) return shape;
+  if (shape.shape === 'arc') return { ...shape, sweep: shape.sweep * drawn };
+  return shape.shape === 'curve' ? { ...shape, points: partOf(shape.points, Math.max(drawn, 0.001)) } : shape;
 }
 
 function onArc({ shape, inner, outer, from, sweep }, x, y) {

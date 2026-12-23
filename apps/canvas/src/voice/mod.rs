@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, ensure};
 use serde_json::json;
@@ -62,9 +62,24 @@ impl Voice {
         self.ears.hush();
     }
 
+    /// Whether something is being said, or going to be.
+    pub fn busy(&self) -> bool {
+        self.ears.busy()
+    }
+
+    /// Tells a viewport that its wish has been dealt with, after everything that was put on its way before.
+    pub fn answer(&self, ear: &Ear, goes_on: bool) {
+        ear.put(Sound::Answer { goes_on });
+    }
+
     /// Adds a viewport. It hears the voice when no other one is there or when it is used.
     pub fn stand_by(&self, ear: &Arc<Ear>) {
         self.ears.stand_by(ear);
+    }
+
+    /// Removes a viewport that went away. Another one says the rest.
+    pub fn leave(&self, ear: &Arc<Ear>) {
+        self.ears.leave(ear);
     }
 
     /// Moves the voice to a viewport: always if it `takes` it, or else only if nothing is being said elsewhere.
@@ -99,12 +114,20 @@ impl Speaker {
     async fn run(mut self, mut orders: UnboundedReceiver<(u64, Sentence)>) {
         self.engine = Some(Engine::launch(&self.command));
         loop {
+            let late = self.engine.as_ref().and_then(|engine| engine.late);
             tokio::select! {
                 order = orders.recv() => match order {
                     Some(order) => self.queue.push_back(order),
                     None => return,
                 },
-                frame = next_frame(&mut self.engine, &self.ears) => self.pass_on(frame),
+                frame = next_frame(&mut self.engine, &self.ears) => {
+                    // What this means depends on whether something else is to be said already.
+                    while let Ok(order) = orders.try_recv() {
+                        self.queue.push_back(order);
+                    }
+                    self.pass_on(frame);
+                }
+                () = until(late) => self.engine = None,
             }
             self.go_on();
         }
@@ -115,12 +138,16 @@ impl Speaker {
         let samples = match frame {
             Ok(samples) => samples,
             Err(problem) => {
-                let missed = !engine.warm || engine.round.is_some_and(|round| self.ears.want(round));
+                let wanted = engine.round.filter(|round| self.ears.want(*round));
+                let missed = !engine.warm || wanted.is_some();
                 self.engine = None;
+                self.queue.retain(|(round, _)| self.ears.want(*round));
                 // If nobody was going to hear it, what comes next simply gets a new engine.
                 if missed || self.queue.is_empty() {
+                    let round = wanted.or(self.queue.front().map(|(round, _)| *round));
+                    let count = self.queue.len() + usize::from(wanted.is_some());
                     self.queue.clear();
-                    self.ears.give_up();
+                    round.into_iter().for_each(|round| self.ears.give_up(round, count));
                     self.hub.tell(json!({"type": "problem", "text": problem}));
                 }
                 return;
@@ -147,6 +174,10 @@ impl Speaker {
         // A new one is busy with its warm-up.
         let engine = self.engine.get_or_insert_with(|| Engine::launch(&self.command));
         if engine.busy {
+            // One that goes on for too long with what nobody wants to hear any more keeps new words waiting.
+            if engine.round.is_some_and(|round| !self.ears.want(round)) {
+                engine.late.get_or_insert_with(|| Instant::now() + LEFTOVER);
+            }
             return;
         }
         let Some((round, sentence)) = self.queue.pop_front() else { return };
@@ -165,11 +196,26 @@ async fn next_frame(engine: &mut Option<Engine>, ears: &Ears) -> Result<Vec<u8>,
     engine.frames.recv().await.unwrap_or_else(|| Err(STOPPED.into()))
 }
 
+async fn until(late: Option<Instant>) {
+    match late {
+        Some(late) => tokio::time::sleep_until(late.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
 const STOPPED: &str = "The voice stopped. It starts again with the next words.";
 
 /// How long an engine may take to be ready, to take a sentence, and for each piece of its answer.
 const START: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
+/// How long it may work on one sentence altogether, how much sound that may be, and how long it may keep new words waiting
+/// for the end of one that nobody wants to hear any more.
+const ANSWER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+const MOST: usize = 120 * 96_000;
+const LEFTOVER: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
+/// The largest piece of sound, in bytes. Something that is not this protocol would otherwise ask for gigabytes.
+const FRAME: usize = 1 << 20;
 
 /// A running engine. All waiting for it happens in a task of its own, so that a hung one never keeps anyone waiting.
 struct Engine {
@@ -180,6 +226,8 @@ struct Engine {
     round: Option<u64>,
     /// It has said something before.
     warm: bool,
+    /// When it has to be replaced, because it does not come to an end.
+    late: Option<Instant>,
     task: JoinHandle<()>,
 }
 
@@ -201,14 +249,14 @@ impl Engine {
                 let _ = sender.send(Err(problem)).await;
             }
         });
-        let mut engine = Self { texts, frames, busy: false, round: None, warm: false, task };
+        let mut engine = Self { texts, frames, busy: false, round: None, warm: false, late: None, task };
         // The first sentence takes an engine much longer than the others, so that one is not for anybody.
         engine.say("Hello.");
         engine
     }
 
     fn say(&mut self, text: &str) {
-        self.busy = true;
+        (self.busy, self.late) = (true, None);
         // If it is gone, the frames say so.
         let _ = self.texts.send(text.to_owned());
     }
@@ -246,8 +294,16 @@ async fn serve(
         };
         let hung = |_| "The voice did not answer any more. It starts again with the next words.".to_owned();
         timeout(patience, write).await.map_err(hung)?.map_err(|_| STOPPED)?;
+        // Only the time it takes itself counts, and not that of a viewport that is behind.
+        let (mut time, mut size) = (Duration::ZERO, 0);
         loop {
+            let began = Instant::now();
             let frame = timeout(patience, read_frame(&mut output)).await.map_err(hung)??;
+            time += began.elapsed();
+            size += frame.len();
+            if time > ANSWER.max(patience) || size > MOST {
+                return Err("The voice did not come to an end. It starts again with the next words.".into());
+            }
             let ends = frame.is_empty();
             if frames.send(Ok(frame)).await.is_err() {
                 return Ok(());
@@ -263,8 +319,7 @@ async fn serve(
 
 async fn read_frame(output: &mut BufReader<ChildStdout>) -> Result<Vec<u8>, String> {
     let length = output.read_u32_le().await.map_err(|_| STOPPED)? as usize;
-    // Something that is not this protocol would otherwise ask for gigabytes.
-    if length > 1 << 20 || !length.is_multiple_of(4) {
+    if length > FRAME || !length.is_multiple_of(4) {
         return Err(format!(
             "The voice sent a frame of {length} bytes, which cannot be sound. It starts again with the next words."
         ));

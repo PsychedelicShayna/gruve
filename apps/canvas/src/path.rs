@@ -164,7 +164,7 @@ pub fn moved(data: &str, by: [f32; 2]) -> Option<String> {
 /// Points along the curves, close enough together to stand for them.
 pub fn flat(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
     let mut all = vec![points[0]];
-    for (start, piece) in points.iter().step_by(3).zip(points[1..].chunks_exact(3)) {
+    for (start, piece) in points.iter().step_by(3).zip(points[1..].as_chunks::<3>().0) {
         let [a, b, c, d] = [*start, piece[0], piece[1], piece[2]];
         all.extend((1..=8).map(|i| {
             let (t, u) = (i as f32 / 8.0, 1.0 - i as f32 / 8.0);
