@@ -9,10 +9,10 @@
   },
   "for_us": {
     "type": "noul",
-    "instructions": "Is the speaker addressing the voice assistant?",
+    "instructions": "Is the speaker addressing the voice assistant? If it was started by wake, they have just said its name. In a window, anybody in the room may be talking.",
     "criteria": {
       "true": "It answers or continues what the assistant reported, names it, or gives it an instruction.",
-      "false": "It is said to another person, on a call, dictated as text, or comes from a recording."
+      "false": "It is said to another person, also when it is about the assistant or its results, or on a call, dictated as text, or comes from a recording."
     }
   },
   "needs_speech": {
