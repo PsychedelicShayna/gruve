@@ -14,6 +14,7 @@ mod tests;
 use std::{
     collections::VecDeque,
     io,
+    path::Path,
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -22,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use gruve_events::{Event, Problem, SegId};
 use gruve_parakeet::Parakeet;
 
@@ -124,8 +125,11 @@ impl Listener {
             match self.next_input() {
                 Some(Input::Audio(chunk)) => self.hear(chunk)?,
                 Some(Input::SourceEnded) => {
+                    let known = self.flow() == Some(Flow::Lost);
                     self.finish_recording()?;
-                    self.publish_loss()?;
+                    if !known {
+                        self.publish_loss()?;
+                    }
                     if ends_with_source {
                         return Ok(());
                     }
@@ -141,8 +145,10 @@ impl Listener {
                     self.close_microphone()?;
                     let _ = done.send(Ok(()));
                 }
-                None => self.check_for_gap()?,
+                None => {}
             }
+            self.check_for_gap()?;
+            self.publisher.check()?;
         }
         self.close_microphone()
     }
@@ -210,6 +216,10 @@ impl Listener {
         Ok(())
     }
 
+    fn flow(&self) -> Option<Flow> {
+        self.microphone.as_ref().map(|microphone| microphone.flow)
+    }
+
     fn set_current(&self, recording: Option<Arc<Recording>>) {
         *self.current.lock().unwrap_or_else(|e| e.into_inner()) = recording;
     }
@@ -245,7 +255,8 @@ impl Listener {
         microphone.last_audio = Instant::now();
         self.next_sample = microphone.recording.push(&pcm);
         self.publisher.set_newest_sample(self.next_sample);
-        if microphone.flow != Flow::Arriving {
+        // What a stalled recorder still held when it was closed does not bring it back.
+        if microphone.flow != Flow::Arriving && !microphone.signals.should_stop() {
             microphone.flow = Flow::Arriving;
             let source = self.source_name.clone();
             self.publisher.publish(Event::MicUp { source }, None)?;
@@ -321,6 +332,9 @@ fn load_recogniser(
 }
 
 pub fn run(args: LiveArgs) -> Result<()> {
+    if args.source == "stdin" {
+        bail!("live mode needs a source that keeps time: mic or file:PATH");
+    }
     let config = Config::load(args.config.as_deref())?.with_models_dir(args.models_dir);
     // The models and all positions need 16 kHz, whatever the settings of the other mode are.
     let capture = CaptureConfig {
@@ -332,7 +346,7 @@ pub fn run(args: LiveArgs) -> Result<()> {
     } else {
         args.source.clone()
     };
-    let publisher = Arc::new(Publisher::new(io::stdout()));
+    let (publisher, writing) = Publisher::start(io::stdout())?;
     let signals = SignalsState::install()?;
     let muting = signals.clone();
     let detector = SpeechDetector::load_from(&config.resolve_models_dir().join("vad"))?;
@@ -355,19 +369,25 @@ pub fn run(args: LiveArgs) -> Result<()> {
         publisher,
     );
 
-    // Without a control connection nobody could open the microphone again.
-    let ends_with_source = args.control.is_none();
-    match args.control {
+    let result = serve_and_listen(&mut listener, args.control.as_deref());
+    // What was said last still gets its text. Parakeet must not be left loading either.
+    drop(listener);
+    let recognised = recognising.join();
+    let written = writing.finish();
+    result?;
+    recognised.map_err(|_| anyhow!("the recogniser crashed"))?;
+    written
+}
+
+fn serve_and_listen(listener: &mut Listener, control: Option<&Path>) -> Result<()> {
+    match control {
         Some(socket) => control::serve(
-            &socket,
+            socket,
             listener.sender.clone(),
             Arc::clone(&listener.current),
         )?,
         None => listener.open_microphone()?,
     }
-    let result = listener.run(ends_with_source);
-    // What was said last still gets its text.
-    drop(listener);
-    let _ = recognising.join();
-    result
+    // Without a control connection nobody could open the microphone again.
+    listener.run(control.is_none())
 }

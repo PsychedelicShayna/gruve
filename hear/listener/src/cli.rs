@@ -117,7 +117,7 @@ pub struct RunArgs {
 #[derive(Debug, Clone, ClapArgs)]
 pub struct LiveArgs {
     /// Audio source. A file is played at the pace of speech.
-    #[arg(long, default_value = "mic", value_name = "mic|stdin|file:PATH")]
+    #[arg(long, default_value = "mic", value_name = "mic|file:PATH")]
     pub source: String,
 
     /// Listen for requests on this Unix socket. The microphone then stays closed until one opens it.

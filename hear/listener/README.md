@@ -60,6 +60,8 @@ It prints the [shared events](../../core/events), one JSON line each, for a prog
 
 Positions count samples, 16,000 a second. They go on when the microphone is closed and opened again, so none is used twice. `seq` and the segment numbers begin at 1 whenever the program starts.
 
+If nobody reads the events for a minute or two, the program ends, and the microphone is closed with it.
+
 A file plays at the pace of speech, so it can stand in for a microphone.
 
 ### Control
@@ -75,7 +77,7 @@ With `--control PATH` the microphone stays closed until another program opens it
 
 Whatever cannot be done is answered with `{"error":"…"}`.
 
-The last 15 s can still be asked for, and speech as a whole until 15 s after its end. This is kept in memory only, never on disk, and is gone once the microphone is closed. If fewer samples come than you asked for, the microphone was closed or you read too slowly.
+The last 15 s can still be asked for, and speech as a whole until 15 s after its end. This is kept in memory only, never on disk. Once the microphone is closed it cannot be asked for any more; whoever is reading still gets the rest. If fewer samples come than you asked for, the microphone was closed, or you read nothing for a few seconds or fell 15 s behind.
 
 ## Check it
 

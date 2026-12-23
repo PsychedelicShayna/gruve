@@ -43,7 +43,7 @@ fn listen(
     recognise: impl FnMut(&[i16]) -> Result<String> + Send + 'static,
 ) -> Running {
     let (lines, events) = mpsc::channel();
-    let publisher = Arc::new(Publisher::new(Lines(lines)));
+    let (publisher, writing) = Publisher::start(Lines(lines)).unwrap();
     let (recogniser, recognising) = recogniser::start(Arc::clone(&publisher), recognise).unwrap();
     let signals = SignalsState::default();
     let stop = signals.clone();
@@ -67,6 +67,7 @@ fn listen(
         listener.run(!controlled).unwrap();
         drop(listener);
         recognising.join().unwrap();
+        writing.finish().unwrap();
     });
     let (sender, current) = started.recv().unwrap();
     Running {
@@ -193,10 +194,14 @@ fn listening_goes_on_while_text_is_awaited() {
 fn a_silent_line_counts_as_lost_until_audio_returns() {
     let (microphone, audio) = mpsc::channel();
     let mut audio = Some(audio);
+    let (recognised, speech) = mpsc::channel();
     let running = listen(
         true,
         move |_| Ok(Box::new(audio.take().unwrap().into_iter())),
-        |_| Ok("words".into()),
+        move |pcm| {
+            recognised.send(pcm.to_vec())?;
+            Ok("words".into())
+        },
     );
     let (opened, answer) = mpsc::channel();
     running
@@ -216,6 +221,9 @@ fn a_silent_line_counts_as_lost_until_audio_returns() {
     }
     let first = ends(&events);
     assert_eq!(first.len(), 1, "speech stayed open");
+    let (_, from, to) = first[0];
+    assert_eq!(to, 16_000);
+    assert_eq!(speech.recv().unwrap(), recording[from as usize..16_000]);
     assert_eq!(events.last().unwrap().audio, 16_000);
 
     for piece in pieces(&recording[16_000..48_000]) {
@@ -234,6 +242,41 @@ fn a_silent_line_counts_as_lost_until_audio_returns() {
     assert!(ends(&after)[0].1 >= first[0].2);
     running.signals.stop();
     running.listener.join().unwrap();
+}
+
+/// A recorder that hangs still hands over the piece it was filling when it is ended.
+#[test]
+fn closing_a_lost_microphone_does_not_bring_it_back() {
+    let open_source = |signals: &SignalsState| {
+        let signals = signals.clone();
+        let last_piece = std::iter::once_with(move || {
+            while !signals.should_stop() {
+                thread::sleep(Duration::from_millis(10));
+            }
+            pieces(&[0; 100]).remove(0)
+        });
+        Ok(Box::new(pieces(&[0; PIECE]).into_iter().chain(last_piece)) as Source)
+    };
+    let running = listen(true, open_source, |_| Ok("words".into()));
+    let turn = |switch| {
+        let (done, answer) = mpsc::channel();
+        running.sender.send(Input::Turn(switch, done)).unwrap();
+        answer.recv().unwrap().unwrap();
+    };
+    turn(Switch::Open);
+    let next = || {
+        running
+            .events
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .event
+    };
+    assert!(matches!(next(), Event::MicUp { .. }));
+    assert!(matches!(next(), Event::MicDown { .. }));
+    turn(Switch::Close);
+    running.signals.stop();
+    running.listener.join().unwrap();
+    assert_eq!(running.events.iter().count(), 0);
 }
 
 fn ask(socket: &Path, request: &str) -> (String, BufReader<UnixStream>) {
@@ -317,13 +360,42 @@ fn another_program_controls_the_microphone_and_reads_what_it_hears() {
 
     // Positions go on, and nothing from before is left.
     ask(&socket, r#"{"microphone":"open"}"#);
-    let up = running.events.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(matches!(up.event, Event::MicUp { .. }));
+    // The text of the last speech may still come first.
+    let up = loop {
+        let next = running.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        if matches!(next.event, Event::MicUp { .. }) {
+            break next;
+        }
+    };
     assert!(up.audio > closed_at);
     assert!(ask(&socket, &request).0.contains("is gone"));
 
     running.signals.stop();
     running.listener.join().unwrap();
+    std::fs::remove_file(&socket).unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+}
+
+#[test]
+fn a_reader_that_stops_reading_lets_go_of_the_recording() {
+    let folder = std::env::temp_dir().join(format!("gruve-listen-stuck-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let socket = folder.join("control.sock");
+    let recording = Arc::new(Recording::starting_at(0));
+    // More than the socket holds.
+    recording.push(&vec![0; 15 * 16_000]);
+    let held = Arc::downgrade(&recording);
+    let current: CurrentRecording = Arc::new(Mutex::new(Some(recording)));
+    control::serve(&socket, mpsc::channel().0, Arc::clone(&current)).unwrap();
+    let (_, _reader) = ask(&socket, r#"{"samples":{"from":0}}"#);
+    let closed = current.lock().unwrap().take().unwrap();
+    closed.end();
+    drop(closed);
+    let started = Instant::now();
+    while held.upgrade().is_some() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(50));
+    }
     std::fs::remove_file(&socket).unwrap();
     std::fs::remove_dir(&folder).unwrap();
 }
