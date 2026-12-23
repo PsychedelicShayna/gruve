@@ -111,7 +111,7 @@ started by: wake
 
 no yes no   | First of all, save the file. Second.
 no yes no   | I have a few changes. The title should be bigger.
-no yes no   | Do this in order. Stop the server, delete the cache.
+no yes no   | Do these three things in order. Stop the server, delete the cache.
 no yes no   | Invite Marta, Pavel, and.
 no yes no   | Two corrections. In the first line, it should say June.
 no yes no   | One, open the map. Two, search for the harbour. Three.
@@ -320,7 +320,7 @@ started by: wake
 
 no yes no   | I need some help with the garden plan.
 no yes no   | One more thing.
-no yes no   | You remember the invoice from the carpenter?
+no yes no   | Now to the invoice from the carpenter.
 no yes no   | I want to dictate a letter.
 no yes no   | All right, here comes the next one.
 no yes no   | Regarding the meeting on Friday.

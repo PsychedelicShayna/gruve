@@ -110,7 +110,7 @@ started by: wake
 
 no yes no   | First open the browser. Then go to the weather page. Then.
 no yes no   | I need three things. First, close the mail.
-no yes no   | Do the following. Open the terminal, go to the project folder.
+no yes no   | Do three things for me. Open the terminal, go to the project folder.
 no yes no   | Put these on the shopping list. Milk, eggs, and.
 no yes no   | There are two things I want you to do. One is to rename the folder.
 no yes no   | Step one, take a picture of the window. Step two.
@@ -319,7 +319,7 @@ started by: wake
 
 no yes no   | I have a question about the tax form.
 no yes no   | I'd like to write an email.
-no yes no   | You know the folder with the scans?
+no yes no   | Next, the folder with the scans.
 no yes no   | There's something else.
 no yes no   | Okay, listen carefully.
 no yes no   | About the picture from yesterday.
