@@ -46,6 +46,9 @@ class AgentTests(unittest.TestCase):
             agent.main()
         self.assertEqual(said.getvalue(), 'heard git log --oneline\nheard \\ \'\nheard stop\n')
 
+    def test_a_spoken_new_line_separates_two_commands(self):
+        self.assertEqual(agent.write_symbols('cd src slash main newline git  status'), 'cd src/main\ngit status')
+
     def test_starts_no_agent_that_nobody_chose(self):
         with self.assertRaisesRegex(RuntimeError, 'agent.toml'):
             acp.chosen_agent()
