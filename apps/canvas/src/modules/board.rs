@@ -252,6 +252,30 @@ fn settle_asked(surface: &mut Surface) {
     }
 }
 
+/// Room for a new member at the side of its group where the group stays compact and grows over nothing else.
+fn join(surface: &Surface, id: &str) -> Option<Rect> {
+    let group = surface.things.iter().find(|t| t.list("of").any(|member| member == id))?;
+    let is_member = |id: &str| group.list("of").any(|member| member == id);
+    let members = Rect::around(group.list("of").filter_map(|id| area(surface, surface.thing(id)?)))?;
+    let others: Vec<Rect> =
+        surface.things.iter().filter(|t| is_box(t) && !is_member(&t.id)).filter_map(|t| area(surface, t)).collect();
+    let size = measure(surface.thing(id)?).2;
+    let cost = |rect: &Rect| {
+        let grown = members.union(rect);
+        let r = grown.grow(GROUP_PAD);
+        let r = Rect::new(r.x, r.y - GROUP_TITLE, r.w, r.h + GROUP_TITLE);
+        let covered = others.iter().filter(|o| o.overlaps(&r)).count();
+        (covered, (grown.w / SCREEN[0]).max(grown.h / SCREEN[1]))
+    };
+    let sides = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]].map(|side| beside(members, size, side, GAP * 0.6));
+    let best = sides.into_iter().min_by(|a, b| {
+        let (a, b) = (cost(a), cost(b));
+        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+    })?;
+    // Without a free side, not covering a neighbour matters more than staying close.
+    Some(slide(best, [0.0, 1.0], &others))
+}
+
 /// Finds room for everything that has no place yet and does not wait for one it asked for.
 fn settle_new(surface: &mut Surface) {
     let links: Vec<(String, String)> = surface
@@ -286,7 +310,13 @@ fn settle_new(surface: &mut Surface) {
                 }
             })
         });
-        let Some((i, anchor, direction)) = next else { break };
+        let Some((i, anchor, direction)) = next else {
+            // Next to the other members of its group, if those already have a place.
+            let joining = waiting.iter().enumerate().find_map(|(i, id)| Some((i, join(surface, id)?)));
+            let Some((i, rect)) = joining else { break };
+            place(surface, &waiting.remove(i), rect.center());
+            continue;
+        };
         let id = waiting.remove(i);
         let size = measure(surface.thing(&id).expect("waiting things exist")).2;
         let across = if flow == Flow::Right { [0.0, 1.0] } else { [1.0, 0.0] };
@@ -331,7 +361,11 @@ fn settle_new(surface: &mut Surface) {
             }
         })
         .collect();
-    let block_of = |id: &str| blocks.iter().position(|b| b.iter().any(|(member, _)| member == id));
+    // A link to a group is a link to its block.
+    let block_of = |id: &str| {
+        let holds = |member: &str| surface.thing(id).is_some_and(|t| t.list("of").any(|m| m == member));
+        blocks.iter().position(|b| b.iter().any(|(member, _)| member == id || holds(member)))
+    };
     let edges: Vec<(usize, usize)> =
         links.iter().filter_map(|(a, b)| Some((block_of(a)?, block_of(b)?))).filter(|(a, b)| a != b).collect();
     let sizes: Vec<[f32; 2]> = frames.iter().map(|r| [r.w, r.h]).collect();
@@ -689,6 +723,27 @@ mod tests {
             board(vec![card("a"), card("b"), link("a", "b"), json!({"kind": "group", "id": "g", "of": ["a", "b"]})]);
         let stage = stage.apply(&[card("c"), link("a", "c")]).unwrap().stage;
         assert!(rect(&stage, "c").x > rect(&stage, "g").right());
+    }
+
+    #[test]
+    fn a_new_member_joins_its_group_without_taking_in_others() {
+        let stage = board(vec![card("a")]).apply(&[card("b")]).unwrap().stage;
+        let group = json!({"kind": "group", "id": "g", "of": ["a", "c"]});
+        let after = stage.apply(&[card("c"), group]).unwrap().stage;
+        assert_eq!(rect(&after, "b"), rect(&stage, "b"));
+        assert!(!rect(&after, "g").overlaps(&rect(&after, "b")));
+        assert_apart(&after);
+    }
+
+    #[test]
+    fn linked_groups_follow_the_flow() {
+        let stage = stage(json!([
+            {"op": "open", "surface": "s", "module": "board", "flow": "down"},
+            card("a"), card("b"),
+            {"kind": "group", "id": "g", "of": ["a"]}, {"kind": "group", "id": "h", "of": ["b"]},
+            link("g", "h"),
+        ]));
+        assert!(rect(&stage, "h").y > rect(&stage, "g").bottom());
     }
 
     #[test]
