@@ -1,7 +1,7 @@
 //! Plays the example streams, and small invented scenes, and checks what would be seen.
 
 use crate::player::{COLUMNS, Player, SEED, rows};
-use gruve_events::{Envelope, Event, Line, SegId, VERSION, Witness};
+use gruve_events::{Began, Envelope, Event, Line, SegId, Stage, UttId, VERSION, Witness};
 use gruve_overlay::{Frame, GREY, Glyph, VISIBLE_ROWS, frame};
 
 const STREAMS: [&str; 4] = ["one-order", "hum-and-echo", "three-rows", "waiting"];
@@ -20,48 +20,79 @@ fn text_of(frame: &Frame) -> String {
     rows(frame).join(" ").trim().to_owned()
 }
 
+/// An event whose number is its time.
 fn event(mono_ms: u64, event: Event) -> Line {
+    caused_by(None, mono_ms, event)
+}
+
+fn caused_by(cause: Option<u64>, mono_ms: u64, event: Event) -> Line {
     Line::Event(Envelope {
         v: VERSION,
         seq: mono_ms,
         mono_ms,
         audio: mono_ms * 16,
-        cause: None,
+        cause,
         event,
     })
 }
 
-/// One piece of speech during a dictation, from 1000 ms on, and then its texts.
-fn speech(ms: u64, texts: &[(u64, u32, &str, Witness)]) -> Player {
-    let seg = SegId(1);
-    let sample = 0;
-    let mut lines = vec![
-        event(1000, Event::Dictation { active: true }),
-        event(1000, Event::SpeechStart { seg, sample }),
-    ];
-
-    for passed in (100..=ms).step_by(100) {
-        let prob = 0.9;
-        lines.push(event(
-            1000 + passed,
-            Event::SpeechLevel { seg, sample, prob },
-        ));
+fn text(seg: u64, rev: u32, text: &str) -> Event {
+    Event::TextSegment {
+        seg: SegId(seg),
+        rev,
+        text: text.to_owned(),
+        last: true,
+        witness: Witness::Clear,
     }
-    let (from, to) = (0, ms * 16);
-    lines.push(event(1000 + ms, Event::SpeechEnd { seg, from, to }));
+}
 
-    for (at, rev, text, witness) in texts {
+/// A piece of speech ends when it has been quiet for this long.
+const PAUSE_MS: u64 = 500;
+
+/// Somebody speaks for `ms`, and is then quiet until the piece ends.
+fn piece(seg: u64, begins: u64, ms: u64) -> Vec<Line> {
+    let (seg, sample) = (SegId(seg), 0);
+    let ends = ms + PAUSE_MS;
+    let mut lines = vec![event(begins, Event::SpeechStart { seg, sample })];
+
+    for passed in (100..=ends).step_by(100) {
+        let prob = if passed <= ms { 0.9 } else { 0.1 };
+        let level = Event::SpeechLevel { seg, sample, prob };
+        lines.push(event(begins + passed, level));
+    }
+
+    let (from, to) = (begins * 16, (begins + ends) * 16);
+    lines.push(event(begins + ends, Event::SpeechEnd { seg, from, to }));
+    lines
+}
+
+/// Plays events in the order of their time.
+fn play(mut lines: Vec<Line>) -> Player {
+    lines.sort_by_key(|line| match line {
+        Line::Event(envelope) => envelope.mono_ms,
+        Line::Snapshot { .. } => 0,
+    });
+    Player::over(lines)
+}
+
+/// One piece of speech during a dictation, from 1000 ms on, and its texts. A text before the
+/// end of the piece is not the last one.
+fn speech(ms: u64, texts: &[(u64, u32, &str, Witness)]) -> Player {
+    let mut lines = vec![event(1000, Event::Dictation { active: true })];
+    lines.extend(piece(1, 1000, ms));
+
+    lines.extend(texts.iter().map(|(at, rev, text, witness)| {
         let text = Event::TextSegment {
-            seg,
+            seg: SegId(1),
             rev: *rev,
             text: (*text).to_owned(),
-            last: true,
+            last: *at >= 1000 + ms + PAUSE_MS,
             witness: *witness,
         };
-        lines.push(event(*at, text));
-    }
+        event(*at, text)
+    }));
 
-    Player::over(lines)
+    play(lines)
 }
 
 #[test]
@@ -119,6 +150,25 @@ fn letters_settle_from_left_to_right() {
     assert_eq!(text_of(&player.frame()), text);
 }
 
+/// The last underlined cell, if there is one. No unknown letter may stand before it.
+#[track_caller]
+fn check_underline(player: &Player) -> Option<f32> {
+    let glyphs = player.frame().glyphs;
+    let underlined = glyphs
+        .iter()
+        .filter(|glyph| glyph.underline > 0.0)
+        .map(reading_position)
+        .reduce(f32::max);
+    let unknown = glyphs
+        .iter()
+        .filter(|glyph| is_unknown(glyph))
+        .map(reading_position)
+        .fold(f32::MAX, f32::min);
+
+    assert!(underlined < Some(unknown), "at {}", player.now);
+    underlined
+}
+
 #[test]
 fn the_underline_is_never_ahead_of_the_words() {
     for name in STREAMS {
@@ -126,24 +176,33 @@ fn the_underline_is_never_ahead_of_the_words() {
         let mut was_underlined = false;
 
         while player.advance(FRAME_MS) {
-            let frame = player.frame();
-            let underlined = frame
-                .glyphs
-                .iter()
-                .filter(|glyph| glyph.underline > 0.0)
-                .map(reading_position)
-                .fold(-1.0, f32::max);
-            let unknown = frame
-                .glyphs
-                .iter()
-                .filter(|glyph| is_unknown(glyph))
-                .map(reading_position)
-                .fold(f32::MAX, f32::min);
-
-            was_underlined |= underlined >= 0.0;
-            assert!(underlined < unknown, "{name} at {}", player.now);
+            was_underlined |= check_underline(&player).is_some();
         }
         assert!(was_underlined, "{name}");
+    }
+}
+
+#[test]
+fn the_underline_waits_when_a_text_grows_during_its_reveal() {
+    let short = "the lighthouse keeper paints the stairs once a year";
+    for long in [
+        format!("{short} at least"),
+        format!("{short}."),
+        short.replace("keeper", "keepers"),
+    ] {
+        let mut player = speech(
+            4000,
+            &[
+                (5250, 1, short, Witness::Clear),
+                (5500, 2, &long, Witness::Clear),
+            ],
+        );
+        player.advance_to(5250);
+        while player.now < 7600 {
+            player.advance(FRAME_MS);
+            check_underline(&player);
+        }
+        assert_eq!(text_of(&player.frame()), long);
     }
 }
 
@@ -165,20 +224,158 @@ fn everything_stays_inside_the_panel() {
 }
 
 /// The window sleeps until this moment, so a wrong answer would freeze the picture.
+#[track_caller]
+fn check_announced_moments(mut player: Player) {
+    while player.advance(FRAME_MS) {
+        let next = player.view.next_change(player.now);
+        let later = player.now + FRAME_MS;
+        if next.is_none_or(|next| next > later) {
+            let now = player.frame();
+            assert_eq!(now, frame(&player.view, later, SEED), "at {later}");
+        }
+    }
+}
+
 #[test]
 fn nothing_changes_before_the_announced_moment() {
     for name in STREAMS {
-        let mut player = Player::open(name);
+        check_announced_moments(Player::open(name));
+    }
+}
 
-        while player.advance(FRAME_MS) {
-            let next = player.view.next_change(player.now);
-            let later = player.now + FRAME_MS;
-            if next.is_none_or(|next| next > later) {
-                let now = player.frame();
-                assert_eq!(now, frame(&player.view, later, SEED), "{name} at {later}");
-            }
+/// A question keeps the status line as it is, so that only the old letters move.
+#[test]
+fn the_letters_of_the_line_before_announce_that_they_fade() {
+    let ask =
+        r#"{"type":"desk.ask","ask":1,"worker":null,"what":"open “Letters”","serious":false}"#;
+    let ask = serde_json::from_str(ask).expect("the event is in the format of the stream");
+    let (first, second) = (UttId(1), UttId(2));
+    let began = |utt, from| Event::UttBegan {
+        utt,
+        began: Began::Key,
+        from,
+    };
+    let (seg, sample, prob) = (SegId(2), 5000 * 16, 0.1);
+    let stage = Stage::Settling;
+
+    let mut lines = vec![event(900, ask), event(950, began(first, 0))];
+    lines.extend(piece(1, 1000, 1000));
+    lines.extend([
+        event(2750, text(1, 1, "good morning")),
+        event(3000, Event::UttStage { utt: first, stage }),
+        event(5000, Event::SpeechStart { seg, sample }),
+        event(5010, began(second, sample)),
+        event(5020, Event::SpeechLevel { seg, sample, prob }),
+        event(5400, Event::RunOpen { open: false }),
+    ]);
+    check_announced_moments(play(lines));
+}
+
+#[test]
+fn only_the_wrong_letter_of_a_word_changes() {
+    let mut player = speech(
+        1000,
+        &[
+            (2750, 1, "lamb", Witness::Clear),
+            (6000, 2, "lamp", Witness::Clear),
+        ],
+    );
+    player.advance_to(5999);
+    let before = player.frame().glyphs;
+
+    while player.now < 6400 {
+        player.advance(FRAME_MS);
+        for letter in &before[..3] {
+            assert!(player.frame().glyphs.contains(letter), "at {}", player.now);
         }
     }
+    assert_eq!(text_of(&player.frame()), "lamp");
+}
+
+#[test]
+fn a_text_much_shorter_than_its_guess_is_in_view() {
+    let mut lines = vec![event(1000, Event::Dictation { active: true })];
+    lines.extend(piece(1, 1000, 18_000));
+    lines.push(event(19_750, text(1, 1, "yes please")));
+    // Somebody already speaks on when the text arrives.
+    lines.extend(piece(2, 19_600, 1000));
+    let mut player = play(lines);
+
+    player.advance_to(19_749);
+    assert!(player.view.next_change(player.now).is_some());
+    player.advance_to(20_400);
+    let first_row = rows(&player.frame()).swap_remove(0);
+    assert!(first_row.starts_with("yes please "), "{first_row:?}");
+}
+
+#[test]
+fn a_late_clean_up_does_not_take_what_was_said_since() {
+    let utt = UttId(1);
+    let began = Began::Key;
+    let stage = |stage| Event::UttStage { utt, stage };
+    let shaped = |text: &str| Event::Shaped {
+        utt,
+        text: text.to_owned(),
+    };
+
+    let mut lines = vec![event(
+        950,
+        Event::UttBegan {
+            utt,
+            began,
+            from: 0,
+        },
+    )];
+    lines.extend(piece(1, 1000, 1000));
+    lines.extend([
+        event(2750, text(1, 1, "um water the ferns")),
+        event(3000, stage(Stage::Checking)),
+        event(3500, Event::UttReopened { utt }),
+        event(3510, stage(Stage::Collecting)),
+        caused_by(Some(3000), 5400, shaped("Water the ferns.")),
+        event(5450, text(2, 1, "and the moss")),
+        event(6000, stage(Stage::Checking)),
+        caused_by(Some(3000), 6500, shaped("Water the ferns.")),
+        caused_by(Some(6000), 9000, shaped("Water the ferns and the moss.")),
+    ]);
+    lines.extend(piece(2, 3520, 1000));
+    let mut player = play(lines);
+
+    for now in [5440, 8999] {
+        player.advance_to(now);
+        let shown = text_of(&player.frame());
+        assert!(shown.starts_with("um water the ferns"), "{shown} at {now}");
+    }
+    assert!(text_of(&player.frame()).ends_with("and the moss"));
+
+    player.advance_to(9500);
+    assert_eq!(text_of(&player.frame()), "Water the ferns and the moss.");
+}
+
+#[test]
+fn a_new_subscriber_reads_everything_without_a_reveal() {
+    let sentences = [
+        "please write to the lighthouse keeper",
+        "and say that the stairs are dry",
+        "and that the lamp is clean",
+        "and that tea is at four",
+    ];
+    let segments: Vec<String> = (1..)
+        .zip(sentences)
+        .map(|(seg, text)| format!(r#"{{"seg":{seg},"rev":3,"text":"{text}"}}"#))
+        .collect();
+    let line = include_str!("../../../../core/events/tests/examples/snapshot.jsonl");
+    let mut line: serde_json::Value = serde_json::from_str(line.trim()).expect("it is valid");
+    line["snapshot"]["utterances"][0]["segments"] =
+        serde_json::from_str(&format!("[{}]", segments.join(","))).expect("they are valid");
+    let line = serde_json::from_value(line).expect("it is a snapshot");
+    let mut player = Player::over([]);
+
+    player.view.follow(&line, 60_000);
+    player.now = 60_400;
+    let frame = player.frame();
+    assert_eq!(text_of(&frame), sentences.join(" "));
+    assert!(frame.glyphs.iter().all(|glyph| glyph.underline == 0.0));
 }
 
 #[test]
@@ -186,7 +383,7 @@ fn a_correction_moves_the_words_without_a_jump() {
     let mut player = speech(
         2000,
         &[
-            (3000, 1, "Water the ferns. In the hallway", Witness::Clear),
+            (3250, 1, "Water the ferns. In the hallway", Witness::Clear),
             (6000, 2, "Water the ferns in the hallway", Witness::Clear),
         ],
     );
@@ -214,7 +411,7 @@ fn an_older_text_that_comes_late_changes_nothing() {
     let mut player = speech(
         2000,
         &[
-            (3000, 2, "seven ferns", Witness::Clear),
+            (3250, 2, "seven ferns", Witness::Clear),
             (4500, 1, "seven firs", Witness::Clear),
         ],
     );
@@ -226,17 +423,17 @@ fn an_older_text_that_comes_late_changes_nothing() {
 #[test]
 fn a_repeated_text_does_not_disturb_the_reveal() {
     let text = "Water the ferns in the hallway";
-    let mut once = speech(2000, &[(2800, 1, text, Witness::Clear)]);
+    let mut once = speech(2000, &[(3250, 1, text, Witness::Clear)]);
     let mut twice = speech(
         2000,
         &[
-            (2800, 1, text, Witness::Clear),
-            (3050, 2, text, Witness::Clear),
+            (3250, 1, text, Witness::Clear),
+            (3500, 2, text, Witness::Clear),
         ],
     );
 
-    once.advance_to(2800);
-    twice.advance_to(2800);
+    once.advance_to(3250);
+    twice.advance_to(3250);
     while once.now < 5000 {
         once.advance(FRAME_MS);
         twice.advance(FRAME_MS);
@@ -247,10 +444,10 @@ fn a_repeated_text_does_not_disturb_the_reveal() {
 #[test]
 fn a_sound_without_a_text_goes_after_a_while() {
     let mut player = speech(100, &[]);
-    player.advance_to(9099);
+    player.advance_to(9599);
     assert!(!player.frame().glyphs.is_empty());
 
-    player.advance_to(9400);
+    player.advance_to(9900);
     assert!(player.frame().glyphs.is_empty());
 }
 
@@ -258,13 +455,6 @@ fn a_sound_without_a_text_goes_after_a_while() {
 fn the_text_of_a_later_piece_ends_the_wait_for_an_earlier_one() {
     let (sample, from, to) = (0, 0, 0);
     let (cough, words) = (SegId(1), SegId(2));
-    let text = Event::TextSegment {
-        seg: words,
-        rev: 1,
-        text: "good morning".to_owned(),
-        last: true,
-        witness: Witness::Clear,
-    };
     let mut player = Player::over([
         event(1000, Event::Dictation { active: true }),
         event(1000, Event::SpeechStart { seg: cough, sample }),
@@ -285,7 +475,7 @@ fn the_text_of_a_later_piece_ends_the_wait_for_an_earlier_one() {
                 to,
             },
         ),
-        event(2600, text),
+        event(2600, text(2, 1, "good morning")),
     ]);
 
     player.advance_to(2599);
