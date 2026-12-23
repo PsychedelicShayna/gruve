@@ -9,6 +9,7 @@ mod frame;
 mod line;
 mod matching;
 mod motion;
+mod picture;
 mod status;
 mod unknown;
 mod view;
