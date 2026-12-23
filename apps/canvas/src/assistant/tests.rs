@@ -58,7 +58,7 @@ fn start() -> (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>) {
 }
 
 fn say(text: &str) -> Utterance {
-    Utterance { text: text.into(), pointed: vec![] }
+    Utterance { text: text.into(), pointed: vec![], view: None }
 }
 
 /// Skips to the next message of this type.
@@ -124,10 +124,10 @@ async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
     hub.gesture("s", "a", modules::Gesture::Move([300.0, 0.0]), false).unwrap();
     let pointed =
         vec![Pointed { surface: "s".into(), id: "a".into() }, Pointed { surface: "s".into(), id: "gone".into() }];
-    assistant.say(Utterance { text: "make this one red".into(), pointed });
+    assistant.say(Utterance { text: "make this one red".into(), pointed, view: None });
     assert_eq!(
         actor.receive().await["message"],
-        "[canvas]\nThe person moved #1 `a` on `s` to [300,0].\nThe person sees `s`.\nThe person points at #1 `a` on `s`.\n[/canvas]\n\
+        "[canvas]\nThe person moved #1 `a` on `s` to [300,0].\nThe person sees `s`.\nThe person points at #1 `a` on `s`.\nThe person points at something that is gone.\n[/canvas]\n\
          The person says: make this one red"
     );
 }
@@ -242,7 +242,30 @@ async fn words_mean_what_was_in_view_when_they_were_said() {
     }
     let left = |surface: &str| hub.stage().surface(surface).unwrap().things.len();
     assert_eq!((left("a"), left("b")), (0, 1));
-    assert_eq!(hub.view(), ["b"]);
+    assert_eq!(hub.view()[0].surface, "b");
+}
+
+#[tokio::test]
+async fn the_viewport_knows_best_what_was_in_view() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    let open = |surface| json!({"op": "open", "surface": surface, "module": "board"});
+    hub.edit(&[open("a"), json!({"kind": "note", "id": "n", "text": "a"})]).unwrap();
+    let view = Some(hub.view());
+    // Something else comes into view while the words are on their way.
+    hub.edit(&[open("b")]).unwrap();
+    assistant.say(Utterance { view: view.clone(), ..say("remove number one") });
+    assert!(actor.receive().await["message"].as_str().unwrap().contains("The person sees `a`."));
+    // Now it is even another surface of the same name.
+    hub.edit(&[json!({"op": "close", "surface": "a"}), open("a"), json!({"kind": "note", "id": "n", "text": "x"})])
+        .unwrap();
+    let pointed = vec![Pointed { surface: "a".into(), id: "n".into() }];
+    assistant.say(Utterance { pointed, view, ..say("remove this") });
+    let message = actor.receive().await["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains("What is called `a` now is another one.\nThe person points at something that is gone."),
+        "{message}"
+    );
 }
 
 #[tokio::test]

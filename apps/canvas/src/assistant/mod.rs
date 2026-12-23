@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 use crate::hub::{Hub, Written};
 use crate::modules;
+use crate::stage::Seen;
 use draft::Draft;
 use instant::Action;
 pub use neopi::Launch;
@@ -24,6 +25,9 @@ pub struct Utterance {
     pub text: String,
     #[serde(default)]
     pub pointed: Vec<Pointed>,
+    /// The surfaces they had in view. Only the viewport they used knows this for sure; without one it is what is in view
+    /// when the words arrive.
+    pub view: Option<Vec<Seen>>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -35,7 +39,7 @@ pub struct Pointed {
 #[derive(Debug)]
 enum Ask {
     /// What was said, and the surfaces in view at that moment.
-    Say(Utterance, Vec<String>),
+    Say(Utterance, Vec<Seen>),
     Stop,
 }
 
@@ -57,15 +61,16 @@ impl Assistant {
         Self { hub, asks }
     }
 
-    pub fn say(&self, utterance: Utterance) {
+    pub fn say(&self, mut utterance: Utterance) {
         if utterance.text.trim().is_empty() {
             return;
         }
         // At once, because the conversation may still be waiting for the assistant to start.
         let taken = instant::find(&utterance.text) != Some(Action::Stop);
         self.hub.tell(json!({"type": "heard", "text": utterance.text.trim(), "taken": taken}));
+        let view = utterance.view.take().unwrap_or_else(|| self.hub.view());
         // The receiver only goes away with the process.
-        let _ = self.asks.send(Ask::Say(utterance, self.hub.view()));
+        let _ = self.asks.send(Ask::Say(utterance, view));
     }
 
     pub fn stop(&self) {
@@ -94,7 +99,7 @@ pub fn at_once(hub: &Hub, text: &str) -> bool {
 }
 
 /// Gives words back to the viewport that nobody could take, so that they need not be said again.
-pub fn give_back(hub: &Hub, Utterance { text, pointed }: &Utterance) {
+pub fn give_back(hub: &Hub, Utterance { text, pointed, .. }: &Utterance) {
     hub.tell(json!({"type": "unsaid", "text": text.trim(), "pointed": pointed}));
 }
 
@@ -215,7 +220,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hub.tell(json!({"type": "problem", "text": problem}));
     }
 
-    async fn say(&mut self, utterance: Utterance, view: Vec<String>) {
+    async fn say(&mut self, utterance: Utterance, view: Vec<Seen>) {
         let text = utterance.text.trim();
         if instant::find(text) == Some(Action::Stop) {
             return self.stop().await;
@@ -233,15 +238,17 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     }
 
     /// What happened on the canvas since the assistant last knew, and what the person has in view and points at.
-    fn context(&self, view: &[String], pointed: &[Pointed]) -> String {
+    fn context(&self, view: &[Seen], pointed: &[Pointed]) -> String {
         let mut news = self.hub.news(view);
         let stage = self.hub.picture();
         for Pointed { surface, id } in pointed {
-            if let Some(surface) = stage.surface(surface)
-                && let Some(thing) = surface.thing(id)
-            {
-                news.push(format!("The person points at #{} `{id}` on `{}`.", thing.n, surface.id));
-            }
+            // A surface that took over the id can have a thing of the same id, too.
+            let replaced = view.iter().any(|seen| seen.surface == *surface && !stage.has(seen));
+            let thing = stage.surface(surface).filter(|_| !replaced).and_then(|s| s.thing(id));
+            news.push(match thing {
+                Some(thing) => format!("The person points at #{} `{id}` on `{surface}`.", thing.n),
+                None => "The person points at something that is gone.".into(),
+            });
         }
         if news.is_empty() { String::new() } else { format!("[canvas]\n{}\n[/canvas]\n", news.join("\n")) }
     }
@@ -463,7 +470,7 @@ const CHARACTER: &str = r##"You are the voice of GRUVE Canvas. You talk with one
 - Use colour to mean something, such as one colour for each kind of thing.
 - Everything there belongs to the person. Remove or rewrite their things only when asked. They can undo any step.
 
-A message may begin with a [canvas] block. The canvas wrote it, not the person: it says what they changed, which surface they see and what they point at. Their words are about that surface. "This" and "here" mean what they point at.
+A message may begin with a [canvas] block. The canvas wrote it, not the person: it says what they changed, which surface they see and what they point at. Their words are about that surface. "This" and "here" mean what they point at. If what they mean is gone, say so and change nothing in its place.
 "##;
 
 #[cfg(test)]

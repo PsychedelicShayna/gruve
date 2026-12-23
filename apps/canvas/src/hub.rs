@@ -10,7 +10,7 @@ use tokio::sync::broadcast;
 
 use crate::modules::Gesture;
 use crate::news;
-use crate::stage::{Applied, Stage};
+use crate::stage::{Applied, Seen, Stage};
 
 /// Undo steps kept. A step is a small document, so this is about memory only in extreme cases.
 const HISTORY: usize = 200;
@@ -34,7 +34,7 @@ struct State {
     draft: Option<(Vec<Written>, Stage)>,
     /// The stage as the assistant knows it, or `None` if it knows nothing yet.
     known: Option<Stage>,
-    /// Counts the calls the assistant has begun to write.
+    /// Counts the calls the assistant has begun to write, and the batches of everyone else.
     calls: u64,
     /// The last call begun before the person turned to another surface. Up to that one, calls leave the view alone.
     turned: u64,
@@ -64,9 +64,9 @@ impl State {
     /// What a viewport needs to draw everything.
     fn message(&self) -> Arc<str> {
         let stage = self.draft.as_ref().map_or(&self.stage, |(_, stage)| stage);
-        let shown = stage
-            .in_view()
-            .map(|s| json!({"id": s.id, "module": s.module, "title": s.title, "scene": s.module().paint(s)}));
+        let shown = stage.in_view().map(
+            |s| json!({"id": s.id, "born": s.born, "module": s.module, "title": s.title, "scene": s.module().paint(s)}),
+        );
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
         json!({
             "type": "stage",
@@ -103,6 +103,7 @@ impl State {
     /// another surface since the assistant began to write them.
     fn imagine(&self, stage: &Stage, call: u64, edits: &[Value]) -> Result<Applied, String> {
         let mut applied = stage.apply(edits)?;
+        applied.stage.register(call);
         if call <= self.turned {
             let still_there = |id: &&String| applied.stage.surface(id).is_some();
             let shown: Vec<_> = stage.shown.iter().filter(still_there).cloned().collect();
@@ -126,7 +127,7 @@ impl Hub {
     /// Opens the canvas saved in `file`, or an empty one. Without a file nothing is saved.
     pub fn open(file: Option<PathBuf>) -> anyhow::Result<Self> {
         let lock = file.as_deref().map(lock).transpose()?;
-        let stage = match &file {
+        let mut stage = match &file {
             Some(path) if path.exists() => {
                 let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
                 // Starting empty would overwrite the file with the next change, so a damaged one stops here instead.
@@ -135,7 +136,8 @@ impl Hub {
             }
             _ => Stage::default(),
         };
-        let state = Mutex::new(State { stage, mood: "away", ..State::default() });
+        stage.register(1);
+        let state = Mutex::new(State { stage, calls: 1, mood: "away", ..State::default() });
         Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock })
     }
 
@@ -170,8 +172,8 @@ impl Hub {
     }
 
     /// The surfaces the person sees.
-    pub fn view(&self) -> Vec<String> {
-        self.picture().shown
+    pub fn view(&self) -> Vec<Seen> {
+        self.picture().in_view().map(|s| Seen { surface: s.id.clone(), born: s.born }).collect()
     }
 
     /// The canvas in words for the assistant.
@@ -201,10 +203,10 @@ impl Hub {
 
     /// Everything the assistant should hear about since it last did. After that it counts as known. `view` is what the
     /// person had in view when they spoke, which is what their words are about.
-    pub fn news(&self, view: &[String]) -> Vec<String> {
+    pub fn news(&self, view: &[Seen]) -> Vec<String> {
         let state = &mut *self.state();
         let mut now = state.stage.clone();
-        now.shown = view.iter().filter(|id| now.surface(id).is_some()).cloned().collect();
+        now.shown = view.iter().filter(|seen| now.has(seen)).map(|seen| seen.surface.clone()).collect();
         let known = state.known.replace(now.clone());
         let mut news = news::since(known.as_ref(), &now);
         let hidden = |id: &String| !now.shown.contains(id);
@@ -216,15 +218,26 @@ impl Hub {
             state.untold.retain(hidden);
         }
         let drafted = state.draft.as_ref().map(|(_, draft)| draft);
-        for id in view.iter().filter(|id| hidden(id)) {
-            news.push(if drafted.is_some_and(|draft| draft.surface(id).is_some()) {
-                format!("You are still painting `{id}`.")
+        let mut sees = Vec::new();
+        for seen in view {
+            let id = &seen.surface;
+            if now.has(seen) {
+                sees.push(id.as_str());
+            } else if drafted.is_some_and(|draft| draft.has(seen)) {
+                news.push(format!("You are still painting `{id}`."));
+                sees.push(id);
+            } else if now.surface(id).is_some() || drafted.is_some_and(|draft| draft.surface(id).is_some()) {
+                news.push(format!(
+                    "The person said this about a surface `{id}` that is gone. What is called `{id}` now is another one."
+                ));
             } else {
-                format!("`{id}` is gone since the person said this.")
-            });
+                news.push(format!("The person said this about a surface `{id}` that is gone."));
+            }
         }
-        if !view.is_empty() {
-            news.push(format!("The person sees `{}`.", view.join("`, `")));
+        if !sees.is_empty() {
+            news.push(format!("The person sees `{}`.", sees.join("`, `")));
+        } else if view.is_empty() && !now.surfaces.is_empty() {
+            news.push("The person sees an empty canvas.".into());
         }
         news
     }
@@ -270,7 +283,9 @@ impl Hub {
     /// Applies a batch from anyone else.
     pub fn edit(&self, edits: &[Value]) -> Result<String, String> {
         let mut state = self.state();
-        let applied = state.stage.apply(edits)?;
+        let mut applied = state.stage.apply(edits)?;
+        state.calls += 1;
+        applied.stage.register(state.calls);
         Ok(self.apply(&mut state, applied))
     }
 
@@ -424,6 +439,10 @@ mod tests {
         hub
     }
 
+    fn view(hub: &Hub) -> Vec<String> {
+        hub.view().into_iter().map(|seen| seen.surface).collect()
+    }
+
     fn news(hub: &Hub) -> Vec<String> {
         hub.news(&hub.view())
     }
@@ -562,18 +581,18 @@ mod tests {
         let hub = hub();
         let call = hub.begin();
         hub.draft(vec![written(call, &[open("t")])]);
-        assert_eq!(hub.view(), ["t"]);
+        assert_eq!(view(&hub), ["t"]);
         hub.show(&["s".into()]).unwrap();
-        assert_eq!(hub.view(), ["s"]);
+        assert_eq!(view(&hub), ["s"]);
         hub.draft(vec![written(call, &[open("t"), note("t", "b")])]);
-        assert_eq!(hub.view(), ["s"]);
+        assert_eq!(view(&hub), ["s"]);
         // They can also come back to it, although it is only a draft.
         hub.show(&["t".into()]).unwrap();
-        assert_eq!(hub.view(), ["t"]);
+        assert_eq!(view(&hub), ["t"]);
         hub.show(&["s".into()]).unwrap();
         let report = hub.paint(&written(call, &[open("t"), note("t", "b")]), vec![]).unwrap();
         assert!(report.ends_with("The person has turned to `s` and stays there."), "{report}");
-        assert_eq!(hub.view(), ["s"]);
+        assert_eq!(view(&hub), ["s"]);
         assert_eq!(hub.stage().surface("t").unwrap().things.len(), 1);
     }
 
@@ -590,11 +609,11 @@ mod tests {
             hub.show(&["s".into()]).unwrap();
             let second = written(hub.begin(), &[open(&format!("v{n}"))]);
             hub.draft(vec![first.clone(), second.clone()]);
-            assert_eq!(hub.view(), [format!("v{n}")]);
+            assert_eq!(view(&hub), [format!("v{n}")]);
             assert_eq!(hub.paint(&first, vec![second.clone()]).is_err(), broken);
             assert_eq!(hub.stage().shown, ["s"]);
             hub.paint(&second, vec![]).unwrap();
-            assert_eq!(hub.view(), [format!("v{n}")]);
+            assert_eq!(view(&hub), [format!("v{n}")]);
         }
     }
 
@@ -611,8 +630,38 @@ mod tests {
         hub.edit(&[json!({"op": "close", "surface": "t"})]).unwrap();
         assert_eq!(
             hub.news(&view),
-            ["The person closed surface `t`.", "`t` is gone since the person said this.", "The person sees `t`."]
+            ["The person closed surface `t`.", "The person said this about a surface `t` that is gone."]
         );
+        hub.draft(vec![written(hub.begin(), &[json!({"op": "close", "surface": "s"})])]);
+        assert_eq!(news(&hub), ["The person sees an empty canvas."]);
+    }
+
+    #[test]
+    fn words_about_a_surface_are_not_about_another_of_the_same_name() {
+        let gone = "The person said this about a surface `s` that is gone. What is called `s` now is another one.";
+        let anew = [json!({"op": "close", "surface": "s"}), open("s"), note("s", "b")];
+        // The assistant replaces it, and that turns out to be wrong or is taken back.
+        let hub = hub();
+        news(&hub);
+        let before = hub.view();
+        let call = hub.begin();
+        hub.draft(vec![written(call, &anew)]);
+        let during = hub.view();
+        assert_eq!(news(&hub), ["You are still painting `s`.", "The person sees `s`."]);
+        assert_eq!(hub.news(&before), ["The person sees `s`."]);
+        hub.draft(vec![]);
+        assert_eq!(hub.news(&during), [gone]);
+        // This time it works. What was seen of the draft is what there is now.
+        hub.draft(vec![written(call, &anew)]);
+        hub.paint(&written(call, &anew), vec![]).unwrap();
+        assert_eq!(hub.news(&during), ["The person sees `s`."]);
+        assert_eq!(hub.news(&before), [gone]);
+        // Undo brings the first one back.
+        assert!(hub.step(true));
+        let told = hub.news(&during);
+        assert!(told[0] == "The person closed surface `s`." && told[1].starts_with("New to you."), "{told:?}");
+        assert_eq!(told[2..], [gone]);
+        assert_eq!(hub.news(&before), ["The person sees `s`."]);
     }
 
     #[test]
@@ -659,7 +708,8 @@ mod tests {
         assert!(Hub::open(Some(path.clone())).is_err(), "only one canvas at a time");
         let stage = hub.stage();
         drop(hub);
-        assert_eq!(Hub::open(Some(path.clone())).unwrap().stage(), stage);
+        let kept = |stage: &Stage| serde_json::to_string(stage).unwrap();
+        assert_eq!(kept(&Hub::open(Some(path.clone())).unwrap().stage()), kept(&stage));
         std::fs::write(&path, "{").unwrap();
         assert!(Hub::open(Some(path.clone())).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");

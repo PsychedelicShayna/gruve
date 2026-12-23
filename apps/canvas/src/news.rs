@@ -14,12 +14,12 @@ pub fn since(known: Option<&Stage>, now: &Stage) -> Vec<String> {
     };
     let mut news = Vec::new();
     for surface in &known.surfaces {
-        if now.surface(&surface.id).is_none() {
+        if now.surface(&surface.id).is_none_or(|s| s.born != surface.born) {
             news.push(format!("The person closed surface `{}`.", surface.id));
         }
     }
     for surface in &now.surfaces {
-        match known.surface(&surface.id) {
+        match known.surface(&surface.id).filter(|old| old.born == surface.born) {
             None => news.push(format!("New to you. {}", surface.describe())),
             Some(old) => news.extend(changes(old, surface)),
         }
@@ -65,8 +65,8 @@ pub fn learn(known: &Stage, before: &Stage, after: &Stage) -> Stage {
         if previous == Some(surface) {
             continue;
         }
-        let target = learned.surfaces.iter_mut().find(|s| s.id == surface.id);
-        let (Some(target), Some(previous)) = (target, previous) else {
+        let target = learned.surfaces.iter_mut().find(|s| s.id == surface.id && s.born == surface.born);
+        let (Some(target), Some(previous)) = (target, previous.filter(|p| p.born == surface.born)) else {
             learned.surfaces.retain(|s| s.id != surface.id);
             learned.surfaces.push(surface.clone());
             continue;

@@ -48,6 +48,9 @@ impl Thing {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Surface {
     pub id: String,
+    /// Tells it from other surfaces that had or will have the same id. 0 until `Stage::register`.
+    #[serde(skip)]
+    pub born: u64,
     pub module: String,
     pub title: String,
     pub options: Map<String, Value>,
@@ -183,6 +186,13 @@ pub struct Stage {
     pub shown: Vec<String>,
 }
 
+/// A surface that a person saw. Its id alone does not tell which one it was, because another can take over the id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Seen {
+    pub surface: String,
+    pub born: u64,
+}
+
 /// The result of a batch of edits.
 #[derive(Debug)]
 pub struct Applied {
@@ -210,6 +220,16 @@ impl Stage {
 
     pub fn surface(&self, id: &str) -> Option<&Surface> {
         self.surfaces.iter().find(|s| s.id == id)
+    }
+
+    /// Whether a surface that was seen is still there, and not only its id.
+    pub fn has(&self, seen: &Seen) -> bool {
+        self.surface(&seen.surface).is_some_and(|s| s.born == seen.born)
+    }
+
+    /// Gives the surfaces that are new an identity. `born` must not have been used for others of the same id.
+    pub fn register(&mut self, born: u64) {
+        self.surfaces.iter_mut().filter(|s| s.born == 0).for_each(|s| s.born = born);
     }
 
     /// The surfaces a person sees.
@@ -363,6 +383,7 @@ impl Stage {
                 let title = title.clone().unwrap_or_default();
                 self.surfaces.push(Surface {
                     id: id.clone(),
+                    born: 0,
                     module,
                     title,
                     options: Map::new(),
