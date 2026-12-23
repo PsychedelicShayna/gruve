@@ -7,6 +7,7 @@ use gruve_events::{Envelope, Event, Line, Snapshot, VERSION};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::Status;
 use crate::agent::Report;
 use crate::clock::Clock;
 
@@ -22,6 +23,9 @@ pub enum Input {
         start: oneshot::Sender<Start>,
     },
     Agent(Report),
+    Status {
+        status: oneshot::Sender<Status>,
+    },
     End,
 }
 
@@ -84,6 +88,12 @@ impl Handle {
             missed: Vec::new(),
             live: broadcast::Sender::new(1).subscribe(),
         })
+    }
+
+    pub async fn ask_status(&self) -> Option<Status> {
+        let (status, its_status) = oneshot::channel();
+        self.send(Input::Status { status })?;
+        its_status.await.ok()
     }
 
     /// Follows the conversation. `after` is the last number that the subscriber has seen.

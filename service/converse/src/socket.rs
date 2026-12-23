@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `{"subscribe":true,"after":null}` | a snapshot, and then every event |
 //! | `{"event":{"type":"typed","text":"…"}}` | `{"v":1,"seq":41}`, the number of that event |
+//! | `{"status":true}` | `{"v":1,"status":{…}}`, for the commands `status` and `kept` |
 //! | `{"end":true}` | nothing. The connection closes when the conversation has ended |
 //!
 //! A client can only send what a person does. Everything else is for GRUVE's own parts to say.
@@ -30,6 +31,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(30);
 enum Request {
     Subscribe(Subscribe),
     Tell { event: Event },
+    Status { status: bool },
     End { end: bool },
 }
 
@@ -84,11 +86,18 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
             Ok(Request::Tell { .. }) => {
                 "only typed, user and kept.chosen can be sent here".to_owned()
             }
+            Ok(Request::Status { status: true }) => {
+                let Some(status) = handle.ask_status().await else {
+                    return Ok(());
+                };
+                write_line(&mut output, &json!({"v": VERSION, "status": status})).await?;
+                continue;
+            }
             Ok(Request::End { end: true }) => {
                 handle.end().await;
                 return Ok(());
             }
-            Ok(Request::Subscribe(_) | Request::End { .. }) => {
+            Ok(Request::Subscribe(_) | Request::Status { .. } | Request::End { .. }) => {
                 "leave it out instead of sending false".to_owned()
             }
             Err(why) => format!("not a request: {why}"),
@@ -132,7 +141,8 @@ mod tests {
         let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run"));
         let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
         let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-        let (conversation, handle) = Conversation::new(journal.unwrap(), launcher, speaker);
+        let (conversation, handle) =
+            Conversation::new(journal.unwrap(), launcher, speaker, Vec::new());
         tokio::spawn(conversation.run());
 
         let (mut client, server) = UnixStream::pair().unwrap();
