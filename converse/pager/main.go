@@ -75,7 +75,7 @@ type Server struct {
 	windowPID     int
 	agent         *acp.Client
 	session       string
-	dead          bool
+	ended         *bool // Whether this agent has. Each has its own, so one that ends late says nothing about the next.
 	events        []Event
 	queue         []string
 	running       bool
@@ -511,11 +511,12 @@ func (s *Server) finish(stop string) {
 
 func (s *Server) ensureAgent() error {
 	s.mu.Lock()
-	ok := s.agent != nil && !s.dead
+	ok := s.agent != nil && !*s.ended
 	s.mu.Unlock()
 	if ok {
 		return nil
 	}
+	ended := new(bool)
 	cl, err := acp.Spawn(s.agentArgv, s.agentCwd, os.Stderr, acp.Handlers{
 		OnUpdate: func(u acp.Update) {
 			if ev, keep := s.toEvent(u); keep {
@@ -528,9 +529,12 @@ func (s *Server) ensureAgent() error {
 		},
 		OnExit: func(error) {
 			s.mu.Lock()
-			s.dead = true
+			*ended = true
+			current := s.agent != nil && s.ended == ended
 			s.mu.Unlock()
-			s.addEvent(Event{Type: "status", Text: "agent exited"})
+			if current {
+				s.addEvent(Event{Type: "status", Text: "agent exited"})
+			}
 		},
 	})
 	if err != nil {
@@ -548,7 +552,7 @@ func (s *Server) ensureAgent() error {
 	s.mu.Lock()
 	s.agent = cl
 	s.session = session
-	s.dead = false
+	s.ended = ended
 	if model := cl.CurrentModel(); model != "" {
 		s.stats.Model = model
 	}
@@ -665,7 +669,6 @@ func (s *Server) clearContext() {
 	agent := s.agent
 	s.agent = nil
 	s.session = ""
-	s.dead = false
 	s.queue = nil
 	s.events = nil
 	s.stats = Stats{}

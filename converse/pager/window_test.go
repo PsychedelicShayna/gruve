@@ -49,6 +49,28 @@ func TestTheScreenGetsTheNewestSnapshot(t *testing.T) {
 	}
 }
 
+func TestAnAgentThatEndsLateSaysNothingAboutTheNext(t *testing.T) {
+	folder := t.TempDir()
+	started := filepath.Join(folder, "started")
+	// It leaves a program behind that holds its output, so its end is only noticed after a while.
+	script := `echo >> "$0"; sleep 4 & read -r _; echo '{"id":1,"result":{}}'; read -r _; echo '{"id":2,"result":{"sessionId":"s"}}'; cat > /dev/null`
+	s := &Server{agentArgv: []string{"sh", "-c", script, started}, agentCwd: folder, subs: map[int]chan Snapshot{}}
+	defer s.shutdown()
+	for range 2 {
+		s.clearContext()
+		if err := s.ensureAgent(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(3 * time.Second)
+	if err := s.ensureAgent(); err != nil {
+		t.Fatal(err)
+	}
+	if lines, _ := os.ReadFile(started); len(lines) != 2 {
+		t.Fatalf("started %d agents, want 2", len(lines))
+	}
+}
+
 func TestPunctuationAloneGoesToTheOtherRoute(t *testing.T) {
 	folder := t.TempDir()
 	handled := make(chan string, 1)

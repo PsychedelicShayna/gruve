@@ -176,9 +176,11 @@ func Spawn(argv []string, cwd string, stderr io.Writer, h Handlers) (*Client, er
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
+		wait := drainTime // Without its output we can no longer follow it, but it may be about to end by itself.
 		if c.read(stdout) != nil {
-			cmd.Process.Kill() // We can no longer follow it.
+			wait = 0
 		}
+		time.AfterFunc(wait, func() { cmd.Process.Kill() })
 		c.failPending(&RPCError{Code: -1, Message: "agent closed its output"})
 	}()
 	go func() {

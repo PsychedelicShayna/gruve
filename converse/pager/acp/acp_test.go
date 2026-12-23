@@ -81,3 +81,8 @@ func TestAProgramTheAgentLeftBehindDoesNotHoldItsEnd(t *testing.T) {
 		t.Error("the exit status was lost")
 	}
 }
+
+func TestAnAgentThatClosesItsOutputIsEnded(t *testing.T) {
+	_, ended := spawn(t, "exec 1>&-; exec sleep 20")
+	within(t, 10*time.Second, "ending it", func() error { return <-ended })
+}
