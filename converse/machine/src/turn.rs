@@ -1,0 +1,451 @@
+//! The assistant: whether its program runs, and how its turn begins and ends.
+//!
+//! A turn is only over for GRUVE when the person learned where things stand. If the assistant
+//! forgets that, it is reminded once.
+
+use gruve_events::{
+    CallId, Cue, Effect, News, Problem, PromptId, Report, State, Timer, UttId, Words,
+};
+
+use crate::Machine;
+use crate::notices::{TRY_AGAIN, describe};
+use crate::prompts::Prompted;
+use crate::restart::Fresh;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum AgentState {
+    #[default]
+    Down,
+    Starting,
+    Idle,
+    /// It has a prompt, and its turn has not begun.
+    Asked,
+    Running,
+}
+
+/// What is known about a turn that shows no sign of life. A stalled provider leaves the program
+/// able to answer, so an answer alone does not mean that the turn goes on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Silence {
+    #[default]
+    NotNoticed,
+    Asked,
+    Answered,
+}
+
+/// The newest order that the assistant has. Steps, sounds and spoken words are measured
+/// against it, also in later turns about its workers.
+#[derive(Debug)]
+pub(crate) struct CurrentOrder {
+    pub(crate) utt: UttId,
+    pub(crate) words: Words,
+    pub(crate) accepted_ms: u64,
+    /// Any report has come since.
+    pub(crate) is_acknowledged: bool,
+    /// `say.received` has been played for it.
+    pub(crate) is_receipt_played: bool,
+    pub(crate) is_spoken: bool,
+    /// The assistant was told once that a sound is not enough.
+    pub(crate) is_reminded_to_speak: bool,
+    /// Reports that were already heard for it in this turn.
+    pub(crate) heard: Vec<State>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Turn {
+    pub(crate) agent: AgentState,
+    pub(crate) fresh: Fresh,
+    /// Opening a fresh conversation has failed once.
+    pub(crate) fresh_failed: bool,
+    pub(crate) prompts: Vec<Prompted>,
+    pub(crate) order: Option<CurrentOrder>,
+
+    /// News the assistant is woken for.
+    pub(crate) unsent_news: Vec<News>,
+    /// There is something in it that has not been tried yet.
+    pub(crate) news_is_due: bool,
+    pub(crate) news_failed_seq: u64,
+    /// News that travels with the next order and wakes nobody.
+    pub(crate) quiet_news: Vec<News>,
+
+    /// Calls of this turn that have been handled.
+    calls: Vec<CallId>,
+    /// The `report` call whose receipt was played before the call itself arrived.
+    pub(crate) receipt_call: Option<CallId>,
+    /// The soft sound for a waiting provider was played in this turn.
+    is_retry_heard: bool,
+    silence: Silence,
+    /// The event for which the assistant's program was last asked whether it lives.
+    probed_seq: Option<u64>,
+}
+
+impl Turn {
+    pub(crate) fn is_awaiting_a_prompt(&self) -> bool {
+        self.prompts.iter().any(Prompted::is_awaited)
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        matches!(self.agent, AgentState::Asked | AgentState::Running)
+    }
+
+    /// When sending news failed last, if that news is still unsent.
+    pub(crate) fn find_failed_news(&self) -> Option<u64> {
+        let has_failed = !self.unsent_news.is_empty() && !self.news_is_due;
+        has_failed.then_some(self.news_failed_seq)
+    }
+
+    /// Whether the newest order came with a prompt that this turn works on.
+    pub(crate) fn began_with_current_order(&self) -> bool {
+        self.order.as_ref().is_some_and(|order| {
+            self.prompts
+                .iter()
+                .any(|prompted| prompted.order == Some(order.utt))
+        })
+    }
+
+    pub(crate) fn note_answered(&mut self) {
+        for prompted in self.prompts.iter_mut().filter(|prompted| prompted.accepted) {
+            prompted.is_answered = true;
+        }
+    }
+}
+
+impl Machine {
+    pub(crate) fn answer(&mut self, call: &CallId, text: impl Into<String>, error: bool) {
+        self.act(Effect::AnswerTool {
+            call: call.clone(),
+            text: text.into(),
+            error,
+        });
+    }
+
+    // Starting the assistant
+
+    pub(crate) fn wake_agent(&mut self) {
+        self.row("T1");
+        self.turn.agent = AgentState::Starting;
+        self.act(Effect::StartAgent);
+        self.start_timer(Timer::Start, self.limits.start);
+        self.run.active_ms = self.now_ms;
+        self.start_ticking();
+        self.notify("Waking the assistant up.");
+    }
+
+    pub(crate) fn agent_is_up(&mut self) {
+        if !matches!(self.turn.agent, AgentState::Down | AgentState::Starting) {
+            return;
+        }
+
+        self.row("T2");
+        self.clear_timer(Timer::Start);
+        self.turn.agent = AgentState::Idle;
+        self.note_activity();
+        if self.turn.fresh == Fresh::Wanted {
+            self.open_fresh_conversation();
+        }
+    }
+
+    /// Nothing that waits for the assistant can go. It is kept, not retried by itself.
+    pub(crate) fn give_up_waiting(&mut self, problem: Problem) {
+        self.keep_waiting_orders(problem);
+        self.turn.news_is_due = false;
+        self.turn.news_failed_seq = self.seq;
+
+        let text = format!("{} Nothing was sent.", describe(problem));
+        self.complain(Cue::ErrorEngine, problem, text, Some(TRY_AGAIN));
+    }
+
+    pub(crate) fn agent_did_not_start(&mut self, problem: Problem) {
+        self.row("T3");
+        self.clear_timer(Timer::Start);
+        self.turn.agent = AgentState::Down;
+        self.give_up_waiting(problem);
+    }
+
+    // The turn
+
+    pub(crate) fn turn_started(&mut self) {
+        let can_begin = matches!(self.turn.agent, AgentState::Idle | AgentState::Asked);
+        if can_begin && !self.turn.prompts.is_empty() {
+            self.begin_turn();
+        }
+    }
+
+    fn begin_turn(&mut self) {
+        self.row("T5");
+        self.turn.agent = AgentState::Running;
+        self.turn.calls.clear();
+        self.turn.receipt_call = None;
+        self.turn.is_retry_heard = false;
+        self.turn.silence = Silence::NotNoticed;
+        if let Some(order) = &mut self.turn.order {
+            order.heard.clear();
+        }
+
+        let mut begun = Vec::new();
+        for prompted in &mut self.turn.prompts {
+            prompted.is_taken_in = true;
+            begun.push(prompted.prompt);
+        }
+        for prompt in begun {
+            self.clear_timer(Timer::First(prompt));
+        }
+
+        self.start_timer(Timer::Silent, self.limits.silent);
+        self.run.active_ms = self.now_ms;
+        self.start_ticking();
+    }
+
+    /// Whether a tool call belongs to a turn that still counts. Each is handled once.
+    pub(crate) fn admit_call(&mut self, call: &CallId) -> bool {
+        self.turn_started();
+        if self.turn.agent != AgentState::Running {
+            self.answer(call, "This turn was stopped. End your turn.", true);
+            return false;
+        }
+        if self.turn.calls.contains(call) {
+            return false;
+        }
+
+        self.turn.calls.push(call.clone());
+        self.note_act();
+        true
+    }
+
+    /// The assistant did something, so it has read everything it was sent.
+    fn note_act(&mut self) {
+        self.note_activity();
+        for prompted in &mut self.turn.prompts {
+            prompted.is_taken_in |= prompted.accepted;
+        }
+    }
+
+    pub(crate) fn probe_agent(&mut self) {
+        self.turn.probed_seq = Some(self.seq);
+        self.act(Effect::ProbeAgent);
+    }
+
+    pub(crate) fn agent_is_alive(&mut self) {
+        if self.turn.agent != AgentState::Running {
+            return;
+        }
+
+        let only_answers = self.cause.is_some() && self.cause == self.turn.probed_seq;
+        if !only_answers {
+            self.row("T7");
+            self.turn.silence = Silence::NotNoticed;
+            self.note_activity();
+            self.start_timer(Timer::Silent, self.limits.silent);
+        } else if self.turn.silence == Silence::Asked {
+            self.turn.silence = Silence::Answered;
+            self.start_timer(Timer::Silent, self.limits.silent);
+        }
+    }
+
+    /// `report` was seen in the stream. Its receipt is played at once, because the call itself
+    /// can take a moment longer.
+    pub(crate) fn report_seen(&mut self, call: &CallId, report: &Report) {
+        self.turn_started();
+        let is_new = self.turn.agent == AgentState::Running && !self.turn.calls.contains(call);
+        if report.state != State::Received || !is_new {
+            return;
+        }
+
+        self.row("T8");
+        self.note_act();
+        self.play_receipt();
+        self.turn.receipt_call = Some(call.clone());
+    }
+
+    /// Once per order, however often the assistant repeats it.
+    pub(crate) fn play_receipt(&mut self) {
+        let Some(order) = &mut self.turn.order else {
+            return;
+        };
+
+        order.is_acknowledged = true;
+        if !order.is_receipt_played {
+            order.is_receipt_played = true;
+            self.play(Cue::Say(State::Received));
+        }
+    }
+
+    pub(crate) fn agent_retries(&mut self, delay_ms: u64, out_of_usage: bool) {
+        if self.turn.agent != AgentState::Running {
+            return;
+        }
+
+        if out_of_usage || u128::from(delay_ms) > self.limits.long_retry.as_millis() {
+            self.row("T14");
+            self.act(Effect::AbortRetry);
+        } else if !self.turn.is_retry_heard {
+            self.row("T15");
+            self.turn.is_retry_heard = true;
+            self.play(Cue::Working);
+        }
+    }
+
+    pub(crate) fn turn_did_not_start(&mut self) {
+        self.row("T6");
+        self.give_up_turn();
+    }
+
+    pub(crate) fn turn_went_silent(&mut self) {
+        self.row("T20");
+        match self.turn.silence {
+            Silence::NotNoticed => {
+                self.turn.silence = Silence::Asked;
+                self.probe_agent();
+                self.start_timer(Timer::Silent, self.limits.probe);
+            }
+            Silence::Asked => self.agent_is_down(Problem::Agent),
+            Silence::Answered => self.give_up_turn(),
+        }
+    }
+
+    fn give_up_turn(&mut self) {
+        let accepted = self.end_turn(|prompted| prompted.accepted);
+        self.act(Effect::StopAgent);
+        let is_kept = self.fail_prompts(accepted, Problem::Timeout);
+        self.complain_not_sent(Problem::Timeout, is_kept);
+    }
+
+    /// Leaves the turn, and returns the prompts that end with it.
+    pub(crate) fn end_turn(&mut self, ends: impl Fn(&Prompted) -> bool) -> Vec<Prompted> {
+        self.clear_timer(Timer::Silent);
+        self.turn.agent = AgentState::Idle;
+        let prompts = std::mem::take(&mut self.turn.prompts);
+        let (ended, later): (Vec<_>, Vec<_>) = prompts.into_iter().partition(|item| ends(item));
+        self.turn.prompts = later;
+
+        for prompted in &ended {
+            self.clear_timer(Timer::First(prompted.prompt));
+        }
+        ended
+    }
+
+    pub(crate) fn prompt_done(&mut self, prompt: PromptId, error: Option<Problem>, aborted: bool) {
+        let Some(prompted) = self.find_prompt(prompt) else {
+            return;
+        };
+        if !prompted.accepted || prompted.is_done {
+            return;
+        }
+        let order = prompted.order;
+
+        if let Some(problem) = error.filter(|_| !aborted) {
+            let failed = self.take_prompt(prompt).into_iter().collect();
+            let is_kept = self.fail_prompts(failed, problem);
+            self.complain_not_sent(problem, is_kept);
+        } else if aborted {
+            self.clear_timer(Timer::First(prompt));
+            self.take_prompt(prompt);
+            if let Some(utt) = order {
+                self.row("U27");
+                self.finish(utt);
+            }
+        } else {
+            prompted.is_done = true;
+            prompted.is_taken_in = true;
+            if let Some(utt) = order {
+                self.row("U25");
+                self.finish(utt);
+            }
+        }
+
+        // Without a turn that ends later, this was the end.
+        if self.turn.agent == AgentState::Asked {
+            self.conclude_turn("");
+        }
+    }
+
+    pub(crate) fn turn_ended(&mut self, text: &str, error: Option<Problem>) {
+        if self.turn.agent != AgentState::Running {
+            return;
+        }
+
+        match error {
+            None => self.conclude_turn(text),
+            Some(problem) => {
+                let taken_in = self.end_turn(|prompted| prompted.accepted && prompted.is_taken_in);
+                // If nothing is left, the prompt has already failed audibly.
+                if !taken_in.is_empty() {
+                    let is_kept = self.fail_prompts(taken_in, problem);
+                    self.complain_not_sent(problem, is_kept);
+                }
+                self.await_the_next_turn();
+            }
+        }
+    }
+
+    /// Whether the person knows where things stand, or will learn it without another prompt.
+    fn is_settled(&self, taken_in: &[Prompted]) -> bool {
+        taken_in.last().is_none_or(|newest| newest.is_answered)
+            || self.is_speaking()
+            || self.is_a_worker_running()
+            || !self.asks.open.is_empty()
+    }
+
+    fn conclude_turn(&mut self, text: &str) {
+        let taken_in = self.end_turn(|prompted| prompted.accepted && prompted.is_taken_in);
+        let is_settled = self.is_settled(&taken_in);
+        let was_reminded = taken_in.last().is_some_and(Prompted::is_reminder);
+
+        for prompted in &taken_in {
+            if let (Some(utt), false) = (prompted.order, prompted.is_done) {
+                self.row("U25");
+                self.finish(utt);
+            }
+        }
+
+        if is_settled {
+            self.row("T16");
+            if !self.is_speaking() {
+                self.resume_media();
+            }
+        } else if !was_reminded {
+            self.row("T17");
+            self.tell(News::Unreported);
+        } else {
+            self.row("T18");
+            self.hold(Some(Report {
+                state: State::NeedsInput,
+                note: text.trim().to_owned(),
+            }));
+            self.play(Cue::Attention);
+            self.notify("The assistant stopped without saying where things stand.");
+        }
+
+        self.await_the_next_turn();
+    }
+
+    /// A prompt that came too late for the last turn begins another one.
+    fn await_the_next_turn(&mut self) {
+        let next = self
+            .turn
+            .prompts
+            .iter()
+            .find(|prompted| prompted.accepted && !prompted.is_done)
+            .map(|prompted| prompted.prompt);
+        if let Some(prompt) = next {
+            self.await_turn_of(prompt);
+        }
+    }
+
+    pub(crate) fn agent_is_down(&mut self, problem: Problem) {
+        match self.turn.agent {
+            AgentState::Down => return,
+            AgentState::Starting => return self.agent_did_not_start(problem),
+            _ if self.turn.fresh == Fresh::Opening => return self.fresh_conversation_failed(),
+            _ => {}
+        }
+
+        self.row("T21");
+        let lost = self.end_turn(|_| true);
+        self.turn.agent = AgentState::Down;
+        self.fail_prompts(lost, problem);
+
+        let text = format!("{} It starts again with the next order.", describe(problem));
+        self.complain(Cue::ErrorEngine, problem, text, None);
+    }
+}

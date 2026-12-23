@@ -1,0 +1,368 @@
+//! What the person asked for, from the first word to a resting place.
+//!
+//! Every utterance reaches exactly one resting place: done, kept, parked, dropped or empty. So
+//! far they are typed, so they begin complete and only wait for the judge and the assistant.
+
+use gruve_events::{
+    AskId, Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, Rest, Stage, State, Timer,
+    UttId, Words,
+};
+
+use crate::Machine;
+use crate::phrases::{Meaning, understand};
+
+#[derive(Debug)]
+pub(crate) struct Utterance {
+    pub(crate) utt: UttId,
+    pub(crate) began: Began,
+    pub(crate) stage: Stage,
+    pub(crate) raw: String,
+    pub(crate) cleaned: Option<String>,
+    pub(crate) words: Words,
+    /// The question to the judge that is still open.
+    question: Option<AskId>,
+    /// Checked, and only waiting for its turn to be sent.
+    is_ready: bool,
+    /// A tool other than `report` has run for it.
+    pub(crate) has_worked: bool,
+    /// An earlier attempt may have run.
+    pub(crate) resend: bool,
+}
+
+/// An order that was not carried out. It waits for "try again".
+#[derive(Debug)]
+pub(crate) struct Kept {
+    pub(crate) utterance: Utterance,
+    pub(crate) why: KeptWhy,
+    since_seq: u64,
+    /// The assistant knows that it did not arrive, or must not hear of it.
+    pub(crate) is_mentioned: bool,
+}
+
+impl Kept {
+    /// Whether the assistant has certainly not received it.
+    pub(crate) fn did_not_arrive(&self) -> bool {
+        !matches!(self.why, KeptWhy::MaybeSent | KeptWhy::MayHaveRun(_))
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Utterances {
+    /// Those that do not rest yet, in the order in which they are sent.
+    pub(crate) open: Vec<Utterance>,
+    pub(crate) kept: Vec<Kept>,
+}
+
+impl Utterances {
+    pub(crate) fn any_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
+    pub(crate) fn any_unsent(&self) -> bool {
+        self.open.iter().any(|open| open.stage != Stage::Sent)
+    }
+
+    pub(crate) fn find_open(&mut self, utt: UttId) -> Option<&mut Utterance> {
+        self.open.iter_mut().find(|open| open.utt == utt)
+    }
+
+    pub(crate) fn take_open(&mut self, utt: UttId) -> Option<Utterance> {
+        let place = self.open.iter().position(|open| open.utt == utt)?;
+        Some(self.open.remove(place))
+    }
+
+    /// The order whose acceptance is still possible although it was given up.
+    pub(crate) fn take_maybe_sent(&mut self, utt: UttId) -> Option<Utterance> {
+        let place = self
+            .kept
+            .iter()
+            .position(|kept| kept.utterance.utt == utt && kept.why == KeptWhy::MaybeSent)?;
+        Some(self.kept.remove(place).utterance)
+    }
+
+    /// The order that is being sent. There is at most one.
+    pub(crate) fn find_sending(&self) -> Option<&Utterance> {
+        self.open.iter().find(|open| open.stage == Stage::Sending)
+    }
+}
+
+impl Machine {
+    pub(crate) fn enter_stage(&mut self, utt: UttId, stage: Stage) {
+        if let Some(utterance) = self.utterances.find_open(utt) {
+            utterance.stage = stage;
+            self.emit(Event::UttStage { utt, stage });
+        }
+    }
+
+    /// Ends the wait for the judge, if there still is one.
+    fn stop_checking(&mut self, utt: UttId) {
+        let question = self
+            .utterances
+            .find_open(utt)
+            .and_then(|utterance| utterance.question.take());
+        if let Some(ask) = question {
+            self.act(Effect::CancelJudge { ask });
+        }
+        self.clear_timer(Timer::Check(utt));
+    }
+
+    fn take_to_rest(&mut self, utt: UttId, rest: Rest) -> Option<Utterance> {
+        self.stop_checking(utt);
+        let utterance = self.utterances.take_open(utt)?;
+        self.emit(Event::UttRest { utt, rest });
+        Some(utterance)
+    }
+
+    pub(crate) fn finish(&mut self, utt: UttId) {
+        self.take_to_rest(utt, Rest::Done);
+    }
+
+    pub(crate) fn keep(&mut self, utt: UttId, why: KeptWhy) {
+        if let Some(utterance) = self.take_to_rest(utt, Rest::Kept(why)) {
+            self.utterances.kept.push(Kept {
+                utterance,
+                why,
+                since_seq: self.seq,
+                is_mentioned: false,
+            });
+        }
+    }
+
+    /// The person stopped everything. What the assistant has is over, the rest never begins.
+    pub(crate) fn abandon_orders(&mut self) {
+        let open: Vec<_> = self
+            .utterances
+            .open
+            .iter()
+            .map(|open| (open.utt, open.stage))
+            .collect();
+        for (utt, stage) in open {
+            let rest = match stage {
+                Stage::Sent => Rest::Done,
+                _ => Rest::Dropped,
+            };
+            self.take_to_rest(utt, rest);
+        }
+    }
+
+    /// Typed text needs no cleaning, and it is always meant for the assistant. Only whether it
+    /// asks for spoken words is open.
+    fn check_typed(&mut self, utt: UttId, text: &str) {
+        let ask = self.numbers.next_ask();
+
+        self.utterances.open.push(Utterance {
+            utt,
+            began: Began::Typed,
+            stage: Stage::Checking,
+            raw: text.to_owned(),
+            cleaned: None,
+            words: Words::Undecided,
+            question: Some(ask),
+            is_ready: false,
+            has_worked: false,
+            resend: false,
+        });
+
+        self.enter_stage(utt, Stage::Checking);
+        self.act(Effect::AskJudge {
+            ask,
+            utt,
+            text: text.to_owned(),
+            silence_ms: 0,
+        });
+        self.start_timer(Timer::Check(utt), self.limits.check);
+    }
+
+    /// "Yes" and "no" are commands only while a question about the desktop is open.
+    fn is_command_now(&self, command: Command) -> bool {
+        let answers_an_ask = matches!(command, Command::Approve | Command::Refuse);
+        !answers_an_ask || !self.asks.open.is_empty()
+    }
+
+    pub(crate) fn typed(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+
+        self.row("U31");
+        let utt = self.numbers.next_utterance();
+        self.emit(Event::UttBegan {
+            utt,
+            began: Began::Typed,
+            from: self.sample,
+        });
+
+        match understand(text) {
+            Meaning::Command(command) if self.is_command_now(command) => {
+                let ending = Ending::Command(command);
+                self.emit(Event::UttEnded { utt, ending });
+                self.emit(Event::UttRest {
+                    utt,
+                    rest: Rest::Done,
+                });
+                self.obey(command);
+            }
+            Meaning::FreshThen(first_order) => {
+                self.start_fresh_conversation();
+                self.check_typed(utt, first_order);
+            }
+            _ => self.check_typed(utt, text.trim()),
+        }
+    }
+
+    pub(crate) fn judge_answered(&mut self, ask: AskId, needs_speech: Option<f32>) {
+        let words = match needs_speech {
+            Some(sure) if sure >= self.limits.words_required => Words::Required,
+            Some(sure) if sure <= self.limits.words_not_needed => Words::NotNeeded,
+            _ => Words::Undecided,
+        };
+
+        let asked_about = self
+            .utterances
+            .open
+            .iter_mut()
+            .find(|open| open.question == Some(ask));
+        if let Some(utterance) = asked_about {
+            utterance.words = words;
+            utterance.question = None;
+            utterance.is_ready = true;
+            let utt = utterance.utt;
+            self.clear_timer(Timer::Check(utt));
+        }
+    }
+
+    /// No answer is an answer too: the order goes on, and the assistant decides. Typed text was
+    /// never going to be cleaned, so there is no sound for missing clean-up.
+    pub(crate) fn checking_took_too_long(&mut self, utt: UttId) {
+        self.row("U21");
+        self.stop_checking(utt);
+        if let Some(utterance) = self.utterances.find_open(utt) {
+            utterance.is_ready = true;
+        }
+    }
+
+    /// Lets the next order go once the one before it is sent or rests, and then sends
+    /// whatever waits for the assistant.
+    pub(crate) fn send_what_is_ready(&mut self) {
+        let next = self
+            .utterances
+            .open
+            .iter()
+            .find(|open| open.stage != Stage::Sent);
+        if let Some(next) = next
+            && next.stage == Stage::Checking
+            && next.is_ready
+        {
+            let utt = next.utt;
+            self.row("U20");
+            self.enter_stage(utt, Stage::Sending);
+        }
+
+        self.deliver();
+    }
+
+    pub(crate) fn order_accepted(&mut self, utt: UttId) {
+        if let Some(utterance) = self.utterances.take_maybe_sent(utt) {
+            self.row("U24b");
+            self.utterances.open.push(utterance);
+        } else {
+            self.row("U22");
+        }
+
+        self.enter_stage(utt, Stage::Sent);
+        self.play(Cue::Sent);
+        self.last_bad = None;
+        self.held_is_answered = true;
+        self.open_run();
+    }
+
+    /// Its prompt failed. Whether it may have run decides how it is sent again.
+    pub(crate) fn keep_failed(&mut self, utt: UttId, row: &'static str, problem: Problem) {
+        let Some(utterance) = self.utterances.find_open(utt) else {
+            return;
+        };
+        let why = match utterance.has_worked {
+            true => KeptWhy::MayHaveRun(problem),
+            false => KeptWhy::NotSent(problem),
+        };
+
+        self.row(row);
+        self.keep(utt, why);
+    }
+
+    /// The assistant cannot be reached, so nothing that waits for it can go.
+    pub(crate) fn keep_waiting_orders(&mut self, problem: Problem) {
+        let waiting: Vec<_> = self
+            .utterances
+            .open
+            .iter()
+            .filter(|open| open.stage != Stage::Sent && open.is_ready)
+            .map(|open| open.utt)
+            .collect();
+        for utt in waiting {
+            self.keep(utt, KeptWhy::NotSent(problem));
+        }
+    }
+
+    fn send_again(&mut self, place: usize) {
+        self.row("U28");
+        let Kept { utterance, why, .. } = self.utterances.kept.remove(place);
+        self.forget_prompt_of(utterance.utt);
+
+        let may_have_run = matches!(why, KeptWhy::MaybeSent | KeptWhy::MayHaveRun(_));
+        self.utterances.open.push(Utterance {
+            stage: Stage::Checking,
+            is_ready: true,
+            has_worked: false,
+            resend: utterance.resend || may_have_run,
+            ..utterance
+        });
+    }
+
+    /// The person picked one kept order from the list.
+    pub(crate) fn choose_kept(&mut self, utt: UttId, send: bool) {
+        let place = self
+            .utterances
+            .kept
+            .iter()
+            .position(|kept| kept.utterance.utt == utt);
+        let Some(place) = place else {
+            self.notify("That order is no longer kept.");
+            return;
+        };
+
+        if send {
+            self.send_again(place);
+            return;
+        }
+        self.row("U30");
+        self.utterances.kept.remove(place);
+        self.forget_prompt_of(utt);
+        self.emit(Event::UttRest {
+            utt,
+            rest: Rest::Dropped,
+        });
+        self.act(Effect::DropAudio { utt });
+        self.play(Cue::Say(State::Cancelled));
+    }
+
+    /// Sends the newest thing that did not get through: an order, or news.
+    pub(crate) fn try_again(&mut self) {
+        let newest = self
+            .utterances
+            .kept
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, kept)| kept.since_seq)
+            .map(|(place, kept)| (kept.since_seq, place));
+        let news_failed_seq = self.turn.find_failed_news();
+
+        match (newest, news_failed_seq) {
+            (Some((kept_seq, place)), news_seq) if news_seq.is_none_or(|seq| seq <= kept_seq) => {
+                self.send_again(place)
+            }
+            (_, Some(_)) => self.send_news_again(),
+            _ => self.play(Cue::Say(State::No)),
+        }
+    }
+}

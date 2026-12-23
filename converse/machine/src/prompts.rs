@@ -1,0 +1,312 @@
+//! What is sent to the assistant, and what becomes of it when it does not arrive.
+//!
+//! Nothing that was sent is lost: an order that fails is kept, and news leads the next prompt.
+
+use gruve_events::{
+    Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId, Words,
+};
+
+use crate::Machine;
+use crate::notices::{TRY_AGAIN, describe};
+use crate::restart::Fresh;
+use crate::turn::{AgentState, CurrentOrder};
+
+/// A prompt whose turn is not over yet.
+#[derive(Debug)]
+pub(crate) struct Prompted {
+    pub(crate) prompt: PromptId,
+    pub(crate) order: Option<UttId>,
+    /// Kept until the assistant has it for certain.
+    pub(crate) news: Vec<News>,
+    /// Earlier orders that this prompt mentions as missing.
+    pub(crate) missing: Vec<UttId>,
+    pub(crate) accepted: bool,
+    /// The assistant was slow to accept it, and got more time.
+    pub(crate) is_late: bool,
+    /// Nobody waits for it any more, but a late acceptance still counts.
+    pub(crate) is_given_up: bool,
+    /// The running turn has read it. A prompt that arrives in the middle of a turn may also be
+    /// left for the next one.
+    pub(crate) is_taken_in: bool,
+    /// The person has learned where things stand since.
+    pub(crate) is_answered: bool,
+    pub(crate) is_done: bool,
+}
+
+impl Prompted {
+    pub(crate) fn is_reminder(&self) -> bool {
+        self.order.is_none() && self.news.contains(&News::Unreported)
+    }
+
+    pub(crate) fn is_awaited(&self) -> bool {
+        !self.is_given_up && !self.is_done
+    }
+}
+
+impl Machine {
+    /// Says why it did not go on. Whether any of it was carried out is often unknown, so only
+    /// what is certain is said.
+    pub(crate) fn complain_not_sent(&mut self, problem: Problem, is_kept: bool) {
+        let what_happened = describe(problem);
+        let (text, hint) = match is_kept {
+            true => (format!("{what_happened} It is kept."), Some(TRY_AGAIN)),
+            false => (what_happened.to_owned(), None),
+        };
+        self.complain(Cue::ErrorSend, problem, text, hint);
+    }
+
+    pub(crate) fn tell(&mut self, news: News) {
+        self.turn.unsent_news.push(news);
+        self.turn.news_is_due = true;
+    }
+
+    pub(crate) fn send_news_again(&mut self) {
+        self.row("T22");
+        self.turn.news_is_due = true;
+    }
+
+    fn gather_facts(&mut self, utt: UttId, news: Vec<News>) -> Option<OrderFacts> {
+        let missing = self
+            .utterances
+            .kept
+            .iter()
+            .filter(|kept| kept.did_not_arrive() && !kept.is_mentioned)
+            .map(|kept| kept.utterance.utt)
+            .collect();
+        let workers = self
+            .workers
+            .iter()
+            .filter(|worker| worker.is_running())
+            .map(|worker| worker.id)
+            .collect();
+        let held = self.held.clone();
+        let utterance = self.utterances.find_open(utt)?;
+
+        Some(OrderFacts {
+            utt,
+            began: utterance.began,
+            words: utterance.words,
+            cleaned: utterance.cleaned.clone(),
+            raw: utterance.raw.clone(),
+            held,
+            workers,
+            closed_unanswered: false,
+            speech_stopped: None,
+            missing,
+            resend: utterance.resend,
+            news,
+        })
+    }
+
+    fn send_prompt(&mut self, order: Option<UttId>) {
+        let mut news = std::mem::take(&mut self.turn.quiet_news);
+        news.append(&mut self.turn.unsent_news);
+        self.turn.news_is_due = false;
+
+        let mut missing = Vec::new();
+        let facts = order.and_then(|utt| self.gather_facts(utt, news.clone()));
+        let body = match facts {
+            Some(facts) => {
+                missing = facts.missing.clone();
+                Prompting::Order(facts)
+            }
+            None => Prompting::News(news.clone()),
+        };
+
+        let prompt = self.numbers.next_prompt();
+        self.turn.prompts.push(Prompted {
+            prompt,
+            order,
+            news,
+            missing,
+            accepted: false,
+            is_late: false,
+            is_given_up: false,
+            is_taken_in: false,
+            is_answered: false,
+            is_done: false,
+        });
+        self.act(Effect::Prompt { prompt, body });
+        self.start_timer(Timer::Accept(prompt), self.limits.accept);
+    }
+
+    /// Sends the next order, or news if there is no order, once the assistant can take it.
+    pub(crate) fn deliver(&mut self) {
+        let order = self
+            .utterances
+            .find_sending()
+            .map(|sending| sending.utt)
+            .filter(|utt| {
+                !self
+                    .turn
+                    .prompts
+                    .iter()
+                    .any(|prompted| prompted.order == Some(*utt))
+            });
+        if order.is_none() && !self.turn.news_is_due {
+            return;
+        }
+
+        match self.turn.agent {
+            AgentState::Down => self.wake_agent(),
+            AgentState::Starting => {}
+            _ if self.turn.fresh != Fresh::NotWanted => {}
+            _ => self.send_prompt(order),
+        }
+    }
+
+    pub(crate) fn find_prompt(&mut self, prompt: PromptId) -> Option<&mut Prompted> {
+        self.turn
+            .prompts
+            .iter_mut()
+            .find(|prompted| prompted.prompt == prompt)
+    }
+
+    pub(crate) fn take_prompt(&mut self, prompt: PromptId) -> Option<Prompted> {
+        let place = self
+            .turn
+            .prompts
+            .iter()
+            .position(|prompted| prompted.prompt == prompt)?;
+        Some(self.turn.prompts.remove(place))
+    }
+
+    /// The order goes out again under a new prompt, so answers to the old one are stale.
+    pub(crate) fn forget_prompt_of(&mut self, utt: UttId) {
+        self.turn
+            .prompts
+            .retain(|prompted| prompted.order != Some(utt));
+    }
+
+    pub(crate) fn prompt_accepted(&mut self, prompt: PromptId) {
+        let Some(prompted) = self.find_prompt(prompt) else {
+            return;
+        };
+        if prompted.accepted {
+            return;
+        }
+        prompted.accepted = true;
+        prompted.is_given_up = false;
+        let order = prompted.order;
+        let missing = std::mem::take(&mut prompted.missing);
+
+        self.clear_timer(Timer::Accept(prompt));
+        self.note_activity();
+        match order {
+            Some(utt) => {
+                self.order_accepted(utt);
+                self.make_current(utt);
+            }
+            None => self.open_run(),
+        }
+        for kept in &mut self.utterances.kept {
+            kept.is_mentioned |= missing.contains(&kept.utterance.utt);
+        }
+
+        if self.turn.agent == AgentState::Idle {
+            self.row("T4");
+            self.await_turn_of(prompt);
+        }
+    }
+
+    fn make_current(&mut self, utt: UttId) {
+        let words = self
+            .utterances
+            .find_open(utt)
+            .map_or(Words::Undecided, |utterance| utterance.words);
+        self.turn.order = Some(CurrentOrder {
+            utt,
+            words,
+            accepted_ms: self.now_ms,
+            is_acknowledged: false,
+            is_receipt_played: false,
+            is_spoken: false,
+            is_reminded_to_speak: false,
+            heard: Vec::new(),
+        });
+    }
+
+    pub(crate) fn await_turn_of(&mut self, prompt: PromptId) {
+        self.turn.agent = AgentState::Asked;
+        self.start_timer(Timer::First(prompt), self.limits.first);
+    }
+
+    pub(crate) fn prompt_refused(&mut self, prompt: PromptId, problem: Problem) {
+        let is_waiting = |prompted: &&mut Prompted| !prompted.accepted && !prompted.is_given_up;
+        if self.find_prompt(prompt).filter(is_waiting).is_none() {
+            return;
+        }
+
+        self.clear_timer(Timer::Accept(prompt));
+        if let Some(refused) = self.take_prompt(prompt) {
+            self.put_back(refused, "U23", problem);
+            self.complain_not_sent(problem, true);
+        }
+    }
+
+    pub(crate) fn prompt_was_not_accepted_in_time(&mut self, prompt: PromptId) {
+        let Some(prompted) = self.find_prompt(prompt) else {
+            return;
+        };
+
+        if !prompted.is_late {
+            prompted.is_late = true;
+            self.row("U24");
+            self.play(Cue::Working);
+            self.probe_agent();
+            self.start_timer(Timer::Accept(prompt), self.limits.accept_again);
+            return;
+        }
+
+        match prompted.order {
+            // The prompt stays, because the assistant may still accept it.
+            Some(utt) => {
+                prompted.is_given_up = true;
+                let news = std::mem::take(&mut prompted.news);
+                self.turn.quiet_news.splice(0..0, news);
+                self.row("U24a");
+                self.keep(utt, KeptWhy::MaybeSent);
+            }
+            None => {
+                if let Some(late) = self.take_prompt(prompt) {
+                    self.put_back(late, "T22", Problem::Timeout);
+                }
+            }
+        }
+        self.complain_not_sent(Problem::Timeout, true);
+    }
+
+    /// Puts what a failed prompt carried back to where it can be sent again.
+    pub(crate) fn put_back(&mut self, failed: Prompted, order_row: &'static str, problem: Problem) {
+        self.clear_timer(Timer::Accept(failed.prompt));
+        self.clear_timer(Timer::First(failed.prompt));
+
+        let news = failed
+            .news
+            .into_iter()
+            .filter(|news| *news != News::Unreported);
+        match failed.order {
+            Some(utt) => {
+                if !failed.accepted {
+                    self.turn.quiet_news.splice(0..0, news);
+                }
+                self.keep_failed(utt, order_row, problem);
+            }
+            None => {
+                self.row("T22");
+                self.turn.unsent_news.splice(0..0, news);
+                self.turn.news_failed_seq = self.seq;
+            }
+        }
+    }
+
+    /// Whether anything is kept because of it. What is already done cannot fail any more.
+    pub(crate) fn fail_prompts(&mut self, mut failed: Vec<Prompted>, problem: Problem) -> bool {
+        failed.retain(|prompted| !prompted.is_done);
+        let is_anything_kept = !failed.is_empty();
+        for prompted in failed {
+            self.put_back(prompted, "U26", problem);
+        }
+        is_anything_kept
+    }
+}

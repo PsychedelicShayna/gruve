@@ -1,0 +1,356 @@
+//! The machine: what all its parts share, and the way each event takes to the right part.
+
+use std::time::Duration;
+
+use gruve_events::{
+    AskId, CallId, Clock, Command, Cue, Effect, Envelope, Event, KeptOrder, OpenAsk, OpenUtterance,
+    Problem, PromptId, Report, RunningWorker, Snapshot, SpeechId, Timer, Tool, UttId, WorkerId,
+};
+
+use crate::asks::Asks;
+use crate::limits::Limits;
+use crate::mouth::Mouth;
+use crate::run::Run;
+use crate::timers::Timers;
+use crate::turn::Turn;
+use crate::utterance::Utterances;
+use crate::workers::Worker;
+
+/// The numbers given out last. A number is never given out twice.
+#[derive(Debug, Default)]
+pub(crate) struct Numbers {
+    utterance: u64,
+    ask: u64,
+    prompt: u64,
+    worker: u32,
+    speech: u32,
+}
+
+impl Numbers {
+    pub(crate) fn next_utterance(&mut self) -> UttId {
+        self.utterance += 1;
+        UttId(self.utterance)
+    }
+
+    pub(crate) fn next_ask(&mut self) -> AskId {
+        self.ask += 1;
+        AskId(self.ask)
+    }
+
+    pub(crate) fn next_prompt(&mut self) -> PromptId {
+        self.prompt += 1;
+        PromptId(self.prompt)
+    }
+
+    pub(crate) fn next_worker(&mut self) -> WorkerId {
+        self.worker += 1;
+        WorkerId(self.worker)
+    }
+
+    pub(crate) fn next_speech(&mut self) -> SpeechId {
+        self.speech += 1;
+        SpeechId(self.speech)
+    }
+}
+
+#[derive(Debug)]
+pub struct Machine {
+    pub(crate) limits: Limits,
+    pub(crate) numbers: Numbers,
+    pub(crate) timers: Timers,
+
+    /// Place and time of the event that is being handled.
+    pub(crate) seq: u64,
+    pub(crate) now_ms: u64,
+    pub(crate) sample: u64,
+    /// The event that it answers, if it answers one.
+    pub(crate) cause: Option<u64>,
+
+    pub(crate) utterances: Utterances,
+    pub(crate) turn: Turn,
+    pub(crate) mouth: Mouth,
+    pub(crate) run: Run,
+    pub(crate) workers: Vec<Worker>,
+    pub(crate) asks: Asks,
+    /// The last report that waits for the person.
+    pub(crate) held: Option<Report>,
+    /// An order has been sent since, so the next answer may let go of what is held.
+    pub(crate) held_is_answered: bool,
+    /// Why the last bad sound was played, if it came from GRUVE and not from the assistant.
+    pub(crate) last_bad: Option<Problem>,
+
+    effects: Vec<Effect>,
+    rows: Vec<&'static str>,
+}
+
+impl Machine {
+    pub fn new(limits: Limits) -> Machine {
+        Machine {
+            limits,
+            numbers: Numbers::default(),
+            timers: Timers::default(),
+            seq: 0,
+            now_ms: 0,
+            sample: 0,
+            cause: None,
+            utterances: Utterances::default(),
+            turn: Turn::default(),
+            mouth: Mouth::default(),
+            run: Run::default(),
+            workers: Vec::new(),
+            asks: Asks::default(),
+            held: None,
+            held_is_answered: false,
+            last_bad: None,
+            effects: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    /// The table rows that the last step carried out. A trace names them, so it cannot claim
+    /// to cover a row that it never reaches.
+    pub fn rows(&self) -> &[&'static str] {
+        &self.rows
+    }
+
+    pub(crate) fn row(&mut self, name: &'static str) {
+        self.rows.push(name);
+    }
+
+    pub(crate) fn act(&mut self, effect: Effect) {
+        self.effects.push(effect);
+    }
+
+    pub(crate) fn emit(&mut self, event: Event) {
+        self.act(Effect::Emit(event));
+    }
+
+    pub(crate) fn play(&mut self, cue: Cue) {
+        self.run.played_ms = self.now_ms;
+        self.act(Effect::Cue { cue, trim_db: 0 });
+    }
+
+    pub(crate) fn notify(&mut self, text: impl Into<String>) {
+        self.emit(Event::Notice {
+            text: text.into(),
+            hint: None,
+            problem: None,
+        });
+    }
+
+    /// Plays an error sound, and says in plain words what happened.
+    pub(crate) fn complain(
+        &mut self,
+        cue: Cue,
+        problem: Problem,
+        text: String,
+        hint: Option<&str>,
+    ) {
+        self.last_bad = Some(problem);
+        self.play(cue);
+        self.emit(Event::Notice {
+            text,
+            hint: hint.map(str::to_owned),
+            problem: Some(problem),
+        });
+    }
+
+    pub(crate) fn start_timer(&mut self, timer: Timer, after: Duration) {
+        let generation = self.timers.start(timer);
+        self.act(Effect::Set {
+            timer,
+            generation,
+            clock: Clock::Mono,
+            after,
+        });
+    }
+
+    pub(crate) fn clear_timer(&mut self, timer: Timer) {
+        if self.timers.stop(timer) {
+            self.act(Effect::Clear { timer });
+        }
+    }
+
+    pub(crate) fn has_passed(&self, limit: Duration, since_ms: u64) -> bool {
+        u128::from(self.now_ms.saturating_sub(since_ms)) > limit.as_millis()
+    }
+
+    pub(crate) fn hold(&mut self, report: Option<Report>) {
+        self.held_is_answered = false;
+        if self.held != report {
+            self.held = report.clone();
+            self.emit(Event::Held { report });
+        }
+    }
+
+    /// Carries out a command. Those that belong to the ear and to earlier speech come later.
+    pub(crate) fn obey(&mut self, command: Command) {
+        match command {
+            Command::Stop => self.stop_everything(),
+            Command::TryAgain => self.try_again(),
+            Command::Fresh => {
+                self.start_fresh_conversation();
+                self.confirm_fresh_conversation();
+            }
+            Command::Approve => self.answer_newest_ask(true),
+            Command::Refuse => self.answer_newest_ask(false),
+            _ => {}
+        }
+    }
+
+    fn timer_fired(&mut self, timer: Timer, generation: u32) {
+        if !self.timers.take_fired(timer, generation) {
+            return;
+        }
+
+        match timer {
+            Timer::Check(utt) => self.checking_took_too_long(utt),
+            Timer::Accept(prompt) => self.prompt_was_not_accepted_in_time(prompt),
+            Timer::First(_) => self.turn_did_not_start(),
+            Timer::Start => self.agent_did_not_start(Problem::Timeout),
+            Timer::Silent => self.turn_went_silent(),
+            Timer::Tick => self.tick(),
+            Timer::NewSession => self.fresh_conversation_failed(),
+            Timer::FirstAudio(speech) | Timer::VoiceStall(speech) => {
+                self.voice_failed(speech, Problem::Timeout)
+            }
+            _ => {}
+        }
+    }
+
+    fn tool_called(&mut self, call: &CallId, tool: &Tool) {
+        if !self.admit_call(call) {
+            return;
+        }
+
+        match tool {
+            Tool::Report(report) => self.report(call, report),
+            Tool::Speak {
+                text,
+                worker,
+                purpose,
+            } => self.speak(call, text, *worker, *purpose),
+            Tool::Delegate { .. } => self.delegate(call, tool),
+            Tool::Invalid { why, .. } => {
+                self.row("T13");
+                self.answer(call, why, true);
+            }
+        }
+    }
+
+    fn take(&mut self, event: &Event) {
+        match event {
+            Event::Typed { text } => self.typed(text),
+            Event::User { command } => self.obey(*command),
+            Event::KeptChosen { utt, send } => self.choose_kept(*utt, *send),
+            Event::TimerFired { timer, generation } => self.timer_fired(*timer, *generation),
+
+            Event::JudgeAnswer {
+                ask, needs_speech, ..
+            } => self.judge_answered(*ask, Some(*needs_speech)),
+            Event::JudgeFailed { ask, .. } => self.judge_answered(*ask, None),
+
+            Event::AgentUp => self.agent_is_up(),
+            Event::AgentDown { problem } => self.agent_is_down(*problem),
+            Event::PromptAccepted { prompt } => self.prompt_accepted(*prompt),
+            Event::PromptRefused { prompt, problem } => self.prompt_refused(*prompt, *problem),
+            Event::PromptDone {
+                prompt,
+                error,
+                aborted,
+            } => self.prompt_done(*prompt, *error, *aborted),
+            Event::TurnStarted => self.turn_started(),
+            Event::TurnEnded { text, error } => self.turn_ended(text, *error),
+            Event::AgentRetry { delay_ms, usage } => self.agent_retries(*delay_ms, *usage),
+            Event::AgentAlive => self.agent_is_alive(),
+            Event::NewSessionDone { ok } => self.fresh_conversation_done(*ok),
+            Event::ReportSeen { call, report } => self.report_seen(call, report),
+            Event::ToolCall { call, tool } => self.tool_called(call, tool),
+
+            Event::WorkerProgress { worker, line } => self.worker_progressed(*worker, line),
+            Event::WorkerDone {
+                worker,
+                outcome,
+                report,
+                aloud,
+            } => self.worker_done(*worker, *outcome, report, aloud.as_deref()),
+            Event::DeskAsk {
+                ask,
+                worker,
+                what,
+                serious,
+            } => self.desk_asked(*ask, *worker, what, *serious),
+            Event::DeskAskGone { ask } => self.desk_ask_gone(*ask),
+            Event::DeskDone { ask, ok, why } => self.desk_done(*ask, *ok, why),
+
+            Event::VoiceFirst { speech } => self.voice_began(*speech),
+            Event::VoiceSentence { speech, index, of } => {
+                self.voice_progressed(*speech, *index, *of)
+            }
+            Event::VoiceEnded { speech } => self.voice_ended(*speech),
+            Event::VoiceFailed { speech, problem } => self.voice_failed(*speech, *problem),
+
+            // Hearing comes later. What the machine publishes itself changes nothing here.
+            _ => {}
+        }
+    }
+
+    /// Takes one event and returns what to do about it, in this order.
+    pub fn step(&mut self, envelope: &Envelope) -> Vec<Effect> {
+        self.seq = envelope.seq;
+        self.now_ms = envelope.mono_ms;
+        self.sample = envelope.audio;
+        self.cause = envelope.cause;
+        self.rows.clear();
+
+        self.take(&envelope.event);
+        self.send_what_is_ready();
+        self.close_run_that_nobody_can_answer();
+
+        std::mem::take(&mut self.effects)
+    }
+
+    /// What a new subscriber needs to draw everything at once.
+    pub fn snapshot(&self) -> Snapshot {
+        let utterances = self.utterances.open.iter().map(|open| OpenUtterance {
+            utt: open.utt,
+            began: open.began,
+            stage: open.stage,
+            segments: Vec::new(),
+        });
+        let kept = self.utterances.kept.iter().map(|kept| KeptOrder {
+            utt: kept.utterance.utt,
+            why: kept.why,
+            text: kept.utterance.raw.clone(),
+        });
+        let asks = self.asks.open.iter().map(|ask| OpenAsk {
+            ask: ask.ask,
+            what: ask.what.clone(),
+            serious: ask.serious,
+        });
+        let workers = self
+            .workers
+            .iter()
+            .filter(|worker| worker.is_running())
+            .map(|worker| RunningWorker {
+                worker: worker.id,
+                kind: worker.kind,
+                line: worker.line.clone(),
+            });
+
+        Snapshot {
+            seq: self.seq,
+            ear: self.ear_state(),
+            window_until_ms: None,
+            utterances: utterances.collect(),
+            parked: Vec::new(),
+            kept: kept.collect(),
+            held: self.held.clone(),
+            asks: asks.collect(),
+            workers: workers.collect(),
+            run_open: self.run.open,
+            speaking: self.speaking(),
+            last_bad: self.last_bad,
+        }
+    }
+}

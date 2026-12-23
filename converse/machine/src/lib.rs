@@ -10,8 +10,21 @@
 //! Each part of the conversation has its own file: the utterance, the assistant's turn, the
 //! mouth and the ear. So far orders are typed, and the ear is always off.
 
+mod asks;
+mod ear;
 mod limits;
+mod machine;
+mod mouth;
+mod notices;
 mod phrases;
+mod prompts;
+mod reports;
+mod restart;
+mod run;
 mod timers;
+mod turn;
+mod utterance;
+mod workers;
 
 pub use limits::Limits;
+pub use machine::Machine;
