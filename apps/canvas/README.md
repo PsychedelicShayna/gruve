@@ -44,6 +44,10 @@ Some words act at once, without the assistant, when they are all you say: *stop*
 
 ![Bars with a target line and a remark](docs/chart.png)
 
+**`kanban`** is for work: tasks in columns, with who does them and until when. "Tom is done with the lights" moves the task, and "the candles come first" puts it on top.
+
+![Three columns with tasks for a party](docs/kanban.png)
+
 ## In the viewport
 
 Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans, scrolling zooms, and a double click brings everything into view. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant.
