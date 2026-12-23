@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
-from bnuuy_voice.__main__ import Controller, local_voices, roster, select
+from .__main__ import Controller, local_voices, roster, select
 
 
 class RosterPriorityTests(unittest.TestCase):
@@ -24,8 +24,8 @@ class RosterPriorityTests(unittest.TestCase):
             'af_nicole\taf_nicole\tspeed=0.98\tdefault=true\tlanguage=en-us\tlanguage_name=English (US)\tinitial_silence=0\n'
             'am_adam\tam_adam\tspeed=1\tdefault=false\tlanguage=en-us\tlanguage_name=English (US)\tinitial_silence=0\n'
         ))
-        with patch('bnuuy_voice.__main__.local_command', return_value=local), \
-                patch('bnuuy_voice.__main__.xai_tts.list_voices', return_value=provider):
+        with patch('gruve.speak.dispatch.__main__.local_command', return_value=local), \
+                patch('gruve.speak.dispatch.__main__.xai.list_voices', return_value=provider):
             choices = roster()
             persisted = roster(preferred='local:bm_lewis')
         self.assertEqual([voice['id'] for voice in choices], [
@@ -43,7 +43,7 @@ class PhononTests(unittest.TestCase):
             'phonon-31m\tphonon-31m\tspeed=1\tlanguage=en\tlanguage_name=English\tinitial_silence=0\n'
             'phonon-31m-alt\taf_sky\tspeed=1\tlanguage=en-us\tlanguage_name=English (US)\tinitial_silence=0\n'
         ))
-        with patch('bnuuy_voice.__main__.local_command', return_value=local):
+        with patch('gruve.speak.dispatch.__main__.local_command', return_value=local):
             voices = local_voices()
         self.assertEqual([voice['name'] for voice in voices], [
             'Local Phonon 31M · English', 'Local Kokoro · phonon-31m-alt · English (US)',
@@ -51,8 +51,8 @@ class PhononTests(unittest.TestCase):
         args = SimpleNamespace(runtime=Path('runtime'))
         for index, voice in enumerate(voices):
             with self.subTest(choice=voice['id']), \
-                    patch('bnuuy_voice.__main__.request', return_value={'choice': 'local:phonon-31m'}) as request, \
-                    patch('bnuuy_voice.__main__.choose_local_voice', return_value={'speed': 1.2}) as card, \
+                    patch('gruve.speak.dispatch.__main__.request', return_value={'choice': 'local:phonon-31m'}) as request, \
+                    patch('gruve.speak.dispatch.__main__.choose_local_voice', return_value={'speed': 1.2}) as card, \
                     patch('subprocess.run', side_effect=[
                         subprocess.CompletedProcess([], 0, stdout=json.dumps(voices), stderr=''),
                         subprocess.CompletedProcess([], 0, stdout=str(index)),
@@ -70,8 +70,8 @@ class PhononTests(unittest.TestCase):
         choice = 'local:phonon-31m'
         idle = subprocess.CompletedProcess([], 0, stdout='speaking=false\nqueue_depth=0\n')
         with tempfile.TemporaryDirectory() as directory, \
-                patch('bnuuy_voice.__main__.roster', return_value=[{'id': choice}]), \
-                patch('bnuuy_voice.__main__.local_command', return_value=idle) as local:
+                patch('gruve.speak.dispatch.__main__.roster', return_value=[{'id': choice}]), \
+                patch('gruve.speak.dispatch.__main__.local_command', return_value=idle) as local:
             args = SimpleNamespace(state=Path(directory) / 'selection.json')
             args.state.write_text(json.dumps({'choice': 'local:af_sky'}))
             self.assertEqual(Controller(args).handle({'command': 'choose', 'choice': choice})['choice'], choice)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the stable source checkout dispatcher without starting services."""
+"""Install the voice picker from this checkout without starting services."""
 import argparse
 import os
 from pathlib import Path
@@ -25,24 +25,24 @@ def save(path, *, write_through=False):
             shutil.copy2(path, destination.with_name(destination.name + '.symlink'), follow_symlinks=False)
         shutil.copy2(path, destination, follow_symlinks=write_through)
 
-launcher = home / '.local/bin/bnuuy-voice'
+launcher = home / '.local/bin/gruve'
 save(launcher)
 launcher.parent.mkdir(parents=True, exist_ok=True)
 launcher.unlink(missing_ok=True)
-launcher.symlink_to(root / 'bin/bnuuy-voice')
-unit = config / 'systemd/user/bnuuy-voice.service'
+launcher.symlink_to(root.parents[1] / 'service/bin/gruve')
+unit = config / 'systemd/user/gruve-speak.service'
 save(unit)
 unit.parent.mkdir(parents=True, exist_ok=True)
 if unit.is_symlink(): unit.unlink()
-shutil.copy2(root / 'integration/bnuuy-voice.service', unit)
+shutil.copy2(root / 'integration/gruve-speak.service', unit)
 if a.hotkeys:
     target = config / 'i3/config'
     if target.exists():
         text = target.read_text()
         lines = text.splitlines()
-        bindings = {'Control+Menu': 'bnuuy-voice toggle', '$mod+Menu': 'bnuuy-voice select'}
+        bindings = {'Control+Menu': 'gruve speak toggle', '$mod+Menu': 'gruve speak select'}
         for key, command in bindings.items():
-            executable, argument = command.split()
+            executable, argument = command.split(maxsplit=1)
             binding = f'bindsym {key} exec --no-startup-id {shlex.quote(str(home / ".local/bin" / executable))} {argument}'
             pattern = re.compile(r'^\s*bindsym\s+' + re.escape(key) + r'\s+')
             found = False
@@ -58,5 +58,5 @@ if a.hotkeys:
         if changed != text:
             save(target, write_through=True)
             target.write_text(changed)
-print(f'Installed dispatcher from {root}; backups: {backup}')
-print('No activation. Explicitly daemon-reload, enable/start bnuuy-voice.service, then reload i3 when ready.')
+print(f'Installed the voice picker from {root}; backups: {backup}')
+print('No activation. Explicitly daemon-reload, enable/start gruve-speak.service, then reload i3 when ready.')

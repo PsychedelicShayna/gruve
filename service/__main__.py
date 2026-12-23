@@ -7,16 +7,13 @@ import sys
 from pathlib import Path
 from .pipeline import Home
 from ..core.control import request, subscribe
-from ..core.paths import state_home
+from ..core.paths import python_path, state_home
 from ..core.settings import config_path, load_config
 
 
 def main():
-    # Engines and filters import this package too. An empty entry would add their current folder.
-    package = str(Path(__file__).resolve().parents[1]/'core/python')
-    others = [path for path in os.environ.get('PYTHONPATH', '').split(os.pathsep) if path and path != package]
-    os.environ['PYTHONPATH'] = os.pathsep.join([package, *others])
-    parser = argparse.ArgumentParser(prog='gruve', epilog='Delivery is configured by the directory holding --config: presets/, input-methods/, and the active-preset / active-input-method symlinks.')
+    os.environ['PYTHONPATH'] = python_path()  # Engines and filters import this package too.
+    parser = argparse.ArgumentParser(prog='gruve', epilog='`gruve speak` chooses voices and reads the selected text aloud; see `gruve speak --help`. Delivery is configured by the directory holding --config: presets/, input-methods/, and the active-preset / active-input-method symlinks.')
     parser.add_argument('--runtime', type=Path, default=Path(os.environ.get('XDG_RUNTIME_DIR', f'/tmp/bnuuy-stt-{os.getuid()}'))/'bnuuy-stt')
     parser.add_argument('--config', type=Path, default=config_path())
     parser.add_argument('--state', type=Path, default=state_home()/'bnuuy-stt/selection.json')
