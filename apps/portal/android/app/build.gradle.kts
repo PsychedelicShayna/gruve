@@ -32,6 +32,7 @@ android {
 
 // Tests use the SDK's optional legacy test APIs, not a downloaded test framework.
 dependencies {
+    implementation("com.google.zxing:core:3.5.4")
     val platformTests = android.sdkDirectory.resolve("platforms/android-${android.compileSdk}/optional")
     androidTestCompileOnly(files(platformTests.resolve("android.test.base.jar"),
         platformTests.resolve("android.test.runner.jar")))
