@@ -114,7 +114,13 @@ impl SpeechDetector {
 
     /// Ends what is being said, if anything, because the recording stops at `next_sample`.
     pub fn stop(&mut self, next_sample: u64) -> Option<Heard> {
-        let end = self.open.take().map(|speech| speech.end(self.heard_until));
+        let end = self.open.take().map(|mut speech| {
+            // The detector waits for 25 ms before it judges 10. The rest was speech if that was.
+            if speech.to == self.heard_until {
+                speech.to = next_sample;
+            }
+            speech.end(next_sample)
+        });
         self.vad.reset();
         self.offset = next_sample;
         self.heard_until = next_sample;
