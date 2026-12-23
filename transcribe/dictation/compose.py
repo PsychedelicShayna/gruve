@@ -1,0 +1,72 @@
+"""Ordered, replaceable contributions to a single dictation."""
+import re
+
+
+def key(word):
+    return re.sub(r"\W", "", word.casefold())
+
+
+def boundary(left, right):
+    """Return the exclusive left end and inclusive right start in words."""
+    a, b = list(map(key, left)), list(map(key, right))
+    # A 2.4 s overlap can clip the first word on the right and the last on
+    # the left. Anchor on intact words between them. With no reliable match
+    # keep both, since a deliberate repetition is better than missing speech.
+    best = (0, 0, 0)
+    for i in range(max(0, len(a) - 16), len(a)):
+        for j in range(min(len(b), 2)):
+            length = 0
+            while (i + length < len(a) and j + length < len(b)
+                   and a[i + length] and a[i + length] == b[j + length]):
+                length += 1
+            if not length:
+                continue
+            end = i + length
+            if end == len(a) or (end == len(a) - 1 and j + length < len(b)
+                                 and b[j + length].startswith(a[-1])):
+                best = max(best, (length, i, j))
+    length, i, j = best
+    if length >= 2 or (length and j == 0 and i + length == len(a)):
+        return i, j
+    return len(a), 0
+
+
+class Draft:
+    def __init__(self, emit):
+        self.emit = emit
+        self.pending = {}
+        self.raw = {}
+        self.cuts = {}
+        self.parts = {}
+
+    def heard(self, event):
+        if event["state"] == "pending":
+            self.pending[event["id"]] = event
+        self.emit(event)
+
+    def answer(self, number, words):
+        self.raw[number] = words.split()
+        for right in (number, number + 1):
+            left = right - 1
+            if (left in self.raw and right in self.raw and
+                    self.pending[right]["from"] < self.pending[left]["to"]):
+                self.cuts[right] = boundary(self.raw[left], self.raw[right])
+        for index in (number - 1, number, number + 1):
+            if index in self.raw:
+                self.refresh(index)
+
+    def refresh(self, index):
+        words = self.raw[index]
+        start = self.cuts.get(index, (0, 0))[1]
+        end = self.cuts.get(index + 1, (len(words), 0))[0]
+        text = " ".join(words[start:end] if start <= end else words)
+        if self.parts.get(index) != text:
+            state = "corrected" if index in self.parts else "text"
+            self.parts[index] = text
+            self.emit(dict(self.pending[index], state=state, text=text))
+
+    def finish(self):
+        self.emit({"type": "done"})
+        if self.pending.keys() != self.parts.keys():
+            raise RuntimeError("Incomplete dictation")
+        return " ".join(self.parts[i] for i in sorted(self.parts) if self.parts[i])
