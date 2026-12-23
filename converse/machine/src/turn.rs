@@ -110,16 +110,16 @@ impl Turn {
         })
     }
 
-    /// The order that work and questions of this moment surely belong to: the only one that the
-    /// turn knows of. A second one, even if it still waits, makes both uncertain.
+    /// The order that work and questions of this moment surely belong to: the turn began with it,
+    /// and knows no other. One that still waits makes everything uncertain.
     pub(crate) fn find_certain_order(&self) -> Option<UttId> {
         let mut orders = self
             .prompts
             .iter()
             .filter(|prompted| prompted.accepted && (prompted.is_taken_in || !prompted.is_done))
-            .filter_map(|prompted| prompted.order);
+            .filter(|prompted| prompted.order.is_some());
         match (orders.next(), orders.next()) {
-            (Some(order), None) => Some(order),
+            (Some(only), None) if only.is_taken_in => only.order,
             _ => None,
         }
     }
