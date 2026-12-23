@@ -66,7 +66,7 @@ internal class PairScanner(
                         val ratio = if (degrees % 180 == 0) size.width.toFloat() / size.height else size.height.toFloat() / size.width
                         val factor = ratio * view.height / view.width
                         view.setTransform(Matrix().apply {
-                            setScale(maxOf(1f, factor), maxOf(1f, 1f / factor), view.width / 2f, view.height / 2f)
+                            setScale(minOf(1f, factor), minOf(1f, 1f / factor), view.width / 2f, view.height / 2f)
                         })
                     }
                 }

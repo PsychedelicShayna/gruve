@@ -8,12 +8,10 @@ import android.graphics.SurfaceTexture
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
 import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.concurrent.thread
 
@@ -83,8 +81,14 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
         action = findViewById(R.id.pair_action)
         back = findViewById(R.id.pair_back)
         back.setOnClickListener { leave() }
-        session = lastNonConfigurationInstance as? PairSession ?: PairSession().apply {
-            if (state != null) result = PairResult.INTERRUPTED
+        val retained = lastNonConfigurationInstance as? PairSession
+        session = retained ?: PairSession()
+        if (state != null && retained == null) {
+            // A process restart loses the in-memory exchange. Return to the saved profile.
+            if (!getSharedPreferences("settings", MODE_PRIVATE).getString("token", "").isNullOrEmpty())
+                setResult(RESULT_OK)
+            finish()
+            return
         }
         session.notify = { render() }
         if (state == null && !allowed()) askCamera()
@@ -96,7 +100,7 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onResume() {
         super.onResume()
         resumed = true
-        render()
+        if (!isFinishing) render()
     }
 
     override fun onPause() {
@@ -115,6 +119,7 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onBackPressed() = leave()
 
     private fun leave() {
+        stopCamera()
         if (session.running) {
             back.isEnabled = false
             session.cancel()
@@ -143,8 +148,8 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun render() {
         val result = session.result
         val scanning = result == null && !session.running && !session.cameraError && allowed()
+        preview.keepScreenOn = scanning
         preview.visibility = if (scanning) View.VISIBLE else View.GONE
-        findViewById<LinearLayout>(R.id.pair_message).gravity = if (scanning) Gravity.TOP else Gravity.CENTER
         back.isEnabled = true
         back.visibility = if (saved) View.GONE else View.VISIBLE
         back.text = if (session.running || scanning) "Cancel" else "Back"
@@ -173,9 +178,10 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
             result == PairResult.INVALID_CODE -> message("Code not recognized", "Scan the QR shown by voiceportald -pair on your PC.")
             result == PairResult.INVALID_REPLY -> message("Unexpected reply", "Check your Voice Portal version and create a new code.")
             result == PairResult.SAVE_FAILED -> message("Couldn’t save the connection", "Stop streaming and check available storage. Then create a new code.")
+            result == PairResult.CANCELLED -> message("Pairing cancelled", "No code sent.")
             result != null -> message("Pairing interrupted", "Check your saved connection. You may need a new code.")
             session.cameraError -> message("Camera unavailable", "Close other camera apps and try again, or go back to enter details manually.")
-            !allowed() -> message("Camera access needed", "Allow camera access to scan, or go back and enter details manually.")
+            !allowed() -> message("Camera access needed", "Allow camera access in Android app settings, or go back and enter details manually.")
             else -> {
                 message("Scan the code", "Center the QR from your PC below. Keep all four corners in view.")
                 startCamera()
@@ -185,7 +191,7 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun startCamera() {
         val texture = preview.surfaceTexture ?: return
-        if (!resumed || scanner != null || !allowed() || preview.visibility != View.VISIBLE) return
+        if (isFinishing || !resumed || scanner != null || !allowed() || preview.visibility != View.VISIBLE) return
         val reader = PairScanner(preview) { code ->
             stopCamera()
             if (code == null) {

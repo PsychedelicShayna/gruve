@@ -101,6 +101,7 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var landscape = false
     private var screen = Screen.INPUT
+    private var pairingOpen = false
     private var editing = false
     private var auxOpen = false
     private var visible = false
@@ -386,6 +387,7 @@ class MainActivity : Activity() {
         }
 
         screen = savedInstanceState?.getString(STATE_SCREEN)?.let { s -> Screen.values().firstOrNull { it.name == s } }
+            ?.takeUnless { it == Screen.PAIR && hasProfile() }
             ?: if (hasProfile()) Screen.INPUT else Screen.PAIR
         editing = savedInstanceState?.getBoolean(STATE_EDITING) ?: false
         setAux(savedInstanceState?.getBoolean(STATE_AUX) ?: false)
@@ -404,6 +406,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        pairingOpen = false
         visible = true
         getSystemService(ClipboardManager::class.java).addPrimaryClipChangedListener(clipboardListener)
         if (StreamService.streamers.isEmpty()) {
@@ -742,7 +745,11 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Stop the mic before pairing another PC.", Toast.LENGTH_LONG).show()
             return
         }
-        fun scan() = startActivityForResult(Intent(this, PairActivity::class.java), REQUEST_PAIR)
+        fun scan() {
+            if (pairingOpen) return
+            pairingOpen = true
+            startActivityForResult(Intent(this, PairActivity::class.java), REQUEST_PAIR)
+        }
         if (!hasProfile()) return scan()
         AlertDialog.Builder(this)
             .setTitle("Replace this PC?")
