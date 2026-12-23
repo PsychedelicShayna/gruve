@@ -226,7 +226,8 @@ impl Machine {
             return false;
         }
 
-        self.forget_prompt_of(utt);
+        // Stopping also ends other attempts that nobody has confirmed. What they answer now would
+        // be about the stop. News that did not arrive with them goes alone.
         self.act(Effect::StopAgent);
         true
     }
