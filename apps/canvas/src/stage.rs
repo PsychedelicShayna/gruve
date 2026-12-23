@@ -39,6 +39,11 @@ impl Thing {
             .unwrap_or_default()
     }
 
+    /// Whether it only joins two others.
+    pub fn is_link(&self) -> bool {
+        self.props.contains_key("from")
+    }
+
     pub fn list(&self, field: &str) -> impl Iterator<Item = &str> {
         self.props.get(field).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
     }

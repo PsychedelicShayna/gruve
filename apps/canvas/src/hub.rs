@@ -108,8 +108,10 @@ impl State {
     fn message(&self) -> Arc<str> {
         let stage = self.draft.as_ref().map_or(&self.stage, |(_, stage)| stage);
         let shown = stage.in_view().map(|s| {
-            // What a person would call each thing, to recognise it in what the assistant says.
-            let names: Map<_, _> = s.things.iter().map(|t| (t.id.clone(), t.name().into())).collect();
+            // What a person would call each thing, to recognise it in what the assistant says. What stands on a link is
+            // mostly a verb, which turns up in sentences about anything.
+            let things = s.things.iter().filter(|t| !t.is_link());
+            let names: Map<_, _> = things.map(|t| (t.id.clone(), t.name().into())).collect();
             json!({"id": s.id, "module": s.module, "title": s.title, "scene": s.module().paint(s), "names": names})
         });
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
@@ -589,6 +591,17 @@ mod tests {
         assert!(hub.watch().0[0].contains("\"live\":false"));
         hub.step(true);
         assert_eq!(position(&hub), [500.0, 0.0]);
+    }
+
+    #[test]
+    fn a_page_learns_what_things_are_called_but_not_links() {
+        let hub = hub();
+        let link = json!({"kind": "link", "id": "pull", "from": "a", "to": "b", "label": "pulls"});
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "Moon"}), link]).unwrap();
+        let message: serde_json::Value = serde_json::from_str(&hub.watch().0[0]).unwrap();
+        let names = message["shown"][0]["names"].as_object().unwrap();
+        assert_eq!(names["b"], "Moon");
+        assert!(names.contains_key("a") && !names.contains_key("pull"));
     }
 
     #[test]

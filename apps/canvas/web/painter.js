@@ -210,7 +210,11 @@ export class View {
   /** Everything that can be talked about. A thing with parts, such as a series, is only its parts. */
   things() {
     const nodes = [...this.actors.values()].filter(({ node, leaving }) => node.thing && !leaving).map(actor => actor.node);
-    return nodes.map(({ key, n, thing, part }) => ({ surface: this.id, key, n, name: part ?? this.names[thing], id: part === undefined ? thing : '' }));
+    // Without a name it can only be meant by its number.
+    return nodes.map(({ key, n, thing, part }) => {
+      const name = part ?? this.names[thing];
+      return { surface: this.id, key, n, name, id: part === undefined && name !== undefined ? thing : '' };
+    });
   }
 
   light(key) {

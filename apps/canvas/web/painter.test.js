@@ -30,6 +30,12 @@ test('of things that lie on each other, the one on top is meant', () => {
   expect(view.hit(200, 100).thing).toBe('above');
 });
 
+test('a thing without a name can be meant by its number only', () => {
+  const view = show([{ ...card('moon', 0), n: 1 }, { ...card('moon-ocean', 100), n: 2 }]);
+  view.names = { moon: '' };
+  expect(view.things().map(({ n, id }) => [n, id])).toEqual([[1, 'moon'], [2, '']]);
+});
+
 const path = (thing, corners, filled) => {
   const points = [corners[0]];
   corners.slice(1).forEach((end, i) => points.push(corners[i], end, end));
