@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -103,9 +104,15 @@ func readPhones(path string) (phoneBook, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&book) != nil || dec.Decode(new(any)) != io.EOF || !book.valid() {
+	var wire struct {
+		*phoneBook
+		Shared *bool `json:"shared_enabled"`
+	}
+	wire.phoneBook = &book
+	if dec.Decode(&wire) != nil || wire.Shared == nil || dec.Decode(new(any)) != io.EOF || !book.valid() {
 		return phoneBook{}, errPhoneFile
 	}
+	book.Shared = *wire.Shared
 	return book, nil
 }
 
@@ -117,7 +124,7 @@ func changePhones(path string, edit func(*phoneBook) error) error {
 	}
 	init := edit == nil
 	dir := filepath.Dir(path)
-	if init && filepath.IsAbs(path) && os.MkdirAll(dir, 0700) != nil {
+	if init && (!filepath.IsAbs(path) || filepath.Clean(path) != path || os.MkdirAll(dir, 0700) != nil) {
 		return errPhoneFile
 	}
 	if !trustedPhonePath(path) {
@@ -128,8 +135,17 @@ func changePhones(path string, edit func(*phoneBook) error) error {
 		return errPhoneFile
 	}
 	defer d.Close()
-	if syscall.Flock(int(d.Fd()), syscall.LOCK_EX) != nil {
-		return errPhoneFile
+	// A stalled writer must not hold a claimed QR offer indefinitely.
+	deadline := time.Now().Add(time.Second)
+	for {
+		err = syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if err != syscall.EWOULDBLOCK || time.Now().After(deadline) {
+			return errPhoneFile
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	book := phoneBook{Version: 1, Shared: true, Phones: []phoneRecord{}}
 	if !init {

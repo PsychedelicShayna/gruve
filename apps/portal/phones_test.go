@@ -128,7 +128,7 @@ func TestPhoneRegistryRefusesUnsafeFiles(t *testing.T) {
 	if _, err := readPhones(path + ".link"); err == nil {
 		t.Fatal("read symlink")
 	}
-	for _, body := range []string{"", "{}", `{"version":1,"shared_enabled":true,"phones":null}`, `{"version":1,"shared_enabled":true,"phones":[]}{}`} {
+	for _, body := range []string{"", "{}", `{"version":1,"phones":[]}`, `{"version":1,"phones":[],"shared_enabled":null}`, `{"version":1,"shared_enabled":true,"phones":null}`, `{"version":1,"shared_enabled":true,"phones":[]}{}`} {
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
