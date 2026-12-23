@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 use crate::hub::Hub;
 use crate::modules;
+use crate::voice::{Sentences, Voice};
 use draft::Draft;
 pub use neopi::Launch;
 use neopi::{Event, NeoPi, Tool};
@@ -47,13 +48,18 @@ pub struct Assistant {
 
 impl Assistant {
     /// Starts the conversation. The assistant itself starts right away, so that the first words do not wait for it.
-    pub fn start(hub: Arc<Hub>, launch: Launch) -> Self {
-        Self::with(hub, move || NeoPi::launch(&launch))
+    /// With a voice, what it says can also be heard.
+    pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, launch: Launch) -> Self {
+        Self::with(hub, voice, move || NeoPi::launch(&launch))
     }
 
-    fn with(hub: Arc<Hub>, connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static) -> Self {
+    fn with(
+        hub: Arc<Hub>,
+        voice: Option<Arc<Voice>>,
+        connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static,
+    ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
-        tokio::spawn(Conversation::new(hub, connect).run(heard));
+        tokio::spawn(Conversation::new(hub, voice, connect).run(heard));
         Self { asks }
     }
 
@@ -90,8 +96,18 @@ impl Mood {
     }
 }
 
+/// A piece of text that the assistant is still writing.
+#[derive(Default)]
+struct Line {
+    text: String,
+    sentences: Sentences,
+    /// The person has spoken since it began, so it is only shown and no longer said.
+    interrupted: bool,
+}
+
 struct Conversation<C> {
     hub: Arc<Hub>,
+    voice: Option<Arc<Voice>>,
     connect: C,
     neopi: Option<NeoPi>,
     mood: Mood,
@@ -100,12 +116,15 @@ struct Conversation<C> {
     /// Paint calls that are still being written, by the assistant's own name for the block.
     drafts: HashMap<String, Draft>,
     /// The text of each block that is being said.
-    lines: HashMap<String, String>,
+    lines: HashMap<String, Line>,
+    /// The person said stop. Whatever still arrives of the answer is dropped.
+    stopped: bool,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
-    fn new(hub: Arc<Hub>, connect: C) -> Self {
-        Self { hub, connect, neopi: None, mood: Mood::Away, open: 0, drafts: HashMap::new(), lines: HashMap::new() }
+    fn new(hub: Arc<Hub>, voice: Option<Arc<Voice>>, connect: C) -> Self {
+        let (drafts, lines) = Default::default();
+        Self { hub, voice, connect, neopi: None, mood: Mood::Away, open: 0, drafts, lines, stopped: false }
     }
 
     async fn run(mut self, mut asks: mpsc::UnboundedReceiver<Ask>) {
@@ -156,6 +175,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn lost(&mut self, problem: &str) {
         self.neopi = None;
         self.open = 0;
+        self.stopped = false;
         self.settle();
         self.feel(Mood::Away);
         self.hub.tell(json!({"type": "problem", "text": problem}));
@@ -170,6 +190,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if let Some(action) = instant::find(text) {
             return self.act(action).await;
         }
+        self.hush();
+        self.lines.values_mut().for_each(|line| line.interrupted = true);
+        self.stopped = false;
         if !self.wake().await {
             return;
         }
@@ -218,7 +241,30 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             let sent = neopi.abort().await;
             self.check(sent);
         }
+        self.stopped = self.open > 0;
+        self.hush();
         self.settle();
+    }
+
+    fn hush(&self) {
+        if let Some(voice) = &self.voice {
+            voice.hush();
+        }
+    }
+
+    /// Shows a line as far as it is written, and says the sentences that are complete.
+    fn speak(&mut self, block: String, delta: &str, done: bool) {
+        let line = self.lines.entry(block.clone()).or_default();
+        line.text.push_str(delta);
+        self.hub.tell(json!({"type": "say", "line": block, "text": line.text, "done": done}));
+        if let Some(voice) = &self.voice
+            && !line.interrupted
+        {
+            line.sentences.next(&block, &line.text, done).into_iter().for_each(|sentence| voice.say(sentence));
+        }
+        if done {
+            self.lines.remove(&block);
+        }
     }
 
     /// Drops whatever was only half painted or half said.
@@ -243,15 +289,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     async fn hear(&mut self, event: Event) {
         match event {
+            Event::Say { .. } | Event::Said { .. } if self.stopped => {}
             Event::Say { block, delta } => {
                 self.feel(Mood::Speaking);
-                let line = self.lines.entry(block.clone()).or_default();
-                line.push_str(&delta);
-                self.hub.tell(json!({"type": "say", "line": block, "text": line, "done": false}));
+                self.speak(block, &delta, false);
             }
             Event::Said { block } => {
-                let text = self.lines.remove(&block).unwrap_or_default();
-                self.hub.tell(json!({"type": "say", "line": block, "text": text, "done": true}));
+                self.speak(block, "", true);
                 self.feel(Mood::Thinking);
             }
             Event::CallBegins { block, tool } => {
@@ -279,6 +323,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Event::Answered { problem } => {
                 self.open = self.open.saturating_sub(1);
                 if self.open == 0 {
+                    self.stopped = false;
                     self.settle();
                     self.feel(Mood::Idle);
                 }

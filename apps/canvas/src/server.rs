@@ -13,15 +13,18 @@ use axum::{Router, http::Uri};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
 
 use crate::assistant::{Assistant, Utterance};
 use crate::hub::Hub;
 use crate::modules::{self, Gesture};
+use crate::voice::{Sentence, Sound, Voice};
 
 pub struct App {
     pub hub: Arc<Hub>,
     /// Without one, the canvas can still be used by hand.
     pub assistant: Option<Assistant>,
+    pub voice: Option<Arc<Voice>>,
     /// Serves the viewport's files from here instead of from the binary, to work on them without rebuilding.
     pub web: Option<PathBuf>,
 }
@@ -106,6 +109,8 @@ async fn look(State(app): State<Arc<App>>) -> String {
     app.hub.stage().describe()
 }
 
+const NO_ASSISTANT: &str = "There is no assistant. Install NeoPi and start the canvas again.";
+
 /// What a viewport sends.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -141,6 +146,10 @@ async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
 /// Runs until the viewport goes away. `held` is the surface and thing its pointer still drags.
 async fn talk(app: &App, mut socket: WebSocket, held: &mut Option<(String, String)>) {
     let (mut next, mut changes) = app.hub.watch();
+    let (ear, mut sounds) = mpsc::unbounded_channel();
+    if let Some(voice) = &app.voice {
+        voice.listen(&ear);
+    }
     loop {
         for message in next.drain(..) {
             if socket.send(Message::Text(message.to_string().into())).await.is_err() {
@@ -154,8 +163,17 @@ async fn talk(app: &App, mut socket: WebSocket, held: &mut Option<(String, Strin
                 Err(RecvError::Lagged(_)) => (next, changes) = app.hub.watch(),
                 Err(RecvError::Closed) => return,
             },
+            Some(sound) = sounds.recv() => {
+                if socket.send(sound_message(sound)).await.is_err() {
+                    return;
+                }
+            },
             heard = socket.recv() => match heard {
                 Some(Ok(Message::Text(text))) => {
+                    // The voice follows the person to the viewport they use.
+                    if let Some(voice) = &app.voice {
+                        voice.listen(&ear);
+                    }
                     if let Err(problem) = handle(app, &text, held) {
                         next.push(json!({"type": "problem", "text": problem}).to_string().into());
                     }
@@ -167,8 +185,21 @@ async fn talk(app: &App, mut socket: WebSocket, held: &mut Option<(String, Strin
     }
 }
 
+/// Samples travel as they are, everything else as JSON.
+fn sound_message(sound: Sound) -> Message {
+    let voice = match sound {
+        Sound::Samples(samples) => return Message::Binary(samples.into()),
+        Sound::Begins(Sentence { line, from, to, .. }) => {
+            json!({"type": "voice", "is": "begins", "line": line, "from": from, "to": to})
+        }
+        Sound::Ends => json!({"type": "voice", "is": "ends"}),
+        Sound::Hush => json!({"type": "voice", "is": "hush"}),
+    };
+    Message::Text(voice.to_string().into())
+}
+
 fn handle(app: &App, text: &str, held: &mut Option<(String, String)>) -> Result<(), String> {
-    let assistant = || app.assistant.as_ref().ok_or("There is no assistant. Install NeoPi and start the canvas again.");
+    let assistant = || app.assistant.as_ref().ok_or(NO_ASSISTANT);
     match serde_json::from_str(text).map_err(|e| e.to_string())? {
         FromViewport::Say(utterance) => assistant()?.say(utterance),
         FromViewport::Stop => assistant()?.stop(),

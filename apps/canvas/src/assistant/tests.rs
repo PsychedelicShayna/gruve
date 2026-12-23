@@ -6,6 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, 
 use tokio::sync::broadcast::Receiver;
 
 use super::*;
+use crate::voice::Sound;
 
 /// The assistant's side of the connection.
 struct Actor {
@@ -46,13 +47,17 @@ impl Actor {
 }
 
 fn start() -> (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>) {
+    start_with(|_| None)
+}
+
+fn start_with(voice: impl FnOnce(&Arc<Hub>) -> Option<Arc<Voice>>) -> (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>) {
     let hub = Arc::new(Hub::open(None).unwrap());
     let (canvas, actor) = duplex(1 << 16);
     let (read, write) = split(canvas);
     let connection = Mutex::new(Some(NeoPi::over(BufReader::new(read), write)));
     let viewport = hub.watch().1;
     let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
-    let assistant = Assistant::with(hub.clone(), connect);
+    let assistant = Assistant::with(hub.clone(), voice(&hub), connect);
     let (read, output) = split(actor);
     (hub, assistant, Actor { input: BufReader::new(read).lines(), output }, viewport)
 }
@@ -191,4 +196,55 @@ async fn a_failure_is_shown_and_a_lost_assistant_is_missed_only_when_needed() {
     assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("stopped"));
     assistant.say(say("are you there"));
     assert_eq!(see(&mut viewport, "problem").await["text"], "The assistant could not start: it is gone");
+}
+
+/// The sentences a viewport hears, until the voice is told to be quiet.
+async fn hear(heard: &mut mpsc::UnboundedReceiver<Sound>) -> Vec<String> {
+    let mut sentences = vec![];
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), heard.recv()).await.expect("nothing was heard").unwrap() {
+            Sound::Begins(sentence) => sentences.push(sentence.text),
+            Sound::Hush => return sentences,
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn sentences_are_said_as_soon_as_they_are_written_until_the_person_speaks() {
+    let (ear, mut heard) = mpsc::unbounded_channel();
+    let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
+    let (_hub, assistant, mut actor, mut viewport) = start_with(|hub| {
+        let voice = Voice::start(hub.clone(), ["sh", "-c", silent].map(String::from).into());
+        voice.listen(&ear);
+        Some(Arc::new(voice))
+    });
+    actor.greet().await;
+    assistant.say(say("hello"));
+    assert!(hear(&mut heard).await.is_empty());
+    let prompt = actor.receive().await;
+    actor.update(0, json!({"type": "text_delta", "delta": "Here it is. And th"})).await;
+    let first = heard.recv().await;
+    assert!(matches!(&first, Some(Sound::Begins(sentence)) if sentence.text == "Here it is."), "{first:?}");
+
+    assistant.say(say("no wait"));
+    assert!(hear(&mut heard).await.is_empty());
+    let second = actor.receive().await;
+    // What was already on its way is shown, but not said over the person's words.
+    actor.update(0, json!({"type": "text_delta", "delta": "is too. "})).await;
+    actor.update(0, json!({"type": "text_end"})).await;
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "say").await["text"] != "Here it is. And this too. " {}
+    actor.update(1, json!({"type": "text_delta", "delta": "All right"})).await;
+    actor.update(1, json!({"type": "text_end"})).await;
+    actor.update(2, json!({"type": "text_delta", "delta": "Now"})).await;
+    while see(&mut viewport, "say").await["text"] != "Now" {}
+
+    assistant.stop();
+    assert_eq!(hear(&mut heard).await, ["All right"]);
+    actor.update(2, json!({"type": "text_delta", "delta": " more. And more. "})).await;
+    actor.finish(&second).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    assistant.stop();
+    assert!(hear(&mut heard).await.is_empty());
 }
