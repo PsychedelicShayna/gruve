@@ -216,10 +216,10 @@ func (s *inputServer) handle(c net.Conn) {
 	injector := &inputInjector{tool: tool, sess: sess, written: s.written}
 	var held [4]bool
 	defer func() {
-		defer injector.close()
 		// Releases take priority between physical clipboard commands.
 		s.control.dt.releases.Lock()
 		defer s.control.dt.releases.Unlock()
+		defer injector.close()
 		if err := injector.cleanup(&held); err != nil {
 			s.control.health.fail("input", err)
 			logf("input cleanup: %v", err)

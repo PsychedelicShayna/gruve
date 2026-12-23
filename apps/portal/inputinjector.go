@@ -28,6 +28,7 @@ type inputInjector struct {
 	text     *os.File
 	keyboard *inputKeyboard
 	started  bool
+	desynced bool // a partial command or missing completion makes further replies ambiguous
 	done     chan struct{}
 	waitErr  error
 	written  func(string) // optional write-count hook for coalescing proof
@@ -93,6 +94,11 @@ func (p lineLogger) Write(b []byte) (int, error) {
 }
 
 func (i *inputInjector) run(args []string) error {
+	// A late completion has no request ID. Never let it acknowledge a
+	// subsequent release. Cleanup will reap this child and only send ups.
+	if i.desynced {
+		return fmt.Errorf("xdotool stream out of sync")
+	}
 	if i.cmd == nil {
 		if err := i.start(); err != nil {
 			return err
@@ -109,6 +115,7 @@ func (i *inputInjector) run(args []string) error {
 		return err
 	}
 	if _, err := i.stdin.WriteString(line); err != nil {
+		i.desynced = true
 		return fmt.Errorf("xdotool write: %w", err)
 	}
 	select {
@@ -131,6 +138,7 @@ func inputTextTimeout(bytes int) time.Duration {
 // xdotool flushes getmouselocation output after the preceding command finishes.
 // The barrier is never echoed or logged, and bounds file reuse and ACTION ordering.
 func (i *inputInjector) awaitBarrier(timeout time.Duration) error {
+	i.desynced = true
 	if err := i.stdout.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
@@ -143,6 +151,7 @@ func (i *inputInjector) awaitBarrier(timeout time.Duration) error {
 			return fmt.Errorf("xdotool completion failed")
 		}
 	}
+	i.desynced = false
 	return nil
 }
 

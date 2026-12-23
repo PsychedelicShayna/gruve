@@ -427,3 +427,55 @@ func TestPhoneActionCompletesOnlyIfAlreadyStarted(t *testing.T) {
 		t.Fatal("started action after revoke")
 	}
 }
+
+// Delay the original completion beyond the deadline. The original child
+// deliberately ignores any release sent over its now ambiguous pipe.
+func TestPhoneLateBarrierCannotAcknowledgeRelease(t *testing.T) {
+	dir := t.TempDir()
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	marker := filepath.Join(dir, "release")
+	t.Setenv("PORTAL_MARKER", marker)
+	t.Setenv("PORTAL_SLEEP", sleep)
+	const script = `#!/bin/sh
+if [ "$1" != "-" ]; then
+    [ -e "$PORTAL_MARKER.exited" ] || exit 1
+    printf '%s' "$*" > "$PORTAL_MARKER"
+    exit
+fi
+IFS= read -r first || exit 1
+while [ ! -e "$PORTAL_MARKER.late" ]; do "$PORTAL_SLEEP" 0.01; done
+printf 'X=0\nY=0\nSCREEN=0\nWINDOW=0\n'
+if IFS= read -r ignored; then : > "$PORTAL_MARKER.queued"; fi
+: > "$PORTAL_MARKER.exited"
+`
+	const mapping = "#!/bin/sh\necho 'keycode 37 = Control_L\nkeycode 64 = Alt_L\nkeycode 50 = Shift_L\nkeycode 133 = Super_L'\n"
+	for name, body := range map[string]string{"xdotool": script, "xmodmap": mapping} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	i := &inputInjector{tool: filepath.Join(dir, "xdotool")}
+	defer i.close()
+	if err := i.run([]string{"mousedown", "1", "getmouselocation", "--shell"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.awaitBarrier(10 * time.Millisecond); err == nil {
+		t.Fatal("expected missing barrier")
+	}
+	if err := os.WriteFile(marker+".late", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.cleanup(&[4]bool{1: true}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "mouseup 1" {
+		t.Fatal("unconfirmed release after late completion")
+	}
+	if _, err := os.Stat(marker + ".queued"); !os.IsNotExist(err) {
+		t.Fatal("used a desynchronized pipe for release")
+	}
+}

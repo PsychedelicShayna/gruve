@@ -109,7 +109,7 @@ command together. Leave the current tokens in the configuration for migration.
 
 Each scan creates a new entry, even if the same device scans again.
 Remove stale entries, including any unconfirmed delivery. The list shows
-whether the phone received an input credential. The usual input address
+whether the computer issued an input credential. The usual input address
 and allow-list checks still apply.
 
 The registry holds names and credential verifiers. Keep it private, owned by
@@ -118,8 +118,11 @@ Use the commands to edit it. Services watch for replacements and also recheck
 every 250 ms. Removal drops audio grants and shuts down active input, including
 held-button cleanup. To avoid leaving a key pressed, a running typing command
 finishes its current group of up to four characters for input or 32 for clipboard
-typing. No further group starts after cancellation. Events already delivered
-to the desktop cannot be undone.
+typing. No further group starts after cancellation. A key chord or named
+action already started can finish within its two-second timeout. An active
+clipboard copy can finish within ten seconds. Events already delivered to
+the desktop cannot be undone.
+
 If a configured file becomes unreadable, services drop access until it is
 restored. Restoring stale files can restore revoked access. Removing the
 configuration key or rolling back to an old binary can enable shared access
