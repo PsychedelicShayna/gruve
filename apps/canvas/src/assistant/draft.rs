@@ -12,19 +12,21 @@ pub struct Draft {
     open: Vec<u8>,
     in_string: bool,
     escaped: bool,
-    /// Where the edit being read begins.
+    /// Where the edit or the word being read begins.
     start: usize,
     edits: Vec<Value>,
+    /// The words outside of the edits: `surface`, its value, and `edits`.
+    words: Vec<String>,
 }
 
 /// The nesting in which an edit begins: in the object of arguments, inside a list.
 const LIST: &[u8] = b"{[";
 
 impl Draft {
-    /// Takes more text. Returns whether it completed at least one edit.
+    /// Takes more text. Returns whether there is something new to show.
     pub fn push(&mut self, delta: &str) -> bool {
         self.text.push_str(delta);
-        let before = self.edits.len();
+        let before = (self.edits.len(), self.surface().is_some());
         // Every character that matters is ASCII, and those bytes never occur inside a longer UTF-8 character.
         for at in self.read..self.text.len() {
             let byte = self.text.as_bytes()[at];
@@ -32,13 +34,23 @@ impl Draft {
                 match byte {
                     _ if self.escaped => self.escaped = false,
                     b'\\' => self.escaped = true,
-                    b'"' => self.in_string = false,
+                    b'"' => {
+                        self.in_string = false;
+                        if self.open == b"{" {
+                            self.words.extend(serde_json::from_str::<String>(&self.text[self.start..=at]));
+                        }
+                    }
                     _ => {}
                 }
                 continue;
             }
             match byte {
-                b'"' => self.in_string = true,
+                b'"' => {
+                    self.in_string = true;
+                    if self.open == b"{" {
+                        self.start = at;
+                    }
+                }
                 b'{' | b'[' => {
                     if self.open == LIST && byte == b'{' {
                         self.start = at;
@@ -55,12 +67,18 @@ impl Draft {
             }
         }
         self.read = self.text.len();
-        self.edits.len() > before
+        !self.edits.is_empty() && (self.edits.len(), self.surface().is_some()) != before
     }
 
     /// The edits that are complete.
     pub fn edits(&self) -> &[Value] {
         &self.edits
+    }
+
+    /// The surface the call names for all its edits.
+    pub fn surface(&self) -> Option<&str> {
+        let at = self.words.iter().position(|word| word == "surface")?;
+        self.words.get(at + 1).map(String::as_str)
     }
 }
 
@@ -96,5 +114,20 @@ mod tests {
         assert!(draft.edits().is_empty());
         assert!(draft.push(r#"f"}"#));
         assert_eq!(draft.edits().len(), 1);
+    }
+
+    #[test]
+    fn the_surface_is_known_wherever_it_is_written() {
+        let mut draft = Draft::default();
+        assert!(!draft.push(r#"{"surface":"pl"#));
+        assert_eq!(draft.surface(), None);
+        assert!(!draft.push(r#"an","edits":["#));
+        assert_eq!(draft.surface(), Some("plan"));
+        assert!(draft.push(r#"{"op":"set","surface":"other"}"#));
+        let mut draft = Draft::default();
+        assert!(draft.push(r#"{"edits":[{"op":"open","surface":"other"}]"#));
+        assert_eq!(draft.surface(), None);
+        assert!(draft.push(r#","surface":"plan"}"#));
+        assert_eq!(draft.surface(), Some("plan"));
     }
 }
