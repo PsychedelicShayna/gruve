@@ -28,6 +28,8 @@ pub(crate) struct Prompted {
     /// The turn began with it. An order that arrives in the middle of a turn may be read by it or
     /// left for the next one, and only the assistant's program knows which.
     pub(crate) is_taken_in: bool,
+    /// It was accepted when the turn began, and waits for its own.
+    pub(crate) is_waiting: bool,
     /// `say.received` has been played for it.
     pub(crate) is_receipt_played: bool,
     /// The person has learned where things stand since.
@@ -157,6 +159,7 @@ impl Machine {
             is_late: false,
             is_given_up: false,
             is_taken_in: false,
+            is_waiting: false,
             is_receipt_played: false,
             is_answered: false,
             heard_failure: None,
@@ -280,7 +283,6 @@ impl Machine {
                 let newest = self.turn.order.as_ref().map(|order| order.prompt);
                 self.turn.order = Some(CurrentOrder {
                     prompt: newest.map_or(prompt, |newest| newest.max(prompt)),
-                    is_receipt_played: false,
                     heard: Vec::new(),
                 });
             }
