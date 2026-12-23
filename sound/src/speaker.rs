@@ -85,8 +85,9 @@ fn fill_buffer(stream: &Stream, callback: &mut Callback) {
     let block = &mut callback.block[..length];
     callback.last_length = length;
     callback.mixer.mix(block, heard_at);
-    for (target, sample) in bytes.chunks_exact_mut(BYTES_PER_SAMPLE).zip(block) {
-        target.copy_from_slice(&sample.to_le_bytes());
+    let (targets, _) = bytes.as_chunks_mut::<BYTES_PER_SAMPLE>();
+    for (target, sample) in targets.iter_mut().zip(block) {
+        *target = sample.to_le_bytes();
     }
 
     let chunk = data.chunk_mut();
