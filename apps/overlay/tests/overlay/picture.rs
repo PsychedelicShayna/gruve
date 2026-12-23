@@ -652,6 +652,19 @@ fn unknown_letters_after_the_words_go_without_a_last_text() {
 }
 
 #[test]
+fn unknown_letters_after_a_full_row_are_not_indented() {
+    let full = format!("{} {}", "a".repeat(31), "b".repeat(32));
+    assert_eq!(full.len(), COLUMNS);
+    let mut player = speech(7000, &[(6000, 1, &full, Witness::Clear)]);
+
+    player.advance_to(7900);
+    let glyphs = player.frame().glyphs;
+    let second_row = glyphs.iter().filter(|glyph| glyph.row.round() == 1.0);
+    let first = second_row.map(|glyph| glyph.column).fold(9.0, f32::min);
+    assert_eq!(first, 0.0);
+}
+
+#[test]
 fn a_piece_that_failed_comes_back_only_with_a_text() {
     let (seg, problem) = (SegId(1), Problem::Recognition);
     let mut lines = vec![event(1000, Event::Dictation { active: true })];

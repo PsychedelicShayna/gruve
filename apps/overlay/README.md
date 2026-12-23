@@ -49,7 +49,7 @@ Six kinds of event are enough. In this example the text of a piece of speech com
 ```
 
 - `mono_ms` is the time in milliseconds on any steady clock. The first line sets it, so start the overlay before that line, or everything is shown late.
-- `speech.level` makes the grey letters grow. Send about ten a second while somebody speaks, and none after `speech.end`.
+- `speech.level` makes the grey letters grow. Send about ten a second while somebody speaks, and none after `speech.end`. Without levels, a piece may stay hidden until its text comes.
 - `sample`, `from` and `to` count samples of the recording. For dictation they may all be 0.
 - Pieces are numbered in the order of speech (`seg`). The numbers go on across dictations: while the overlay runs, none is used twice, or the second piece is not shown.
 - Texts may come in any order, also while a piece is still being spoken. `text` is always the whole text of the piece, and a higher `rev` replaces it.

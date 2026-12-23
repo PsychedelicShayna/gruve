@@ -212,8 +212,10 @@ impl Drawing<'_> {
 
         // Before its turn, a piece with a text still looks as if it had none.
         let (first, begin) = if is_revealing {
-            // What comes after the words is a new word.
-            (piece.letters.len() + 1, free + 1.0)
+            // What comes after the words is a new word. At the start of a row it needs no space.
+            let is_row_start = place_after(free, columns).column < 1.0;
+            let space = if is_row_start { 0.0 } else { 1.0 };
+            (piece.letters.len() + 1, free + space)
         } else {
             (first_unknown, free)
         };
