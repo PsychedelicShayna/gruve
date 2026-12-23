@@ -123,6 +123,7 @@ impl StandIn {
         }
         if session.handshake_kind() == Some(HandshakeKind::FullWithHelloRetryRequest) {
             eprintln!("a handshake took an extra round trip, which the providers do not need");
+            socket.shutdown(Shutdown::Both)?;
             return Err("handshake was retried".into());
         }
         self.state.lock().unwrap().log.connections.get_mut(index)
