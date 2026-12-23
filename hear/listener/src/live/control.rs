@@ -11,12 +11,17 @@ use std::{
     path::Path,
     sync::mpsc::{self, Sender},
     thread,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::{CurrentRecording, Input, recording::Stretch};
+
+/// A reader that takes nothing for this long is given up, and with it the recording it holds. A
+/// piece that was sent in part gets this long twice.
+const LONGEST_READER_PAUSE: Duration = Duration::from_secs(3);
 
 /// One line from the other program.
 #[derive(Debug, Deserialize)]
@@ -79,6 +84,7 @@ fn answer(
     inputs: &Sender<Input>,
     recording: &CurrentRecording,
 ) -> Result<()> {
+    connection.set_write_timeout(Some(LONGEST_READER_PAUSE))?;
     let requests = BufReader::new(connection.try_clone()?);
     for line in requests.lines() {
         let answered = match serde_json::from_str(&line?) {
