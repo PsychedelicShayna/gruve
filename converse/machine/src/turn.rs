@@ -69,8 +69,8 @@ pub(crate) struct Turn {
     /// The soft sound for a waiting provider was played in this turn.
     is_retry_heard: bool,
     silence: Silence,
-    /// The failure of this turn has been heard.
-    pub(crate) is_failure_heard: bool,
+    /// A failure has been heard in this turn.
+    is_failure_heard: bool,
     /// What the assistant still has to be reminded of. Empty means that nobody needs a reminder.
     pub(crate) unreported: Vec<PromptId>,
     /// What the assistant wrote at the end of its last turn.
@@ -235,6 +235,7 @@ impl Machine {
             prompted.is_taken_in = prompted.accepted && !prompted.is_done && !is_begun;
             is_begun |= prompted.is_taken_in;
             prompted.is_answered &= prompted.is_done;
+            prompted.is_failure_heard &= prompted.is_done;
             // What was shown before was about something else.
             prompted.has_worked &= prompted.is_done;
         }
@@ -387,24 +388,28 @@ impl Machine {
         ended
     }
 
-    /// One failure often reaches several prompts and the turn itself. It is heard once.
+    /// One failure often reaches several prompts and the turn itself. It is heard once, unless
+    /// it reaches a prompt that was accepted since.
     fn fail_in_turn(&mut self, failed: Vec<Prompted>, problem: Problem) {
+        let is_new = failed.iter().any(|prompted| !prompted.is_failure_heard);
         let is_kept = self.fail_prompts(failed, problem);
-        if !self.turn.is_failure_heard {
+        if is_new || !self.turn.is_failure_heard {
             self.turn.is_failure_heard = true;
+            for prompted in &mut self.turn.prompts {
+                prompted.is_failure_heard |= prompted.accepted;
+            }
             self.complain_not_sent(problem, is_kept);
         }
     }
 
     fn needs_a_report(&self, prompted: &Prompted) -> bool {
         let is_pointless = prompted.is_reminder() && self.turn.unreported.is_empty();
-        !prompted.is_answered && !is_pointless
+        !prompted.is_answered && !prompted.is_failure_heard && !is_pointless
     }
 
     /// Whether the person knows where things stand, or will learn it without another reminder.
     fn is_settled(&self, over: &[Prompted]) -> bool {
         !over.iter().any(|prompted| self.needs_a_report(prompted))
-            || self.turn.is_failure_heard
             || self.turn.news_is_due
     }
 

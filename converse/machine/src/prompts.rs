@@ -30,6 +30,8 @@ pub(crate) struct Prompted {
     pub(crate) is_taken_in: bool,
     /// The person has learned where things stand since.
     pub(crate) is_answered: bool,
+    /// The assistant had it when a failure was heard.
+    pub(crate) is_failure_heard: bool,
     pub(crate) is_done: bool,
     /// The assistant did more than report while it had this.
     pub(crate) has_worked: bool,
@@ -146,6 +148,7 @@ impl Machine {
             is_given_up: false,
             is_taken_in: false,
             is_answered: false,
+            is_failure_heard: false,
             is_done: false,
             has_worked: false,
         });
@@ -258,8 +261,6 @@ impl Machine {
 
         self.clear_timer(Timer::Accept(prompt));
         self.note_activity();
-        // Whatever fails from now on also concerns this.
-        self.turn.is_failure_heard = false;
         match order {
             Some(utt) => {
                 self.order_accepted(utt, was_given_up);
