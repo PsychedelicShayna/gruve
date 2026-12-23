@@ -121,6 +121,11 @@ impl Hub {
         let target = state.stage.surface(surface).ok_or("that surface is gone")?;
         let mut edits = target.module().gesture(target, id, gesture);
         if edits.is_empty() {
+            drop(state);
+            // The end of a drag still has to be saved, even if the last place means nothing.
+            if !live {
+                self.let_go(surface, id);
+            }
             return Ok(());
         }
         for edit in &mut edits {
