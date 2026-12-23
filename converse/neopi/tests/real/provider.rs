@@ -123,6 +123,7 @@ pub fn launch(folder: &Path, port: u16, transport: &str, retry: bool) -> Launch 
     // The variables would lead NeoPi to the settings and folders of whoever runs the tests.
     let script = r#"#!/bin/sh
 unset PI_CONFIG_FILES OMP_PROFILE PI_PROFILE XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+unset PI_TEST_SESSION_OWNERS_DIR
 export HOME="${0%/*}" PI_CODING_AGENT_DIR="${0%/*}/agent"
 exec "${NEOPI:?names the program}" "$@"
 "#;
