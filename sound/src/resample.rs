@@ -1,7 +1,10 @@
 //! Converts between sample rates with a windowed sinc filter.
 
 use std::f64::consts::PI;
+use std::ops::RangeInclusive;
 
+/// The sample rates that files and voices may have.
+pub const USUAL_RATES: RangeInclusive<u32> = 8_000..=192_000;
 /// Reach of the filter to each side, in zero crossings.
 const REACH: f64 = 24.0;
 
@@ -31,7 +34,7 @@ fn blackman_window(x: f64) -> f64 {
 }
 
 /// The filter weights for an output sample that lies `offset` after an input sample.
-fn filter_weights(offset: f64, cutoff: f64, half_length: usize) -> Vec<f32> {
+pub fn filter_weights(offset: f64, cutoff: f64, half_length: usize) -> Vec<f32> {
     let weights: Vec<f64> = (0..2 * half_length)
         .map(|tap| {
             let distance = tap as f64 - (half_length - 1) as f64 - offset;
@@ -112,12 +115,18 @@ impl Resampler {
         output
     }
 
-    /// The end of the sound, which had to wait for what might follow.
+    /// The end of the sound, which had to wait for what might follow. Afterwards a new one can
+    /// begin.
     pub fn finish(&mut self) -> Vec<f32> {
         let expected = (self.samples_in * self.filters.len()).div_ceil(self.step);
         let missing = expected - self.samples_out;
         let mut rest = self.convert(&vec![0.0; self.filters[0].len()]);
         rest.truncate(missing);
+
+        self.input = vec![0.0; self.filters[0].len() / 2 - 1];
+        self.position = 0;
+        self.samples_in = 0;
+        self.samples_out = 0;
         rest
     }
 }

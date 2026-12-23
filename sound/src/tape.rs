@@ -4,18 +4,22 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rtrb::Consumer;
-
 use crate::SAMPLE_RATE;
-use crate::mixer::{Mixer, Played};
+use crate::mixer::{Mixer, Played, Reports};
 use crate::sound::Listeners;
 
 /// As with a speaker, reports are fetched often, because few of them can wait.
 const BLOCK_LENGTH: usize = 1024;
 
+fn duration_at(samples: usize) -> Duration {
+    Duration::from_secs_f64(samples as f64 / f64::from(SAMPLE_RATE))
+}
+
 struct Recording {
     mixer: Mixer,
-    played: Consumer<Played>,
+    reports: Reports,
+    /// Mixed, but its end lies behind the end of the tape.
+    unfinished: Vec<Played>,
     listeners: Listeners,
     samples: Vec<f32>,
 }
@@ -25,10 +29,11 @@ struct Recording {
 pub struct Tape(Arc<Mutex<Option<Recording>>>);
 
 impl Tape {
-    pub(crate) fn insert(&self, mixer: Mixer, played: Consumer<Played>, listeners: Listeners) {
+    pub(crate) fn insert(&self, mixer: Mixer, reports: Reports, listeners: Listeners) {
         let recording = Recording {
             mixer,
-            played,
+            reports,
+            unfinished: Vec::new(),
             listeners,
             samples: Vec::new(),
         };
@@ -48,12 +53,22 @@ impl Tape {
 
         let mut position = already_heard;
         for block in recording.samples[already_heard..].chunks_mut(BLOCK_LENGTH) {
-            let heard_at = Duration::from_secs_f64(position as f64 / f64::from(SAMPLE_RATE));
+            let heard_at = duration_at(position);
             recording.mixer.mix(block, heard_at);
             position += block.len();
-            while let Ok(played) = recording.played.pop() {
-                recording.listeners.tell(played);
+            while let Ok(played) = recording.reports.played.pop() {
+                recording.unfinished.push(played);
             }
+            while recording.reports.retired.pop().is_ok() {}
+        }
+
+        let end = duration_at(recording.samples.len());
+        // Not in order: a speech can end early and be reported late.
+        let finished = recording
+            .unfinished
+            .extract_if(.., |played| played.end <= end);
+        for played in finished {
+            recording.listeners.tell(played);
         }
     }
 
