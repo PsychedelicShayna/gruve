@@ -2,8 +2,26 @@ package dev.shayna.voiceportal
 
 import java.io.DataInputStream
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.security.cert.CertificateException
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLPeerUnverifiedException
+
+internal class InputRejected : Exception()
+
+/** Raw socket exceptions can contain addresses, ports and network names. */
+internal fun inputFailure(error: Exception): String {
+    val causes = generateSequence<Throwable>(error) { it.cause }.take(8).toList()
+    return when {
+        causes.any { it is CertificateException || it is SSLPeerUnverifiedException } -> "Check PC identity · ≡ › Setup"
+        error is InputRejected -> "PC rejected input · ≡ › Setup"
+        error is UnknownHostException -> "PC not found · Retrying…"
+        causes.any { it is SocketTimeoutException } -> "PC timed out · Retrying…"
+        else -> "Input offline · Retrying…"
+    }
+}
 
 /** Live pinned-TLS input, reconnecting without replaying uncertain or disconnected events. */
 class InputConnection(private val pin: String, @Volatile var report: (Boolean, String) -> Unit) {
@@ -22,9 +40,9 @@ class InputConnection(private val pin: String, @Volatile var report: (Boolean, S
         check(!running)
         running = true
         Thread({
+            report(false, "Connecting…")
             while (running) {
                 try {
-                    report(false, "Connecting…")
                     PinnedTls.connect(host, port, pin, 2000, 2000, opened = {
                         socket = it
                         if (!running) it.close()
@@ -39,7 +57,7 @@ class InputConnection(private val pin: String, @Volatile var report: (Boolean, S
                             try {
                                 PortalProtocol.send(s.getOutputStream(), op, token, data)
                                 val reply = PortalProtocol.reply(input, op)
-                                check(reply.status == 0) { "Input rejected (${reply.status})" }
+                                if (reply.status != 0) throw InputRejected()
                             } finally {
                                 s.soTimeout = 2_000
                             }
@@ -76,7 +94,7 @@ class InputConnection(private val pin: String, @Volatile var report: (Boolean, S
                                         }
                                         output.flush()
                                         repeat(index - start) {
-                                            check(PortalProtocol.reply(input, PortalProtocol.KEY).status == 0) { "Input sequence rejected" }
+                                            if (PortalProtocol.reply(input, PortalProtocol.KEY).status != 0) throw InputRejected()
                                         }
                                     }
                                 }
@@ -84,7 +102,7 @@ class InputConnection(private val pin: String, @Volatile var report: (Boolean, S
                         }
                     }
                 } catch (e: Exception) {
-                    if (running) report(false, "Reconnecting · ${e.message ?: "connection lost"}")
+                    if (running) report(false, inputFailure(e))
                 } finally {
                     synchronized(state) { connected = false; inFlight = false; socket = null; events.clear() }
                 }
