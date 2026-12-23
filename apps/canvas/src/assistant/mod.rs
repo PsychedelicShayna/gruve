@@ -132,11 +132,12 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
         Action::Undo => hub.step(true),
         Action::Redo => hub.step(false),
         Action::Viewport(what) => {
+            // This before the other, or a page that has just ended its call would take it for the setting of the voice.
+            hub.tell(json!({"type": "do", "what": what}));
             if what == "silent" {
                 // It also closes a microphone, and that has to come after a call that is still on its way.
                 pages.iter().for_each(|page| page.tell(&json!({"type": "do", "what": "hang-up"})));
             }
-            hub.tell(json!({"type": "do", "what": what}));
             true
         }
         // Both go the same way, or a viewport could hear them in the wrong order and open its microphone at the end.
