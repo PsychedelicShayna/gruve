@@ -30,12 +30,15 @@ Object.assign(globalThis, {
   clearTimeout: id => { if (timers[id - 1]) timers[id - 1].act = null; },
   AudioContext: class {
     state = 'running';
-    get currentTime() { return time / 1000; }
+    // Time stands still while it is suspended.
+    stood = 0; since = 0;
+    get currentTime() { return ((this.state === 'running' ? time : this.since) - this.stood) / 1000; }
+    suspend() { if (this.state === 'running') [this.state, this.since] = ['suspended', time]; }
     createAnalyser() { return { connect() {}, fftSize: 0, getFloatTimeDomainData() {} }; }
     createGain() { return { connect() {}, disconnect() {}, gain: { setTargetAtTime() {} } }; }
     createBuffer(_, length, rate) { return { duration: length / rate, copyToChannel() {} }; }
     createBufferSource() { return { connect() {}, start() {} }; }
-    resume() {}
+    resume() { if (this.state !== 'running') { this.stood += time - this.since; this.state = 'running'; } }
   },
 });
 Object.defineProperty(performance, 'now', { value: () => time, configurable: true });
@@ -46,7 +49,7 @@ const { talk } = await import('./talk.js');
 setTheme('dark');
 
 let sent = [], escaped = [];
-voice.start({ began: () => talk.wake(), blocked() {} });
+voice.start({ began: () => talk.wake(), blocked() {}, hushed: () => talk.hushed() });
 let edits = 0;
 talk.start({ changed() {}, resized() {}, edited: () => edits++, say: text => sent.push(text), escape: busy => escaped.push(busy) });
 const words = $('words');
@@ -168,7 +171,11 @@ test('Escape first stops the voice, also when it is only on its way or its words
     // Nothing that was still under way is heard.
     tell('begins', { line: 'l', from: 0, to: 9 });
     expect(voice.busy).toBe(false);
+    // An earlier silence is not the answer yet.
     tell('hush');
+    tell('begins', { line: 'l', from: 0, to: 9 });
+    expect(voice.busy).toBe(false);
+    tell('answer', { goes: false });
   }
   expect(escaped).toEqual([true, true]);
   words.tell('keydown', { key: 'Escape' });
@@ -185,4 +192,142 @@ test('whoever changes the words hears of it, and whoever only moves in them does
   expect(edits).toBe(before + 1);
   words.tell('keydown', { key: 'Escape' });
   expect([edits, words.value]).toEqual([before + 2, '']);
+});
+
+test('no correction sends itself, and no fast typing', () => {
+  for (const letter of 'no ') { words.tell('keydown', { key: letter }); type(letter); pass(20); }
+  pass(3000);
+  expect(sent).toEqual([]);
+  words.value = '';
+  type('Move this ');
+  pass(400);
+  words.value = 'Move those ';
+  words.tell('input', { inputType: 'insertReplacementText', data: 'those', isComposing: false });
+  pass(3000);
+  expect(sent).toEqual([]);
+  words.value = '';
+  for (const letter of 'Move this ') { type(letter); pass(10); }
+  words.value = 'Move thi ';
+  words.tell('input', { inputType: 'deleteContentBackward', data: null, isComposing: false });
+  pass(3000);
+  expect(sent).toEqual([]);
+  // More of the same goes on where it was.
+  words.value = '';
+  for (const text of ['yes ', 'no ']) for (const letter of text) { type(letter); pass(10); }
+  pass(3000);
+  expect(sent).toEqual(['yes no']);
+  words.value = '';
+  words.value = 'Pasted. ';
+  words.tell('input', { inputType: 'insertFromPaste', data: null, isComposing: false });
+  pass(3000);
+  expect(sent).toEqual(['yes no', 'Pasted.']);
+});
+
+test('the voice holds its breath while the server thinks about what was said', () => {
+  const text = 'One two three four five six seven eight';
+  const begin = () => {
+    write(text);
+    tell('begins', { line: 'l', from: 0, to: text.length });
+    sound(3);
+    tell('ends');
+    pass(1000);
+  };
+  begin();
+  const before = said.textContent;
+  expect(before.length).toBeGreaterThan(5);
+  type('undo');
+  words.tell('keydown', { key: 'Enter' });
+  pass(1000);
+  expect([sent, said.textContent]).toEqual([['undo'], before]);
+  // It goes on where it was.
+  talk.hear({ type: 'heard', text: 'undo' });
+  tell('answer', { goes: true });
+  pass(1000);
+  expect(said.textContent.length).toBeGreaterThan(before.length);
+  expect(said.textContent.length).toBeLessThan(text.length);
+
+  type('No, wait');
+  words.tell('keydown', { key: 'Enter' });
+  // What still arrives from before is never heard, and what comes after is.
+  tell('begins', { line: 'l', from: 0, to: 9 });
+  sound(1);
+  talk.hear({ type: 'heard', text: 'No, wait', taken: true });
+  tell('hush');
+  tell('answer', { goes: false });
+  expect(voice.busy).toBe(false);
+  begin();
+  expect(said.textContent.length).toBeGreaterThan(5);
+  // Without the server nobody would ever answer.
+  words.tell('keydown', { key: 'Escape' });
+  voice.lost();
+  tell('there');
+  expect(voice.on).toBe(true);
+  begin();
+  expect(voice.busy).toBe(true);
+});
+
+test('what was heard stays lit, and only that', () => {
+  write('First one. ', { done: false });
+  tell('begins', { line: 'l', from: 0, to: 11 });
+  sound(1);
+  tell('ends');
+  tell('silent');
+  pass(3000);
+  write('First one. Another', { done: false });
+  expect(said.textContent.trim()).toBe('First one.');
+  // Stopped in the middle, the rest stays dark.
+  tell('hush');
+  tell('begins', { line: 'l', from: 11, to: 18 });
+  words.tell('keydown', { key: 'Escape' });
+  write('First one. Another one.');
+  pass(1000);
+  expect([said.textContent.trim(), ahead.textContent]).toEqual(['First one.', 'Another one.']);
+});
+
+test('silence lights nothing, and signs light one by one', () => {
+  write('Never said.');
+  tell('begins', { line: 'l', from: 0, to: 11 });
+  voice.play(new Float32Array(48000).buffer);
+  pass(1500);
+  expect(said.textContent).toBe('');
+  tell('hush');
+  talk.hear({ type: 'heard', text: 'x', taken: true });
+  write('你好吗朋友。世界！');
+  tell('comes');
+  tell('begins', { line: 'l', from: 0, to: 6 });
+  sound(3);
+  tell('ends');
+  pass(1500);
+  expect(said.textContent.length).toBeGreaterThan(0);
+  expect(said.textContent.length).toBeLessThan(6);
+  pass(5000);
+  expect(said.textContent).toBe('你好吗朋友。');
+});
+
+test('words go away after a while, and a sentence nobody knows does not stay', () => {
+  // Also while the line at the bottom keeps moving.
+  talk.hear({ type: 'mood', mood: 'thinking' });
+  write('Just text.', { aloud: false });
+  pass(15000);
+  expect(said.textContent).toBe('');
+  write('Heard text.');
+  tell('begins', { line: 'l', from: 0, to: 11 });
+  sound(1);
+  tell('ends');
+  tell('silent');
+  pass(3000);
+  expect(said.textContent).toBe('Heard text.');
+  pass(12000);
+  expect(said.textContent).toBe('');
+  // One that was announced and never came.
+  write('Lost text.');
+  pass(1000);
+  expect(said.textContent).toBe('Lost text.');
+  pass(15000);
+  expect(said.textContent).toBe('');
+  tell('begins', { line: 'unknown', from: 0, to: 9 });
+  sound(1);
+  tell('ends');
+  pass(3000);
+  expect(voice.busy).toBe(false);
 });

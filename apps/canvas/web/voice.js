@@ -8,16 +8,22 @@ let context, out, meter, levels;
 let sentences = [], cursor = 0;
 /** Letters per second, learned from every finished sentence. */
 let pace = 17;
-let handlers = { began() {}, blocked() {} };
+let handlers = { began() {}, blocked() {}, hushed() {} };
 /** The server has a voice, and it is about to say something. */
 let there = false, coming = false;
-/** Silent by the person's wish until the server has heard about it, whatever still arrives. */
-let stopped = false;
+/**
+ * How often the person has said something that the server has not dealt with yet, and in how many of these cases it is sure
+ * that nothing from before may be heard. Until then the voice holds its breath, and time stands still for it.
+ */
+let asked = 0, stopped = 0;
 
-/** How much of a sentence has been heard, in seconds of its sound. Gaps between its pieces do not count. */
-function played({ pieces }, time) {
+/**
+ * How much of a sentence has been heard, in seconds of its sound. Gaps between its pieces do not count, nor does silence
+ * that no word has followed yet.
+ */
+function played({ pieces, sound }, time) {
   const piece = pieces.findLast(([at]) => at <= time);
-  return piece ? piece[1] + Math.min(time - piece[0], piece[2]) : 0;
+  return piece ? Math.min(piece[1] + Math.min(time - piece[0], piece[2]), sound) : 0;
 }
 
 /** Browsers only let a page make sound once the person has pressed something in it. */
@@ -29,7 +35,7 @@ function open() {
     meter.connect(context.destination);
     renew();
   }
-  if (context.state === 'suspended') context.resume();
+  if (context.state === 'suspended' && !asked) context.resume();
 }
 
 /** A new way out, so that the old one can fade with all that is still planned on it. */
@@ -43,10 +49,13 @@ export const voice = {
 
   /** Whether what is written is going to be heard as well. */
   get on() {
-    return there && !this.off && !(context && context.state !== 'running');
+    return there && !this.off && !(context && context.state !== 'running' && !asked);
   },
 
-  /** `began()` when a sentence can be heard, and `blocked()` when the browser does not allow sound yet. */
+  /**
+   * `began()` when a sentence can be heard, `blocked()` when the browser does not allow sound yet, and `hushed()` when what
+   * is written will not be heard any more.
+   */
   start(given) {
     handlers = given;
     for (const name of ['keydown', 'pointerdown']) addEventListener(name, open, { capture: true });
@@ -58,16 +67,17 @@ export const voice = {
     if (!on) this.hush();
   },
 
-  hear({ is, line, from, to }) {
-    if (is === 'there') [there, coming, stopped] = [true, false, false];
-    if (is === 'hush') { this.hush(); stopped = false; return; }
+  hear({ is, line, from, to, goes }) {
+    if (is === 'there') { this.lost(); there = true; }
+    if (is === 'hush') return this.hush();
+    if (is === 'answer') return this.answered(goes);
     if (is === 'silent') coming = false;
     if (this.off || stopped) return;
     if (is === 'comes') coming = true;
     if (is === 'begins') {
       if (!context) open();
       // Sound that waits for permission would come out much later, when nobody expects it.
-      const silent = context.state !== 'running';
+      const silent = context.state !== 'running' && !asked;
       if (silent) handlers.blocked();
       sentences.push({ line, from, to, silent, start: null, loud: 0, pieces: [], length: 0, sound: 0, said: 0, whole: false });
     }
@@ -81,7 +91,7 @@ export const voice = {
 
   play(bytes) {
     const sentence = sentences.at(-1);
-    if (this.off || !sentence || sentence.silent) return;
+    if (this.off || stopped || !sentence || sentence.silent) return;
     const samples = new Float32Array(bytes);
     if (sentence.start === null) {
       const before = sentences.at(-2);
@@ -106,13 +116,37 @@ export const voice = {
     cursor += buffer.duration;
   },
 
-  /** Falls silent without waiting for the server, which is told by someone else. */
+  /** The person has said something. The server answers whether that ends what is being said. */
+  hold() {
+    if (!there) return;
+    asked++;
+    context?.suspend();
+  },
+
+  /** The person wants silence, whatever the server is still sending. It is told by someone else and answers as well. */
   stop() {
-    if (there) stopped = true;
+    this.hold();
+    if (there) stopped++;
     this.hush();
   },
 
+  answered(goes) {
+    asked = Math.max(0, asked - 1);
+    stopped = Math.min(stopped, asked);
+    // Whatever has arrived until now is from before.
+    if (!goes) this.hush();
+    if (!asked) context?.resume();
+  },
+
+  /** The server is gone, and with it all that it was going to say or answer. */
+  lost() {
+    [there, asked, stopped] = [false, 0, 0];
+    this.hush();
+    context?.resume();
+  },
+
   hush() {
+    handlers.hushed();
     sentences = [];
     coming = false;
     cursor = 0;

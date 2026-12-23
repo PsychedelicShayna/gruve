@@ -43,7 +43,7 @@ function connect() {
     talk.hear(message);
   };
   socket.onclose = () => {
-    voice.hush();
+    voice.lost();
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
@@ -236,7 +236,7 @@ function look() {
   wake();
 }
 
-voice.start({ began: () => talk.wake(), blocked: () => notice('Press any key to hear the voice.', 7000) });
+voice.start({ began: () => talk.wake(), hushed: () => talk.hushed(), blocked: () => notice('Press any key to hear the voice.', 7000) });
 
 talk.start({
   changed: look,
