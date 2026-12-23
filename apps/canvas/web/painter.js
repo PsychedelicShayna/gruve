@@ -3,7 +3,7 @@
 import { color, css } from './palette.js';
 
 const FONTS = { body: 'Figtree, system-ui, sans-serif', hand: '"Patrick Hand", cursive' };
-const MOVE = 520, ENTER = 480, LEAVE = 240, STAGGER = 55, GLOW = 2600;
+const MOVE = 520, ENTER = 480, LEAVE = 240, STAGGER = 55, GLOW = 2600, RISE = 160;
 
 export const still = matchMedia('(prefers-reduced-motion: reduce)');
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -215,18 +215,24 @@ export class View {
   /** Everything that can be talked about. A thing with parts, such as a series, is only its parts. */
   things() {
     const nodes = [...this.actors.values()].filter(({ node, leaving }) => node.thing && !leaving).map(actor => actor.node);
-    return nodes.map(({ key, n, thing, part }) => ({ key, n, name: part ?? this.names[thing], id: part === undefined ? thing : '' }));
+    // Without a name it can only be meant by its number.
+    return nodes.map(({ key, n, thing, part }) => {
+      const name = part ?? this.names[thing];
+      return { surface: this.id, key, n, name, id: part === undefined && name !== undefined ? thing : '' };
+    });
   }
 
   light(key) {
-    this.lit.set(key, performance.now());
+    // What is lit already goes on from how bright it is.
+    const now = performance.now(), glow = this.lit.has(key) ? this.glow(key, now) : 0;
+    this.lit.set(key, now - glow * RISE);
   }
 
   /** How brightly a node is lit: it comes on quickly and fades slowly. */
   glow(key, now) {
     const since = now - this.lit.get(key);
     if (!(since < GLOW)) { this.lit.delete(key); return 0; }
-    return Math.min(1, since / 160) * (1 - Math.max(0, since - 900) / (GLOW - 900)) ** 2;
+    return Math.min(1, since / RISE) * (1 - Math.max(0, since - 900) / (GLOW - 900)) ** 2;
   }
 
   /** Points at a thing, or at a part of one. */
@@ -234,17 +240,41 @@ export class View {
     for (const [key, { node, leaving }] of this.actors) if (!leaving && node.thing === id && (node.part ?? null) === (part ?? null)) this.pointed.add(key);
   }
 
-  /** The topmost thing under a point on the screen. */
+  /**
+   * The thing under a point on the screen: the topmost, except that a line is easier to hit than what lies around it, and
+   * something small shows through the empty middle of something bigger. Points of a line share the space where their
+   * targets overlap.
+   */
   hit(sx, sy) {
     const [x, y] = this.toSurface(sx, sy);
-    let found = null;
+    let found = null, away = 0;
     const now = performance.now();
     for (const actor of this.actors.values()) {
       const { node, leaving } = actor, [ax, ay, w, h] = node.area;
+      // What has not begun to appear cannot be meant.
+      if (now < actor.start && !actor.from) continue;
       // Where it is painted, which is not yet where it belongs while it glides.
-      const at = actor.done(now) ? node.at : actor.pose(now).at;
+      const pose = actor.done(now) ? null : actor.pose(now), at = pose?.at ?? node.at;
+      const shapes = pose ? pose.shapes.map(item => soFar(item.shape, pose.drawn)) : node.shapes;
       const [dx, dy] = [x - at[0] - ax, y - at[1] - ay];
-      if (!leaving && node.thing && ((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || node.shapes.some(s => onArc(s, x - at[0], y - at[1])))) found = { ...node, at };
+      if (leaving || !node.thing) continue;
+      if (node.traced) {
+        const touch = touched(shapes, node.area, x - at[0], y - at[1], REACH / this.camera.zoom);
+        if (!touch) continue;
+        // What is filled hides everything below it. Of lines, the nearest is meant.
+        if (!touch.solid && found) {
+          if (touch.line !== undefined) {
+            if (found.line <= touch.line) continue;
+          } else if (touch.hole || found.line !== undefined || found.area[2] * found.area[3] <= w * h) continue;
+        }
+        [found, away] = [{ ...node, at, line: touch.line }, 0];
+        continue;
+      }
+      if (!((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || shapes.some(s => onArc(s, x - at[0], y - at[1])))) continue;
+      const distance = Math.hypot(dx - w / 2, dy - h / 2);
+      const alike = found?.part != null && node.part != null && found.area[2] === w && found.area[3] === h;
+      if (alike && distance > away) continue;
+      [found, away] = [{ ...node, at }, distance];
     }
     return found;
   }
@@ -284,7 +314,7 @@ export class View {
       const glow = this.lit.has(key) ? this.glow(key, now) : 0;
       if (this.lit.has(key)) moving = true;
       if (ended && !inSight(actor.node, seen)) continue;
-      if (glow) drawGlow(ctx, pose, glow, look.pixels * camera.zoom);
+      if (glow) drawGlow(ctx, actor.node, pose, glow, look.pixels * camera.zoom);
       drawPose(ctx, pose, look.pixels * camera.zoom);
     }
     for (const { node, leaving } of this.actors.values()) if (!leaving && this.pointed.has(node.key)) drawRing(ctx, node, camera.zoom);
@@ -314,7 +344,8 @@ function inSight(node, [left, top, right, bottom]) {
   const [ax, ay, w, h] = node.area, [x, y] = node.at;
   const box = [x + ax, y + ay, x + ax + w, y + ay + h];
   for (const shape of node.shapes) {
-    for (const [px, py] of shape.points || []) {
+    const round = shape.outer ? [[-shape.outer, -shape.outer], [shape.outer, shape.outer]] : [];
+    for (const [px, py] of shape.points || round) {
       box[0] = Math.min(box[0], x + px); box[1] = Math.min(box[1], y + py);
       box[2] = Math.max(box[2], x + px); box[3] = Math.max(box[3], y + py);
     }
@@ -335,9 +366,15 @@ function drawPose(ctx, { at, alpha, scale, drawn, shapes }, pixels) {
 }
 
 /** Light behind a node, in its shape and colour. */
-function drawGlow(ctx, pose, glow, pixels) {
+function drawGlow(ctx, { area: [x, y, w, h] }, pose, glow, pixels) {
+  const paints = pose.shapes.flatMap(({ shape }) => [shape.stroke, shape.fill]).filter(paint => paint && !paint.startsWith('canvas'));
+  // What is tiny, or has no shape of its own such as one value of a line, is a small light where it is.
+  if (w * h < 1600 || !pose.shapes.length) {
+    const r = Math.min(w, h) / 3;
+    pose = { ...pose, alpha: pose.alpha * glow * 0.6, shapes: [{ shape: { shape: 'rect', rect: [x + w / 2 - r, y + h / 2 - r, r * 2, r * 2], r, fill: paints[0] || 'ink' }, alpha: 1 }] };
+  }
   // What lies on a filled shape would only blur it. Lines and letters shine together.
-  const [{ shape: first }] = pose.shapes, paint = first.stroke || first.fill;
+  const [{ shape: first }] = pose.shapes, paint = paints[0] || 'ink';
   const lit = first.fill && first.shape !== 'text' ? pose.shapes.slice(0, 1) : pose.shapes;
   const own = rgba(paint).slice(0, 3), light = color('canvas')[0] > 128, grey = Math.max(...own) - Math.min(...own) < 32;
   // On a light canvas grey light would be a smudge, so what has no colour shines like a lamp.
@@ -447,6 +484,75 @@ export const DRAW = {
     });
   },
 };
+
+/** How far from a line a click still means it, in pixels. */
+const REACH = 9;
+
+/**
+ * Whether a point is on a line of a node, and how near, or on something filled, or in the empty middle of an outline. The
+ * empty middle of something filled is a hole.
+ */
+function touched(shapes, [ax, ay, w, h], x, y, reach) {
+  let line = Infinity, solid = false, inside = false, filled = false;
+  for (const { shape, points, width, outlines } of shapes) {
+    if (shape === 'curve') {
+      const flat = chain(points, x, y, reach + width / 2);
+      if (!flat) continue;
+      for (let i = 1; i < flat.length; i++) line = Math.min(line, Math.max(0, toLine(x, y, flat[i - 1], flat[i]) - width / 2));
+      // A hand does not quite meet the point where it began.
+      if (Math.hypot(flat[0][0] - flat.at(-1)[0], flat[0][1] - flat.at(-1)[1]) < 5) inside ||= crossings(flat, x, y) % 2 === 1;
+    } else if (shape === 'blob') {
+      filled = true;
+      solid ||= outlines.reduce((sum, points) => sum + crossings(chain(points, x, y, 0) || [], x, y), 0) % 2 === 1;
+    } else if (shape === 'text') {
+      inside ||= x >= ax && y >= ay && x <= ax + w && y <= ay + h;
+    }
+  }
+  if (line <= reach) return { line, solid };
+  return solid || inside ? { solid, hole: filled && !solid } : null;
+}
+
+/** A curve as short straight lines, or nothing if it stays away from a point. */
+function chain(points, x, y, reach) {
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [px, py] of points) {
+    left = Math.min(left, px); right = Math.max(right, px);
+    top = Math.min(top, py); bottom = Math.max(bottom, py);
+  }
+  if (x < left - reach || x > right + reach || y < top - reach || y > bottom + reach) return null;
+  const flat = [points[0]];
+  for (let i = 1; i < points.length; i += 3) {
+    const [a, b, c, d] = [points[i - 1], points[i], points[i + 1], points[i + 2]];
+    for (let step = 1; step <= 8; step++) {
+      const t = step / 8, u = 1 - t;
+      flat.push([0, 1].map(k => u * u * u * a[k] + 3 * u * u * t * b[k] + 3 * u * t * t * c[k] + t * t * t * d[k]));
+    }
+  }
+  return flat;
+}
+
+function toLine(x, y, [ax, ay], [bx, by]) {
+  const [dx, dy] = [bx - ax, by - ay], long = dx * dx + dy * dy;
+  const t = long ? clamp(((x - ax) * dx + (y - ay) * dy) / long, 0, 1) : 0;
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy);
+}
+
+/** How often a line from the point to the right crosses an outline. */
+function crossings(flat, x, y) {
+  let count = 0;
+  flat.forEach(([ax, ay], i) => {
+    const [bx, by] = flat[(i + 1) % flat.length];
+    if (ay > y !== by > y && x < ax + ((y - ay) / (by - ay)) * (bx - ax)) count++;
+  });
+  return count;
+}
+
+/** The part of a shape that is there while it is being drawn. */
+function soFar(shape, drawn) {
+  if (drawn >= 1) return shape;
+  if (shape.shape === 'arc') return { ...shape, sweep: shape.sweep * drawn };
+  return shape.shape === 'curve' ? { ...shape, points: partOf(shape.points, Math.max(drawn, 0.001)) } : shape;
+}
 
 function onArc({ shape, inner, outer, from, sweep }, x, y) {
   if (shape !== 'arc') return false;

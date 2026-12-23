@@ -15,8 +15,11 @@ pub struct Draft {
     /// Where the edit or the word being read begins.
     start: usize,
     edits: Vec<Value>,
-    /// The words outside of the edits: `surface`, its value, and `edits`.
-    words: Vec<String>,
+    /// The field of the call that is being read, and whether its name is already followed by its value.
+    field: String,
+    in_value: bool,
+    /// The surface the call names for all its edits.
+    surface: Option<String>,
 }
 
 /// The nesting in which an edit begins: in the object of arguments, inside a list.
@@ -37,7 +40,12 @@ impl Draft {
                     b'"' => {
                         self.in_string = false;
                         if self.open == b"{" {
-                            self.words.extend(serde_json::from_str::<String>(&self.text[self.start..=at]));
+                            let word = serde_json::from_str(&self.text[self.start..=at]).unwrap_or_default();
+                            if !self.in_value {
+                                self.field = word;
+                            } else if self.field == "surface" {
+                                self.surface = Some(word);
+                            }
                         }
                     }
                     _ => {}
@@ -52,17 +60,18 @@ impl Draft {
                     }
                 }
                 b'{' | b'[' => {
-                    if self.open == LIST && byte == b'{' {
+                    if self.in_edits() && byte == b'{' {
                         self.start = at;
                     }
                     self.open.push(byte);
                 }
                 b'}' | b']' => {
                     self.open.pop();
-                    if byte == b'}' && self.open == LIST {
+                    if byte == b'}' && self.in_edits() {
                         self.edits.extend(serde_json::from_str::<Value>(&self.text[self.start..=at]));
                     }
                 }
+                b':' | b',' if self.open == b"{" => self.in_value = byte == b':',
                 _ => {}
             }
         }
@@ -70,15 +79,40 @@ impl Draft {
         !self.edits.is_empty() && (self.edits.len(), self.surface().is_some()) != before
     }
 
+    /// Whether the next thing to come is an edit.
+    fn in_edits(&self) -> bool {
+        self.open == LIST && self.field == "edits"
+    }
+
     /// The edits that are complete.
     pub fn edits(&self) -> &[Value] {
         &self.edits
     }
 
+    /// How many edits show that these are the arguments of the finished call, or nothing if they are another's.
+    pub fn grew_into(&self, arguments: &Value) -> Option<usize> {
+        let whole = arguments["edits"].as_array()?;
+        let same = self.edits.len() <= whole.len()
+            && self.edits.iter().zip(whole).all(|(ours, theirs)| alike(ours, theirs))
+            && self.surface().is_none_or(|id| arguments["surface"] == id);
+        same.then_some(self.edits.len())
+    }
+
     /// The surface the call names for all its edits.
     pub fn surface(&self) -> Option<&str> {
-        let at = self.words.iter().position(|word| word == "surface")?;
-        self.words.get(at + 1).map(String::as_str)
+        self.surface.as_deref()
+    }
+}
+
+/// Whether two values mean the same. On the way through JavaScript, `10.0` becomes `10`.
+fn alike(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| alike(a, b)),
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| alike(a, b)))
+        }
+        _ => a == b,
     }
 }
 
@@ -129,5 +163,14 @@ mod tests {
         assert_eq!(draft.surface(), None);
         assert!(draft.push(r#","surface":"plan"}"#));
         assert_eq!(draft.surface(), Some("plan"));
+    }
+
+    #[test]
+    fn other_fields_are_not_mistaken_for_the_surface_or_the_edits() {
+        let mut draft = Draft::default();
+        let text = r#"{"comment":"surface","v":true,"notes":[{"op":"tidy"}],"surface":"s","edits":[{"op":"remove"}]}"#;
+        assert!(draft.push(text));
+        assert_eq!(draft.surface(), Some("s"));
+        assert_eq!(draft.edits(), [json!({"op": "remove"})]);
     }
 }

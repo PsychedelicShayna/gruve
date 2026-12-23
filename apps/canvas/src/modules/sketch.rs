@@ -4,9 +4,9 @@
 //! like a proposal rather than a result, so it invites changes. The wobble depends only on the thing's id, so a shape
 //! keeps its character while it is moved and edited.
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
-use super::Module;
+use super::{Gesture, Module};
 use crate::path::{self, Stroke, line, towards};
 use crate::scene::{Enter, Node, Rect, Scene, Shape};
 use crate::schema::{Field, Kind, Place, Type};
@@ -15,6 +15,11 @@ use crate::text::{self, Font, Style};
 
 const LEADING: f32 = 1.15;
 const GAP: f32 = 36.0;
+/// The room between an arrow and what it connects, and the least length of one.
+const CLEAR: f32 = 12.0;
+const SHORTEST: f32 = 28.0;
+/// How big the words in a shape are: the first that fits into the size it was given.
+const SIZES: [f32; 8] = [25.0, 22.0, 19.0, 16.0, 14.0, 12.0, 10.5, 9.0];
 /// The distance between the lines of a scribbled fill.
 const HATCH: f32 = 9.0;
 
@@ -93,8 +98,23 @@ impl Module for Sketch {
         false
     }
 
+    /// A path is where its data says. Drawn anew, it goes there, wherever else the things around it go.
+    fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>) {
+        if given.contains_key("d")
+            && !given.contains_key("at")
+            && let Some(thing) = surface.things.iter_mut().find(|t| t.id == id)
+            && let Some(own) = extent(thing).1
+        {
+            thing.props.insert("at".into(), json!(own));
+        }
+    }
+
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
         for thing in &surface.things {
+            // An edit cannot bring one, but a saved canvas can.
+            if thing.kind == "path" && path::parse(thing.text("d")).is_none() {
+                return Err(format!("`d` of `{}` is not SVG path data", thing.id));
+            }
             for (field, id) in [("from", thing.text("from")), ("to", thing.text("to")), ("on", thing.text("on"))] {
                 if surface.thing(id).is_some_and(|t| t.kind == "arrow") {
                     return Err(format!("`{field}` of `{}` cannot be an arrow", thing.id));
@@ -110,8 +130,7 @@ impl Module for Sketch {
                 return Err(format!("`{}` cannot be `on` itself", thing.id));
             }
         }
-        place(surface);
-        Ok(())
+        place(surface)
     }
 
     fn paint(&self, surface: &Surface) -> Scene {
@@ -123,25 +142,40 @@ impl Module for Sketch {
         let areas = nodes.iter().map(|n| Rect::new(n.area.x + n.at[0], n.area.y + n.at[1], n.area.w, n.area.h));
         Scene { bounds: Rect::around(areas).unwrap_or_default(), dots: false, nodes, space: None }
     }
+
+    /// The way is a whole number, so that every part goes exactly as far, also one that is a path.
+    fn gesture(&self, surface: &Surface, id: &str, gesture: Gesture) -> Vec<Value> {
+        let Gesture::Move(to) = gesture;
+        let Some(from) = surface.thing(id).and_then(|t| t.pos) else { return vec![] };
+        let to = [0, 1].map(|i| from[i] + (to[i] - from[i]).round());
+        vec![json!({"op": "set", "id": id, "at": to})]
+    }
 }
 
-/// Gives every shape its centre. Parts follow what they are on.
-fn place(surface: &mut Surface) {
-    // A path is where its data says, also when it was just drawn anew.
-    for thing in surface.things.iter_mut().filter(|t| t.kind == "path") {
+/// Gives every shape its centre. Parts follow what they are on, unless the same batch places them.
+fn place(surface: &mut Surface) -> Result<(), String> {
+    // What a file says about where a path is counts less than its data.
+    for thing in surface.things.iter_mut().filter(|t| t.kind == "path" && at(t).is_none()) {
         thing.pos = extent(thing).1;
     }
-    // Each round settles at least one thing, or what is left waits for something that never gets a place.
+    let wish = |t: &Thing| t.props.get("at").and_then(Place::parse);
+    let placed: Vec<String> = surface.things.iter().filter(|t| at(t).is_some()).map(|t| t.id.clone()).collect();
     loop {
-        let ready = surface.things.iter().position(|t| {
-            let settled = |id: &str| surface.thing(id).is_none_or(|n| n.pos.is_some() && !n.props.contains_key("at"));
-            let place = t.props.get("at").and_then(Place::parse);
-            place.is_some_and(|p| p.neighbours().into_iter().all(|id| id != t.id && settled(id)))
-        });
-        let waiting = || surface.things.iter().position(|t| t.kind != "arrow" && t.pos.is_none() && at(t).is_none());
-        let Some(i) = ready.or_else(waiting).or_else(|| surface.things.iter().position(|t| at(t).is_some())) else {
-            break;
+        // Whether a thing is where it stays: nothing moves it any more, neither itself nor what it is part of.
+        let settled = |id: &str| {
+            let mut next = surface.thing(id);
+            while let Some(thing) = next {
+                if thing.pos.is_none() && thing.id == id || thing.pos.is_some() && at(thing).is_some() {
+                    return false;
+                }
+                next = surface.thing(thing.text("on")).filter(|_| !placed.contains(&thing.id));
+            }
+            true
         };
+        let ready = |t: &Thing| wish(t).is_some_and(|p| p.neighbours().into_iter().all(|id| id != t.id && settled(id)));
+        let waiting = |t: &Thing| t.kind != "arrow" && t.pos.is_none() && at(t).is_none();
+        let next = surface.things.iter().position(ready).or_else(|| surface.things.iter().position(waiting));
+        let Some(i) = next else { break };
         let place = surface.things[i].props.shift_remove("at").as_ref().and_then(Place::parse);
         let thing = &surface.things[i];
         let ([w, h], own) = extent(thing);
@@ -164,38 +198,60 @@ fn place(surface: &mut Surface) {
         });
         let id = thing.id.clone();
         if let Some(from) = thing.pos {
-            carry(surface, &id, [to[0] - from[0], to[1] - from[1]]);
+            carry(surface, &id, [to[0] - from[0], to[1] - from[1]], &placed)?;
         }
-        go(&mut surface.things[i], to);
+        go(&mut surface.things[i], to)?;
     }
+    if let Some(thing) = surface.things.iter().find(|t| at(t).is_some()) {
+        let arrow = |id: &&str| surface.thing(id).is_some_and(|t| t.kind == "arrow");
+        let place = wish(thing);
+        let neighbours = place.iter().flat_map(Place::neighbours);
+        return Err(match neighbours.into_iter().find(arrow) {
+            Some(id) => {
+                format!("`{}` cannot be placed by `{id}`, which is an arrow; place it by what it points to", thing.id)
+            }
+            None => format!("the place of `{}` depends on itself; give it a point, [x, y]", thing.id),
+        });
+    }
+    Ok(())
 }
 
 /// Moves one thing. For a path that means other coordinates, so the assistant always reads where it really is.
-fn go(thing: &mut Thing, to: [f32; 2]) {
+fn go(thing: &mut Thing, to: [f32; 2]) -> Result<(), String> {
+    let too_far = || format!("`{}` would be too far away; keep everything within 100000 of [0, 0]", thing.id);
+    if to.iter().any(|v| v.abs() > path::FARTHEST) {
+        return Err(too_far());
+    }
+    let mut to = to;
     if let ("path", Some(from)) = (thing.kind.as_str(), extent(thing).1)
         && from != to
-        && let Some(data) = path::moved(thing.text("d"), [to[0] - from[0], to[1] - from[1]])
     {
+        let data = path::moved(thing.text("d"), [to[0] - from[0], to[1] - from[1]]);
+        let data = data.filter(|data| path::parse(data).is_some()).ok_or_else(too_far)?;
         thing.props.insert("d".into(), data.into());
+        to = extent(thing).1.unwrap_or(to);
     }
     thing.pos = Some(to);
+    Ok(())
 }
 
 fn at(thing: &Thing) -> Option<&Value> {
     thing.props.get("at")
 }
 
-/// Moves everything that is part of a thing.
-fn carry(surface: &mut Surface, id: &str, by: [f32; 2]) {
-    let parts: Vec<String> = surface.things.iter().filter(|t| t.text("on") == id).map(|t| t.id.clone()).collect();
+/// Moves everything that is part of a thing, except for what has a place of its own.
+fn carry(surface: &mut Surface, id: &str, by: [f32; 2], placed: &[String]) -> Result<(), String> {
+    let parts = surface.things.iter().filter(|t| t.text("on") == id && !placed.contains(&t.id));
+    let parts: Vec<String> = parts.map(|t| t.id.clone()).collect();
     for part in parts {
         if let Some(thing) = surface.things.iter_mut().find(|t| t.id == part)
             && let Some([x, y]) = thing.pos
         {
-            go(thing, [x + by[0], y + by[1]]);
+            go(thing, [x + by[0], y + by[1]])?;
         }
-        carry(surface, &part, by);
+        carry(surface, &part, by, placed)?;
     }
+    Ok(())
 }
 
 /// The size of a shape, and the centre it has by itself.
@@ -205,11 +261,11 @@ fn extent(thing: &Thing) -> ([f32; 2], Option<[f32; 2]>) {
             let around = bounds(&path::parse(thing.text("d")).unwrap_or_default());
             ([around.w, around.h], Some(around.center()))
         }
-        "text" => (written(thing, 520.0).1, None),
+        "text" => (written(thing).1, None),
         _ => match thing.props.get("size").and_then(Value::as_array).map(Vec::as_slice) {
             Some([w, h]) => ([w, h].map(|v| v.as_f64().unwrap_or_default() as f32), None),
             _ => {
-                let [w, h] = written(thing, 260.0).1;
+                let [w, h] = written(thing).1;
                 // An ellipse around a text has to be wider than the text.
                 let roomy = if thing.kind == "oval" { 1.35 } else { 1.0 };
                 ([(w * roomy + 52.0).max(90.0), (h * roomy + 40.0).max(70.0)], None)
@@ -224,12 +280,36 @@ fn bounds(strokes: &[Stroke]) -> Rect {
 }
 
 /// The lines of a text and the room they take.
-fn written(thing: &Thing, widest: f32) -> (Vec<String>, [f32; 2], Style) {
+fn written(thing: &Thing) -> (Vec<String>, [f32; 2], Style) {
     let size = thing.props.get("height").and_then(Value::as_f64).map_or(28.0, |h| h.clamp(12.0, 160.0) as f32);
-    let size = if thing.kind == "text" { size } else { 25.0 };
-    let style = Style { font: Font::Hand, size, weight: 400 };
+    let size = if thing.kind == "text" { size } else { SIZES[0] };
+    let mut style = Style { font: Font::Hand, size, weight: 400 };
     let words = thing.text("text");
-    let lines = if words.trim().is_empty() { vec![] } else { text::wrap(words, style, widest.max(size * 12.0)) };
+    let given = thing.props.get("size").and_then(|size| Some([size[0].as_f64()? as f32, size[1].as_f64()? as f32]));
+    let widest = match (thing.kind.as_str(), given) {
+        ("text", _) => (size * 12.0).max(520.0),
+        // An ellipse has less room above and below its middle.
+        ("oval", Some([wide, _])) => wide * 0.75,
+        (_, Some([wide, _])) => wide - (wide / 5.0).min(24.0),
+        _ => 300.0,
+    };
+    if let ("box" | "oval", Some([_, high])) = (thing.kind.as_str(), given) {
+        // Smaller letters are better than words that are cut in two or stick out.
+        let fits = |size: &f32| {
+            let style = Style { size: *size, ..style };
+            words.split_whitespace().all(|word| text::width(word, style) <= widest)
+                && text::wrap(words, style, widest).len() as f32 * size * LEADING <= high
+        };
+        style.size = SIZES.into_iter().find(fits).unwrap_or(SIZES[SIZES.len() - 1]);
+    }
+    let size = style.size;
+    let mut lines = if words.trim().is_empty() { vec![] } else { text::wrap(words, style, widest) };
+    // What does not fit even in the smallest letters is cut off.
+    let most = given.map_or(usize::MAX, |[_, high]| ((high / (size * LEADING)) as usize).max(1));
+    if lines.len() > most && thing.kind != "text" {
+        lines.truncate(most);
+        lines[most - 1] = text::clip(&(lines[most - 1].clone() + " …"), style, widest).replace(" …", "…");
+    }
     let wide = lines.iter().map(|l| text::width(l, style)).fold(0.0, f32::max);
     let high = lines.len() as f32 * size * LEADING;
     (lines, [wide, high], style)
@@ -282,21 +362,19 @@ fn drawn(thing: &Thing) -> Option<Node> {
         }
     }
     let color = ink(thing);
-    let mut curves = Vec::new();
-    for s in &strokes {
+    let ends = thing.text("arrow");
+    for (i, s) in strokes.iter().enumerate() {
+        let mut curve = stroke(hand.trace(s), &color, pen(thing));
+        if let Shape::Curve { heads, .. } = &mut curve {
+            *heads = [ends == "both" && i == 0, matches!(ends, "both" | "end") && i + 1 == strokes.len()];
+        }
+        shapes.push(curve);
         // The second time over makes it look drawn. A thick pen covers its own tracks.
-        curves.push(stroke(hand.trace(s), &color, pen(thing)));
         if pen(thing) < 5.0 {
-            curves.push(stroke(hand.trace(s), &format!("{color}/70"), pen(thing) * 0.7));
+            shapes.push(stroke(hand.trace(s), &format!("{color}/70"), pen(thing) * 0.7));
         }
     }
-    if let Some(Shape::Curve { heads, .. }) = curves.first_mut() {
-        *heads = [thing.text("arrow") == "both", matches!(thing.text("arrow"), "both" | "end")];
-    }
-    shapes.extend(curves);
-    let room = if thing.kind == "text" { 520.0 } else { size[0] - 24.0 };
-    let (lines, [_, high], style) =
-        written(thing, if thing.props.contains_key("size") { room.max(40.0) } else { 260.0f32.max(room) });
+    let (lines, [_, high], style) = written(thing);
     if !lines.is_empty() {
         let mut text =
             Shape::text([0.0, -high / 2.0], lines, style, LEADING, if thing.kind == "text" { &color } else { "ink" })
@@ -313,7 +391,18 @@ fn drawn(thing: &Thing) -> Option<Node> {
 
 fn node(thing: &Thing, at: [f32; 2], area: Rect, drag: bool, enter: Enter, shapes: Vec<Shape>) -> Node {
     let id = thing.id.clone();
-    Node { key: id.clone(), thing: Some(id), part: None, n: Some(thing.n), at, area, drag, enter, shapes }
+    Node {
+        key: id.clone(),
+        thing: Some(id),
+        part: None,
+        n: Some(thing.n),
+        at,
+        area,
+        traced: thing.kind != "text",
+        drag,
+        enter,
+        shapes,
+    }
 }
 
 fn stroke(points: Vec<[f32; 2]>, color: &str, width: f32) -> Shape {
@@ -323,18 +412,28 @@ fn stroke(points: Vec<[f32; 2]>, color: &str, width: f32) -> Shape {
 fn arrow(surface: &Surface, thing: &Thing) -> Option<Node> {
     let end = |field: &str| {
         let thing = surface.thing(thing.text(field))?;
-        Some((Rect::centered(thing.pos?, extent(thing).0).grow(12.0), thing.kind == "oval"))
+        Some((Rect::centered(thing.pos?, extent(thing).0), thing.kind == "oval"))
     };
     let ((from, from_round), (to, to_round)) = (end("from")?, end("to")?);
-    let (a, b) = (from.center(), to.center());
-    // From border to border along the line between the centres.
-    let border = |r: Rect, round: bool, towards_: [f32; 2]| {
-        let [dx, dy] = [towards_[0] - r.center()[0], towards_[1] - r.center()[1]];
-        let (x, y) = ((dx / (r.w / 2.0)).abs(), (dy / (r.h / 2.0)).abs());
+    let (a, mut b) = (from.center(), to.center());
+    if a == b {
+        // There is no way from one to the other, but the arrow has to be somewhere.
+        b[0] += 1.0;
+    }
+    let far = (b[0] - a[0]).hypot(b[1] - a[1]);
+    // How far it is from the centre to the border on the line between the centres.
+    let border = |r: Rect, round: bool| {
+        let (x, y) = (((b[0] - a[0]) / (r.w / 2.0)).abs(), ((b[1] - a[1]) / (r.h / 2.0)).abs());
         let away = if round { x.hypot(y) } else { x.max(y) };
-        towards(r.center(), towards_, if away > 1.0 { 1.0 / away } else { 0.45 })
+        far * if away > 1.0 { 1.0 / away } else { 0.45 }
     };
-    let (start, end) = (border(from, from_round, b), border(to, to_round, a));
+    let (mut first, mut last) = (border(from, from_round) + CLEAR, far - border(to, to_round) - CLEAR);
+    if last - first < SHORTEST {
+        // Between neighbours it reaches over their borders, so that it can be seen and points the right way.
+        let middle = (first + last) / 2.0;
+        (first, last) = (middle - SHORTEST / 2.0, middle + SHORTEST / 2.0);
+    }
+    let (start, end) = (towards(a, b, first / far), towards(a, b, last / far));
     let mut hand = Hand::new(&thing.id);
     let bow = [end[1] - start[1], start[0] - end[0]].map(|v| v * (0.06 + 0.06 * hand.next()));
     let bent = |t: f32| {
@@ -349,7 +448,7 @@ fn arrow(surface: &Surface, thing: &Thing) -> Option<Node> {
     if let Shape::Curve { heads, .. } = &mut shapes[0] {
         heads[1] = true;
     }
-    let (lines, [wide, high], style) = written(thing, 260.0);
+    let (lines, [wide, high], style) = written(thing);
     let area = Rect::centered([0.0, 0.0], [wide.max(44.0), high.max(34.0)]);
     if !lines.is_empty() {
         let text = Shape::text([0.0, -high / 2.0], lines, style, LEADING, color).centered();
@@ -412,7 +511,7 @@ impl Hand {
         let first = self.near(stroke.points[0], 1.0);
         let mut points = vec![first];
         let mut at = stroke.points[0];
-        for piece in stroke.points[1..].chunks_exact(3) {
+        for piece in stroke.points[1..].as_chunks::<3>().0 {
             let length = (piece[2][0] - at[0]).hypot(piece[2][1] - at[1]);
             let (loose, tight) = ((length * 0.018).clamp(0.3, 3.2), (length * 0.012).clamp(0.2, 1.6));
             points.extend([self.near(piece[0], loose), self.near(piece[1], loose), self.near(piece[2], tight)]);
@@ -444,7 +543,7 @@ impl Hand {
             let mut crossings: Vec<f32> =
                 crossing.map(|[a, b]| a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0])).collect();
             crossings.sort_by(f32::total_cmp);
-            for pair in crossings.chunks_exact(2) {
+            for pair in crossings.as_chunks::<2>().0 {
                 let inset = 2.0f32.min((pair[1] - pair[0]) / 3.0);
                 let (left, right) = (pair[0] + inset, pair[1] - inset);
                 let joins = |(_, last, at): &&mut (Vec<_>, [f32; 2], usize)| {
@@ -479,8 +578,6 @@ impl Hand {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::stage::{Stage, tests::stage};
 
@@ -534,6 +631,61 @@ mod tests {
     }
 
     #[test]
+    fn a_path_drawn_anew_goes_once_and_takes_its_parts_along() {
+        let anew = json!({"op": "set", "id": "roof", "d": "M330 290 L500 160 L670 290 Z"});
+        let house_goes = json!({"op": "set", "id": "house", "at": [500, 400]});
+        // The knob is on the roof and goes as far as the roof does, whatever the house does.
+        for edits in [vec![anew.clone()], vec![anew.clone(), house_goes.clone()], vec![house_goes.clone(), anew]] {
+            let moved = house().apply(&edits).unwrap().stage;
+            assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[500.0, 225.0], [500.0, 220.0]]);
+        }
+        let flag = json!({"kind": "path", "id": "flag", "on": "house", "d": "M500 100 L540 110 L500 120 Z"});
+        let house_at = house_goes.clone();
+        for edits in [vec![flag.clone(), house_goes.clone()], vec![house_goes, flag]] {
+            assert_eq!(pos(&house().apply(&edits).unwrap().stage, "flag"), [520.0, 110.0]);
+        }
+        // Also if the new shape has its centre just where the old one had it.
+        let same = json!({"op": "set", "id": "roof", "d": "M300 255 L400 155 L500 255 Z"});
+        for mut edits in [vec![same.clone(), house_at.clone()], vec![house_at, same]] {
+            for op in ["set", "put"] {
+                for edit in edits.iter_mut().filter(|edit| edit["id"] == "roof") {
+                    edit["op"] = json!(op);
+                    edit["kind"] = if op == "put" { json!("path") } else { Value::Null };
+                    edit["on"] = json!("house");
+                }
+                edits.iter_mut().for_each(|edit| {
+                    edit.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+                });
+                let moved = house().apply(&edits).unwrap().stage;
+                assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[400.0, 205.0], [400.0, 200.0]]);
+            }
+        }
+        let both = json!({"op": "set", "id": "roof", "d": "M0 0 L10 0 L10 20 Z", "at": [410, 215]});
+        let moved = house().apply(&[both]).unwrap().stage;
+        assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[410.0, 215.0], [410.0, 210.0]]);
+    }
+
+    #[test]
+    fn a_drag_takes_every_part_exactly_as_far() {
+        let stage = house();
+        let edits = Sketch.gesture(stage.current().unwrap(), "house", Gesture::Move([433.337, 391.518]));
+        let moved = stage.apply(&edits).unwrap().stage;
+        for id in ["house", "roof", "knob"] {
+            let (before, after) = (pos(&stage, id), pos(&moved, id));
+            assert_eq!([after[0] - before[0], after[1] - before[1]], [33.0, 12.0], "{id}");
+        }
+    }
+
+    #[test]
+    fn a_saved_path_that_cannot_be_drawn_is_refused() {
+        let saved = serde_json::to_string(&house()).unwrap();
+        assert_eq!(Stage::load(&saved).unwrap(), house());
+        let broken = saved.replace("M230 270 L400 140 L570 270 Z", "circle");
+        assert_ne!(broken, saved);
+        assert!(Stage::load(&broken).unwrap_err().contains("`d` of `roof` is not SVG path data"));
+    }
+
+    #[test]
     fn a_thing_looks_the_same_after_it_moved() {
         let moved = house().apply(&[json!({"op": "set", "id": "roof", "at": [100, 100]})]).unwrap().stage;
         let points = |stage: &Stage| -> Vec<[f32; 2]> {
@@ -569,6 +721,114 @@ mod tests {
         let node = node(&stage, "ab");
         let Shape::Curve { points, .. } = &node.shapes[0] else { panic!("no line") };
         assert!((points[0][0] + node.at[0] - 62.0).abs() < 0.1 && (points[3][0] + node.at[0] - 338.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn an_arrow_between_neighbours_points_the_right_way() {
+        for (x, w) in [(110, 100), (101, 100), (40, 100), (30, 20), (0, 20)] {
+            let stage = sketch(json!([
+                {"kind": "box", "id": "a", "at": [0, 0], "size": [100, 100]},
+                {"kind": "box", "id": "b", "at": [x, 0], "size": [w, w]},
+                {"kind": "arrow", "id": "ab", "from": "a", "to": "b"},
+            ]));
+            let node = node(&stage, "ab");
+            let Shape::Curve { points, .. } = &node.shapes[0] else { panic!("no line") };
+            assert!((points[3][0] - points[0][0] - 28.0).abs() < 0.1, "{x}: {points:?}");
+        }
+    }
+
+    #[test]
+    fn places_count_in_any_order() {
+        // The part is older than what it is on.
+        let stage = sketch(json!([
+            {"kind": "box", "id": "part", "at": [0, 10], "size": [10, 10]},
+            {"kind": "box", "id": "knob", "at": [0, 12], "size": [2, 2], "on": "part"},
+            {"kind": "box", "id": "other", "at": [5, 10], "size": [10, 10]},
+            {"kind": "box", "id": "whole", "at": [0, 0], "size": [100, 100]},
+            {"op": "set", "id": "part", "on": "whole"},
+            {"op": "set", "id": "other", "on": "whole"},
+        ]));
+        let mut edits = [
+            json!({"op": "set", "id": "whole", "at": [100, 0]}),
+            json!({"op": "set", "id": "part", "at": [100, 20]}),
+            json!({"kind": "text", "id": "label", "text": "x", "at": "below other"}),
+        ];
+        for _ in 0..2 {
+            let moved = stage.apply(&edits).unwrap().stage;
+            assert_eq!(
+                ["whole", "part", "knob", "other"].map(|id| pos(&moved, id)),
+                [[100.0, 0.0], [100.0, 20.0], [100.0, 22.0], [105.0, 10.0]]
+            );
+            assert_eq!(pos(&moved, "label")[0], 105.0);
+            edits.reverse();
+        }
+        // What is new does not carry anything yet, so it can go by its own parts.
+        let house = sketch(json!([
+            {"kind": "path", "id": "roof", "on": "house", "d": "M0 0 H100 L50 -50 Z"},
+            {"kind": "box", "id": "house", "size": [100, 100], "at": "below roof"},
+        ]));
+        assert_eq!([pos(&house, "roof"), pos(&house, "house")], [[50.0, -25.0], [50.0, 86.0]]);
+    }
+
+    #[test]
+    fn a_place_that_cannot_be_is_refused() {
+        let refused = |edits: Value| house().apply(edits.as_array().unwrap()).unwrap_err();
+        for edits in [
+            json!([{"op": "set", "id": "house", "at": "above house"}]),
+            json!([{"op": "set", "id": "house", "at": "above name"}, {"op": "set", "id": "name", "at": "above house"}]),
+            json!([{"op": "set", "id": "house", "at": "below roof"}]),
+        ] {
+            assert!(refused(edits).contains("depends on itself; give it a point"));
+        }
+        assert!(refused(json!([{"kind": "box", "at": "above a"}])).contains("by `a`, which is an arrow"));
+        // The roof would be cut off, or reach too far when the house takes it along.
+        for id in ["roof", "house"] {
+            assert!(
+                refused(json!([{"op": "set", "id": id, "at": [99900, 0]}])).contains("`roof` would be too far away")
+            );
+        }
+        assert!(refused(json!([{"op": "set", "id": "name", "at": [100001, 0]}])).contains("too far"));
+    }
+
+    #[test]
+    fn words_keep_to_the_width_of_their_box() {
+        let words = "one two three four five";
+        let stage = sketch(json!([
+            {"kind": "box", "id": "narrow", "text": words, "size": [100, 150]},
+            {"kind": "box", "id": "free", "text": words},
+        ]));
+        let wide = |id: &str| written(stage.current().unwrap().thing(id).unwrap()).1[0];
+        assert!(wide("narrow") <= 80.0 && wide("free") > 100.0);
+    }
+
+    #[test]
+    fn words_get_smaller_before_they_stick_out_or_break() {
+        for (kind, text, size) in
+            [("box", "house", [30, 60]), ("box", "to the station", [90, 40]), ("oval", "station", [60, 40])]
+        {
+            let stage = sketch(json!([{"kind": kind, "id": "x", "text": text, "size": size}]));
+            let (lines, [wide, high], style) = written(stage.current().unwrap().thing("x").unwrap());
+            assert!(wide <= size[0] as f32 && high <= size[1] as f32, "{lines:?} {wide} {high}");
+            assert!(style.size < SIZES[0] && lines.join(" ") == text, "{lines:?} {}", style.size);
+        }
+        // At some point not even that helps.
+        for (text, size) in
+            [("Pay electricity bill", [30, 30]), ("incomprehensible", [20, 8]), ("a b c d e f", [12, 12])]
+        {
+            let stage = sketch(json!([{"kind": "box", "id": "x", "text": text, "size": size}]));
+            let (lines, [wide, high], _) = written(stage.current().unwrap().thing("x").unwrap());
+            assert!(wide <= size[0] as f32 && (high <= size[1] as f32 || lines.len() == 1), "{lines:?} {wide} {high}");
+            assert!(lines.last().unwrap().ends_with('…'), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_with_several_strokes_has_its_arrow_at_the_end() {
+        let stage = sketch(json!([{"kind": "path", "id": "p", "d": "M0 0 H100 M200 0 H300", "arrow": "both"}]));
+        let shapes = node(&stage, "p").shapes.into_iter();
+        let heads: Vec<_> =
+            shapes.filter_map(|s| if let Shape::Curve { heads, .. } = s { Some(heads) } else { None }).collect();
+        assert_eq!(heads, [[true, false], [false; 2], [false, true], [false; 2]]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // The viewport: keeps the connection, gives every shown surface a frame, and turns pointer and keys into messages.
 import { color, css, setTheme } from './palette.js';
 import { View } from './painter.js';
-import { mentions } from './mentions.js';
+import { Listener } from './mentions.js';
 import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
@@ -10,8 +10,12 @@ const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 const views = new Map();
 let shown = [], surfaces = [];
+/** Words that came back, with what was in view and pointed at when they were said. Said again unchanged, they mean the same. */
+let returned = null;
 let numbers = 0, numbersAim = 0, numbersKept = false;
 let drawing = false, last = 0;
+/** What is talked about lights up at that moment. */
+const listener = new Listener(({ surface, key }) => { views.get(surface)?.light(key); wake(); });
 
 // ---------- theme ----------
 const prefersLight = matchMedia('(prefers-color-scheme: light)');
@@ -37,12 +41,13 @@ function connect() {
     if (message.type === 'unsaid' && talk.takeBack(message.text)) {
       views.forEach(view => view.pointed.clear());
       for (const { surface, id, part } of message.pointed) views.get(surface)?.pointAt(id, part);
+      returned = message;
       wake();
     }
     talk.hear(message);
   };
   socket.onclose = () => {
-    voice.hush();
+    voice.lost();
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
@@ -86,6 +91,7 @@ function update(message) {
     views.get(id).update(scene, now, message.live);
     views.get(id).names = names;
   }
+  listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
   for (const view of views.values()) for (const key of view.pointed) if (!view.meaning(key)) view.pointed.delete(key);
   $('welcome').classList.toggle('on', message.shown.every(s => !s.title && !s.scene.nodes.length));
@@ -125,7 +131,9 @@ function wake() {
   requestAnimationFrame(draw);
 }
 
-function draw(now) {
+function draw() {
+  // If something goes wrong here, the next change draws again instead of finding the drawing stuck.
+  drawing = false;
   const pixels = devicePixelRatio || 1;
   const [w, h] = [Math.round(innerWidth * pixels), Math.round(innerHeight * pixels)];
   if (canvas.width !== w || canvas.height !== h) Object.assign(canvas, { width: w, height: h });
@@ -208,6 +216,7 @@ for (const name of ['pointerup', 'pointercancel']) {
 
 /** A click points at a thing, so that "this" has a meaning. Another click takes it back. */
 function point({ view, key }) {
+  returned = null;
   if (!key) views.forEach(v => v.pointed.clear());
   else if (!view.pointed.delete(key)) view.pointed.add(key);
   talk.linger();
@@ -235,21 +244,24 @@ function look() {
   wake();
 }
 
-voice.start({ began: () => talk.wake(), blocked: () => notice('Press any key to hear the voice.', 7000) });
+voice.start({ began: () => talk.wake(), hushed: () => talk.hushed(), blocked: () => notice('Press any key to hear the voice.', 7000) });
 
 talk.start({
   changed: look,
-  /** What is talked about lights up at that moment. */
-  spoken(text, from, to) {
-    for (const view of views.values()) {
-      for (const { key, end } of mentions(text, view.things())) if (end > from && end <= to) view.light(key);
-    }
-    wake();
-  },
+  spoken: line => listener.hear(line),
   resized: arrange,
   say(text) {
     const pointed = [...views.values()].flatMap(view => [...view.pointed].map(key => ({ surface: view.id, ...view.meaning(key) })));
-    return send({ type: 'say', text, pointed });
+    const same = returned?.view && returned.text === text;
+    if (!send({ type: 'say', text, ...(same ? { pointed: returned.pointed, view: returned.view } : { pointed, view: shown }) })) return false;
+    returned = null;
+    return true;
+  },
+  // Other words, or the same ones said anew, are about what is in view now, and not about what was pointed at then.
+  edited() {
+    if (returned) views.forEach(view => view.pointed.clear());
+    returned = null;
+    wake();
   },
   /** Escape stops the assistant, or else takes back what was pointed at. */
   escape(busy) {
@@ -265,6 +277,7 @@ addEventListener('keydown', event => {
   }
   if (event.key === 'Tab') {
     event.preventDefault();
+    returned = null;
     const step = event.shiftKey ? surfaces.length - 1 : 1;
     const at = surfaces.findIndex(s => s.id === shown[0]);
     if (surfaces.length > 1) send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] });

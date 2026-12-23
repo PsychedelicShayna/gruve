@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, 
 use tokio::sync::broadcast::Receiver;
 
 use super::*;
-use crate::voice::Sound;
+use crate::voice::{Ear, Sound};
 
 /// The assistant's side of the connection.
 struct Actor {
@@ -63,7 +63,7 @@ fn start_with(voice: impl FnOnce(&Arc<Hub>) -> Option<Arc<Voice>>) -> (Arc<Hub>,
 }
 
 fn say(text: &str) -> Utterance {
-    Utterance { text: text.into(), pointed: vec![] }
+    Utterance { text: text.into(), pointed: vec![], view: None }
 }
 
 /// Skips to the next message of this type.
@@ -126,12 +126,12 @@ async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
     actor.receive().await;
     actor.finish(&prompt).await;
 
-    hub.gesture("s", "a", modules::Gesture::Move([300.0, 0.0]), false).unwrap();
+    hub.gesture(&crate::hub::Hand::default(), "s", "a", modules::Gesture::Move([300.0, 0.0]), false).unwrap();
     let pointed = ["a", "gone"].map(|id| Pointed { surface: "s".into(), id: id.into(), part: None }).into();
-    assistant.say(Utterance { text: "make this one red".into(), pointed });
+    assistant.say(Utterance { text: "make this one red".into(), pointed, view: None });
     assert_eq!(
         actor.receive().await["message"],
-        "[canvas]\nThe person moved #1 `a` on `s` to [300,0].\nThe person sees `s`.\nThe person points at #1 `a` on `s`.\n[/canvas]\n\
+        "[canvas]\nThe person moved #1 `a` on `s` to [300,0].\nThe person sees `s`.\nThe person points at #1 `a` on `s`.\nThe person points at something that is gone.\n[/canvas]\n\
          The person says: make this one red"
     );
 }
@@ -154,6 +154,27 @@ async fn a_wrong_call_is_explained_to_the_assistant() {
         assert_eq!(answer["isError"], true);
         assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains(problem), "{answer}");
     }
+}
+
+#[tokio::test]
+async fn a_refused_call_takes_its_draft_with_it() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    for surface in ["b", "a"] {
+        hub.edit(&[json!({"op": "open", "surface": surface, "module": "board"})]).unwrap();
+    }
+    assistant.say(say("clean up"));
+    actor.receive().await;
+    let text = r#"{"edits":[{"op":"close","surface":"a"},{"op":"tidy"}]}"#;
+    actor.update(0, json!({"type": "toolcall_start", "block": {"id": "c", "name": "canvas_paint"}})).await;
+    actor.update(0, json!({"type": "toolcall_delta", "delta": text})).await;
+    while see(&mut viewport, "stage").await["shown"][0]["id"] != "b" {}
+    let arguments: Value = serde_json::from_str(text).unwrap();
+    let call = json!({"type": "host_tool_call", "id": "c", "toolCallId": "c", "toolName": "canvas_paint", "arguments": arguments});
+    actor.send(call).await;
+    assert_eq!(actor.receive().await["isError"], true);
+    assert_eq!(see(&mut viewport, "stage").await["shown"][0]["id"], "a");
+    assert_eq!(hub.view()[0], "a");
 }
 
 #[tokio::test]
@@ -186,7 +207,7 @@ async fn stopping_while_it_speaks_ends_the_caption() {
     let prompt = actor.receive().await;
     actor.update(0, json!({"type": "text_delta", "delta": "Once upon"})).await;
     assert_eq!(see(&mut viewport, "say").await["done"], false);
-    assistant.stop();
+    assistant.stop(None);
     let said = see(&mut viewport, "say").await;
     assert_eq!((&said["text"], &said["done"]), (&json!("Once upon"), &json!(true)));
     assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
@@ -226,6 +247,79 @@ async fn two_paint_calls_in_one_answer_show_together() {
 }
 
 #[tokio::test]
+async fn a_call_without_a_proper_beginning_does_not_turn_the_view() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    for surface in ["b", "a"] {
+        hub.edit(&[json!({"op": "open", "surface": surface, "module": "board"})]).unwrap();
+    }
+    actor.greet().await;
+    assistant.say(say("show me b"));
+    let prompt = actor.receive().await;
+    // The first one does not say what it is, the second gets another name, and the third is never announced.
+    for (block, start) in [(0, json!({})), (1, json!({"id": "2", "name": "canvas_paint"}))] {
+        actor.update(block, json!({"type": "toolcall_start", "block": start})).await;
+        actor
+            .update(block, json!({"type": "toolcall_delta", "delta": r#"{"edits":[{"op":"show","surfaces":["b"]}]}"#}))
+            .await;
+        while see(&mut viewport, "stage").await["shown"][0]["id"] != "b" {}
+    }
+    hub.show(&["a".into()]).unwrap();
+    for call in ["one", "two", "three"] {
+        let arguments = json!({"edits": [{"op": "show", "surfaces": ["b"]}]});
+        let frame = json!({"type": "host_tool_call", "id": call, "toolCallId": call, "toolName": "canvas_paint", "arguments": arguments});
+        actor.send(frame).await;
+        assert_eq!(actor.receive().await["isError"], false);
+        assert_eq!(hub.view()[0], "a", "after {call}");
+    }
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    // What they ask for from now on comes into view again.
+    assistant.say(say("now show me b"));
+    actor.receive().await;
+    let arguments = json!({"edits": [{"op": "show", "surfaces": ["b"]}]});
+    actor
+        .send(json!({"type": "host_tool_call", "id": "four", "toolName": "canvas_paint", "arguments": arguments}))
+        .await;
+    actor.receive().await;
+    assert_eq!(hub.view()[0], "b");
+}
+
+#[tokio::test]
+async fn a_finished_call_replaces_its_beginning_whatever_it_was_called() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    actor.greet().await;
+    assistant.say(say("hello"));
+    actor.receive().await;
+    let note = |text: &str| json!({"kind": "note", "text": text, "at": [10, 0.5]});
+    // One that looks and does not say so yet, and two that paint, of which the end has not come through.
+    actor.update(0, json!({"type": "toolcall_start", "block": {}})).await;
+    for (block, text) in [(1, "first"), (2, "second")] {
+        let start = json!({"id": format!("early-{block}"), "name": "canvas_paint"});
+        actor.update(block, json!({"type": "toolcall_start", "block": start})).await;
+        // JavaScript writes the same number in its own way later.
+        let delta = format!(r#"{{"surface":"s","edits":[{},"#, note(text)).replace("10", "10.0");
+        actor.update(block, json!({"type": "toolcall_delta", "delta": delta})).await;
+    }
+    let texts = |stage: &Value| {
+        let text = stage["shown"][0]["scene"].to_string();
+        ["first", "second"].map(|word| text.matches(&format!("\"{word}\"")).count())
+    };
+    while texts(&see(&mut viewport, "stage").await) != [1, 1] {}
+    let mut call = async |tool: &str, arguments: Value| {
+        let frame = json!({"type": "host_tool_call", "id": "c", "toolName": tool, "arguments": arguments});
+        actor.send(frame).await;
+        actor.receive().await["isError"].clone()
+    };
+    assert_eq!(call("canvas_look", json!({})).await, false);
+    let wrong = json!({"surface": "s", "edits": [note("first"), {"op": "?"}]});
+    assert_eq!(call("canvas_paint", wrong).await, true);
+    assert_eq!(hub.picture().current().unwrap().things.len(), 1);
+    assert_eq!(call("canvas_paint", json!({"surface": "s", "edits": [note("second")]})).await, false);
+    assert_eq!(hub.picture().current().unwrap().things.len(), 1);
+}
+
+#[tokio::test]
 async fn words_mean_what_was_in_view_when_they_were_said() {
     let (hub, assistant, mut actor, _viewport) = start();
     for surface in ["b", "a"] {
@@ -246,7 +340,20 @@ async fn words_mean_what_was_in_view_when_they_were_said() {
     }
     let left = |surface: &str| hub.stage().surface(surface).unwrap().things.len();
     assert_eq!((left("a"), left("b")), (0, 1));
-    assert_eq!(hub.view(), ["b"]);
+    assert_eq!(hub.view()[0], "b");
+}
+
+#[tokio::test]
+async fn the_viewport_knows_best_what_was_in_view() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    let open = |surface| json!({"op": "open", "surface": surface, "module": "board"});
+    hub.edit(&[open("a"), json!({"kind": "note", "id": "n", "text": "a"})]).unwrap();
+    let view = Some(hub.view());
+    // Something else comes into view while the words are on their way.
+    hub.edit(&[open("b")]).unwrap();
+    assistant.say(Utterance { view, ..say("remove number one") });
+    assert!(actor.receive().await["message"].as_str().unwrap().contains("The person sees `a`."));
 }
 
 #[tokio::test]
@@ -280,7 +387,7 @@ async fn news_that_was_withdrawn_with_a_stop_is_told_again() {
     hub.edit(&[json!({"kind": "note", "id": "a", "text": "mine"})]).unwrap();
     assistant.say(say("look at this"));
     assert!(actor.receive().await["message"].as_str().unwrap().contains("mine"));
-    assistant.stop();
+    assistant.stop(None);
     assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
     assistant.say(say("now"));
     assert!(actor.receive().await["message"].as_str().unwrap().contains("mine"));
@@ -314,14 +421,15 @@ async fn a_failure_is_shown_and_a_lost_assistant_is_missed_only_when_needed() {
     assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("stopped"));
     assistant.say(say("are you there"));
     assert_eq!(see(&mut viewport, "problem").await["text"], "The assistant could not start: it is gone");
-    assert_eq!(see(&mut viewport, "unsaid").await["text"], "are you there");
+    let unsaid = see(&mut viewport, "unsaid").await;
+    assert_eq!((&unsaid["text"], &unsaid["view"]), (&json!("are you there"), &json!([])));
 }
 
 /// The sentences a viewport hears, until the voice is told to be quiet.
-async fn hear(heard: &mut mpsc::UnboundedReceiver<Sound>) -> Vec<String> {
+async fn hear(ear: &Ear) -> Vec<String> {
     let mut sentences = vec![];
     loop {
-        match tokio::time::timeout(Duration::from_secs(10), heard.recv()).await.expect("nothing was heard").unwrap() {
+        match tokio::time::timeout(Duration::from_secs(10), ear.next()).await.expect("nothing was heard") {
             Sound::Begins(sentence) => sentences.push(sentence.text),
             Sound::Hush => return sentences,
             _ => {}
@@ -331,48 +439,95 @@ async fn hear(heard: &mut mpsc::UnboundedReceiver<Sound>) -> Vec<String> {
 
 #[tokio::test]
 async fn sentences_are_said_as_soon_as_they_are_written_until_the_person_speaks() {
-    let (ear, mut heard) = mpsc::unbounded_channel();
+    let ear = Arc::new(Ear::default());
     let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
     let (_hub, assistant, mut actor, mut viewport) = start_with(|hub| {
         let voice = Voice::start(hub.clone(), ["sh", "-c", silent].map(String::from).into());
-        voice.listen(&ear);
+        voice.stand_by(&ear);
         Some(Arc::new(voice))
     });
-    actor.greet().await;
-    assistant.say(say("hello"));
-    assert!(hear(&mut heard).await.is_empty());
-    let prompt = actor.receive().await;
-    actor.update(0, json!({"type": "text_delta", "delta": "Here it is. And th"})).await;
-    let first = heard.recv().await;
-    assert!(matches!(&first, Some(Sound::Begins(sentence)) if sentence.text == "Here it is."), "{first:?}");
-
-    assistant.say(say("no wait"));
-    assert!(hear(&mut heard).await.is_empty());
-    let second = actor.receive().await;
-    // What was already on its way is shown, but not said over the person's words.
-    actor.update(0, json!({"type": "text_delta", "delta": "is too. "})).await;
-    actor.update(0, json!({"type": "text_end", "content": "Here it is. And this too. "})).await;
-    actor.finish(&prompt).await;
-    while see(&mut viewport, "say").await["text"] != "Here it is. And this too. " {}
-    actor.update(1, json!({"type": "text_delta", "delta": "All right"})).await;
-    actor.update(1, json!({"type": "text_end", "content": "All right"})).await;
-    let next = loop {
-        match tokio::time::timeout(Duration::from_secs(10), heard.recv()).await.expect("nothing was heard").unwrap() {
-            Sound::Begins(sentence) => break sentence.text,
-            other => assert_eq!(other, Sound::Ends),
+    let heard = json!({"type": "message_start", "message": {"role": "user"}});
+    let sentence = async || loop {
+        match tokio::time::timeout(Duration::from_secs(10), ear.next()).await.expect("nothing was heard") {
+            Sound::Begins(sentence) => return sentence.text,
+            other => assert_ne!(other, Sound::Hush),
         }
     };
-    assert_eq!(next, "All right");
-    actor.update(2, json!({"type": "text_delta", "delta": "Now"})).await;
+    actor.greet().await;
+    assistant.say(say("hello"));
+    assert!(hear(&ear).await.is_empty());
+    let prompt = actor.receive().await;
+    actor.send(heard.clone()).await;
+    actor.update(0, json!({"type": "text_delta", "delta": "Here it is. And th"})).await;
+    assert_eq!(sentence().await, "Here it is.");
+
+    assistant.say(say("no wait"));
+    assert!(hear(&ear).await.is_empty());
+    let second = actor.receive().await;
+    // What still belongs to the old answer is shown, but not said over the person's words.
+    actor.update(0, json!({"type": "text_delta", "delta": "is too. "})).await;
+    actor.update(0, json!({"type": "text_end", "content": "Here it is. And this too. "})).await;
+    actor.update(1, json!({"type": "text_end", "content": "One more thing."})).await;
+    let shown = loop {
+        let shown = see(&mut viewport, "say").await;
+        if shown["text"] == "One more thing." {
+            break shown;
+        }
+    };
+    assert_eq!(shown["aloud"], false);
+    // From here on it has heard them, although both prompts are answered only at the end.
+    actor.send(heard).await;
+    actor.update(2, json!({"type": "text_delta", "delta": "All right"})).await;
+    actor.update(2, json!({"type": "text_end", "content": "All right"})).await;
+    assert_eq!(sentence().await, "All right");
+    actor.update(3, json!({"type": "text_delta", "delta": "Now"})).await;
     while see(&mut viewport, "say").await["text"] != "Now" {}
 
-    assistant.stop();
-    assert!(hear(&mut heard).await.is_empty());
-    actor.update(2, json!({"type": "text_delta", "delta": " more. And more. "})).await;
+    assistant.stop(None);
+    assert!(hear(&ear).await.is_empty());
+    actor.update(3, json!({"type": "text_delta", "delta": " more. And more. "})).await;
+    actor.finish(&prompt).await;
     actor.finish(&second).await;
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
-    assistant.stop();
-    assert!(hear(&mut heard).await.is_empty());
+    assistant.stop(None);
+    assert!(hear(&ear).await.is_empty());
+}
+
+#[tokio::test]
+async fn words_that_were_dropped_do_not_silence_the_next_answer() {
+    let ear = Arc::new(Ear::default());
+    let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
+    let (_hub, assistant, mut actor, mut viewport) = start_with(|hub| {
+        let voice = Voice::start(hub.clone(), ["sh", "-c", silent].map(String::from).into());
+        voice.stand_by(&ear);
+        Some(Arc::new(voice))
+    });
+    let heard = json!({"type": "message_start", "message": {"role": "user"}});
+    actor.greet().await;
+    assistant.say_from(say("first"), Some(ear.clone()));
+    // The voice falls silent before the viewport is told so.
+    assert!(hear(&ear).await.is_empty());
+    assert_eq!(ear.next().await, Sound::Answer { goes_on: false });
+    let first = actor.receive().await;
+    actor.send(heard.clone()).await;
+    actor.update(0, json!({"type": "text_delta", "delta": "One. And"})).await;
+    while see(&mut viewport, "say").await["text"] != "One. And" {}
+    // The second one is still waiting when everything is stopped.
+    assistant.say(say("second"));
+    let second = actor.receive().await;
+    assistant.stop(None);
+    assistant.say(say("third"));
+    actor.finish(&first).await;
+    actor.finish(&second).await;
+    actor.send(heard).await;
+    actor.update(1, json!({"type": "text_end", "content": "Three."})).await;
+    let shown = loop {
+        let shown = see(&mut viewport, "say").await;
+        if shown["text"] == "Three." {
+            break shown;
+        }
+    };
+    assert_eq!(shown["aloud"], true);
 }
 
 #[test]

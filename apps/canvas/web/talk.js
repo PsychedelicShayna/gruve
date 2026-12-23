@@ -15,12 +15,18 @@ let saying = null;
 export const talk = {
   typing: false,
 
-  /** `spoken(text, from, to)` when more words have been said, `say(text)`, which returns whether the words are on their way, `escape(busy)`, and `changed()` when `typing` changed. */
+  /**
+   * `spoken({ line, text, to, done })` when more words have been said, `say(text)`, which returns whether the words are on their way, `edited()` when the person changes them, `escape(busy)`,
+   * and `changed()` when `typing` changed.
+   */
   start(given) {
     handlers = given;
     const words = $('words');
     words.addEventListener('input', event => {
+      handlers.edited();
       typed(words.value !== '');
+      // Whatever changes the words, by a key or not, they may not be finished yet.
+      snuff();
       if (dictated(event)) burn();
     });
     words.addEventListener('keydown', event => {
@@ -29,8 +35,11 @@ export const talk = {
       if (event.key === 'Enter' && !event.isComposing) send();
       if (event.key === 'Escape') {
         // Stopping comes first, and keeps what was dictated in the meantime.
-        if (busy || saying || words.value === '') return handlers.escape(busy || Boolean(saying));
+        const stops = busy || Boolean(saying) || voice.busy || waits;
+        if (stops) voice.stop();
+        if (stops || words.value === '') return handlers.escape(stops);
         words.value = '';
+        handlers.edited();
         typed(false);
       }
     });
@@ -58,13 +67,14 @@ export const talk = {
       // Words that act by themselves, such as "undo", do not interrupt what is being said.
       if (!saying || message.taken !== undefined) {
         lines.clear();
+        waits = false;
         say('');
       }
       fadeAfter(10000);
     }
     if (message.type === 'say' && message.text.trim()) {
-      lines.set(message.line, message.text);
-      if (!saying) say(message.text);
+      lines.set(message.line, { ...lines.get(message.line), text: message.text, done: message.done, aloud: message.aloud && voice.on, at: performance.now() });
+      if (!saying) unsaid();
       // Long enough to read it twice.
       if (message.done) fadeAfter(5000 + message.text.length * 70);
     }
@@ -83,6 +93,11 @@ export const talk = {
     if (asleep) drawWave();
   },
 
+  /** What has not been heard by now will not be. */
+  hushed() {
+    for (const line of lines.values()) line.hushed ||= line.aloud;
+  },
+
   /** Lets the line move again, for example because the voice begins. */
   wake() {
     if (asleep) { asleep = false; requestAnimationFrame(wave); }
@@ -94,24 +109,35 @@ function send() {
   const words = $('words'), text = words.value.trim();
   // Without a connection the words stay, so that nobody has to repeat them.
   if (text && !handlers.say(text)) return;
+  if (text) voice.hold();
   words.value = '';
   typed(false);
 }
 
 // ---------- dictation ----------
 // Dictated words are sent by themselves after a moment, so that nobody has to reach for a key. A line that burns down
-// shows how long that moment is, and any key stops it, to correct the words first.
+// shows how long that moment is, and any change or key stops it, to correct the words first. Keys such as Shift do not,
+// because dictation programs press them, too.
 const MODIFIERS = ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph'];
-let fuse = 0, burst = '', lastInput = 0;
+let fuse = 0, burst = [], lastInput = 0;
 
-/** Whether words came from a dictation program: all at once, or faster than anyone types, with a space at the end. */
-function dictated({ inputType, data, timeStamp }) {
-  const quick = timeStamp - lastInput < 30;
+/**
+ * Whether new words came from a dictation program: all at once, or faster than anyone types, with a space at the end. A
+ * correction never counts, whoever makes it, because more of them may follow.
+ */
+function dictated({ inputType, data, timeStamp, isComposing }) {
+  const { value } = $('words'), gap = timeStamp - lastInput;
   lastInput = timeStamp;
-  burst = quick ? burst + (data ?? '') : data ?? '';
-  if (!/\S\s$/.test($('words').value)) return false;
-  // A key that is held down is quick too, but always the same.
-  return inputType === 'insertFromPaste' || new Set(burst).size > 3;
+  if (isComposing || !['insertText', 'insertFromPaste'].includes(inputType)) { burst = []; return false; }
+  // Browsers do not always tell what was pasted.
+  const text = data ?? value;
+  if (inputType === 'insertFromPaste' || text.length > 1) { burst = []; return /\S\s$/.test(text) && value.endsWith(text); }
+  if (gap >= 30) burst = [];
+  burst.push({ text, at: timeStamp });
+  const typed = burst.map(letter => letter.text).join('');
+  // Programs leave about 12 ms from letter to letter. Fast fingers manage that for two or three, but not for a whole word.
+  const pace = (timeStamp - burst[0].at) / (burst.length - 1);
+  return /\S\s$/.test(typed) && value.endsWith(typed) && new Set(typed).size > 2 && (typed.length > 7 || pace < 16);
 }
 
 function burn() {
@@ -152,6 +178,10 @@ function clear(line, ...parts) {
 }
 
 let written = '', lit = 0;
+/** The words that are shown are going to be heard, as far as anyone knows. */
+let waits = false;
+/** Where a word is over. */
+const NEXT = /\s|$|(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}])|(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}])/u;
 
 /**
  * Shows a text of the assistant. With `at`, only the words before that place have been said, and `end` is where the
@@ -164,13 +194,11 @@ function say(text, at = text.length, end = text.length) {
     [written, lit] = ['', 0];
     return clear(line, said, ahead);
   }
-  clearTimeout(fade);
-  // A word lights up when it begins.
-  const cut = at < text.length ? at + text.slice(at).search(/\s|$/) : at;
+  // A word lights up when it begins, and in scripts without spaces every sign does.
+  const between = at === 0 || /\s/.test(text[at - 1]) || /\s/.test(text[at]);
+  const cut = at < text.length && !between ? Math.min(at + 1 + text.slice(at + 1).search(NEXT), Math.max(at, end)) : at;
   if (written === text && lit === cut) return;
-  // A longer text of the same line goes on, and another line begins anew.
-  const before = text.startsWith(written.slice(0, lit)) ? Math.min(lit, cut) : 0;
-  if (cut > before) handlers.spoken(text, before, cut);
+  clearTimeout(fade);
   const grown = written !== text;
   [written, lit] = [text, cut];
   said.textContent = text.slice(0, cut);
@@ -183,20 +211,42 @@ function say(text, at = text.length, end = text.length) {
 /** Lets the words go after a while, but not before they have been said. */
 function fadeAfter(time) {
   clearTimeout(fade);
-  if (!saying) fade = setTimeout(() => { show('heard', ''); say(''); }, time);
+  if (!saying) fade = setTimeout(() => { lines.clear(); show('heard', ''); say(''); }, time);
 }
 
 /** Keeps the words in step with the voice. */
 function follow() {
-  const now = voice.now(), text = now && lines.get(now.line);
-  if (text) say(text, Math.floor(now.at), now.to);
-  else if (saying) {
-    // Whatever was written meanwhile and is not going to be said still has to be seen.
-    say([...lines.values()].at(-1) ?? '');
+  const now = voice.now(), line = now && lines.get(now.line);
+  if (line) {
+    say(line.text, Math.floor(now.at), now.to);
+    line.heard = Math.max(line.heard ?? 0, Math.floor(now.at));
+    handlers.spoken({ line: now.line, text: line.text, to: lit, done: line.done });
+    saying = now;
+  } else if (!voice.busy) {
+    const over = saying;
     saying = null;
-    fadeAfter(5000);
+    unsaid();
+    if (over) fadeAfter(5000);
   }
-  saying = text ? now : null;
+}
+
+/** Shows the latest text while the voice is silent. If it is going to be heard, its words light up only then. */
+function unsaid() {
+  const [id, line] = [...lines].at(-1) || [];
+  if (!line) return;
+  // What the person did not want to hear stays as it is.
+  if (line.hushed) { waits = false; return say(line.text, line.heard ?? 0); }
+  // After its end, the voice gets a moment to announce itself. If it does not, the text stands for itself.
+  waits = line.aloud && voice.on && (voice.busy || !line.done || performance.now() - line.at < 700);
+  const before = lit;
+  say(line.text, waits ? line.heard ?? 0 : line.text.length);
+  if (waits) talk.wake();
+  else {
+    // Now that it is clear that nobody will say it, there is time to read it.
+    if (line.done && lit > before) fadeAfter(5000 + line.text.length * 70);
+    // Of what was heard in part, the rest is only shown. Nobody talks about it.
+    if (line.heard === undefined) handlers.spoken({ line: id, text: line.text, to: line.text.length, done: line.done });
+  }
 }
 
 function typed(typing) {
@@ -236,7 +286,8 @@ function wave(time) {
   phase += elapsed * now[1] * 2.4;
   drawWave();
   // At rest the line hardly moves, so it does not need to be drawn sixty times a second.
-  asleep = !saying && (still.matches || ((mood === MOODS.away || mood === MOODS.idle) && now.every((value, i) => Math.abs(value - mood[i]) < 0.004)));
+  const latest = [...lines.values()].at(-1), waiting = latest?.aloud && !latest.hushed && lit < written.length;
+  asleep = !saying && !waiting && !voice.busy && (still.matches || ((mood === MOODS.away || mood === MOODS.idle) && now.every((value, i) => Math.abs(value - mood[i]) < 0.004)));
   if (!asleep) requestAnimationFrame(wave);
 }
 

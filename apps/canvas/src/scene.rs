@@ -213,6 +213,9 @@ pub struct Node {
     pub at: [f32; 2],
     /// The area that reacts to a pointer, relative to `at`.
     pub area: Rect,
+    /// Reacts where it is drawn, not in all of `area`. For shapes that leave much of it empty.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub traced: bool,
     pub drag: bool,
     pub enter: Enter,
     pub shapes: Vec<Shape>,

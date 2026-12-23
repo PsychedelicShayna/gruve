@@ -375,7 +375,18 @@ fn painted(surface: &Surface, thing: &Thing, space: &mut Space) -> Option<Node> 
     let (key, id) = (thing.id.clone(), Some(thing.id.clone()));
     space.spots.push(spot);
     let enter = if matches!(thing.kind.as_str(), "line" | "path") { Enter::Draw } else { Enter::Pop };
-    Some(Node { key, thing: id, part: None, n: Some(thing.n), at: [0.0; 2], area, drag: false, enter, shapes })
+    Some(Node {
+        key,
+        thing: id,
+        part: None,
+        n: Some(thing.n),
+        at: [0.0; 2],
+        area,
+        drag: false,
+        traced: false,
+        enter,
+        shapes,
+    })
 }
 
 #[cfg(test)]

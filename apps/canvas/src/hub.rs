@@ -2,6 +2,7 @@
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, anyhow};
@@ -9,6 +10,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
 use crate::modules::Gesture;
+use crate::names::Names;
 use crate::news;
 use crate::stage::{Applied, Stage};
 
@@ -26,10 +28,10 @@ pub struct Hub {
 #[derive(Default)]
 struct State {
     stage: Stage,
+    names: Names,
     past: Vec<Stage>,
     future: Vec<Stage>,
-    /// The surface and thing of a drag under way: its steps so far are one change.
-    dragging: Option<(String, String)>,
+    dragging: Option<Drag>,
     /// What the assistant is still writing, and the stage with the edits that already work. Never saved.
     draft: Option<(Vec<Written>, Stage)>,
     /// The stage as the assistant knows it, or `None` if it knows nothing yet.
@@ -38,10 +40,30 @@ struct State {
     calls: u64,
     /// The last call begun before the person turned to another surface. Up to that one, calls leave the view alone.
     turned: u64,
+    /// What they turned to, if that is only a draft yet.
+    turned_to: Option<Vec<String>>,
+    /// What they turned to last, whatever has come into view since.
+    chosen: Vec<String>,
     /// Surfaces of which the assistant only heard the name, because they were out of view when it was told everything.
     untold: Vec<String>,
     /// What the assistant is doing.
     mood: &'static str,
+    /// What it said last, as the viewports were told.
+    said: Option<Arc<str>>,
+}
+
+/// What drags one thing, from the moment a pointer takes it until it is released. It is over early if someone undoes the
+/// drag or if another hand takes something. Whatever it still does then means nothing.
+#[derive(Clone, Default)]
+pub struct Hand {
+    over: Arc<AtomicBool>,
+}
+
+/// A thing that is being dragged. Until it is let go, that is no step in the history.
+struct Drag {
+    hand: Hand,
+    /// Each step starts from here again, so that many small ones end where a big one does.
+    from: Stage,
 }
 
 /// A call that the assistant writes, as far as it is known. Every edit names its surface.
@@ -54,7 +76,28 @@ pub struct Written {
 
 impl State {
     fn advance(&mut self, next: Stage) {
-        self.past.push(std::mem::replace(&mut self.stage, next));
+        let before = std::mem::replace(&mut self.stage, next);
+        self.remember(before);
+    }
+
+    /// Makes a drag a step in the history, if anything is different after it. Returns whether there was one. It has not
+    /// been saved then, so the hub has to publish whatever happens next. The hand may still go on, with a new step.
+    fn let_go(&mut self) -> bool {
+        let Some(drag) = self.dragging.take() else { return false };
+        if !drag.from.looks_like(&self.stage) {
+            self.remember(drag.from);
+        }
+        true
+    }
+
+    /// The same, and the hand has nothing in it any more.
+    fn take_away(&mut self) -> bool {
+        self.dragging.iter().for_each(|drag| drag.hand.over.store(true, Relaxed));
+        self.let_go()
+    }
+
+    fn remember(&mut self, before: Stage) {
+        self.past.push(before);
         if self.past.len() > HISTORY {
             self.past.remove(0);
         }
@@ -65,8 +108,10 @@ impl State {
     fn message(&self) -> Arc<str> {
         let stage = self.draft.as_ref().map_or(&self.stage, |(_, stage)| stage);
         let shown = stage.in_view().map(|s| {
-            // What a person would call each thing, to recognise it in what the assistant says.
-            let names: Map<_, _> = s.things.iter().map(|t| (t.id.clone(), t.name().into())).collect();
+            // What a person would call each thing, to recognise it in what the assistant says. What stands on a link is
+            // mostly a verb, which turns up in sentences about anything.
+            let things = s.things.iter().filter(|t| !t.is_link());
+            let names: Map<_, _> = things.map(|t| (t.id.clone(), t.name().into())).collect();
             json!({"id": s.id, "module": s.module, "title": s.title, "scene": s.module().paint(s), "names": names})
         });
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
@@ -95,6 +140,8 @@ impl State {
             // The last edit may name something that is yet to come, and then the picture before it is the best there is.
             let best = (1..=edits.len()).rev().find_map(|n| self.imagine(&stage, *call, &edits[..n]).ok());
             if let Some(applied) = best {
+                // The person may speak about anything they see from now on.
+                self.names.show(*call, &applied);
                 stage = applied.stage;
             }
         }
@@ -104,10 +151,11 @@ impl State {
     /// The assistant's edits on a stage. They bring into view what they open or show, unless the person has turned to
     /// another surface since the assistant began to write them.
     fn imagine(&self, stage: &Stage, call: u64, edits: &[Value]) -> Result<Applied, String> {
-        let mut applied = stage.apply(edits)?;
+        let mut applied = stage.apply_after(&self.names, &self.names.complete(stage, call, edits))?;
         if call <= self.turned {
             let still_there = |id: &&String| applied.stage.surface(id).is_some();
-            let shown: Vec<_> = stage.shown.iter().filter(still_there).cloned().collect();
+            let chosen = self.turned_to.as_ref().filter(|ids| ids.iter().all(|id| still_there(&id)));
+            let shown: Vec<_> = chosen.unwrap_or(&stage.shown).iter().filter(still_there).cloned().collect();
             if !shown.is_empty() {
                 applied.stage.shown = shown;
             }
@@ -137,7 +185,7 @@ impl Hub {
             }
             _ => Stage::default(),
         };
-        let state = Mutex::new(State { stage, mood: "away", ..State::default() });
+        let state = Mutex::new(State { names: Names::of(&stage), stage, mood: "away", ..State::default() });
         Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock })
     }
 
@@ -149,6 +197,17 @@ impl Hub {
     pub fn watch(&self) -> (Vec<Arc<str>>, broadcast::Receiver<Arc<str>>) {
         let state = self.state();
         (vec![state.message(), mood_message(state.mood)], self.viewports.subscribe())
+    }
+
+    /// Sends what the assistant says, and keeps it for viewports that come while it is still being heard.
+    pub fn say(&self, message: Value) {
+        let message: Arc<str> = message.to_string().into();
+        self.state().said = Some(message.clone());
+        let _ = self.viewports.send(message);
+    }
+
+    pub fn said(&self) -> Option<Arc<str>> {
+        self.state().said.clone()
     }
 
     /// Sends something that is not part of the canvas to every viewport.
@@ -193,10 +252,13 @@ impl Hub {
     /// Shows calls that the assistant is still writing, or stops showing them.
     pub fn draft(&self, calls: Vec<Written>) {
         let mut state = self.state();
+        if calls.is_empty() && state.draft.is_none() {
+            return;
+        }
+        state.draft = None;
+        state.names.end(|call| calls.iter().any(|c| c.call == call));
         if !calls.is_empty() {
             state.redraft(calls);
-        } else if state.draft.take().is_none() {
-            return;
         }
         let _ = self.viewports.send(state.message());
     }
@@ -209,6 +271,8 @@ impl Hub {
         now.shown = view.iter().filter(|id| now.surface(id).is_some()).cloned().collect();
         let known = state.known.replace(now.clone());
         let mut news = news::since(known.as_ref(), &now);
+        // What is new to it was just described.
+        state.untold.retain(|id| known.as_ref().is_some_and(|known| known.surface(id).is_some()));
         let hidden = |id: &String| !now.shown.contains(id);
         if known.is_none() {
             state.untold = now.surfaces.iter().map(|s| s.id.clone()).filter(hidden).collect();
@@ -218,15 +282,21 @@ impl Hub {
             state.untold.retain(hidden);
         }
         let drafted = state.draft.as_ref().map(|(_, draft)| draft);
-        for id in view.iter().filter(|id| hidden(id)) {
-            news.push(if drafted.is_some_and(|draft| draft.surface(id).is_some()) {
-                format!("You are still painting `{id}`.")
+        let mut sees = Vec::new();
+        for id in view {
+            if now.surface(id).is_some() {
+                sees.push(id.as_str());
+            } else if drafted.is_some_and(|draft| draft.surface(id).is_some()) {
+                news.push(format!("You are still painting `{id}`."));
+                sees.push(id);
             } else {
-                format!("`{id}` is gone since the person said this.")
-            });
+                news.push(format!("The person said this about a surface `{id}` that is gone."));
+            }
         }
-        if !view.is_empty() {
-            news.push(format!("The person sees `{}`.", view.join("`, `")));
+        if !sees.is_empty() {
+            news.push(format!("The person sees `{}`.", sees.join("`, `")));
+        } else if view.is_empty() && (known.is_some() || !now.surfaces.is_empty()) {
+            news.push("The person sees an empty canvas.".into());
         }
         news
     }
@@ -241,27 +311,33 @@ impl Hub {
     pub fn paint(&self, written: &Written, rest: Vec<Written>) -> Result<String, String> {
         let mut state = self.state();
         let result = state.imagine(&state.stage, written.call, &written.edits);
-        let drafted = state.draft.take().is_some();
-        if !rest.is_empty() {
-            state.draft = Some((rest, Stage::default()));
-        }
+        state.names.end(|call| call != written.call);
         match result {
             Ok(applied) => {
+                // Taking over the result paints the rest on top of it.
+                state.draft = Some((rest, Stage::default())).filter(|(rest, _)| !rest.is_empty());
                 if let Some(known) = &state.known {
                     state.known = Some(news::learn(known, &state.stage, &applied.stage));
                 }
+                if state.turned_to.as_ref().is_some_and(|ids| *ids == applied.stage.shown) {
+                    // It is no draft any more.
+                    state.turned_to = None;
+                }
                 let stays = written.call <= state.turned && written.edits.iter().any(brings_into_view);
                 let mut report = self.apply(&mut state, applied);
-                if stays {
+                let picture = state.draft.as_ref().map_or(&state.stage, |(_, stage)| stage);
+                if stays && state.chosen.iter().all(|id| picture.surface(id).is_some()) {
                     report +=
-                        &format!(" The person has turned to `{}` and stays there.", state.stage.shown.join("`, `"));
+                        &format!(" The view stays with the person, who turned to `{}`.", state.chosen.join("`, `"));
                 }
                 Ok(report)
             }
             Err(problem) => {
-                if drafted {
-                    // Take back what was shown too early.
-                    state.refresh_draft();
+                // Take back what was shown too early.
+                if state.draft.take().is_some() {
+                    if !rest.is_empty() {
+                        state.redraft(rest);
+                    }
                     let _ = self.viewports.send(state.message());
                 }
                 Err(problem)
@@ -271,16 +347,17 @@ impl Hub {
 
     /// Applies a batch from anyone else.
     pub fn edit(&self, edits: &[Value]) -> Result<String, String> {
-        let mut state = self.state();
-        let applied = state.stage.apply(edits)?;
-        Ok(self.apply(&mut state, applied))
+        let state = &mut *self.state();
+        let applied = state.stage.apply_after(&state.names, edits)?;
+        Ok(self.apply(state, applied))
     }
 
     /// Takes over an applied batch and reports, in words, what the assistant needs to know about it.
     fn apply(&self, state: &mut State, applied: Applied) -> String {
-        state.dragging = None;
+        state.let_go();
+        state.names.keep(&applied);
         // An edit that changes nothing is not a step, and must not take away what can be redone.
-        if applied.stage != state.stage {
+        if !applied.stage.looks_like(&state.stage) {
             state.advance(applied.stage);
         }
         let saved = self.publish(state);
@@ -298,53 +375,64 @@ impl Hub {
     pub fn show(&self, surfaces: &[String]) -> Result<(), String> {
         let mut state = self.state();
         let show = [json!({"op": "show", "surfaces": surfaces})];
-        let applied = state.stage.apply(&show);
-        if applied.is_err() && state.draft.as_ref().is_some_and(|(_, draft)| draft.apply(&show).is_ok()) {
-            // They return to what is only a draft yet, so they follow it again.
-            state.turned = 0;
-            let _ = self.publish(&mut state);
-            return Ok(());
+        let drafted = state.draft.as_ref().and_then(|(_, draft)| draft.apply(&show).ok());
+        let shown = state.stage.apply(&show);
+        if let (Err(problem), None) = (&shown, &drafted) {
+            return Err(problem.clone());
         }
-        state.stage = applied?.stage;
+        state.let_go();
+        match shown {
+            Ok(applied) => (state.stage, state.turned_to) = (applied.stage, None),
+            Err(_) => state.turned_to = drafted.map(|applied| applied.stage.shown),
+        }
+        state.chosen = surfaces.to_vec();
         state.turned = state.calls;
         let _ = self.publish(&mut state);
         Ok(())
     }
 
     /// Applies what a person did with a pointer. While `live`, later steps replace earlier ones in the same undo step.
-    pub fn gesture(&self, surface: &str, id: &str, gesture: Gesture, live: bool) -> Result<(), String> {
+    pub fn gesture(&self, hand: &Hand, surface: &str, id: &str, gesture: Gesture, live: bool) -> Result<(), String> {
         let mut state = self.state();
-        let target = state.stage.surface(surface).ok_or("that surface is gone")?;
-        let mut edits = target.module().gesture(target, id, gesture);
-        if edits.is_empty() {
-            drop(state);
-            // The end of a drag still has to be saved, even if the last place means nothing.
-            if !live {
-                self.let_go(surface, id);
-            }
+        if hand.over.load(Relaxed) {
             return Ok(());
         }
-        for edit in &mut edits {
-            edit["surface"] = json!(surface);
+        let goes_on = state.dragging.take_if(|drag| Arc::ptr_eq(&drag.hand.over, &hand.over));
+        let from = goes_on.map_or_else(
+            || {
+                state.take_away();
+                state.stage.clone()
+            },
+            |drag| drag.from,
+        );
+        let edits = from.surface(surface).ok_or_else(|| "that surface is gone".to_owned()).map(|target| {
+            let mut edits = target.module().gesture(target, id, gesture);
+            edits.iter_mut().for_each(|edit| edit["surface"] = json!(surface));
+            edits
+        });
+        let result = edits.and_then(|edits| {
+            // A gesture that means nothing here leaves it where it was last.
+            if !edits.is_empty() {
+                let applied = from.apply_after(&state.names, &edits)?;
+                state.names.keep(&applied);
+                state.stage = applied.stage;
+            }
+            Ok(())
+        });
+        state.dragging = Some(Drag { hand: hand.clone(), from });
+        if !live {
+            state.let_go();
         }
-        let next = state.stage.apply(&edits)?.stage;
-        let target = Some((surface.to_owned(), id.to_owned()));
-        if state.dragging == target {
-            state.stage = next;
-        } else {
-            state.advance(next);
-        }
-        state.dragging = target.filter(|_| live);
         // The viewports are told about a problem with saving, so the gesture itself has worked.
         let _ = self.publish(&mut state);
-        Ok(())
+        result
     }
 
     /// Ends a drag whose viewport went away before the pointer was released.
-    pub fn let_go(&self, surface: &str, id: &str) {
+    pub fn let_go(&self, hand: &Hand) {
         let mut state = self.state();
-        if state.dragging.as_ref().is_some_and(|(s, i)| s == surface && i == id) {
-            state.dragging = None;
+        if state.dragging.as_ref().is_some_and(|drag| Arc::ptr_eq(&drag.hand.over, &hand.over)) {
+            state.let_go();
             let _ = self.publish(&mut state);
         }
     }
@@ -353,18 +441,23 @@ impl Hub {
     pub fn step(&self, back: bool) -> bool {
         let mut state = self.state();
         let state = &mut *state;
+        let dropped = state.take_away();
         let (from, to) = if back { (&mut state.past, &mut state.future) } else { (&mut state.future, &mut state.past) };
-        let Some(mut stage) = from.pop() else { return false };
-        stage.keep_numbers(&state.stage);
-        to.push(std::mem::replace(&mut state.stage, stage));
-        state.dragging = None;
-        let _ = self.publish(state);
-        true
+        let next = from.pop();
+        let steps = next.is_some();
+        if let Some(stage) = next {
+            to.push(std::mem::replace(&mut state.stage, stage));
+        }
+        if steps || dropped {
+            let _ = self.publish(state);
+        }
+        steps
     }
 
     /// Tells the viewports and saves. The change stands even if it cannot be saved, but then everyone hears about it.
     fn publish(&self, state: &mut State) -> Result<(), String> {
         state.refresh_draft();
+        state.stage.count_on(&state.names);
         // Nobody watching is fine.
         let _ = self.viewports.send(state.message());
         if state.dragging.is_some() {
@@ -450,10 +543,11 @@ mod tests {
     fn a_whole_drag_is_one_undo_step() {
         let hub = hub();
         let start = position(&hub);
+        let hand = Hand::default();
         for x in 1..=5 {
-            hub.gesture("s", "a", Gesture::Move([x as f32 * 10.0, 0.0]), true).unwrap();
+            hub.gesture(&hand, "s", "a", Gesture::Move([x as f32 * 10.0, 0.0]), true).unwrap();
         }
-        hub.gesture("s", "a", Gesture::Move([60.0, 0.0]), false).unwrap();
+        hub.gesture(&hand, "s", "a", Gesture::Move([60.0, 0.0]), false).unwrap();
         assert_eq!(position(&hub), [60.0, 0.0]);
         assert!(hub.step(true));
         assert_eq!(position(&hub), start);
@@ -462,17 +556,123 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_that_changes_nothing_leaves_undo_and_redo_alone() {
+        let hub = hub();
+        let home = position(&hub);
+        hub.edit(&[note("s", "b")]).unwrap();
+        assert!(hub.step(true));
+        let (hand, other) = (Hand::default(), Hand::default());
+        for (to, live) in [([90.0, 0.0], true), (home, true), (home, false)] {
+            hub.gesture(&hand, "s", "a", Gesture::Move(to), live).unwrap();
+        }
+        assert!(hub.step(false));
+        assert_eq!(hub.stage().current().unwrap().things.len(), 2);
+        // One that ends in a place that cannot be ends where it was last.
+        hub.gesture(&other, "s", "a", Gesture::Move([90.0, 0.0]), true).unwrap();
+        assert!(hub.gesture(&other, "s", "a", Gesture::Move([1e9, 0.0]), false).is_err());
+        assert_eq!(position(&hub), [90.0, 0.0]);
+        assert!(hub.watch().0[0].contains(r#""live":false"#));
+        assert!(hub.step(true));
+        assert_eq!(position(&hub), home);
+    }
+
+    #[test]
     fn a_drag_that_never_ended_stays_apart_from_the_next_one() {
         let hub = hub();
         hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
-        hub.gesture("s", "a", Gesture::Move([500.0, 0.0]), true).unwrap();
-        hub.gesture("s", "b", Gesture::Move([900.0, 0.0]), true).unwrap();
-        hub.let_go("s", "a");
+        let (one, other) = (Hand::default(), Hand::default());
+        hub.gesture(&one, "s", "a", Gesture::Move([500.0, 0.0]), true).unwrap();
+        hub.gesture(&other, "s", "b", Gesture::Move([900.0, 0.0]), true).unwrap();
+        // The first hand has nothing in it any more.
+        hub.gesture(&one, "s", "a", Gesture::Move([700.0, 0.0]), true).unwrap();
+        hub.let_go(&one);
         assert!(hub.watch().0[0].contains("\"live\":true"), "the drag of b goes on");
-        hub.let_go("s", "b");
+        hub.let_go(&other);
         assert!(hub.watch().0[0].contains("\"live\":false"));
         hub.step(true);
         assert_eq!(position(&hub), [500.0, 0.0]);
+    }
+
+    #[test]
+    fn a_page_learns_what_things_are_called_but_not_links() {
+        let hub = hub();
+        let link = json!({"kind": "link", "id": "pull", "from": "a", "to": "b", "label": "pulls"});
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "Moon"}), link]).unwrap();
+        let message: serde_json::Value = serde_json::from_str(&hub.watch().0[0]).unwrap();
+        let names = message["shown"][0]["names"].as_object().unwrap();
+        assert_eq!(names["b"], "Moon");
+        assert!(names.contains_key("a") && !names.contains_key("pull"));
+    }
+
+    #[test]
+    fn two_hands_never_share_a_drag() {
+        let hub = hub();
+        let home = position(&hub);
+        let (one, other) = (Hand::default(), Hand::default());
+        let to = |hand: &Hand, x: f32, live| hub.gesture(hand, "s", "a", Gesture::Move([x, 0.0]), live).unwrap();
+        to(&one, 50.0, true);
+        to(&other, 90.0, true);
+        hub.let_go(&one);
+        assert!(hub.watch().0[0].contains("\"live\":true"));
+        to(&other, 130.0, false);
+        let mut seen = vec![position(&hub)];
+        while seen.last() != Some(&home) && hub.step(true) {
+            seen.push(position(&hub));
+        }
+        assert_eq!(seen, [[130.0, 0.0], [50.0, 0.0], home]);
+    }
+
+    #[test]
+    fn what_was_undone_while_it_was_held_stays_undone() {
+        let hub = hub();
+        let home = position(&hub);
+        let hand = Hand::default();
+        hub.gesture(&hand, "s", "a", Gesture::Move([90.0, 0.0]), true).unwrap();
+        assert!(hub.step(true));
+        hub.gesture(&hand, "s", "a", Gesture::Move([90.0, 0.0]), false).unwrap();
+        assert_eq!(position(&hub), home);
+        assert!(hub.step(false));
+        assert_eq!(position(&hub), [90.0, 0.0]);
+        // What someone else changes meanwhile takes nothing out of the hand.
+        let hand = Hand::default();
+        hub.gesture(&hand, "s", "a", Gesture::Move([100.0, 0.0]), true).unwrap();
+        hub.edit(&[note("s", "b")]).unwrap();
+        hub.gesture(&hand, "s", "a", Gesture::Move([110.0, 0.0]), false).unwrap();
+        assert_eq!(position(&hub), [110.0, 0.0]);
+        assert_eq!(hub.stage().current().unwrap().things.len(), 2);
+    }
+
+    #[test]
+    fn whatever_ends_a_drag_it_is_saved() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-drag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let file = folder.join("canvas.json");
+        for ending in 0..4 {
+            let _ = std::fs::remove_file(&file);
+            let hub = Hub::open(Some(file.clone())).unwrap();
+            hub.edit(&[open("s"), json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]}), note("s", "b")])
+                .unwrap();
+            let (hand, other) = (Hand::default(), Hand::default());
+            hub.gesture(&hand, "s", "a", Gesture::Move([90.0, 0.0]), true).unwrap();
+            match ending {
+                0 => assert!(!hub.step(false)),
+                1 => {
+                    // Refused while the drag goes on, until the page is closed.
+                    hub.show(&["gone".into()]).unwrap_err();
+                    hub.let_go(&hand);
+                }
+                2 => {
+                    hub.gesture(&other, "s", "b", Gesture::Move([1e9, 0.0]), true).unwrap_err();
+                    hub.let_go(&hand);
+                    hub.let_go(&other);
+                }
+                _ => hub.show(&["s".into()]).unwrap(),
+            }
+            assert!(hub.watch().0[0].contains("\"live\":false"), "{ending}");
+            drop(hub);
+            assert_eq!(position(&Hub::open(Some(file.clone())).unwrap()), [90.0, 0.0], "{ending}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -549,6 +749,156 @@ mod tests {
     }
 
     #[test]
+    fn a_number_that_was_seen_in_a_failed_draft_is_not_given_to_another_thing() {
+        let hub = hub();
+        let edits = [note("s", "b"), json!({"op": "?", "surface": "s"})];
+        let call = hub.begin();
+        hub.draft(vec![written(call, &edits[..1])]);
+        hub.draft(vec![written(call, &edits)]);
+        assert_eq!(hub.picture().current().unwrap().thing("b").unwrap().n, 2);
+        assert!(hub.paint(&written(call, &edits), vec![]).is_err());
+        assert_eq!(hub.edit(&[note("s", "c")]).unwrap(), "Done. New: #3 c.");
+        // The same if the person stops it, or while it is still being written.
+        hub.draft(vec![written(hub.begin(), &[note("s", "d")])]);
+        hub.draft(vec![]);
+        assert_eq!(hub.edit(&[note("s", "e")]).unwrap(), "Done. New: #5 e.");
+        let late = written(hub.begin(), &[note("s", "f")]);
+        hub.draft(vec![late.clone()]);
+        assert_eq!(hub.edit(&[note("s", "g")]).unwrap(), "Done. New: #7 g.");
+        assert_eq!(hub.paint(&late, vec![]).unwrap(), "Done. New: #6 f.");
+        // The second attempt is about the same things.
+        assert_eq!(hub.edit(&[note("s", "b")]).unwrap(), "Done. New: #2 b.");
+        let mut board = written(hub.begin(), &[open("t"), note("t", "x"), note("t", "y")]);
+        hub.draft(vec![board.clone()]);
+        hub.draft(vec![]);
+        board.edits.swap(1, 2);
+        assert_eq!(hub.paint(&board, vec![]).unwrap(), "Done. New: #2 y, #1 x.");
+    }
+
+    #[test]
+    fn what_a_draft_has_shown_keeps_its_number_whatever_becomes_of_it() {
+        let last = |hub: &Hub| hub.edit(&[note("s", "z")]).unwrap();
+        // It closes the surface after all: it is stopped, or it succeeds and is undone, or someone edits meanwhile.
+        for what in ["stop", "undo", "meanwhile"] {
+            let hub = hub();
+            let mut call = written(hub.begin(), &[note("s", "b")]);
+            hub.draft(vec![call.clone()]);
+            call.edits.push(json!({"op": "close", "surface": "s"}));
+            hub.draft(vec![call.clone()]);
+            match what {
+                "stop" => hub.draft(vec![]),
+                "undo" => {
+                    hub.paint(&call, vec![]).unwrap();
+                    assert!(hub.step(true));
+                }
+                _ => {}
+            }
+            assert_eq!(last(&hub), "Done. New: #3 z.", "{what}");
+        }
+        // Undo takes away what it builds on.
+        let hub = hub();
+        hub.edit(&[note("s", "b")]).unwrap();
+        let call =
+            written(hub.begin(), &[json!({"op": "set", "surface": "s", "id": "b", "text": "x"}), note("s", "c")]);
+        hub.draft(vec![call.clone()]);
+        assert!(hub.step(true));
+        assert!(hub.paint(&call, vec![]).is_err());
+        assert_eq!(last(&hub), "Done. New: #4 z.");
+        // A call from before it turns up late.
+        let early = written(hub.begin(), &[open("t"), note("t", "early")]);
+        hub.draft(vec![written(hub.begin(), &[open("t"), note("t", "later")])]);
+        assert_eq!(hub.paint(&early, vec![]).unwrap(), "Done. New: #2 early.");
+    }
+
+    #[test]
+    fn a_thing_without_an_id_stays_the_same_until_its_call_is_done() {
+        let hub = hub();
+        let nameless = json!({"surface": "s", "kind": "note", "text": "x"});
+        let wrong = written(hub.begin(), &[json!({"op": "set", "surface": "s", "id": "missing"})]);
+        let right = written(hub.begin(), &[nameless.clone(), nameless.clone()]);
+        hub.draft(vec![wrong.clone(), right.clone()]);
+        assert!(hub.paint(&wrong, vec![right.clone()]).is_err());
+        assert!(hub.edit(&[note("s", "c"), json!({"op": "?", "surface": "s"})]).is_err());
+        assert_eq!(hub.edit(std::slice::from_ref(&nameless)).unwrap(), "Done. New: #4 note-4.");
+        assert_eq!(hub.paint(&right, vec![]).unwrap(), "Done. New: #2 note-2, #3 note-3.");
+        assert_eq!(hub.edit(&[nameless]).unwrap(), "Done. New: #5 note-5.");
+    }
+
+    #[test]
+    fn what_comes_and_goes_at_once_is_not_a_step() {
+        let hub = hub();
+        hub.edit(&[open("last")]).unwrap();
+        hub.show(&["s".into()]).unwrap();
+        hub.edit(&[note("s", "x")]).unwrap();
+        assert!(hub.step(true));
+        hub.edit(&[open("t"), json!({"op": "close", "surface": "t"})]).unwrap();
+        assert_eq!(hub.view(), ["s"]);
+        assert!(hub.step(false));
+        hub.edit(&[note("s", "b"), json!({"op": "remove", "surface": "s", "id": "b"})]).unwrap();
+        assert_eq!(hub.edit(&[note("s", "c")]).unwrap(), "Done. New: #4 c.");
+    }
+
+    #[test]
+    fn a_call_that_makes_no_sense_is_only_refused() {
+        let hub = hub();
+        let call = hub.begin();
+        hub.draft(vec![written(call, &[json!({"surface": "s", "kind": "note", "text": "x"})])]);
+        assert!(hub.paint(&written(call, &[json!("oops")]), vec![]).unwrap_err().contains("an edit is an object"));
+    }
+
+    #[test]
+    fn a_surface_that_someone_else_opened_is_news_even_after_the_assistant_used_it() {
+        let hub = hub();
+        news(&hub);
+        hub.edit(&[open("t"), note("t", "script")]).unwrap();
+        hub.paint(&written(hub.begin(), &[open("t"), note("t", "model")]), vec![]).unwrap();
+        let news = news(&hub).join("\n");
+        assert!(news.contains("New to you.") && news.contains("script"), "{news}");
+        // The same for a thing.
+        hub.edit(&[note("t", "other")]).unwrap();
+        let set = json!({"op": "set", "surface": "t", "id": "other", "text": "changed"});
+        hub.paint(&written(hub.begin(), &[set]), vec![]).unwrap();
+        assert!(hub.news(&hub.view())[0].contains("The person added on `t`"));
+    }
+
+    #[test]
+    fn nothing_is_described_twice() {
+        let hub = hub();
+        hub.edit(&[open("t")]).unwrap();
+        news(&hub);
+        hub.edit(&[json!({"op": "close", "surface": "s"})]).unwrap();
+        news(&hub);
+        assert!(hub.step(true));
+        hub.show(&["s".into()]).unwrap();
+        assert_eq!(news(&hub).iter().filter(|text| text.contains("#1")).count(), 1);
+    }
+
+    #[test]
+    fn a_call_that_fails_leaves_the_others_their_numbers() {
+        let hub = hub();
+        let wrong = written(hub.begin(), &[note("s", "b"), json!({"op": "?", "surface": "s"})]);
+        let right = written(hub.begin(), &[note("s", "c")]);
+        hub.draft(vec![wrong.clone(), right.clone()]);
+        assert!(hub.paint(&wrong, vec![right.clone()]).is_err());
+        assert_eq!(hub.picture().current().unwrap().thing("c").unwrap().n, 3);
+        assert_eq!(hub.paint(&right, vec![]).unwrap(), "Done. New: #3 c.");
+    }
+
+    #[test]
+    fn a_call_that_fails_leaves_the_picture_to_the_others() {
+        let hub = hub();
+        let wrong = written(hub.begin(), &[json!({"op": "remove", "surface": "s", "id": "gone"})]);
+        // The second one has only just begun.
+        let mut second = written(hub.begin(), &[]);
+        assert!(hub.paint(&wrong, vec![second.clone()]).is_err());
+        assert_eq!(hub.view(), ["s"]);
+        second.edits.push(note("s", "b"));
+        hub.draft(vec![wrong.clone(), second.clone()]);
+        assert!(hub.paint(&wrong, vec![second]).is_err());
+        assert!(hub.picture().current().unwrap().thing("b").is_some());
+    }
+
+    #[test]
     fn a_draft_follows_what_the_person_changes_meanwhile() {
         let hub = hub();
         hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
@@ -574,9 +924,41 @@ mod tests {
         assert_eq!(hub.view(), ["t"]);
         hub.show(&["s".into()]).unwrap();
         let report = hub.paint(&written(call, &[open("t"), note("t", "b")]), vec![]).unwrap();
-        assert!(report.ends_with("The person has turned to `s` and stays there."), "{report}");
+        assert!(report.ends_with("The view stays with the person, who turned to `s`."), "{report}");
         assert_eq!(hub.view(), ["s"]);
         assert_eq!(hub.stage().surface("t").unwrap().things.len(), 1);
+    }
+
+    #[test]
+    fn a_person_can_turn_to_any_of_several_drafts() {
+        let hub = hub();
+        let calls = ["t", "u"].map(|surface| written(hub.begin(), &[open(surface)]));
+        hub.draft(calls.to_vec());
+        assert_eq!(hub.view(), ["u"]);
+        for surface in ["s", "t", "u", "t"] {
+            hub.show(&[surface.into()]).unwrap();
+            assert_eq!(hub.view(), [surface]);
+        }
+        let report = hub.paint(&calls[0], calls[1..].to_vec()).unwrap();
+        assert!(report.ends_with("The view stays with the person, who turned to `t`."), "{report}");
+        assert_eq!(hub.view(), ["t"]);
+        hub.paint(&calls[1], vec![]).unwrap();
+        assert_eq!(hub.view(), ["t"]);
+        // Once it is withdrawn, they are back where they were.
+        let call = written(hub.begin(), &[open("v")]);
+        hub.draft(vec![call]);
+        hub.show(&["v".into()]).unwrap();
+        hub.draft(vec![]);
+        assert_eq!(hub.view(), ["t"]);
+    }
+
+    #[test]
+    fn the_view_does_not_stay_with_a_surface_that_is_closed() {
+        let hub = hub();
+        let call = hub.begin();
+        hub.show(&["s".into()]).unwrap();
+        let report = hub.paint(&written(call, &[open("c"), json!({"op": "close", "surface": "s"})]), vec![]).unwrap();
+        assert_eq!((report.as_str(), hub.view()), ("Done.", vec!["c".to_owned()]));
     }
 
     #[test]
@@ -613,8 +995,32 @@ mod tests {
         hub.edit(&[json!({"op": "close", "surface": "t"})]).unwrap();
         assert_eq!(
             hub.news(&view),
-            ["The person closed surface `t`.", "`t` is gone since the person said this.", "The person sees `t`."]
+            ["The person closed surface `t`.", "The person said this about a surface `t` that is gone."]
         );
+        hub.draft(vec![written(hub.begin(), &[json!({"op": "close", "surface": "s"})])]);
+        assert_eq!(news(&hub), ["The person sees an empty canvas."]);
+    }
+
+    #[test]
+    fn words_never_reach_a_surface_they_are_not_about() {
+        let hub = hub();
+        let anew = [json!({"op": "close", "surface": "s"}), open("s2"), note("s2", "b")];
+        let call = hub.begin();
+        hub.paint(&written(call, &anew), vec![]).unwrap();
+        news(&hub);
+        let view = hub.view();
+        // They say "remove number one", and undo while the assistant is at it.
+        let removal = [json!({"op": "remove", "surface": "s2", "id": "#1"})];
+        let removal = written(hub.begin(), &removal);
+        hub.draft(vec![removal.clone()]);
+        assert!(hub.step(true));
+        assert!(hub.paint(&removal, vec![]).unwrap_err().contains("no surface `s2`"));
+        assert_eq!(hub.stage().surface("s").unwrap().things.len(), 1);
+        assert_eq!(hub.news(&view).last().unwrap(), "The person said this about a surface `s2` that is gone.");
+        // Redo can bring it back, so nothing else takes its id.
+        assert!(hub.edit(&[open("s2")]).unwrap_err().contains("`s2` was closed"));
+        assert!(hub.step(false));
+        assert_eq!(hub.view(), ["s2"]);
     }
 
     #[test]
@@ -661,7 +1067,8 @@ mod tests {
         assert!(Hub::open(Some(path.clone())).is_err(), "only one canvas at a time");
         let stage = hub.stage();
         drop(hub);
-        assert_eq!(Hub::open(Some(path.clone())).unwrap().stage(), stage);
+        let kept = |stage: &Stage| serde_json::to_string(stage).unwrap();
+        assert_eq!(kept(&Hub::open(Some(path.clone())).unwrap().stage()), kept(&stage));
         std::fs::write(&path, "{").unwrap();
         assert!(Hub::open(Some(path.clone())).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
