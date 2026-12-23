@@ -44,6 +44,12 @@ class ScannerTest : AndroidTestCase() {
         }
     }
 
+    fun testUnrelatedQrIsIgnored() {
+        val qr = QRCodeWriter().encode("https://example.invalid/", BarcodeFormat.QR_CODE, 256, 256)
+        val frame = ByteArray(256 * 256) { if (qr[it % 256, it / 256]) 0 else -1 }
+        assertNull(readPairCode(frame, 256, 256))
+    }
+
     fun testOfflineQrInRotatedPreview() {
         val text = "VP1:" + "synthetic".repeat(40)
         val qr = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 512, 512)

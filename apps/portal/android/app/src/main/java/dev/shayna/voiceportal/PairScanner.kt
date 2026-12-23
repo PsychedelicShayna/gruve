@@ -20,7 +20,7 @@ import java.io.Closeable
 internal fun readPairCode(bytes: ByteArray, width: Int, height: Int): String? {
     val image = PlanarYUVLuminanceSource(bytes, width, height, 0, 0, width, height, false)
     return try {
-        QRCodeReader().decode(BinaryBitmap(HybridBinarizer(image))).text
+        QRCodeReader().decode(BinaryBitmap(HybridBinarizer(image))).text.takeIf { it.startsWith("VP1:") }
     } catch (_: ReaderException) {
         null
     }
@@ -89,8 +89,13 @@ internal class PairScanner(
                 val size = params.supportedPreviewSizes.minBy { kotlin.math.abs(it.width * it.height - 1280 * 720) }
                 params.setPreviewSize(size.width, size.height)
                 params.previewFormat = ImageFormat.NV21
-                if (Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE in params.supportedFocusModes.orEmpty())
-                    params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                val modes = params.supportedFocusModes.orEmpty()
+                when {
+                    Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE in modes ->
+                        params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                    Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO in modes ->
+                        params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
+                }
                 device.parameters = params
                 device.setDisplayOrientation(degrees)
                 device.setPreviewTexture(texture)
