@@ -1,5 +1,6 @@
 //! The `gruve-sound` program: hear the cues, learn them, or let them follow your dictation.
 
+mod check;
 mod follow;
 mod learn;
 mod player;
@@ -32,6 +33,8 @@ enum Command {
     },
     /// Hear every cue with its meaning, then guess them in a short quiz
     Learn,
+    /// Check a pack: what is broken, too long, too loud, or too much like another sound
+    Check,
     /// Play a cue for each stage of a dictation, until stopped
     Follow {
         /// Control socket of the dictation service [default: $XDG_RUNTIME_DIR/bnuuy-stt/control.sock]
@@ -70,6 +73,7 @@ fn main() -> Result<()> {
             cues.into_iter().try_for_each(|cue| player.play(cue))
         }
         Command::Learn => learn::learn(&pack),
+        Command::Check => check::check(&pack),
         Command::Follow { socket } => {
             let socket = socket.map_or_else(find_dictation_socket, Ok)?;
             follow::follow(socket, &pack)
