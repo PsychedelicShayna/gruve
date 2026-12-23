@@ -1,0 +1,253 @@
+//! The phrases GRUVE understands by itself, without the assistant or the judge.
+//!
+//! Only words count. Punctuation and capitals come from a recogniser that may guess wrong.
+
+use gruve_events::Command;
+
+const WAKE_PHRASES: &[&[&str]] = &[
+    &["computer"],
+    &["number", "one"],
+    &["number", "1"],
+    &["no", "1"],
+];
+
+const LEAD_IN_WORDS: &[&str] = &[
+    "hey", "ok", "okay", "alright", "right", "yes", "yeah", "yep", "so", "well", "um", "uh", "and",
+];
+
+const END_PHRASES: &[&[&str]] = &[
+    &["over"],
+    &["submit"],
+    &["thank", "you"],
+    &["thanks"],
+    &["will", "you"],
+    &["number", "one"],
+];
+
+/// What can stand between two sentences.
+const SEPARATORS: &[char] = &['.', ',', ':', ';', '!', '?', '…', '—', '–', ')', '"', '”'];
+
+const FRESH: &[&str] = &["fresh", "conversation"];
+
+const COMMANDS: &[(&[&str], Command)] = &[
+    (&["stop"], Command::Stop),
+    (&["cancel", "that"], Command::Stop),
+    (&["never", "mind"], Command::NeverMind),
+    (&["try", "again"], Command::TryAgain),
+    (&["send", "it"], Command::TryAgain),
+    (FRESH, Command::Fresh),
+    (&["explain"], Command::Explain),
+    (&["why"], Command::Explain),
+];
+
+/// What a complete utterance means to GRUVE itself.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Meaning<'a> {
+    /// It is exactly one of the instant commands, with or without GRUVE's name.
+    Command(Command),
+    /// It asks for a fresh conversation, and this is the first order in it.
+    FreshThen(&'a str),
+    Order,
+}
+
+struct Word {
+    /// Lower case, without punctuation.
+    plain: String,
+    /// Where it ends in the original text.
+    end: usize,
+}
+
+/// Everything that is no letter, digit or apostrophe separates words, with or without a space.
+fn split_into_words(text: &str) -> Vec<Word> {
+    let mut words: Vec<Word> = Vec::new();
+    let mut is_inside = false;
+
+    for (place, character) in text.char_indices() {
+        let is_apostrophe = matches!(character, '\'' | '’');
+        if !character.is_alphanumeric() && !is_apostrophe {
+            is_inside = false;
+            continue;
+        }
+
+        if !is_inside {
+            is_inside = true;
+            words.push(Word {
+                plain: String::new(),
+                end: place,
+            });
+        }
+        if let Some(word) = words.last_mut() {
+            word.end = place + character.len_utf8();
+            match is_apostrophe {
+                true => word.plain.push('\''),
+                false => word.plain.extend(character.to_lowercase()),
+            }
+        }
+    }
+
+    words
+}
+
+fn starts_with(words: &[Word], phrase: &[&str]) -> bool {
+    words.len() >= phrase.len()
+        && phrase
+            .iter()
+            .zip(words)
+            .all(|(expected, word)| word.plain == *expected)
+}
+
+fn ends_with(words: &[Word], phrase: &[&str]) -> bool {
+    words.len() >= phrase.len() && starts_with(&words[words.len() - phrase.len()..], phrase)
+}
+
+/// The places where the content may begin: after no, some or all lead-in words and one wake
+/// phrase. All of them are tried, because a word like "yes" can also belong to what is meant.
+fn find_beginnings(words: &[Word]) -> Vec<usize> {
+    let mut beginnings = vec![0];
+    let mut at = 0;
+    let mut woken = false;
+
+    loop {
+        let rest = &words[at..];
+        let wake_phrase = WAKE_PHRASES
+            .iter()
+            .find(|phrase| !woken && starts_with(rest, phrase));
+
+        if let Some(phrase) = wake_phrase {
+            woken = true;
+            at += phrase.len();
+        } else if LEAD_IN_WORDS.iter().any(|word| starts_with(rest, &[word])) {
+            at += 1;
+        } else {
+            return beginnings;
+        }
+        beginnings.push(at);
+    }
+}
+
+/// The places where the content may end: before no, some or all end phrases. GRUVE's name at the
+/// end is one of them.
+fn find_endings(words: &[Word]) -> Vec<usize> {
+    let mut endings = vec![words.len()];
+    let mut at = words.len();
+
+    while let Some(phrase) = END_PHRASES
+        .iter()
+        .chain(WAKE_PHRASES)
+        .find(|phrase| ends_with(&words[..at], phrase))
+    {
+        at -= phrase.len();
+        endings.push(at);
+    }
+
+    endings
+}
+
+fn find_command(words: &[Word], beginnings: &[usize]) -> Option<Command> {
+    let endings = find_endings(words);
+
+    COMMANDS.iter().find_map(|(phrase, command)| {
+        let is_whole_content = beginnings.iter().any(|begin| {
+            endings
+                .iter()
+                .any(|end| end.checked_sub(*begin) == Some(phrase.len()))
+                && starts_with(&words[*begin..], phrase)
+        });
+        is_whole_content.then_some(*command)
+    })
+}
+
+/// Leaves out what ends the sentence before, but no sign that belongs to the next word.
+fn skip_separators(text: &str) -> &str {
+    text.trim_start_matches(SEPARATORS).trim()
+}
+
+/// Reads a complete utterance the way GRUVE itself understands it.
+pub(crate) fn understand(text: &str) -> Meaning<'_> {
+    let words = split_into_words(text);
+    let beginnings = find_beginnings(&words);
+
+    if let Some(command) = find_command(&words, &beginnings) {
+        return Meaning::Command(command);
+    }
+
+    let after_fresh = beginnings
+        .iter()
+        .find(|begin| starts_with(&words[**begin..], FRESH))
+        .map(|begin| words[begin + FRESH.len() - 1].end);
+    match after_fresh {
+        Some(end) => Meaning::FreshThen(skip_separators(&text[end..])),
+        None => Meaning::Order,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_may_be_wrapped_in_politeness() {
+        let commands = [
+            ("Stop.", Command::Stop),
+            ("Computer, stop!", Command::Stop),
+            ("stop, number one", Command::Stop),
+            ("Okay, Number One. Cancel that. Thank you.", Command::Stop),
+            ("try. Again", Command::TryAgain),
+            ("send it, over", Command::TryAgain),
+            ("Fresh conversation, thanks", Command::Fresh),
+            ("Computer,stop", Command::Stop),
+            ("Never mind.", Command::NeverMind),
+            ("Computer, why?", Command::Explain),
+            ("number-one: stop", Command::Stop),
+            ("No. 1, try again.", Command::TryAgain),
+            ("Send it, No. 1!", Command::TryAgain),
+            ("Stop, number 1", Command::Stop),
+            ("Stop, computer.", Command::Stop),
+        ];
+        for (text, command) in commands {
+            assert_eq!(understand(text), Meaning::Command(command), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_command_inside_a_longer_order_is_part_of_the_order() {
+        let orders = [
+            "stop the kitchen timer",
+            "yes",
+            "send it tomorrow",
+            "explain the first one",
+            "never mind the dog",
+            "yes, the second one",
+            "computer",
+            "number one, thank you",
+            "",
+            "what is a fresh conversation",
+        ];
+        for text in orders {
+            assert_eq!(understand(text), Meaning::Order, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_conversation_can_begin_with_an_order() {
+        let first_orders = [
+            (
+                "Number one. Fresh conversation. Look up the Tide tables, over",
+                "Look up the Tide tables, over",
+            ),
+            ("Fresh conversation. $50 in euros?", "$50 in euros?"),
+            (
+                "Fresh conversation: ~/notes.txt, read it",
+                "~/notes.txt, read it",
+            ),
+            ("Fresh conversation.Find a train", "Find a train"),
+            (
+                "Fresh conversation:-5 degrees in Fahrenheit?",
+                "-5 degrees in Fahrenheit?",
+            ),
+        ];
+        for (text, order) in first_orders {
+            assert_eq!(understand(text), Meaning::FreshThen(order), "{text}");
+        }
+    }
+}

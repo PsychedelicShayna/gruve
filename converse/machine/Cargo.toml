@@ -1,0 +1,15 @@
+[package]
+name = "gruve-machine"
+version = "0.1.0"
+edition = "2024"
+description = "Decides what happens next in a conversation, without clock, sound or network"
+publish = false
+
+[dependencies]
+gruve-events = { path = "../../core/events" }
+
+[dev-dependencies]
+serde_json = "1"
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]
