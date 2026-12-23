@@ -759,6 +759,50 @@ async fn mute_ends_a_live_conversation() {
 }
 
 #[tokio::test]
+async fn an_answer_that_outlives_the_live_conversation_is_said_once_and_whole() {
+    let ear = Arc::new(Ear::default());
+    let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
+    let (_hub, assistant, mut actor, mut viewport) = start_with(|hub| {
+        let voice = Voice::start(hub.clone(), ["sh", "-c", silent].map(String::from).into());
+        voice.stand_by(&ear);
+        Some(Arc::new(voice))
+    });
+    actor.greet().await;
+    let (page, _own) = call_up(&assistant, &mut actor).await;
+    actor.delegate("Draw a house").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    actor.update(0, json!({"type": "text_delta", "delta": "The house is red. The do"})).await;
+    // By the answer to this it has read the words above.
+    actor.call_tool(LOOK, json!({})).await;
+    assistant.hang_up(page, None);
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    actor.update(0, json!({"type": "text_delta", "delta": "or is blue."})).await;
+    actor.update(0, json!({"type": "text_end", "content": "The house is red. The door is blue."})).await;
+    actor.end().await;
+    let mut shown = vec![];
+    loop {
+        let message: Value = serde_json::from_str(&viewport.recv().await.unwrap()).unwrap();
+        match message["type"].as_str() {
+            Some("say") => shown.push(message["text"].as_str().unwrap().to_owned()),
+            Some("mood") if message["mood"] == "idle" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(shown, ["The house is red. The door is blue."; 2]);
+    let mut said = vec![];
+    while said.len() < 2 {
+        if let Sound::Begins(sentence) = tokio::time::timeout(Duration::from_secs(5), ear.next()).await.unwrap() {
+            said.push(sentence.text);
+        }
+    }
+    assert_eq!(said, ["The house is red.", "The door is blue."]);
+    let more = tokio::time::timeout(Duration::from_millis(200), async {
+        while !matches!(ear.next().await, Sound::Begins(_)) {}
+    });
+    assert!(more.await.is_err(), "something was said twice");
+}
+
+#[tokio::test]
 async fn only_one_viewport_talks_live_at_a_time() {
     let (_hub, assistant, mut actor, _viewport) = start();
     actor.greet().await;

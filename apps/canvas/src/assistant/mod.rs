@@ -193,6 +193,7 @@ struct Line {
     sentences: Sentences,
     /// The person has spoken since it began, so it is only shown and no longer said.
     interrupted: bool,
+    shown: bool,
 }
 
 /// A paint call, by its place in the answer and by the assistant's name for it.
@@ -410,9 +411,17 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             self.line = None;
             self.hush();
         }
-        let interrupted = self.unaware;
+        let (interrupted, told) = (self.unaware, self.told_live());
         let line = self.line.get_or_insert_with(|| Line { block, interrupted, ..Line::default() });
         line.text = text;
+        if told {
+            // If the person hangs up before its end, it is shown and said from its beginning.
+            if done {
+                self.line = None;
+            }
+            return;
+        }
+        line.shown = true;
         let voice = self.voice.as_ref().filter(|_| !line.interrupted && !self.phone.busy());
         self.hub
             .say(json!({"type": "say", "line": line.block, "text": line.text, "done": done, "aloud": voice.is_some()}));
@@ -427,7 +436,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// Drops whatever was only half painted or half said.
     fn settle(&mut self) {
         self.drafts.clear();
-        if let Some(line) = self.line.take() {
+        if let Some(line) = self.line.take().filter(|line| line.shown) {
             let aloud = self.voice.is_some() && !line.interrupted;
             self.hub.say(json!({"type": "say", "line": line.block, "text": line.text, "done": true, "aloud": aloud}));
         }
@@ -466,16 +475,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             _ if self.stopped > 0 => {}
             Event::Say { block, delta } => {
                 self.feel(Mood::Speaking);
-                if self.told_live() {
-                    return;
-                }
                 let so_far = self.line.as_ref().filter(|line| line.block == block).map_or("", |line| &line.text);
                 self.speak(block, format!("{so_far}{delta}"), false);
             }
             Event::Said { block, text } => {
-                if !self.told_live() {
-                    self.speak(block, text, true);
-                }
+                self.speak(block, text, true);
                 self.feel(Mood::Thinking);
             }
             Event::CallBegins { block, call, tool } => {
