@@ -12,7 +12,7 @@ let drawing = false, last = 0;
 
 // ---------- theme ----------
 const prefersLight = matchMedia('(prefers-color-scheme: light)');
-const wear = theme => { setTheme(theme); wake(); };
+const wear = theme => { setTheme(theme); talk.recolour(); wake(); };
 setTheme(localStorage.getItem('theme') || (prefersLight.matches ? 'light' : 'dark'));
 
 // ---------- connection ----------
@@ -25,6 +25,9 @@ function connect() {
     if (message.type === 'stage') update(message);
     if (message.type === 'problem') notice(message.text, 7000);
     if (message.type === 'do') DO[message.what]?.();
+    // The assistant has them now. Words that act by themselves leave them.
+    if (message.taken) views.forEach(view => view.pointed.clear());
+    if (message.type === 'unsaid') for (const { surface, id } of message.pointed) views.get(surface)?.pointed.add(id);
     talk.hear(message);
   };
   socket.onclose = () => {
@@ -89,8 +92,9 @@ function arrange() {
   const all = frames(shown.length, innerWidth, innerHeight);
   shown.forEach((id, i) => {
     const [, y, , h] = all[i];
-    // At least half of a frame stays for the picture.
-    views.get(id).place(all[i], y + h < innerHeight ? 44 : Math.min(h / 2, talk.height()));
+    const view = views.get(id);
+    // At least half of a frame stays for the picture. A caption that comes or goes during a drag must not move it.
+    view.place(all[i], held?.moved ? view.floor : y + h < innerHeight ? 44 : Math.min(h / 2, talk.height()));
     const title = $('titles').children[i];
     title.style.transform = `translate(${all[i][0]}px, ${all[i][1]}px)`;
     title.classList.toggle('small', shown.length > 1);
@@ -182,6 +186,7 @@ for (const name of ['pointerup', 'pointercancel']) {
     if (held.moved && held.node) moveHeld(event, false);
     else if (!held.moved && event.type === 'pointerup') point(held);
     held = null;
+    arrange();
     canvas.classList.remove('grabbing');
   });
 }
@@ -219,13 +224,11 @@ talk.start({
   resized: arrange,
   say(text) {
     const pointed = [...views.values()].flatMap(view => [...view.pointed].map(id => ({ surface: view.id, id })));
-    if (!send({ type: 'say', text, pointed })) return false;
-    views.forEach(view => view.pointed.clear());
-    return true;
+    return send({ type: 'say', text, pointed });
   },
-  /** Escape goes back one step at a time: first what was pointed at, then what the assistant is doing. */
-  escape() {
-    if ([...views.values()].some(view => view.pointed.size)) point({});
+  /** Escape stops the assistant, or else takes back what was pointed at. */
+  escape(busy) {
+    if (!busy && [...views.values()].some(view => view.pointed.size)) point({});
     else send({ type: 'stop' });
   },
 });
