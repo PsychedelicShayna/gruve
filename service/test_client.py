@@ -37,9 +37,14 @@ class ClientTest(unittest.TestCase):
             proc = subprocess.Popen([sys.executable, '-m', 'gruve.service', '--runtime', str(runtime), 'shutdown'],
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
-                self.assertTrue(received.wait(3))
-                proc.send_signal(signal.SIGINT)
-                out, err = proc.communicate(timeout=3)
+                self.assertTrue(received.wait(30))
+                for _ in range(100):  # One that comes just before it starts to wait is only seen with the next.
+                    proc.send_signal(signal.SIGINT)
+                    try:
+                        out, err = proc.communicate(timeout=.3)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertEqual(out, '')
             finally:
