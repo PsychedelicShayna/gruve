@@ -144,3 +144,26 @@ test('everything lights up once, when its last word begins, and never too early'
   const said = to => { listener.hear({ line: 'm', text, to, done: true }); return lit.splice(0).join(''); };
   expect([said(0), said(3), said(3), said(11), said(16)]).toEqual(['', 'de', '', '', 'c']);
 });
+
+test('letter by letter, exactly that lights up which the finished text is about', () => {
+  const lit = [], listener = new Listener(({ key, from }) => lit.push(`${key.trim()}@${from}`));
+  let line = 0;
+  const alike = (things, texts) => {
+    listener.among(things);
+    for (const text of texts) {
+      line++;
+      for (let i = 1; i <= text.length; i++) listener.hear({ line, text: text.slice(0, i), to: i, done: i === text.length });
+      expect([text, lit.splice(0)]).toEqual([text, known(things)(text).map(({ key, from }) => `${key.trim()}@${from}`)]);
+    }
+  };
+  alike(named('New York City', 'York'), ['New York City.', 'New York is far.', 'New York.', 'York, New York City and York.']);
+  alike(named('Green tea latte', 'Green apple', 'Tea'), ['Green tea latte.', 'Green tea later.', 'Green tea. Latte.', 'A green apple with tea.']);
+  alike(named('Jan', 'May', 'Will'), ['May was warm.', 'May I move it?', 'May it be so.', 'May then.', 'In May I moved it.', 'May. I moved it.', 'May']);
+  const numbers = [1, 2, 5, 20, 21, 200].map(n => ({ surface: 's', key: `${n} `, n, name: '' }));
+  alike(numbers, ['Number 1.5.', 'Number 1,200.', 'Number 1,5.', 'Number 1. Then 5.', 'Number 1, then 5.', '#1.5 is no thing, #2 is.', '#1.', 'Numbers 1, 2 and 5.', 'Numbers 1,2.', 'Numbers 1,200 and 2.', 'Number twenty\none.', 'Number twenty-one.', 'Number twenty.']);
+});
+
+test('a number ends with its line', () => {
+  const things = [20, 21].map(n => ({ surface: 's', key: `${n}`, n, name: '' }));
+  expect(keys('Number twenty\none.', things)).toBe('20');
+});

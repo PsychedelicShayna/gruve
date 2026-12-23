@@ -88,9 +88,43 @@ fn end(text: &str, whole: bool) -> Option<usize> {
         let comma = commas.rfind(|at| *at > limit / 3 && !part[*at..].starts_with(|c: char| c.is_ascii_digit()));
         let space = part.rfind(char::is_whitespace);
         let cut = comma.or(space).filter(|at| *at > 0).unwrap_or(limit);
+        // An address is not said, so it does not count, but half of one would be.
+        let cut = match address_around(text, cut, whole) {
+            Some((open, _)) if !text[..open].trim().is_empty() => open,
+            Some((_, Some(close))) => close,
+            Some((_, None)) => return None,
+            None => cut,
+        };
         return Some(text.len() - text[cut..].trim_start().len());
     }
     (whole && !text.is_empty()).then_some(text.len())
+}
+
+/// Where the [link](address) begins and ends that has this place in its address. No end if that is still to come.
+fn address_around(text: &str, at: usize, whole: bool) -> Option<(usize, Option<usize>)> {
+    let links = text.match_indices("](").take_while(|(middle, _)| *middle < at);
+    links.filter_map(|(middle, _)| Some((text[..middle].rfind('[')?, middle + 2))).find_map(|(open, from)| {
+        let end = address_end(&text[from..]).map(|end| from + end);
+        let end = end.or_else(|| whole.then_some(text.len()));
+        end.is_none_or(|end| at < end).then_some((open, end))
+    })
+}
+
+/// How long the address of a link is, with the bracket that ends it. It can have brackets itself.
+fn address_end(text: &str) -> Option<usize> {
+    let mut open = 0;
+    let line = text.find('\n');
+    let end = text[..line.unwrap_or(text.len())].char_indices().find(|(_, c)| {
+        match c {
+            '(' => open += 1,
+            ')' if open == 0 => return true,
+            ')' => open -= 1,
+            _ => {}
+        }
+        false
+    });
+    // With a bracket that is never closed, the first one that closes ends it.
+    end.map(|(at, _)| at + 1).or_else(|| line.map(|line| text[..line].find(')').map_or(line, |at| at + 1)))
 }
 
 /// Whether a place is in the middle of `code` or of the words of a [link](address), which are never cut in two. `None` if
@@ -276,7 +310,8 @@ fn without_addresses(text: &str) -> String {
                     found.push_str(&before[open + 1..]);
                 }
             }
-            rest = after.find(')').map_or("", |end| &after[end + 1..]);
+            let end = address_end(after).or_else(|| after.find(')').map(|at| at + 1));
+            rest = end.map_or("", |end| &after[end..]);
         }
     }
     found + rest
@@ -372,6 +407,23 @@ mod tests {
     fn positions_count_like_the_viewport_does() {
         let found = Sentences::default().next("l", "🎉 Yes! Go", true);
         assert_eq!(found.iter().map(|s| (s.from, s.to)).collect::<Vec<_>>(), [(0, 8), (8, 10)]);
+    }
+
+    #[test]
+    fn no_part_of_an_address_is_said() {
+        let long = "x".repeat(340);
+        let text = format!("Look at [docs](https://example.org/{long}). Here.");
+        for size in [1, 7, 1000] {
+            let mut sentences = Sentences::default();
+            let ends = (0..text.len()).step_by(size).skip(1).map(|end| (end, false)).chain([(text.len(), true)]);
+            let said: Vec<_> = ends.flat_map(|(end, whole)| sentences.next("l", &text[..end], whole)).collect();
+            let said: Vec<_> = said.into_iter().map(|s| s.text).collect();
+            // It is too long to wait for its full stop.
+            assert_eq!(said.join(" "), "Look at docs Here.", "{size}");
+        }
+        assert_eq!(cut("See [docs](https://host/path_(more)/rest) now."), ["See docs now."]);
+        assert_eq!(cut("See [docs](https://host/path_(more) now."), ["See docs now."]);
+        assert_eq!(cut(&format!("[docs](https://host/{long}")), ["docs"]);
     }
 
     #[test]
