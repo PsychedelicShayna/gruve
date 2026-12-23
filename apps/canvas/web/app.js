@@ -27,7 +27,12 @@ function connect() {
     if (message.type === 'do') DO[message.what]?.();
     // The assistant has them now. Words that act by themselves leave them.
     if (message.taken) views.forEach(view => view.pointed.clear());
-    if (message.type === 'unsaid') for (const { surface, id } of message.pointed) views.get(surface)?.pointed.add(id);
+    // Words come back together with what they pointed at, unless the person is already saying something else.
+    if (message.type === 'unsaid' && talk.takeBack(message.text)) {
+      views.forEach(view => view.pointed.clear());
+      for (const { surface, id } of message.pointed) views.get(surface)?.pointed.add(id);
+      wake();
+    }
     talk.hear(message);
   };
   socket.onclose = () => {

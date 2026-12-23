@@ -50,16 +50,20 @@ export const talk = {
       show('said', '');
       fadeAfter(10000);
     }
-    if (message.type === 'unsaid' && $('words').value === '') {
-      $('words').value = message.text;
-      typed(true);
-    }
     if (message.type === 'say' && message.text.trim()) {
       show('said', message.text.trim());
       clearTimeout(fade);
       // Long enough to read it twice.
       if (message.done) fadeAfter(5000 + message.text.length * 70);
     }
+  },
+
+  /** Puts words back into their place if it is empty. Returns whether it was. */
+  takeBack(text) {
+    if ($('words').value !== '') return false;
+    $('words').value = text;
+    typed(true);
+    return true;
   },
 
   /** Draws the line again, in the colours of another theme. */
