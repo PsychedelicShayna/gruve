@@ -32,6 +32,15 @@ impl Machine {
         }
     }
 
+    /// Nobody waits for the program any more, so it may fail unheard. The next order starts it
+    /// with the full time.
+    fn stop_waiting_for_start(&mut self) {
+        if self.turn.agent == AgentState::Starting {
+            self.turn.agent = AgentState::Down;
+            self.clear_timer(Timer::Start);
+        }
+    }
+
     /// Only what workers brought back is worth telling after the matter itself is over.
     fn quieten_news(&mut self) {
         let mut news = std::mem::take(&mut self.turn.quiet_news);
@@ -44,6 +53,7 @@ impl Machine {
     pub(crate) fn stop_everything(&mut self) {
         self.row("T24");
         self.stop_turn();
+        self.stop_waiting_for_start();
         self.stop_speaking();
         self.abandon_orders();
         self.quieten_news();

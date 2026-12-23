@@ -95,5 +95,8 @@ impl Machine {
             self.row("close.silent");
             self.close_run();
         }
+        if !self.run.open && !self.utterances.any_unsent() {
+            self.clear_timer(Timer::Tick);
+        }
     }
 }
