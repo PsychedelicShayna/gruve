@@ -31,6 +31,7 @@ pub struct Frame<'a> {
     source: IpAddr,
     session: [u8; 16],
     seq: u32,
+    late: bool,
     permit: Permit,
     data: &'a [u8],
 }
@@ -41,6 +42,11 @@ impl Frame<'_> {
     }
     pub fn session_id(&self) -> [u8; 16] {
         self.session
+    }
+    /// An authenticated packet below this session's highest seen sequence.
+    /// Useful for late counters even when another sender was foreground.
+    pub fn is_late(&self) -> bool {
+        self.late
     }
     pub fn pcm(&self) -> Option<&[u8]> {
         self.permit.is_valid().then_some(self.data)
@@ -252,6 +258,7 @@ impl Sessions {
             source: peer,
             session: id,
             seq,
+            late: seq < next.highest,
             permit,
             data,
         })
@@ -313,7 +320,7 @@ pub struct SenderGate(Option<Sender>);
 impl SenderGate {
     pub fn admit(&mut self, peer: SocketAddr, frame: &Frame<'_>, now: Instant) -> bool {
         let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
-        if peer.ip() != frame.source || !frame.permit.is_valid() {
+        if frame.is_late() || peer.ip() != frame.source || !frame.permit.is_valid() {
             return false;
         }
         if let Some(last) = &self.0 {

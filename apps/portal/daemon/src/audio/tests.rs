@@ -234,3 +234,50 @@ fn format_and_grant_fields_match_the_android_client() {
     assert_eq!(body["channels"], 1);
     assert_eq!(body["max_pcm"], 1920);
 }
+
+#[test]
+fn takeover_cannot_play_a_frame_older_than_a_blocked_one() {
+    let (_r1, a) = owner();
+    let (_r2, b) = owner();
+    let table = Sessions::new(48000, 1).unwrap();
+    let mut gate = SenderGate::default();
+    let now = Instant::now();
+    let peer = SocketAddr::new(IP, 50200);
+    let first = table.grant(IP, &a, now).unwrap();
+    let second = table.grant(IP, &b, now).unwrap();
+    for (grant, seq, when, late, admit) in [
+        (&first, 1, now, false, true),
+        (&second, 10, now, false, false),
+        (&second, 9, now + SENDER_HOLD, true, false),
+        (&second, 11, now + SENDER_HOLD, false, true),
+        (&first, 0, now + 2 * SENDER_HOLD, true, false),
+    ] {
+        let mut bytes = seal(grant, seq, &[0, 1]);
+        let frame = table.open(IP, &mut bytes, when).unwrap();
+        assert_eq!(frame.is_late(), late);
+        assert_eq!(gate.admit(peer, &frame, when), admit);
+    }
+}
+
+#[test]
+fn stereo_requires_complete_interleaved_sample_pairs() {
+    let (_r, p) = owner();
+    let table = Sessions::new(44100, 2).unwrap();
+    let now = Instant::now();
+    let grant = table.grant(IP, &p, now).unwrap();
+    for (seq, size) in [0, 2, 6, MAX_PCM - 2, MAX_PCM + 4].into_iter().enumerate() {
+        let mut bytes = seal(&grant, seq as u32, &vec![0; size]);
+        assert_eq!(
+            table.open(IP, &mut bytes, now).err(),
+            Some(AudioError::Format)
+        );
+    }
+    for (seq, size) in [(5, 4), (6, MAX_PCM)] {
+        let pcm = [1, 2, 3, 4].repeat(size / 4);
+        let mut bytes = seal(&grant, seq, &pcm);
+        assert_eq!(
+            table.open(IP, &mut bytes, now).unwrap().pcm(),
+            Some(&pcm[..])
+        );
+    }
+}
