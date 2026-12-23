@@ -228,7 +228,7 @@ fn speech_text(line: &str, body: &[u8]) -> Option<String> {
     Some(request.get("text")?.as_str()?.to_owned())
 }
 
-/// Length of the WAV audio inside a plain or multipart body.
+/// Length of the WAV or FLAC audio inside a plain or multipart body.
 fn audio_seconds(body: &[u8]) -> Option<f64> {
     let head = &body[..body.len().min(4096)];
     if let Some(at) = head.windows(4).position(|w| w == b"RIFF") {
@@ -236,20 +236,29 @@ fn audio_seconds(body: &[u8]) -> Option<f64> {
         return Some(clip::pcm(&body[at..]).ok()?.len() as f64 / (clip::RATE * 2) as f64);
     }
     let at = head.windows(4).position(|w| w == b"fLaC")?;
-    // STREAMINFO comes first: 20 bits of sample rate at its byte 10, and 36 bits of sample count
-    // that end at its byte 18.
-    let info = body.get(at + 8..at + 42)?;
-    let rate = u32::from_be_bytes([0, info[10], info[11], info[12]]) >> 4;
-    let count = u64::from_be_bytes([0, 0, 0, info[13] & 15, info[14], info[15], info[16], info[17]]);
-    // An upload of the headers alone would look fast. The top bit marks the last block before the sound.
-    let (mut next, mut last) = (at + 4, false);
-    while !last {
-        let block = body.get(next..next + 4)?;
-        last = block[0] & 0x80 != 0;
-        next += 4 + u32::from_be_bytes([0, block[1], block[2], block[3]]) as usize;
+    // STREAMINFO comes first: block sizes, frame sizes, 20 bits of sample rate at byte 10, channels
+    // and sample size, and 36 bits of sample count that end at byte 18.
+    let (header, info) = (body.get(at + 4..at + 8)?, body.get(at + 8..at + 42)?);
+    let number = |bytes: &[u8]| bytes.iter().fold(0, |n, b| n << 8 | u64::from(*b));
+    let (rate, count) = (number(&info[10..13]) >> 4, number(&info[13..18]) & 0xf_ffff_ffff);
+    let mono_16_bit = info[12] & 15 == 0 && info[13] >> 4 == 15;
+    if header[0] & 0x7f != 0 || number(&header[1..]) != 34 || rate != clip::RATE as u64 || !mono_16_bit || count == 0 {
+        return None;
     }
-    let sound = matches!(body.get(next..next + 2)?, [0xff, 0xf8 | 0xf9]);
-    (rate as usize == clip::RATE && count != 0 && sound).then(|| count as f64 / f64::from(rate))
+    // The top bit marks the last block before the sound.
+    let mut next = at + 4;
+    loop {
+        let block = body.get(next..next + 4)?;
+        next += 4 + number(&block[1..]) as usize;
+        if block[0] & 0x80 != 0 {
+            break;
+        }
+    }
+    // An upload that lost its sound would look fast. Without decoding, the least it can take is known.
+    let frames = count.div_ceil(number(&info[2..4]).max(1));
+    let least = frames * number(&info[4..7]).max(2);
+    let sound = body.get(next..)?;
+    (matches!(sound, [0xff, 0xf8 | 0xf9, ..]) && sound.len() as u64 >= least).then(|| count as f64 / rate as f64)
 }
 
 fn read_request(stream: &mut impl BufRead) -> Result<(String, Vec<u8>, bool)> {
@@ -324,14 +333,16 @@ mod tests {
 
     #[test]
     fn flac_length_comes_from_its_header() {
-        // Inside a multipart body: 16 kHz, mono, 16 bits, 24000 samples.
-        let mut body = b"--x\r\nContent-Type: audio/flac\r\n\r\nfLaC\0\0\0\x22".to_vec();
-        body.extend([0; 10]);
+        // Inside a multipart body: blocks of 4096 samples, frames of at least 16 bytes, 16 kHz, mono,
+        // 16 bits, 24000 samples, which make 6 frames.
+        let mut body = b"--x\r\nContent-Type: audio/flac\r\n\r\nfLaC\0\0\0\x22\x10\0\x10\0\0\0\x10\0\0\0".to_vec();
         body.extend([0x03, 0xe8, 0x00, 0xf0, 0x00, 0x00, 0x5d, 0xc0]);
         body.extend([0; 16]);
         body.extend(b"\x81\0\0\x02\0\0");
         assert_eq!(audio_seconds(&body), None, "headers without sound");
         body.extend([0xff, 0xf8]);
+        assert_eq!(audio_seconds(&body), None, "hardly any sound");
+        body.extend([0; 94]);
         assert_eq!(audio_seconds(&body), Some(1.5));
         assert_eq!(audio_seconds(b"neither format"), None);
     }
