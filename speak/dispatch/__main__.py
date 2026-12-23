@@ -13,7 +13,7 @@ import sys
 import tempfile
 import warnings
 
-from .voice_card import choose_local_voice, validate_tweaks
+from .voice_card import choose_local_voice, rofi, validate_tweaks
 from ..cloud import xai
 from ...core import control
 from ...core.files import save
@@ -250,12 +250,9 @@ def select(args):
         error = 'Using cached/documented xAI voices: ' + str(exc)
     if error: print(error, file=sys.stderr)
     selected = next((i for i, voice in enumerate(voices) if voice['id'] == current), 0)
-    command = ['rofi', '-dmenu', '-i', '-no-sort', '-no-custom', '-format', 'i', '-p', 'Speak with', '-selected-row', str(selected)]
-    if error: command.extend(['-mesg', error])
-    result = subprocess.run(command, input='\n'.join(v['name'] for v in voices) + '\n', text=True, capture_output=True)
-    if result.returncode == 1: return
-    if result.returncode: raise RuntimeError(result.stderr.strip() or 'Rofi failed')
-    index = int(result.stdout.strip())
+    picked = rofi([v['name'] for v in voices], '-p', 'Speak with', '-selected-row', str(selected), *(['-mesg', error] if error else []))
+    if picked is None: return
+    index = int(picked)
     if not 0 <= index < len(voices): raise ValueError('Invalid picker selection')
     voice = voices[index]
     message = {'command': 'choose', 'choice': voice['id']}
