@@ -16,9 +16,10 @@ from . import weights
 from .weights import MODEL_KEYS
 from .. import batch
 from ...core.paths import command_line
+from ...core.process import installed
 
 NEMOTRON = "nemotron-streaming-en-0.6b"
-BINARY = Path.home() / ".local/bin/gruve-asr"  # Not bnuuy-asr: that one exits at the first pause.
+BINARY = installed("gruve-asr", "gruve-asr")  # Not the old bnuuy-asr: that one exits at the first pause.
 LOAD_TIMEOUT = 120
 BEGIN_TIMEOUT = 5
 
