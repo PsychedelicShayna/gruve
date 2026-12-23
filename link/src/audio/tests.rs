@@ -49,7 +49,7 @@ fn opens_shared_go_and_android_vectors_in_place() {
     let (_r, p) = owner();
     let now = Instant::now();
     let mut count = 0;
-    for line in include_str!("../../../testdata/audio-vectors.txt")
+    for line in include_str!("../../testdata/audio-vectors.txt")
         .lines()
         .filter(|s| !s.is_empty() && !s.starts_with('#'))
     {
