@@ -63,6 +63,8 @@ fn text_of(value: &Value) -> &str {
 struct Turn {
     /// The text of its newest message.
     text: String,
+    /// What the messages tell. If NeoPi gives up on a lost connection without a retry, only the
+    /// prompt's result knows better.
     error: Option<Problem>,
     /// NeoPi has a spending limit of its own. A turn that reaches it looks as if somebody had
     /// stopped it, and only a notice tells the difference.
