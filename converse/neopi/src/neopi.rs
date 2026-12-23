@@ -3,7 +3,7 @@
 
 use std::pin::Pin;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Child;
@@ -22,6 +22,8 @@ pub struct NeoPi {
     frames: Frames,
     input: Pin<Box<dyn AsyncWrite + Send>>,
     process: Option<Process>,
+    /// Why there are no more frames.
+    ended: Option<String>,
 }
 
 impl NeoPi {
@@ -51,6 +53,7 @@ impl NeoPi {
             frames: Frames::new(output),
             input: Box::pin(input),
             process: None,
+            ended: None,
         }
     }
 
@@ -109,12 +112,18 @@ impl NeoPi {
 
     /// The next frame, or the reason why there are no more. May be dropped halfway.
     pub async fn next_frame(&mut self) -> anyhow::Result<Value> {
-        match (self.frames.next().await, &mut self.process) {
-            (Err(ended), Some(process)) => {
-                let last_words = process.last_words.explain().await;
-                Err(ended.context(last_words))
+        if self.ended.is_none() {
+            match self.frames.next().await {
+                Ok(frame) => return Ok(frame),
+                // Kept first, because the wait below may be dropped.
+                Err(why) => self.ended = Some(format!("{why:#}")),
             }
-            (frame, _) => frame,
         }
+
+        let ended = anyhow!(self.ended.clone().unwrap_or_default());
+        Err(match &mut self.process {
+            Some(process) => ended.context(process.last_words.explain().await),
+            None => ended,
+        })
     }
 }

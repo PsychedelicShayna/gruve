@@ -15,6 +15,12 @@ case "$*" in
     done
     echo '{"type":"ready"}'
     ;;
+*"--model broken"*)
+    echo '{"type":"ready"}'
+    echo '{"type":"rpc_chunk"}'
+    echo '{"type":"agent_start"}'
+    exec sleep 20
+    ;;
 *"--model arguments"*)
     for argument in "$@"; do echo "$argument" >&2; done
     ;;

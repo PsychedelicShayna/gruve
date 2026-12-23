@@ -32,6 +32,19 @@ async fn a_conversation_held_by_another_process_is_named() {
 }
 
 #[tokio::test]
+async fn a_broken_output_stays_broken() {
+    let mut neopi = NeoPi::launch(&launch("broken", None)).unwrap();
+    assert_eq!(neopi.next_frame().await.unwrap()["type"], "ready");
+
+    // Given up while it still waits for the last words of a process that goes on.
+    let given_up = timeout(Duration::from_millis(300), neopi.next_frame()).await;
+    assert!(given_up.is_err());
+
+    let why = format!("{:#}", neopi.next_frame().await.unwrap_err());
+    assert!(why.contains("a chunk without a name"), "{why}");
+}
+
+#[tokio::test]
 async fn complaints_do_not_stop_it() {
     let mut neopi = NeoPi::launch(&launch("talkative", None)).unwrap();
     let frame = timeout(Duration::from_secs(20), neopi.next_frame()).await;
