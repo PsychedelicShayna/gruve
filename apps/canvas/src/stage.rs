@@ -349,7 +349,7 @@ impl Stage {
                 let ids = take_ids(&mut edit, "id")?;
                 no_more(&op, &edit)?;
                 let ids: Vec<_> = ids.iter().map(|id| surface.resolve(id)).collect::<Result<_, _>>()?;
-                surface.module().removing(surface);
+                surface.module().removing(surface, &ids)?;
                 ids.iter().for_each(|id| surface.remove(id));
             }
             "tidy" => {

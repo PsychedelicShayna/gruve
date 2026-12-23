@@ -52,8 +52,10 @@ pub trait Module: Sync {
     /// Called right after `put` or `set` gave a thing these fields.
     fn edited(&self, _surface: &mut Surface, _id: &str, _given: &Map<String, Value>) {}
 
-    /// Called before things are removed, and with them what cannot exist without them.
-    fn removing(&self, _surface: &mut Surface) {}
+    /// Called before the things with these ids are removed, and with them what cannot exist without them.
+    fn removing(&self, _surface: &mut Surface, _ids: &[String]) -> Result<(), String> {
+        Ok(())
+    }
 
     fn paint(&self, surface: &Surface) -> Scene;
 
