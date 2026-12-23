@@ -31,10 +31,12 @@ PLAIN = {'TestCase', 'IsolatedAsyncioTestCase', 'unittest.TestCase', 'unittest.I
 def find(parts):
     for part in parts:
         start = (ROOT / part).resolve()
-        for path in [start] if start.is_file() else start.rglob('test_*.py'):
-            relative = path.relative_to(ROOT)
-            if not SKIP.intersection(relative.parts):
-                yield 'gruve.' + '.'.join(relative.with_suffix('').parts), path
+        paths = [start] if start.is_file() else start.rglob('test_*.py')
+        found = [path for path in paths if not SKIP.intersection(path.relative_to(ROOT).parts)]
+        if not found:
+            raise SystemExit(f'no tests found in {part}')
+        for path in found:
+            yield 'gruve.' + '.'.join(path.relative_to(ROOT).with_suffix('').parts), path
 
 
 def split(name, path):
@@ -85,8 +87,6 @@ def main():
     parser.add_argument('-j', '--jobs', type=int, default=min(4, os.cpu_count() or 1))
     args = parser.parse_args()
     files = sorted(set(find(args.parts)))
-    if not files:
-        parser.error('no tests found')
     jobs = [job for file in files for job in split(*file)]
     failed = set()
     with ThreadPoolExecutor(args.jobs) as pool:
