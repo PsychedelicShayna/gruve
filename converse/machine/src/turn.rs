@@ -405,6 +405,8 @@ impl Machine {
 
         self.clear_timer(Timer::First(prompt));
         if self.turn.agent == AgentState::Asked {
+                // Nothing may be done any more in the name of an order that was stopped.
+                self.turn.order.take_if(|current| current.utt == utt);
             self.look_for_another_turn();
         }
     }
