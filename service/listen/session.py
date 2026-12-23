@@ -21,14 +21,13 @@ from typing import Any
 from . import routes as route_lib
 from ...core.files import save
 from ...core.paths import listener_settings, listener_socket, python_path
-from ...core.process import installed, processor_time
+from ...core.process import detach, installed, processor_time
 from ...hear.stuck import Watch
 
 
 # How long the route may take, once the listener has ended, for what it has received. Waiting for a server, it shows no
 # progress; the longest that a route itself waits for a silent server is 180 s (converse/chat.py).
 ROUTE_LIMIT = 200
-PASTE_TIME = 1.0
 # A second --stop ends both at once. Presses closer together than this many seconds count as one,
 # so neither a bouncing key nor one held down throws speech away.
 PRESS_GAP = 1.0
@@ -135,29 +134,18 @@ def write_state(config: dict[str, Any], values: dict[str, Any]) -> None:
     save(state_path(config), "\n".join(lines) + "\n")  # Another --stop may be reading it.
 
 
-def sound_path(config: dict[str, Any], name: str) -> Path:
-    sounds = table(config, "sounds")
-    return Path(str(sounds.get(name) or ""))
-
-
 def play_sound(config: dict[str, Any], name: str) -> None:
     sounds = table(config, "sounds")
     if not bool(sounds.get("enabled", True)):
         return
-    path = sound_path(config, name)
+    path = Path(str(sounds.get(name) or ""))
     if not path.is_file():
         return
     player = str(sounds.get("player") or "mpv")
     argv = [player, *[str(item) for item in sounds.get("player_args") or []], str(path)]
     if shutil.which(player) is None:
         return
-    subprocess.Popen(
-        argv,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    detach(argv)
 
 
 def stop_process(pid: int, *, timeout: float = 3.0, listener: bool = False) -> bool:
@@ -213,7 +201,7 @@ def finish_route(path: Path, limit: float) -> bool:
 
     A route that stays (`forever`) takes one connection after another, and each only once it is
     done with the last. So an empty connection made now is closed when all speech before it has
-    been handled. converse/pager takes them in parallel, so for it this proves nothing.
+    been handled. A route that hands phrases to another one waits for that one first.
     """
     deadline = time.monotonic() + limit
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as last:
@@ -375,8 +363,6 @@ def stop(config: dict[str, Any], *, sound: bool = True, pressed: bool = False) -
         if route_pid and not replaced():
             if not finish_route(socket, ROUTE_LIMIT) and pid_alive(route_pid):
                 eprint("the route did not finish and was ended; the last words may be missing")
-            # xclip, which the route started, still holds the last paste until the application takes it.
-            time.sleep(PASTE_TIME)
             stop_process(route_pid)
         if replaced():  # The files may belong to a new session by now.
             print("another command has stopped the listener")

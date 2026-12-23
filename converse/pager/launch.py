@@ -15,25 +15,12 @@ from ...service.listen import routes as route_lib
 from ...service.listen.session import wait_for_socket
 
 
-def parse_route_spec(spec: str) -> tuple[str, str]:
-    route_id, _, preset = spec.partition(":")
-    return route_id, preset or "default"
-
-
-def find_route(route_id: str) -> route_lib.Route:
-    for route in route_lib.discover_routes():
-        if route.route_id == route_id:
-            return route
-    raise KeyError(f"fallback route {route_id!r} was not found")
-
-
 def start_fallback(spec: str, socket_path: Path) -> subprocess.Popen[str] | None:
     spec = spec.strip()
     if not spec:
         return None
-    route_id, preset = parse_route_spec(spec)
-    route = find_route(route_id)
-    cmd = route_lib.route_command(route, preset, socket_path)
+    choice = route_lib.find_choice(spec, route_lib.route_choices())
+    cmd = route_lib.route_command(choice.route, choice.preset, socket_path)
     env = dict(os.environ)
     env["EVA_EARS_HOME"] = str(route_lib.data_dir())
     proc = subprocess.Popen(

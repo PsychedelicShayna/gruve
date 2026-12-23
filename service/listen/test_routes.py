@@ -46,6 +46,15 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(routes.route_command(chosen, preset, Path('s'))[1:],
                          [str(own.resolve() / 'main.py'), '--socket', 's', '--action', 'type'])
 
+    def test_finds_a_route_with_and_without_a_preset(self):
+        choices = routes.route_choices()
+        for spec, found in (('dictation:print', ('dictation', 'print')), ('dictation', ('dictation', 'paste'))):
+            choice = routes.find_choice(spec, choices)
+            self.assertEqual((choice.route.route_id, choice.preset), found)
+        for spec in ('dictation:nothing', 'nothing'):
+            with self.assertRaisesRegex(KeyError, 'no route .* available: .*dictation:paste'):
+                routes.find_choice(spec, choices)
+
     def test_pastes_until_something_else_is_chosen(self):
         chosen, preset = routes.read_active_route()
         self.assertEqual((chosen.route_id, preset), ('dictation', 'paste'))

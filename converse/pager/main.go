@@ -65,6 +65,7 @@ type Server struct {
 	socketPath    string
 	controlPath   string
 	fallbackPath  string
+	fallback      net.Conn // Only used by serveInput, which handles one phrase at a time.
 	agentArgv     []string
 	agentCwd      string
 	clientName    string
@@ -180,19 +181,28 @@ func (s *Server) run() error {
 
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	ended := make(chan struct{})
 	go func() {
-		<-sig
-		s.shutdown()
-		input.Close()
-		control.Close()
+		s.serveInput(input)
+		close(ended)
 	}()
+	select {
+	case <-sig: // Also in the middle of a phrase.
+		s.shutdown()
+	case <-ended:
+	}
+	return nil
+}
 
+// serveInput takes one connection after another, each only once everything before it has been
+// handled, also by the other route. `gruve listen` relies on that to know when it can stop them.
+func (s *Server) serveInput(input net.Listener) {
 	for {
 		conn, err := input.Accept()
 		if err != nil {
-			return nil
+			return
 		}
-		go s.handleInput(conn)
+		s.handleInput(conn)
 	}
 }
 
@@ -303,6 +313,7 @@ func (s *Server) snapshot() Snapshot {
 
 func (s *Server) handleInput(conn net.Conn) {
 	defer conn.Close()
+	defer s.finishFallback()
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
 	for sc.Scan() {
@@ -662,20 +673,47 @@ func (s *Server) clearContext() {
 	s.broadcast()
 }
 
+// forwardFallback keeps one connection, so that the other route gets the phrases in order and they
+// can wait there while it is busy.
 func (s *Server) forwardFallback(line string) {
 	if s.fallbackPath == "" {
 		s.emitStatus("hidden; ignored speech because no fallback route is configured")
 		s.broadcast()
 		return
 	}
-	conn, err := net.DialTimeout("unix", s.fallbackPath, 300*time.Millisecond)
-	if err != nil {
-		s.emitStatus("fallback unavailable: " + err.Error())
-		s.broadcast()
+	var err error
+	for range 2 { // The second time in case the route has closed the connection since the last phrase.
+		if s.fallback == nil {
+			if s.fallback, err = net.DialTimeout("unix", s.fallbackPath, 300*time.Millisecond); err != nil {
+				s.fallback = nil
+				break
+			}
+		}
+		if _, err = io.WriteString(s.fallback, strings.TrimSpace(line)+"\n"); err == nil {
+			return
+		}
+		s.fallback.Close()
+		s.fallback = nil
+	}
+	s.emitStatus("fallback unavailable: " + err.Error())
+	s.broadcast()
+}
+
+// finishFallback waits until the other route has handled everything it was given. It takes one
+// connection after another, so it closes an empty one only after that.
+func (s *Server) finishFallback() {
+	if s.fallback == nil {
 		return
 	}
-	defer conn.Close()
-	io.WriteString(conn, strings.TrimSpace(line)+"\n")
+	s.fallback.Close()
+	s.fallback = nil
+	last, err := net.Dial("unix", s.fallbackPath)
+	if err != nil {
+		return // It has ended.
+	}
+	defer last.Close()
+	last.(*net.UnixConn).CloseWrite()
+	_, _ = io.Copy(io.Discard, last)
 }
 
 func (s *Server) ensureViewer() {

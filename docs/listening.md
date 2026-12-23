@@ -62,6 +62,8 @@ A route is a TOML file in `service/listen/routes/`. It names the Python module t
 
 Yours go in `~/.local/share/eva-ears/routes/<name>/route.toml`, with `entry = "main.py"` for a program beside it, or `module` for a Python module. One with the same `id` as a route of GRUVE replaces it.
 
+When the listener stops, a route is ended together with every process it started, as soon as it has read everything. To paste, use `copy_clipboard` in `deliver/desktop.py`: it lets the program that holds the text stay, so that a slow application still gets it.
+
 ## Settings
 
 `~/.local/share/eva-ears/i3eva.toml` is written with the defaults on the first start; `gruve listen --print-default-config` shows them. The logs `i3eva.log` and `route.log` are in the same folder. These names are from before GRUVE and are temporary.

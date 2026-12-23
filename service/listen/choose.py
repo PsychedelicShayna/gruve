@@ -22,17 +22,6 @@ def current_choice_text() -> str:
         return "(none)"
 
 
-def find_choice(spec: str, choices: list[route_lib.RouteChoice]) -> route_lib.RouteChoice:
-    route_id, _, preset = spec.partition(":")
-    for choice in choices:
-        if choice.route.route_id != route_id:
-            continue
-        if not preset or choice.preset == preset:
-            return choice
-    available = ", ".join(f"{c.route.route_id}:{c.preset}" for c in choices)
-    raise KeyError(f"no route preset {spec!r}; available: {available}")
-
-
 def apply_choice(choice: route_lib.RouteChoice, *, restart: bool) -> None:
     route_lib.set_active_route(choice.route, choice.preset)
     print(f"active route: {choice.route.route_id}:{choice.preset}")
@@ -165,7 +154,7 @@ def main(arguments: list[str]) -> int:
         return 0
     restart = not ns.no_restart
     if ns.set:
-        apply_choice(find_choice(ns.set, choices), restart=restart)
+        apply_choice(route_lib.find_choice(ns.set, choices), restart=restart)
         return 0
     choice = curses.wrapper(picker, choices)
     if choice is None:

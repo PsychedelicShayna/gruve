@@ -135,6 +135,16 @@ def route_choices(routes: list[Route] | None = None) -> list[RouteChoice]:
     return out
 
 
+def find_choice(spec: str, choices: list[RouteChoice]) -> RouteChoice:
+    """The choice named "route:preset", or the first preset of "route"."""
+    route_id, _, preset = spec.partition(":")
+    for choice in choices:
+        if choice.route.route_id == route_id and preset in ("", choice.preset):
+            return choice
+    available = ", ".join(f"{c.route.route_id}:{c.preset}" for c in choices)
+    raise KeyError(f"no route {spec!r}; available: {available}")
+
+
 def read_active_preset() -> str:
     try:
         value = active_preset_path().read_text(encoding="utf-8").strip()
