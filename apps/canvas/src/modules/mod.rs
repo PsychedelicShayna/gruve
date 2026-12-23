@@ -84,7 +84,7 @@ Edits, in a list that applies completely or not at all:
 - {"op":"remove","id":ID or [IDS]}
 - {"op":"tidy"} arranges the surface again.
 - {"op":"show","surfaces":[IDS]} puts one or more surfaces in view.
-- {"op":"close","surface":ID} deletes a surface.
+- {"op":"close","surface":ID} deletes a surface. A new one cannot have the same id.
 Edits are for the surface that was opened before them in the list, or else for the one the call names. A single edit can name another with "surface":ID. Fields marked * are required.
 "##;
 
