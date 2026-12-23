@@ -119,9 +119,10 @@ impl Hub {
     }
 
     /// Ends a drag whose viewport went away before the pointer was released.
-    pub fn let_go(&self) {
+    pub fn let_go(&self, surface: &str, id: &str) {
         let mut state = self.state();
-        if state.dragging.take().is_some() {
+        if state.dragging.as_ref().is_some_and(|(s, i)| s == surface && i == id) {
+            state.dragging = None;
             self.publish(&state);
         }
     }
@@ -202,7 +203,9 @@ mod tests {
         hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
         hub.gesture("s", "a", Gesture::Move([500.0, 0.0]), true).unwrap();
         hub.gesture("s", "b", Gesture::Move([900.0, 0.0]), true).unwrap();
-        hub.let_go();
+        hub.let_go("s", "a");
+        assert!(hub.watch().0.contains("\"live\":true"), "the drag of b goes on");
+        hub.let_go("s", "b");
         assert!(hub.watch().0.contains("\"live\":false"));
         hub.step(true);
         assert_eq!(position(&hub), [500.0, 0.0]);

@@ -126,15 +126,15 @@ async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respons
 }
 
 async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
-    let mut dragging = false;
-    talk(&app, socket, &mut dragging).await;
-    if dragging {
-        app.hub.let_go();
+    let mut held = None;
+    talk(&app, socket, &mut held).await;
+    if let Some((surface, id)) = held {
+        app.hub.let_go(&surface, &id);
     }
 }
 
-/// Runs until the viewport goes away. `dragging` tells whether its pointer was still down.
-async fn talk(app: &App, mut socket: WebSocket, dragging: &mut bool) {
+/// Runs until the viewport goes away. `held` is the surface and thing its pointer still drags.
+async fn talk(app: &App, mut socket: WebSocket, held: &mut Option<(String, String)>) {
     let (first, mut changes) = app.hub.watch();
     let mut next = Some(first);
     loop {
@@ -155,7 +155,7 @@ async fn talk(app: &App, mut socket: WebSocket, dragging: &mut bool) {
             },
             heard = socket.recv() => match heard {
                 Some(Ok(Message::Text(text))) => {
-                    if let Err(problem) = handle(app, &text, dragging) {
+                    if let Err(problem) = handle(app, &text, held) {
                         next = Some(json!({"type": "problem", "text": problem}).to_string().into());
                     }
                 }
@@ -166,11 +166,12 @@ async fn talk(app: &App, mut socket: WebSocket, dragging: &mut bool) {
     }
 }
 
-fn handle(app: &App, text: &str, dragging: &mut bool) -> Result<(), String> {
+fn handle(app: &App, text: &str, held: &mut Option<(String, String)>) -> Result<(), String> {
     match serde_json::from_str(text).map_err(|e| e.to_string())? {
         FromViewport::Move { surface, id, to, live } => {
-            *dragging = live;
-            app.hub.gesture(&surface, &id, Gesture::Move(to), live)
+            app.hub.gesture(&surface, &id, Gesture::Move(to), live)?;
+            *held = live.then_some((surface, id));
+            Ok(())
         }
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or_else(|| "Nothing to undo.".into()),
         FromViewport::Redo => app.hub.step(false).then_some(()).ok_or_else(|| "Nothing to redo.".into()),
