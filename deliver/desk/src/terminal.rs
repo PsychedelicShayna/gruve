@@ -22,17 +22,26 @@ pub(crate) struct Terminal {
     pub(crate) asks_password: bool,
 }
 
-/// The state of a process and its parent.
-fn read_status(process: u32) -> Result<(String, u32)> {
+struct Status {
+    state: String,
+    parent: u32,
+    threads: u32,
+}
+
+fn read_status(process: u32) -> Result<Status> {
     let stat = fs::read_to_string(format!("/proc/{process}/stat"))?;
+    parse_status(&stat).ok_or(ErrorKind::InvalidData.into())
+}
+
+fn parse_status(stat: &str) -> Option<Status> {
     // The name before this may contain anything.
-    let mut fields = stat
-        .rsplit_once(')')
-        .map_or("", |(_, after_name)| after_name)
-        .split_whitespace();
-    let state = fields.next().ok_or(ErrorKind::InvalidData)?;
-    let parent = fields.next().and_then(|parent| parent.parse().ok());
-    Ok((state.to_owned(), parent.ok_or(ErrorKind::InvalidData)?))
+    let (_, after_name) = stat.rsplit_once(')')?;
+    let fields: Vec<&str> = after_name.split_whitespace().collect();
+    Some(Status {
+        state: (*fields.first()?).to_owned(),
+        parent: fields.get(1)?.parse().ok()?,
+        threads: fields.get(17)?.parse().ok()?,
+    })
 }
 
 fn is_gone(error: &Error) -> bool {
@@ -40,10 +49,11 @@ fn is_gone(error: &Error) -> bool {
 }
 
 /// Whether this status belongs to a process that is gone, or only waits to be cleared away. The
-/// system closes it off then. A status that cannot be read says nothing.
-fn means_ended(status: &Result<(String, u32)>) -> bool {
+/// system closes it off then. If only its first thread has ended, it looks the same, but the
+/// others may still hold a terminal. A status that cannot be read says nothing.
+fn means_ended(status: &Result<Status>) -> bool {
     match status {
-        Ok((state, _)) => state == "Z",
+        Ok(status) => status.state == "Z" && status.threads <= 1,
         Err(error) => is_gone(error),
     }
 }
@@ -57,7 +67,7 @@ fn family_of(process: u32) -> Vec<u32> {
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .filter_map(|child| Some((child, read_status(child).ok()?.1)))
+        .filter_map(|child| Some((child, read_status(child).ok()?.parent)))
         .collect();
 
     while let Some(parent) = family.get(next).copied() {
@@ -190,12 +200,19 @@ mod tests {
             assert!(!means_ended(&Err(error.into())));
         }
         assert!(!means_ended(&Err(ErrorKind::InvalidData.into())));
-        assert!(!means_ended(&Ok(("S".into(), 1))));
+
+        // A line as the system writes it, with a name that is meant to confuse.
+        let read = |state, threads| {
+            let stat = format!("7 (a) Z 1) {state} 1{} {threads} 0 9", " 0".repeat(15));
+            Ok(parse_status(&stat).unwrap())
+        };
+        assert!(!means_ended(&read("S", 1)));
+        assert!(!means_ended(&read("Z", 2)));
+        assert!(means_ended(&read("Z", 1)));
 
         for error in [Errno::NOENT, Errno::SRCH] {
             assert!(means_ended(&Err(error.into())));
         }
-        assert!(means_ended(&Ok(("Z".into(), 1))));
     }
 
     #[test]
