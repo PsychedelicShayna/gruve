@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use gruve_parakeet::AsrConfig;
 use serde::Deserialize;
 
-use crate::{cli::RunArgs, paths};
+use crate::paths;
 
 pub const DEFAULT_CONFIG_TOML: &str = include_str!("../listener.toml");
 
@@ -38,10 +38,8 @@ impl Config {
         toml::from_str(&raw).with_context(|| format!("parsing config {}", path.display()))
     }
 
-    pub fn with_cli(mut self, args: &RunArgs) -> Self {
-        if let Some(models_dir) = &args.models_dir {
-            self.models_dir = Some(models_dir.clone());
-        }
+    pub fn with_models_dir(mut self, models_dir: Option<PathBuf>) -> Self {
+        self.models_dir = models_dir.or(self.models_dir);
         self
     }
 

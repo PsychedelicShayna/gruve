@@ -1,0 +1,381 @@
+//! `gruve-listen live`: publishes when somebody speaks and what they said, as events.
+//!
+//! One thread reads the source, one detects speech, one recognises it. Another program can open and
+//! close the microphone over a control connection.
+
+mod control;
+mod publisher;
+mod recogniser;
+mod recording;
+mod speech_detector;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::VecDeque,
+    io,
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result};
+use gruve_events::{Event, Problem, SegId};
+use gruve_parakeet::Parakeet;
+
+use self::{
+    control::Switch,
+    publisher::Publisher,
+    recogniser::Speech,
+    recording::Recording,
+    speech_detector::{Heard, SpeechDetector},
+};
+use crate::{
+    aed::FireRedAed,
+    cli::LiveArgs,
+    config::{CaptureConfig, Config},
+    signals::SignalsState,
+    source::{self, Chunk, Source},
+    traits::{Aed, Label},
+};
+
+/// A microphone that delivers nothing for this long counts as lost.
+const LONGEST_GAP: Duration = Duration::from_secs(2);
+const SIGNAL_CHECK: Duration = Duration::from_millis(250);
+
+enum Input {
+    Audio(Chunk),
+    SourceEnded,
+    Turn(Switch, Sender<Result<()>>),
+}
+
+/// The recording that is running, if the microphone is open.
+type CurrentRecording = Arc<Mutex<Option<Arc<Recording>>>>;
+
+/// Opens the source. The signals are its own: stopping them ends only this recording.
+type OpenSource = Box<dyn FnMut(&SignalsState) -> Result<Source>>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Flow {
+    NotYet,
+    Arriving,
+    Lost,
+}
+
+struct OpenMicrophone {
+    recording: Arc<Recording>,
+    signals: SignalsState,
+    flow: Flow,
+    last_audio: Instant,
+}
+
+struct Listener {
+    /// The name of the source in `mic.up`.
+    source_name: String,
+    open_source: OpenSource,
+    inputs: Receiver<Input>,
+    sender: Sender<Input>,
+    /// Requests that came while the microphone was closing.
+    postponed: VecDeque<Input>,
+    signals: SignalsState,
+    detector: SpeechDetector,
+    recogniser: Sender<Speech>,
+    publisher: Arc<Publisher>,
+    current: CurrentRecording,
+    microphone: Option<OpenMicrophone>,
+    next_sample: u64,
+    /// The latest speech, and the number of its `speech.start`.
+    seg: SegId,
+    started_by: u64,
+}
+
+impl Listener {
+    fn new(
+        source_name: String,
+        open_source: OpenSource,
+        signals: SignalsState,
+        detector: SpeechDetector,
+        recogniser: Sender<Speech>,
+        publisher: Arc<Publisher>,
+    ) -> Self {
+        let (sender, inputs) = mpsc::channel();
+        Self {
+            source_name,
+            open_source,
+            inputs,
+            sender,
+            postponed: VecDeque::new(),
+            signals,
+            detector,
+            recogniser,
+            publisher,
+            current: CurrentRecording::default(),
+            microphone: None,
+            next_sample: 0,
+            seg: SegId(0),
+            started_by: 0,
+        }
+    }
+
+    /// Returns when asked to stop, or with `ends_with_source` once the source has ended.
+    fn run(&mut self, ends_with_source: bool) -> Result<()> {
+        while !self.signals.should_stop() {
+            match self.next_input() {
+                Some(Input::Audio(chunk)) => self.hear(chunk)?,
+                Some(Input::SourceEnded) => {
+                    self.finish_recording()?;
+                    self.publish_loss()?;
+                    if ends_with_source {
+                        return Ok(());
+                    }
+                }
+                Some(Input::Turn(Switch::Open, done)) => {
+                    let opened = self.open_microphone();
+                    if opened.is_err() {
+                        self.publish_loss()?;
+                    }
+                    let _ = done.send(opened);
+                }
+                Some(Input::Turn(Switch::Close, done)) => {
+                    self.close_microphone()?;
+                    let _ = done.send(Ok(()));
+                }
+                None => self.check_for_gap()?,
+            }
+        }
+        self.close_microphone()
+    }
+
+    fn next_input(&mut self) -> Option<Input> {
+        if let Some(input) = self.postponed.pop_front() {
+            return Some(input);
+        }
+        match self.inputs.recv_timeout(SIGNAL_CHECK) {
+            Ok(input) => Some(input),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => unreachable!("the listener holds a sender"),
+        }
+    }
+
+    fn open_microphone(&mut self) -> Result<()> {
+        if self.microphone.is_some() {
+            return Ok(());
+        }
+        let signals = SignalsState::default();
+        let source = (self.open_source)(&signals)?;
+        let inputs = self.sender.clone();
+        thread::Builder::new()
+            .name("read-source".into())
+            .spawn(move || {
+                for chunk in source {
+                    if inputs.send(Input::Audio(chunk)).is_err() {
+                        return;
+                    }
+                }
+                let _ = inputs.send(Input::SourceEnded);
+            })?;
+        let recording = Arc::new(Recording::starting_at(self.next_sample));
+        self.set_current(Some(Arc::clone(&recording)));
+        self.microphone = Some(OpenMicrophone {
+            recording,
+            signals,
+            flow: Flow::NotYet,
+            last_audio: Instant::now(),
+        });
+        Ok(())
+    }
+
+    /// Everything recorded until now is still heard.
+    fn close_microphone(&mut self) -> Result<()> {
+        let Some(microphone) = &self.microphone else {
+            return Ok(());
+        };
+        microphone.signals.stop();
+        loop {
+            match self.inputs.recv()? {
+                Input::Audio(chunk) => self.hear(chunk)?,
+                Input::SourceEnded => return self.finish_recording(),
+                request => self.postponed.push_back(request),
+            }
+        }
+    }
+
+    fn finish_recording(&mut self) -> Result<()> {
+        self.cut_speech()?;
+        self.set_current(None);
+        if let Some(microphone) = self.microphone.take() {
+            microphone.recording.end();
+        }
+        Ok(())
+    }
+
+    fn set_current(&self, recording: Option<Arc<Recording>>) {
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = recording;
+    }
+
+    fn check_for_gap(&mut self) -> Result<()> {
+        let Some(microphone) = &mut self.microphone else {
+            return Ok(());
+        };
+        if microphone.flow == Flow::Lost || microphone.last_audio.elapsed() < LONGEST_GAP {
+            return Ok(());
+        }
+        microphone.flow = Flow::Lost;
+        self.cut_speech()?;
+        self.publish_loss()
+    }
+
+    fn publish_loss(&self) -> Result<()> {
+        let why = Problem::NoMicrophone;
+        self.publisher.publish(Event::MicDown { why }, None)?;
+        Ok(())
+    }
+
+    fn hear(&mut self, chunk: Chunk) -> Result<()> {
+        let Some(microphone) = &mut self.microphone else {
+            return Ok(());
+        };
+        // Silence, so that positions still tell the time.
+        let pcm = if chunk.muted {
+            vec![0; chunk.pcm.len()]
+        } else {
+            chunk.pcm
+        };
+        microphone.last_audio = Instant::now();
+        self.next_sample = microphone.recording.push(&pcm);
+        self.publisher.set_newest_sample(self.next_sample);
+        if microphone.flow != Flow::Arriving {
+            microphone.flow = Flow::Arriving;
+            let source = self.source_name.clone();
+            self.publisher.publish(Event::MicUp { source }, None)?;
+        }
+        for heard in self.detector.hear(&pcm)? {
+            self.publish_heard(heard)?;
+        }
+        Ok(())
+    }
+
+    fn cut_speech(&mut self) -> Result<()> {
+        match self.detector.stop(self.next_sample) {
+            Some(end) => self.publish_heard(end),
+            None => Ok(()),
+        }
+    }
+
+    fn publish_heard(&mut self, heard: Heard) -> Result<()> {
+        let Some(microphone) = &self.microphone else {
+            return Ok(());
+        };
+        match heard {
+            Heard::Start { from } => {
+                self.seg.0 += 1;
+                microphone.recording.speech_started(from);
+                let start = Event::SpeechStart {
+                    seg: self.seg,
+                    sample: from,
+                };
+                self.started_by = self.publisher.publish(start, None)?;
+            }
+            Heard::Level { sample, prob } => {
+                let level = Event::SpeechLevel {
+                    seg: self.seg,
+                    sample,
+                    prob,
+                };
+                self.publisher.publish(level, Some(self.started_by))?;
+            }
+            Heard::End {
+                from,
+                to,
+                heard_until,
+            } => {
+                let pcm = microphone.recording.speech_ended(to, heard_until);
+                let end = Event::SpeechEnd {
+                    seg: self.seg,
+                    from,
+                    to,
+                };
+                let speech = Speech {
+                    seg: self.seg,
+                    pcm,
+                    ended_by: self.publisher.publish(end, Some(self.started_by))?,
+                };
+                self.recogniser
+                    .send(speech)
+                    .ok()
+                    .context("the recogniser has stopped")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Loads the models that turn speech into text. Sound without words gives an empty text.
+fn load_recogniser(
+    config: &Config,
+) -> Result<impl FnMut(&[i16]) -> Result<String> + Send + 'static> {
+    let models_dir = config.resolve_models_dir();
+    let mut parakeet = Parakeet::start_loading(&models_dir, &config.asr)?;
+    let mut classifier = FireRedAed::new(&models_dir, &config.aed, &config.vad)?;
+    Ok(move |pcm: &[i16]| {
+        if classifier.classify(pcm)? != Label::Speech {
+            return Ok(String::new());
+        }
+        Ok(parakeet.transcribe(pcm)?.trim().to_string())
+    })
+}
+
+pub fn run(args: LiveArgs) -> Result<()> {
+    let config = Config::load(args.config.as_deref())?.with_models_dir(args.models_dir);
+    // The models and all positions need 16 kHz, whatever the settings of the other mode are.
+    let capture = CaptureConfig {
+        device: config.capture.device.clone(),
+        ..CaptureConfig::default()
+    };
+    let source_name = if args.source == "mic" {
+        capture.device.clone()
+    } else {
+        args.source.clone()
+    };
+    let publisher = Arc::new(Publisher::new(io::stdout()));
+    let signals = SignalsState::install()?;
+    let muting = signals.clone();
+    let detector = SpeechDetector::load_from(&config.resolve_models_dir().join("vad"))?;
+    let (recogniser, recognising) =
+        recogniser::start(Arc::clone(&publisher), load_recogniser(&config)?)?;
+    let open_source = Box::new(move |own_signals: &SignalsState| {
+        let source = source::open(&args.source, &capture, &own_signals.muted_with(&muting))?;
+        Ok(if args.source.starts_with("file:") {
+            source::at_speaking_pace(source, capture.sample_rate)
+        } else {
+            source
+        })
+    });
+    let mut listener = Listener::new(
+        source_name,
+        open_source,
+        signals,
+        detector,
+        recogniser,
+        publisher,
+    );
+
+    // Without a control connection nobody could open the microphone again.
+    let ends_with_source = args.control.is_none();
+    match args.control {
+        Some(socket) => control::serve(
+            &socket,
+            listener.sender.clone(),
+            Arc::clone(&listener.current),
+        )?,
+        None => listener.open_microphone()?,
+    }
+    let result = listener.run(ends_with_source);
+    // What was said last still gets its text.
+    drop(listener);
+    let _ = recognising.join();
+    result
+}
