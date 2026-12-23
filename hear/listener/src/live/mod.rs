@@ -14,6 +14,7 @@ mod tests;
 use std::{
     collections::VecDeque,
     io,
+    os::fd::AsRawFd,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -153,6 +154,8 @@ impl Listener {
                     // One that is lost is started again.
                     if self.flow() == Some(Flow::Lost) {
                         self.close_microphone()?;
+                        // Not for a reader that left meanwhile.
+                        self.publisher.check()?;
                     }
                     let opened = self.open_microphone();
                     if opened.is_err() {
@@ -378,6 +381,19 @@ fn load_recogniser(
     })
 }
 
+/// Whether the program at the other end of a pipe or socket is gone. Writing shows that too, but in a
+/// quiet room there may be nothing to write for a long time.
+fn is_gone(ours: &impl AsRawFd) -> bool {
+    let mut state = libc::pollfd {
+        fd: ours.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: `state` is one valid pollfd, and with 0 ms this does not wait.
+    unsafe { libc::poll(&mut state, 1, 0) };
+    state.revents & (libc::POLLERR | libc::POLLHUP) != 0
+}
+
 pub fn run(args: LiveArgs) -> Result<()> {
     if args.source == "stdin" {
         bail!("live mode needs a source that keeps time: mic or file:PATH");
@@ -393,7 +409,7 @@ pub fn run(args: LiveArgs) -> Result<()> {
     } else {
         args.source.clone()
     };
-    let (publisher, writing) = Publisher::start(io::stdout())?;
+    let (publisher, writing) = Publisher::start(io::stdout(), || is_gone(&io::stdout()))?;
     let signals = SignalsState::install()?;
     let muting = signals.clone();
     let detector = SpeechDetector::load_from(&config.resolve_models_dir().join("vad"))?;

@@ -60,7 +60,7 @@ It prints the [shared events](../../core/events), one JSON line each, for a prog
 
 Positions count samples, 16,000 a second. They go on when the microphone is closed and opened again, so none is used twice. `seq` and the segment numbers begin at 1 whenever the program starts.
 
-If the events are not read, about a minute and a half of speech is held back. Then the program ends, and closes the microphone.
+If the events are not read, about a minute and a half of speech is held back. Then the program ends, and closes the microphone. If the program that reads them is gone, the microphone closes within a second, also in silence, and the program ends as soon as the recogniser is done with what it has begun.
 
 A file plays at the pace of speech, so it can stand in for a microphone.
 

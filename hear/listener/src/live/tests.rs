@@ -44,7 +44,7 @@ fn listen(
     recognise: impl FnMut(&[i16]) -> Result<String> + Send + 'static,
 ) -> Running {
     let (lines, events) = mpsc::channel();
-    let (publisher, writing) = Publisher::start(Lines(lines)).unwrap();
+    let (publisher, writing) = Publisher::start(Lines(lines), || false).unwrap();
     let (recogniser, recognising) = recogniser::start(Arc::clone(&publisher), recognise).unwrap();
     let signals = SignalsState::default();
     let stop = signals.clone();
