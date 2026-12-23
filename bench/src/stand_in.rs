@@ -53,7 +53,8 @@ pub struct Log {
 struct State {
     log: Log,
     phase: f64,
-    audio_seconds: f64,
+    /// Length of the audio uploaded for this sample.
+    uploaded: Option<f64>,
     sockets: Vec<TcpStream>,
 }
 
@@ -93,6 +94,7 @@ impl StandIn {
         let mut state = self.state.lock().unwrap();
         state.log = Log::default();
         state.phase = phase;
+        state.uploaded = None;
     }
 
     pub fn log(&self) -> Log {
@@ -123,7 +125,8 @@ impl StandIn {
             eprintln!("a handshake took an extra round trip, which the providers do not need");
             return Err("handshake was retried".into());
         }
-        self.state.lock().unwrap().log.connections[index].secured = Some(Instant::now());
+        self.state.lock().unwrap().log.connections.get_mut(index)
+            .ok_or("the sample ended during the handshake")?.secured = Some(Instant::now());
         let mut stream = BufReader::new(StreamOwned::new(session, socket));
         while !stream.fill_buf()?.is_empty() {
             let first_byte = Instant::now();
@@ -158,11 +161,12 @@ impl StandIn {
         match (self.profile.provider, method, path) {
             ("soniox", "POST", "/v1/files") | ("assemblyai", "POST", "/v2/upload") => {
                 let Some(seconds) = audio_seconds(body) else { return refuse(served, "unreadable audio") };
-                state.audio_seconds = seconds;
+                state.uploaded = Some(seconds);
                 ok(json!({"id": "file", "upload_url": format!("https://{}/file", self.profile.host)}))
             }
             ("soniox", "POST", "/v1/transcriptions") | ("assemblyai", "POST", "/v2/transcript") => {
-                let done = now + self.profile.processing(state.audio_seconds, state.phase);
+                let Some(seconds) = state.uploaded else { return refuse(served, "nothing was uploaded") };
+                let done = now + self.profile.processing(seconds, state.phase);
                 state.log.jobs.push(Job { created: now, done, noticed: None });
                 ok(json!({"id": "job", "status": "queued"}))
             }
@@ -261,4 +265,23 @@ fn tls(host: &str, authority: &Path) -> Result<ServerConfig> {
     crypto.kx_groups = vec![rustls::crypto::ring::kx_group::X25519];
     Ok(ServerConfig::builder_with_provider(Arc::new(crypto))
         .with_safe_default_protocol_versions()?.with_no_client_auth().with_single_cert(vec![leaf.der().clone()], key)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_needs_an_upload_in_the_same_sample() {
+        let profile = crate::profile::profile("soniox");
+        let server = StandIn { profile, state: Mutex::default() };
+        let wav = include_bytes!("../clips/short.wav");
+        let send = |line, body| server.answer(line, body, Instant::now(), Instant::now()).status;
+        let submit = || send("POST /v1/transcriptions HTTP/1.1", b"{}");
+        assert_eq!(submit(), 400);
+        assert_eq!(send("POST /v1/files HTTP/1.1", wav), 200);
+        assert_eq!(submit(), 200);
+        server.begin(0.5);
+        assert_eq!(submit(), 400, "the previous sample's upload does not count");
+    }
 }
