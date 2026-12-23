@@ -165,7 +165,7 @@ export const voice = {
 
   /**
    * What is being said: the line, and how far into it the voice is. That never runs ahead of the sound that has arrived,
-   * and never goes back. `null` when the voice is silent.
+   * and never goes back. `begun` once any of it is heard. `null` when the voice is silent.
    */
   now() {
     const time = context?.currentTime;
@@ -185,7 +185,7 @@ export const voice = {
       const speech = sentence.whole ? sentence.sound : Math.max(length / pace, sentence.sound);
       sentence.said = Math.max(sentence.said, Math.min(Math.max(played(sentence, time) - LEAD, 0) / Math.max(speech - LEAD, 0.1), 1));
     }
-    return { line: sentence.line, at: sentence.from + length * sentence.said, to: sentence.to };
+    return { line: sentence.line, at: sentence.from + length * sentence.said, to: sentence.to, begun: sentence.said > 0 };
   },
 
   /** How loud the voice is right now, from 0 to 1. */
