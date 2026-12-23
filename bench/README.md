@@ -7,16 +7,16 @@ Times dictation from the key press that stops recording until the text is handed
 ```sh
 cd bench
 cargo build --release
-./target/release/gruve-bench dictation --variant base=../bnuuy-stt --silero silero-v6.2.onnx --out result.json
+./target/release/gruve-bench dictation --variant now=.. --silero silero-v6.2.onnx --out result.json
 ./target/release/gruve-bench check result.json --budget budget.json
 
-./target/release/gruve-bench speech --variant base=../engines/dispatch --sign-in ../bnuuy-stt --out speech.json
+./target/release/gruve-bench speech --variant now=.. --out speech.json
 ./target/release/gruve-bench check speech.json --budget speech-budget.json
 ```
 
-It needs Linux with user namespaces, `unshare`, `ip`, `tc` with the netem scheduler, `mount` and the system's certificate bundle; and for the engine, a Python with `numpy` and `onnxruntime` and the Silero model it documents. The engine must be at `71b962f` or later; the submodule in this repository is still pinned to an older commit that lacks most providers. A run takes about a minute. It opens no microphone and touches no running service.
+It needs Linux with user namespaces, `unshare`, `ip`, `tc` with the netem scheduler, `mount` and the system's certificate bundle; and for the engine, a Python with `numpy` and `onnxruntime` and the Silero model it documents. A run takes about a minute. It opens no microphone and touches no running service.
 
-**To compare two versions**, give both in one run: `--variant base=DIR --variant head=DIR`. They take turns under the same conditions and are compared sample by sample. Do not compare result files from different machines.
+**To compare two versions**, give both in one run: `--variant base=DIR --variant head=DIR`, each a checkout of this repository. They take turns under the same conditions and are compared sample by sample. Do not compare result files from different machines.
 
 ## The budget
 
@@ -32,7 +32,7 @@ Nothing runs this automatically yet.
 
 Each scenario gets its own network namespace with no route out. In it, the provider's real host name leads to a stand-in with a throwaway certificate, and loopback has the provider's round-trip time and a 40 Mbit/s limit. TCP and TLS therefore behave as they would over that distance, slow start included. The engine and its controller run unmodified. `pw-record` and the input method are replaced by programs that play a clip at speaking speed and report the text.
 
-The start and stop go through `bnuuy-stt toggle`, as the key binding does, so its start-up time counts.
+The start and stop go through `gruve toggle`, as the key binding does, so its start-up time counts.
 
 | Stage | Meaning |
 |---|---|
@@ -48,11 +48,11 @@ A moment that fits several stages counts for the first in the table, so the stag
 
 ## Speech
 
-`speech` presses the key through `bnuuy-voice toggle` and lets the real dispatcher and its worker speak a paragraph (375 characters) and a page (1757 characters) with an xAI voice. The stand-in for `mpv` notes the first sound, reads the rest as fast as it comes, and works out how long a listener would have heard nothing because a part was late. The stand-in for `bnuuy-tts` supplies the selected text. A sample fails unless the requests hold the whole text once and the player gets the sound of all of it, in order.
+`speech` presses the key through `gruve speak toggle` and lets the real dispatcher and its worker speak a paragraph (375 characters) and a page (1757 characters) with an xAI voice. The stand-in for `mpv` notes the first sound, reads the rest as fast as it comes, and works out how long a listener would have heard nothing because a part was late. The stand-in for `gruve-voices` supplies the selected text. A sample fails unless the requests hold the whole text once and the player gets the sound of all of it, in order.
 
 - xAI's stand-in answers after 0.65 s plus 1.7 ms per character and then sends everything at once. That was fitted to a few real requests on 2026-12-23. Real answers varied much more: the same text once took twice as long. Those requests are not in the results.
 - The length of the sound is a guess, 15 characters per second. It decides whether a later part is in time. The sound travels at the 40 Mbit/s measured for uploads, which takes about 1.1 s for the page. Only a version that fetches everything first waits for that, so its times, and the gain over it, may be too high.
-- The start-up time of the real `mpv` and the sound system after it, and the time the real `bnuuy-tts` takes to answer, are not included.
+- The start-up time of the real `mpv` and the sound system after it, and the time the real `gruve-voices` takes to answer, are not included.
 - The start-up of the dispatcher's own programs does count, so the limits belong to an idle machine with an i7-12700. With a load of about 8 on its 20 threads, the same code was 40 to 140 ms slower and mostly over budget; those runs were not kept. Elsewhere, compare two versions in one run.
 - Speech from the local voices is not measured.
 - Whether the joins between parts sound natural is for a person to judge.
@@ -72,6 +72,6 @@ A moment that fits several stages counts for the first in the table, so the stag
 
 **Noise**: the same code entered as both variants differed by 0 to 25 ms on average over twelve samples, with 95% intervals from ±3 to ±51 ms. A difference smaller than its own interval is inconclusive.
 
-`results/2026-12-23-baseline.json` is the starting point: bnuuy-stt at `71b962f`, before any speed-up. Print it with `gruve-bench show`.
+`results/2026-12-23-baseline.json` is the starting point: dictation at `71b962f`, before any speed-up and before it was part of this repository. Such an older checkout can still be a variant; for speech, name the dictation checkout that belongs to it with `--sign-in`. Print it with `gruve-bench show`.
 
 `results/2026-12-23-speech.json` holds the dispatcher at `ecbb60a`, which fetches all of the sound before playing any, as `base`, and the one that #18 merged at `73c576d`, which starts with the first sentence, as `head`. The speech budget is set from `head`.

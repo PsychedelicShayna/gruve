@@ -108,7 +108,7 @@ pub fn player() -> Result<()> {
     tell(&format!("played {} {text}", gaps.as_secs_f64() * 1000.0))
 }
 
-/// Stand in for `bnuuy-tts`, which knows the selected text and owns local speech.
+/// Stand in for `gruve-voices`, which knows the selected text and owns local speech.
 pub fn local_speech() -> Result<()> {
     match env::args().nth(1).as_deref() {
         Some("status") => println!("speaking=false\nqueue_depth=0"),

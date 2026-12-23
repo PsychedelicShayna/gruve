@@ -26,10 +26,11 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 
 const USAGE: &str = "usage:
-  gruve-bench dictation --variant NAME=ENGINES_STT_DIR [--variant ...] --silero MODEL --out RESULT.json
+  gruve-bench dictation --variant NAME=CHECKOUT [--variant ...] --silero MODEL --out RESULT.json
                         [--python PYTHON] [--clips DIR] [--samples 12] [--lanes 6] [--only SCENARIO]
-  gruve-bench speech    --variant NAME=ENGINES_DISPATCH_DIR [--variant ...] --sign-in ENGINES_STT_DIR --out RESULT.json
+  gruve-bench speech    --variant NAME=CHECKOUT [--variant ...] --out RESULT.json
                         [--python PYTHON] [--clips DIR] [--samples 12] [--lanes 6] [--only SCENARIO]
+                        [--sign-in OLD_DICTATION_CHECKOUT]
   gruve-bench show RESULT.json
   gruve-bench check RESULT.json --budget BUDGET.json [--variant NAME]
   gruve-bench tighten RESULT.json --budget BUDGET.json [--variant NAME]";
@@ -168,7 +169,7 @@ fn dictation(args: impl Iterator<Item = String>) -> Result<ExitCode> {
 fn speech(args: impl Iterator<Item = String>) -> Result<ExitCode> {
     let options = Options::parse(args, &[&Common::OPTIONS[..], &["sign-in"]].concat())?;
     let common = Common::read(&options)?;
-    let sign_in = absolute(options.one("sign-in")?)?;
+    let sign_in = options.all("sign-in").last().map(absolute).transpose()?;
     let out = options.one("out")?;
     let mut lanes = Vec::new();
     for (scenario, text) in SPEECH.into_iter().filter(|(s, _)| common.wants(s)) {
@@ -189,7 +190,7 @@ fn run() -> Result<ExitCode> {
         Some("pw-record") => return clip::microphone().map(|()| ExitCode::SUCCESS),
         Some("bench-keyboard") => return clip::keyboard().map(|()| ExitCode::SUCCESS),
         Some("mpv") => return clip::player().map(|()| ExitCode::SUCCESS),
-        Some("bnuuy-tts") => return clip::local_speech().map(|()| ExitCode::SUCCESS),
+        Some("gruve-voices") => return clip::local_speech().map(|()| ExitCode::SUCCESS),
         _ => {}
     }
     match args.next().as_deref() {
