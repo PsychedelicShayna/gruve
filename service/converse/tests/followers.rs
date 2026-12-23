@@ -10,8 +10,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 
-/// More than a subscriber may fall behind.
-const TOO_MANY: u64 = 300;
+/// How far a subscriber may fall behind.
+const KEPT: u64 = 256;
+const TOO_MANY: u64 = KEPT + 44;
 
 #[tokio::test(start_paused = true)]
 async fn after_a_number_come_the_events_since_then() {
@@ -38,7 +39,16 @@ async fn a_number_too_long_ago_gives_only_the_snapshot() {
         world.tell(Event::AgentAlive).await;
     }
 
-    let mut events = world.handle.subscribe(Some(2)).await.unwrap();
+    let oldest = TOO_MANY - KEPT + 1;
+    let mut events = world.handle.subscribe(Some(oldest - 1)).await.unwrap();
+    read_snapshot(&mut events).await;
+    let line = events.next().await;
+    assert!(
+        matches!(&line, Some(Line::Event(envelope)) if envelope.seq == oldest),
+        "{line:?}"
+    );
+
+    let mut events = world.handle.subscribe(Some(oldest - 2)).await.unwrap();
     assert_eq!(read_snapshot(&mut events).await.seq, TOO_MANY);
     let next = world.tell(Event::AgentAlive).await;
     let line = events.next().await;
@@ -74,6 +84,20 @@ async fn who_falls_behind_can_stop_waiting_for_the_snapshot() {
         () = std::future::ready(()) => {}
     }
     assert_eq!(read_snapshot(&mut world.events).await.seq, TOO_MANY);
+}
+
+#[tokio::test(start_paused = true)]
+async fn who_is_behind_at_the_end_still_learns_how_it_ended() {
+    let mut world = begin().await;
+    for _ in 0..TOO_MANY {
+        world.tell(Event::AgentAlive).await;
+    }
+    world.handle.end();
+    // The conversation is gone once it answers no more.
+    while world.handle.tell(Event::AgentAlive).await.is_some() {}
+
+    assert_eq!(read_snapshot(&mut world.events).await.seq, TOO_MANY);
+    assert_eq!(world.events.next().await, None);
 }
 
 struct Client {
@@ -118,6 +142,9 @@ async fn the_socket_takes_orders_and_shows_events() {
     let nonsense = client.ask(json!({"please": true})).await;
     assert!(nonsense["error"].is_string(), "{nonsense}");
 
+    let no = client.ask(json!({"subscribe": false})).await;
+    assert!(no["error"].is_string(), "{no}");
+
     let snapshot = client.ask(json!({"subscribe": true, "after": 0})).await;
     assert_eq!(snapshot["snapshot"]["ear"], "off");
     // It has nothing more to say, but goes on listening.
@@ -127,5 +154,20 @@ async fn the_socket_takes_orders_and_shows_events() {
     assert_eq!(first["event"]["type"], "typed");
 
     let last = world.type_in("And now?").await;
-    while client.read().await["seq"] != last {}
+    for seq in 2..=last {
+        assert_eq!(client.read().await["seq"], seq);
+    }
+}
+
+#[tokio::test]
+async fn the_socket_can_end_the_conversation() {
+    let mut world = begin().await;
+    let path = world.folder.path().join("converse.sock");
+    tokio::spawn(serve(
+        UnixListener::bind(&path).unwrap(),
+        world.handle.clone(),
+    ));
+    let mut client = UnixStream::connect(&path).await.unwrap();
+    client.write_all(b"{\"end\":true}\n").await.unwrap();
+    assert_eq!(world.events.next().await, None);
 }

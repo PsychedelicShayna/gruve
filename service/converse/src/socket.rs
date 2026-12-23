@@ -4,25 +4,33 @@
 //! |---|---|
 //! | `{"subscribe":true,"after":null}` | a snapshot, and then every event |
 //! | `{"event":{"type":"typed","text":"…"}}` | `{"v":1,"seq":41}`, the number of that event |
+//! | `{"end":true}` | nothing. The connection closes when the service is gone |
 //!
 //! A client can only send what a person does. Everything else is for GRUVE's own parts to say.
 
 use std::io;
+use std::time::Duration;
 
 use gruve_events::{Event, Subscribe, VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Interest};
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::time::{sleep, timeout};
 
+use crate::complain::complain;
 use crate::{Handle, Subscription};
+
+/// How often a silent conversation looks whether its followers are still there.
+const CHECK_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Request {
     Subscribe(Subscribe),
     Tell { event: Event },
+    End { end: bool },
 }
 
 fn comes_from_a_person(event: &Event) -> bool {
@@ -39,10 +47,16 @@ async fn write_line(output: &mut OwnedWriteHalf, line: &impl Serialize) -> io::R
 }
 
 async fn pass_on(mut subscription: Subscription, output: &mut OwnedWriteHalf) -> io::Result<()> {
-    while let Some(line) = subscription.next().await {
-        write_line(output, &line).await?;
+    loop {
+        match timeout(CHECK_EVERY, subscription.next()).await {
+            Ok(Some(line)) => write_line(output, &line).await?,
+            Ok(None) => return Ok(()),
+            // A follower may close its own direction, because it has nothing more to say. This
+            // is only about one that has closed both.
+            Err(_) if output.ready(Interest::WRITABLE).await?.is_write_closed() => return Ok(()),
+            Err(_) => {}
+        }
     }
-    Ok(())
 }
 
 async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
@@ -51,12 +65,13 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
 
     while let Some(request) = requests.next_line().await? {
         let refusal = match serde_json::from_str(&request) {
-            Ok(Request::Subscribe(Subscribe { after, .. })) => {
+            Ok(Request::Subscribe(Subscribe {
+                subscribe: true,
+                after,
+            })) => {
                 let Some(subscription) = handle.subscribe(after).await else {
                     return Ok(());
                 };
-                // Its input may be closed already, because it has nothing more to say. Only a
-                // failed write tells that it is gone.
                 return pass_on(subscription, &mut output).await;
             }
             Ok(Request::Tell { event }) if comes_from_a_person(&event) => {
@@ -68,6 +83,13 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
             }
             Ok(Request::Tell { .. }) => {
                 "only typed, user and kept.chosen can be sent here".to_owned()
+            }
+            Ok(Request::End { end: true }) => {
+                handle.end();
+                return std::future::pending().await;
+            }
+            Ok(Request::Subscribe(_) | Request::End { .. }) => {
+                "leave it out instead of sending false".to_owned()
             }
             Err(why) => format!("not a request: {why}"),
         };
@@ -88,10 +110,39 @@ pub async fn serve(listener: UnixListener, handle: Handle) {
                 });
             }
             Err(why) => {
-                eprintln!("gruve-converse: the socket: {why}");
+                complain("the socket", why);
                 // Out of file descriptors, most likely. They come back when clients leave.
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                sleep(Duration::from_secs(1)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gruve_journal::Journal;
+
+    use super::*;
+    use crate::Conversation;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_conversation_notices_who_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run"));
+        let (conversation, handle) = Conversation::new(journal.unwrap());
+        tokio::spawn(conversation.run());
+
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let attending = tokio::spawn(attend(server, handle));
+        client.write_all(b"{\"subscribe\":true}\n").await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut lines = BufReader::new(client).lines();
+        assert!(lines.next_line().await.unwrap().is_some());
+
+        sleep(CHECK_EVERY * 3).await;
+        assert!(!attending.is_finished());
+        drop(lines);
+        sleep(CHECK_EVERY * 2).await;
+        assert!(attending.is_finished());
     }
 }

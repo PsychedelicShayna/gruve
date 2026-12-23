@@ -23,12 +23,16 @@ One JSON object per line in both directions.
 |---|---|
 | `{"subscribe":true,"after":null}` | a snapshot, and then every event |
 | `{"event":{"type":"typed","text":"What time is it?"}}` | `{"v":1,"seq":41}`, the number that this event got |
+| `{"end":true}` | nothing. The connection closes when the service is gone |
 
-- With `"after":41`, the snapshot is followed by the events since number 41, as far as the last 256 reach. The snapshot already contains what they changed.
+- With `"after":41`, the snapshot is followed by the events since number 41. It already contains what they changed. If one of them is no longer among the last 256, only the snapshot comes.
+- After `subscribe`, a connection only receives. Send orders over another one.
 - Whoever falls more than 256 events behind receives a new snapshot in place of what is missing.
-- A client can send what a person does: `typed`, `user` and `kept.chosen`.
+- A client can send what a person does: `typed`, `user` and `kept.chosen`. The command `off` closes the ear and nothing else.
 
 If the disk is full, orders go on and a notice says that they are not saved.
+
+The numbers of events and orders begin at 1, so every start needs an empty journal. This ends when the machine can restore itself.
 
 ```sh
 cargo test
