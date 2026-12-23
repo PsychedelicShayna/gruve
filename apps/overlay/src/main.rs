@@ -179,13 +179,13 @@ impl<S: Surface> Show<S> {
 }
 
 fn run(options: &Options) -> Result<(), Failure> {
-    let fonts = [load_font(&options.font)?, load_font(&options.font)?];
+    let font = load_font(&options.font)?;
     let (connection, screen) = x11rb::connect(None)?;
     let connection = Arc::new(connection);
     connection.prefetch_maximum_request_bytes();
 
     let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH)?;
-    let surface = X11Window::open(connection.clone(), screen, fonts, options.size)?;
+    let surface = X11Window::open(connection.clone(), screen, font, options.size)?;
     let columns = surface.count_columns()?.min(MOST_COLUMNS);
     let mut show = Show {
         view: View::new(columns),

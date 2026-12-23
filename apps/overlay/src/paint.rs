@@ -1,6 +1,6 @@
 //! Paints a frame: the panel, the letters with their underline, and the status line.
 
-use ab_glyph::FontVec;
+use ab_glyph::FontArc;
 
 use crate::{
     Frame, GREEN, GREY, Ink, Panel, ShownSound, ShownStatus, Tone, WHITE,
@@ -98,13 +98,11 @@ pub struct Painter {
 
 impl Painter {
     /// `size` is the font size in pixels. The text and the status line use the same font.
-    pub fn new(fonts: [FontVec; 2], size: f32) -> Painter {
-        let [text, status] = fonts;
-
+    pub fn new(font: FontArc, size: f32) -> Painter {
         Painter {
             size,
-            text: Lettering::new(text, size),
-            status: Lettering::new(status, size * STATUS_SIZE),
+            text: Lettering::new(font.clone(), size),
+            status: Lettering::new(font, size * STATUS_SIZE),
             is_transparent: true,
             backdrop: None,
         }

@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, fs, io, process::Command};
 
-use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
+use ab_glyph::{Font, FontArc, FontVec, PxScale, ScaleFont, point};
 
 /// Letters are drawn at quarters of a pixel, so that they glide instead of tick.
 const STEPS_PER_PIXEL: f32 = 4.0;
@@ -16,7 +16,7 @@ pub struct Mask {
 }
 
 /// Loads the font that the system uses for `family`.
-pub fn load_font(family: &str) -> io::Result<FontVec> {
+pub fn load_font(family: &str) -> io::Result<FontArc> {
     let found = Command::new("fc-match")
         .args(["--format", "%{index} %{file}", family])
         .output()?;
@@ -28,12 +28,13 @@ pub fn load_font(family: &str) -> io::Result<FontVec> {
     // The upper half of the number names a variant, which is not needed here.
     let index = index.parse::<u32>().unwrap_or(0) & 0xffff;
     FontVec::try_from_vec_and_index(fs::read(file)?, index)
+        .map(FontArc::new)
         .map_err(|_| io::Error::other(format!("{file} is not a usable font")))
 }
 
 /// One font in one size. It remembers every letter it has drawn.
 pub struct Lettering {
-    font: FontVec,
+    font: FontArc,
     scale: PxScale,
     /// The width of every letter.
     pub advance: f32,
@@ -44,7 +45,7 @@ pub struct Lettering {
 
 impl Lettering {
     /// `size` is the font size in pixels.
-    pub fn new(font: FontVec, size: f32) -> Lettering {
+    pub fn new(font: FontArc, size: f32) -> Lettering {
         let units = font.units_per_em().unwrap_or(1000.0);
         let scale = PxScale::from(size * font.height_unscaled() / units);
         let scaled = font.as_scaled(scale);

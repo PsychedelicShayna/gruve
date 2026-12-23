@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ab_glyph::FontVec;
+use ab_glyph::FontArc;
 use x11rb::{
     NONE,
     connection::Connection,
@@ -192,7 +192,7 @@ impl X11Window {
     pub fn open(
         connection: Arc<RustConnection>,
         screen: usize,
-        fonts: [FontVec; 2],
+        font: FontArc,
         size: f32,
     ) -> Result<X11Window, Failure> {
         connection.xfixes_query_version(5, 0)?.reply()?;
@@ -214,7 +214,7 @@ impl X11Window {
         let heights = find_monitors(&connection, root)?.into_iter();
         let lowest = heights.map(|place| place.height).min();
         let highest_letter = lowest.unwrap_or(monitor.height) as f32 / LEAST_ROWS;
-        let painter = Painter::new(fonts, size.min(highest_letter));
+        let painter = Painter::new(font, size.min(highest_letter));
         connection.flush()?;
 
         Ok(X11Window {
