@@ -175,6 +175,7 @@ impl Machine {
         match self.turn.agent {
             AgentState::Down => self.wake_agent(),
             AgentState::Starting => {}
+            AgentState::Idle if self.turn.fresh == Fresh::Wanted => self.open_fresh_conversation(),
             _ if self.turn.fresh != Fresh::NotWanted => {}
             AgentState::Asked | AgentState::Running if order.is_none() => {}
             _ => self.send_prompt(order),

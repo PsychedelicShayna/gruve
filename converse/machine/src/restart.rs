@@ -10,7 +10,7 @@ use crate::turn::AgentState;
 pub(crate) enum Fresh {
     #[default]
     NotWanted,
-    /// To be opened as soon as the assistant's program is up.
+    /// To be opened before the next order goes out.
     Wanted,
     Opening,
 }
@@ -45,10 +45,21 @@ impl Machine {
         self.turn.news_is_due = false;
     }
 
+    /// Nobody waits for the fresh conversation any more, so opening it may fail unheard. The next
+    /// order asks for it again, because it must not reach the old one.
+    fn stop_waiting_for_fresh_conversation(&mut self) {
+        if self.turn.fresh == Fresh::Opening {
+            self.turn.fresh = Fresh::Wanted;
+            self.clear_timer(Timer::NewSession);
+        }
+        self.turn.fresh_failed = false;
+    }
+
     pub(crate) fn stop_everything(&mut self) {
         self.row("T24");
         self.stop_turn();
         self.stop_waiting_for_start();
+        self.stop_waiting_for_fresh_conversation();
         self.abandon_orders();
         self.forget_news();
         self.act(Effect::ReleaseDesk);
