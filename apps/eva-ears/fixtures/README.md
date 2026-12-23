@@ -28,4 +28,7 @@ Set `EVA_FIXTURES_DIR` to a folder outside the repository with the same layout: 
 
 ## Matching
 
-Case, punctuation and spacing are ignored. A transcript passes when its word error rate is at most 0.30.
+Case, punctuation and spacing are ignored.
+
+- **`known`:** the word error rate must be at most 0.30.
+- **`hard`:** the last four expected words must be in the transcript. The rest is not compared, because these clips test whether the end of a sentence is lost.
