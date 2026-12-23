@@ -37,3 +37,43 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(lines[-2]["event"]["type"], "text.failed")
         with self.assertRaises(ValueError):
             preview.transcript()
+
+    def test_reject_invalid_fields_before_updating_the_draft(self):
+        preview = Preview(lambda line: None)
+        for field, value in (("id", True), ("id", -1), ("from", 9000), ("to", 2**64), ("text", None)):
+            with self.assertRaises(ValueError):
+                preview.update(segment(1, "text") | {field: value})
+        self.assertFalse(preview.segments)
+
+    def test_temporary_backpressure_and_fade_do_not_block_submission(self):
+        from threading import Event
+        from unittest.mock import Mock, patch
+        from .preview import window
+
+        unblock, delivered, fade = Event(), Event(), Event()
+        received = bytearray()
+
+        def write(data):
+            unblock.wait(2)
+            received.extend(data[:32])
+            if b'"active": false' in received:
+                delivered.set()
+            return min(len(data), 32)
+
+        child = Mock()
+        child.stdin.__enter__ = Mock()
+        child.stdin.__exit__ = Mock()
+        child.stdin.write.side_effect = write
+        child.wait.side_effect = lambda: fade.wait(2)
+        try:
+            with patch("subprocess.Popen", return_value=child), window() as preview:
+                for _ in range(300):
+                    preview.update(segment(1, "listening"))
+                preview.update(segment(1, "text", "ready"))
+                preview.update({"type": "done"})
+                unblock.set()
+                self.assertTrue(delivered.wait(1))
+            self.assertIn(b'"text": "ready"', received)
+            self.assertFalse(child.kill.called)
+        finally:
+            fade.set()

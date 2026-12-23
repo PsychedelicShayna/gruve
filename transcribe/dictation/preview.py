@@ -2,7 +2,8 @@
 import argparse
 import contextlib
 import json
-import os
+import queue
+import threading
 from pathlib import Path
 import signal
 import subprocess
@@ -38,6 +39,12 @@ class Preview:
         if entry["type"] != "segment" or entry["state"] not in ("listening", "pending", "text", "corrected"):
             raise ValueError("Unknown preview update")
 
+        if (not isinstance(entry["text"], str)
+                or any(type(entry[k]) is not int or not 0 <= entry[k] < 2**64
+                       for k in ("id", "from", "to"))
+                or entry["from"] > entry["to"]):
+            raise ValueError("Invalid preview segment")
+        entry["text"].encode("utf-8")
         number, state = entry["id"], entry["state"]
         old = self.segments.get(number)
         self.segments[number] = entry
@@ -67,31 +74,58 @@ class Preview:
 @contextlib.contextmanager
 def window():
     """The display can fall behind or disappear without holding up recognition."""
-    process = subprocess.Popen([OVERLAY, "play", "/dev/stdin"], stdin=subprocess.PIPE,
-                               stdout=subprocess.DEVNULL, start_new_session=True, bufsize=0)
-    with process:
-        os.set_blocking(process.stdin.fileno(), False)
+    try:
+        process = subprocess.Popen([OVERLAY, "play", "/dev/stdin"], stdin=subprocess.PIPE,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   start_new_session=True, bufsize=0)
+    except OSError:
+        print("Overlay unavailable, continuing dictation", file=sys.stderr)
+        yield Preview(lambda line: None)
+        return
 
-        def send(line):
-            if process.stdin.closed:
-                return
-            data = (json.dumps(line, ensure_ascii=False) + "\n").encode()
-            try:
-                if process.stdin.write(data) == len(data):
-                    return
-            except OSError:
-                pass
-            process.stdin.close()
-            print("Overlay unavailable, continuing dictation", file=sys.stderr)
+    # The writer can wait for font loading or a busy X server. The recognizer
+    # never waits for it. Reserve space for text during fast WAV playback.
+    lines = queue.Queue(maxsize=512)
+    closed = threading.Event()
+    drained = threading.Event()
 
+    def write():
         try:
-            yield Preview(send)
+            with process.stdin:
+                while (line := lines.get()) is not None:
+                    data = memoryview((json.dumps(line, ensure_ascii=False) + "\n").encode())
+                    while data:
+                        data = data[process.stdin.write(data):]
+        except OSError:
+            print("Overlay disconnected, continuing dictation", file=sys.stderr)
         finally:
-            process.stdin.close()
+            closed.set()
+            drained.set()
+            process.wait()
+
+    def send(line):
+        if closed.is_set():
+            return
+        if lines.qsize() >= 128 and line["event"]["type"] == "speech.level":
+            return
+        try:
+            lines.put_nowait(line)
+        except queue.Full:
+            closed.set()
+            print("Overlay fell behind, continuing dictation", file=sys.stderr)
+            process.kill()
+
+    threading.Thread(target=write, daemon=True).start()
+    try:
+        yield Preview(send)
+    finally:
+        if not closed.is_set():
             try:
-                process.wait(timeout=4)
-            except subprocess.TimeoutExpired:
+                lines.put_nowait(None)
+            except queue.Full:
                 process.kill()
+            # Do not wait for the window to finish fading after EOF.
+            drained.wait(0.05)
 
 
 def main():

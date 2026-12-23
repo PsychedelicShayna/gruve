@@ -10,6 +10,7 @@ import wave
 
 from .__main__ import CUTTER, dictate
 from .compose import Draft
+from .preview import Preview
 
 
 class Composition(unittest.TestCase):
@@ -110,6 +111,11 @@ class Capture(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(e.get("state") == "text" for e in self.events))
         self.assertEqual(self.events[-1], {"type": "done"})
         self.assertEqual(self.events.count({"type": "done"}), 1)
+        preview = Preview(lambda line: None)
+        for entry in self.events:
+            preview.update(entry)
+        with self.assertRaises(ValueError):
+            preview.transcript()
         self.assertEqual(self.stdout.getvalue(), "")
 
     async def test_silence_never_submits(self):
