@@ -188,6 +188,25 @@ impl Machine {
     fn begin_turn(&mut self) {
         self.row("T5");
         self.turn.agent = AgentState::Running;
+    /// What was reported between the acceptance of an order and its own turn was about the order
+    /// before it, and may even have closed the run.
+    fn begin_with_waiting_order(&mut self) {
+        let is_anything_new = |prompted: &Prompted| prompted.accepted && !prompted.is_done;
+        if !self.turn.prompts.iter().any(is_anything_new) {
+            return;
+        }
+
+        self.open_run();
+        if self.turn.began_with_current_order()
+            && let Some(order) = &mut self.turn.order
+        {
+            order.is_acknowledged = false;
+            order.is_receipt_played = false;
+            order.is_spoken = false;
+            order.is_reminded_to_speak = false;
+        }
+    }
+
         self.turn.calls.clear();
         self.turn.receipt_call = None;
         self.turn.is_retry_heard = false;
@@ -205,6 +224,7 @@ impl Machine {
 
         self.start_timer(Timer::Silent, self.limits.silent);
         self.run.active_ms = self.now_ms;
+        self.begin_with_waiting_order();
         self.start_ticking();
     }
 
