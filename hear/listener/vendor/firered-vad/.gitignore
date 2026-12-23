@@ -1,0 +1,14 @@
+/target
+Cargo.lock
+.DS_Store
+.idea/
+.vscode/
+.claude/
+tests/parity/out/
+tests/parity/python/.venv/
+tests/parity/python/uv.lock
+tests/parity/rust/target/
+tests/parity/rust/Cargo.lock
+*.pyc
+__pycache__/
+docs/

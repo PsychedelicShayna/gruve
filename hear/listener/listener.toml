@@ -1,0 +1,37 @@
+# Directory containing the local vad/ and parakeet/ model folders; env EVA_MODELS_DIR overrides this.
+# {data} expands to EVA_EARS_HOME or ~/.local/share/eva-ears.
+models_dir = "{data}/models"
+
+[capture]
+device = "default"      # ALSA device used by --source mic; "default" = system mic
+sample_rate = 16000     # models require 16 kHz mono; file inputs are resampled to this rate
+chunk_ms = 32           # how often audio is handed to the VAD
+
+[ring]
+seconds = 30            # how much recent audio is retained for lossless segment extraction
+
+[gate]
+enabled = true          # cheap idle/pre-ASR envelope gate; AED remains the semantic non-speech gate
+min_rms = 120.0         # below this loudness can be treated as dead silence
+min_rms_delta = 450.0   # flat low-information spans below this envelope change are ignored
+
+[vad]
+speech_threshold = 0.4  # smoothed VAD prob >= this = a speech frame
+min_speech_frames = 8   # frames of speech before a segment opens (10 ms each)
+min_silence_frames = 100 # frames of silence before a segment closes
+pad_start_frames = 5    # include this much audio before detected speech
+pad_end_frames = 30     # keep this much audio after the trailing low-energy run starts (protects soft final syllables)
+max_speech_frames = 2000 # force-split a segment longer than this
+
+[aed]
+enabled = true          # classify completed segments before ASR
+min_speech_prob = 0.5   # transcribe only when AED speech probability is at least this
+
+[asr]
+intra_threads = 2       # ONNX Runtime CPU threads inside one ASR op
+inter_threads = 1       # ONNX Runtime CPU threads across ASR ops
+
+[output]
+sink = "unix:{data}/eva-ears.sock" # default sink; CLI --output overrides this
+format = "jsonl"        # default format; CLI --format overrides this
+emit_nonspeech = false  # if true, also emit music/noise segments with empty text
