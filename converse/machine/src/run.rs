@@ -24,8 +24,9 @@ impl Machine {
         }
     }
 
+    /// Players go on, unless GRUVE speaks. The end of its speech asks again.
     pub(crate) fn resume_media(&mut self) {
-        if self.run.players_are_paused {
+        if self.run.players_are_paused && !self.is_speaking() {
             self.run.players_are_paused = false;
             self.act(Effect::ResumeMedia);
         }

@@ -110,6 +110,11 @@ impl Machine {
         self.stop_checking(utt);
         let utterance = self.utterances.take_open(utt)?;
         self.emit(Event::UttRest { utt, rest });
+
+        // What is done waits for the end of its turn. Everything else never gets there.
+        if utterance.stage != Stage::Sent || rest != Rest::Done {
+            self.resume_media();
+        }
         Some(utterance)
     }
 

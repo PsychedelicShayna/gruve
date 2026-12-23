@@ -473,9 +473,7 @@ impl Machine {
 
         if self.is_settled(&over) {
             self.row("T16");
-            if !self.is_speaking() {
-                self.resume_media();
-            }
+            self.resume_media();
         } else if !was_reminded {
             self.row("T17");
             self.tell(News::Unreported);

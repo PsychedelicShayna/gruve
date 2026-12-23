@@ -17,8 +17,6 @@ impl Machine {
             self.play(cue);
         }
 
-        if !self.is_speaking() {
-            self.resume_media();
-        }
+        self.resume_media();
     }
 }
