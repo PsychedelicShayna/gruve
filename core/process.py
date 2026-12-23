@@ -19,8 +19,20 @@ def testing():
         or name.startswith('unittest') or name.rpartition('.')[2].startswith('test_')
 
 
-if testing():
-    os.environ.setdefault('GRUVE_TEST', 'direct')  # For the programs that the test starts.
+def without_installed(path):
+    """PATH without the folders in which this user installs programs. A link out of their home may stay."""
+    own = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    return os.pathsep.join(folder for folder in path.split(os.pathsep)
+                           if os.path.isabs(folder) and not Path(os.path.realpath(folder)).is_relative_to(own))
+
+
+def path_in_test(path):
+    """PATH for a test: recorders that refuse come first, and nothing that the user installed is left."""
+    return f"{Path(__file__).with_name('refusing')}{os.pathsep}{without_installed(path)}"
+
+
+if testing() and not os.environ.get('GRUVE_TEST'):  # Our runner has done the same already.
+    os.environ |= {'GRUVE_TEST': 'direct', 'PATH': path_in_test(os.environ.get('PATH', os.defpath))}
 
 
 def birth(pid):
@@ -108,8 +120,9 @@ def argv(value):
 
 
 async def run(command, text, timeout=60, cwd=None):
+    refuse_in_test(*argv(command))
     import asyncio  # Not above: loading it takes about 20 ms, and every key press starts a command that needs none of it.
-    proc = remember(await asyncio.create_subprocess_exec(*argv(command), stdin=asyncio.subprocess.PIPE,
+    proc = remember(await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True, cwd=cwd))
     try:
         out, err = await asyncio.wait_for(proc.communicate(text.encode()), timeout)
@@ -129,6 +142,7 @@ async def run(command, text, timeout=60, cwd=None):
 
 
 def detach(command):
+    refuse_in_test(*command)
     subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 

@@ -100,7 +100,7 @@ class SignalTests(unittest.TestCase):
 
 class RuleTests(unittest.TestCase):
     def test_only_the_guard_signals_a_number(self):
-        raw = re.compile(r'\bos\.(kill|killpg)\b|pidfd_send_signal')
+        raw = re.compile(r'\bos\.(kill|killpg)\b|from os import .*\bkill|pidfd_send_signal')
         skip = {'archive', 'node_modules', 'target', 'vendor'}
         found = {str(path.relative_to(ROOT)) for path in ROOT.rglob('*.py')
                  if not skip.intersection(path.relative_to(ROOT).parts) and raw.search(path.read_text(errors='replace'))}
@@ -116,9 +116,12 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(says('-c', code), ['False', 'None'])
         self.assertEqual(says('-c', f'import sys, types; sys.modules["pytest"] = types.ModuleType("pytest"); {code}'), ['True', 'direct'])
         with TemporaryDirectory() as folder:
+            recorders = 'pw-record', 'arecord', 'parec'
+            code += (f'\nfrom gruve.hear import recorder\nimport subprocess\nfor name in {recorders}:\n'
+                     '    print(subprocess.run([name], capture_output=True, text=True).stderr.strip().replace(" ", "-"))')
             Path(folder, 'example.py').write_text(f'{code}\nimport unittest\nclass T(unittest.TestCase):\n    def test(self): pass\n')
             env['PYTHONPATH'] = os.pathsep.join([folder, env['PYTHONPATH']])
-            self.assertEqual(says('-m', 'unittest', 'example'), ['True', 'direct', 'OK'])
+            self.assertEqual(says('-m', 'unittest', 'example'), ['True', 'direct', *['a-test-may-not-record'] * 3, 'OK'])
 
     def test_the_test_of_the_runner_does_not_run_without_it(self):
         env = {key: value for key, value in os.environ.items() if key != 'GRUVE_TEST'}
