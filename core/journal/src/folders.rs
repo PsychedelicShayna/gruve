@@ -239,6 +239,10 @@ impl Folders {
         self.owners.insert(seg, utt);
     }
 
+    pub fn detach(&mut self, seg: SegId) {
+        self.owners.remove(&seg);
+    }
+
     pub fn owner_of(&self, seg: SegId) -> Option<UttId> {
         self.owners.get(&seg).copied()
     }

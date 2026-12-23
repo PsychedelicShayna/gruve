@@ -274,6 +274,15 @@ fn a_segment_recognised_again_after_a_restart_still_has_its_order() {
     let recognised = numbered(3, heard(SEG, "water the plants"));
     journal.append(&recognised).unwrap();
     assert_eq!(journal.history().unwrap().last(), Some(&recognised));
+
+    // New speech under the same number is somebody else's until it is attached.
+    let speech_started = Event::SpeechStart {
+        seg: SEG,
+        sample: 0,
+    };
+    journal.append(&numbered(4, speech_started)).unwrap();
+    journal.append(&numbered(5, heard(SEG, "secret"))).unwrap();
+    assert!(!all_text_in(places.state.path()).contains("secret"));
 }
 
 #[test]
@@ -386,6 +395,7 @@ fn text_from_before_the_newest_speech_does_not_count() {
     assert_eq!(journal.order(UTT).unwrap().whole.as_deref(), Some("water"));
 
     journal.append(&numbered(4, speech_started)).unwrap();
+    journal.attach(SEG, UTT).unwrap();
     journal.append(&whole(5, 2, "water")).unwrap();
     assert_eq!(journal.order(UTT).unwrap().whole, None);
     journal.append(&numbered(6, speech_ended())).unwrap();

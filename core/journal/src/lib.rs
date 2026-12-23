@@ -85,16 +85,20 @@ impl Journal {
                 self.folders.write_heard(utt, envelope)?;
                 followed
             }
-            Home::Segment(seg) => match self.folders.owner_of(seg) {
-                Some(utt) => self.folders.write_heard(utt, envelope),
-                None => {
-                    if self.waiting.len() == WAITING_LIMIT {
-                        self.waiting.pop_front();
-                    }
-                    self.waiting.push_back(envelope.clone());
-                    Ok(())
+            Home::Segment(seg) => {
+                // New speech belongs to nobody yet, even if an old order had this number.
+                if let Event::SpeechStart { .. } = envelope.event {
+                    self.folders.detach(seg);
                 }
-            },
+                if let Some(utt) = self.folders.owner_of(seg) {
+                    return self.folders.write_heard(utt, envelope);
+                }
+                if self.waiting.len() == WAITING_LIMIT {
+                    self.waiting.pop_front();
+                }
+                self.waiting.push_back(envelope.clone());
+                Ok(())
+            }
         }
     }
 
