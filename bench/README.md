@@ -53,7 +53,7 @@ A moment that fits several stages counts for the first in the table, so the stag
 - xAI's stand-in answers after 0.65 s plus 1.7 ms per character and then sends everything at once. That was fitted to a few real requests on 2026-12-23. Real answers varied much more: the same text once took twice as long. Those requests are not in the results.
 - The length of the sound is a guess, 15 characters per second. It decides whether a later part is in time. The sound travels at the 40 Mbit/s measured for uploads, which takes about 1.1 s for the page. Only a version that fetches everything first waits for that, so its times, and the gain over it, may be too high.
 - The start-up time of the real `mpv` and the sound system after it, and the time the real `bnuuy-tts` takes to answer, are not included.
-- The start-up of the dispatcher's own programs does count, so the limits belong to an idle machine with an i7-12700. With a load of about 8 on its 20 threads, the same code was 70 to 140 ms slower and over budget; those runs were not kept. Elsewhere, compare two versions in one run.
+- The start-up of the dispatcher's own programs does count, so the limits belong to an idle machine with an i7-12700. With a load of about 8 on its 20 threads, the same code was 40 to 140 ms slower and mostly over budget; those runs were not kept. Elsewhere, compare two versions in one run.
 - Speech from the local voices is not measured.
 - Whether the joins between parts sound natural is for a person to judge.
 
