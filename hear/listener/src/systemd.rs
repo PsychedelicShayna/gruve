@@ -91,11 +91,11 @@ fn unit_text(args: &SystemdInstallArgs) -> Result<String> {
     // Without it the listener looks for its settings file itself, and does without one if there is none.
     if let Some(config) = &args.config {
         argv.push("--config".to_string());
-        argv.push(config.display().to_string());
+        argv.push(absolute(config)?);
     }
     if let Some(models_dir) = &args.models_dir {
         argv.push("--models-dir".to_string());
-        argv.push(models_dir.display().to_string());
+        argv.push(absolute(models_dir)?);
     }
     if let Some(output) = &args.output {
         argv.push("--output".to_string());
@@ -108,6 +108,13 @@ fn unit_text(args: &SystemdInstallArgs) -> Result<String> {
         .collect::<Vec<_>>()
         .join(" ");
 
+    // The service does not get these from the shell, and would look in another folder without them.
+    let environment = ["EVA_EARS_HOME", "XDG_DATA_HOME"]
+        .iter()
+        .filter_map(|name| Some((name, env::var(name).ok().filter(|value| !value.is_empty())?)))
+        .map(|(name, value)| format!("Environment={}\n", systemd_quote(&format!("{name}={value}"))))
+        .collect::<String>();
+
     Ok(format!(
         "\
 [Unit]
@@ -119,7 +126,7 @@ After=eva-ears.service
 
 [Service]
 Type=simple
-WorkingDirectory={cwd}
+{environment}WorkingDirectory={cwd}
 ExecStart={exec_start}
 Restart=on-failure
 RestartSec=2
@@ -129,8 +136,15 @@ StandardError=journal
 [Install]
 WantedBy=default.target
 ",
-        cwd = systemd_quote(&cwd.display().to_string()),
+        cwd = cwd.display(), // systemd takes the rest of the line, and would keep quotes.
     ))
+}
+
+/// The service starts in another folder than this command.
+fn absolute(path: &Path) -> Result<String> {
+    let path = std::path::absolute(path)
+        .with_context(|| format!("resolving {}", path.display()))?;
+    Ok(path.display().to_string())
 }
 
 fn unit_path(unit: &str, explicit: Option<&Path>) -> Result<PathBuf> {
@@ -196,5 +210,8 @@ mod tests {
         // The listener fails when a file that it was told to read is missing.
         assert!(!unit(&[]).contains("--config"));
         assert!(unit(&["--config", "/a/b.toml"]).contains(" --config /a/b.toml"));
+        let here = env::current_dir().unwrap().join("b.toml");
+        let named = format!("--config {}", systemd_quote(&here.display().to_string()));
+        assert!(unit(&["--config", "b.toml"]).contains(&named));
     }
 }
