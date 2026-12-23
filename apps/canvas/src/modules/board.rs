@@ -472,6 +472,19 @@ fn color<'a>(thing: &'a Thing, default: &'a str) -> &'a str {
     }
 }
 
+/// The colour of text on a sheet of this colour.
+fn text_on(sheet: &str) -> &'static str {
+    // `ink` is dark in one theme and light in the other, and the canvas is always its opposite.
+    if sheet == "ink" {
+        return "canvas";
+    }
+    let part = |at: usize| sheet.get(at..at + 2).and_then(|h| u32::from_str_radix(h, 16).ok());
+    match (sheet.starts_with('#'), part(1), part(3), part(5)) {
+        (true, Some(r), Some(g), Some(b)) if 3 * r + 6 * g + b < 1200 => "#ffffff",
+        _ => "on-color",
+    }
+}
+
 fn heading_color(thing: &Thing) -> String {
     match thing.text("color") {
         "" | "ink" => "ink".to_owned(),
@@ -523,7 +536,7 @@ fn boxed(thing: &Thing, area: Rect) -> Node {
             let hue = color(thing, "amber");
             let sheet = Shape::Rect { rect: r, r: 5.0, fill: Some(hue.into()), stroke: None, width: 0.0, lift: true };
             let height = body.len() as f32 * NOTE.size * LEADING;
-            vec![sheet, Shape::text([r.x + 18.0, -height / 2.0], body, NOTE, LEADING, "on-color")]
+            vec![sheet, Shape::text([r.x + 18.0, -height / 2.0], body, NOTE, LEADING, text_on(hue))]
         }
     };
     node(thing, area, Enter::Pop, shapes)
@@ -800,6 +813,11 @@ mod tests {
         numbers.sort();
         assert_eq!(numbers, [1, 2, 3, 4]);
         assert!(scene.nodes.iter().all(|n| scene.bounds.grow(1.0).contains(n.at)));
+    }
+
+    #[test]
+    fn text_is_readable_on_every_sheet() {
+        assert_eq!(["amber", "ink", "#102040", "#ffee88"].map(text_on), ["on-color", "canvas", "#ffffff", "on-color"]);
     }
 
     #[test]
