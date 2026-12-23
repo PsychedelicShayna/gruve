@@ -128,3 +128,45 @@ ports and returns a synthetic health report and a supplied test credential.
 Its listener remains open after lockout or redemption to test rejections.
 Use a private pipe and temporary identities only. This fixture does not
 write the registry or install a service.
+
+## Dedicated input sessions on Linux
+
+Construct one `input::Service` for all listeners on a desktop. Give it a
+shared registry, the **input** token, a source allow-list callback and
+a sink factory. Resolve allowed sources in the host and fail closed on
+unknown peers. Dispatch each accepted input connection to a bounded
+worker running `Endpoint::serve_input`. Keep the registry watcher alive.
+Call `Service::stop` to interrupt the current session, then join the
+workers. A stopped service cannot be reused.
+
+Only an authorized OPEN may reserve the sink. Its exact token applies to
+every subsequent frame. The session reads one request at a time with a
+three-second idle timeout. Each reply gets a fresh two-second timeout.
+Relative motion remains unmerged in this port. Revocation shuts down the
+active socket even during a partial frame. The service checks the permit
+between four-scalar text groups and stops typing on TCP disconnect or the
+phone's text budget of three seconds plus 20 milliseconds per UTF-8 byte.
+An operation already dispatched may finish.
+
+The host returns a fresh synchronous `input::Sink` per session. The OPEN
+response preserves Go's X11 contract. The host must confirm X11 capability
+before enabling that listener. Bound each callback, including releases,
+and return success only after the adapter has confirmed completion. Check
+configured actions by name and never evaluate incoming text as commands.
+The library tracks logical buttons and key IDs, with their original
+modifiers. The adapter owns physical key mappings, modifier references,
+busy arbitration with clipboard commands, and actual release acknowledgments.
+It must refuse unsafe combinations for the current keyboard layout.
+
+Every initialized session calls `Sink::release` before relinquishing its
+slot, including on disconnect, dispatch error or panic unwind. Holds can
+include an uncertain click or press. Release only owned physical inputs,
+including any transient downs inside the adapter. Never replay actions.
+The library cannot recover from a killed process, panic abort or a hung
+adapter. A real desktop integration needs an independent owner that can
+observe worker loss and release held inputs before another session starts.
+
+`input_probe` uses a synthetic sink and ephemeral IPv4 loopback. It accepts
+temporary certificate, key and test registry paths, then reads one test
+input token from a private pipe. Its output reports the port and logical
+release counts only. No platform input tools are invoked.
