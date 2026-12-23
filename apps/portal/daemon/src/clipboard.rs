@@ -2,7 +2,7 @@
 //! The response is a single status byte.
 
 use crate::{MAX_TEXT, Token, read_text};
-use std::io::Read;
+use std::io::{self, Read, Write};
 
 #[derive(Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -70,4 +70,27 @@ pub fn read_request(
     }
     let text = read_text(reader, len).ok_or(Malformed)?;
     Ok(Request { method, text })
+}
+
+/// Code 6 means the clipboard already changed, unlike VPCR's unsupported
+/// operation. A phone must not blindly retry an uncertain paste.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply {
+    Success,
+    Rejected(Rejection),
+    SetFailed,
+    PasteFailed,
+    Busy,
+}
+
+/// Send the single VPCL status byte. Flush buffered output before closing.
+pub fn write_reply(writer: &mut impl Write, reply: Reply) -> io::Result<()> {
+    let code = match reply {
+        Reply::Success => 0,
+        Reply::Rejected(reason) => reason as u8,
+        Reply::SetFailed => 5,
+        Reply::PasteFailed => 6,
+        Reply::Busy => 7,
+    };
+    writer.write_all(&[code])
 }

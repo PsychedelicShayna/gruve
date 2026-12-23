@@ -1,8 +1,8 @@
-//! VPCT v1 requests inside a pinned TLS connection. Mirrors Go's readPortal.
+//! VPCT requests and VPCR replies inside a pinned TLS connection.
 
 pub use crate::Token;
 use crate::{MAX_TEXT, read_text};
-use std::io::Read;
+use std::io::{self, Read, Write};
 
 const MAX_ACTION: usize = 64;
 
@@ -40,10 +40,15 @@ pub enum Request {
 #[derive(Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Status {
+    Success = 0,
     Malformed = 1,
     Auth = 2,
+    Disabled = 3,
     TooLarge = 4,
+    OperationFailed = 5,
     Unsupported = 6,
+    Busy = 7,
+    NotOpen = 8,
 }
 
 /// VPCR echoes the raw opcode even when unknown, or zero for a short header.
@@ -158,4 +163,29 @@ fn read_body(reader: &mut impl Read, op: u8, len: usize) -> Result<Request, Stat
         }
         _ => return Err(Unsupported),
     })
+}
+
+/// Write one VPCR v1 frame. The handler supplies a serialized JSON object or
+/// `None` for an empty object. This framing layer does not parse JSON. Like Go,
+/// replace an oversized body before sending any part of the original frame.
+///
+/// Echo the request opcode, including `Rejection::op` for unknown operations.
+/// Set a whole-frame deadline, flush buffered output and close on write failure.
+pub fn write_reply(
+    writer: &mut impl Write,
+    op: u8,
+    status: Status,
+    json: Option<&str>,
+) -> io::Result<()> {
+    let (status, body) = match json.unwrap_or("{}") {
+        body if body.len() > 16384 => (Status::TooLarge, r#"{"message":"response too large"}"#),
+        body if body.len() < 2 => return Err(io::ErrorKind::InvalidInput.into()),
+        body => (status, body),
+    };
+    let mut header = [0; 12];
+    header[..4].copy_from_slice(b"VPCR");
+    header[4..7].copy_from_slice(&[1, op, status as u8]);
+    header[8..].copy_from_slice(&(body.len() as u32).to_be_bytes());
+    writer.write_all(&header)?;
+    writer.write_all(body.as_bytes())
 }

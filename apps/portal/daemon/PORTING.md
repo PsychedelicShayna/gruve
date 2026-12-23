@@ -2,7 +2,8 @@
 
 The Go executable still serves the Android app. This Rust library can decode
 VPCT v1 control and VPCL v1 clipboard requests from an established TLS
-stream. It opens no sockets and has no desktop access. The independent
+stream. It writes VPCR v1 frames and VPCL status bytes. It opens no
+sockets and has no desktop access. The independent
 Cargo workspace lets contributors test the port with just this directory and
 the shared fixtures.
 
@@ -18,6 +19,18 @@ The Rust tests share `testdata/portal-vectors.txt` and
 They also check where parsing stops. A rejected header must leave the body
 unread. The caller must close that connection. A valid request must leave the
 next frame intact, including when the phone sends several keys in one write.
+
+## Writing replies
+
+`control::write_reply` takes the echoed opcode, status and an optional
+serialized JSON object. The handler owns JSON serialization. Passing
+`None` sends `{}`. A body over 16,384 UTF-8 bytes becomes Go's short
+error object with status 4. `clipboard::write_reply` sends a single byte.
+Keep the two status types separate. Code 6 means an unsupported control
+operation on VPCR, or a successful copy followed by a failed paste on VPCL.
+
+The transport must bound the whole frame with a deadline, flush buffered
+writes, and close on failure. A partial reply makes delivery uncertain.
 
 ## Migration sequence
 
