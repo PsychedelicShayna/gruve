@@ -161,9 +161,12 @@ It must refuse unsafe combinations for the current keyboard layout.
 Every initialized session calls `Sink::release` before relinquishing its
 slot, including on disconnect, dispatch error or panic unwind. CLOSE
 succeeds only after confirmed cleanup. A release error or panic during
-the active session latches admission closed. Create a fresh service only
+the active session latches admission closed. The host can distinguish
+`ServiceState::ReleaseUnconfirmed` from an intentional stop using
+`Service::state`. Create a fresh service only
 once the host has verified the desktop is safe. Holds can
-include an uncertain click or press. Release only owned physical inputs,
+include an uncertain click or press, even on a busy response. Release
+only physical inputs known to be owned by the adapter,
 including any transient downs inside the adapter. Never replay actions.
 The library cannot recover from a killed process, panic abort or a hung
 adapter. A real desktop integration needs an independent owner that can

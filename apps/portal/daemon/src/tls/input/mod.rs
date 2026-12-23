@@ -84,6 +84,8 @@ pub trait Sink {
     fn dispatch(&mut self, event: Event<'_>) -> Result<(), SinkError>;
     /// Release-only cleanup, even on uncertain dispatch or unwind. Also
     /// release any transient physical holds invisible to the logical layer.
+    /// A busy sink may have done nothing. Never release a physical input
+    /// solely on the basis of a logical hold. Track your own ownership.
     fn release(&mut self, holds: &Holds) -> Result<(), SinkError>;
     fn allows_action(&self, _name: &str) -> bool {
         false
@@ -93,10 +95,22 @@ pub trait Sink {
     }
 }
 
+/// Admission state for the host. Only Ready permits a new OPEN.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceState {
+    #[default]
+    Ready,
+    Active,
+    Stopped,
+    /// Release failed or the adapter unwound. Check physical ownership
+    /// before constructing a new service. Calling stop preserves this fault.
+    ReleaseUnconfirmed,
+}
+
 #[derive(Default)]
 struct Owner {
     socket: Option<Arc<TcpStream>>,
-    stopped: bool,
+    state: ServiceState,
 }
 
 /// Share one service between all input listeners for the same desktop.
@@ -124,18 +138,24 @@ impl Service {
             owner: Mutex::default(),
         }
     }
+    pub fn state(&self) -> ServiceState {
+        self.owner.lock().unwrap().state
+    }
+
     /// Irreversibly stop admission and interrupt any active socket. Join
     /// workers in the host to wait for release-only cleanup to finish.
     pub fn stop(&self) {
         let mut owner = self.owner.lock().unwrap();
-        owner.stopped = true;
+        if owner.state != ServiceState::ReleaseUnconfirmed {
+            owner.state = ServiceState::Stopped;
+        }
         if let Some(socket) = &owner.socket {
             let _ = socket.shutdown(Shutdown::Both);
         }
     }
     fn claim(&self, socket: &TcpStream, permit: &Permit) -> io::Result<Option<Lease<'_>>> {
         let mut owner = self.owner.lock().unwrap();
-        if owner.stopped || owner.socket.is_some() {
+        if owner.state != ServiceState::Ready {
             return Ok(None);
         }
         let socket = Arc::new(socket.try_clone()?);
@@ -143,6 +163,7 @@ impl Service {
             return Ok(None);
         }
         owner.socket = Some(socket);
+        owner.state = ServiceState::Active;
         Ok(Some(Lease {
             service: self,
             permit: permit.clone(),
@@ -158,7 +179,7 @@ struct Lease<'a> {
 }
 impl Lease<'_> {
     fn valid(&self) -> bool {
-        self.permit.is_valid() && !self.service.owner.lock().unwrap().stopped
+        self.permit.is_valid() && self.service.state() == ServiceState::Active
     }
 }
 impl Drop for Lease<'_> {
@@ -166,7 +187,11 @@ impl Drop for Lease<'_> {
         let mut owner = self.service.owner.lock().unwrap();
         // A failed release or an unwinding adapter may still own physical
         // inputs. Only the host can establish a safe replacement service.
-        owner.stopped |= self.pending_release;
+        if self.pending_release {
+            owner.state = ServiceState::ReleaseUnconfirmed;
+        } else if owner.state == ServiceState::Active {
+            owner.state = ServiceState::Ready;
+        }
         owner.socket = None;
     }
 }
@@ -190,7 +215,12 @@ impl Endpoint {
     /// provisions the dedicated input token and dispatches workers.
     pub fn serve_input(&self, socket: TcpStream, service: &Service) -> io::Result<()> {
         let peer = socket.peer_addr()?;
-        if !(service.allow)(peer) || service.owner.lock().unwrap().stopped {
+        if !(service.allow)(peer)
+            || matches!(
+                service.state(),
+                ServiceState::Stopped | ServiceState::ReleaseUnconfirmed
+            )
+        {
             return Ok(());
         }
         let mut io = self.accept(socket)?;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::input::ServiceState;
 use crate::input::{Event, Holds, Service, Sink, SinkError};
 use std::sync::mpsc;
 
@@ -51,6 +52,7 @@ fn shutdown_revocation_or_disconnect_releases_before_another_open() {
             let task = scope.spawn(|| endpoint.serve_input(server, &service));
             check(&mut c, 16, &[], Status::Success);
             check(&mut c, 18, &[3, 1], Status::Success);
+            assert_eq!(service.state(), ServiceState::Active);
             let (other, peer) = pair();
             let competing = scope.spawn(|| endpoint.serve_input(peer, &service));
             check(&mut connect(Arc::clone(&cfg), other), 16, &[], Status::Busy);
@@ -76,6 +78,14 @@ fn shutdown_revocation_or_disconnect_releases_before_another_open() {
             assert_eq!(rx.recv_timeout(limit).unwrap(), [3]);
             let _ = task.join().unwrap();
             assert!(rx.try_recv().is_err());
+            assert_eq!(
+                service.state(),
+                if cause == "stop" {
+                    ServiceState::Stopped
+                } else {
+                    ServiceState::Ready
+                }
+            );
         });
     }
 }
@@ -185,6 +195,9 @@ fn a_failed_release_denies_close_success_and_latches_admission_closed() {
                 assert!(task.join().unwrap().is_err());
             }
         });
+        assert_eq!(service.state(), ServiceState::ReleaseUnconfirmed);
+        service.stop();
+        assert_eq!(service.state(), ServiceState::ReleaseUnconfirmed);
         let (mut other, peer) = pair();
         endpoint.serve_input(peer, &service).unwrap();
         assert_eq!(other.read(&mut [0]).unwrap(), 0);
