@@ -362,3 +362,80 @@ fn deadline_applies_to_every_fragment_even_with_buffered_data() {
     );
     assert_eq!(io.write(b"x").unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
+
+#[test]
+fn registration_reconciles_lost_receipts_and_reports_storage_failures() {
+    use crate::phones;
+    let (endpoint, cfg) = identity();
+    for (managed, ack, keys) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let listeners = ["127.0.0.1:12345".parse().unwrap()];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private/phones.json");
+        phones::init(&path).unwrap();
+        let registry = if managed {
+            Registry::open(&path).unwrap()
+        } else {
+            Registry::legacy()
+        };
+        let offer = endpoint.offer().unwrap();
+        let (socket, server) = pair();
+        thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                offer
+                    .register(
+                        server,
+                        &Registration {
+                            registry: &registry,
+                            name: "",
+                            audio_port: 1234.try_into().unwrap(),
+                            shared_audio: "fixture",
+                            input: keys.then_some(InputRoute {
+                                listeners: &listeners,
+                                allows: &|ip| ip.is_loopback(),
+                                shared_token: "shared-input",
+                            }),
+                        },
+                    )
+                    .unwrap()
+            });
+            let mut client = connect(Arc::clone(&cfg), socket);
+            client.write_all(b"VPP1").unwrap();
+            client.write_all(offer.code().as_bytes()).unwrap();
+            let mut header = [0; 8];
+            client.read_exact(&mut header).unwrap();
+            let len = u32::from_be_bytes(header[4..].try_into().unwrap()) as usize;
+            assert!(len <= 4096);
+            let mut data = vec![0; len];
+            client.read_exact(&mut data).unwrap();
+            let obj: Value = serde_json::from_slice(&data).unwrap();
+            let roster = phones::list(&path).unwrap();
+            if managed {
+                assert_eq!(roster.phones.len(), 1);
+                assert!(obj["token"].is_string());
+                assert_eq!(obj.get("input_token").is_some(), keys);
+                if ack {
+                    client.write_all(b"VPA1").unwrap();
+                }
+            } else {
+                assert!(roster.phones.is_empty());
+                assert!(obj == serde_json::json!({"status":"invalid"}));
+            }
+            drop(client);
+            match task.join().unwrap() {
+                Enrollment::Failed(_) if !managed => {}
+                Enrollment::Confirmed { id, input } if ack => {
+                    assert_eq!(input, keys);
+                    assert_eq!(id, roster.phones[0].id)
+                }
+                Enrollment::Unconfirmed { id } if !ack => assert_eq!(id, roster.phones[0].id),
+                _ => panic!("unexpected enrollment result"),
+            }
+            assert!(!offer.accepting());
+        });
+    }
+}

@@ -229,3 +229,6 @@ pub use pairing::{Credentials, Offer, Outcome};
 
 #[cfg(test)]
 mod tests;
+
+mod registration;
+pub use registration::{Enrollment, InputRoute, Registration};

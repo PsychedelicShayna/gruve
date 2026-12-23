@@ -8,7 +8,7 @@ use std::thread;
 use voiceportald::{
     Token,
     phones::Registry,
-    tls::{Credentials, Endpoint, HealthQuery},
+    tls::{Credentials, Endpoint, HealthQuery, InputRoute, Registration},
 };
 
 fn listener() -> io::Result<TcpListener> {
@@ -71,7 +71,13 @@ fn run() -> Option<()> {
     let [cert, key, path, rest @ ..] = &std::env::args_os().skip(1).collect::<Vec<_>>()[..] else {
         return None;
     };
+    let managed = match rest {
+        [flag] if flag == "--issue" => Some(true),
+        [flag] if flag == "--issue-mic" => Some(false),
+        _ => None,
+    };
     let enabled = match rest {
+        _ if managed.is_some() => true,
         [] => true,
         [flag] if flag == "--disabled" => false,
         _ => return None,
@@ -92,6 +98,8 @@ fn run() -> Option<()> {
         return None;
     }
     let shared = Token::new(&audio)?;
+    let audio = String::from_utf8(audio).ok()?;
+    let input = String::from_utf8(field(input)?).ok()?;
     let issued = String::from_utf8(field(issued)?).ok()?;
     let registry = if path == "-" {
         Registry::legacy()
@@ -118,12 +126,31 @@ fn run() -> Option<()> {
     let pair_port = pairing.local_addr().ok()?.port();
     let offer = endpoint.offer().ok()?;
     let code = offer.code().to_owned();
+    let roster = registry.clone();
     serve(control, move |socket| {
         let report: Option<&dyn Fn(_) -> _> = if enabled { Some(&health) } else { None };
         let _ = endpoint.serve_control(socket, &registry, &shared, report);
     });
     // Keep accepting after use or lockout so tests can inspect rejections.
     serve(pairing, move |socket| {
+        if let Some(allow) = managed {
+            let listeners = [(Ipv4Addr::LOCALHOST, 12345).into()];
+            let _ = offer.register(
+                socket,
+                &Registration {
+                    registry: &roster,
+                    name: "",
+                    audio_port: port.try_into().unwrap(),
+                    shared_audio: &audio,
+                    input: Some(InputRoute {
+                        listeners: &listeners,
+                        allows: &|ip| allow && ip.is_loopback(),
+                        shared_token: &input,
+                    }),
+                },
+            );
+            return;
+        }
         let _ = offer.serve(socket, |_, _| {
             Some(Credentials {
                 port: port.try_into().ok()?,
