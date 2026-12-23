@@ -251,6 +251,11 @@ impl Machine {
         let order = prompted.order;
         let missing = std::mem::take(&mut prompted.missing);
 
+        // The assistant takes them in the order in which it accepted them.
+        if let Some(accepted) = self.take_prompt(prompt) {
+            self.turn.prompts.push(accepted);
+        }
+
         self.clear_timer(Timer::Accept(prompt));
         self.note_activity();
         // Whatever fails from now on also concerns this.
