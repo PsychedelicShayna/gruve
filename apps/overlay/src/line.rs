@@ -643,6 +643,25 @@ impl Line {
         self.settled_at = self.settled_at.max(now + LEAVING_MS + APPEARING_MS);
     }
 
+    /// Everything takes its final form and place at once.
+    pub fn settle(&mut self) {
+        for piece in &mut self.pieces {
+            for letter in &mut piece.letters {
+                letter.arrival = Arrival::Appears { at: 0 };
+                letter.was = letter.place;
+            }
+            piece.reveal_begins = 0;
+            piece.reveal_ends = 0;
+            piece.shrinks_until = 0;
+            piece.fades_at = piece.fades_at.map(|_| 0);
+            piece.end = piece.end.as_ref().map(Motion::finished);
+        }
+        self.leaving.clear();
+        self.top = self.top.finished();
+        self.rows = self.rows.finished();
+        self.settled_at = 0;
+    }
+
     /// Replaces the whole line by its cleaned text. Pieces do not matter any more.
     pub fn clean_up(&mut self, text: &str, now: u64) {
         let Some(last) = self.pieces.iter().map(|piece| piece.seg).max() else {

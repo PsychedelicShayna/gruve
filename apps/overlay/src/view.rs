@@ -366,6 +366,7 @@ impl View {
         let Some(newest) = snapshot.utterances.last() else {
             if let Some(parked) = snapshot.parked.last() {
                 self.line.write(SegId(0), 0, &parked.text, false, now);
+                self.line.settle();
                 self.utt = Some(parked.utt);
                 self.rest(parked.utt, Rest::Parked, now);
             }
@@ -375,6 +376,7 @@ impl View {
             self.line
                 .write(segment.seg, segment.rev, &segment.text, false, now);
         }
+        self.line.settle();
         self.utt = Some(newest.utt);
         self.reach(newest.stage, now);
     }

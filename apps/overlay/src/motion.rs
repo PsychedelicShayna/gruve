@@ -63,6 +63,11 @@ impl Motion {
         self.moves[self.moves.len() - 1].to
     }
 
+    /// The same number after all planned movements.
+    pub fn finished(&self) -> Motion {
+        Motion::resting(self.target())
+    }
+
     /// Plans a movement. Whatever was planned for later is forgotten.
     pub fn go(&mut self, to: f32, begins: u64, lasts: u64) {
         while self.moves.len() > 1 && self.moves[self.moves.len() - 1].begins >= begins {
