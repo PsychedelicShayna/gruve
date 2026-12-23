@@ -40,7 +40,7 @@ Some words act at once, without the assistant, when they are all you say: *stop*
 
 Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans, scrolling zooms, and a double click brings everything into view. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant.
 
-For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, and `POST /edit` applies edits.
+For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, and `POST /edit` applies edits. Edits that name no surface are for the one opened before them in the list, or else for the first in view.
 
 The server listens on this machine only and refuses requests from other websites. The canvas is saved in `~/.local/share/gruve/canvas.json` after every change.
 
