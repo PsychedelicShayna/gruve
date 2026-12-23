@@ -43,6 +43,13 @@ fn message(text: &str) -> Value {
     }})
 }
 
+fn report_call(id: &str, call: &str, arguments: Value) -> Value {
+    json!({
+        "type": "host_tool_call", "id": id, "toolCallId": call,
+        "toolName": "report", "arguments": arguments,
+    })
+}
+
 fn agent_end(yielded: bool) -> Value {
     json!({"type": "agent_end", "messages": [], "isTerminal": yielded, "yielded": yielded})
 }
@@ -130,7 +137,11 @@ async fn a_turn_runs_from_its_start_to_its_result() {
     script.say(accepted("prompt-7-41")).await;
     script.say(json!({"type": "agent_start"})).await;
     script.say(message("Looking.")).await;
-    script.say(json!({"type": "message_end", "message": {"role": "toolResult", "content": [{"type": "text", "text": "Noted."}]}})).await;
+    script
+        .say(json!({"type": "message_end", "message": {
+            "role": "toolResult", "content": [{"type": "text", "text": "Noted."}],
+        }}))
+        .await;
     script.say(message("Reported complete.")).await;
     script.say(agent_end(true)).await;
     script.say(result("prompt-7-41", "completed")).await;
@@ -166,7 +177,12 @@ async fn a_refused_prompt_is_reported_once() {
         .unwrap();
 
     let error = "No API key found for example.\n\nUse /login, set an API key environment variable";
-    script.say(json!({"id": "prompt-7-41", "type": "response", "command": "prompt", "success": false, "error": error})).await;
+    script
+        .say(json!({
+            "id": "prompt-7-41", "type": "response", "command": "prompt",
+            "success": false, "error": error,
+        }))
+        .await;
     // NeoPi reports an early failure in up to three ways.
     script.say(result("prompt-7-41", "error")).await;
     script.say(accepted("prompt-7-41")).await;
@@ -190,7 +206,7 @@ async fn an_error_after_acceptance_ends_the_prompt_with_its_reason() {
             Problem::Usage,
         ),
         (
-            json!({"message": "Usage preflight blocked: 5h window for x; reserve policy is fail-closed.", "retryable": false}),
+            json!({"message": "Usage preflight blocked: 5h window for x.", "retryable": false}),
             Problem::Usage,
         ),
         (
@@ -230,7 +246,12 @@ async fn an_error_after_acceptance_ends_the_prompt_with_its_reason() {
             .unwrap();
         script.say(accepted("prompt-7-41")).await;
         // The older form comes first and says less.
-        script.say(json!({"id": "prompt-7-41", "type": "response", "command": "prompt", "success": false, "error": "failed"})).await;
+        script
+            .say(json!({
+                "id": "prompt-7-41", "type": "response", "command": "prompt",
+                "success": false, "error": "failed",
+            }))
+            .await;
         let mut failure = result("prompt-7-41", "error");
         failure["error"] = error.clone();
         script.say(failure).await;
@@ -273,8 +294,8 @@ async fn a_report_is_seen_before_it_is_called() {
         "assistantMessageEvent": {"type": "toolcall_end", "contentIndex": 0,
             "toolCall": {"type": "toolCall", "id": "toolu_1", "name": "report", "arguments": arguments}},
     })).await;
-    script.say(json!({"type": "host_tool_call", "id": "55", "toolCallId": "toolu_1", "toolName": "report", "arguments": arguments})).await;
-    script.say(json!({"type": "host_tool_call", "id": "56", "toolCallId": "toolu_2", "toolName": "report", "arguments": {}})).await;
+    script.say(report_call("55", "toolu_1", arguments)).await;
+    script.say(report_call("56", "toolu_2", json!({}))).await;
 
     let call = CallId("toolu_1".to_owned());
     let report = Report {
@@ -318,7 +339,7 @@ async fn a_report_is_seen_before_it_is_called() {
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_call_gets_no_answer() {
     let (mut assistant, mut script) = assistant(None).await;
-    script.say(json!({"type": "host_tool_call", "id": "55", "toolCallId": "toolu_1", "toolName": "report", "arguments": {}})).await;
+    script.say(report_call("55", "toolu_1", json!({}))).await;
     script
         .say(json!({"type": "host_tool_cancel", "id": "57", "targetId": "55"}))
         .await;
@@ -340,7 +361,12 @@ async fn a_retry_goes_on_with_the_same_turn() {
             "role": "assistant", "content": [], "stopReason": "error", "errorMessage": why, "errorStatus": status,
         }})
     };
-    let retry = |delay: f64, why: &str| json!({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": delay, "errorMessage": why});
+    let retry = |delay: f64, why: &str| {
+        json!({
+            "type": "auto_retry_start", "attempt": 1, "maxAttempts": 3,
+            "delayMs": delay, "errorMessage": why,
+        })
+    };
     let failures = [
         // The machine gives up above ten seconds, so a fraction more must not get lost.
         (
@@ -396,34 +422,6 @@ async fn a_retry_goes_on_with_the_same_turn() {
     assert_eq!(script.hear().await["type"], "abort_retry");
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_failed_turn_says_why() {
-    let (mut assistant, mut script) = assistant(None).await;
-    script.say(json!({"type": "agent_start"})).await;
-    script.say(json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Payment required", "errorStatus": 402}})).await;
-    script.say(agent_end(true)).await;
-    assert_eq!(
-        hear_all(&mut assistant).await,
-        [Event::TurnStarted, ended("", Some(Problem::Usage))]
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_turn_that_reaches_the_cost_cap_fails_for_usage() {
-    for (level, error) in [("error", Some(Problem::Usage)), ("warning", None)] {
-        let (mut assistant, mut script) = assistant(None).await;
-        script.say(json!({"type": "agent_start"})).await;
-        script.say(json!({"type": "notice", "level": level, "message": "Cost cap", "source": "cost-gate"})).await;
-        // NeoPi ends such a turn as if somebody had stopped it.
-        script.say(json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "aborted"}})).await;
-        script.say(agent_end(true)).await;
-        assert_eq!(
-            hear_all(&mut assistant).await,
-            [Event::TurnStarted, ended("", error)]
-        );
-    }
-}
-
 /// The failure has no status, so only NeoPi's wish to repeat the request tells what it is. The
 /// turn ends before the prompt's result arrives, and both must say the same.
 #[tokio::test(start_paused = true)]
@@ -456,6 +454,47 @@ async fn a_lost_connection_is_not_a_crash() {
             ended("", Some(Problem::Network)),
         ];
         assert_eq!(hear_all(&mut assistant).await, expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_turn_says_why() {
+    let (mut assistant, mut script) = assistant(None).await;
+    script.say(json!({"type": "agent_start"})).await;
+    script
+        .say(json!({"type": "message_end", "message": {
+            "role": "assistant", "content": [], "stopReason": "error",
+            "errorMessage": "Payment required", "errorStatus": 402,
+        }}))
+        .await;
+    script.say(agent_end(true)).await;
+    assert_eq!(
+        hear_all(&mut assistant).await,
+        [Event::TurnStarted, ended("", Some(Problem::Usage))]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_reaches_the_cost_cap_fails_for_usage() {
+    for (level, error) in [("error", Some(Problem::Usage)), ("warning", None)] {
+        let (mut assistant, mut script) = assistant(None).await;
+        script.say(json!({"type": "agent_start"})).await;
+        script
+            .say(json!({
+                "type": "notice", "level": level, "message": "Cost cap", "source": "cost-gate",
+            }))
+            .await;
+        // NeoPi ends such a turn as if somebody had stopped it.
+        script
+            .say(json!({"type": "message_end", "message": {
+                "role": "assistant", "content": [], "stopReason": "aborted",
+            }}))
+            .await;
+        script.say(agent_end(true)).await;
+        assert_eq!(
+            hear_all(&mut assistant).await,
+            [Event::TurnStarted, ended("", error)]
+        );
     }
 }
 
