@@ -110,8 +110,7 @@ impl Module for Sketch {
                 return Err(format!("`{}` cannot be `on` itself", thing.id));
             }
         }
-        place(surface);
-        Ok(())
+        place(surface)
     }
 
     fn paint(&self, surface: &Surface) -> Scene {
@@ -125,23 +124,30 @@ impl Module for Sketch {
     }
 }
 
-/// Gives every shape its centre. Parts follow what they are on.
-fn place(surface: &mut Surface) {
+/// Gives every shape its centre. Parts follow what they are on, unless the same batch places them.
+fn place(surface: &mut Surface) -> Result<(), String> {
     // A path is where its data says, also when it was just drawn anew.
     for thing in surface.things.iter_mut().filter(|t| t.kind == "path") {
         thing.pos = extent(thing).1;
     }
-    // Each round settles at least one thing, or what is left waits for something that never gets a place.
+    let wish = |t: &Thing| t.props.get("at").and_then(Place::parse);
+    let placed: Vec<String> = surface.things.iter().filter(|t| at(t).is_some()).map(|t| t.id.clone()).collect();
     loop {
-        let ready = surface.things.iter().position(|t| {
-            let settled = |id: &str| surface.thing(id).is_none_or(|n| n.pos.is_some() && !n.props.contains_key("at"));
-            let place = t.props.get("at").and_then(Place::parse);
-            place.is_some_and(|p| p.neighbours().into_iter().all(|id| id != t.id && settled(id)))
-        });
-        let waiting = || surface.things.iter().position(|t| t.kind != "arrow" && t.pos.is_none() && at(t).is_none());
-        let Some(i) = ready.or_else(waiting).or_else(|| surface.things.iter().position(|t| at(t).is_some())) else {
-            break;
+        // Whether a thing is where it stays: nothing moves it any more, neither itself nor what it is part of.
+        let settled = |id: &str| {
+            let mut next = surface.thing(id);
+            while let Some(thing) = next {
+                if thing.pos.is_none() && thing.id == id || thing.pos.is_some() && at(thing).is_some() {
+                    return false;
+                }
+                next = surface.thing(thing.text("on")).filter(|_| !placed.contains(&thing.id));
+            }
+            true
         };
+        let ready = |t: &Thing| wish(t).is_some_and(|p| p.neighbours().into_iter().all(|id| id != t.id && settled(id)));
+        let waiting = |t: &Thing| t.kind != "arrow" && t.pos.is_none() && at(t).is_none();
+        let next = surface.things.iter().position(ready).or_else(|| surface.things.iter().position(waiting));
+        let Some(i) = next else { break };
         let place = surface.things[i].props.shift_remove("at").as_ref().and_then(Place::parse);
         let thing = &surface.things[i];
         let ([w, h], own) = extent(thing);
@@ -164,38 +170,60 @@ fn place(surface: &mut Surface) {
         });
         let id = thing.id.clone();
         if let Some(from) = thing.pos {
-            carry(surface, &id, [to[0] - from[0], to[1] - from[1]]);
+            carry(surface, &id, [to[0] - from[0], to[1] - from[1]], &placed)?;
         }
-        go(&mut surface.things[i], to);
+        go(&mut surface.things[i], to)?;
     }
+    if let Some(thing) = surface.things.iter().find(|t| at(t).is_some()) {
+        let arrow = |id: &&str| surface.thing(id).is_some_and(|t| t.kind == "arrow");
+        let place = wish(thing);
+        let neighbours = place.iter().flat_map(Place::neighbours);
+        return Err(match neighbours.into_iter().find(arrow) {
+            Some(id) => {
+                format!("`{}` cannot be placed by `{id}`, which is an arrow; place it by what it points to", thing.id)
+            }
+            None => format!("the place of `{}` depends on itself; give it a point, [x, y]", thing.id),
+        });
+    }
+    Ok(())
 }
 
 /// Moves one thing. For a path that means other coordinates, so the assistant always reads where it really is.
-fn go(thing: &mut Thing, to: [f32; 2]) {
+fn go(thing: &mut Thing, to: [f32; 2]) -> Result<(), String> {
+    let too_far = || format!("`{}` would be too far away; keep everything within 100000 of [0, 0]", thing.id);
+    if to.iter().any(|v| v.abs() > path::FARTHEST) {
+        return Err(too_far());
+    }
+    let mut to = to;
     if let ("path", Some(from)) = (thing.kind.as_str(), extent(thing).1)
         && from != to
-        && let Some(data) = path::moved(thing.text("d"), [to[0] - from[0], to[1] - from[1]])
     {
+        let data = path::moved(thing.text("d"), [to[0] - from[0], to[1] - from[1]]);
+        let data = data.filter(|data| path::parse(data).is_some()).ok_or_else(too_far)?;
         thing.props.insert("d".into(), data.into());
+        to = extent(thing).1.unwrap_or(to);
     }
     thing.pos = Some(to);
+    Ok(())
 }
 
 fn at(thing: &Thing) -> Option<&Value> {
     thing.props.get("at")
 }
 
-/// Moves everything that is part of a thing.
-fn carry(surface: &mut Surface, id: &str, by: [f32; 2]) {
-    let parts: Vec<String> = surface.things.iter().filter(|t| t.text("on") == id).map(|t| t.id.clone()).collect();
+/// Moves everything that is part of a thing, except for what has a place of its own.
+fn carry(surface: &mut Surface, id: &str, by: [f32; 2], placed: &[String]) -> Result<(), String> {
+    let parts = surface.things.iter().filter(|t| t.text("on") == id && !placed.contains(&t.id));
+    let parts: Vec<String> = parts.map(|t| t.id.clone()).collect();
     for part in parts {
         if let Some(thing) = surface.things.iter_mut().find(|t| t.id == part)
             && let Some([x, y]) = thing.pos
         {
-            go(thing, [x + by[0], y + by[1]]);
+            go(thing, [x + by[0], y + by[1]])?;
         }
-        carry(surface, &part, by);
+        carry(surface, &part, by, placed)?;
     }
+    Ok(())
 }
 
 /// The size of a shape, and the centre it has by itself.
@@ -569,6 +597,59 @@ mod tests {
         let node = node(&stage, "ab");
         let Shape::Curve { points, .. } = &node.shapes[0] else { panic!("no line") };
         assert!((points[0][0] + node.at[0] - 62.0).abs() < 0.1 && (points[3][0] + node.at[0] - 338.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn places_count_in_any_order() {
+        // The part is older than what it is on.
+        let stage = sketch(json!([
+            {"kind": "box", "id": "part", "at": [0, 10], "size": [10, 10]},
+            {"kind": "box", "id": "knob", "at": [0, 12], "size": [2, 2], "on": "part"},
+            {"kind": "box", "id": "other", "at": [5, 10], "size": [10, 10]},
+            {"kind": "box", "id": "whole", "at": [0, 0], "size": [100, 100]},
+            {"op": "set", "id": "part", "on": "whole"},
+            {"op": "set", "id": "other", "on": "whole"},
+        ]));
+        let mut edits = [
+            json!({"op": "set", "id": "whole", "at": [100, 0]}),
+            json!({"op": "set", "id": "part", "at": [100, 20]}),
+            json!({"kind": "text", "id": "label", "text": "x", "at": "below other"}),
+        ];
+        for _ in 0..2 {
+            let moved = stage.apply(&edits).unwrap().stage;
+            assert_eq!(
+                ["whole", "part", "knob", "other"].map(|id| pos(&moved, id)),
+                [[100.0, 0.0], [100.0, 20.0], [100.0, 22.0], [105.0, 10.0]]
+            );
+            assert_eq!(pos(&moved, "label")[0], 105.0);
+            edits.reverse();
+        }
+        // What is new does not carry anything yet, so it can go by its own parts.
+        let house = sketch(json!([
+            {"kind": "path", "id": "roof", "on": "house", "d": "M0 0 H100 L50 -50 Z"},
+            {"kind": "box", "id": "house", "size": [100, 100], "at": "below roof"},
+        ]));
+        assert_eq!([pos(&house, "roof"), pos(&house, "house")], [[50.0, -25.0], [50.0, 86.0]]);
+    }
+
+    #[test]
+    fn a_place_that_cannot_be_is_refused() {
+        let refused = |edits: Value| house().apply(edits.as_array().unwrap()).unwrap_err();
+        for edits in [
+            json!([{"op": "set", "id": "house", "at": "above house"}]),
+            json!([{"op": "set", "id": "house", "at": "above name"}, {"op": "set", "id": "name", "at": "above house"}]),
+            json!([{"op": "set", "id": "house", "at": "below roof"}]),
+        ] {
+            assert!(refused(edits).contains("depends on itself; give it a point"));
+        }
+        assert!(refused(json!([{"kind": "box", "at": "above a"}])).contains("by `a`, which is an arrow"));
+        // The roof would be cut off, or reach too far when the house takes it along.
+        for id in ["roof", "house"] {
+            assert!(
+                refused(json!([{"op": "set", "id": id, "at": [99900, 0]}])).contains("`roof` would be too far away")
+            );
+        }
+        assert!(refused(json!([{"op": "set", "id": "name", "at": [100001, 0]}])).contains("too far"));
     }
 
     #[test]
