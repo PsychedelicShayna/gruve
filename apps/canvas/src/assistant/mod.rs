@@ -130,6 +130,8 @@ impl Mood {
 struct Writing {
     block: String,
     call: String,
+    /// Not every model tells the tool before the arguments.
+    tool: Option<String>,
     /// When it was begun, from `Hub::begin`.
     begun: u64,
     draft: Draft,
@@ -140,6 +142,9 @@ struct Conversation<C> {
     connect: C,
     neopi: Option<NeoPi>,
     mood: Mood,
+    /// When the person last said something, from `Hub::begin`. A call of which the beginning was not seen counts as begun
+    /// then, so that it cannot turn the view away from what they turned to since.
+    asked: u64,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
     /// How many of these the person stopped. What still arrives from them no longer counts.
@@ -159,6 +164,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             connect,
             neopi: None,
             mood: Mood::Away,
+            asked: 0,
             open: 0,
             stopped: 0,
             missed: false,
@@ -230,6 +236,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         let message = format!("{}The person says: {text}", self.context(&view, &utterance.pointed));
         self.open += 1;
+        self.asked = self.hub.begin();
         self.feel(Mood::Thinking);
         if let Some(neopi) = &mut self.neopi {
             let sent = neopi.prompt(message).await;
@@ -312,7 +319,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.feel(Mood::Thinking);
             }
             Event::CallBegins { block, call, tool } => {
-                if tool == PAINT {
+                let tool = Some(tool).filter(|tool| !tool.is_empty());
+                if tool.as_deref().is_none_or(|tool| tool == PAINT) {
                     self.feel(Mood::Painting);
                     // What is left of an earlier message was never called.
                     let message = |block: &str| block.rsplit_once(':').map(|(message, _)| message.to_owned());
@@ -321,7 +329,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     if self.drafts.len() < before {
                         self.hub.draft(self.written());
                     }
-                    self.drafts.push(Writing { block, call, begun: self.hub.begin(), draft: Draft::default() });
+                    self.drafts.push(Writing { block, call, tool, begun: self.hub.begin(), draft: Draft::default() });
                 }
             }
             Event::CallGrows { block, delta } => {
@@ -331,10 +339,16 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
             }
             Event::Call { id, call, tool, arguments } => {
-                // Calls come in the order they were written, in case this one goes by another name now.
-                let i = self.drafts.iter().position(|writing| writing.call == call).unwrap_or(0);
-                let writing = (tool == PAINT && i < self.drafts.len()).then(|| self.drafts.remove(i));
-                let result = self.call(&tool, &arguments, writing.map(|writing| writing.begun));
+                let i = self.drafts.iter().position(|writing| writing.call == call);
+                let begun = i.map_or(self.asked, |i| self.drafts.remove(i).begun);
+                if i.is_none() && tool == PAINT {
+                    // It may go by another name now. Calls come in the order they were written, so then it is the first
+                    // of those that were surely going to paint, and its draft must not stay beside it.
+                    if let Some(i) = self.drafts.iter().position(|writing| writing.tool.is_some()) {
+                        self.drafts.remove(i);
+                    }
+                }
+                let result = self.call(&tool, &arguments, begun);
                 self.feel(Mood::Thinking);
                 if let Some(neopi) = &mut self.neopi {
                     let sent = neopi.answer(id, result).await;
@@ -371,16 +385,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
-    /// `begun` is when a paint call was begun, if it was seen being written.
-    fn call(&self, tool: &str, arguments: &Value, begun: Option<u64>) -> Result<String, String> {
+    /// `begun` is when the call was begun.
+    fn call(&self, tool: &str, arguments: &Value, begun: u64) -> Result<String, String> {
         match tool {
             PAINT => {
                 let edits = arguments["edits"].as_array().ok_or("`edits` must be a list of edits".to_owned());
                 let edits = edits.and_then(|edits| addressed(arguments["surface"].as_str(), edits).collect());
                 // What it showed so far is still in view.
                 let edits = edits.inspect_err(|_| self.hub.draft(self.written()))?;
-                let call = begun.unwrap_or_else(|| self.hub.begin());
-                self.hub.paint(&Written { call, edits }, self.written())
+                self.hub.paint(&Written { call: begun, edits }, self.written())
             }
             LOOK => match arguments["surface"].as_str() {
                 Some(id) => {
