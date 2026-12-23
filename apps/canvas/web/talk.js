@@ -37,10 +37,9 @@ export const talk = {
     requestAnimationFrame(wave);
   },
 
-  /** How much of the window's bottom the conversation takes. Short replies do not change it, so the picture keeps still,
-   * and a long one still leaves half of the window to the picture. */
+  /** How much of the window's bottom the conversation takes. Short replies do not change it, so the picture keeps still. */
   height() {
-    return Math.min(innerHeight / 2, Math.max(222, innerHeight - $('heard').getBoundingClientRect().top + 24));
+    return Math.max(222, innerHeight - $('heard').getBoundingClientRect().top + 24);
   },
 
   hear(message) {

@@ -89,7 +89,8 @@ function arrange() {
   const all = frames(shown.length, innerWidth, innerHeight);
   shown.forEach((id, i) => {
     const [, y, , h] = all[i];
-    views.get(id).place(all[i], y + h < innerHeight ? 44 : talk.height());
+    // At least half of a frame stays for the picture.
+    views.get(id).place(all[i], y + h < innerHeight ? 44 : Math.min(h / 2, talk.height()));
     const title = $('titles').children[i];
     title.style.transform = `translate(${all[i][0]}px, ${all[i][1]}px)`;
     title.classList.toggle('small', shown.length > 1);
