@@ -78,7 +78,11 @@ decision service. Neither mode runs a general cleanup filter.
 
 The recorder determines whether the audio overlaps. The judge can approve
 an alternative join for a repeated phrase with matching ends and one
-differently recognized word. For a contextual correction it can choose
+differently recognized word. A capital at the start of the next clip is
+allowed. The proposal keeps the spelling and capitalization of that clip.
+The candidate filter skips digits, common English cardinal numbers and
+words immediately following such amounts inside each excerpt.
+For a contextual correction it can choose
 a similar spelling already heard in the next segment. This needs both
 a likely change of meaning (at least 0.90) and a likely replacement
 (at least 0.95). The model returns probabilities, never free-form text.
