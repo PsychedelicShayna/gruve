@@ -342,6 +342,8 @@ impl<'a> Series<'a> {
             }
         }
 
+        // Any answer from the server means that it has dealt with the last press.
+        self.connection.get_input_focus()?.reply()?;
         Ok(shots)
     }
 }

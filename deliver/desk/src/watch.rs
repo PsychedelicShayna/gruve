@@ -62,6 +62,8 @@ pub(crate) fn find_devices(
 impl<'a> Watch<'a> {
     pub(crate) fn start(connection: &'a RustConnection, root: u32) -> Result<Self, ReplyError> {
         let test_devices = find_devices(connection, "Virtual core XTEST")?;
+        // The last series may have ended before all its reports were read.
+        while connection.poll_for_event()?.is_some() {}
         listen(
             connection,
             root,

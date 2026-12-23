@@ -138,10 +138,13 @@ pub(crate) fn plan(steps: &[Step], keyboard: &Keyboard) -> Result<Vec<TimedAct>,
         }
     }
 
-    plan.push(TimedAct {
-        after: wait,
-        act: Act::Nothing,
-    });
+    // Without a wait the series is over with its last act, whatever that act brings up.
+    if !wait.is_zero() {
+        plan.push(TimedAct {
+            after: wait,
+            act: Act::Nothing,
+        });
+    }
 
     if presses > MOST_PRESSES {
         return refused(format!("{presses} presses are more than {MOST_PRESSES}"));

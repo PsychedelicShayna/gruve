@@ -22,8 +22,7 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-const I3_CONFIG: &str =
-    "font pango:monospace 8\nfor_window [class=\"Floating\"] floating enable, border none\n";
+const I3_CONFIG: &str = "font pango:monospace 8\nfor_window [class=\"Floating\"] floating enable, border none\nbindsym F12 open\n";
 
 static NEXT_DISPLAY: AtomicU32 = AtomicU32::new(0);
 

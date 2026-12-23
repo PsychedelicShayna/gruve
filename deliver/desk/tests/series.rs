@@ -340,6 +340,30 @@ fn a_program_that_can_hold_keys_back_gets_none() {
 }
 
 #[test]
+fn a_window_that_the_last_press_opens_does_not_spoil_the_series() {
+    let display = PrivateDisplay::start();
+    let _window = display.open_window("Video", RED);
+    let mut desk = display.desk();
+
+    for _ in 0..20 {
+        let aim = desk.aim().unwrap();
+        run_in(
+            &mut desk,
+            &aim,
+            r#"[{"do":"picture"},{"do":"key","key":"F12"}]"#,
+        )
+        .unwrap();
+        wait_for("something else in front", || {
+            (desk.aim().map(|now| now.window) != Some(aim.window)).then_some(())
+        });
+        display.arrange(r#"[class="Video"] focus"#);
+        wait_for("the window again", || {
+            (desk.aim().map(|now| now.window) == Some(aim.window)).then_some(())
+        });
+    }
+}
+
+#[test]
 fn what_cannot_be_done_is_refused_before_the_first_press() {
     let display = PrivateDisplay::start();
     let window = display.open_window("Video", RED);
