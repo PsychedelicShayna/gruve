@@ -112,24 +112,26 @@ impl Turn {
     }
 
     /// The order that work and questions of this moment surely belong to: the turn began with it
-    /// alone, and knows no other. News it began with can be about an earlier order.
+    /// alone, and knows no other. News that it began with can be about an earlier order.
     pub(crate) fn find_certain_order(&self) -> Option<UttId> {
         let mut known = self
             .prompts
             .iter()
-            .filter(|prompted| prompted.accepted && (prompted.is_taken_in || !prompted.is_done))
+            .filter(|prompted| prompted.is_known())
             .filter(|prompted| prompted.order.is_some() || prompted.is_taken_in);
         match (known.next(), known.next()) {
-            (Some(only), None) if only.is_taken_in => only.order,
+            (Some(only), None) if only.is_taken_in && only.news.is_empty() => only.order,
             _ => None,
         }
     }
 
-    /// Whether the turn knows an order. One that is not accepted has not reached it.
+    /// Whether the turn may be about an order. One that is not accepted has not reached a turn
+    /// that began with something else.
     pub(crate) fn has_an_order(&self) -> bool {
+        let is_beginning_known = self.prompts.iter().any(|prompted| prompted.is_taken_in);
         self.prompts
             .iter()
-            .filter(|prompted| prompted.accepted && (prompted.is_taken_in || !prompted.is_done))
+            .filter(|prompted| prompted.is_known() || !is_beginning_known)
             .any(|prompted| prompted.order.is_some())
     }
 

@@ -44,6 +44,11 @@ impl Prompted {
         self.order.is_some() || !self.news.is_empty()
     }
 
+    /// Whether the running turn knows it, or at least may read it.
+    pub(crate) fn is_known(&self) -> bool {
+        self.is_taken_in || (self.accepted && !self.is_done)
+    }
+
     pub(crate) fn is_awaited(&self) -> bool {
         !self.is_given_up && !self.is_done
     }
