@@ -9,7 +9,8 @@ use crate::folders::{Folders, Order};
 use crate::log::Log;
 
 const FINISHED_FOR: SignedDuration = SignedDuration::from_hours(7 * 24);
-const SET_ASIDE_FOR: SignedDuration = SignedDuration::from_hours(24);
+const ONE_DAY: SignedDuration = SignedDuration::from_hours(24);
+const SET_ASIDE_FOR: SignedDuration = ONE_DAY;
 const FINISHED_BYTES: u64 = 500_000_000;
 
 /// How much was removed.
@@ -20,14 +21,18 @@ pub struct Tidied {
 }
 
 pub fn tidy(folders: &mut Folders, log: &Log, now: Timestamp) -> io::Result<Tidied> {
-    let old = find_removable(&folders.on_disk()?, now);
+    let old = find_removable(&folders.with_sizes()?, now);
     for utt in &old {
         folders.forget(*utt)?;
     }
 
     // The log must reach back as far as the oldest order that can still be sent.
-    let oldest_order = folders.on_disk()?.first().map(|(order, _)| order.began_at);
-    let first_needed = oldest_order.unwrap_or(now).min(now - FINISHED_FOR);
+    // One more day, because an order can begin right at midnight.
+    let oldest_order = folders
+        .with_sizes()?
+        .first()
+        .map(|(order, _)| order.began_at);
+    let first_needed = oldest_order.unwrap_or(now).min(now - FINISHED_FOR) - ONE_DAY;
     let log_days = log.remove_before(first_needed.to_zoned_datetime(TimeZone::system()).date())?;
 
     // Last, because the clean-up may have made room.
@@ -41,27 +46,30 @@ pub fn tidy(folders: &mut Folders, log: &Log, now: Timestamp) -> io::Result<Tidi
 
 /// `orders` are sorted, oldest first.
 fn find_removable(orders: &[(&Order, u64)], now: Timestamp) -> Vec<UttId> {
+    let age = |order: &Order| now.duration_since(order.changed_at);
+    // What is old goes anyway, so only the rest has to fit.
     let mut too_many_bytes = orders
         .iter()
-        .filter(|(order, _)| order.rest == Some(Rest::Done))
+        .filter(|(order, _)| order.rest == Some(Rest::Done) && age(order) <= FINISHED_FOR)
         .map(|(_, bytes)| bytes)
         .sum::<u64>()
         .saturating_sub(FINISHED_BYTES);
 
     let mut removable = Vec::new();
     for (order, bytes) in orders {
-        let age = now.duration_since(order.changed_at);
         let is_removable = match order.rest {
             // Still on its way, or waiting to be sent again.
             None | Some(Rest::Kept(_)) => false,
-            Some(Rest::Done) => age > FINISHED_FOR || too_many_bytes > 0,
-            Some(Rest::Parked | Rest::Dropped | Rest::Empty) => age > SET_ASIDE_FOR,
+            Some(Rest::Done) if age(order) > FINISHED_FOR => true,
+            Some(Rest::Done) => {
+                let is_too_much = too_many_bytes > 0;
+                too_many_bytes = too_many_bytes.saturating_sub(*bytes);
+                is_too_much
+            }
+            Some(Rest::Parked | Rest::Dropped | Rest::Empty) => age(order) > SET_ASIDE_FOR,
         };
         if is_removable {
             removable.push(order.utt);
-            if order.rest == Some(Rest::Done) {
-                too_many_bytes = too_many_bytes.saturating_sub(*bytes);
-            }
         }
     }
     removable

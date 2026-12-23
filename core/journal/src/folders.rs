@@ -347,10 +347,10 @@ impl Folders {
         self.open.get(&utt).map(|folder| &folder.order)
     }
 
-    /// The orders on disk, oldest first, with their size.
-    pub fn on_disk(&self) -> io::Result<Vec<(&Order, u64)>> {
+    /// Every utterance, oldest first, with its size.
+    pub fn with_sizes(&self) -> io::Result<Vec<(&Order, u64)>> {
         let mut orders = Vec::new();
-        for folder in self.open.values().filter(|folder| folder.on_disk) {
+        for folder in self.open.values() {
             orders.push((&folder.order, size_of(&folder.path)?));
         }
         orders.sort_by_key(|(order, _)| order.began_at);

@@ -252,6 +252,24 @@ fn a_segment_recognised_again_after_a_restart_still_has_its_order() {
 }
 
 #[test]
+fn cancelled_speech_that_was_never_kept_goes_after_a_day() {
+    let places = Places::new();
+    let mut journal = places.open();
+    let in_window = began(Began::Window(Window::Long));
+    journal.append(&numbered(1, in_window)).unwrap();
+    let dropped = Event::UttRest {
+        utt: UTT,
+        rest: Rest::Dropped,
+    };
+    journal.append(&numbered(2, dropped)).unwrap();
+
+    let after = |hours| jiff::Timestamp::now() + jiff::SignedDuration::from_hours(hours);
+    assert_eq!(journal.tidy(after(23)).unwrap().orders, 0);
+    assert_eq!(journal.tidy(after(25)).unwrap().orders, 1);
+    assert!(journal.order(UTT).is_none());
+}
+
+#[test]
 fn a_typed_order_keeps_its_words() {
     let places = Places::new();
     let mut journal = places.open();
