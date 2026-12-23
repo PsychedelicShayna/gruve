@@ -54,6 +54,10 @@ class PieceTests(unittest.TestCase):
         items = ['- a list item without any stop at its end', '- another item']
         self.assertEqual(xai_tts.pieces('\n'.join(items)), items)
         self.assertEqual(xai_tts.pieces('\n\n'.join(items)), items)
+        steps = ['Follow these steps to prepare the new machine:', '1. Install the packages that are listed in the manual.',
+                 '  2. Restart it']
+        self.assertEqual(xai_tts.pieces('\n'.join(steps[:2])), steps[:2])
+        self.assertEqual(xai_tts.pieces('\n'.join(steps[1:])), [steps[1], '2. Restart it'])
         # Without any sentence end, speech must still not wait for everything.
         self.assertGreater(len(xai_tts.pieces('words without a stop\n' * 100)), 2)
 

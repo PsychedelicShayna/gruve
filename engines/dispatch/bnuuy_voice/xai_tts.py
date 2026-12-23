@@ -37,10 +37,10 @@ PARALLEL = 2
 # PCM, mono, RATE, two bytes per sample.
 _FORMAT = struct.pack("<HHIIHH", 1, 1, RATE, RATE * 2, 2, 16)
 # After . ! ? or … and any closing quote or bracket, but not after a title or an initial;
-# or at a line break.
+# or at a line break. A list marker after the gap is matched too, so its own stop ends nothing.
 _SENTENCE_END = re.compile(
-    r"(?<=[.!?…])(?<!\b[A-Z]\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bProf\.)(?<!\bSt\.)(?<!\bvs\.)"
-    r"(?<!e\.g\.)(?<!i\.e\.)\s+|(?<=[.!?…][\"'”’)\]])\s+|(?P<line>(?<!\s)\s*\n\s*)")
+    r"(?:(?<=[.!?…])(?<!\b[A-Z]\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bProf\.)(?<!\bSt\.)(?<!\bvs\.)"
+    r"(?<!e\.g\.)(?<!i\.e\.)\s+|(?<=[.!?…][\"'”’)\]])\s+|(?P<line>(?<!\s)\s*\n\s*))(?P<item>(?:[-*•]|#+|\d+[.)])\s+)?")
 _BUILTINS = (
     "carina", "zagan", "helix", "orion", "luna", "iris", "altair", "zenith",
     "perseus", "helios", "lux", "kepler", "rigel", "cosmo", "celeste", "ursa",
@@ -183,12 +183,13 @@ def pieces(text: str) -> list[str]:
     spoken = [at for at, char in enumerate(text) if char.isalnum()]
     first, last = (spoken[0], spoken[-1]) if spoken else (len(text), 0)
     for gap in _SENTENCE_END.finditer(text):
-        following = text[gap.end()]
-        clear = (gap.group().count("\n") > 1 or following in "-*•#"
+        after = gap.end() if gap["item"] is None else gap.start("item")
+        lines, following = text.count("\n", gap.start(), after), text[after]
+        clear = (lines > 1 or lines and gap["item"]
                  or gap["line"] is None and not (following.islower() or following.isdigit()))
         if gap.start() - start >= (target if clear else max(target * 2, 300)) and first < gap.start() <= last:
             result.append(text[start:gap.start()])
-            start, target = gap.end(), min(max(target * 2, 300), 1200)
+            start, target = after, min(max(target * 2, 300), 1200)
             first = spoken[bisect_left(spoken, start)]
     if start < len(text):
         result.append(text[start:])
