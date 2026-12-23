@@ -29,6 +29,12 @@ class PathsTest(unittest.TestCase):
         with patch.dict(os.environ, {"HOME": "/me"}, clear=True):
             self.assertEqual(paths.listener_socket(), Path("/me/.local/share/eva-ears/eva-ears.sock"))
 
+    def test_programs_we_start_import_this_package_and_nothing_from_their_folder(self):
+        with patch.dict(os.environ, {"PYTHONPATH": os.pathsep.join(["/other", "", ".", "below", paths.PACKAGE])}):
+            self.assertEqual(paths.python_path(), os.pathsep.join([paths.PACKAGE, "/other"]))
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(paths.python_path(), paths.PACKAGE)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,10 +15,11 @@ LISTENER = "eva-ears"
 def python_path() -> str:
     """PYTHONPATH for programs we start that import this package too.
 
-    An empty entry would mean their current folder, so none is passed on.
+    Ours comes first, so that no other `gruve` is imported. An empty or relative entry would mean
+    a folder below wherever they are started, so none is passed on.
     """
-    others = [path for path in os.environ.get("PYTHONPATH", "").split(os.pathsep) if path and path != PACKAGE]
-    return os.pathsep.join([*others, PACKAGE])
+    others = [path for path in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(path) and path != PACKAGE]
+    return os.pathsep.join([PACKAGE, *others])
 
 
 def _home(variable: str, default: str) -> Path:
