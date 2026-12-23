@@ -65,6 +65,7 @@ function pass(ms) {
   }
 }
 function type(text, event = {}) {
+  words.tell('beforeinput');
   words.value += text;
   words.tell('input', { inputType: 'insertText', data: text, isComposing: false, ...event });
 }
@@ -217,10 +218,84 @@ test('no correction sends itself, and no fast typing', () => {
   pass(3000);
   expect(sent).toEqual(['yes no']);
   words.value = '';
+  words.tell('beforeinput');
   words.value = 'Pasted. ';
   words.tell('input', { inputType: 'insertFromPaste', data: null, isComposing: false });
   pass(3000);
   expect(sent).toEqual(['yes no', 'Pasted.']);
+});
+
+test('words that replace others are a correction, and short ones may be typed', () => {
+  type('Move red ');
+  // The last word is selected, and something is pasted over it.
+  Object.assign(words, { selectionStart: 5, selectionEnd: 9 });
+  words.tell('beforeinput');
+  Object.assign(words, { value: 'Move blue ', selectionStart: 10, selectionEnd: 10 });
+  words.tell('input', { inputType: 'insertFromPaste', data: 'blue ', isComposing: false });
+  pass(3000);
+  expect(sent).toEqual([]);
+  // Also in the middle.
+  words.tell('beforeinput');
+  words.value = 'Move the blue ';
+  words.tell('input', { inputType: 'insertFromPaste', data: 'the ', isComposing: false });
+  pass(3000);
+  expect(sent).toEqual([]);
+  for (const text of ['no ', 'I ', 'yes ']) {
+    words.value = '';
+    for (const letter of text) { type(letter); pass(10); }
+    pass(3000);
+  }
+  expect(sent).toEqual([]);
+  words.value = '';
+  for (const letter of 'stop ') { type(letter); pass(10); }
+  pass(3000);
+  expect(sent).toEqual(['stop']);
+});
+
+test('a spoken stop keeps lit what was heard, and no more', () => {
+  for (const first of ['heard', 'hush']) {
+    write('First one. Never said', { done: false });
+    tell('begins', { line: 'l', from: 0, to: 11 });
+    sound(2);
+    pass(700);
+    const heard = said.textContent;
+    expect(heard).toMatch(/^First/);
+    expect(heard).not.toContain('one');
+    if (first === 'hush') tell('hush');
+    talk.hear({ type: 'heard', text: 'stop', taken: false });
+    if (first === 'heard') tell('hush');
+    write('First one. Never said');
+    pass(3000);
+    expect([first, said.textContent, ahead.textContent]).toEqual([first, heard, 'First one. Never said'.slice(heard.length)]);
+    talk.hear({ type: 'heard', text: 'next', taken: true });
+  }
+});
+
+test('words that are going to be heard wait for a slow engine', () => {
+  for (const meanwhile of [() => {}, () => talk.hear({ type: 'heard', text: 'undo' })]) {
+    write('One.');
+    tell('comes');
+    pass(300);
+    meanwhile();
+    pass(20000);
+    expect(ahead.textContent).toBe('One.');
+    tell('begins', { line: 'l', from: 0, to: 4 });
+    sound(2);
+    pass(1000);
+    expect(said.textContent).toBe('One.');
+    tell('hush');
+    talk.hear({ type: 'heard', text: 'next', taken: true });
+  }
+});
+
+test('in a pause no sign of the next sentence lights up', () => {
+  write('你好。世界！', { done: false });
+  tell('begins', { line: 'l', from: 0, to: 3 });
+  sound(1);
+  tell('ends');
+  tell('silent');
+  pass(3000);
+  expect([said.textContent, ahead.textContent]).toEqual(['你好。', '世界！']);
 });
 
 test('the voice holds its breath while the server thinks about what was said', () => {
