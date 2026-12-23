@@ -25,6 +25,21 @@ fn write_waiting<S: Serializer>(waits_for: &Option<Report>, to: S) -> Result<S::
     waits_for.as_ref().map(render_report).serialize(to)
 }
 
+/// Something that happened before in the same conversation.
+pub enum Earlier {
+    Order(String),
+    Report(Report),
+}
+
+impl Earlier {
+    fn render(&self) -> String {
+        match self {
+            Earlier::Order(text) => format!("order: {text}"),
+            Earlier::Report(report) => format!("report: {}", render_report(report)),
+        }
+    }
+}
+
 /// Passes on the newest entries. The oldest of them is cut where the room ends.
 fn write_earlier<S: Serializer>(earlier: &[Earlier], to: S) -> Result<S::Ok, S::Error> {
     let mut room = MOST_EARLIER_CHARACTERS;
@@ -52,21 +67,6 @@ fn write_beginning<S: Serializer>(began: &Began, to: S) -> Result<S::Ok, S::Erro
         Began::Typed => "typed",
         Began::Released => "released",
     })
-}
-
-/// Something that happened before in the same conversation.
-pub enum Earlier {
-    Order(String),
-    Report(Report),
-}
-
-impl Earlier {
-    fn render(&self) -> String {
-        match self {
-            Earlier::Order(text) => format!("order: {text}"),
-            Earlier::Report(report) => format!("report: {}", render_report(report)),
-        }
-    }
 }
 
 /// What was said, and when.
