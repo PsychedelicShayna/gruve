@@ -34,7 +34,7 @@ enum Command {
     Learn,
     /// Play a cue for each stage of a dictation, until stopped
     Follow {
-        /// Control socket of the dictation service [default: the one of the running service]
+        /// Control socket of the dictation service [default: $XDG_RUNTIME_DIR/bnuuy-stt/control.sock]
         #[arg(long)]
         socket: Option<PathBuf>,
     },

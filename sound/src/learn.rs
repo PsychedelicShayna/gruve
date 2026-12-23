@@ -1,14 +1,17 @@
 //! Teaches the cues: first each one with its meaning, then a quiz that needs one key per answer.
 
 use std::hash::{BuildHasher, RandomState};
-use std::io::{Read, stdin};
+use std::io::{IsTerminal, Read, stdin};
+use std::thread;
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Result, ensure};
 use gruve_sound::{Cue, Pack, State, meaning};
 use rustix::termios::{self, LocalModes, OptionalActions, Termios};
 
 use crate::player::Player;
 
+const PAUSE_AFTER_CUE: Duration = Duration::from_millis(700);
 const QUESTIONS: usize = 12;
 const CHOICES: usize = 4;
 const CONTROL_C: u8 = 3;
@@ -35,7 +38,7 @@ struct Keys {
 
 impl Keys {
     fn open() -> Result<Keys> {
-        let before = termios::tcgetattr(stdin()).context("learn needs a terminal")?;
+        let before = termios::tcgetattr(stdin())?;
         let mut single_keys = before.clone();
         // Without ISIG, Ctrl-C arrives as a key and cannot leave the terminal changed.
         single_keys.local_modes -= LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG;
@@ -68,7 +71,7 @@ fn introduce_cues(player: &Player) -> Result<()> {
         }
         println!("  {}", meaning(cue));
         player.play(cue)?;
-        std::thread::sleep(std::time::Duration::from_millis(700));
+        thread::sleep(PAUSE_AFTER_CUE);
     }
     Ok(())
 }
@@ -121,6 +124,7 @@ fn run_quiz(player: &Player) -> Result<()> {
 }
 
 pub fn learn(pack: &Pack) -> Result<()> {
+    ensure!(stdin().is_terminal(), "learn needs a terminal");
     let player = Player::open(pack)?;
     introduce_cues(&player)?;
     run_quiz(&player)
