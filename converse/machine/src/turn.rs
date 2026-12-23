@@ -203,6 +203,7 @@ impl Machine {
             if let Some(utterance) = self.utterances.find_open(utt) {
                 utterance.has_worked = false;
             }
+            self.take_jobs_from(utt);
         }
         if self.turn.began_with_current_order()
             && let Some(order) = &mut self.turn.order

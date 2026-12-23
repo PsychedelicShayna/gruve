@@ -13,7 +13,8 @@ const BEGINNING: usize = 200;
 struct Job {
     /// The event that gave it.
     seq: u64,
-    order: UttId,
+    /// The order it belongs to, if that is certain.
+    order: Option<UttId>,
 }
 
 #[derive(Debug)]
@@ -40,10 +41,10 @@ impl Worker {
 
     /// The order it works for. It is not known while jobs for several orders overlap.
     pub(crate) fn find_order(&self) -> Option<UttId> {
-        let order = self.jobs.first()?.order;
+        let order = self.jobs.first()?.order?;
         self.jobs
             .iter()
-            .all(|job| job.order == order)
+            .all(|job| job.order == Some(order))
             .then_some(order)
     }
 }
@@ -124,7 +125,10 @@ impl Machine {
             let Some(known) = self.find_worker(id) else {
                 return Err(format!("There is no worker {}.", worker_name(id)));
             };
-            known.jobs.push(Job { seq, order });
+            known.jobs.push(Job {
+                seq,
+                order: Some(order),
+            });
             self.act(Effect::TellWorker {
                 worker: id,
                 task,
@@ -144,7 +148,10 @@ impl Machine {
             id,
             kind,
             line: String::new(),
-            jobs: vec![Job { seq, order }],
+            jobs: vec![Job {
+                seq,
+                order: Some(order),
+            }],
             finished_ms: 0,
             is_from_before: false,
             aloud: None,
@@ -223,6 +230,15 @@ impl Machine {
             true,
         );
         true
+    }
+
+    /// The order only waited when this work was handed out, so it was another one's.
+    pub(crate) fn take_jobs_from(&mut self, order: UttId) {
+        for job in self.workers.iter_mut().flat_map(|worker| &mut worker.jobs) {
+            if job.order == Some(order) {
+                job.order = None;
+            }
+        }
     }
 
     /// From now on nobody can say that the order did nothing.
