@@ -15,10 +15,10 @@ install -Dm755 target/release/gruve-listen ~/.local/bin/gruve-listen
 
 ## Settings
 
-The settings, models and socket are in `~/.local/share/eva-ears`, or in `$EVA_EARS_HOME`. The name is from before GRUVE and is temporary.
+The settings, models and socket are in `~/.local/share/gruve/listener`, or in `$GRUVE_LISTENER_HOME`.
 
-- `eva-ears.toml`: the settings. `gruve-listen config` writes the default ones there, and `gruve-listen config --output -` prints them.
-- `models/`: the models. `EVA_MODELS_DIR` or `--models-dir` names another place.
+- `listener.toml`: the settings. `gruve-listen config` writes the default ones there, and `gruve-listen config --output -` prints them.
+- `models/`: the models. `GRUVE_LISTENER_MODELS` or `--models-dir` names another place.
 
 The microphone is read with ALSA's `arecord`. `arecord -L` lists the devices; put the name of yours under `[capture]` as `device`.
 
@@ -41,7 +41,7 @@ SIGUSR1 mutes and unmutes it. Muting in the middle of a phrase discards that who
 
 ```sh
 cargo test --locked
-EVA_MODELS_DIR=~/.local/share/eva-ears/models ./verify.sh target/release/gruve-listen
+GRUVE_LISTENER_MODELS=~/.local/share/gruve/listener/models ./verify.sh target/release/gruve-listen
 ```
 
 `verify.sh` runs real clips through the program and needs the models. Most clips are generated with `espeak-ng`; [fixtures/README.md](fixtures/README.md) lists them and says how to add your own recordings.

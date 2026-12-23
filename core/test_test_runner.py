@@ -42,17 +42,17 @@ class SafeguardTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'microphone'):
             refuse_in_test('/bin/false', source='mic')
         with self.assertRaisesRegex(RuntimeError, 'may not use'):
-            installed('gruve-listen', 'eva-ears', OWN)
+            installed('gruve-listen', 'gruve-listen', OWN)
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / 'link').symlink_to(OWN / 'eva-ears')
+            (Path(folder) / 'link').symlink_to(OWN / 'gruve-listen')
             with self.assertRaisesRegex(RuntimeError, 'may not use'):
                 refuse_in_test(Path(folder) / 'link')
         refuse_in_test('/bin/false', source='stdin')
 
     def test_the_listener_starts_nothing_with_a_forgotten_setting(self):
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, EVA_EARS_HOME=folder), \
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, GRUVE_LISTENER_HOME=folder), \
                 patch('subprocess.Popen') as popen:
-            for daemon in {'binary': '/bin/false'}, {'source': 'stdin', 'binary': str(OWN / 'eva-ears')}:
+            for daemon in {'binary': '/bin/false'}, {'source': 'stdin', 'binary': str(OWN / 'gruve-listen')}:
                 with self.subTest(daemon), self.assertRaisesRegex(RuntimeError, 'a test may not'):
                     session.start({'daemon': daemon})
             popen.assert_not_called()

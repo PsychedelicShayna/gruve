@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ...core.paths import listener_home as data_dir
+from ...core.paths import listen_settings, listener_home as data_dir
 
 
 BUILT_IN = Path(__file__).with_name("routes")
@@ -56,7 +56,7 @@ def active_preset_path() -> Path:
 
 
 def settings_path() -> Path:
-    return data_dir() / "i3eva.toml"
+    return listen_settings()
 
 
 def expand(value: str) -> str:

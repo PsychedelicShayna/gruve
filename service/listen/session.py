@@ -22,7 +22,7 @@ from typing import Any, Iterator
 
 from . import routes as route_lib
 from ...core.files import save
-from ...core.paths import listener_options, listener_socket, python_path
+from ...core.paths import OLD_LISTENER, listener_options, listener_socket, python_path
 from ...core.process import detach, installed, processor_time, refuse_in_test
 from ...hear.stuck import Watch
 
@@ -116,7 +116,7 @@ def write_pid(path: Path, pid: int) -> None:
 
 
 def state_path(config: dict[str, Any]) -> Path:
-    return Path(table(config, "daemon").get("state_file") or route_lib.data_dir() / "i3eva-state.toml")
+    return Path(table(config, "daemon").get("state_file") or route_lib.data_dir() / "listen-state.toml")
 
 
 def read_state(config: dict[str, Any]) -> dict[str, Any]:
@@ -284,7 +284,7 @@ def finish_route(path: Path, limit: float) -> bool:
 def daemon_paths(config: dict[str, Any]) -> tuple[Path, Path]:
     daemon = table(config, "daemon")
     return (
-        Path(str(daemon.get("pid_file") or route_lib.data_dir() / "eva-ears.pid")),
+        Path(str(daemon.get("pid_file") or route_lib.data_dir() / "listener.pid")),
         Path(str(daemon.get("route_pid_file") or route_lib.data_dir() / "route.pid")),
     )
 
@@ -320,12 +320,12 @@ def start_now(config: dict[str, Any]) -> int:
     route_lib.ensure_active_route()
     route, preset = route_lib.read_active_route()
     daemon = table(config, "daemon")
-    binary = str(daemon.get("binary") or installed("gruve-listen", "eva-ears"))
+    binary = str(daemon.get("binary") or installed("gruve-listen", OLD_LISTENER))
     source = str(daemon.get("source") or "mic")
     refuse_in_test(binary, route_lib.data_dir(), source=source)
     socket_path = Path(str(daemon.get("socket") or listener_socket()))
     route_log = Path(str(daemon.get("route_log_file") or route_lib.data_dir() / "route.log"))
-    daemon_log = Path(str(daemon.get("log_file") or route_lib.data_dir() / "i3eva.log"))
+    daemon_log = Path(str(daemon.get("log_file") or route_lib.data_dir() / "listen.log"))
     route_log.parent.mkdir(parents=True, exist_ok=True)
     daemon_log.parent.mkdir(parents=True, exist_ok=True)
 
@@ -334,7 +334,7 @@ def start_now(config: dict[str, Any]) -> int:
 
     route_cmd = route_lib.route_command(route, preset, socket_path)
     env = dict(os.environ)
-    env["EVA_EARS_HOME"] = str(route_lib.data_dir())
+    env["GRUVE_LISTENER_HOME"] = str(route_lib.data_dir())
     env["PYTHONPATH"] = python_path()  # Our own routes are modules of this package.
     with route_log.open("a", encoding="utf-8") as log:
         route_proc = subprocess.Popen(

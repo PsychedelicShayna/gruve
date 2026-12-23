@@ -1,13 +1,13 @@
 [daemon]
 # binary = "/path/to/gruve-listen"  # otherwise the installed one
-config = "{data}/eva-ears.toml"
+# config = "{data}/listener.toml"  # otherwise that file if it exists
 source = "mic"
-socket = "{data}/eva-ears.sock"
+socket = "{data}/listener.sock"
 format = "jsonl"
-pid_file = "{data}/eva-ears.pid"
+pid_file = "{data}/listener.pid"
 route_pid_file = "{data}/route.pid"
-state_file = "{data}/i3eva-state.toml"
-log_file = "{data}/i3eva.log"
+state_file = "{data}/listen-state.toml"
+log_file = "{data}/listen.log"
 route_log_file = "{data}/route.log"
 startup_timeout = 8.0
 

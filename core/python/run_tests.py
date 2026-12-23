@@ -63,7 +63,7 @@ def run(job):
 
 
 def run_in(home, tests):
-    private = 'XDG_', 'EVA_', 'BNUUY_', 'GRUVE_', 'PULSE_', 'PIPEWIRE_'
+    private = 'XDG_', 'BNUUY_', 'GRUVE_', 'PULSE_', 'PIPEWIRE_'
     screen = 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'SWAYSOCK', 'I3SOCK', 'DBUS_SESSION_BUS_ADDRESS'
     env = {key: value for key, value in os.environ.items() if not key.startswith(private) and key not in screen}
     folders = {f'XDG_{name}_HOME': f'{home}/{name.lower()}' for name in ('CONFIG', 'DATA', 'STATE', 'CACHE')}

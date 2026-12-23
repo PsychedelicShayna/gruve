@@ -18,7 +18,7 @@ class RouteTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
-        environment = patch.dict(os.environ, EVA_EARS_HOME=directory.name)
+        environment = patch.dict(os.environ, GRUVE_LISTENER_HOME=directory.name)
         environment.start()
         self.addCleanup(environment.stop)
 

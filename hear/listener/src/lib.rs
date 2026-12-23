@@ -69,7 +69,7 @@ fn run_daemon(args: cli::RunArgs) -> Result<()> {
     let mut pipeline = pipeline::Pipeline::new(config, models_dir.clone(), sink)
         .with_context(|| {
             format!(
-                "initializing VAD/AED/ASR models from {}\n\nwhat to do:\n  verify model files exist under vad/ and parakeet/\n  set EVA_MODELS_DIR=/path/to/models, or use --models-dir /path/to/models\n  regenerate config with: gruve-listen config --force",
+                "initializing VAD/AED/ASR models from {}\n\nwhat to do:\n  verify model files exist under vad/ and parakeet/\n  set GRUVE_LISTENER_MODELS=/path/to/models, or use --models-dir /path/to/models\n  regenerate config with: gruve-listen config --force",
                 models_dir.display()
             )
         })?;

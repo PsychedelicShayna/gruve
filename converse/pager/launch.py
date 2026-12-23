@@ -22,7 +22,7 @@ def start_fallback(spec: str, socket_path: Path) -> subprocess.Popen[str] | None
     choice = route_lib.find_choice(spec, route_lib.route_choices())
     cmd = route_lib.route_command(choice.route, choice.preset, socket_path)
     env = dict(os.environ)
-    env["EVA_EARS_HOME"] = str(route_lib.data_dir())
+    env["GRUVE_LISTENER_HOME"] = str(route_lib.data_dir())
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,

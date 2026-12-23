@@ -109,10 +109,15 @@ fn unit_text(args: &SystemdInstallArgs) -> Result<String> {
         .join(" ");
 
     // The service does not get these from the shell, and would look in another folder without them.
-    let environment = ["EVA_EARS_HOME", "XDG_DATA_HOME"]
+    let environment = ["GRUVE_LISTENER_HOME", "XDG_DATA_HOME"]
         .iter()
         .filter_map(|name| Some((name, env::var(name).ok().filter(|value| !value.is_empty())?)))
-        .map(|(name, value)| format!("Environment={}\n", systemd_quote(&format!("{name}={value}"))))
+        .map(|(name, value)| {
+            format!(
+                "Environment={}\n",
+                systemd_quote(&format!("{name}={value}"))
+            )
+        })
         .collect::<String>();
 
     Ok(format!(
@@ -120,9 +125,6 @@ fn unit_text(args: &SystemdInstallArgs) -> Result<String> {
 [Unit]
 Description=gruve-listen local speech transcription daemon
 After=graphical-session.target sound.target
-# Temporary: the same service under its name from before GRUVE. Both would use the same microphone and files.
-Conflicts=eva-ears.service
-After=eva-ears.service
 
 [Service]
 Type=simple
@@ -142,8 +144,8 @@ WantedBy=default.target
 
 /// The service starts in another folder than this command.
 fn absolute(path: &Path) -> Result<String> {
-    let path = std::path::absolute(path)
-        .with_context(|| format!("resolving {}", path.display()))?;
+    let path =
+        std::path::absolute(path).with_context(|| format!("resolving {}", path.display()))?;
     Ok(path.display().to_string())
 }
 

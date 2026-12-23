@@ -201,7 +201,7 @@ class SecondStopTests(unittest.TestCase):
     def test_ends_everything_at_once_but_not_on_a_bouncing_or_held_key(self):
         said = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(said), redirect_stderr(said), \
-                patch.object(session, 'PRESS_GAP', 1.5), patch.dict(os.environ, EVA_EARS_HOME=directory):
+                patch.object(session, 'PRESS_GAP', 1.5), patch.dict(os.environ, GRUVE_LISTENER_HOME=directory):
             base = Path(directory)
             started = []
             for script, *arguments in (LISTENER, 'endless', directory), (ROUTE, directory, '60'):
@@ -267,12 +267,12 @@ def alive(pid):
 class SessionTests(unittest.TestCase):
     def test_the_chosen_route_gets_what_is_said(self):
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), \
-                patch.dict(os.environ, EVA_EARS_HOME=directory):
+                patch.dict(os.environ, GRUVE_LISTENER_HOME=directory):
             base = Path(directory)
             talker = base / 'talker'
             talker.write_text(TALKER)
             talker.chmod(0o755)
-            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{talker}"\nsource = "stdin"\n')
+            (base / 'listen.toml').write_text(f'[daemon]\nbinary = "{talker}"\nsource = "stdin"\n')
             routes.set_active_route(next(r for r in routes.discover_routes() if r.route_id == 'dictation'), 'print')
             started, popen = [], subprocess.Popen
 
@@ -295,12 +295,12 @@ class SessionTests(unittest.TestCase):
     def test_other_commands_see_a_listener_that_is_still_being_started(self):
         said = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(said), \
-                patch.dict(os.environ, EVA_EARS_HOME=directory), patch.object(session, 'START_CHECK', 1.5):
+                patch.dict(os.environ, GRUVE_LISTENER_HOME=directory), patch.object(session, 'START_CHECK', 1.5):
             base = Path(directory)
             talker = base / 'talker'
             talker.write_text(TALKER)
             talker.chmod(0o755)
-            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{talker}"\nsource = "stdin"\n')
+            (base / 'listen.toml').write_text(f'[daemon]\nbinary = "{talker}"\nsource = "stdin"\n')
             routes.set_active_route(next(r for r in routes.discover_routes() if r.route_id == 'dictation'), 'print')
             started, popen = [], subprocess.Popen
 
@@ -326,23 +326,23 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(len(started), 2)
             self.assertIn('stopped the listener', said.getvalue())
             self.assertEqual([process.wait(5) is not None for process in started], [True, True])
-            self.assertFalse((base / 'eva-ears.pid').exists() or (base / 'route.pid').exists())
+            self.assertFalse((base / 'listener.pid').exists() or (base / 'route.pid').exists())
 
     def test_a_stop_finds_what_an_interrupted_start_has_started(self):
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), \
-                patch.dict(os.environ, EVA_EARS_HOME=directory):
+                patch.dict(os.environ, GRUVE_LISTENER_HOME=directory):
             base = Path(directory)
             talker = base / 'talker'
             talker.write_text(TALKER)
             talker.chmod(0o755)
-            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{talker}"\nsource = "stdin"\n')
+            (base / 'listen.toml').write_text(f'[daemon]\nbinary = "{talker}"\nsource = "stdin"\n')
             routes.set_active_route(next(r for r in routes.discover_routes() if r.route_id == 'dictation'), 'print')
             with subprocess.Popen([sys.executable, '-m', 'gruve.service.listen', '--start'], stdout=subprocess.DEVNULL) as start:
-                while not (base / 'eva-ears.pid').exists() and start.poll() is None:
+                while not (base / 'listener.pid').exists() and start.poll() is None:
                     time.sleep(.005)
                 start.terminate()
             self.assertEqual(start.returncode, -15)
-            pids = [int((base / name).read_text()) for name in ('eva-ears.pid', 'route.pid')]
+            pids = [int((base / name).read_text()) for name in ('listener.pid', 'route.pid')]
             self.assertTrue(all(map(alive, pids)))
             session.main(['--stop'])
             self.assertFalse(any(map(alive, pids)))
@@ -350,7 +350,7 @@ class SessionTests(unittest.TestCase):
     def test_a_start_leaves_a_route_alone_that_is_still_finishing(self):
         said = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(said), \
-                patch.dict(os.environ, EVA_EARS_HOME=directory), \
+                patch.dict(os.environ, GRUVE_LISTENER_HOME=directory), \
                 patch.object(routes, 'route_command', side_effect=AssertionError('it starts a new one')), \
                 subprocess.Popen(['sleep', '60'], start_new_session=True) as route:
             self.addCleanup(route.kill)
@@ -372,10 +372,10 @@ class SessionTests(unittest.TestCase):
                 self.leaves_no_route_behind(binary, error)
 
     def leaves_no_route_behind(self, binary, error):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, EVA_EARS_HOME=directory):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, GRUVE_LISTENER_HOME=directory):
             base = Path(directory)
             (base / 'false').symlink_to(shutil.which('false'))
-            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{base / binary}"\nsource = "stdin"\n')
+            (base / 'listen.toml').write_text(f'[daemon]\nbinary = "{base / binary}"\nsource = "stdin"\n')
             routes.set_active_route(next(r for r in routes.discover_routes() if r.route_id == 'dictation'), 'print')
             started, popen = [], subprocess.Popen
 
@@ -387,7 +387,7 @@ class SessionTests(unittest.TestCase):
                 session.main(['--start'])
             self.assertTrue(started)
             self.assertTrue(all(process.returncode is not None for process in started))
-            self.assertFalse((base / 'eva-ears.pid').exists())
+            self.assertFalse((base / 'listener.pid').exists())
 
     def test_ending_a_route_ends_what_it_has_started(self):
         for helper in ('sleep 60', 'trap "" TERM; echo ready; while :; do sleep .1; done'):  # The second ignores the request.

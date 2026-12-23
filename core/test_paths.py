@@ -25,13 +25,28 @@ class PathsTest(unittest.TestCase):
             self.assertEqual(paths.runtime_folder("part"), Path(f"/tmp/part-{os.getuid()}/part"))
 
     def test_the_listener_can_have_a_folder_of_its_own(self):
-        with patch.dict(os.environ, {"HOME": "/me", "EVA_EARS_HOME": "~/ears"}, clear=True):
-            self.assertEqual(paths.listener_settings(), Path("/me/ears/eva-ears.toml"))
+        with patch.dict(os.environ, {"HOME": "/me", "GRUVE_LISTENER_HOME": "~/ears"}, clear=True):
+            self.assertEqual(paths.listener_settings(), Path("/me/ears/listener.toml"))
         with patch.dict(os.environ, {"HOME": "/me"}, clear=True):
-            self.assertEqual(paths.listener_socket(), Path("/me/.local/share/eva-ears/eva-ears.sock"))
+            self.assertEqual(paths.listener_socket(), Path("/me/.local/share/gruve/listener/listener.sock"))
+
+    def test_an_older_listener_folder_is_used_while_there_is_no_new_one(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home}, clear=True):
+            old, new = (Path(home, ".local/share", name) for name in (paths.OLD_LISTENER, paths.LISTENER))
+            self.assertEqual((paths.listener_home(), paths.listener_environment()), (new, []))
+            old.mkdir(parents=True)
+            self.assertEqual((paths.listener_home(), paths.listener_environment()), (old, ["env", f"GRUVE_LISTENER_HOME={old}"]))
+            self.assertEqual(paths.listener_settings(), old / "listener.toml")
+            (old / f"{paths.OLD_LISTENER}.toml").touch()
+            (old / paths.OLD_LISTEN_SETTINGS).touch()
+            self.assertEqual(paths.listener_options(), ["--config", str(old / f"{paths.OLD_LISTENER}.toml")])
+            self.assertEqual(paths.listen_settings(), old / paths.OLD_LISTEN_SETTINGS)
+            new.mkdir(parents=True)
+            self.assertEqual((paths.listener_home(), paths.listener_environment()), (new, []))
+            self.assertEqual(paths.listener_options(), [])
 
     def test_the_listener_uses_its_own_settings_until_there_is_a_file(self):
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, EVA_EARS_HOME=folder):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, GRUVE_LISTENER_HOME=folder):
             other = Path(folder, "other.toml")
             self.assertEqual(paths.listener_options(), [])
             self.assertEqual(paths.listener_options(other), ["--config", str(other)])  # So that a typing mistake is noticed.

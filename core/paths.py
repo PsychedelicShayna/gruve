@@ -1,7 +1,7 @@
 """Where files live on disk.
 
-The folder names are from before GRUVE. They stay for now, because an installed GRUVE finds its
-settings, sign-ins and sockets under them, and so do the status bar and the local voices.
+The first two folder names are from before GRUVE. They stay for now, because an installed GRUVE finds
+its settings, sign-ins and sockets under them, and so do the status bar and the local voices.
 """
 import os
 from pathlib import Path
@@ -9,7 +9,10 @@ from pathlib import Path
 PACKAGE = str(Path(__file__).resolve().parent / "python")
 DICTATION = "bnuuy-stt"
 SPEECH = "bnuuy-voice"
-LISTENER = "eva-ears"
+LISTENER = "gruve/listener"
+# Temporary: what an installation from before GRUVE has on disk. Used only while the folder above does not exist.
+OLD_LISTENER = "eva-ears"  # The folder, the program, and its settings with .toml.
+OLD_LISTEN_SETTINGS = "i3eva.toml"
 
 
 def python_path() -> str:
@@ -56,13 +59,31 @@ def runtime_folder(name: str) -> Path:
 
 def listener_home() -> Path:
     """The listener's settings, models, routes and sockets."""
-    if value := os.environ.get("EVA_EARS_HOME"):
+    if value := os.environ.get("GRUVE_LISTENER_HOME"):
         return Path(value).expanduser()
-    return data_home().expanduser() / LISTENER
+    folder, old = (data_home().expanduser() / name for name in (LISTENER, OLD_LISTENER))
+    return old if old.is_dir() and not folder.is_dir() else folder
+
+
+def listener_environment() -> list[str]:
+    """To put before the listener's command: it knows only the new folder."""
+    home = listener_home()
+    return [] if home == data_home().expanduser() / LISTENER else ["env", f"GRUVE_LISTENER_HOME={home}"]
+
+
+def _settings(name: str, old_name: str) -> Path:
+    path, old = listener_home() / name, listener_home() / old_name
+    return old if old.is_file() and not path.is_file() else path
 
 
 def listener_settings() -> Path:
-    return listener_home() / "eva-ears.toml"
+    """What the listener itself reads."""
+    return _settings("listener.toml", f"{OLD_LISTENER}.toml")
+
+
+def listen_settings() -> Path:
+    """How `gruve listen` starts it."""
+    return _settings("listen.toml", OLD_LISTEN_SETTINGS)
 
 
 def listener_options(settings: Path | None = None) -> list[str]:
@@ -72,4 +93,4 @@ def listener_options(settings: Path | None = None) -> list[str]:
 
 
 def listener_socket() -> Path:
-    return listener_home() / "eva-ears.sock"
+    return listener_home() / "listener.sock"

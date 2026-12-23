@@ -76,7 +76,7 @@ impl AedTrait for FireRedAed {
         for value in &mut avg {
             *value /= classes as f32;
         }
-        if std::env::var_os("EVA_DEBUG_AED").is_some() {
+        if std::env::var_os("GRUVE_LISTENER_DEBUG").is_some() {
             eprintln!(
                 "gruve-listen: AED speech={:.4} music={:.4} noise={:.4}",
                 avg[0], avg[1], avg[2]

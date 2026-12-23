@@ -30,8 +30,8 @@ Examples:
   gruve-listen systemd install --enable --start
 
 Failure hints:
-  microphone fails: run `arecord -L`, then set [capture].device in ~/.local/share/eva-ears/eva-ears.toml
-  model files fail: check ~/.local/share/eva-ears/models, or set EVA_MODELS_DIR
+  microphone fails: run `arecord -L`, then set [capture].device in ~/.local/share/gruve/listener/listener.toml
+  model files fail: check ~/.local/share/gruve/listener/models, or set GRUVE_LISTENER_MODELS
   unix socket fails: start the receiver first, for example with `gruve listen --start`; `gruve listen route --list` shows the routes";
 
 #[derive(Debug, Parser)]
@@ -73,7 +73,7 @@ pub enum CliCommand {
         shell: Shell,
     },
 
-    /// Print or write a complete default eva-ears.toml.
+    /// Print or write a complete default listener.toml.
     Config(ConfigArgs),
 
     /// Install or control the systemd user unit.
@@ -97,11 +97,11 @@ pub struct RunArgs {
     #[arg(long, value_enum)]
     pub format: Option<OutputFormatArg>,
 
-    /// TOML config file. Default: ~/.local/share/eva-ears/eva-ears.toml when it exists.
+    /// TOML config file. Default: ~/.local/share/gruve/listener/listener.toml when it exists.
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
-    /// Override model directory. Also honored via EVA_MODELS_DIR.
+    /// Override model directory. Also honored via GRUVE_LISTENER_MODELS.
     #[arg(long, value_name = "PATH")]
     pub models_dir: Option<PathBuf>,
 
@@ -112,7 +112,7 @@ pub struct RunArgs {
 
 #[derive(Debug, Clone, ClapArgs)]
 pub struct ConfigArgs {
-    /// Write config to this path. Use - for stdout. Default: ~/.local/share/eva-ears/eva-ears.toml.
+    /// Write config to this path. Use - for stdout. Default: ~/.local/share/gruve/listener/listener.toml.
     #[arg(short, long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 
