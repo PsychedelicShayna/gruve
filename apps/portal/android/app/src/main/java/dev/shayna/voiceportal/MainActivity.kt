@@ -317,6 +317,21 @@ class MainActivity : Activity() {
 
         for (id in listOf(R.id.audio_back, R.id.clipboard_back, R.id.setup_back)) findViewById<Button>(id).setOnClickListener { showScreen(Screen.INPUT) }
         findViewById<Button>(R.id.setup_save).setOnClickListener { saveSetup() }
+        findViewById<Button>(R.id.setup_input_toggle).setOnClickListener {
+            val expand = findViewById<View>(R.id.setup_input_fields).visibility != View.VISIBLE
+            showInputFields(expand)
+            if (expand) inputHost.post {
+                inputHost.requestRectangleOnScreen(android.graphics.Rect(0, 0, inputHost.width, inputHost.height + dp(52)))
+            }
+        }
+        findViewById<Button>(R.id.setup_use_host).setOnClickListener {
+            val address = host.text.toString().trim()
+            if (address.isEmpty()) setupError(host, R.string.setup_host_required)
+            else {
+                inputHost.setText(address)
+                inputHost.error = null
+            }
+        }
         setupPrefix.setOnClickListener { editSlot(PREFIX_SLOT, 0) }
         findViewById<Button>(R.id.setup_edit_keys).setOnClickListener { showScreen(Screen.INPUT); setEditing(true) }
 
@@ -633,6 +648,22 @@ class MainActivity : Activity() {
 
     // -------------------------------------------------------------- setup
 
+    private fun setupFields() = listOf(host, port, token, serverPin, inputHost, inputPort, inputToken)
+
+    private fun showInputFields(expanded: Boolean) {
+        findViewById<View>(R.id.setup_input_fields).visibility = if (expanded) View.VISIBLE else View.GONE
+        findViewById<Button>(R.id.setup_input_toggle).setText(
+            if (expanded) R.string.setup_input_collapse else R.string.setup_input_expand
+        )
+    }
+
+    private fun setupError(field: EditText, message: Int) {
+        if (field === inputHost || field === inputPort || field === inputToken) showInputFields(true)
+        field.requestFocus()
+        field.error = getString(message)
+        field.post { field.requestRectangleOnScreen(android.graphics.Rect(0, 0, field.width, field.height)) }
+    }
+
     /** The fields always show what is saved; unsaved edits are dropped when the screen is left. */
     private fun fillSetupFields() {
         host.setText(prefs.getString("host", ""))
@@ -642,6 +673,8 @@ class MainActivity : Activity() {
         inputHost.setText(prefs.getString("input_host", prefs.getString("host", "")))
         inputPort.setText(prefs.getInt("input_port", 47230).toString())
         inputToken.setText(prefs.getString("input_token", ""))
+        showInputFields(inputToken.text.isNotEmpty() || prefs.getString("input_host", "").orEmpty().isNotBlank())
+        for (field in setupFields()) field.error = null
     }
 
     private fun saveSetup() {
@@ -653,14 +686,25 @@ class MainActivity : Activity() {
         val ih = inputHost.text.toString().trim()
         val ip = inputPort.text.toString().toIntOrNull() ?: 0
         val it2 = inputToken.text.toString().trim()
-        fun fail(message: Int) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
-        if (h.isBlank() || p !in 1..65535) return fail(R.string.bad_address)
-        if (t.toByteArray(Charsets.UTF_8).size > 32) return fail(R.string.bad_token)
-        val pin = if (pinText.isEmpty()) "" else try { PinnedTls.normalizePin(pinText) } catch (e: Exception) {
-            Toast.makeText(this, e.message, Toast.LENGTH_LONG).show(); return
+        if (h.isBlank()) return setupError(host, R.string.setup_host_required)
+        if (p !in 1..65535) return setupError(port, R.string.bad_address)
+        if (!streaming && t.isNotEmpty() && source.selectedItemPosition == 0 && p + Streamer.SOURCES.size - 1 > 65535)
+            return setupError(port, R.string.setup_port_range)
+        if (t.toByteArray(Charsets.UTF_8).size > 32) return setupError(token, R.string.bad_token)
+        if (t.isEmpty() && it2.isEmpty() && prefs.getString("token", "").isNullOrEmpty() &&
+            prefs.getString("input_token", "").isNullOrEmpty()) return setupError(token, R.string.setup_need_token)
+        // Clearing both tokens must still let the user disconnect a saved profile.
+        val pin = if (pinText.isEmpty() && t.isEmpty() && it2.isEmpty()) "" else try {
+            PinnedTls.normalizePin(pinText)
+        } catch (_: Exception) {
+            return setupError(serverPin, R.string.setup_bad_pin)
         }
-        if (ip !in 1..65535) return fail(R.string.bad_input_port)
-        if (it2.isNotEmpty() && !it2.matches(HEX32)) return fail(R.string.bad_input_token)
+        if (ip !in 1..65535) return setupError(inputPort, R.string.bad_input_port)
+        if (it2.isNotEmpty()) {
+            if (ih.isEmpty()) return setupError(inputHost, R.string.setup_input_required)
+            if (!it2.matches(HEX32)) return setupError(inputToken, R.string.bad_input_token)
+            if (it2 == t) return setupError(inputToken, R.string.setup_distinct)
+        }
         prefs.edit().apply {
             // While streaming the audio destination is locked (its fields are disabled).
             if (!streaming) { putString("host", h); putInt("port", p); putString("token", t); putString("server_pin", pin) }
@@ -670,8 +714,10 @@ class MainActivity : Activity() {
         disconnectInput()
         connectInput()
         fillSetupFields()
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            .hideSoftInputFromWindow(host.windowToken, 0)
         Toast.makeText(this, R.string.setup_saved, Toast.LENGTH_SHORT).show()
-        render()
+        showScreen(Screen.INPUT)
         autoStartVoice(requestPermission = true)
     }
 
@@ -1145,7 +1191,8 @@ class MainActivity : Activity() {
         toggle.setBackgroundResource(if (streaming) R.drawable.border_button_danger else R.drawable.border_button_accent)
         toggle.setTextColor(getColor(if (streaming) R.color.danger else R.color.accent))
         for (v in listOf(host, port, token, serverPin, source)) v.isEnabled = !streaming
-        setupNote.text = if (streaming) getString(R.string.setup_note_streaming) else ""
+        setupNote.visibility = if (streaming) View.VISIBLE else View.GONE
+        setupNote.setText(R.string.setup_note_streaming)
 
         renderStatus()
         renderSources()
