@@ -498,6 +498,11 @@ fn lock(path: &Path) -> anyhow::Result<File> {
     // Its content is left alone, in case someone has a file of that name.
     let file = File::options().create(true).truncate(false).write(true).open(&beside);
     let file = file.with_context(|| format!("cannot write {}", beside.display()))?;
+    // A process that is just being started holds the lock with us for a moment, and one that is ending still has it.
+    let mut tries = 0..20;
+    while matches!(file.try_lock(), Err(TryLockError::WouldBlock)) && tries.next().is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     file.try_lock().map_err(|error| match error {
         TryLockError::WouldBlock => {
             anyhow!("{} is open in another canvas; use --file for a different one, or --no-file", path.display())
