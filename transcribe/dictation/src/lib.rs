@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SegmentState {
-    /// Still recording. Update the range as speech arrives.
+    /// Still recording. May include provisional text as speech arrives.
     Listening,
-    /// Recording closed, waiting for recognition.
+    /// Recording closed, waiting for recognition. Still pending at Done means recognition failed.
     Pending,
-    /// Words returned by the recognizer.
+    /// Recording closed and recognized.
     Text,
     /// A revision, for example after hearing the next segment.
     Corrected,
@@ -32,6 +32,6 @@ pub enum DictationEvent {
         text: String,
     },
     /// Exactly once after the last update, including for silent sessions.
-    /// This closes the preview. The producer reports delivery errors separately.
+    /// This closes the preview. The producer reports recognition and delivery errors separately.
     Done,
 }
