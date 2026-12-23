@@ -1,4 +1,5 @@
 import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -28,6 +29,14 @@ class PathsTest(unittest.TestCase):
             self.assertEqual(paths.listener_settings(), Path("/me/ears/eva-ears.toml"))
         with patch.dict(os.environ, {"HOME": "/me"}, clear=True):
             self.assertEqual(paths.listener_socket(), Path("/me/.local/share/eva-ears/eva-ears.sock"))
+
+    def test_the_listener_uses_its_own_settings_until_there_is_a_file(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, EVA_EARS_HOME=folder):
+            other = Path(folder, "other.toml")
+            self.assertEqual(paths.listener_options(), [])
+            self.assertEqual(paths.listener_options(other), ["--config", str(other)])  # So that a typing mistake is noticed.
+            paths.listener_settings().touch()
+            self.assertEqual(paths.listener_options(), ["--config", str(paths.listener_settings())])
 
     def test_programs_we_start_import_this_package_and_nothing_from_their_folder(self):
         with patch.dict(os.environ, {"PYTHONPATH": os.pathsep.join(["/other", "", ".", "below", paths.PACKAGE])}):

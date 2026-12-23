@@ -20,7 +20,7 @@ from typing import Any
 
 from . import routes as route_lib
 from ...core.files import save
-from ...core.paths import listener_settings, listener_socket, python_path
+from ...core.paths import listener_options, listener_socket, python_path
 from ...core.process import detach, installed, processor_time
 from ...hear.stuck import Watch
 
@@ -267,6 +267,9 @@ def running(config: dict[str, Any]) -> tuple[int, int]:
     )
 
 
+START_CHECK = 0.3  # seconds
+
+
 def start(config: dict[str, Any]) -> int:
     daemon_pid, route_pid = running(config)
     if daemon_pid:
@@ -306,8 +309,7 @@ def start(config: dict[str, Any]) -> int:
         binary = str(daemon.get("binary") or installed("gruve-listen", "eva-ears"))
         daemon_cmd = [
             binary,
-            "--config",
-            str(daemon.get("config") or listener_settings()),
+            *listener_options(Path(str(daemon["config"])) if daemon.get("config") else None),
             "--source",
             str(daemon.get("source") or "mic"),
             "--output",
@@ -325,6 +327,11 @@ def start(config: dict[str, Any]) -> int:
                 start_new_session=True,
                 env=env,
             )
+        try:  # Wrong settings end it at once. A missing microphone shows only after the models have loaded.
+            daemon_proc.wait(START_CHECK)
+            raise RuntimeError(f"the listener ended at once; {daemon_log} says why")
+        except subprocess.TimeoutExpired:
+            pass
 
         daemon_pid_file, route_pid_file = daemon_paths(config)
         write_pid(daemon_pid_file, daemon_proc.pid)

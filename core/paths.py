@@ -59,5 +59,11 @@ def listener_settings() -> Path:
     return listener_home() / "eva-ears.toml"
 
 
+def listener_options(settings: Path | None = None) -> list[str]:
+    """How the listener is told its settings. It has built-in ones, but fails if a named file is missing."""
+    settings = settings or listener_settings()
+    return [] if settings == listener_settings() and not settings.is_file() else ["--config", str(settings)]
+
+
 def listener_socket() -> Path:
     return listener_home() / "eva-ears.sock"

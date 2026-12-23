@@ -1,6 +1,7 @@
 """Starting and stopping the listener. Every external program is a stand-in, so nothing plays or listens."""
 import io
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -262,9 +263,15 @@ class SessionTests(unittest.TestCase):
             self.assertEqual([process.wait(5) is not None for process in started], [True, True])
 
     def test_a_listener_that_cannot_start_leaves_no_route_behind(self):
+        for binary, error in (('missing', FileNotFoundError), ('false', RuntimeError)):  # The second ends at once.
+            with self.subTest(binary):
+                self.leaves_no_route_behind(binary, error)
+
+    def leaves_no_route_behind(self, binary, error):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, EVA_EARS_HOME=directory):
             base = Path(directory)
-            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{base}/missing"\n')
+            (base / 'false').symlink_to(shutil.which('false'))
+            (base / 'i3eva.toml').write_text(f'[daemon]\nbinary = "{base / binary}"\n')
             routes.set_active_route(next(r for r in routes.discover_routes() if r.route_id == 'dictation'), 'print')
             started, popen = [], subprocess.Popen
 
@@ -272,9 +279,11 @@ class SessionTests(unittest.TestCase):
                 started.append(popen(*args, **kwargs))
                 return started[-1]
 
-            with patch('subprocess.Popen', track), self.assertRaises(FileNotFoundError):
+            with patch('subprocess.Popen', track), self.assertRaises(error):
                 session.main(['--start'])
-            self.assertEqual([process.returncode is not None for process in started], [True])
+            self.assertTrue(started)
+            self.assertTrue(all(process.returncode is not None for process in started))
+            self.assertFalse((base / 'eva-ears.pid').exists())
 
     def test_ending_a_route_ends_what_it_has_started(self):
         for helper in ('sleep 60', 'trap "" TERM; echo ready; while :; do sleep .1; done'):  # The second ignores the request.

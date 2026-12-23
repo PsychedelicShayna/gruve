@@ -1,7 +1,7 @@
 """How to start each engine."""
 import sys
 
-from ..core.paths import listener_settings
+from ..core.paths import listener_options
 from ..core.process import argv, installed
 
 
@@ -13,7 +13,7 @@ def engine_spec(name, configured):
         spec = configured['parakeet']
     elif name in ('parakeet', 'parakeet-classic'):
         spec = {'protocol': 'process', 'argv': [
-            str(installed('gruve-listen', 'eva-ears')), '--config', str(listener_settings()),
+            str(installed('gruve-listen', 'eva-ears')), *listener_options(),
             '--source', 'mic', '--output', 'unix:{socket}', '--format', 'jsonl']}
     else:
         spec = {'protocol': 'jsonl', 'argv': [sys.executable, '-P', '-m', *_program(name), '--socket', '{socket}']}
