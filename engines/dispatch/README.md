@@ -79,13 +79,14 @@ potentially overlapping playback. `BNUUY_TTS_BIN` overrides the CLI executable;
 
 Remote synthesis allows 15 minutes for HTTP I/O, matching xAI's documented
 [`POST /v1/tts` request timeout](https://docs.x.ai/developers/model-capabilities/audio/text-to-speech#limits).
-Text is split at sentence ends. The first sentence is requested on its own and
-plays as soon as it arrives, while later, longer pieces are fetched alongside,
-two requests at a time. An opening under 40 characters is joined with what
-follows, because it would end before the next piece arrives. If a later piece
-fails, what arrived before it is still played and the error is reported. Audio
-is not written to disk. Cancellation
-still stops the worker during synthesis. Voice discovery retains its separate
+Text is split at sentence ends, blank lines and list items, and at other line
+breaks only when none of those comes for long. The first sentence is requested
+on its own and plays as soon as it arrives, while later, longer pieces are
+fetched alongside, two requests at a time. An opening under 40 characters is
+joined with what follows, because it would end before the next piece arrives.
+If a later piece fails, what arrived before it is still played and the error is
+reported. Audio is not written to disk. Cancellation still stops the worker
+during synthesis. Voice discovery retains its separate
 10-second transport timeout.
 
 The read-only socket command `indicator` returns `choice`, `xai_phase`

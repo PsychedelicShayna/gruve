@@ -42,8 +42,25 @@ class PieceTests(unittest.TestCase):
         self.assertEqual(xai_tts.pieces(opening + '. Next.'), [opening + '.', 'Next.'])
         self.assertEqual(xai_tts.pieces(f'“{opening}.” Next.'), [f'“{opening}.”', 'Next.'])
         self.assertEqual(xai_tts.pieces('Short. Texts stay whole.'), ['Short. Texts stay whole.'])
+        for abbreviation in ('the parcel is in room No. 5 of the building', 'and we meet at 5 p.m. tomorrow'):
+            text = f'This opening is long enough, {abbreviation}'
+            self.assertEqual(xai_tts.pieces(text + '. Next.'), [text + '.', 'Next.'])
         # Line breaks inside a piece reach the provider; it pauses at them.
         self.assertEqual(xai_tts.pieces('- one\n- two\n- three'), ['- one\n- two\n- three'])
+
+    def test_wrapped_lines_stay_together(self):
+        wrapped = 'This paragraph was wrapped by a terminal in the middle\nof its only sentence. Then another.'
+        self.assertEqual(xai_tts.pieces(wrapped), [wrapped.removesuffix(' Then another.'), 'Then another.'])
+        items = ['- a list item without any stop at its end', '- another item']
+        self.assertEqual(xai_tts.pieces('\n'.join(items)), items)
+        self.assertEqual(xai_tts.pieces('\n\n'.join(items)), items)
+        # Without any sentence end, speech must still not wait for everything.
+        self.assertGreater(len(xai_tts.pieces('words without a stop\n' * 100)), 2)
+
+    def test_no_piece_is_symbols_alone(self):
+        sentence = 'A first sentence that is long enough to stand alone.'
+        for text in (sentence + ' 👍', sentence + '\n\n---', '=' * 60 + '\n\n' + sentence):
+            self.assertEqual(xai_tts.pieces(text), [text])
 
 
 class PcmTests(unittest.TestCase):

@@ -13,6 +13,7 @@ implementation.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Iterator
 from contextlib import closing
 import http.client
@@ -38,8 +39,8 @@ _FORMAT = struct.pack("<HHIIHH", 1, 1, RATE, RATE * 2, 2, 16)
 # After . ! ? or … and any closing quote or bracket, but not after a title or an initial;
 # or at a line break.
 _SENTENCE_END = re.compile(
-    r"(?<=[.!?…])(?<!\b[A-Z]\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bSt\.)(?<!\bvs\.)"
-    r"(?<!e\.g\.)(?<!i\.e\.)\s+|(?<=[.!?…][\"'”’)\]])\s+|(?<!\s)\s*\n\s*")
+    r"(?<=[.!?…])(?<!\b[A-Z]\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bProf\.)(?<!\bSt\.)(?<!\bvs\.)"
+    r"(?<!e\.g\.)(?<!i\.e\.)\s+|(?<=[.!?…][\"'”’)\]])\s+|(?P<line>(?<!\s)\s*\n\s*)")
 _BUILTINS = (
     "carina", "zagan", "helix", "orion", "luna", "iris", "altair", "zenith",
     "perseus", "helios", "lux", "kepler", "rigel", "cosmo", "celeste", "ursa",
@@ -172,13 +173,23 @@ def pieces(text: str) -> list[str]:
     The wait for sound grows with the length of a request, so the first piece is short. Each
     later one is longer, because more is already playing by the time it is needed, and longer
     pieces leave fewer joins.
+
+    A line break inside a paragraph is usually wrapping, and a stop before a digit or a small
+    letter usually an abbreviation. Those are only used when no better place comes for long.
     """
     text = text.strip()
     result, start, target = [], 0, 40
+    # Neither side of a split may be symbols alone: there would be nothing to say.
+    spoken = [at for at, char in enumerate(text) if char.isalnum()]
+    first, last = (spoken[0], spoken[-1]) if spoken else (len(text), 0)
     for gap in _SENTENCE_END.finditer(text):
-        if gap.start() - start >= target:
+        following = text[gap.end()]
+        clear = (gap.group().count("\n") > 1 or following in "-*•#"
+                 or gap["line"] is None and not (following.islower() or following.isdigit()))
+        if gap.start() - start >= (target if clear else max(target * 2, 300)) and first < gap.start() <= last:
             result.append(text[start:gap.start()])
             start, target = gap.end(), min(max(target * 2, 300), 1200)
+            first = spoken[bisect_left(spoken, start)]
     if start < len(text):
         result.append(text[start:])
     return result
