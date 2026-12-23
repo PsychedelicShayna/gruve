@@ -27,7 +27,7 @@ pub struct NeoPi {
 impl NeoPi {
     pub fn launch(launch: &Launch) -> anyhow::Result<Self> {
         let mut child = launch
-            .command()
+            .command()?
             .spawn()
             .with_context(|| format!("starting {}", launch.program.display()))?;
         let output = child.stdout.take().context("no output")?;

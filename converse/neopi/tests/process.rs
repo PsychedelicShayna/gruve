@@ -81,6 +81,20 @@ async fn it_goes_on_with_the_noted_conversation() {
 }
 
 #[test]
+fn a_note_that_cannot_be_read_is_an_error() {
+    let folder = tempfile::tempdir().unwrap();
+    let conversation = Conversation::in_folder(folder.path()).unwrap();
+    let note = folder.path().join("current");
+    std::fs::write(&note, [0xff]).unwrap();
+
+    let why = NeoPi::launch(&launch("arguments", Some(conversation))).err();
+    assert_eq!(
+        why.unwrap().to_string(),
+        format!("reading {}", note.display())
+    );
+}
+
+#[test]
 fn a_relative_folder_means_one_place() {
     let conversation = Conversation::in_folder("target/relative-session").unwrap();
     let launch = format!("{conversation:?}");

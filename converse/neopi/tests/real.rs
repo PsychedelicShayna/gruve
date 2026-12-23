@@ -43,6 +43,7 @@ fn current(launch: &Launch) -> PathBuf {
         .as_ref()
         .unwrap()
         .find_current()
+        .unwrap()
         .expect("the session file is noted")
 }
 

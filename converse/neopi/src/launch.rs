@@ -22,7 +22,7 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub(crate) fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> anyhow::Result<Command> {
         let mut command = Command::new(&self.program);
         command.args(["--mode", "rpc", "--exit-with-parent"]);
 
@@ -38,7 +38,7 @@ impl Launch {
             }
             Some(conversation) => {
                 command.arg("--session-dir").arg(conversation.folder());
-                match conversation.find_current() {
+                match conversation.find_current()? {
                     Some(file) => command.arg("--session").arg(file),
                     None => command.arg("--new-session"),
                 };
@@ -57,6 +57,6 @@ impl Launch {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        command
+        Ok(command)
     }
 }

@@ -419,7 +419,7 @@ async fn a_new_session_is_done_once_its_file_is_noted() {
         hear_all(&mut assistant).await,
         [ended("", None), Event::NewSessionDone { ok: true }]
     );
-    assert_eq!(conversation.find_current(), Some(second.clone()));
+    assert_eq!(conversation.find_current().unwrap(), Some(second.clone()));
 
     assistant.new_session(CAUSE).await.unwrap();
     script
@@ -432,7 +432,7 @@ async fn a_new_session_is_done_once_its_file_is_noted() {
         hear_all(&mut assistant).await,
         [Event::NewSessionDone { ok: false }]
     );
-    assert_eq!(conversation.find_current(), Some(second));
+    assert_eq!(conversation.find_current().unwrap(), Some(second));
 }
 
 #[tokio::test(start_paused = true)]
