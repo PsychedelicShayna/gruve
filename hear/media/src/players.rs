@@ -326,12 +326,18 @@ fn wait(
         .map(|deadline| deadline.saturating_duration_since(Instant::now()))
         .map(|left| Timespec::try_from(left).expect("a second fits"));
 
+    let socket = conductor.map(|conductor| conductor.bus.watch());
+    if matches!(socket, Some(None)) {
+        // The bus is lost. Whoever listens to it next is told so.
+        return Ok(false);
+    }
+
     let mut sources = vec![];
     // At the end the pipe stays readable, which would never let anybody wait.
     if end.is_none() {
         sources.push(PollFd::new(orders, PollFlags::IN));
     }
-    sources.extend(conductor.map(|conductor| conductor.bus.watch()));
+    sources.extend(socket.flatten());
     match poll(&mut sources, left.as_ref()) {
         Ok(_) | Err(rustix::io::Errno::INTR) => {}
         Err(why) => return Err(why.into()),

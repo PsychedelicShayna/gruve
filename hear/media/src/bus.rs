@@ -125,14 +125,19 @@ impl Bus {
         Ok(Bus { channel })
     }
 
-    /// What to wait for: the next message, and room for what could not be sent yet.
-    pub fn watch(&self) -> PollFd<'_> {
+    /// What to wait for: the next message, and room for what could not be sent yet. There is
+    /// nothing to wait for once the connection is lost.
+    pub fn watch(&self) -> Option<PollFd<'_>> {
+        if !self.channel.is_connected() {
+            return None;
+        }
         let watch = self.channel.watch();
         let mut flags = PollFlags::IN;
         flags.set(PollFlags::OUT, watch.write);
-        // SAFETY: the channel keeps its socket open for as long as it lives.
+        // SAFETY: the channel is connected, and closes its socket only when it is used again,
+        // which this thread does not do while it waits.
         let socket = unsafe { BorrowedFd::borrow_raw(watch.fd) };
-        PollFd::from_borrowed_fd(socket, flags)
+        Some(PollFd::from_borrowed_fd(socket, flags))
     }
 
     /// Everything that has arrived. It does not wait.

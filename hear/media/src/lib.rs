@@ -16,8 +16,8 @@ use gruve_events::{Effect, Event};
 use playback::Playback;
 use players::Players;
 
-/// Runs until it is dropped. That takes at most about a second, if a player that is about to go
-/// on hangs.
+/// Runs until it is dropped. That takes at most about a second if a player that is about to go
+/// on hangs, and longer only if the bus itself accepts a connection and then does not answer.
 pub struct Media {
     players: Players,
     _playback: Playback,
