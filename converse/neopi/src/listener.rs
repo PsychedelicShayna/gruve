@@ -25,14 +25,32 @@ pub const WANTED_EVENTS: [&str; 9] = [
 
 const BETWEEN_SIGNS_OF_LIFE: Duration = Duration::from_secs(1);
 
-/// The name of a prompt on the wire.
-pub fn name_prompt(prompt: PromptId) -> String {
-    format!("prompt-{}", prompt.0)
+/// What the assistant did, and the number of the event that asked for it, if one did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heard {
+    pub event: Event,
+    pub cause: Option<u64>,
+}
+
+/// The name of a command on the wire. NeoPi repeats it in every answer, so the answer itself
+/// tells its cause.
+pub fn name_command(kind: &str, cause: u64) -> String {
+    format!("{kind}-{cause}")
+}
+
+pub fn name_prompt(prompt: PromptId, cause: u64) -> String {
+    name_command(&format!("prompt-{}", prompt.0), cause)
+}
+
+/// The kind of command that a frame answers, and the cause of that command.
+pub fn find_command(frame: &Value) -> Option<(&str, u64)> {
+    let (kind, cause) = frame["id"].as_str()?.rsplit_once('-')?;
+    Some((kind, cause.parse().ok()?))
 }
 
 fn find_prompt(frame: &Value) -> Option<PromptId> {
-    let number = frame["id"].as_str()?.strip_prefix("prompt-")?;
-    number.parse().ok().map(PromptId)
+    let (kind, _) = find_command(frame)?;
+    kind.strip_prefix("prompt-")?.parse().ok().map(PromptId)
 }
 
 fn text_of(value: &Value) -> &str {
@@ -69,16 +87,35 @@ impl Listener {
         self.calls.remove(call)
     }
 
-    pub fn read(&mut self, frame: &Value, now: Instant) -> Vec<Event> {
-        let mut events = vec![];
+    pub fn read(&mut self, frame: &Value, now: Instant) -> Vec<Heard> {
+        let sign_of_life = self.find_sign_of_life(frame, now);
+        let cause = find_command(frame).map(|(_, cause)| cause);
+        let events = self.read_events(frame);
 
+        let events = events.into_iter().map(|event| Heard { event, cause });
+        sign_of_life.into_iter().chain(events).collect()
+    }
+
+    /// Every frame is a sign of life, but one a second is enough. The answer to a probe always
+    /// counts, because somebody waits for it.
+    fn find_sign_of_life(&mut self, frame: &Value, now: Instant) -> Option<Heard> {
+        let probe = find_command(frame).filter(|(kind, _)| *kind == "probe");
         let is_due = self
             .last_sign_of_life
             .is_none_or(|last| now - last >= BETWEEN_SIGNS_OF_LIFE);
-        if is_due {
-            self.last_sign_of_life = Some(now);
-            events.push(Event::AgentAlive);
+        if probe.is_none() && !is_due {
+            return None;
         }
+
+        self.last_sign_of_life = Some(now);
+        Some(Heard {
+            event: Event::AgentAlive,
+            cause: probe.map(|(_, cause)| cause),
+        })
+    }
+
+    fn read_events(&mut self, frame: &Value) -> Vec<Event> {
+        let mut events = vec![];
 
         match text_of(&frame["type"]) {
             "response" => self.read_response(frame, &mut events),

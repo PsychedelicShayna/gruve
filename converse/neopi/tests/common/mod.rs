@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gruve_events::Event;
-use gruve_neopi::{Assistant, Conversation, NeoPi};
+use gruve_neopi::{Assistant, Conversation, Heard, NeoPi};
 use serde_json::{Value, json};
 use tokio::io::{
     AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf, duplex,
@@ -91,14 +91,16 @@ pub async fn assistant(conversation: Option<Conversation>) -> (Assistant, Script
     };
     let (assistant, ()) = tokio::join!(Assistant::start(neopi, conversation), greeting);
     let mut assistant = assistant.unwrap();
-    assert_eq!(assistant.next().await, Some(Event::AgentUp));
+    assert_eq!(assistant.next().await.unwrap().event, Event::AgentUp);
     (assistant, script)
 }
 
 /// What the assistant reports until it falls silent, without its signs of life.
 pub async fn hear_all(assistant: &mut Assistant) -> Vec<Event> {
     let mut events = vec![];
-    while let Ok(Some(event)) = timeout(Duration::from_millis(50), assistant.next()).await {
+    while let Ok(Some(Heard { event, .. })) =
+        timeout(Duration::from_millis(50), assistant.next()).await
+    {
         if event != Event::AgentAlive {
             events.push(event);
         }

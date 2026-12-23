@@ -8,7 +8,7 @@ use gruve_events::{CallId, Event, Problem, PromptId};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use crate::listener::{Listener, WANTED_EVENTS, name_prompt};
+use crate::listener::{Heard, Listener, WANTED_EVENTS, find_command, name_command, name_prompt};
 use crate::{Conversation, NeoPi};
 
 fn remember_session(conversation: &Conversation, state: &Value) -> anyhow::Result<()> {
@@ -32,7 +32,7 @@ pub struct Assistant {
     conversation: Option<Conversation>,
     listener: Listener,
     /// Read, and not yet handed out.
-    events: VecDeque<Event>,
+    events: VecDeque<Heard>,
     /// The session has changed, and its file is not noted yet.
     is_session_new: bool,
     /// Why it ended, once it has.
@@ -57,17 +57,23 @@ impl Assistant {
             neopi,
             conversation,
             listener: Listener::default(),
-            events: VecDeque::from([Event::AgentUp]),
+            events: VecDeque::from([Heard {
+                event: Event::AgentUp,
+                cause: None,
+            }]),
             is_session_new: false,
             ended: None,
         })
     }
 
+    /// Here and below, `cause` is the number of the event that led to the command. The answer
+    /// comes back with it.
     pub async fn prompt(
         &mut self,
         prompt: PromptId,
         message: &str,
         delivery: Delivery,
+        cause: u64,
     ) -> anyhow::Result<()> {
         let delivery = match delivery {
             Delivery::Interrupt => "steer",
@@ -76,7 +82,7 @@ impl Assistant {
         self.listener.expect(prompt);
         self.neopi
             .send(&json!({
-                "id": name_prompt(prompt), "type": "prompt",
+                "id": name_prompt(prompt, cause), "type": "prompt",
                 "message": message, "streamingBehavior": delivery,
             }))
             .await
@@ -95,21 +101,21 @@ impl Assistant {
         self.neopi.send(&json!({"type": "abort_retry"})).await
     }
 
-    /// Asks for a sign of life. The answer arrives as `agent.alive`.
-    pub async fn probe(&mut self) -> anyhow::Result<()> {
+    /// Asks for a sign of life. The answer arrives as `agent.alive`, whatever else is going on.
+    pub async fn probe(&mut self, cause: u64) -> anyhow::Result<()> {
         self.neopi
-            .send(&json!({"id": "probe", "type": "get_state"}))
+            .send(&json!({"id": name_command("probe", cause), "type": "get_state"}))
             .await
     }
 
     /// Forgets the conversation. The tools stay.
-    pub async fn new_session(&mut self) -> anyhow::Result<()> {
+    pub async fn new_session(&mut self, cause: u64) -> anyhow::Result<()> {
         self.neopi
-            .send(&json!({"id": "new_session", "type": "new_session"}))
+            .send(&json!({"id": name_command("new_session", cause), "type": "new_session"}))
             .await?;
         // NeoPi answers in order, so this names the new session.
         self.neopi
-            .send(&json!({"id": "session", "type": "get_state"}))
+            .send(&json!({"id": name_command("session", cause), "type": "get_state"}))
             .await
     }
 
@@ -128,7 +134,7 @@ impl Assistant {
 
     /// The next event. The last one is `agent.down`; after it there is nothing. May be dropped
     /// halfway by `select!`.
-    pub async fn next(&mut self) -> Option<Event> {
+    pub async fn next(&mut self) -> Option<Heard> {
         loop {
             if let Some(event) = self.events.pop_front() {
                 return Some(event);
@@ -145,8 +151,11 @@ impl Assistant {
                 }
                 Err(why) => {
                     self.ended = Some(format!("{why:#}"));
-                    self.events.push_back(Event::AgentDown {
-                        problem: Problem::Agent,
+                    self.events.push_back(Heard {
+                        event: Event::AgentDown {
+                            problem: Problem::Agent,
+                        },
+                        cause: None,
                     });
                 }
             }
@@ -161,29 +170,36 @@ impl Assistant {
     /// A new session is done when its file is noted. If GRUVE stopped before that, the next
     /// start would bring the old conversation back.
     fn read_new_session(&mut self, frame: &Value) {
-        if frame["type"] != "response" {
+        let Some((kind, cause)) = find_command(frame) else {
             return;
-        }
+        };
 
-        match frame["id"].as_str() {
-            Some("new_session") => {
+        let events = match kind {
+            "new_session" => {
                 self.is_session_new =
                     frame["success"] == true && frame["data"]["cancelled"] != true;
-                if !self.is_session_new {
-                    self.events.push_back(Event::NewSessionDone { ok: false });
+                if self.is_session_new {
+                    return;
                 }
+                vec![Event::NewSessionDone { ok: false }]
             }
-            Some("session") if self.is_session_new => {
+            "session" if self.is_session_new => {
                 self.is_session_new = false;
-                let is_noted = match &self.conversation {
+                let ok = match &self.conversation {
                     Some(conversation) => remember_session(conversation, &frame["data"]).is_ok(),
                     None => true,
                 };
-                self.events.extend(self.listener.end_turn());
-                self.events
-                    .push_back(Event::NewSessionDone { ok: is_noted });
+                let ended = self.listener.end_turn();
+                ended
+                    .into_iter()
+                    .chain([Event::NewSessionDone { ok }])
+                    .collect()
             }
-            _ => {}
-        }
+            _ => return,
+        };
+
+        let cause = Some(cause);
+        self.events
+            .extend(events.into_iter().map(|event| Heard { event, cause }));
     }
 }

@@ -17,4 +17,5 @@ mod stderr;
 pub use assistant::{Assistant, Delivery};
 pub use conversation::Conversation;
 pub use launch::Launch;
+pub use listener::Heard;
 pub use neopi::NeoPi;

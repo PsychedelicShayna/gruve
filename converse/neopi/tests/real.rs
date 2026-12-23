@@ -31,7 +31,7 @@ async fn start(launch: &Launch) -> anyhow::Result<Assistant> {
 }
 
 async fn wait_for(assistant: &mut Assistant, wanted: Event) {
-    let search = async { while assistant.next().await.expect("it ended") != wanted {} };
+    let search = async { while assistant.next().await.expect("it ended").event != wanted {} };
     tokio::time::timeout(Duration::from_secs(20), search)
         .await
         .unwrap();
@@ -54,7 +54,7 @@ async fn a_fresh_conversation_survives_a_restart() {
 
     let mut assistant = start(&launch).await.unwrap();
     let first = current(&launch);
-    assistant.new_session().await.unwrap();
+    assistant.new_session(2).await.unwrap();
     wait_for(&mut assistant, Event::NewSessionDone { ok: true }).await;
     let second = current(&launch);
     assert_ne!(first, second);
@@ -68,7 +68,7 @@ async fn a_fresh_conversation_survives_a_restart() {
     wait_for(&mut assistant, Event::AgentUp).await;
     assistant.stop().await.unwrap();
     assistant.abort_retry().await.unwrap();
-    assistant.probe().await.unwrap();
+    assistant.probe(3).await.unwrap();
     wait_for(&mut assistant, Event::AgentAlive).await;
 }
 

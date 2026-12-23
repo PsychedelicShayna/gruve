@@ -8,11 +8,13 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use common::{assistant, hear_all, neopi};
 use gruve_events::{CallId, Event, Problem, PromptId, Report, State, Tool};
-use gruve_neopi::{Assistant, Conversation, Delivery};
+use gruve_neopi::{Assistant, Conversation, Delivery, Heard};
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
 const FIRST: PromptId = PromptId(7);
+/// The number of the event that asked.
+const CAUSE: u64 = 41;
 
 fn done(prompt: PromptId, error: Option<Problem>, aborted: bool) -> Event {
     Event::PromptDone {
@@ -20,6 +22,10 @@ fn done(prompt: PromptId, error: Option<Problem>, aborted: bool) -> Event {
         error,
         aborted,
     }
+}
+
+fn heard(event: Event, cause: Option<u64>) -> Heard {
+    Heard { event, cause }
 }
 
 fn accepted(id: &str) -> Value {
@@ -52,7 +58,10 @@ fn ended(text: &str, error: Option<Problem>) -> Event {
 async fn it_hands_over_the_tools_and_asks_for_short_updates() {
     let (neopi, mut script) = neopi();
     let (assistant, (tools, filter)) = tokio::join!(Assistant::start(neopi, None), script.greet());
-    assert_eq!(assistant.unwrap().next().await, Some(Event::AgentUp));
+    assert_eq!(
+        assistant.unwrap().next().await.unwrap().event,
+        Event::AgentUp
+    );
 
     let tools = tools["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
@@ -81,14 +90,14 @@ async fn an_order_interrupts_and_news_waits() {
     let (mut assistant, mut script) = assistant(None).await;
 
     assistant
-        .prompt(FIRST, "An order.", Delivery::Interrupt)
+        .prompt(FIRST, "An order.", Delivery::Interrupt, CAUSE)
         .await
         .unwrap();
-    let order = json!({"id": "prompt-7", "type": "prompt", "message": "An order.", "streamingBehavior": "steer"});
+    let order = json!({"id": "prompt-7-41", "type": "prompt", "message": "An order.", "streamingBehavior": "steer"});
     assert_eq!(script.hear().await, order);
 
     assistant
-        .prompt(PromptId(8), "News.", Delivery::AfterTurn)
+        .prompt(PromptId(8), "News.", Delivery::AfterTurn, CAUSE)
         .await
         .unwrap();
     assert_eq!(script.hear().await["streamingBehavior"], "followUp");
@@ -98,17 +107,17 @@ async fn an_order_interrupts_and_news_waits() {
 async fn a_turn_runs_from_its_start_to_its_result() {
     let (mut assistant, mut script) = assistant(None).await;
     assistant
-        .prompt(FIRST, "An order.", Delivery::Interrupt)
+        .prompt(FIRST, "An order.", Delivery::Interrupt, CAUSE)
         .await
         .unwrap();
 
-    script.say(accepted("prompt-7")).await;
+    script.say(accepted("prompt-7-41")).await;
     script.say(json!({"type": "agent_start"})).await;
     script.say(message("Looking.")).await;
     script.say(json!({"type": "message_end", "message": {"role": "toolResult", "content": [{"type": "text", "text": "Noted."}]}})).await;
     script.say(message("Reported complete.")).await;
     script.say(agent_end(true)).await;
-    script.say(result("prompt-7", "completed")).await;
+    script.say(result("prompt-7-41", "completed")).await;
 
     let expected = [
         Event::PromptAccepted { prompt: FIRST },
@@ -136,15 +145,15 @@ async fn a_turn_without_a_report_still_brings_its_text() {
 async fn a_refused_prompt_is_reported_once() {
     let (mut assistant, mut script) = assistant(None).await;
     assistant
-        .prompt(FIRST, "An order.", Delivery::Interrupt)
+        .prompt(FIRST, "An order.", Delivery::Interrupt, CAUSE)
         .await
         .unwrap();
 
     let error = "No API key found for example.\n\nUse /login, set an API key environment variable";
-    script.say(json!({"id": "prompt-7", "type": "response", "command": "prompt", "success": false, "error": error})).await;
+    script.say(json!({"id": "prompt-7-41", "type": "response", "command": "prompt", "success": false, "error": error})).await;
     // NeoPi reports an early failure in up to three ways.
-    script.say(result("prompt-7", "error")).await;
-    script.say(accepted("prompt-7")).await;
+    script.say(result("prompt-7-41", "error")).await;
+    script.say(accepted("prompt-7-41")).await;
 
     let expected = [Event::PromptRefused {
         prompt: FIRST,
@@ -196,13 +205,13 @@ async fn an_error_after_acceptance_ends_the_prompt_with_its_reason() {
     for (error, problem) in cases {
         let (mut assistant, mut script) = assistant(None).await;
         assistant
-            .prompt(FIRST, "An order.", Delivery::Interrupt)
+            .prompt(FIRST, "An order.", Delivery::Interrupt, CAUSE)
             .await
             .unwrap();
-        script.say(accepted("prompt-7")).await;
+        script.say(accepted("prompt-7-41")).await;
         // The older form comes first and says less.
-        script.say(json!({"id": "prompt-7", "type": "response", "command": "prompt", "success": false, "error": "failed"})).await;
-        let mut failure = result("prompt-7", "error");
+        script.say(json!({"id": "prompt-7-41", "type": "response", "command": "prompt", "success": false, "error": "failed"})).await;
+        let mut failure = result("prompt-7-41", "error");
         failure["error"] = error.clone();
         script.say(failure).await;
 
@@ -218,15 +227,15 @@ async fn an_error_after_acceptance_ends_the_prompt_with_its_reason() {
 async fn a_stopped_prompt_is_aborted_and_not_failed() {
     let (mut assistant, mut script) = assistant(None).await;
     assistant
-        .prompt(FIRST, "An order.", Delivery::Interrupt)
+        .prompt(FIRST, "An order.", Delivery::Interrupt, CAUSE)
         .await
         .unwrap();
     script.hear().await;
-    script.say(accepted("prompt-7")).await;
+    script.say(accepted("prompt-7-41")).await;
 
     assistant.stop().await.unwrap();
     assert_eq!(script.hear().await["type"], "abort_and_restore_queue");
-    script.say(result("prompt-7", "aborted")).await;
+    script.say(result("prompt-7-41", "aborted")).await;
 
     let expected = [
         Event::PromptAccepted { prompt: FIRST },
@@ -299,7 +308,7 @@ async fn a_cancelled_call_gets_no_answer() {
         .answer(&CallId("toolu_1".to_owned()), "Noted.", false)
         .await
         .unwrap();
-    assistant.probe().await.unwrap();
+    assistant.probe(CAUSE).await.unwrap();
     assert_eq!(script.hear().await["type"], "get_state");
 }
 
@@ -358,7 +367,7 @@ async fn a_new_session_is_done_once_its_file_is_noted() {
 
     // A turn that the change of session cuts off.
     script.say(json!({"type": "agent_start"})).await;
-    assistant.new_session().await.unwrap();
+    assistant.new_session(CAUSE).await.unwrap();
     script
         .grant("new_session", json!({"cancelled": false}))
         .await;
@@ -373,7 +382,7 @@ async fn a_new_session_is_done_once_its_file_is_noted() {
     );
     assert_eq!(conversation.find_current(), Some(second.clone()));
 
-    assistant.new_session().await.unwrap();
+    assistant.new_session(CAUSE).await.unwrap();
     script
         .grant("new_session", json!({"cancelled": true}))
         .await;
@@ -395,17 +404,41 @@ async fn signs_of_life_come_at_most_once_a_second() {
         script.say(json!({"type": "tool_execution_start"})).await;
         while let Ok(event) = tokio::time::timeout(Duration::from_millis(1), assistant.next()).await
         {
-            assert_eq!(event, Some(Event::AgentAlive));
+            assert_eq!(event.unwrap(), heard(Event::AgentAlive, None));
             signs += 1;
         }
         sleep(Duration::from_millis(99)).await;
     }
     assert_eq!(signs, 3);
+}
 
-    sleep(Duration::from_secs(90)).await;
-    assistant.probe().await.unwrap();
+#[tokio::test(start_paused = true)]
+async fn an_answer_names_the_event_that_asked() {
+    let (mut assistant, mut script) = assistant(None).await;
+
+    assistant
+        .prompt(FIRST, "An order.", Delivery::Interrupt, 40)
+        .await
+        .unwrap();
+    script.say(accepted("prompt-7-40")).await;
+    script.say(json!({"type": "agent_start"})).await;
+    let alive = heard(Event::AgentAlive, None);
+    assert_eq!(assistant.next().await, Some(alive));
+    let taken = heard(Event::PromptAccepted { prompt: FIRST }, Some(40));
+    assert_eq!(assistant.next().await, Some(taken));
+    assert_eq!(
+        assistant.next().await,
+        Some(heard(Event::TurnStarted, None))
+    );
+    script.hear().await;
+
+    // No second has passed, and yet the answer to a probe is not left out.
+    assistant.probe(CAUSE).await.unwrap();
     script.grant("get_state", json!({})).await;
-    assert_eq!(assistant.next().await, Some(Event::AgentAlive));
+    assert_eq!(
+        assistant.next().await,
+        Some(heard(Event::AgentAlive, Some(CAUSE)))
+    );
 }
 
 /// The lines in which NeoPi sends an object that is too large for one.
@@ -477,7 +510,7 @@ async fn its_end_is_reported_once() {
     let down = Event::AgentDown {
         problem: Problem::Agent,
     };
-    assert_eq!(assistant.next().await, Some(down));
+    assert_eq!(assistant.next().await, Some(heard(down, None)));
     assert_eq!(assistant.next().await, None);
     assert_eq!(assistant.why_it_ended(), Some("the output ended"));
 }
