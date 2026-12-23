@@ -232,8 +232,13 @@ fn settle_asked(surface: &mut Surface) {
     loop {
         let ready = surface.things.iter().position(|t| {
             let place = t.props.get("at").and_then(Place::parse);
-            let placed =
-                |id: &str| surface.thing(id).is_some_and(|n| area(surface, n).is_some() && !n.props.contains_key("at"));
+            let settled = |t: &Thing| area(surface, t).is_some() && !t.props.contains_key("at");
+            // A group has its place once all its members have theirs.
+            let placed = |id: &str| {
+                surface
+                    .thing(id)
+                    .is_some_and(|t| settled(t) && t.list("of").filter_map(|m| surface.thing(m)).all(settled))
+            };
             place.is_some_and(|p| p.neighbours().into_iter().all(|id| id != t.id && placed(id)))
         });
         let Some(i) = ready else { break };
@@ -761,6 +766,17 @@ mod tests {
         let (b, c) = (rect(&stage, "b"), rect(&stage, "c"));
         assert!(c.y > b.bottom() && c.center()[0] == b.center()[0]);
         assert_apart(&stage);
+    }
+
+    #[test]
+    fn a_place_beside_a_group_waits_for_all_its_members() {
+        let stage = board(vec![
+            json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]}),
+            json!({"kind": "note", "id": "c", "text": "c", "at": "right of g"}),
+            json!({"kind": "note", "id": "b", "text": "b", "at": [284, 0]}),
+            json!({"kind": "group", "id": "g", "of": ["a", "b"]}),
+        ]);
+        assert!(rect(&stage, "c").x > rect(&stage, "g").right());
     }
 
     #[test]
