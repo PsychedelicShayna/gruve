@@ -39,6 +39,16 @@ impl Status {
         self.pipeline.starts_with("processing")
     }
 
+    /// The last step was a command, such as an edit in Vim, that takes the place of delivery.
+    fn is_acting(&self) -> bool {
+        self.is_cleaning_up() && self.pipeline.ends_with(".action")
+    }
+
+    fn has_text_failure(&self) -> bool {
+        // The next dictation clears the error but leaves the pipeline at "error".
+        self.pipeline == "error" && self.error.is_some()
+    }
+
     fn has_text_under_way(&self) -> bool {
         self.is_cleaning_up() || self.pipeline == "delivering"
     }
@@ -60,7 +70,7 @@ struct Dictation {
 impl Dictation {
     fn join(status: Status) -> Dictation {
         let is_recognising = status.state == "transcribing";
-        let failure_was_told = status.pipeline == "error";
+        let failure_was_told = status.state == "error" || status.has_text_failure();
         Dictation {
             last: status,
             is_recognising,
@@ -69,18 +79,25 @@ impl Dictation {
     }
 
     fn follow_text(&mut self, now: &Status) -> Vec<Cue> {
-        if now.pipeline == "error" && self.last.pipeline != "error" {
+        let text_has_failed = now.has_text_failure()
+            && (self.last.pipeline != "error"
+                || self.last.error.is_none() && now.state == self.last.state);
+        if text_has_failed {
             self.failure_was_told = true;
             let is_recognition = now
                 .error
                 .as_ref()
                 .is_some_and(|why| why.starts_with("speech:"));
-            return vec![if is_recognition {
+            let cue = if is_recognition {
                 Cue::ErrorTranscribe
+            } else if self.last.is_acting() {
+                Cue::ErrorAction
             } else {
                 Cue::ErrorSend
-            }];
+            };
+            return vec![cue];
         }
+
         if now.is_cleaning_up() && !self.last.is_cleaning_up() {
             return vec![Cue::Transcribed];
         }
@@ -100,10 +117,11 @@ impl Dictation {
         }
 
         match now.state.as_str() {
-            "starting" => {
+            // Both, because a start can fail before the service says that it is starting.
+            "idle" | "starting" => {
                 self.is_recognising = false;
                 self.failure_was_told = false;
-                Some(Signal::GetReady)
+                (now.state == "starting").then_some(Signal::GetReady)
             }
             "recording" | "connected" if !self.last.is_recording() => {
                 Some(Signal::Play(Cue::Listening))

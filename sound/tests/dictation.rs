@@ -120,7 +120,7 @@ fn raw_text_after_a_failed_clean_up_is_heard_as_such() {
 #[test]
 fn each_failure_is_heard_once_and_says_where_it_happened() {
     let failed = Some("example failure");
-    let cases: [(&str, &[Step], &[Cue]); 5] = [
+    let cases: [(&str, &[Step], &[Cue]); 6] = [
         (
             "the engine does not start",
             &[IDLE, ("starting", "idle", None), ("error", "idle", failed)],
@@ -165,6 +165,16 @@ fn each_failure_is_heard_once_and_says_where_it_happened() {
             ],
             &[Cue::ErrorSend],
         ),
+        (
+            "a command in place of delivery fails",
+            &[
+                ("delivering", "processing tidy", None),
+                ("delivering", "processing 90-vim.action", None),
+                ("delivering", "error", failed),
+                ("error", "error", failed),
+            ],
+            &[Cue::ErrorAction],
+        ),
     ];
     for (name, steps, expected) in cases {
         assert_eq!(cues_for(steps), expected, "{name}");
@@ -173,12 +183,58 @@ fn each_failure_is_heard_once_and_says_where_it_happened() {
 
 #[test]
 fn a_failure_is_heard_again_in_the_next_dictation() {
-    let cues = cues_for(&[
-        ("error", "error", Some("example failure")),
-        ("starting", "error", None),
-        ("error", "error", Some("example failure")),
-    ]);
-    assert_eq!(cues, [Cue::ErrorEngine]);
+    let failed = Some("example failure");
+    let broken_text = Some("speech: example");
+    let cases: [(&str, &[Step], &[Cue]); 4] = [
+        // The service clears the error for a new dictation, but not the pipeline.
+        (
+            "the engine, after a failed delivery",
+            &[
+                ("error", "error", failed),
+                ("starting", "error", None),
+                ("error", "error", failed),
+            ],
+            &[Cue::ErrorEngine],
+        ),
+        (
+            "broken text, twice",
+            &[
+                ("connected", "idle", None),
+                ("connected", "error", broken_text),
+                ("error", "error", broken_text),
+                ("starting", "error", None),
+                ("connected", "error", None),
+                ("connected", "error", broken_text),
+                ("error", "error", broken_text),
+            ],
+            &[Cue::ErrorTranscribe, Cue::Listening, Cue::ErrorTranscribe],
+        ),
+        // A broken input method fails before the service says that it is starting.
+        (
+            "no start at all, after a good dictation",
+            &[
+                ("transcribing", "idle", None),
+                ("delivering", "delivering", None),
+                ("delivering", "idle", None),
+                IDLE,
+                ("error", "idle", failed),
+            ],
+            &[Cue::Sent, Cue::ErrorEngine],
+        ),
+        (
+            "no start at all, after a failure and a change of engine",
+            &[
+                ("transcribing", "idle", None),
+                ("error", "idle", failed),
+                IDLE,
+                ("error", "idle", failed),
+            ],
+            &[Cue::ErrorTranscribe, Cue::ErrorEngine],
+        ),
+    ];
+    for (name, steps, expected) in cases {
+        assert_eq!(cues_for(steps), expected, "{name}");
+    }
 }
 
 #[test]
@@ -189,6 +245,17 @@ fn what_is_already_going_on_stays_silent() {
         assert_eq!(cues_for(&steps), [], "{state}");
     }
     assert_eq!(cues_for(&[("error", "error", Some("example failure"))]), []);
+
+    // The service repeats the failure at the end of the recovery.
+    let failed = Some("example failure");
+    let recovery = [
+        ("error", "idle", failed),
+        ("delivering", "idle", failed),
+        ("delivering", "delivering", failed),
+        ("delivering", "idle", None),
+        ("error", "idle", failed),
+    ];
+    assert_eq!(cues_for(&recovery), [Cue::Sent]);
 }
 
 #[test]
