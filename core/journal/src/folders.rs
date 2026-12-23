@@ -61,7 +61,7 @@ impl Folders {
         files::make_folder(memory)?;
 
         let mut open = BTreeMap::new();
-        // Disk comes last: if a move was cut short, the finished copy there wins.
+        // Disk comes last: the finished copy there wins over what a move left in memory.
         for (place, on_disk) in [(memory, false), (disk, true)] {
             for entry in fs::read_dir(place)? {
                 let path = entry?.path();
@@ -82,13 +82,42 @@ impl Folders {
                 open.insert(folder.order.utt, folder);
             }
         }
-        Ok(Folders {
+        let mut folders = Folders {
             disk: disk.to_owned(),
             memory: memory.to_owned(),
             open,
             owners: BTreeMap::new(),
             typed: None,
-        })
+        };
+        folders.settle_what_was_in_memory()?;
+        Ok(folders)
+    }
+
+    /// Finishes the moves to disk that a crash cut short, and deletes what was undecided.
+    fn settle_what_was_in_memory(&mut self) -> io::Result<()> {
+        let in_memory: Vec<UttId> = self
+            .open
+            .values()
+            .filter(|folder| !folder.on_disk)
+            .map(|folder| folder.order.utt)
+            .collect();
+        for utt in in_memory {
+            if self.place_on_disk(&self.open[&utt].order).exists() {
+                self.keep(utt)?;
+            } else {
+                self.open.remove(&utt);
+            }
+        }
+        fs::remove_dir_all(&self.memory)?;
+        files::make_folder(&self.memory)
+    }
+
+    fn place_on_disk(&self, order: &Order) -> PathBuf {
+        let day = order
+            .began_at
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .date();
+        self.disk.join(format!("{day}-{}", order.utt.0))
     }
 
     /// Keeps `order.json` true to what just happened.
@@ -244,32 +273,20 @@ impl Folders {
 
     /// Moves the folder from memory to disk.
     pub fn keep(&mut self, utt: UttId) -> io::Result<()> {
-        let Some(folder) = self.open.get_mut(&utt) else {
+        let Some(folder) = self.open.get(&utt).filter(|folder| !folder.on_disk) else {
             return Ok(());
         };
-        if folder.on_disk {
-            return Ok(());
-        }
+        let kept = self.place_on_disk(&folder.order);
+        let folder = self.open.get_mut(&utt).expect("found above");
         if let Some(recording) = &mut folder.recording {
             recording.write_down()?;
         }
 
-        let day = folder
-            .order
-            .began_at
-            .to_zoned_datetime(jiff::tz::TimeZone::system())
-            .date();
-        let kept = self.disk.join(format!("{day}-{}", utt.0));
-        files::make_folder(&kept)?;
-        // order.json goes last. Without it the folder does not count, and the one in memory does.
-        for name in [RECORDING, HEARD, ORDER] {
-            match fs::read(folder.path.join(name)) {
-                Ok(content) => files::replace(&kept.join(name), &content)?,
-                Err(why) if why.kind() == io::ErrorKind::NotFound => {}
-                Err(why) => return Err(why),
-            }
+        if let Err(why) = copy(&folder.path, &kept) {
+            // It goes on in memory, and nothing half finished stays behind.
+            let _ = fs::remove_dir_all(&kept);
+            return Err(why);
         }
-
         let in_memory = std::mem::replace(&mut folder.path, kept);
         folder.on_disk = true;
         folder.heard = None;
@@ -324,6 +341,19 @@ impl Folder {
             &serde_json::to_vec_pretty(&self.order)?,
         )
     }
+}
+
+/// order.json goes last. Without it the copy does not count.
+fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    files::make_folder(to)?;
+    for name in [RECORDING, HEARD, ORDER] {
+        match fs::read(from.join(name)) {
+            Ok(content) => files::replace(&to.join(name), &content)?,
+            Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+            Err(why) => return Err(why),
+        }
+    }
+    Ok(())
 }
 
 fn size_of(folder: &Path) -> io::Result<u64> {

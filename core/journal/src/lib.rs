@@ -39,6 +39,9 @@ pub struct Journal {
 
 impl Journal {
     /// `state` is on disk; `runtime` must be memory-backed, such as `$XDG_RUNTIME_DIR`.
+    ///
+    /// Speech that was still undecided when GRUVE stopped is deleted here, so only the running
+    /// service may open the journal. [`Journal::order`] knows nothing of such an utterance.
     pub fn open(state: &Path, runtime: &Path) -> io::Result<Journal> {
         Ok(Journal {
             log: Log::open(&state.join("log"))?,

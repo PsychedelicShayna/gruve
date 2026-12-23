@@ -179,6 +179,36 @@ fn overheard_words_never_reach_the_disk() {
 }
 
 #[test]
+fn a_restart_forgets_what_was_undecided_and_finishes_what_was_being_kept() {
+    let places = Places::new();
+    let (undecided, moving) = (UttId(1), UttId(2));
+    let mut journal = places.open();
+    for (seq, utt) in [(1, undecided), (2, moving)] {
+        let began = Event::UttBegan {
+            utt,
+            began: Began::Window(Window::Long),
+            from: 0,
+        };
+        journal.append(&numbered(seq, began)).unwrap();
+        journal.record(utt, &[5; 1000]).unwrap();
+    }
+    // A crash in the middle of keep(): the folder on disk is there, but not yet its order.json.
+    let day = journal.order(moving).unwrap().began_at;
+    let day = day.to_zoned_datetime(jiff::tz::TimeZone::system()).date();
+    fs::create_dir(places.state.path().join(format!("orders/{day}-2"))).unwrap();
+    journal.recording(moving).unwrap();
+    drop(journal);
+
+    let mut journal = places.open();
+    assert!(journal.order(undecided).is_none());
+    let recording = journal.recording(moving).unwrap().unwrap();
+    assert!(recording.starts_with(places.state.path()));
+    assert_eq!(samples_in(&recording), [5; 1000]);
+    let left = fs::read_dir(places.runtime.path().join("undecided")).unwrap();
+    assert_eq!(left.count(), 0);
+}
+
+#[test]
 fn a_typed_order_keeps_its_words() {
     let places = Places::new();
     let mut journal = places.open();

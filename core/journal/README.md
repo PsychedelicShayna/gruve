@@ -7,7 +7,7 @@ Keeps every order you speak or type, and what happened to it. If the network, th
 | `log/2026-03-09.jsonl` | what happened that day, without anything that was heard |
 | `orders/2026-03-09-41/` | one order: `order.json`, `audio.wav`, and `heard.jsonl` with its words |
 
-**Words follow one rule.** An utterance begins in memory-backed storage. It moves to disk only once it is meant for the assistant. If it was not, it is deleted and the log knows only that something was set aside. Speech that belongs to no utterance is not written at all.
+**Words follow one rule.** An utterance begins in memory-backed storage. It moves to disk only once it is meant for the assistant. If it was not, or if GRUVE stops before that is decided, it is deleted and the log knows only that something was set aside. Speech that belongs to no utterance is not written at all.
 
 **A crash costs at most one second of a recording.** The files are complete at every moment, so there is nothing to repair.
 
