@@ -406,10 +406,16 @@ impl<'a> Plot<'a> {
         self.labels.len() * self.series.iter().filter(|s| s.is_bar()).count() <= FEW
     }
 
-    /// Whether every part of the stacked bars has room for its value.
+    /// Whether every part of the stacked bars has room for its value. Nothing on top of something needs none, but where
+    /// there is nothing at all, only the scale can say so.
     fn fits_inside(&self) -> bool {
-        let bars = self.series.iter().filter(|s| s.is_bar());
-        bars.flat_map(|s| s.row.iter().flatten()).all(|v| *v == 0.0 || self.has_room(*v, &self.write(*v)))
+        (0..self.labels.len()).all(|i| {
+            let mut parts = self.series.iter().filter(|s| s.is_bar()).filter_map(|s| s.row[i]).peekable();
+            let empty = parts.peek().is_none();
+            let (nothing, parts): (Vec<_>, Vec<_>) = parts.partition(|v| *v == 0.0);
+            parts.iter().all(|v| self.has_room(*v, &self.write(*v)))
+                && (empty || nothing.is_empty() || !parts.is_empty())
+        })
     }
 
     fn has_room(&self, value: f64, written: &str) -> bool {
@@ -1123,6 +1129,32 @@ mod tests {
         assert!(high.bottom() <= low.y && low.y - high.bottom() < 6.0);
         let [one, other] = ["sold Jan", "more Jan"].map(|key| area(&two("no"), key));
         assert!(one.right() < other.x && (one.bottom() - other.bottom()).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_stack_of_nothing_has_a_scale() {
+        let stack = |value: i32, label: &str| {
+            let more = json!({"kind": "series", "id": "more", "values": {label: value}});
+            chart(json!({"stack": "yes"}), vec![sold(json!({label: value})), more])
+        };
+        let texts = |stage: &Stage| {
+            let nodes = paint(stage);
+            let shapes = nodes.iter().filter(|n| n.thing.is_none()).flat_map(|n| &n.shapes);
+            shapes.filter(|s| matches!(s, Shape::Text { lines, .. } if lines.iter().any(|l| l == "0"))).count()
+        };
+        for label in ["Jan", "A label that is far too long to stand below a bar"] {
+            assert_eq!(texts(&stack(0, label)), 1, "{label}");
+            assert_eq!(texts(&stack(50, label)), 0, "{label}: the values say it all");
+        }
+    }
+
+    #[test]
+    fn another_order_of_the_values_is_a_change() {
+        let before = chart(json!({}), vec![sold(json!({"First": 3, "Second": 5}))]);
+        let turned = before.apply(&[sold(json!({"Second": 5, "First": 3}))]).unwrap().stage;
+        let same = before.apply(&[sold(json!({"First": 3, "Second": 5}))]).unwrap().stage;
+        assert!(!turned.looks_like(&before) && same.looks_like(&before));
+        assert!(area(&turned, "sold Second").x < area(&turned, "sold First").x);
     }
 
     #[test]

@@ -66,6 +66,51 @@ test('numbers are read as people say them', () => {
   expect(keys('There are 5 in 2024.', named('5', '1.5', '2024'))).toBe('c');
 });
 
+test('numbers end where a list or a sentence does', () => {
+  const things = [1, 2, 3, 20, 21].map(n => ({ surface: 's', key: `${n} `, n, name: '' }));
+  for (const [text, right] of [
+    ['Numbers twenty, one and two.', '20 1 2'], ['Number twenty. One is enough.', '20'], ['Numbers one, two. Three more remain.', '1 2'],
+    ['Numbers 1,2 and 3.', '1 2 3'], ['Numbers 1, 2, 3', '1 2 3'], ['Number 1,5 of it.', ''], ['Number 1,200.', ''], ['Numbers 20-21.', '20 21'],
+    ['What number? Three.', ''], ['Number twenty one.', '21'], ['Number two thousand.', ''], ['Number two. Thousands came.', '2'],
+  ]) expect([text, keys(text, things).trim()]).toEqual([text, right]);
+});
+
+test('names do not go on from one sentence into the next', () => {
+  expect(keys('We see the garden. Plan it.', named('Garden plan', 'Plan', 'Garden'))).toBe('cb');
+  expect(known(named('Green tea', 'Black tea'))('It is green. Tea is hot.')).toEqual([{ surface: 's', key: 'a', from: 6, to: 11, open: false }]);
+  expect(keys('Ask Dr. Moon.', named('Dr. Moon', 'Moon'))).toBe('a');
+});
+
+test('another mention in between makes it two', () => {
+  const things = [{ surface: 's', key: 'p', n: 1, name: 'Plan' }, { surface: 's', key: 's', n: 2, name: 'Sun' }, { surface: 't', key: 'g', n: 1, name: 'Garden' }, { surface: 't', key: 'm', n: 2, name: 'Moon' }];
+  expect(keys('Garden. Plan. Garden. Number two.', things)).toBe('gpgm');
+  expect(keys('Garden, garden.', things)).toBe('g');
+});
+
+test('while a name or a number is still being written, nothing shorter lights up', () => {
+  const lit = [], listener = new Listener(({ key }) => lit.push(key));
+  const numbers = [1, 20, 21].map(n => ({ surface: 's', key: `${n} `, n, name: '' }));
+  listener.among([...named('Green', 'Green tea', 'Fri', 'Tea Fri'), ...numbers]);
+  let line = 0;
+  /** What is lit after each letter, up to the end. */
+  const write = text => {
+    line++;
+    for (let i = 1; i <= text.length; i++) listener.hear({ line, text: text.slice(0, i), to: i, done: i === text.length });
+    return lit.splice(0).join('').trim();
+  };
+  expect(write('Green tea.')).toBe('b');
+  expect(write('Green tents.')).toBe('a');
+  expect(write('Green')).toBe('a');
+  expect(write('My tea Friday is hot.')).toBe('d');
+  expect(write('Number twenty-one.')).toBe('21');
+  expect(write('Number twenty-owls.')).toBe('20');
+  expect(write('Number one hundred.')).toBe('');
+  expect(write('Number one has it.')).toBe('1');
+  // Once a sentence is over, nothing has to be waited for.
+  listener.hear({ line: 'x', text: 'It is number one. ', to: 18, done: false });
+  expect(lit.splice(0)).toEqual(['1 ']);
+});
+
 test('of several surfaces, only one is meant by a number, and a word has to be the only one', () => {
   const things = [
     { surface: 's', key: 'a', n: 1, name: 'Buy candles' },

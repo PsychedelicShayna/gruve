@@ -220,7 +220,7 @@ export class View {
     const nodes = [...this.actors.values()].filter(({ node, leaving }) => node.thing && !leaving).map(actor => actor.node);
     // Without a name it can only be meant by its number.
     return nodes.map(({ key, n, thing, part }) => {
-      const name = part ?? this.names[thing];
+      const name = part ?? (Object.hasOwn(this.names, thing) ? this.names[thing] : undefined);
       return { surface: this.id, key, n, name, id: part === undefined && name !== undefined ? thing : '' };
     });
   }
@@ -253,12 +253,13 @@ export class View {
     let found = null, away = 0;
     const now = performance.now();
     for (const actor of this.actors.values()) {
-      const { node, leaving } = actor, [ax, ay, w, h] = node.area;
+      const { node, leaving } = actor;
       // What has not begun to appear cannot be meant.
       if (now < actor.start && !actor.from) continue;
       // Where it is painted, which is not yet where it belongs while it glides.
       const pose = actor.done(now) ? null : actor.pose(now), at = pose?.at ?? node.at;
       const shapes = pose ? pose.shapes.map(item => soFar(item.shape, pose.drawn)) : node.shapes;
+      const [ax, ay, w, h] = pose ? areaNow(node, shapes) : node.area;
       const [dx, dy] = [x - at[0] - ax, y - at[1] - ay];
       if (leaving || !node.thing) continue;
       if (node.traced) {
@@ -275,7 +276,7 @@ export class View {
       }
       if (!((dx >= 0 && dy >= 0 && dx <= w && dy <= h) || shapes.some(s => onArc(s, x - at[0], y - at[1])))) continue;
       const distance = Math.hypot(dx - w / 2, dy - h / 2);
-      const alike = found?.part != null && node.part != null && found.area[2] === w && found.area[3] === h;
+      const alike = found?.part != null && node.part != null && found.area[2] === node.area[2] && found.area[3] === node.area[3];
       if (alike && distance > away) continue;
       [found, away] = [{ ...node, at }, distance];
     }
@@ -370,10 +371,11 @@ function drawPose(ctx, { at, alpha, scale, drawn, shapes }, pixels) {
 
 /** Light behind a node, in its shape and colour. */
 function drawGlow(ctx, { area: [x, y, w, h] }, pose, glow, pixels) {
-  const paints = pose.shapes.flatMap(({ shape }) => [shape.stroke, shape.fill]).filter(paint => paint && !paint.startsWith('canvas'));
+  const paints = pose.shapes.flatMap(({ shape }) => [shape.stroke, shape.fill]).filter(paint => paint && !(typeof paint === 'string' && paint.startsWith('canvas')));
   // What is tiny, or has no shape of its own such as one value of a line, is a small light where it is.
-  if (w * h < 1600 || !pose.shapes.length) {
-    const r = Math.min(w, h) / 3;
+  // A long line is not tiny, however thin it is.
+  if ((w * h < 1600 && Math.max(w, h) < 80) || !pose.shapes.length) {
+    const r = Math.max(Math.min(w, h) / 3, 5);
     pose = { ...pose, alpha: pose.alpha * glow * 0.6, shapes: [{ shape: { shape: 'rect', rect: [x + w / 2 - r, y + h / 2 - r, r * 2, r * 2], r, fill: paints[0] || 'ink' }, alpha: 1 }] };
   }
   // What lies on a filled shape would only blur it. Lines and letters shine together.
@@ -555,6 +557,12 @@ function soFar(shape, drawn) {
   if (drawn >= 1) return shape;
   if (shape.shape === 'arc') return { ...shape, sweep: shape.sweep * drawn };
   return shape.shape === 'curve' ? { ...shape, points: partOf(shape.points, Math.max(drawn, 0.001)) } : shape;
+}
+
+/** The area of a node whose box is still growing: its edges are as far from the box as they will be in the end. */
+function areaNow({ area, shapes: ends }, shapes) {
+  const box = all => all.find(({ shape }) => shape === 'rect')?.rect, [now, end] = [box(shapes), box(ends)];
+  return now && end ? area.map((v, i) => v + now[i] - end[i]) : area;
 }
 
 function onArc({ shape, inner, outer, from, sweep }, x, y) {

@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use tokio::sync::Notify;
 
 use super::{FRAME, Sentence};
@@ -14,7 +15,7 @@ pub enum Sound {
     /// Something will be said soon.
     Comes,
     Begins(Sentence),
-    Samples(Vec<u8>),
+    Samples(Bytes),
     Ends,
     /// Nothing more will be said for now.
     Silent,
@@ -29,8 +30,9 @@ pub enum Sound {
 
 /// How much may wait for a viewport that takes nothing, in bytes. It gets more once it has taken some of it.
 const WAITING: usize = 2 * FRAME;
-/// How far the sound may be ahead of what is heard, so that a viewport never holds much of it either. When the voice moves
-/// to another viewport, this much is lost at most.
+/// The same as a number of messages. A viewport that lets this many wait is not there any more, whatever it looks like.
+const MOST: usize = 2048;
+/// How far the sound may be ahead of what is heard, so that a viewport never holds much of it either.
 const AHEAD: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 8 });
 const BYTES_PER_SECOND: f64 = 24_000.0 * 4.0;
 /// Of the silence after a sentence, viewports play only so much, in seconds.
@@ -39,21 +41,15 @@ const PAUSE: f64 = 0.17;
 /// What is on its way to one viewport. Unlike a channel, it can be emptied from this side.
 #[derive(Debug, Default)]
 pub struct Ear {
-    waiting: Mutex<Waiting>,
+    waiting: Mutex<VecDeque<Sound>>,
     /// Something was put in, and something was taken out.
     filled: Notify,
     emptied: Notify,
-}
-
-#[derive(Debug, Default)]
-struct Waiting {
-    sounds: VecDeque<Sound>,
-    /// The sentence of which the viewport has the beginning and not the end.
-    playing: Option<Sentence>,
+    overrun: Notify,
 }
 
 impl Ear {
-    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+    fn waiting(&self) -> MutexGuard<'_, VecDeque<Sound>> {
         self.waiting.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -69,40 +65,44 @@ impl Ear {
     }
 
     fn take(&self) -> Option<Sound> {
-        let mut waiting = self.waiting();
-        let sound = waiting.sounds.pop_front()?;
-        match &sound {
-            Sound::Begins(sentence) => waiting.playing = Some(sentence.clone()),
-            Sound::Ends | Sound::Hush => waiting.playing = None,
-            _ => {}
-        }
-        Some(sound)
+        self.waiting().pop_front()
+    }
+
+    /// Waits until far too much is waiting here.
+    pub async fn overrun(&self) {
+        self.overrun.notified().await;
     }
 
     pub(super) fn put(&self, sound: Sound) {
         let mut waiting = self.waiting();
         if sound == Sound::Hush {
             // Who has asked for something still waits for the answer.
-            waiting.sounds.retain(|sound| matches!(sound, Sound::Answer { .. }));
+            waiting.retain(|sound| matches!(sound, Sound::Answer { .. }));
             self.emptied.notify_one();
         }
-        waiting.sounds.push_back(sound);
+        if waiting.len() >= MOST * 2 {
+            self.overrun.notify_one();
+            return;
+        }
+        waiting.push_back(sound);
         self.filled.notify_one();
     }
 
     fn is_full(&self) -> bool {
         let size = |sound: &Sound| if let Sound::Samples(samples) = sound { samples.len() } else { 0 };
-        self.waiting().sounds.iter().map(size).sum::<usize>() + FRAME > WAITING
+        let waiting = self.waiting();
+        waiting.len() >= MOST || waiting.iter().map(size).sum::<usize>() + FRAME > WAITING
     }
 
-    /// What someone else would have to hear to go on from here.
-    fn rest(&self) -> Vec<Sound> {
-        let waiting = self.waiting();
-        let hushed = waiting.sounds.contains(&Sound::Hush);
-        let playing = waiting.playing.clone().filter(|_| !hushed).map(Sound::Begins);
-        let sound = |sound: &&Sound| matches!(sound, Sound::Begins(_) | Sound::Samples(_) | Sound::Ends);
-        playing.into_iter().chain(waiting.sounds.iter().filter(sound).cloned()).collect()
+    /// How much of what was said it has not even taken yet.
+    fn untaken(&self) -> usize {
+        self.waiting().iter().filter(|sound| is_said(sound)).count()
     }
+}
+
+/// Whether this is a part of a sentence.
+fn is_said(sound: &Sound) -> bool {
+    matches!(sound, Sound::Begins(_) | Sound::Samples(_) | Sound::Ends)
 }
 
 /// The viewports that can play sound. The last one does.
@@ -117,6 +117,10 @@ struct Listeners {
     until: Option<Instant>,
     /// How long it has been silent at the end of that, in seconds.
     quiet: f64,
+    /// What has been said and is not heard yet, each with the time when it will be. Another viewport can go on with it.
+    unheard: VecDeque<(Instant, Sound)>,
+    /// The sentence that is being heard, if its beginning is.
+    playing: Option<Sentence>,
     /// Sentences that are not at their end yet.
     coming: usize,
     /// Counts the times it had to be silent at once. What was meant for before is not heard any more.
@@ -135,10 +139,53 @@ impl Listeners {
         }
     }
 
+    /// Says a part of a sentence, and remembers it until it is heard. Without any viewport it is said to nobody, so that a
+    /// page that is loaded again joins in where the voice would be.
+    fn say(&mut self, sound: Sound) {
+        self.forget();
+        let now = Instant::now();
+        let from = self.until.map_or(now, |until| until.max(now));
+        match &sound {
+            Sound::Samples(samples) => {
+                let (long, quiet) = length(samples);
+                self.until = Some(from + Duration::from_secs_f64(long));
+                self.quiet = quiet.unwrap_or(self.quiet + long);
+            }
+            Sound::Ends => {
+                let unheard = Duration::from_secs_f64((self.quiet - PAUSE).max(0.0));
+                self.until = self.until.and_then(|until| until.checked_sub(unheard));
+                self.quiet = 0.0;
+            }
+            _ => {}
+        }
+        self.unheard.push_back((self.until.unwrap_or(now), sound.clone()));
+        self.put(sound);
+    }
+
+    /// Forgets what has been heard by now.
+    fn forget(&mut self) {
+        let untaken = self.last().map_or(0, |ear| ear.untaken());
+        while self.unheard.len() > untaken && self.unheard.front().is_some_and(|(at, _)| *at <= Instant::now()) {
+            match self.unheard.pop_front() {
+                Some((_, Sound::Begins(sentence))) => self.playing = Some(sentence),
+                Some((_, Sound::Ends)) => self.playing = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// What someone else would have to hear to go on from here. The piece that is being heard comes again, because half a
+    /// word twice is better than half a word.
+    fn rest(&mut self) -> Vec<Sound> {
+        self.forget();
+        let playing = self.playing.take().map(Sound::Begins);
+        playing.into_iter().chain(self.unheard.drain(..).map(|(_, sound)| sound)).collect()
+    }
+
     /// Ends `count` sentences.
     fn end(&mut self, count: usize) {
         self.coming = self.coming.saturating_sub(count);
-        self.put(Sound::Ends);
+        self.say(Sound::Ends);
         if self.coming == 0 {
             self.put(Sound::Silent);
         }
@@ -146,9 +193,10 @@ impl Listeners {
 
     /// Lets the last viewport go on with what another one has not heard.
     fn go_on(&mut self, rest: Vec<Sound>) {
+        (self.until, self.quiet) = (None, 0.0);
         if self.coming > 0 || !rest.is_empty() {
             self.put(Sound::Comes);
-            rest.into_iter().for_each(|sound| self.put(sound));
+            rest.into_iter().for_each(|sound| self.say(sound));
             if self.coming == 0 {
                 self.put(Sound::Silent);
             }
@@ -170,7 +218,16 @@ impl Default for Ears {
 
 impl Ears {
     fn with(ahead: Duration) -> Self {
-        let all = Listeners { ears: vec![], ahead, until: None, quiet: 0.0, coming: 0, round: 0 };
+        let all = Listeners {
+            ears: vec![],
+            ahead,
+            until: None,
+            quiet: 0.0,
+            unheard: VecDeque::new(),
+            playing: None,
+            coming: 0,
+            round: 0,
+        };
         Self(Arc::new(Mutex::new(all)))
     }
 
@@ -202,25 +259,15 @@ impl Ears {
 
     pub fn send(&self, round: u64, sound: Sound) {
         let mut all = self.all();
-        if all.round != round {
-            return;
+        if all.round == round {
+            all.say(sound);
         }
-        if let Sound::Samples(samples) = &sound {
-            let from = all.until.map_or_else(Instant::now, |until| until.max(Instant::now()));
-            let (long, quiet) = length(samples);
-            all.until = Some(from + Duration::from_secs_f64(long));
-            all.quiet = quiet.unwrap_or(all.quiet + long);
-        }
-        all.put(sound);
     }
 
     /// Ends a sentence.
     pub fn end(&self, round: u64) {
         let mut all = self.all();
         if all.round == round {
-            let unheard = Duration::from_secs_f64((all.quiet - PAUSE).max(0.0));
-            all.until = all.until.and_then(|until| until.checked_sub(unheard));
-            all.quiet = 0.0;
             all.end(1);
         }
     }
@@ -235,7 +282,8 @@ impl Ears {
 
     pub fn hush(&self) {
         let mut all = self.all();
-        (all.until, all.quiet, all.coming) = (None, 0.0, 0);
+        (all.until, all.quiet, all.coming, all.playing) = (None, 0.0, 0, None);
+        all.unheard.clear();
         all.round += 1;
         all.put(Sound::Hush);
     }
@@ -248,7 +296,7 @@ impl Ears {
         if last.as_ref().is_some_and(|last| Arc::ptr_eq(last, ear)) || (last.is_some() && !takes && busy) {
             return;
         }
-        let rest = last.map_or_else(Vec::new, |last| last.rest());
+        let rest = all.rest();
         // Whatever the other one was still playing would go on beside the new one.
         all.put(Sound::Hush);
         all.ears.retain(|other| !std::ptr::eq(other.as_ptr(), Arc::as_ptr(ear)));
@@ -262,7 +310,8 @@ impl Ears {
         let alone = all.last().is_none();
         all.ears.insert(0, Arc::downgrade(ear));
         if alone {
-            all.go_on(vec![]);
+            let rest = all.rest();
+            all.go_on(rest);
         }
     }
 
@@ -270,9 +319,10 @@ impl Ears {
     pub fn leave(&self, ear: &Arc<Ear>) {
         let mut all = self.all();
         let spoke = all.last().is_some_and(|last| Arc::ptr_eq(&last, ear));
+        let rest = if spoke { all.rest() } else { vec![] };
         all.ears.retain(|other| !std::ptr::eq(other.as_ptr(), Arc::as_ptr(ear)));
         if spoke {
-            all.go_on(ear.rest());
+            all.go_on(rest);
         }
     }
 
@@ -284,10 +334,9 @@ impl Ears {
             let (ear, early) = {
                 let mut all = self.all();
                 let ahead = all.until.map_or(Duration::ZERO, |until| until.saturating_duration_since(Instant::now()));
-                let Some(ear) = all.last() else { return };
-                (ear, ahead.saturating_sub(all.ahead))
+                (all.last(), ahead.saturating_sub(all.ahead))
             };
-            if ear.is_full() {
+            if let Some(ear) = ear.filter(|ear| ear.is_full()) {
                 let _ = tokio::time::timeout(LOOK, ear.emptied.notified()).await;
             } else if !early.is_zero() {
                 tokio::time::sleep(early.min(LOOK)).await;
@@ -303,7 +352,7 @@ mod tests {
     use super::*;
 
     fn seconds(long: f64) -> Sound {
-        Sound::Samples(0.5_f32.to_le_bytes().repeat((long * 24_000.0) as usize))
+        Sound::Samples(0.5_f32.to_le_bytes().repeat((long * 24_000.0) as usize).into())
     }
 
     #[tokio::test]
@@ -321,7 +370,7 @@ mod tests {
         }
         assert!((350..700).contains(&began.elapsed().as_millis()), "{:?}", began.elapsed());
         // Silence at the end does not count, because it is not played.
-        ears.send(round, Sound::Samples(vec![0; 96_000 * 5]));
+        ears.send(round, Sound::Samples(vec![0; 96_000 * 5].into()));
         ears.end(round);
         assert!(ears.all().until.unwrap() < Instant::now() + Duration::from_secs(1));
     }
@@ -333,9 +382,88 @@ mod tests {
         let round = ears.expect();
         let mut bytes = 0;
         while !ear.is_full() {
-            ears.send(round, Sound::Samples(vec![0; FRAME - 4]));
+            ears.send(round, Sound::Samples(vec![0; FRAME - 4].into()));
             bytes += FRAME - 4;
         }
         assert!(bytes <= WAITING, "{bytes}");
+    }
+
+    fn words(text: &str) -> Sentence {
+        Sentence { line: "l".into(), from: 0, to: text.len(), text: text.into() }
+    }
+
+    fn all_of(ear: &Ear) -> Vec<Sound> {
+        std::iter::from_fn(|| ear.take()).collect()
+    }
+
+    #[test]
+    fn what_a_viewport_took_but_did_not_play_is_said_by_the_next_one() {
+        for leaves in [true, false] {
+            let (ears, one, two) = (Ears::default(), Arc::new(Ear::default()), Arc::new(Ear::default()));
+            ears.stand_by(&one);
+            let round = ears.expect();
+            ears.send(round, Sound::Begins(words("Four seconds.")));
+            for _ in 0..4 {
+                ears.send(round, seconds(1.0));
+            }
+            ears.end(round);
+            // It has taken all of it, and the first piece is being heard.
+            assert_eq!(all_of(&one).len(), 8);
+            std::thread::sleep(Duration::from_millis(1100));
+            if leaves {
+                ears.leave(&one)
+            } else {
+                ears.listen(&two, true)
+            }
+            ears.stand_by(&two);
+            let begins = Sound::Begins(words("Four seconds."));
+            let rest = [seconds(1.0), seconds(1.0), seconds(1.0)];
+            let right = [vec![Sound::Comes, begins], rest.to_vec(), vec![Sound::Ends, Sound::Silent]].concat();
+            assert_eq!(all_of(&two), right, "leaves: {leaves}");
+            let left = ears.all().until.unwrap().saturating_duration_since(Instant::now());
+            assert!((2.8..3.1).contains(&left.as_secs_f64()), "{left:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_that_is_loaded_again_learns_which_sentence_it_hears() {
+        let (ears, ear) = (Ears::default(), Arc::new(Ear::default()));
+        ears.stand_by(&ear);
+        let round = ears.expect();
+        ears.send(round, Sound::Begins(words("Long.")));
+        ears.send(round, seconds(0.001));
+        all_of(&ear);
+        ears.leave(&ear);
+        std::thread::sleep(Duration::from_millis(10));
+        // Nobody is there for a moment, and what is said then is over when the page is back.
+        ears.send(round, seconds(0.001));
+        std::thread::sleep(Duration::from_millis(10));
+        let again = Arc::new(Ear::default());
+        ears.stand_by(&again);
+        ears.send(round, seconds(0.5));
+        ears.end(round);
+        let right = [Sound::Comes, Sound::Begins(words("Long.")), seconds(0.5), Sound::Ends, Sound::Silent];
+        assert_eq!(all_of(&again), right);
+        // And one that comes after everything was heard has nothing to say.
+        std::thread::sleep(Duration::from_millis(600));
+        ears.leave(&again);
+        let late = Arc::new(Ear::default());
+        ears.stand_by(&late);
+        assert_eq!(all_of(&late), []);
+    }
+
+    #[tokio::test]
+    async fn a_viewport_that_takes_nothing_is_given_up() {
+        let ear = Ear::default();
+        for _ in 0..MOST {
+            ear.put(Sound::Answer { goes_on: true });
+        }
+        assert!(ear.is_full());
+        assert!(tokio::time::timeout(Duration::from_millis(20), ear.overrun()).await.is_err());
+        for _ in 0..MOST * 9 {
+            ear.put(Sound::Answer { goes_on: true });
+        }
+        ear.overrun().await;
+        assert!(all_of(&ear).len() <= MOST * 2);
     }
 }
