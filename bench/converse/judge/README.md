@@ -74,3 +74,5 @@ Two other wordings of `for_us` and two of `complete` were tried, on the practice
 - The program always says that 1.2 seconds were silent. On the practice sentences, 0.5 and 3 seconds gave the same picture; those runs are not stored.
 
 The log of real endings decides whether the judge may end what you say.
+
+The [dictation comparison](results/2026-12-23-dictation.md) measures a separate set of questions about adjacent transcripts.

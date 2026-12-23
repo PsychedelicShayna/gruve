@@ -205,3 +205,116 @@ class Revisions(unittest.IsolatedAsyncioTestCase):
         decision.ask = AsyncMock(return_value=[1, 0, 0])
         await decision.review(2)
         self.assertEqual(decision.draft.transcript(), left + " " + right)
+
+    async def test_later_names_places_and_spelled_letters_supply_the_candidate(self):
+        for left, right, expected in [
+            ("Send the file to Shaun.", "Sean spells it S E A N.", "Send the file to Sean."),
+            ("His name is John.", "Jon spells it J O N.", "His name is Jon."),
+            ("Ask Mark.", "He spells it M A R C.", "Ask Marc."),
+            ("Ask Mark.", "He spells it M-A-R-C.", "Ask Marc."),
+            ("We landed in leads.", "Leeds is in Yorkshire.", "We landed in Leeds."),
+            ("Meet me in read ing.", "Reading is in Berkshire.", "Meet me in Reading."),
+            ("The get repository.", "Git shows no changes.", "The Git repository."),
+        ]:
+            with self.subTest(left=left, right=right):
+                decision, _ = draft(left, right)
+                decision.ask = AsyncMock(return_value=[0, 1, 1])
+                await decision.review(2)
+                self.assertEqual(decision.draft.parts[1], expected)
+                self.assertEqual(decision.draft.parts[2], right)
+
+    async def test_no_number_or_sentence_boundary_absorbed_by_a_spelling(self):
+        from .revise import alternative_word
+        for left, right in [
+            ("Take room one.", "Roomone."),
+            ("Read. Ing.", "Reading."),
+            ("Take 10 meters.", "Liters."),
+            ("Ask Mark.", "M A R C."),
+        ]:
+            self.assertIsNone(alternative_word(left.split(), right.split()))
+
+    async def test_proposals_preserve_grammar_and_use_evidence_for_capitals(self):
+        from .revise import alternative_word
+        for earlier, later, expected in [
+            ("Meet Alan in Paris.", "Alain spells it A L A I N.", "Meet Alain in Paris."),
+            ("On the way to cans.", "Cannes hosts a festival.", "On the way to Cannes."),
+            ("I want to right a letter.", "Write it by hand.", "I want to write a letter."),
+            ("The son was setting.", "Sun sets at nine today.", "The sun was setting."),
+            ("We need to site the paper.", "That is spelled C I T E.", "We need to cite the paper."),
+            ("Ask mark.", "Marc spells it M A R C.", "Ask Marc."),
+            ("Call Mark.", "He spelt it M, A, R, C.", "Call Marc."),
+            ("Call Mark.", "He spells it M.A.R.C.", "Call Marc."),
+            ("Call Mark.", "He spells it M A R C I think.", "Call Marc."),
+        ]:
+            with self.subTest(earlier=earlier, later=later):
+                self.assertEqual(alternative_word(earlier.split(), later.split()), expected.split())
+        self.assertIsNone(alternative_word("Ask if Dan is coming.".split(), "Denis said yes.".split()))
+
+    async def test_no_partial_spelling_when_excerpt_ends_mid_name(self):
+        decision, _ = draft("Ask Allie.", "well " * 20 + "spelled A L I C E.")
+        decision.ask = AsyncMock(return_value=[0, 1, 1])
+        await decision.review(2)
+        decision.ask.assert_not_called()
+        self.assertEqual(decision.draft.parts[1], "Ask Allie.")
+
+    async def test_spelling_ends_at_a_sentence_boundary(self):
+        from .revise import alternative_word
+        for left, later, expected in [
+            ("Ask Tony.", "She spells it T O N I. She lives nearby.", "Ask Toni."),
+            ("Ask Tony.", "She spells it T O N I with an I.", "Ask Toni."),
+            ("Ask Mark.", "He spells it M A R C. A friend called.", "Ask Marc."),
+            ("Call Allie.", "Callie spells it C A L L I E.", "Call Callie."),
+            ("We need the flower.", "Flour is in the cupboard.", "We need the flour."),
+            ("We need to site the paper.", "Cite is spelled C I T E.", "We need to cite the paper."),
+        ]:
+            with self.subTest(left=left):
+                self.assertEqual(alternative_word(left.split(), later.split()), expected.split())
+
+    async def test_no_guess_at_an_unfinished_spelling_in_either_order(self):
+        for before in (True, False):
+            decision, _ = draft("Ask Mark.", "He spells it M A R")
+            text = decision.draft
+            def continue_spelling():
+                text.heard({"type": "segment", "id": 3, "state": "pending", "text": "",
+                            "from": 236800, "to": 247800})
+                text.answer(3, "C.")
+            if before:
+                continue_spelling()
+            decision.ask = AsyncMock(return_value=[0, 1, 1])
+            await decision.review(2)
+            if not before:
+                continue_spelling()
+            self.assertEqual(text.parts[1], "Ask Mark.")
+            decision.ask.assert_not_called()
+
+    async def test_an_extra_letter_invalidates_a_punctuated_spelling(self):
+        for timing in ("first", "during", "last"):
+            decision, events = draft("Ask Mark.", "He spells it M A R.")
+            text = decision.draft
+
+            def third():
+                text.heard({"type": "segment", "id": 3, "state": "pending", "text": "",
+                            "from": 236800, "to": 247800})
+                text.answer(3, "C.")
+
+            async def answer(pair):
+                if timing == "during":
+                    third()
+                return [0, 1, 1]
+
+            decision.ask = answer
+            if timing == "first":
+                third()
+            await decision.review(2)
+            if timing == "last":
+                self.assertEqual(text.parts[1], "Ask Mar.")
+                third()
+                self.assertEqual(events[-1]["text"], "Ask Mark.")
+            self.assertEqual(text.parts[1], "Ask Mark.")
+
+    async def test_dotted_spelling_can_continue_after_the_excerpt(self):
+        decision, _ = draft("Ask Allie.", "well " * 20 + "spelled A. L. I. C. E.")
+        decision.ask = AsyncMock(return_value=[0, 1, 1])
+        await decision.review(2)
+        decision.ask.assert_not_called()
+        self.assertEqual(decision.draft.parts[1], "Ask Allie.")

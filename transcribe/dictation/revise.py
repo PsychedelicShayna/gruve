@@ -3,6 +3,7 @@ import asyncio
 from difflib import SequenceMatcher
 import json
 from pathlib import Path
+import re
 import sys
 
 JUDGE = Path(__file__).resolve().parents[2] / "converse/judge/target/release/gruve-joins"
@@ -56,37 +57,118 @@ def alternative_join(left, right):
 
 
 # These frequent near-matches tend to outrank names and misheard nouns.
-COMMON = frozenset("that this these those then them there their they what when where with have from some more".split())
+COMMON = frozenset("""
+that this these those then them there their they what when where with have from
+some more the and for his her was has you but out are our use why who how
+""".split())
+ENDINGS = ".,!?;:"
 
 
 def candidates(words):
     for i, word in enumerate(words):
-        plain = word.rstrip(".,!?;:")
+        plain = word.rstrip(ENDINGS)
         if quantity(plain) or (i and quantity(words[i - 1])):
             continue
-        if plain.isalpha() and 4 <= len(plain) <= 40 and plain.casefold() not in COMMON:
+        if plain.isalpha() and 3 <= len(plain) <= 40 and plain.casefold() not in COMMON:
             yield i, plain, plain.casefold()
 
 
+def spelling(words):
+    """Read explicitly introduced letters like 'spelled A N N E'."""
+    for i, word in enumerate(words):
+        if word.casefold().rstrip(":,") not in {"spells", "spelled", "spelt", "spelling"}:
+            continue
+        letters = []
+        for j, item in enumerate(words[i + 1:], i + 1):
+            token = item.rstrip(ENDINGS)
+            parts = re.split(r"[-.,]", token)
+            if all(len(c) == 1 and c.isalpha() for c in parts):
+                if letters and letters[0].isupper() and token.islower():
+                    break
+                if (item == "I" and len(letters) >= 3 and j + 1 < len(words)
+                        and words[j + 1].rstrip(ENDINGS).casefold() in {"think", "mean", "guess", "believe"}):
+                    break
+                letters.extend(parts)
+                if item.endswith((".", "!", "?")):
+                    # Only continue a dotted series such as M. A. R. C.
+                    if not (len(item) == 2 and j + 1 < len(words)
+                            and re.fullmatch(r"[^\W\d_]\.", words[j + 1])):
+                        break
+            elif letters or token.casefold() not in {"his", "her", "name", "it", "is"}:
+                break
+        else:
+            # Both the excerpt limit and a pause between letters can
+            # produce a convincing prefix. Never use an unfinished run.
+            return None
+        if 3 <= len(letters) <= 20:
+            return "".join(letters).casefold()
+    return None
+
+
+def readings(words, i, term):
+    """Allow two short fragments of a name, never across punctuation."""
+    yield term, 1
+    if i + 1 >= len(words) or len(term) > 5 or not words[i].isalpha():
+        return
+    tail = words[i + 1].rstrip(ENDINGS)
+    if 3 <= len(tail) <= 8 and tail.isalpha() and not quantity(tail) and tail.casefold() not in COMMON:
+        yield term + tail.casefold(), 2
+
+
 def alternative_word(left, right):
-    """Only propose a spelling the recognizer itself heard in later context."""
+    """Propose only a word heard or explicitly spelled in the later excerpt."""
     best = None
+    spelled = spelling(right)
     later = list(candidates(right))
+    if spelled and not quantity(spelled):
+        later.append((None, spelled, spelled))
     for i, original, term in candidates(left):
-        for j, replacement, other in later:
-            if term == other or term + "s" == other or other + "s" == term:
-                continue
-            similarity = SequenceMatcher(None, term, other).ratio()
-            if similarity >= 0.6 and (best is None or similarity > best[0]):
-                best = similarity, i, j, original, replacement
+        # Do not expand one half of a split word while leaving the other
+        # half in place, even when punctuation prevents a combined edit.
+        preceding = left[i - 1].rstrip(ENDINGS).casefold() if i else ""
+        following = left[i + 1].rstrip(ENDINGS).casefold() if i + 1 < len(left) else ""
+        for piece, size in readings(left, i, term):
+            for j, replacement, other in later:
+                if term == other or term + "s" == other or other + "s" == term:
+                    continue
+                if size == 1 and len(other) > len(term):
+                    if other.startswith(term) and len(following) >= 2 and other.endswith(following[-2:]):
+                        continue
+                    if other == spelled:
+                        if other == preceding + term:
+                            continue
+                    elif other.endswith(term) and preceding and other.startswith(preceding[0]):
+                        continue
+                if size == 2 and (piece != other or not replacement[0].isupper()):
+                    continue
+                similarity = SequenceMatcher(None, piece, other).ratio()
+                if similarity < 0.60:
+                    continue
+                # Prefer an explicit spelling, then a name within a sentence.
+                rank = similarity + (0.35 if spelled == other else 0)
+                if replacement.istitle() and original.istitle() and i > 0:
+                    rank += 0.18
+                if best is None or rank > best[0]:
+                    best = rank, i, j, size, original, replacement
     if best is None:
         return None
-    _, i, j, original, replacement = best
+    _, i, j, size, original, replacement = best
     if original[0].isupper():
         replacement = replacement[0].upper() + replacement[1:]
-    elif replacement.istitle() and (j == 0 or right[j-1].endswith((".", "!", "?"))):
-        replacement = replacement.lower()
-    return left[:i] + [replacement + left[i][len(original):]] + left[i+1:]
+    elif j is not None and replacement.istitle():
+        confirmed_name = (replacement.casefold() == spelled and j + 1 < len(right)
+                          and right[j + 1].casefold() == "spells")
+        onset = j == 0 or right[j - 1].endswith((".", "!", "?"))
+        previous = left[i - 1].casefold() if i else ""
+        destination = (previous == "to" and i >= 2 and left[i - 2].casefold() in
+                       {"way", "flight", "train", "trip", "drove", "flying", "going", "travel"})
+        location = (destination or previous in {"at", "in", "from", "near"}
+                    or previous not in {"a", "the", "some"} and
+                    [word.casefold() for word in right[j + 1:j + 3]] == ["is", "in"])
+        if onset and not confirmed_name and not location and replacement not in {"Git", "Python", "Docker"}:
+            replacement = replacement.lower()
+    final = left[i + size - 1]
+    return left[:i] + [replacement + final[len(final.rstrip(ENDINGS)):]] + left[i + size:]
 
 
 class Decisions:
@@ -129,6 +211,8 @@ class Decisions:
         before, after = earlier.split(), later.split()[:24]
         a = before[-24:]
         if not a or not after or any(len(word) > 128 for word in a + after):
+            return
+        if not self.draft.supported(left, after):
             return
         unmatched = self.draft.cuts.get(right) == (len(self.draft.raw[left]), 0)
         join = alternative_join(a, after) if unmatched else None
