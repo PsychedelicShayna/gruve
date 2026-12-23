@@ -39,7 +39,8 @@ fn tell(message: &str) -> Result<()> {
     Ok(())
 }
 
-/// Stand in for `pw-record`: the clip at the speed it was spoken, then quiet until stopped.
+/// Stand in for `pw-record`: the clip at the speed it was spoken, then nothing until stopped, so
+/// every sample records the same audio however long the stop takes.
 pub fn microphone() -> Result<()> {
     let start = Instant::now();
     tell("mic-open")?;
@@ -47,19 +48,15 @@ pub fn microphone() -> Result<()> {
     let mut out = std::io::stdout().lock();
     let step = RATE / 50 * 2;
     let mut due = Duration::ZERO;
-    let mut play = |chunk: &[u8]| -> Result<()> {
+    for chunk in pcm(&wav)?.chunks(step) {
         due += Duration::from_secs_f64(chunk.len() as f64 / (RATE * 2) as f64);
         thread::sleep(due.saturating_sub(start.elapsed()));
         out.write_all(chunk)?;
         out.flush()?;
-        Ok(())
-    };
-    for chunk in pcm(&wav)?.chunks(step) {
-        play(chunk)?;
     }
     tell("mic-done")?;
     loop {
-        play(&vec![0; step])?;
+        thread::park();
     }
 }
 
