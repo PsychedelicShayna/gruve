@@ -237,11 +237,18 @@ async fn sentences_are_said_as_soon_as_they_are_written_until_the_person_speaks(
     while see(&mut viewport, "say").await["text"] != "Here it is. And this too. " {}
     actor.update(1, json!({"type": "text_delta", "delta": "All right"})).await;
     actor.update(1, json!({"type": "text_end"})).await;
+    let next = loop {
+        match heard.recv().await.unwrap() {
+            Sound::Begins(sentence) => break sentence.text,
+            other => assert_eq!(other, Sound::Ends),
+        }
+    };
+    assert_eq!(next, "All right");
     actor.update(2, json!({"type": "text_delta", "delta": "Now"})).await;
     while see(&mut viewport, "say").await["text"] != "Now" {}
 
     assistant.stop();
-    assert_eq!(hear(&mut heard).await, ["All right"]);
+    assert!(hear(&mut heard).await.is_empty());
     actor.update(2, json!({"type": "text_delta", "delta": " more. And more. "})).await;
     actor.finish(&second).await;
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
