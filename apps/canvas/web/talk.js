@@ -7,7 +7,7 @@ const $ = id => document.getElementById(id);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 
 let handlers;
-let fade;
+let fade, busy = false;
 /** The assistant's latest texts by their line. The voice can still be in one while the next is being written. */
 const lines = new Map();
 let saying = null;
@@ -15,7 +15,7 @@ let saying = null;
 export const talk = {
   typing: false,
 
-  /** `say(text)`, `escape()`, and `changed()` when `typing` changed. */
+  /** `say(text)`, which returns whether the words are on their way, `escape(busy)`, and `changed()` when `typing` changed. */
   start(given) {
     handlers = given;
     const words = $('words');
@@ -28,7 +28,8 @@ export const talk = {
       snuff();
       if (event.key === 'Enter' && !event.isComposing) send();
       if (event.key === 'Escape') {
-        if (words.value === '') handlers.escape();
+        // Stopping comes first, and keeps what was dictated in the meantime.
+        if (busy || saying || words.value === '') return handlers.escape(busy || Boolean(saying));
         words.value = '';
         typed(false);
       }
@@ -54,17 +55,35 @@ export const talk = {
     if (message.type === 'mood') feel(message.mood);
     if (message.type === 'heard') {
       show('heard', message.text);
-      lines.clear();
-      say('');
+      // Words that act by themselves, such as "undo", do not interrupt what is being said.
+      if (!saying || message.taken !== undefined) {
+        lines.clear();
+        say('');
+      }
+      fadeAfter(10000);
     }
     if (message.type === 'say' && message.text.trim()) {
       lines.set(message.line, message.text);
       if (!saying) say(message.text);
       // Long enough to read it twice.
-      if (message.done) rest(5000 + message.text.length * 70);
+      if (message.done) fadeAfter(5000 + message.text.length * 70);
     }
   },
 
+  /** Puts words back into their place if it is empty. Returns whether it was. */
+  takeBack(text) {
+    if ($('words').value !== '') return false;
+    $('words').value = text;
+    typed(true);
+    return true;
+  },
+
+  /** Draws the line again, in the colours of another theme. */
+  recolour() {
+    if (asleep) drawWave();
+  },
+
+  /** Lets the line move again, for example because the voice begins. */
   wake() {
     if (asleep) { asleep = false; requestAnimationFrame(wave); }
   },
@@ -73,9 +92,10 @@ export const talk = {
 function send() {
   snuff();
   const words = $('words'), text = words.value.trim();
+  // Without a connection the words stay, so that nobody has to repeat them.
+  if (text && !handlers.say(text)) return;
   words.value = '';
   typed(false);
-  if (text) handlers.say(text);
 }
 
 // ---------- dictation ----------
@@ -110,47 +130,70 @@ function snuff() {
   $('talk').classList.remove('sending');
 }
 
-/** Shows a text of the assistant. With `at`, only the words before that place have been said. */
-function say(text, at = text.length) {
-  clearTimeout(fade);
+// ---------- captions ----------
+function show(id, text) {
+  const line = $(id);
+  line.classList.toggle('on', text !== '');
   if (text) {
-    const [said, ahead] = $('said').children;
-    // A word lights up when it begins.
-    const cut = at < text.length ? at + text.slice(at).search(/\s|$/) : at;
-    if (said.textContent.length === cut && said.textContent + ahead.textContent === text) return;
-    const grown = said.textContent.length + ahead.textContent.length !== text.length;
-    said.textContent = text.slice(0, cut);
-    ahead.textContent = text.slice(cut);
-    if (grown) handlers.resized();
+    line.textContent = text;
+    handlers.resized();
+  } else {
+    clear(line, line);
   }
-  $('said').classList.toggle('on', text !== '');
 }
 
-/** Lets the words go after a while. */
-function rest(duration) {
+/** Frees the room of a line once it has faded out. */
+function clear(line, ...parts) {
+  setTimeout(() => {
+    if (line.classList.contains('on')) return;
+    for (const part of parts) part.textContent = '';
+    handlers.resized();
+  }, 500);
+}
+
+let written = '', lit = 0;
+
+/**
+ * Shows a text of the assistant. With `at`, only the words before that place have been said, and `end` is where the
+ * sentence ends that is being said.
+ */
+function say(text, at = text.length, end = text.length) {
+  const line = $('said'), [whole] = line.children, [said, ahead] = whole.children;
+  line.classList.toggle('on', text !== '');
+  if (!text) {
+    [written, lit] = ['', 0];
+    return clear(line, said, ahead);
+  }
   clearTimeout(fade);
-  if (!saying) fade = setTimeout(() => ['said', 'heard'].forEach(id => $(id).classList.remove('on')), duration);
+  // A word lights up when it begins.
+  const cut = at < text.length ? at + text.slice(at).search(/\s|$/) : at;
+  if (written === text && lit === cut) return;
+  const grown = written !== text;
+  [written, lit] = [text, cut];
+  said.textContent = text.slice(0, cut);
+  ahead.textContent = text.slice(cut);
+  // Of a long text the end shows. While it is being said, that has to be the end of the sentence.
+  if (whole.offsetHeight > line.clientHeight + 2) ahead.textContent = text.slice(cut, Math.max(cut, end));
+  if (grown) handlers.resized();
+}
+
+/** Lets the words go after a while, but not before they have been said. */
+function fadeAfter(time) {
+  clearTimeout(fade);
+  if (!saying) fade = setTimeout(() => { show('heard', ''); say(''); }, time);
 }
 
 /** Keeps the words in step with the voice. */
 function follow() {
   const now = voice.now(), text = now && lines.get(now.line);
-  if (text) say(text, Math.floor(now.at));
+  if (text) say(text, Math.floor(now.at), now.to);
   else if (saying) {
     // Whatever was written meanwhile and is not going to be said still has to be seen.
     say([...lines.values()].at(-1) ?? '');
     saying = null;
-    rest(5000);
+    fadeAfter(5000);
   }
   saying = text ? now : null;
-}
-
-function show(id, text) {
-  if (text) {
-    $(id).textContent = text;
-    handlers.resized();
-  }
-  $(id).classList.toggle('on', text !== '');
 }
 
 function typed(typing) {
@@ -174,6 +217,9 @@ let mood = MOODS.away, now = [...MOODS.away], phase = 0, last = 0, asleep = fals
 
 function feel(name) {
   mood = MOODS[name] || MOODS.idle;
+  busy = !['away', 'idle'].includes(name);
+  // Without motion there is no way there, only the mood itself.
+  if (still.matches) now = [...mood];
   talk.wake();
 }
 

@@ -4,11 +4,10 @@ mod draft;
 mod instant;
 mod neopi;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -16,6 +15,7 @@ use crate::hub::Hub;
 use crate::modules;
 use crate::voice::{Sentences, Voice};
 use draft::Draft;
+use instant::Action;
 pub use neopi::Launch;
 use neopi::{Event, NeoPi, Tool};
 
@@ -27,7 +27,7 @@ pub struct Utterance {
     pub pointed: Vec<Pointed>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Pointed {
     pub surface: String,
     pub id: String,
@@ -37,12 +37,14 @@ pub struct Pointed {
 
 #[derive(Debug)]
 enum Ask {
-    Say(Utterance),
+    /// What was said, and the surfaces in view at that moment.
+    Say(Utterance, Vec<String>),
     Stop,
 }
 
 /// The way into the conversation. It runs until this is dropped.
 pub struct Assistant {
+    hub: Arc<Hub>,
     asks: mpsc::UnboundedSender<Ask>,
 }
 
@@ -59,18 +61,49 @@ impl Assistant {
         connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static,
     ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
-        tokio::spawn(Conversation::new(hub, voice, connect).run(heard));
-        Self { asks }
+        tokio::spawn(Conversation::new(hub.clone(), voice, connect).run(heard));
+        Self { hub, asks }
     }
 
     pub fn say(&self, utterance: Utterance) {
+        if utterance.text.trim().is_empty() {
+            return;
+        }
+        // At once, because the conversation may still be waiting for the assistant to start.
+        let taken = instant::find(&utterance.text) != Some(Action::Stop);
+        self.hub.tell(json!({"type": "heard", "text": utterance.text.trim(), "taken": taken}));
         // The receiver only goes away with the process.
-        let _ = self.asks.send(Ask::Say(utterance));
+        let _ = self.asks.send(Ask::Say(utterance, self.hub.view()));
     }
 
     pub fn stop(&self) {
         let _ = self.asks.send(Ask::Stop);
     }
+}
+
+/// Carries out words that need no assistant, so they work without one and while it is busy or still starting. Returns
+/// whether these were such words. Stopping is not among them, because only the conversation knows what to stop.
+pub fn at_once(hub: &Hub, text: &str) -> bool {
+    let Some(action) = instant::find(text).filter(|action| *action != Action::Stop) else { return false };
+    hub.tell(json!({"type": "heard", "text": text.trim()}));
+    let moved = match action {
+        Action::Undo => hub.step(true),
+        Action::Redo => hub.step(false),
+        Action::Viewport(what) => {
+            hub.tell(json!({"type": "do", "what": what}));
+            true
+        }
+        Action::Stop => unreachable!("filtered above"),
+    };
+    if !moved {
+        hub.tell(json!({"type": "problem", "text": "There is nothing further that way."}));
+    }
+    true
+}
+
+/// Gives words back to the viewport that nobody could take, so that they need not be said again.
+pub fn give_back(hub: &Hub, Utterance { text, pointed }: &Utterance) {
+    hub.tell(json!({"type": "unsaid", "text": text.trim(), "pointed": pointed}));
 }
 
 /// What the assistant is doing, shown by the line at the bottom of the viewport.
@@ -99,10 +132,18 @@ impl Mood {
 /// A piece of text that the assistant is still writing.
 #[derive(Default)]
 struct Line {
+    block: String,
     text: String,
     sentences: Sentences,
     /// The person has spoken since it began, so it is only shown and no longer said.
     interrupted: bool,
+}
+
+/// A paint call, by its place in the answer and by the assistant's name for it.
+struct Writing {
+    block: String,
+    call: String,
+    draft: Draft,
 }
 
 struct Conversation<C> {
@@ -113,18 +154,29 @@ struct Conversation<C> {
     mood: Mood,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
-    /// Paint calls that are still being written, by the assistant's own name for the block.
-    drafts: HashMap<String, Draft>,
-    /// The text of each block that is being said.
-    lines: HashMap<String, Line>,
-    /// The person said stop. Whatever still arrives of the answer is dropped.
-    stopped: bool,
+    /// How many of these the person stopped. What still arrives from them no longer counts.
+    stopped: usize,
+    /// A prompt failed, so its words, and the news with them, may never have reached the assistant.
+    missed: bool,
+    /// Paint calls that are not carried out yet, in the order they were written.
+    drafts: Vec<Writing>,
+    line: Option<Line>,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn new(hub: Arc<Hub>, voice: Option<Arc<Voice>>, connect: C) -> Self {
-        let (drafts, lines) = Default::default();
-        Self { hub, voice, connect, neopi: None, mood: Mood::Away, open: 0, drafts, lines, stopped: false }
+        Self {
+            hub,
+            voice,
+            connect,
+            neopi: None,
+            mood: Mood::Away,
+            open: 0,
+            stopped: 0,
+            missed: false,
+            drafts: vec![],
+            line: None,
+        }
     }
 
     async fn run(mut self, mut asks: mpsc::UnboundedReceiver<Ask>) {
@@ -132,7 +184,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         loop {
             tokio::select! {
                 ask = asks.recv() => match ask {
-                    Some(Ask::Say(utterance)) => self.say(utterance).await,
+                    Some(Ask::Say(utterance, view)) => self.say(utterance, view).await,
                     Some(Ask::Stop) => self.stop().await,
                     None => return,
                 },
@@ -174,29 +226,25 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     fn lost(&mut self, problem: &str) {
         self.neopi = None;
-        self.open = 0;
-        self.stopped = false;
+        (self.open, self.stopped, self.missed) = (0, 0, false);
         self.settle();
         self.feel(Mood::Away);
         self.hub.tell(json!({"type": "problem", "text": problem}));
     }
 
-    async fn say(&mut self, utterance: Utterance) {
+    async fn say(&mut self, utterance: Utterance, view: Vec<String>) {
         let text = utterance.text.trim();
-        if text.is_empty() {
-            return;
-        }
-        self.hub.tell(json!({"type": "heard", "text": text}));
-        if let Some(action) = instant::find(text) {
-            return self.act(action).await;
+        if instant::find(text) == Some(Action::Stop) {
+            return self.stop().await;
         }
         self.hush();
-        self.lines.values_mut().for_each(|line| line.interrupted = true);
-        self.stopped = false;
-        if !self.wake().await {
-            return;
+        if let Some(line) = &mut self.line {
+            line.interrupted = true;
         }
-        let message = format!("{}The person says: {text}", self.context(&utterance.pointed));
+        if !self.wake().await {
+            return give_back(&self.hub, &utterance);
+        }
+        let message = format!("{}The person says: {text}", self.context(&view, &utterance.pointed));
         self.open += 1;
         self.feel(Mood::Thinking);
         if let Some(neopi) = &mut self.neopi {
@@ -205,10 +253,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
-    /// What happened on the canvas since the assistant last knew, and what the person points at.
-    fn context(&self, pointed: &[Pointed]) -> String {
-        let mut news = self.hub.news();
-        let stage = self.hub.stage();
+    /// What happened on the canvas since the assistant last knew, and what the person has in view and points at.
+    fn context(&self, view: &[String], pointed: &[Pointed]) -> String {
+        let mut news = self.hub.news(view, self.open > 0);
+        let stage = self.hub.picture();
         for Pointed { surface, id, part } in pointed {
             if let Some(surface) = stage.surface(surface)
                 && let Some(thing) = surface.thing(id)
@@ -221,27 +269,16 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if news.is_empty() { String::new() } else { format!("[canvas]\n{}\n[/canvas]\n", news.join("\n")) }
     }
 
-    async fn act(&mut self, action: instant::Action) {
-        use instant::Action;
-        let moved = match action {
-            Action::Stop => return self.stop().await,
-            Action::Undo => self.hub.step(true),
-            Action::Redo => self.hub.step(false),
-            Action::Viewport(what) => return self.hub.tell(json!({"type": "do", "what": what})),
-        };
-        if !moved {
-            self.hub.tell(json!({"type": "problem", "text": "There is nothing further that way."}));
-        }
-    }
-
     async fn stop(&mut self) {
         if self.open > 0
             && let Some(neopi) = &mut self.neopi
         {
-            let sent = neopi.abort().await;
+            self.stopped = self.open;
+            // Words that were waiting are gone, and with them what they told about the canvas.
+            self.hub.forget_known();
+            let sent = neopi.stop().await;
             self.check(sent);
         }
-        self.stopped = self.open > 0;
         self.hush();
         self.settle();
     }
@@ -252,25 +289,32 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
-    /// Shows a line as far as it is written, and says the sentences that are complete.
-    fn speak(&mut self, block: String, delta: &str, done: bool) {
-        let line = self.lines.entry(block.clone()).or_default();
-        line.text.push_str(delta);
-        self.hub.tell(json!({"type": "say", "line": block, "text": line.text, "done": done}));
+    /// Shows a text as far as it is written, and says the sentences that are complete.
+    fn speak(&mut self, block: String, text: String, done: bool) {
+        if self.line.as_ref().is_some_and(|line| line.block != block) {
+            // A block that never ended was a failed attempt, and the new one takes its place.
+            self.line = None;
+            self.hush();
+        }
+        let line = self.line.get_or_insert_with(|| Line { block, ..Line::default() });
+        line.text = text;
+        self.hub.tell(json!({"type": "say", "line": line.block, "text": line.text, "done": done}));
         if let Some(voice) = &self.voice
             && !line.interrupted
         {
-            line.sentences.next(&block, &line.text, done).into_iter().for_each(|sentence| voice.say(sentence));
+            line.sentences.next(&line.block, &line.text, done).into_iter().for_each(|sentence| voice.say(sentence));
         }
         if done {
-            self.lines.remove(&block);
+            self.line = None;
         }
     }
 
     /// Drops whatever was only half painted or half said.
     fn settle(&mut self) {
         self.drafts.clear();
-        self.lines.clear();
+        if let Some(line) = self.line.take() {
+            self.hub.tell(json!({"type": "say", "line": line.block, "text": line.text, "done": true}));
+        }
         self.hub.draft(None);
     }
 
@@ -289,48 +333,77 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     async fn hear(&mut self, event: Event) {
         match event {
-            Event::Say { .. } | Event::Said { .. } if self.stopped => {}
+            Event::Call { id, .. } if self.stopped > 0 => {
+                if let Some(neopi) = &mut self.neopi {
+                    let sent = neopi.answer(id, Err("The person said stop. Nothing was changed.".into())).await;
+                    self.check(sent);
+                }
+            }
+            Event::Answered { problem } => self.answered(problem),
+            _ if self.stopped > 0 => {}
             Event::Say { block, delta } => {
                 self.feel(Mood::Speaking);
-                self.speak(block, &delta, false);
+                let so_far = self.line.as_ref().filter(|line| line.block == block).map_or("", |line| &line.text);
+                self.speak(block, format!("{so_far}{delta}"), false);
             }
-            Event::Said { block } => {
-                self.speak(block, "", true);
+            Event::Said { block, text } => {
+                self.speak(block, text, true);
                 self.feel(Mood::Thinking);
             }
-            Event::CallBegins { block, tool } => {
+            Event::CallBegins { block, call, tool } => {
                 if tool == PAINT {
                     self.feel(Mood::Painting);
-                    self.drafts.insert(block, Draft::default());
+                    // What is left of an earlier message was never called.
+                    let message = |block: &str| block.rsplit_once(':').map(|(message, _)| message.to_owned());
+                    let before = self.drafts.len();
+                    self.drafts.retain(|writing| message(&writing.block) == message(&block) && writing.block != block);
+                    if self.drafts.len() < before {
+                        self.hub.draft(Some(self.written()));
+                    }
+                    self.drafts.push(Writing { block, call, draft: Draft::default() });
                 }
             }
             Event::CallGrows { block, delta } => {
-                if let Some(draft) = self.drafts.get_mut(&block)
-                    && draft.push(&delta)
-                {
-                    self.hub.draft(Some(draft.edits()));
+                let writing = self.drafts.iter_mut().find(|writing| writing.block == block);
+                if writing.is_some_and(|writing| writing.draft.push(&delta)) {
+                    self.hub.draft(Some(self.written()));
                 }
             }
-            Event::Call { id, tool, arguments } => {
-                self.drafts.clear();
+            Event::Call { id, call, tool, arguments } => {
+                if tool == PAINT && !self.drafts.is_empty() {
+                    // Calls come in the order they were written, in case this one goes by another name now.
+                    let i = self.drafts.iter().position(|writing| writing.call == call).unwrap_or(0);
+                    self.drafts.remove(i);
+                }
                 let result = self.call(&tool, &arguments);
+                self.feel(Mood::Thinking);
                 if let Some(neopi) = &mut self.neopi {
                     let sent = neopi.answer(id, result).await;
                     self.check(sent);
                 }
-                self.feel(Mood::Thinking);
             }
-            Event::Answered { problem } => {
-                self.open = self.open.saturating_sub(1);
-                if self.open == 0 {
-                    self.stopped = false;
-                    self.settle();
-                    self.feel(Mood::Idle);
-                }
-                if let Some(problem) = problem {
-                    self.hub.tell(json!({"type": "problem", "text": problem}));
-                }
+        }
+    }
+
+    /// An answer can hold several paint calls, and none is carried out before all are written. So they show together.
+    fn written(&self) -> Vec<Value> {
+        self.drafts.iter().flat_map(|writing| writing.draft.edits()).cloned().collect()
+    }
+
+    fn answered(&mut self, problem: Option<String>) {
+        self.open = self.open.saturating_sub(1);
+        self.stopped = self.stopped.saturating_sub(1);
+        self.missed |= problem.is_some();
+        if self.open == 0 {
+            // Not earlier, because another prompt may still go by what is known.
+            if std::mem::take(&mut self.missed) {
+                self.hub.forget_known();
             }
+            self.settle();
+            self.feel(Mood::Idle);
+        }
+        if let Some(problem) = problem {
+            self.hub.tell(json!({"type": "problem", "text": problem}));
         }
     }
 
@@ -338,17 +411,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         match tool {
             PAINT => {
                 let edits = arguments["edits"].as_array().ok_or("`edits` must be a list of edits")?;
-                self.hub.paint(edits)
+                self.hub.paint(edits, self.written())
             }
-            LOOK => {
-                let stage = self.hub.stage();
-                match arguments["surface"].as_str() {
-                    Some(id) => {
-                        stage.surface(id).map(|s| s.describe()).ok_or_else(|| format!("there is no surface `{id}`"))
-                    }
-                    None => Ok(stage.describe()),
+            LOOK => match arguments["surface"].as_str() {
+                Some(id) => {
+                    let stage = self.hub.stage();
+                    stage.surface(id).map(|s| s.describe()).ok_or_else(|| format!("there is no surface `{id}`"))
                 }
-            }
+                None => Ok(self.hub.look(!self.drafts.is_empty())),
+            },
             _ => Err(format!("there is no tool `{tool}`")),
         }
     }
@@ -372,7 +443,7 @@ fn tools() -> [Tool; 2] {
             description: "Change the canvas. The person sees each edit as soon as you have written it.",
             parameters: json!({
                 "type": "object",
-                "properties": {"edits": {"type": "array", "items": {"type": "object"}, "description": "Edits, in order"}},
+                "properties": {"edits": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "description": "Edits, in order"}},
                 "required": ["edits"],
             }),
         },
@@ -398,6 +469,7 @@ const CHARACTER: &str = r##"You are the voice of GRUVE Canvas. You talk with one
 - Your words are spoken aloud. Use short, natural sentences: no markdown, no lists, no code, no ids. Say "the card about sign-up" or "number three", never "#3" or an id.
 - One or two sentences are usually enough. The picture carries the detail, so do not read it out.
 - The person's words come from speech recognition. Expect misheard words, false starts and corrections, and go with the likeliest meaning. Ask only when a wrong guess would cost something.
+- When the person stops you, let go of what you were doing. Do not take it up again unless they ask.
 
 # How to paint
 - Say a few words about what you are doing, then paint. Never announce it twice, and do not close with "done".
