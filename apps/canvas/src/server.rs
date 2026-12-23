@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::assistant::{self, Assistant, Utterance};
+use crate::assistant::{self, Assistant, Caller, Pointed, Utterance};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
 use crate::voice::{Ear, Sentence, Sound, Voice};
@@ -86,6 +86,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "index.html" "text/html; charset=utf-8"
     "style.css" "text/css; charset=utf-8"
     "app.js" "text/javascript; charset=utf-8"
+    "live.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
     "painter.js" "text/javascript; charset=utf-8"
     "palette.js" "text/javascript; charset=utf-8"
@@ -146,6 +147,15 @@ enum FromViewport {
     Show {
         surfaces: Vec<String>,
     },
+    /// It offers a connection for a live conversation.
+    Call {
+        offer: String,
+    },
+    HangUp,
+    /// What the person points at while they talk live.
+    Point {
+        pointed: Vec<Pointed>,
+    },
 }
 
 async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
@@ -154,7 +164,11 @@ async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respons
 
 async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     let (mut held, ear) = (None, Arc::new(Ear::default()));
-    talk(&app, socket, &mut held, &ear).await;
+    let (back, own) = mpsc::channel(100);
+    talk(&app, socket, &mut held, &ear, back.clone(), own).await;
+    if let Some(assistant) = &app.assistant {
+        assistant.hang_up(back);
+    }
     if let Some(voice) = &app.voice {
         voice.leave(&ear);
     }
@@ -167,9 +181,16 @@ async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
 type Held = Option<(String, String, Hand)>;
 
 /// Runs until the viewport goes away. Listening never waits for sending, so that it can be heard while it is behind.
-async fn talk(app: &App, socket: WebSocket, held: &mut Held, ear: &Arc<Ear>) {
+/// `back` leads to this viewport alone, and out at `own`.
+async fn talk(
+    app: &App,
+    socket: WebSocket,
+    held: &mut Held,
+    ear: &Arc<Ear>,
+    back: Caller,
+    mut own: mpsc::Receiver<Arc<str>>,
+) {
     let (mut sink, mut stream) = socket.split();
-    let (problems, mut trouble) = mpsc::channel::<Arc<str>>(100);
     let send = async {
         let (mut next, mut changes) = app.hub.watch();
         if let Some(voice) = &app.voice {
@@ -177,6 +198,9 @@ async fn talk(app: &App, socket: WebSocket, held: &mut Held, ear: &Arc<Ear>) {
             next.push(json!({"type": "voice", "is": "there"}).to_string().into());
             // Otherwise the rest of what is being said would come without its words.
             next.extend(app.hub.said().filter(|_| voice.busy()));
+        }
+        if app.assistant.is_some() {
+            next.push(json!({"type": "live", "is": "there"}).to_string().into());
         }
         loop {
             for message in next.drain(..) {
@@ -199,17 +223,17 @@ async fn talk(app: &App, socket: WebSocket, held: &mut Held, ear: &Arc<Ear>) {
                     Err(RecvError::Lagged(_)) => (next, changes) = app.hub.watch(),
                     Err(RecvError::Closed) => return,
                 },
-                Some(problem) = trouble.recv() => next.push(problem),
+                Some(message) = own.recv() => next.push(message),
             }
         }
     };
     let hear = async {
         while let Some(Ok(message)) = stream.next().await {
             if let Message::Text(text) = message
-                && let Err(problem) = handle(app, &text, held, ear)
+                && let Err(problem) = handle(app, &text, held, ear, &back)
             {
                 let problem = json!({"type": "problem", "text": problem}).to_string();
-                if problems.try_send(problem.into()).is_err() {
+                if back.try_send(problem.into()).is_err() {
                     return;
                 }
             }
@@ -239,7 +263,7 @@ fn sound_message(sound: Sound) -> Message {
     Message::Text(voice.to_string().into())
 }
 
-fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>) -> Result<(), String> {
+fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Caller) -> Result<(), String> {
     let assistant = || app.assistant.as_ref().ok_or(NO_ASSISTANT);
     let message = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if let Some(voice) = &app.voice {
@@ -276,6 +300,9 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>) -> Result<(), 
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,
         FromViewport::Redo => app.hub.step(false).then_some(()).ok_or("Nothing to redo.")?,
         FromViewport::Show { surfaces } => app.hub.show(&surfaces)?,
+        FromViewport::Call { offer } => assistant()?.call(offer, back.clone()),
+        FromViewport::HangUp => assistant()?.hang_up(back.clone()),
+        FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
     }
     Ok(())
 }

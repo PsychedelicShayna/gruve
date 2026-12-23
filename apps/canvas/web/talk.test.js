@@ -439,3 +439,17 @@ test('words go away after a while, and a sentence nobody knows does not stay', (
   pass(3000);
   expect(voice.busy).toBe(false);
 });
+
+test('in a live conversation the words show while they are said, and new ones take the place of the answer', () => {
+  talk.hear({ type: 'heard', text: 'Put', live: 1 });
+  talk.hear({ type: 'say', line: 'live-1-2', text: 'There it is.', done: true, aloud: false });
+  pass(50);
+  expect(said.textContent).toBe('There it is.');
+  talk.hear({ type: 'heard', text: 'Put it there.', live: 1 });
+  expect($('heard').textContent).toBe('Put it there.');
+  pass(50);
+  expect(said.textContent).toBe('There it is.');
+  talk.hear({ type: 'heard', text: 'And', live: 3 });
+  pass(600);
+  expect(said.textContent).toBe('');
+});

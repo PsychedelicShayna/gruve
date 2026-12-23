@@ -2,6 +2,7 @@
 // and a place for words. That place always has the focus, so typing, pasting and dictation work without a click.
 import { color, css } from './palette.js';
 import { voice } from './voice.js';
+import { live } from './live.js';
 
 const $ = id => document.getElementById(id);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
@@ -11,6 +12,8 @@ let fade, busy = false;
 /** The assistant's latest texts by their line. The voice can still be in one while the next is being written. */
 const lines = new Map();
 let saying = null;
+/** What the person said last in a live conversation, by its turn. */
+let turn = null;
 
 export const talk = {
   typing: false,
@@ -64,7 +67,17 @@ export const talk = {
 
   hear(message) {
     if (message.type === 'mood') feel(message.mood);
-    if (message.type === 'heard') {
+    // In a live conversation the words come while they are said. Only new ones take the place of the last answer.
+    if (message.type === 'heard' && message.live !== undefined) {
+      show('heard', message.text);
+      if (turn !== message.live) {
+        turn = message.live;
+        lines.clear();
+        waits = false;
+        say('');
+      }
+      fadeAfter(10000);
+    } else if (message.type === 'heard') {
       show('heard', message.text);
       // "Stop" ends what is being said, and it stays visible how far that got. Words that act by themselves, such as
       // "undo", do not even interrupt it.
@@ -77,6 +90,7 @@ export const talk = {
       fadeAfter(10000);
     }
     if (message.type === 'say' && message.text.trim()) {
+      if (message.line.startsWith('live-')) live.says(message.line);
       lines.set(message.line, { ...lines.get(message.line), text: message.text, done: message.done, aloud: message.aloud && voice.on, at: performance.now() });
       if (!saying) unsaid();
       // Long enough to read it twice.
@@ -299,14 +313,23 @@ function wave(time) {
   last = time;
   follow();
   // While the voice is heard, the line swings with it, whatever else the assistant is doing.
-  const aim = saying ? [0.12 + voice.level() * 1.1, 2.3, 1] : mood;
-  now = now.map((value, i) => value + (aim[i] - value) * (1 - Math.exp(-elapsed * (saying ? 14 : 5))));
+  const aim = saying ? [0.12 + voice.level() * 1.1, 2.3, 1] : live.state === 'on' ? both() : mood;
+  now = now.map((value, i) => value + (aim[i] - value) * (1 - Math.exp(-elapsed * (saying || live.state === 'on' ? 14 : 5))));
   phase += elapsed * now[1] * 2.4;
   drawWave();
   // At rest the line hardly moves, so it does not need to be drawn sixty times a second.
   const latest = [...lines.values()].at(-1), waiting = latest?.aloud && !latest.hushed && lit < written.length;
-  asleep = !saying && !waiting && !voice.busy && (still.matches || ((mood === MOODS.away || mood === MOODS.idle) && now.every((value, i) => Math.abs(value - mood[i]) < 0.004)));
+  asleep = live.state !== 'on' && !saying && !waiting && !voice.busy && (still.matches || ((mood === MOODS.away || mood === MOODS.idle) && now.every((value, i) => Math.abs(value - mood[i]) < 0.004)));
   if (!asleep) requestAnimationFrame(wave);
+}
+
+/** The line in a live conversation: it swings with whoever speaks, and the voice is the colourful one. */
+function both() {
+  const { person, voice: other } = live.levels();
+  $('call').style.setProperty('--loud', person.toFixed(2));
+  if (other > 0.02) return [0.12 + other * 1.1, 2.3, 1];
+  if (person > 0.05) return [0.1 + person, 1.5, 0.35];
+  return mood[0] > 0.1 ? mood : [0.1, 0.5, 0.35];
 }
 
 function drawWave() {
