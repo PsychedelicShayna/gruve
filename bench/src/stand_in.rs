@@ -1,0 +1,251 @@
+//! Local HTTPS servers that answer like the transcription providers and note when things happened.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use std::{fs, thread};
+
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use serde_json::json;
+
+use crate::profile::Profile;
+use crate::{Result, clip};
+
+pub const TRANSCRIPT: &str = "The stand-in heard every word.";
+const MAX_BODY: usize = 256 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct Connection {
+    pub accepted: Instant,
+    /// End of the TLS handshake. A connection may then sit unused.
+    pub secured: Option<Instant>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub first_byte: Instant,
+    pub body_end: Instant,
+    pub replied: Instant,
+    pub bytes: usize,
+    pub audio: bool,
+}
+
+/// Recognition the client has to wait for.
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub created: Instant,
+    pub done: Instant,
+    /// Arrival of the first request that saw the job finished; absent if the reply itself carried the text.
+    pub noticed: Option<Instant>,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Log {
+    pub connections: Vec<Connection>,
+    pub requests: Vec<Request>,
+    pub jobs: Vec<Job>,
+}
+
+#[derive(Default)]
+struct State {
+    log: Log,
+    phase: f64,
+    audio_seconds: f64,
+    sockets: Vec<TcpStream>,
+}
+
+pub struct StandIn {
+    profile: &'static Profile,
+    state: Mutex<State>,
+}
+
+struct Reply {
+    status: u16,
+    body: serde_json::Value,
+    at: Instant,
+}
+
+impl StandIn {
+    /// Listens on 443 and writes the certificate clients must trust to `authority`.
+    pub fn start(profile: &'static Profile, authority: &Path) -> Result<Arc<Self>> {
+        let config = Arc::new(tls(profile.host, authority)?);
+        let listener = TcpListener::bind("127.0.0.1:443")?;
+        let server = Arc::new(Self { profile, state: Mutex::default() });
+        let accepting = server.clone();
+        thread::spawn(move || {
+            for socket in listener.incoming().flatten() {
+                let accepted = Instant::now();
+                let (server, config) = (accepting.clone(), config.clone());
+                thread::spawn(move || {
+                    // A client may leave at any time; the driver reports a dictation that did not finish.
+                    let _ = server.converse(socket, accepted, config);
+                });
+            }
+        });
+        Ok(server)
+    }
+
+    /// Forget the previous sample.
+    pub fn begin(&self, phase: f64) {
+        let mut state = self.state.lock().unwrap();
+        state.log = Log::default();
+        state.phase = phase;
+    }
+
+    pub fn log(&self) -> Log {
+        self.state.lock().unwrap().log.clone()
+    }
+
+    /// People pause between dictations for longer than servers keep idle connections. Samples do not,
+    /// so end every connection here; otherwise reuse across samples would look free.
+    pub fn hang_up(&self) {
+        for socket in self.state.lock().unwrap().sockets.drain(..) {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn converse(&self, mut socket: TcpStream, accepted: Instant, config: Arc<ServerConfig>) -> Result<()> {
+        socket.set_nodelay(true)?;
+        let index = {
+            let mut state = self.state.lock().unwrap();
+            state.sockets.push(socket.try_clone()?);
+            state.log.connections.push(Connection { accepted, secured: None });
+            state.log.connections.len() - 1
+        };
+        let mut session = ServerConnection::new(config)?;
+        while session.is_handshaking() {
+            session.complete_io(&mut socket)?;
+        }
+        self.state.lock().unwrap().log.connections[index].secured = Some(Instant::now());
+        let mut stream = BufReader::new(StreamOwned::new(session, socket));
+        while !stream.fill_buf()?.is_empty() {
+            let first_byte = Instant::now();
+            let (line, body, close) = read_request(&mut stream)?;
+            let body_end = Instant::now();
+            let audio = body.windows(4).take(4096).any(|w| w == b"RIFF" || w == b"fLaC");
+            let reply = self.answer(&line, &body, first_byte, body_end);
+            thread::sleep(reply.at.saturating_duration_since(Instant::now()));
+            let text = if reply.status == 204 { String::new() } else { reply.body.to_string() };
+            let head = format!("HTTP/1.1 {} Stand-in\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                               reply.status, text.len());
+            let replied = Instant::now();
+            self.state.lock().unwrap().log.requests.push(Request {
+                first_byte, body_end, replied, bytes: body.len(), audio,
+            });
+            let out = stream.get_mut();
+            out.write_all((head + &text).as_bytes())?;
+            out.flush()?;
+            if close {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn answer(&self, line: &str, body: &[u8], first_byte: Instant, now: Instant) -> Reply {
+        let served = now + Duration::from_secs_f64(self.profile.serve_ms / 1000.0);
+        let ok = |body| Reply { status: 200, body, at: served };
+        let mut state = self.state.lock().unwrap();
+        let mut words = line.split(' ');
+        let (method, path) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+        match (self.profile.provider, method, path) {
+            ("soniox", "POST", "/v1/files") | ("assemblyai", "POST", "/v2/upload") => {
+                let Some(seconds) = audio_seconds(body) else { return refuse(served, "unreadable audio") };
+                state.audio_seconds = seconds;
+                ok(json!({"id": "file", "upload_url": format!("https://{}/file", self.profile.host)}))
+            }
+            ("soniox", "POST", "/v1/transcriptions") | ("assemblyai", "POST", "/v2/transcript") => {
+                let done = now + self.profile.processing(state.audio_seconds, state.phase);
+                state.log.jobs.push(Job { created: now, done, noticed: None });
+                ok(json!({"id": "job", "status": "queued"}))
+            }
+            ("soniox", "GET", "/v1/transcriptions/job") | ("assemblyai", "GET", "/v2/transcript/job") => {
+                let Some(job) = state.log.jobs.last_mut() else { return refuse(served, "no such job") };
+                if now < job.done {
+                    return ok(json!({"id": "job", "status": "processing"}));
+                }
+                job.noticed.get_or_insert(first_byte);
+                ok(json!({"id": "job", "status": "completed", "text": TRANSCRIPT}))
+            }
+            ("soniox", "GET", "/v1/transcriptions/job/transcript") => ok(json!({"id": "job", "text": TRANSCRIPT})),
+            ("soniox" | "assemblyai", "DELETE", _) => Reply { status: 204, body: json!(null), at: served },
+            ("openai", "POST", "/v1/audio/transcriptions") | ("xai", "POST", "/v1/stt") => {
+                let Some(seconds) = audio_seconds(body) else { return refuse(served, "unreadable audio") };
+                let done = now + self.profile.processing(seconds, state.phase);
+                state.log.jobs.push(Job { created: now, done, noticed: None });
+                Reply { status: 200, body: json!({"text": TRANSCRIPT}), at: done + (served - now) }
+            }
+            _ => refuse(served, "the stand-in does not know this request"),
+        }
+    }
+}
+
+fn refuse(at: Instant, why: &str) -> Reply {
+    eprintln!("stand-in refused a request: {why}");
+    Reply { status: 400, body: json!({"error": why}), at }
+}
+
+/// Length of the WAV or FLAC audio inside a plain or multipart body.
+fn audio_seconds(body: &[u8]) -> Option<f64> {
+    let head = &body[..body.len().min(4096)];
+    if let Some(at) = head.windows(4).position(|w| w == b"RIFF") {
+        // The multipart trailer follows the data, so the WAV reader finds its own end.
+        return Some(clip::pcm(&body[at..]).ok()?.len() as f64 / (clip::RATE * 2) as f64);
+    }
+    let at = head.windows(4).position(|w| w == b"fLaC")?;
+    // STREAMINFO: 20 bits of sample rate at byte 10, then after 8 bits, 36 bits of sample count.
+    let info = body.get(at + 8..at + 8 + 34)?;
+    let rate = u32::from_be_bytes([0, info[10], info[11], info[12]]) >> 4;
+    let count = u64::from_be_bytes([0, 0, 0, info[13] & 15, info[14], info[15], info[16], info[17]]);
+    (rate != 0 && count != 0).then(|| count as f64 / f64::from(rate))
+}
+
+fn read_request(stream: &mut impl BufRead) -> Result<(String, Vec<u8>, bool)> {
+    let mut line = String::new();
+    stream.read_line(&mut line)?;
+    let (mut length, mut close) = (0, false);
+    loop {
+        let mut header = String::new();
+        if stream.read_line(&mut header)? == 0 {
+            return Err("request ended inside its headers".into());
+        }
+        let Some((name, value)) = header.trim_end().split_once(':') else { break };
+        match name.to_ascii_lowercase().as_str() {
+            "content-length" => length = value.trim().parse()?,
+            "connection" => close = value.trim().eq_ignore_ascii_case("close"),
+            "transfer-encoding" => return Err("chunked bodies are not supported yet".into()),
+            _ => {}
+        }
+    }
+    if length > MAX_BODY {
+        return Err("request body is too large".into());
+    }
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body)?;
+    Ok((line.trim_end().to_owned(), body, close))
+}
+
+/// A throwaway authority, and a certificate it signs for `host`.
+fn tls(host: &str, authority: &Path) -> Result<ServerConfig> {
+    let ca_key = rcgen::KeyPair::generate()?;
+    let mut ca = rcgen::CertificateParams::new(Vec::new())?;
+    ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign, rcgen::KeyUsagePurpose::DigitalSignature];
+    ca.distinguished_name.push(rcgen::DnType::CommonName, "gruve-bench throwaway authority");
+    let ca = ca.self_signed(&ca_key)?;
+    fs::write(authority, ca.pem())?;
+
+    let key = rcgen::KeyPair::generate()?;
+    let mut leaf = rcgen::CertificateParams::new(vec![host.to_owned()])?;
+    leaf.use_authority_key_identifier_extension = true;
+    let leaf = leaf.signed_by(&key, &ca, &ca_key)?;
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+    // Deprecated for lacking post-quantum key exchange, which a loopback server does not need.
+    #[allow(deprecated)]
+    let crypto = rustls::crypto::ring::default_provider();
+    Ok(ServerConfig::builder_with_provider(Arc::new(crypto))
+        .with_safe_default_protocol_versions()?.with_no_client_auth().with_single_cert(vec![leaf.der().clone()], key)?)
+}
