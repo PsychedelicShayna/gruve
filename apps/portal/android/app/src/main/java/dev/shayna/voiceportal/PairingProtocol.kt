@@ -5,6 +5,7 @@ import android.system.OsConstants
 import android.util.JsonReader
 import android.util.JsonToken
 import java.io.DataInputStream
+import java.io.IOException
 import java.io.StringReader
 import java.net.InetAddress
 import java.nio.ByteBuffer
@@ -24,7 +25,14 @@ internal object PairingProtocol {
     private val hex64 = Regex("[0-9a-f]{64}")
     private val inputHex = Regex("[0-9a-fA-F]{32}")
 
-    private fun fields(json: String, field: JsonReader.(String) -> Unit) {
+    // Only wrap in-memory decoding. A short network read still means delivery was interrupted.
+    private inline fun <T> decode(block: () -> T): T = try {
+        block()
+    } catch (_: IOException) {
+        throw IllegalArgumentException("Malformed pairing data")
+    }
+
+    private fun fields(json: String, field: JsonReader.(String) -> Unit) = decode {
         JsonReader(StringReader(json)).use { reader ->
             val seen = mutableSetOf<String>()
             reader.beginObject()
@@ -86,7 +94,7 @@ internal object PairingProtocol {
         require(size in 2..4096)
         val bytes = ByteArray(size)
         input.readFully(bytes)
-        val body = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        val body = decode { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString() }
         var status: String? = null
         var port: Int? = null
         var token: String? = null
