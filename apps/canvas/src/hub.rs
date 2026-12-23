@@ -30,8 +30,7 @@ struct State {
     names: Names,
     past: Vec<Stage>,
     future: Vec<Stage>,
-    /// The surface and thing of a drag under way: its steps so far are one change.
-    dragging: Option<(String, String)>,
+    dragging: Option<Drag>,
     /// What the assistant is still writing, and the stage with the edits that already work. Never saved.
     draft: Option<(Vec<Written>, Stage)>,
     /// The stage as the assistant knows it, or `None` if it knows nothing yet.
@@ -50,6 +49,14 @@ struct State {
     mood: &'static str,
 }
 
+/// A thing that is being dragged. Until it is let go, that is no step in the history.
+struct Drag {
+    surface: String,
+    id: String,
+    /// Each step starts from here again, so that many small ones end where a big one does.
+    from: Stage,
+}
+
 /// A call that the assistant writes, as far as it is known. Every edit names its surface.
 #[derive(Clone, Debug, Default)]
 pub struct Written {
@@ -60,7 +67,21 @@ pub struct Written {
 
 impl State {
     fn advance(&mut self, next: Stage) {
-        self.past.push(std::mem::replace(&mut self.stage, next));
+        let before = std::mem::replace(&mut self.stage, next);
+        self.remember(before);
+    }
+
+    /// Makes a drag a step in the history, if anything is different after it.
+    fn let_go(&mut self) {
+        if let Some(drag) = self.dragging.take()
+            && !drag.from.looks_like(&self.stage)
+        {
+            self.remember(drag.from);
+        }
+    }
+
+    fn remember(&mut self, before: Stage) {
+        self.past.push(before);
         if self.past.len() > HISTORY {
             self.past.remove(0);
         }
@@ -302,7 +323,7 @@ impl Hub {
 
     /// Takes over an applied batch and reports, in words, what the assistant needs to know about it.
     fn apply(&self, state: &mut State, applied: Applied) -> String {
-        state.dragging = None;
+        state.let_go();
         state.names.keep(&applied);
         // An edit that changes nothing is not a step, and must not take away what can be redone.
         if !applied.stage.looks_like(&state.stage) {
@@ -322,6 +343,7 @@ impl Hub {
     /// Puts surfaces in view. Looking around is not a change, so it leaves undo and redo alone.
     pub fn show(&self, surfaces: &[String]) -> Result<(), String> {
         let mut state = self.state();
+        state.let_go();
         let show = [json!({"op": "show", "surfaces": surfaces})];
         let drafted = state.draft.as_ref().and_then(|(_, draft)| draft.apply(&show).ok());
         match state.stage.apply(&show) {
@@ -337,39 +359,42 @@ impl Hub {
     /// Applies what a person did with a pointer. While `live`, later steps replace earlier ones in the same undo step.
     pub fn gesture(&self, surface: &str, id: &str, gesture: Gesture, live: bool) -> Result<(), String> {
         let mut state = self.state();
-        let target = state.stage.surface(surface).ok_or("that surface is gone")?;
-        let mut edits = target.module().gesture(target, id, gesture);
-        if edits.is_empty() {
-            drop(state);
-            // The end of a drag still has to be saved, even if the last place means nothing.
-            if !live {
-                self.let_go(surface, id);
+        let goes_on = state.dragging.take_if(|drag| drag.surface == surface && drag.id == id);
+        let from = goes_on.map_or_else(
+            || {
+                state.let_go();
+                state.stage.clone()
+            },
+            |drag| drag.from,
+        );
+        let edits = from.surface(surface).ok_or_else(|| "that surface is gone".to_owned()).map(|target| {
+            let mut edits = target.module().gesture(target, id, gesture);
+            edits.iter_mut().for_each(|edit| edit["surface"] = json!(surface));
+            edits
+        });
+        let result = edits.and_then(|edits| {
+            // A gesture that means nothing here leaves it where it was last.
+            if !edits.is_empty() {
+                let applied = from.apply_after(&state.names, &edits)?;
+                state.names.keep(&applied);
+                state.stage = applied.stage;
             }
-            return Ok(());
+            Ok(())
+        });
+        state.dragging = Some(Drag { surface: surface.to_owned(), id: id.to_owned(), from });
+        if !live {
+            state.let_go();
         }
-        for edit in &mut edits {
-            edit["surface"] = json!(surface);
-        }
-        let applied = state.stage.apply_after(&state.names, &edits)?;
-        state.names.keep(&applied);
-        let next = applied.stage;
-        let target = Some((surface.to_owned(), id.to_owned()));
-        if state.dragging == target {
-            state.stage = next;
-        } else {
-            state.advance(next);
-        }
-        state.dragging = target.filter(|_| live);
         // The viewports are told about a problem with saving, so the gesture itself has worked.
         let _ = self.publish(&mut state);
-        Ok(())
+        result
     }
 
     /// Ends a drag whose viewport went away before the pointer was released.
     pub fn let_go(&self, surface: &str, id: &str) {
         let mut state = self.state();
-        if state.dragging.as_ref().is_some_and(|(s, i)| s == surface && i == id) {
-            state.dragging = None;
+        if state.dragging.as_ref().is_some_and(|drag| drag.surface == surface && drag.id == id) {
+            state.let_go();
             let _ = self.publish(&mut state);
         }
     }
@@ -378,10 +403,10 @@ impl Hub {
     pub fn step(&self, back: bool) -> bool {
         let mut state = self.state();
         let state = &mut *state;
+        state.let_go();
         let (from, to) = if back { (&mut state.past, &mut state.future) } else { (&mut state.future, &mut state.past) };
         let Some(stage) = from.pop() else { return false };
         to.push(std::mem::replace(&mut state.stage, stage));
-        state.dragging = None;
         let _ = self.publish(state);
         true
     }
@@ -484,6 +509,26 @@ mod tests {
         assert_eq!(position(&hub), start);
         assert!(hub.step(false));
         assert_eq!(position(&hub), [60.0, 0.0]);
+    }
+
+    #[test]
+    fn a_drag_that_changes_nothing_leaves_undo_and_redo_alone() {
+        let hub = hub();
+        let home = position(&hub);
+        hub.edit(&[note("s", "b")]).unwrap();
+        assert!(hub.step(true));
+        for (to, live) in [([90.0, 0.0], true), (home, true), (home, false)] {
+            hub.gesture("s", "a", Gesture::Move(to), live).unwrap();
+        }
+        assert!(hub.step(false));
+        assert_eq!(hub.stage().current().unwrap().things.len(), 2);
+        // One that ends in a place that cannot be ends where it was last.
+        hub.gesture("s", "a", Gesture::Move([90.0, 0.0]), true).unwrap();
+        assert!(hub.gesture("s", "a", Gesture::Move([1e9, 0.0]), false).is_err());
+        assert_eq!(position(&hub), [90.0, 0.0]);
+        assert!(hub.watch().0[0].contains(r#""live":false"#));
+        assert!(hub.step(true));
+        assert_eq!(position(&hub), home);
     }
 
     #[test]
