@@ -24,6 +24,26 @@ cargo run --release -- play streams/one-order.jsonl
 
 The panel appears at the top of the monitor where you are working. Clicks and keys go to the windows below, and the focus stays where it is. The program ends with the recording, at most three seconds after its last event.
 
+## Screen locks
+
+The player hides the panel and forgets the conversation when logind reports a locked session
+(`LockedHint`) or an unmanaged X11 window covers an entire monitor. It watches both even while
+idle. It discards events during the lock. After unlocking, start a new dictation with new
+`speech.start` events. Late corrections for older pieces and snapshots that could restore them
+are ignored for the rest of the stream.
+
+A full-screen video or game inside a managed window, including an i3 frame, can still show the
+panel. An unmanaged full-screen game looks like a locker. Leave full screen and begin a new
+dictation to see the panel again.
+
+X11 has no universal lock signal. A locker that neither sets the session hint nor covers a
+monitor with an override-redirect window can go undetected. Without logind the player still
+watches X11 but never raises itself when covered. If the session monitor disconnects, restart
+the player after unlocking. Building the bundled D-Bus library needs a C compiler.
+
+`cargo test --test lock` starts its own Xvfb and runs the player against a stand-in locker.
+It skips the check if Xvfb is missing.
+
 ## Feed it from another program
 
 Any program can show speech with it. It writes [conversation events](../../core/events) as one JSON line each, when they happen, and nothing else of GRUVE has to run:
@@ -78,7 +98,8 @@ The program around it knows the time and the screen:
 |---|---|
 | `stream.rs` | reads the events, from a file at their original pace |
 | `picture.rs`, `lettering.rs`, `paint.rs` | turn a picture of letters into pixels |
-| `window.rs` | the window: above everything, without clicks and focus |
+| `window.rs` | the window, monitor covers and stacking |
+| `session.rs` | follows the login session’s lock signal |
 | `main.rs` | waits for the next event or the next change, then draws |
 
 It draws at most 60 times a second, sends only the pixels that changed, and sleeps while nothing moves. Whoever wants to show the pictures somewhere else than on X11 implements `Surface`.
