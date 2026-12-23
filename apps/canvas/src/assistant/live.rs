@@ -127,6 +127,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if self.engaged.as_ref().is_some_and(|other| !other.page.is(&by.page)) {
             return refuse(&by, "You are already talking in another window.");
         }
+        self.hub.talks(true);
         by.tell("go", json!({}));
         self.engaged = Some(by);
     }
@@ -182,6 +183,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     pub(super) fn hang_up(&mut self, by: &Page, call: Option<u64>) {
         let meant = |caller: &Caller| caller.page.is(by) && call.is_none_or(|call| call == caller.call);
         self.engaged.take_if(|caller| meant(caller));
+        self.hub.talks(self.engaged.is_some());
         match &mut self.phone {
             Phone::Busy { caller, .. } if meant(caller) => self.end_call(),
             Phone::Ending { next } => drop(next.take_if(|(.., caller)| meant(caller))),
