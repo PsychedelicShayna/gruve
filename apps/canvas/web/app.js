@@ -277,7 +277,7 @@ voice.start({ began: () => talk.wake(), hushed: () => talk.hushed(), blocked: ()
 
 /** Other words, or the same ones said anew, are about what is in view now, and not about what was pointed at then. */
 function edited() {
-  if (returned) views.forEach(view => view.pointed.clear());
+  if (returned) unpoint();
   returned = null;
   wake();
 }
