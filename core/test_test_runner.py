@@ -28,7 +28,7 @@ LEAVES = 'import subprocess, sys; print(subprocess.Popen(["sleep", "60"], start_
 def running(pid):
     try:
         return Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0] != 'Z'
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # The second when it ends while this reads.
         return False
 
 
@@ -80,6 +80,9 @@ class SafeguardTests(unittest.TestCase):
             self.assertFalse(Path(home, 'ran').exists())
         with self.assertRaisesRegex(RuntimeError, 'microphone'):
             refuse_in_test('/bin/false', '--source', 'mic')
+        with tempfile.TemporaryDirectory() as home, patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=home)), \
+                patch('sys.executable', f'{home}/.local/share/uv/python3'):
+            refuse_in_test(sys.executable, '-P', '-m', 'gruve.service.listen')
 
     def test_the_listener_starts_nothing_with_a_forgotten_setting(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, GRUVE_LISTENER_HOME=folder), \

@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "bnuuy-rustblocks"
 version = "0.1.0"
-source = "git+https://github.com/PsychedelicShayna/bnuuy-rustblocks?rev=79e94f02bfe469815a7b900b000d4e8f9d08ff5b#79e94f02bfe469815a7b900b000d4e8f9d08ff5b"
+source = "git+https://github.com/PsychedelicShayna/bunny-i3blocks?rev=1dc09324a0775d218d1e7d7556b77a54ffe0aeb0#1dc09324a0775d218d1e7d7556b77a54ffe0aeb0"
 dependencies = [
  "libc",
  "serde",

@@ -171,7 +171,9 @@ def ensure_active_route(default_route: str = "dictation", default_preset: str = 
     if link.is_symlink():  # The choice was made in a checkout that has been moved or removed.
         target = link.readlink()
         name = target.stem if target.stem != "route" else target.parent.name
-        if found := next((route for route in routes if route.route_id == name), None):
+        named = [route for route in routes if route.route_id == name] or [
+            route for route in routes if route.config_path.name == "route.toml" and route.route_dir.name == name]
+        if found := next(iter(named), None):
             return set_active_route(found, read_active_preset())
         print(f"the chosen route {target} is gone; using {default_route}:{default_preset}", file=sys.stderr, flush=True)
     if not routes:
