@@ -12,6 +12,18 @@ While somebody speaks, a line of grey random letters grows: something is being s
 
 The overlay only reads the [conversation events](../../core/events). It can influence nothing.
 
+## Try it
+
+You need X11, `fc-match`, and a compositor if the panel should be translucent with round corners.
+
+```sh
+cargo run --release -- play streams/one-order.jsonl
+```
+
+`--font <family>` chooses the font, which should have letters of equal width (default: `monospace`), and `--size <pixels>` its size from 6 to 100 (default: 21). When a question is so long that it does not fit on the monitor, everything is drawn smaller. A row has 64 letters, or as many as fit on the narrowest monitor.
+
+The panel appears at the top of the monitor where you are working. Clicks and keys go to the windows below, and the focus stays where it is. The program ends with the recording, at most three seconds after its last event.
+
 ## How it works
 
 `View` follows the events and plans what they change. `frame(view, now_ms, seed)` draws any moment of it, and gives the same picture for the same input. There is no clock and no window in either, so every moment can be tested. `View::next_change` tells when the picture changes next; until then there is nothing to do.
@@ -25,6 +37,19 @@ The overlay only reads the [conversation events](../../core/events). It can infl
 | `unknown.rs` | the grey letters |
 | `motion.rs` | numbers that move smoothly |
 | `frame.rs` | the picture of one moment |
+
+The program around it knows the time and the screen:
+
+| File | What |
+|---|---|
+| `stream.rs` | reads the events, from a file at their original pace |
+| `picture.rs`, `lettering.rs`, `paint.rs` | turn a picture of letters into pixels |
+| `window.rs` | the window: above everything, without clicks and focus |
+| `main.rs` | waits for the next event or the next change, then draws |
+
+It draws at most 60 times a second, sends only the pixels that changed, and sleeps while nothing moves. Whoever wants to show the pictures somewhere else than on X11 implements `Surface`.
+
+A live connection is read like a file, but nothing opens one yet. A recording begins at its first event; the clock of a live connection has to be the monotonic clock of the computer, so that a snapshot has a time too.
 
 ## Example streams
 

@@ -34,6 +34,8 @@ const REVEAL_DISORDER: u64 = 3;
 
 /// A piece that ended this long ago and has no text will not get one. Very short sounds never do.
 const TEXT_IS_OVERDUE_MS: u64 = 8000;
+/// The end of a piece from a snapshot, which does not say whether somebody is still speaking.
+const RESTORED: u64 = 0;
 
 /// A piece without words fades away in this time.
 pub const NOISE_FADES_MS: u64 = 300;
@@ -270,6 +272,9 @@ impl Piece {
             self.growing_since = None;
         }
 
+        if self.ended == Some(RESTORED) {
+            self.ended = None;
+        }
         self.grown = self.grown_at(now);
         self.growing_since = is_speech.then_some(now);
     }
@@ -465,6 +470,14 @@ impl Line {
         line.settled_at = self.settled_at;
         line.append(heard, now);
         line
+    }
+
+    /// Takes out what is still being said.
+    pub fn take_open(&mut self) -> Vec<Piece> {
+        let pieces = std::mem::take(&mut self.pieces).into_iter();
+        let (open, ended) = pieces.partition(|piece| piece.ended.is_none());
+        self.pieces = ended;
+        open
     }
 
     pub fn append(&mut self, pieces: impl IntoIterator<Item = Piece>, now: u64) {
@@ -726,7 +739,8 @@ impl Line {
         self.settled_at = self.settled_at.max(now + LEAVING_MS + APPEARING_MS);
     }
 
-    /// Everything takes its final form and place at once.
+    /// Everything takes its final form and place at once. A piece that is not heard again has
+    /// ended.
     pub fn settle(&mut self) {
         for piece in &mut self.pieces {
             for letter in &mut piece.letters {
@@ -737,6 +751,7 @@ impl Line {
             piece.reveal_ends = 0;
             piece.shrinks_until = 0;
             piece.fades_at = piece.fades_at.map(|_| 0);
+            piece.ended = Some(RESTORED);
             piece.end = piece.end.as_ref().map(Motion::finished);
         }
         self.leaving.clear();
