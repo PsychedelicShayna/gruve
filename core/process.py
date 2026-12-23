@@ -11,6 +11,18 @@ from pathlib import Path
 RECORDERS = ('arecord', 'pw-record')
 
 
+def testing():
+    """Whether this is a test, also one that was started without core/python/run_tests.py."""
+    spec = getattr(sys.modules.get('__main__'), '__spec__', None)
+    name = spec.name if spec else ''
+    return bool(os.environ.get('GRUVE_TEST')) or 'pytest' in sys.modules \
+        or name.startswith('unittest') or name.rpartition('.')[2].startswith('test_')
+
+
+if testing():
+    os.environ.setdefault('GRUVE_TEST', 'direct')  # For the programs that the test starts.
+
+
 def birth(pid):
     """When a process started, in clock ticks since the computer did; None if there is none."""
     try:
@@ -63,11 +75,11 @@ def remember(process):
 
 
 def refuse_in_test(*command, source=''):
-    """While GRUVE_TEST is set, refuse the microphone and what this user has installed, by path or by name.
+    """In a test, refuse the microphone and what this user has installed, by path or by name.
 
     A test that forgot a stand-in has once recorded for real, and typed what was said.
     """
-    if not os.environ.get('GRUVE_TEST'):
+    if not testing():
         return
     command = [str(part) for part in command]
     if source == 'mic' or ('--source', 'mic') in zip(command, command[1:]):

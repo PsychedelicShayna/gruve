@@ -106,6 +106,25 @@ class RuleTests(unittest.TestCase):
                  if not skip.intersection(path.relative_to(ROOT).parts) and raw.search(path.read_text(errors='replace'))}
         self.assertEqual(found, {'core/process.py', 'core/test_process.py'})
 
+    def test_a_test_is_recognised_without_our_runner(self):
+        code = 'from gruve.core import process; import os; print(process.testing(), os.environ.get("GRUVE_TEST"))'
+        env = {key: value for key, value in os.environ.items() if key != 'GRUVE_TEST'}
+
+        def says(*command):
+            result = subprocess.run([sys.executable, *command], env=env, capture_output=True, text=True)
+            return result.stdout.split() + result.stderr.split()[-1:]
+        self.assertEqual(says('-c', code), ['False', 'None'])
+        self.assertEqual(says('-c', f'import sys, types; sys.modules["pytest"] = types.ModuleType("pytest"); {code}'), ['True', 'direct'])
+        with TemporaryDirectory() as folder:
+            Path(folder, 'example.py').write_text(f'{code}\nimport unittest\nclass T(unittest.TestCase):\n    def test(self): pass\n')
+            env['PYTHONPATH'] = os.pathsep.join([folder, env['PYTHONPATH']])
+            self.assertEqual(says('-m', 'unittest', 'example'), ['True', 'direct', 'OK'])
+
+    def test_the_test_of_the_runner_does_not_run_without_it(self):
+        env = {key: value for key, value in os.environ.items() if key != 'GRUVE_TEST'}
+        result = subprocess.run([sys.executable, '-c', 'import gruve.core.test_test_runner'], env=env, capture_output=True, text=True)
+        self.assertIn('start it with that', result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

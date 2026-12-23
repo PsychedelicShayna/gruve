@@ -14,6 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+if os.environ.get('GRUVE_TEST') != '1':
+    raise RuntimeError('this file tests core/python/run_tests.py; start it with that')
+
 from .process import installed, refuse_in_test
 from ..service.controller import Controller
 from ..service.listen import session
