@@ -33,7 +33,7 @@ It checks every 5 ms while it waits, and again right before each press. No other
 
 `complete` is false if anything is grey. Everything else on the screen stands still while the pixels are copied, about 15 ms for a 4K window on a busy machine. A menu is a window of its own, so an open menu is not in the picture. Some compositors step aside for fullscreen programs; then the right column applies.
 
-**What it knows about a window:** its process as the X server reports it, its class and title, whether a terminal runs inside, and whether that terminal waits for a password. It finds terminals by what they do, so an editor with a built-in shell counts too, and so does a program that has started a terminal, or one that it may not look into. It misses a password prompt inside `tmux` or on another machine. It does not know which field of a web page or program has the focus.
+**What it knows about a window:** its process as the X server reports it, its class and title, whether a terminal runs inside, and whether that terminal waits for a password. It finds terminals by what they do, so an editor with a built-in shell counts too, and so does a program that has started a terminal, or one that it may not look into. It misses a password prompt inside `tmux`, on another machine, or in a sandbox that has terminals of its own, such as a Flatpak program. It does not know which field of a web page or program has the focus.
 
 ## Try it
 
