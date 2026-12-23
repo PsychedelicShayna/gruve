@@ -9,8 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use gruve_events::{
-    Began, Ending, Envelope, Event, Phrase, Problem, Rest, SegId, Stage, UttId, VERSION, Window,
-    Witness,
+    Began, Ending, Envelope, Event, Kind, Phrase, Problem, Rest, SegId, Stage, UttId, VERSION,
+    Window, Witness, WorkerId,
 };
 use gruve_journal::{Journal, SAMPLE_RATE, Tidied};
 
@@ -128,6 +128,24 @@ fn an_order_and_everything_about_it_comes_back_in_order() {
     let order = journal.order(UTT).unwrap();
     assert_eq!(order.segments[&SEG], "water the plants");
     assert_eq!(order.rest, Some(Rest::Done));
+}
+
+#[test]
+fn a_job_without_an_end_can_be_found_after_a_restart() {
+    let places = Places::new();
+    let handed_out = numbered(
+        1,
+        Event::WorkerBegan {
+            worker: WorkerId(4),
+            kind: Kind::Scout,
+            order: UTT,
+        },
+    );
+    let mut journal = places.open();
+    journal.append(&handed_out).unwrap();
+    drop(journal);
+
+    assert_eq!(places.open().history().unwrap(), [handed_out]);
 }
 
 #[test]
@@ -488,8 +506,10 @@ fn samples_in(recording: &Path) -> Vec<i16> {
     let content = fs::read(recording).unwrap();
     let data_bytes = u32::from_le_bytes(content[40..44].try_into().unwrap()) as usize;
     content[44..44 + data_bytes]
-        .chunks_exact(2)
-        .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|sample| i16::from_le_bytes(*sample))
         .collect()
 }
 
@@ -506,7 +526,7 @@ fn record_until_killed() {
     let mut journal = Journal::open(&folder.join("state"), &folder.join("runtime")).unwrap();
     journal.append(&numbered(1, began(Began::Key))).unwrap();
     journal.keep(UTT).unwrap();
-    for _ in 0.. {
+    loop {
         journal.record(UTT, &[9; TENTH]).unwrap();
         eprintln!("recorded");
         thread::sleep(Duration::from_millis(2));

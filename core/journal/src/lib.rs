@@ -212,6 +212,7 @@ fn belongs_to(event: &Event) -> Home {
         | Event::NewSessionDone { .. }
         | Event::ReportSeen { .. }
         | Event::ToolCall { .. }
+        | Event::WorkerBegan { .. }
         | Event::WorkerProgress { .. }
         | Event::WorkerDone { .. }
         | Event::DeskAsk { .. }
