@@ -104,7 +104,14 @@ impl Module for Board {
                 return Err(format!("group `{}` cannot hold `{id}`; groups hold cards, notes and headings", thing.id));
             }
         }
+        // A replaced thing keeps its place, which means nothing to a link or a group.
+        surface.things.iter_mut().filter(|t| !is_box(t)).for_each(|t| t.pos = None);
         settle_asked(surface);
+        settle_new(surface);
+        // Now the places that were asked for beside something new.
+        settle_asked(surface);
+        // What is left waits for something that never gets a place, such as itself. It is placed like anything new.
+        surface.things.iter_mut().for_each(|t| drop(t.props.shift_remove("at")));
         settle_new(surface);
         Ok(())
     }
@@ -214,7 +221,7 @@ fn beside(anchor: Rect, size: [f32; 2], [dx, dy]: [f32; 2], gap: f32) -> Rect {
     Rect::centered([x + dx * ((anchor.w + size[0]) / 2.0 + gap), y + dy * ((anchor.h + size[1]) / 2.0 + gap)], size)
 }
 
-/// Gives things the place that was asked for in `at`.
+/// Gives things the place that was asked for in `at`, as far as it is known yet.
 fn settle_asked(surface: &mut Surface) {
     // A place may refer to a thing that is itself waiting for its place, so repeat while that helps.
     loop {
@@ -243,11 +250,9 @@ fn settle_asked(surface: &mut Surface) {
         };
         surface.things[i].pos = Some(center);
     }
-    // What is left waits for something that never gets a place, such as itself. It is placed like anything new.
-    surface.things.iter_mut().for_each(|t| drop(t.props.shift_remove("at")));
 }
 
-/// Finds room for everything that has no place yet.
+/// Finds room for everything that has no place yet and does not wait for one it asked for.
 fn settle_new(surface: &mut Surface) {
     let links: Vec<(String, String)> = surface
         .things
@@ -260,8 +265,8 @@ fn settle_new(surface: &mut Surface) {
 
     // Next to what it is linked to, if that already has a place.
     let onward = if flow == Flow::Right { [1.0, 0.0] } else { [0.0, 1.0] };
-    let mut waiting: Vec<String> =
-        surface.things.iter().filter(|t| is_box(t) && t.pos.is_none()).map(|t| t.id.clone()).collect();
+    let is_waiting = |t: &&Thing| is_box(t) && t.pos.is_none() && !t.props.contains_key("at");
+    let mut waiting: Vec<String> = surface.things.iter().filter(is_waiting).map(|t| t.id.clone()).collect();
     loop {
         let next = waiting.iter().enumerate().find_map(|(i, id)| {
             // The other end counts with the group around it, unless both ends are in that group.
@@ -623,6 +628,21 @@ mod tests {
         assert!(b.x > a.right() && b.center()[1] == 50.0);
         assert!(c.y > b.bottom() && c.center()[0] == b.center()[0]);
         assert!(stage.current().unwrap().things.iter().all(|t| !t.props.contains_key("at")));
+    }
+
+    #[test]
+    fn a_place_beside_something_new_is_kept() {
+        let stage = board(vec![card("a"), card("b"), json!({"kind": "note", "id": "c", "text": "c", "at": "below b"})]);
+        let (b, c) = (rect(&stage, "b"), rect(&stage, "c"));
+        assert!(c.y > b.bottom() && c.center()[0] == b.center()[0]);
+        assert_apart(&stage);
+    }
+
+    #[test]
+    fn a_card_that_becomes_a_link_takes_no_room() {
+        let stage = board(vec![card("a"), card("b"), card("c")]);
+        let stage = stage.apply(&[json!({"kind": "link", "id": "c", "from": "a", "to": "b"})]).unwrap().stage;
+        assert_eq!(stage.current().unwrap().thing("c").unwrap().pos, None);
     }
 
     #[test]
