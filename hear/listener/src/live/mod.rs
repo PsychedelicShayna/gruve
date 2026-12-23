@@ -43,6 +43,8 @@ use crate::{
 
 /// A microphone that delivers nothing for this long counts as lost.
 const LONGEST_GAP: Duration = Duration::from_secs(2);
+/// A recorder that was ended has this long to go. If the driver holds on to it, it never does.
+const LONGEST_ENDING: Duration = Duration::from_secs(5);
 const SIGNAL_CHECK: Duration = Duration::from_millis(250);
 
 /// Silence that Parakeet hears before each speech, 0.3 s. Without it, it takes more coughs and
@@ -209,15 +211,22 @@ impl Listener {
         Ok(())
     }
 
-    /// Everything recorded until now is still heard.
+    /// Everything recorded until now is still heard. A recorder that does not end is an error, and
+    /// ends the listener: nobody could tell its late sound from that of the next recorder.
     fn close_microphone(&mut self) -> Result<()> {
         let Some(microphone) = &self.microphone else {
             return Ok(());
         };
         microphone.signals.stop();
+        let mut last_sign = Instant::now();
         loop {
-            match self.inputs.recv()? {
-                Input::Audio(chunk) => self.hear(chunk)?,
+            let left = LONGEST_ENDING.saturating_sub(last_sign.elapsed());
+            let input = self.inputs.recv_timeout(left);
+            match input.context("the recorder does not end")? {
+                Input::Audio(chunk) => {
+                    last_sign = Instant::now();
+                    self.hear(chunk)?;
+                }
                 Input::SourceEnded => return self.finish_recording(),
                 request => self.postponed.push_back(request),
             }
@@ -232,7 +241,9 @@ impl Listener {
         self.set_current(None);
         microphone.recording.end();
         microphone.signals.stop();
-        while let Ok(input) = self.inputs.recv_timeout(LONGEST_GAP) {
+        let given_up = Instant::now() + LONGEST_GAP;
+        let left = || given_up.saturating_duration_since(Instant::now());
+        while let Ok(input) = self.inputs.recv_timeout(left()) {
             if matches!(input, Input::SourceEnded) {
                 break;
             }

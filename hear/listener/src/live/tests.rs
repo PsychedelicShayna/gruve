@@ -310,6 +310,40 @@ fn a_stalled_recorder_is_ended_when_nobody_reads_the_events() {
     assert_eq!(after_the_end, Err(RecvTimeoutError::Disconnected));
 }
 
+/// Asks again and again, which must not give the recorder more time.
+fn a_recorder_that_cannot_be_ended_ends_the_listener(when: Switch) {
+    let open_source = |_: &SignalsState| {
+        let held_by_the_driver = std::iter::from_fn(|| {
+            loop {
+                thread::park();
+            }
+        });
+        let first = pieces(&[0; PIECE]).into_iter();
+        Ok(Box::new(first.chain(held_by_the_driver)) as Source)
+    };
+    let running = listen(true, open_source, |_| Ok("words".into()));
+    turn(&running, Switch::Open);
+    assert!(matches!(next_event(&running), Event::MicUp { .. }));
+    assert!(matches!(next_event(&running), Event::MicDown { .. }));
+    let started = Instant::now();
+    while !running.listener.is_finished() {
+        let _ = running.sender.send(Input::Turn(when, mpsc::channel().0));
+        assert!(started.elapsed() < Duration::from_secs(12));
+        thread::sleep(Duration::from_millis(500));
+    }
+    assert!(running.listener.join().unwrap().is_err());
+}
+
+#[test]
+fn a_recorder_that_does_not_end_when_closed_ends_the_listener() {
+    a_recorder_that_cannot_be_ended_ends_the_listener(Switch::Close);
+}
+
+#[test]
+fn a_recorder_that_does_not_end_when_reopened_ends_the_listener() {
+    a_recorder_that_cannot_be_ended_ends_the_listener(Switch::Open);
+}
+
 fn ask(socket: &Path, request: &str) -> (String, BufReader<UnixStream>) {
     let mut connection = UnixStream::connect(socket).unwrap();
     writeln!(connection, "{request}").unwrap();
