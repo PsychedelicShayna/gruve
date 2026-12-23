@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -46,6 +47,28 @@ func TestTheScreenGetsTheNewestSnapshot(t *testing.T) {
 	case <-done:
 	case <-time.After(20 * time.Second):
 		t.Fatal("the screen gets no more updates")
+	}
+}
+
+func TestASlowWindowGetsTheNewestSnapshot(t *testing.T) {
+	s := &Server{subs: map[int]chan Snapshot{}}
+	slow, _ := s.addSubscriber()
+	var all sync.WaitGroup
+	for range 50 {
+		all.Go(func() {
+			s.mu.Lock()
+			s.queue = append(s.queue, "phrase")
+			s.mu.Unlock()
+			s.broadcast()
+		})
+	}
+	all.Wait()
+	var last Snapshot
+	for len(slow) > 0 {
+		last = <-slow
+	}
+	if len(last.Queue) != 50 {
+		t.Fatalf("the window ends with %d of 50 phrases", len(last.Queue))
 	}
 }
 

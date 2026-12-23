@@ -84,6 +84,7 @@ type Server struct {
 	subs          map[int]chan Snapshot
 	nextSub       int
 	mu            sync.Mutex
+	publishing    sync.Mutex // held during a broadcast, so that the newest snapshot is also the last to be sent
 	turn          sync.Mutex
 	lastToolID    string
 	lastToolStart int
@@ -268,7 +269,7 @@ func (s *Server) addSubscriber() (chan Snapshot, int) {
 	defer s.mu.Unlock()
 	s.nextSub++
 	id := s.nextSub
-	ch := make(chan Snapshot, 8)
+	ch := make(chan Snapshot, 1)
 	s.subs[id] = ch
 	return ch, id
 }
@@ -279,7 +280,10 @@ func (s *Server) removeSubscriber(id int) {
 	s.mu.Unlock()
 }
 
+// broadcast leaves the newest snapshot for every viewer. A slow one misses those in between, never the last.
 func (s *Server) broadcast() {
+	s.publishing.Lock()
+	defer s.publishing.Unlock()
 	snap := s.snapshot()
 	s.mu.Lock()
 	subs := make([]chan Snapshot, 0, len(s.subs))
@@ -288,10 +292,7 @@ func (s *Server) broadcast() {
 	}
 	s.mu.Unlock()
 	for _, ch := range subs {
-		select {
-		case ch <- snap:
-		default:
-		}
+		keepLatest(ch, snap)
 	}
 }
 
@@ -842,8 +843,8 @@ func pidAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }
 
-// keepLatest puts snap in place of one that was not shown yet. It is the only sender, so there is
-// room after that, whether the old one was taken here or by the screen in the meantime.
+// keepLatest puts snap in place of one that was not taken yet. Only one may run at a time for a
+// channel, so there is room after that, whether the old one was taken here or by the reader in the meantime.
 func keepLatest(updates chan Snapshot, snap Snapshot) {
 	select {
 	case <-updates:
