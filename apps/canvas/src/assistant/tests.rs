@@ -861,6 +861,29 @@ async fn mute_ends_a_live_conversation() {
 }
 
 #[tokio::test]
+async fn what_the_live_voice_was_saying_ends_with_the_call_in_every_window() {
+    for (next, rest) in [(None, vec!["Well, the"]), (Some("Wait"), vec![])] {
+        let (_hub, assistant, mut actor, mut viewport) = start();
+        actor.greet().await;
+        let (page, _own) = call_up(&assistant, &mut actor).await;
+        actor.transcript("user", 1, "Tell me", true).await;
+        actor.transcript("assistant", 2, "Well, the", false).await;
+        assert_eq!(see(&mut viewport, "say").await["done"], false);
+        if let Some(words) = next {
+            // They have taken its place, so it does not come back.
+            actor.transcript("user", 3, words, false).await;
+            while see(&mut viewport, "heard").await["text"] != words {}
+        }
+        assistant.hang_up(page, None);
+        assert_eq!(actor.receive().await["type"], "live_stop");
+        let messages = std::iter::from_fn(|| viewport.try_recv().ok());
+        let messages = messages.map(|message| serde_json::from_str::<Value>(&message).unwrap());
+        let ended = messages.filter(|message| message["type"] == "say" && message["done"] == true);
+        assert_eq!(ended.map(|message| message["text"].clone()).collect::<Vec<_>>(), rest);
+    }
+}
+
+#[tokio::test]
 async fn an_answer_that_outlives_the_live_conversation_is_said_once_and_whole() {
     let ear = Arc::new(Ear::default());
     let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
