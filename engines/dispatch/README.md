@@ -70,7 +70,7 @@ choice resolves to the daemon's configured default and migrates on the next
 state write. Local toggle first ensures that style and its stored tweaks are
 resident, then delegates to Go's `toggle-primary`. xAI selections still select
 directly and use Go's `selection` command with the **same persisted clipboard
-tracker**, private WAV synthesis and mpv playback. A second toggle cancels
+tracker**, streamed synthesis and mpv playback. A second toggle cancels
 synthesis/playback; choosing another voice stops the old worker and clears local
 queued speech. `stop` stops both; `status` reports the local style, tweaks,
 worker state and synthesis errors. If local status is unavailable it refuses
@@ -79,15 +79,18 @@ potentially overlapping playback. `BNUUY_TTS_BIN` overrides the CLI executable;
 
 Remote synthesis allows 15 minutes for HTTP I/O, matching xAI's documented
 [`POST /v1/tts` request timeout](https://docs.x.ai/developers/model-capabilities/audio/text-to-speech#limits).
-Long selections may not return response headers within two minutes. Playback
-starts only after the complete WAV has been received and validated; cancellation
+Text is split at sentence ends. The first sentence is requested on its own and
+plays as soon as it arrives, while later, longer pieces are fetched alongside,
+two requests at a time. If a later piece fails, what arrived before it is still
+played and the error is reported. Audio is not written to disk. Cancellation
 still stops the worker during synthesis. Voice discovery retains its separate
 10-second transport timeout.
 
 The read-only socket command `indicator` returns `choice`, `xai_phase`
 (`synthesizing`, `playing`, or null), and `error` without spawning the local
 CLI. `status` retains its existing fields and adds `xai_phase`. Remote phase
-tracks atomic WAV publication; Kokoro and Phonon stream audio during synthesis.
+becomes `playing` when the first audio reaches the player; Kokoro and Phonon
+stream audio during synthesis.
 The companion `gruve-block --tts` shows provider/activity collapsed; right-click
 reveals the selected voice/status for six seconds. Other clicks do nothing.
 It queries local `/status` directly and, for a dispatcher already running older
