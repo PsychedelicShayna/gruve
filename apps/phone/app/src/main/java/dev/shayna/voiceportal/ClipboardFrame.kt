@@ -5,8 +5,8 @@ import java.nio.ByteOrder
 
 /**
  * Clipboard control request, mirroring clipproto.go in the daemon; keep them in
- * sync. The daemon pins the bytes in testdata/clipboard-vectors.txt and so does
- * android/protocol-test.
+ * sync. The daemon pins the bytes in link/testdata/clipboard-vectors.txt and so
+ * does apps/phone/protocol-test.
  *
  * One TCP connection to the daemon's base port carries one request, big-endian:
  *

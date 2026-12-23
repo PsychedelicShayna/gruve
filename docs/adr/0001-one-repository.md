@@ -33,7 +33,7 @@ Platform code follows its platform: the Android app is Kotlin.
 | `engines/tts` | text to speech | `bnuuy-tts` |
 | `engines/dispatch` | chooses which voice speaks | `bnuuy-voice` |
 | `apps/portal` | phone microphone and input: daemon and Android app | `voiceportald` |
-| `apps/eva-ears` | listening all the time, without a wake word | `eva-ears` |
+| `apps/listener` | listening all the time, without a wake word | an older listener |
 | `apps/whiteboard` | the original whiteboard, kept as reference | `voice-whiteboard` |
 | `apps/canvas` | the new viewport, written from scratch | new |
 

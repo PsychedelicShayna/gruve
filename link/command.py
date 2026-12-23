@@ -7,7 +7,7 @@ from ..core.process import installed
 
 def receiver(arguments):
     """Replace this process with the receiver, so it owns the terminal and gets Ctrl+C itself."""
-    program = installed('gruve-link', 'voiceportald')
+    program = installed('gruve-link', 'voiceportald', os.environ.get('XDG_BIN_HOME'))  # As in link/go/install.sh.
     try:
         os.execv(program, [str(program), *arguments])
     except OSError as error:

@@ -1,6 +1,8 @@
 """Start programs and watch them."""
 import contextlib
 import os
+import pwd
+import shutil
 import signal
 import subprocess
 from pathlib import Path
@@ -8,10 +10,29 @@ from pathlib import Path
 RECORDERS = ('arecord', 'pw-record')
 
 
-def installed(name, old):
+def refuse_in_test(*command, source=''):
+    """While GRUVE_TEST is set, refuse the microphone and what this user has installed, by path or by name.
+
+    A test that forgot a stand-in has once recorded for real, and typed what was said.
+    """
+    if not os.environ.get('GRUVE_TEST'):
+        return
+    command = [str(part) for part in command]
+    if source == 'mic' or ('--source', 'mic') in zip(command, command[1:]):
+        raise RuntimeError('a test may not use the microphone')
+    own = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local'  # Whatever HOME says.
+    for part in command:
+        path = shutil.which(part) or part
+        if any(Path(one).is_relative_to(own) for one in (path, os.path.realpath(path))):
+            raise RuntimeError(f'a test may not use {path}')
+
+
+def installed(name, old, folder=None):
     """An installed program of ours, or temporarily the name it had before GRUVE."""
-    folder = Path.home() / '.local/bin'
-    return folder / (name if (folder / name).exists() or not (folder / old).exists() else old)
+    folder = Path(folder or Path.home() / '.local/bin')
+    program = folder / (name if (folder / name).exists() or not (folder / old).exists() else old)
+    refuse_in_test(program)
+    return program
 
 
 def argv(value):
@@ -21,7 +42,7 @@ def argv(value):
 
 
 async def run(command, text, timeout=60, cwd=None):
-    import asyncio  # Not above: it takes 30 ms to load, and every key press starts a command that needs none of it.
+    import asyncio  # Not above: loading it takes about 20 ms, and every key press starts a command that needs none of it.
     proc = await asyncio.create_subprocess_exec(*argv(command), stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True, cwd=cwd)
     try:

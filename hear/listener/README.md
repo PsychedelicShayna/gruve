@@ -15,10 +15,10 @@ install -Dm755 target/release/gruve-listen ~/.local/bin/gruve-listen
 
 ## Settings
 
-The settings, models and socket are in `~/.local/share/eva-ears`, or in `$EVA_EARS_HOME`. The name is from before GRUVE and is temporary.
+The settings, models and socket are in `~/.local/share/gruve/listener`, or in `$GRUVE_LISTENER_HOME`.
 
-- `eva-ears.toml`: the settings. `gruve-listen config` writes the default ones there, and `gruve-listen config --output -` prints them.
-- `models/`: the models. `EVA_MODELS_DIR` or `--models-dir` names another place.
+- `listener.toml`: the settings. `gruve-listen config` writes the default ones there, and `gruve-listen config --output -` prints them.
+- `models/`: the models. `GRUVE_LISTENER_MODELS` or `--models-dir` names another place.
 
 The microphone is read with ALSA's `arecord`. `arecord -L` lists the devices; put the name of yours under `[capture]` as `device`.
 
@@ -35,13 +35,13 @@ Ctrl-C or SIGTERM ends it. Everything recorded until then is still transcribed, 
 
 SIGUSR1 mutes and unmutes it. Muting in the middle of a phrase discards that whole phrase, also the words before the mute. This is deliberate: someone who mutes to say something private should not find the start of it transcribed. A phrase has ended after about a second of silence, and phrases that ended before the mute are still transcribed.
 
-`gruve-listen systemd install --enable --start` runs it as a user service, and `gruve-listen systemd print` shows the unit first. `gruve-listen completions fish` prints completions for a shell.
+`gruve-listen systemd install --enable --start` runs it as a user service, and `gruve-listen systemd print` shows the unit first. The service needs a program that is already listening on its socket, or it fails and tries again. `gruve listen` is something else: it starts a listener of its own together with a program that receives the phrases. If you have an always-on listener from before GRUVE, disable it first, because both would use the microphone, and rename its folder to `~/.local/share/gruve/listener`, because the service looks only there. `gruve-listen completions fish` prints completions for a shell.
 
 ## Check it
 
 ```sh
 cargo test --locked
-EVA_MODELS_DIR=~/.local/share/eva-ears/models ./verify.sh target/release/gruve-listen
+GRUVE_LISTENER_MODELS=~/.local/share/gruve/listener/models ./verify.sh target/release/gruve-listen
 ```
 
 `verify.sh` runs real clips through the program and needs the models. Most clips are generated with `espeak-ng`; [fixtures/README.md](fixtures/README.md) lists them and says how to add your own recordings.

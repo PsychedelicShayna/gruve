@@ -14,14 +14,15 @@ class ReceiverCommand(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
         (self.home / '.local/bin').mkdir(parents=True)
+        self.environment = {name: value for name, value in os.environ.items() if name != 'XDG_BIN_HOME'} | {'HOME': folder.name}
 
-    def program(self, name):
-        path = self.home / '.local/bin' / name
+    def program(self, name, folder='.local/bin'):
+        path = self.home / folder / name
         path.write_text(f'#!/bin/sh\necho {name}\nprintf "%s\\n" "$@"\nexit 7\n')
         path.chmod(0o755)
 
     def gruve(self, *arguments):
-        return subprocess.run([sys.executable, str(GRUVE), *arguments], env={**os.environ, 'HOME': str(self.home)},
+        return subprocess.run([sys.executable, str(GRUVE), *arguments], env=self.environment,
                               capture_output=True, text=True, timeout=20)
 
     def test_pair_uses_plain_option_names_and_the_receivers_exit_code(self):
@@ -35,6 +36,13 @@ class ReceiverCommand(unittest.TestCase):
         self.program('voiceportald')
         self.program('gruve-link')
         self.assertEqual(self.gruve('link', '-check-config').stdout.splitlines(), ['gruve-link', '-check-config'])
+
+    def test_finds_the_receiver_where_its_installer_put_it(self):
+        self.program('gruve-link')
+        (self.home / 'programs').mkdir()
+        self.program('voiceportald', 'programs')
+        self.environment['XDG_BIN_HOME'] = str(self.home / 'programs')
+        self.assertEqual(self.gruve('link').stdout.splitlines()[0], 'voiceportald')
 
     def test_a_missing_receiver_says_how_to_install_it(self):
         result = self.gruve('pair')

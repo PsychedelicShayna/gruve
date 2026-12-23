@@ -75,7 +75,7 @@ type Server struct {
 	windowPID     int
 	agent         *acp.Client
 	session       string
-	dead          bool
+	ended         *bool // Whether this agent has. Each has its own, so one that ends late says nothing about the next.
 	events        []Event
 	queue         []string
 	running       bool
@@ -84,6 +84,7 @@ type Server struct {
 	subs          map[int]chan Snapshot
 	nextSub       int
 	mu            sync.Mutex
+	publishing    sync.Mutex // held during a broadcast, so that the newest snapshot is also the last to be sent
 	turn          sync.Mutex
 	lastToolID    string
 	lastToolStart int
@@ -268,7 +269,7 @@ func (s *Server) addSubscriber() (chan Snapshot, int) {
 	defer s.mu.Unlock()
 	s.nextSub++
 	id := s.nextSub
-	ch := make(chan Snapshot, 8)
+	ch := make(chan Snapshot, 1)
 	s.subs[id] = ch
 	return ch, id
 }
@@ -279,7 +280,10 @@ func (s *Server) removeSubscriber(id int) {
 	s.mu.Unlock()
 }
 
+// broadcast leaves the newest snapshot for every viewer. A slow one misses those in between, never the last.
 func (s *Server) broadcast() {
+	s.publishing.Lock()
+	defer s.publishing.Unlock()
 	snap := s.snapshot()
 	s.mu.Lock()
 	subs := make([]chan Snapshot, 0, len(s.subs))
@@ -288,10 +292,7 @@ func (s *Server) broadcast() {
 	}
 	s.mu.Unlock()
 	for _, ch := range subs {
-		select {
-		case ch <- snap:
-		default:
-		}
+		keepLatest(ch, snap)
 	}
 }
 
@@ -350,7 +351,7 @@ func (s *Server) handleText(text, rawLine string) {
 		s.handleComposerPlease(text, fields, norm)
 		return
 	}
-	if norm[0] == "composer" {
+	if len(norm) > 0 && norm[0] == "composer" {
 		s.handleComposer(text, fields, norm)
 		return
 	}
@@ -511,22 +512,30 @@ func (s *Server) finish(stop string) {
 
 func (s *Server) ensureAgent() error {
 	s.mu.Lock()
-	ok := s.agent != nil && !s.dead
+	ok := s.agent != nil && !*s.ended
 	s.mu.Unlock()
 	if ok {
 		return nil
 	}
+	ended := new(bool)
 	cl, err := acp.Spawn(s.agentArgv, s.agentCwd, os.Stderr, acp.Handlers{
 		OnUpdate: func(u acp.Update) {
 			if ev, keep := s.toEvent(u); keep {
 				s.addEvent(ev)
 			}
 		},
+		OnRequest: func(method string, _ json.RawMessage) (any, *acp.RPCError) {
+			s.addEvent(Event{Type: "status", Text: "refused " + method + ", which the agent asked for: GRUVE cannot answer it yet"})
+			return nil, nil
+		},
 		OnExit: func(error) {
 			s.mu.Lock()
-			s.dead = true
+			*ended = true
+			current := s.agent != nil && s.ended == ended
 			s.mu.Unlock()
-			s.addEvent(Event{Type: "status", Text: "agent exited"})
+			if current {
+				s.addEvent(Event{Type: "status", Text: "agent exited"})
+			}
 		},
 	})
 	if err != nil {
@@ -544,7 +553,7 @@ func (s *Server) ensureAgent() error {
 	s.mu.Lock()
 	s.agent = cl
 	s.session = session
-	s.dead = false
+	s.ended = ended
 	if model := cl.CurrentModel(); model != "" {
 		s.stats.Model = model
 	}
@@ -661,7 +670,6 @@ func (s *Server) clearContext() {
 	agent := s.agent
 	s.agent = nil
 	s.session = ""
-	s.dead = false
 	s.queue = nil
 	s.events = nil
 	s.stats = Stats{}
@@ -735,6 +743,14 @@ func (s *Server) ensureViewer() {
 	s.windowPID = cmd.Process.Pid
 	s.status = "pager visible"
 	s.mu.Unlock()
+	go func() {
+		cmd.Wait() // Until then a closed window still counts as a living process, so as a visible pager.
+		s.mu.Lock()
+		if s.windowPID == cmd.Process.Pid {
+			s.windowPID = 0
+		}
+		s.mu.Unlock()
+	}()
 	s.broadcast()
 }
 
@@ -827,6 +843,16 @@ func pidAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }
 
+// keepLatest puts snap in place of one that was not taken yet. Only one may run at a time for a
+// channel, so there is room after that, whether the old one was taken here or by the reader in the meantime.
+func keepLatest(updates chan Snapshot, snap Snapshot) {
+	select {
+	case <-updates:
+	default:
+	}
+	updates <- snap
+}
+
 func runViewer(controlPath string) error {
 	conn, err := net.Dial("unix", controlPath)
 	if err != nil {
@@ -864,12 +890,7 @@ func runViewer(controlPath string) error {
 			if err := dec.Decode(&snap); err != nil {
 				return
 			}
-			select {
-			case updates <- snap:
-			default:
-				<-updates
-				updates <- snap
-			}
+			keepLatest(updates, snap)
 		}
 	}()
 

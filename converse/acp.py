@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
+import select
 import subprocess
+import sys
 import threading
 import tomllib
 from pathlib import Path
@@ -28,6 +31,10 @@ def chosen_agent() -> tuple[list[str], str]:
     return argv, str(Path(settings.get("cwd", "~")).expanduser())
 
 
+# How long output may still arrive after the agent has ended. A program it left behind can hold the pipe open for ever.
+DRAIN_TIME = 2
+
+
 class Agent:
     def __init__(self, argv: list[str], cwd: str) -> None:
         self.proc = subprocess.Popen(
@@ -35,33 +42,48 @@ class Agent:
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            text=True,
             encoding="utf-8",
             errors="replace",
-            bufsize=1,
         )
         if self.proc.stdin is None or self.proc.stdout is None:
             raise RuntimeError("could not talk to the agent")
         self.stdin = self.proc.stdin
         self.stdout = self.proc.stdout
+        os.set_blocking(self.stdin.fileno(), False)
+        self.write_lock = threading.Lock()
         self.next_id = 1
         self.pending: dict[int, queue.Queue[dict[str, Any]]] = {}
         self.pending_lock = threading.Lock()
+        self.ended = False
         self.agent_chunks: queue.Queue[str | None] = queue.Queue()
         self.reader = threading.Thread(target=self._read_loop, daemon=True)
         self.reader.start()
+        threading.Thread(target=self._watch, daemon=True).start()
 
     def _write(self, msg: dict[str, Any]) -> None:
-        self.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
-        self.stdin.flush()
+        """Wait until it has room, but not once it has ended: a program it left behind can keep a full pipe open."""
+        rest = (json.dumps(msg, ensure_ascii=False) + "\n").encode()
+        with self.write_lock:
+            while rest:
+                if self.ended:
+                    raise BrokenPipeError("the agent has ended")
+                if select.select([], [self.stdin], [], 0.2)[1]:
+                    rest = rest[os.write(self.stdin.fileno(), rest):]
 
     def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         with self.pending_lock:
+            if self.ended:
+                raise RuntimeError("the agent has ended")
             msg_id = self.next_id
             self.next_id += 1
             q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
             self.pending[msg_id] = q
-        self._write({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
+        try:
+            self._write({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
+        except OSError:
+            with self.pending_lock:
+                self.pending.pop(msg_id, None)
+            raise RuntimeError("the agent has ended") from None
         resp = q.get()
         if "error" in resp and resp["error"]:
             err = resp["error"]
@@ -70,12 +92,34 @@ class Agent:
         return result if isinstance(result, dict) else {}
 
     def _read_loop(self) -> None:
+        try:
+            self._read_messages()
+        except OSError:
+            pass  # It no longer reads what we answer.
+        finally:
+            self._end()
+
+    def _watch(self) -> None:
+        self.proc.wait()
+        self.reader.join(DRAIN_TIME)
+        self._end()
+
+    def _end(self) -> None:
+        with self.pending_lock:
+            self.ended = True
+            waiting, self.pending = self.pending, {}
+        for q in waiting.values():
+            q.put({"error": {"message": "the agent has ended"}})
+        self.agent_chunks.put(None)
+
+    def _read_messages(self) -> None:
         for line in self.stdout:
             try:
                 msg = json.loads(line)
             except json.JSONDecodeError:
                 continue
             if "id" in msg and "method" in msg:
+                print(f"refused {msg['method']}, which the agent asked for: GRUVE cannot answer it yet", file=sys.stderr, flush=True)
                 self._write(
                     {
                         "jsonrpc": "2.0",
@@ -96,7 +140,6 @@ class Agent:
                 continue
             if msg.get("method") == "session/update":
                 self._handle_update(msg.get("params") or {})
-        self.agent_chunks.put(None)
 
     def _handle_update(self, params: dict[str, Any]) -> None:
         update = params.get("update")

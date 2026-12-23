@@ -1,5 +1,5 @@
-# Directory containing the local vad/ and parakeet/ model folders; env EVA_MODELS_DIR overrides this.
-# {data} expands to EVA_EARS_HOME or ~/.local/share/eva-ears.
+# Directory containing the local vad/ and parakeet/ model folders; env GRUVE_LISTENER_MODELS overrides this.
+# {data} expands to GRUVE_LISTENER_HOME or ~/.local/share/gruve/listener.
 models_dir = "{data}/models"
 
 [capture]
@@ -32,6 +32,6 @@ intra_threads = 2       # ONNX Runtime CPU threads inside one ASR op
 inter_threads = 1       # ONNX Runtime CPU threads across ASR ops
 
 [output]
-sink = "unix:{data}/eva-ears.sock" # default sink; CLI --output overrides this
+sink = "unix:{data}/listener.sock" # default sink; CLI --output overrides this
 format = "jsonl"        # default format; CLI --format overrides this
 emit_nonspeech = false  # if true, also emit music/noise segments with empty text

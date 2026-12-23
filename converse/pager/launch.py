@@ -12,7 +12,7 @@ from pathlib import Path
 from ..acp import chosen_agent
 from ...core.paths import listener_home
 from ...service.listen import routes as route_lib
-from ...service.listen.session import wait_for_socket
+from ...service.listen.session import stop_child, wait_for_socket
 
 
 def start_fallback(spec: str, socket_path: Path) -> subprocess.Popen[str] | None:
@@ -22,7 +22,7 @@ def start_fallback(spec: str, socket_path: Path) -> subprocess.Popen[str] | None
     choice = route_lib.find_choice(spec, route_lib.route_choices())
     cmd = route_lib.route_command(choice.route, choice.preset, socket_path)
     env = dict(os.environ)
-    env["EVA_EARS_HOME"] = str(route_lib.data_dir())
+    env["GRUVE_LISTENER_HOME"] = str(route_lib.data_dir())
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
@@ -31,19 +31,12 @@ def start_fallback(spec: str, socket_path: Path) -> subprocess.Popen[str] | None
         text=True,
         env=env,
     )
-    wait_for_socket(socket_path, proc, 8)
-    return proc
-
-
-def stop_process(proc: subprocess.Popen[str] | None) -> None:
-    if proc is None or proc.poll() is not None:
-        return
-    proc.terminate()
     try:
-        proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=2)
+        wait_for_socket(socket_path, proc, 8)
+    except BaseException:
+        stop_child(proc)
+        raise
+    return proc
 
 
 def parse_args(arguments: list[str] | None = None) -> argparse.Namespace:
@@ -99,7 +92,7 @@ def main() -> int:
         signal.signal(signal.SIGINT, forward_signal)
         return proc.wait()
     finally:
-        stop_process(fallback_proc)
+        stop_child(fallback_proc)
         try:
             fallback_socket.unlink()
         except FileNotFoundError:

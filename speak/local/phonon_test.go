@@ -111,6 +111,7 @@ printf 'READY\n'
 while read -r line; do
     case "$line" in
         Long*) printf '\004\000\000\000live'; read -r unexpected; exit 1 ;;
+        Tail*) for i in 1 2 3; do printf '\000\100\000\000'; head -c 16384 /dev/zero; done; printf '\000\000\000\000' ;;
         Broken*) printf '\010\000\000\000part'; exec 1>&-; read -r unexpected; exit 1 ;;
         *) printf '\004\000\000\000next\000\000\000\000' ;;
     esac
@@ -127,7 +128,7 @@ done
 	d := &Daemon{
 		cfg:     cfg,
 		rootCtx: context.Background(),
-		player:  audio.OnPipe(writer),
+		player:  audio.OnPipe(writer, audio.Format{Encoding: "floatle", Rate: 24000, Channels: 1}),
 		queue:   make(chan SpeakRequest, 1),
 	}
 	defer d.Close()
@@ -191,6 +192,21 @@ done
 		t.Fatal(err)
 	}
 	checkPCM("next")
+	// Half a second of sound is still to be heard when synthesis is done. A toggle has to stop
+	// it, not start again.
+	fresh.Text = "Tail."
+	go func() { result <- d.speak(fresh) }()
+	checkPCM(strings.Repeat("\x00", 3*16384))
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if !daemonBusy(d.Status()) {
+		t.Fatal("idle while the last sound is still playing")
+	}
+	d.Stop(false)
+	if daemonBusy(d.Status()) {
+		t.Fatal("busy after it was stopped")
+	}
 	fresh.Text = "Broken stream."
 	if err := d.speak(fresh); err == nil {
 		t.Fatal("truncated stream reported success")

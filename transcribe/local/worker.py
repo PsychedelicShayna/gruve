@@ -15,6 +15,7 @@ import wave
 from . import weights
 from .weights import MODEL_KEYS
 from .. import batch
+from ...core.paths import command_line
 from ...core.process import installed
 
 NEMOTRON = "nemotron-streaming-en-0.6b"
@@ -46,7 +47,7 @@ class LocalProvider:
         if not BINARY.is_file() or not os.access(BINARY, os.X_OK):
             raise RuntimeError(f"{self.model}: gruve-asr not installed")
         if not all((self.root / self.model / name).is_file() for name in weights.filenames(self.model)):
-            raise RuntimeError(f"{self.model}: missing model files; run python3 -m gruve.transcribe.local.worker --prefetch")
+            raise RuntimeError(f"{self.model}: missing model files; run {command_line('gruve.transcribe.local.worker')} --prefetch")
         # A recorder finalization error can bypass finish. Never reuse its stream.
         if self.worker is not None and (self.started or self.worker.poll() is not None):
             self.close()

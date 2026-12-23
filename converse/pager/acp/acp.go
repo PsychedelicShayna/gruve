@@ -14,8 +14,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
+	"time"
 )
 
 // ProtocolVersion is the ACP revision this client negotiates.
@@ -117,7 +119,8 @@ type Client struct {
 	h     Handlers
 
 	wmu    sync.Mutex // serializes writes to stdin
-	pmu    sync.Mutex // guards nextID/pending
+	pmu    sync.Mutex // guards nextID/pending/ended
+	ended  bool
 	nextID int
 	pend   map[int]chan rpcResp
 
@@ -138,6 +141,10 @@ type wireMsg struct {
 	Error  *RPCError        `json:"error,omitempty"`
 }
 
+// drainTime is how long output may still arrive after the agent has ended. A program it left
+// behind can hold the pipe open for ever.
+const drainTime = 2 * time.Second
+
 // Spawn starts the agent described by argv in cwd and begins reading its
 // output. stderr, if non-nil, receives the agent's diagnostic stream.
 func Spawn(argv []string, cwd string, stderr io.Writer, h Handlers) (*Client, error) {
@@ -151,17 +158,38 @@ func Spawn(argv []string, cwd string, stderr io.Writer, h Handlers) (*Client, er
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	// Our own pipe, because Wait closes one from StdoutPipe before the last answer has been read.
+	stdout, output, err := os.Pipe()
 	if err != nil {
+		stdin.Close()
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	cmd.Stdout = output
+	cmd.WaitDelay = drainTime
+	err = cmd.Start()
+	output.Close()
+	if err != nil {
+		stdout.Close()
 		return nil, fmt.Errorf("acp: spawn %s: %w", argv[0], err)
 	}
 	c := &Client{cmd: cmd, stdin: stdin, h: h, nextID: 1, pend: map[int]chan rpcResp{}}
-	go c.read(stdout)
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		wait := drainTime // Without its output we can no longer follow it, but it may be about to end by itself.
+		if c.read(stdout) != nil {
+			wait = 0
+		}
+		time.AfterFunc(wait, func() { cmd.Process.Kill() })
+		c.failPending(&RPCError{Code: -1, Message: "agent closed its output"})
+	}()
 	go func() {
 		werr := cmd.Wait()
+		select {
+		case <-drained:
+		case <-time.After(drainTime):
+		}
+		stdout.Close()
 		c.failPending(&RPCError{Code: -1, Message: "agent exited"})
 		if c.h.OnExit != nil {
 			c.h.OnExit(werr)
@@ -172,7 +200,7 @@ func Spawn(argv []string, cwd string, stderr io.Writer, h Handlers) (*Client, er
 
 // read demultiplexes the agent's newline-delimited JSON stream into responses,
 // notifications, and agent->client requests.
-func (c *Client) read(r io.Reader) {
+func (c *Client) read(r io.Reader) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<24)
 	for sc.Scan() {
@@ -193,6 +221,7 @@ func (c *Client) read(r io.Reader) {
 			c.settle(m) // response to one of our requests
 		}
 	}
+	return sc.Err()
 }
 
 // dispatch normalizes a session/update notification. It discriminates on
@@ -313,8 +342,10 @@ func (c *Client) settle(m wireMsg) {
 	}
 }
 
+// failPending answers every open request with e, and later ones fail at once.
 func (c *Client) failPending(e *RPCError) {
 	c.pmu.Lock()
+	c.ended = true
 	for id, ch := range c.pend {
 		delete(c.pend, id)
 		ch <- rpcResp{err: e}
@@ -322,26 +353,36 @@ func (c *Client) failPending(e *RPCError) {
 	c.pmu.Unlock()
 }
 
-func (c *Client) write(v any) {
+func (c *Client) write(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
-		return
+		return err
 	}
 	c.wmu.Lock()
-	c.stdin.Write(append(b, '\n'))
-	c.wmu.Unlock()
+	defer c.wmu.Unlock()
+	_, err = c.stdin.Write(append(b, '\n'))
+	return err
 }
 
 // call sends a request and blocks until its response arrives or the agent dies.
 func (c *Client) call(method string, params any) (json.RawMessage, error) {
 	c.pmu.Lock()
+	if c.ended {
+		c.pmu.Unlock()
+		return nil, fmt.Errorf("acp: %s: agent exited", method)
+	}
 	id := c.nextID
 	c.nextID++
 	ch := make(chan rpcResp, 1)
 	c.pend[id] = ch
 	c.pmu.Unlock()
 
-	c.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	if err := c.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+		c.pmu.Lock()
+		delete(c.pend, id)
+		c.pmu.Unlock()
+		return nil, fmt.Errorf("acp: %s: %w", method, err)
+	}
 	resp := <-ch
 	if resp.err != nil {
 		return nil, fmt.Errorf("acp: %s: %s (%d)", method, resp.err.Message, resp.err.Code)

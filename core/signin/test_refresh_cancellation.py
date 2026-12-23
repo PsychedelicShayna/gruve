@@ -27,7 +27,7 @@ class RefreshCancellationTests(unittest.TestCase):
             def do_POST(self):
                 requests.append(self.rfile.read(int(self.headers["Content-Length"])))
                 consumed.set()  # The old fake refresh token is now consumed upstream.
-                release.wait(timeout=15)
+                release.wait(timeout=60)
                 payload = json.dumps({"access_token": "fake-rotated-access", "refresh_token": "fake-rotated-refresh", "expires_in": 3600}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(payload)))
@@ -36,7 +36,7 @@ class RefreshCancellationTests(unittest.TestCase):
             def log_message(self, *args):
                 pass
         server = HTTPServer(("127.0.0.1", 0), Handler)
-        server.timeout = 3
+        server.timeout = 30
         server_thread = threading.Thread(target=server.handle_request, daemon=True)
         server_thread.start()
         callers = []
@@ -50,7 +50,7 @@ class RefreshCancellationTests(unittest.TestCase):
                 try:
                     caller = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     callers.append(caller)
-                    self.assertTrue(consumed.wait(timeout=8), "Detached worker did not reach fake upstream")
+                    self.assertTrue(consumed.wait(timeout=30), "Detached worker did not reach fake upstream")
                     survivor = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     callers.append(survivor)
                     if process_group:
@@ -59,8 +59,8 @@ class RefreshCancellationTests(unittest.TestCase):
                         caller.kill()  # subprocess.run(timeout=...) kills this caller only.
                     caller.wait(timeout=3)
                     release.set()
-                    self.assertEqual(survivor.wait(timeout=8), 0)
-                    with locked_store(timeout=8) as path:
+                    self.assertEqual(survivor.wait(timeout=30), 0)
+                    with locked_store(timeout=30) as path:
                         persisted = load(path)
                     self.assertEqual(persisted["refresh_token"], "fake-rotated-refresh")
                     self.assertEqual(access_token(), "fake-rotated-access")

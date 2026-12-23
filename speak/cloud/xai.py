@@ -3,8 +3,8 @@
 Sources checked 2026-09-09:
 https://docs.x.ai/developers/model-capabilities/audio/text-to-speech
 The rendered Voices table (omitted by its Markdown export) supplies all 28
-built-ins below, including Altair, Kepler, and Zenith. The spelling is Eve,
-not Eva. GET /v1/tts/voices is authoritative for the caller's current roster.
+built-ins below, including Altair, Kepler, and Zenith. One is spelled Eve, with
+an e at the end. GET /v1/tts/voices is authoritative for the caller's current roster.
 Native /v1/tts has also been used successfully with OAuth; /v1/audio/speech
 and the CLI chat proxy are different, incompatible surfaces. No credentials
 from those references are read here. An explicitly selected temporary token

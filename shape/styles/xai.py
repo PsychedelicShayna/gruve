@@ -22,36 +22,58 @@ def whole_text(response: dict[str, Any]) -> str:
         block["text"]
         for item in response.get("output") or [] if isinstance(item, dict)
         for block in item.get("content") or [] if isinstance(block, dict) and isinstance(block.get("text"), str)
+        and block.get("type", "output_text") == "output_text"  # Not the model's reasoning.
     ).strip()
 
 
 def read_stream(lines) -> tuple[str, str]:
-    """The text and the id of a streamed response."""
+    """The text and the id of a streamed response. Part of an answer is no answer: it might be pasted or carried out.
+
+    So an event that cannot be read is an error, and the whole text at the end counts more than its pieces.
+    """
     kind = response_id = ""
     parts: list[str] = []
     response: dict[str, Any] = {}
+    whole = False
     for line in lines:
-        if line and line.startswith("event: "):
-            kind = line[7:].strip()
-        if not line or not line.startswith("data: "):
+        if not line:
+            kind = ""  # An event ends here.
             continue
-        if line[6:] == "[DONE]":
+        field, _, value = line.decode("utf-8").partition(":")
+        value = value.strip()
+        if field == "event":
+            kind = value
+        if field != "data":
+            continue
+        if value == "[DONE]":
+            whole = True
             break
         try:
-            event = json.loads(line[6:])
+            event = json.loads(value)
         except json.JSONDecodeError:
-            continue
+            event = None
         if not isinstance(event, dict):
-            continue
-        what = event.get("type") or kind
-        if what == "response.output_text.delta" and isinstance(event.get("delta"), str):
+            raise RuntimeError(f"part of the answer cannot be read: {value[:200]}")
+        what = "error" if event.get("error") else event.get("type") or kind
+        if what == "response.output_text.delta":
+            if not isinstance(event.get("delta"), str):
+                raise RuntimeError(f"part of the answer cannot be read: {value[:200]}")
             parts.append(event["delta"])
-        elif what in ("response.completed", "response.incomplete") and isinstance(event.get("response"), dict):
-            response = event["response"]
-            response_id = str(response.get("id") or "")
+        elif what in ("response.completed", "response.done"):
+            response = event.get("response")
+            if not isinstance(response, dict):
+                raise RuntimeError(f"the end of the answer cannot be read: {value[:200]}")
+            if response.get("status", "completed") != "completed":
+                raise RuntimeError(f"the model stopped before the end of its answer: {response}")
+            response_id, whole = str(response.get("id") or ""), True
+            break  # Whatever happens to the connection now, the answer is complete.
+        elif what == "response.incomplete":
+            raise RuntimeError(f"the model stopped before the end of its answer: {event.get('response')}")
         elif what in ("response.failed", "error"):
             raise RuntimeError(str(event.get("message") or event))
-    return "".join(parts).strip() or whole_text(response), response_id
+    if not whole:
+        raise RuntimeError("the connection ended before the end of the answer")
+    return whole_text(response) or "".join(parts).strip(), response_id
 
 
 def respond(body: dict[str, Any], timeout: float) -> tuple[str, str]:
@@ -60,8 +82,7 @@ def respond(body: dict[str, Any], timeout: float) -> tuple[str, str]:
                                     "User-Agent": "gruve/0.1"})
     if not answer.ok:
         raise RuntimeError(answer.text[:1200])
-    answer.encoding = "utf-8"
-    return read_stream(answer.iter_lines(decode_unicode=True))
+    return read_stream(answer.iter_lines())  # As bytes: decoded text would also be split at U+2028, inside an answer.
 
 
 def rewrite(text: str, *, model: str, instructions: str, cache_key: str, timeout: float = 120) -> str:

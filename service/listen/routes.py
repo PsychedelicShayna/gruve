@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ...core.paths import listener_home as data_dir
+from ...core.paths import listen_settings, listener_home as data_dir
+from ...core.process import refuse_in_test
 
 
 BUILT_IN = Path(__file__).with_name("routes")
@@ -56,7 +57,7 @@ def active_preset_path() -> Path:
 
 
 def settings_path() -> Path:
-    return data_dir() / "i3eva.toml"
+    return listen_settings()
 
 
 def expand(value: str) -> str:
@@ -136,10 +137,10 @@ def route_choices(routes: list[Route] | None = None) -> list[RouteChoice]:
 
 
 def find_choice(spec: str, choices: list[RouteChoice]) -> RouteChoice:
-    """The choice named "route:preset", or the first preset of "route"."""
+    """The choice named "route:preset", or the first preset of "route". A route without presets fits any."""
     route_id, _, preset = spec.partition(":")
     for choice in choices:
-        if choice.route.route_id == route_id and preset in ("", choice.preset):
+        if choice.route.route_id == route_id and (preset in ("", choice.preset) or not choice.route.presets):
             return choice
     available = ", ".join(f"{c.route.route_id}:{c.preset}" for c in choices)
     raise KeyError(f"no route {spec!r}; available: {available}")
@@ -157,13 +158,22 @@ def read_active_route() -> tuple[Route, str]:
     link = active_link()
     if not link.exists():
         ensure_active_route()
-    return route_from_config(link.resolve()), read_active_preset()
+    chosen = route_from_config(link.resolve())
+    # A route that a person has added since then under the same name takes the place of ours.
+    return next((route for route in discover_routes() if route.route_id == chosen.route_id), chosen), read_active_preset()
 
 
 def ensure_active_route(default_route: str = "dictation", default_preset: str = "paste") -> None:
-    if active_link().exists():
+    link = active_link()
+    if link.exists():
         return
     routes = discover_routes()
+    if link.is_symlink():  # The choice was made in a checkout that has been moved or removed.
+        target = link.readlink()
+        name = target.stem if target.stem != "route" else target.parent.name
+        if found := next((route for route in routes if route.route_id == name), None):
+            return set_active_route(found, read_active_preset())
+        print(f"the chosen route {target} is gone; using {default_route}:{default_preset}", file=sys.stderr, flush=True)
     if not routes:
         raise RuntimeError(f"no routes found in {routes_dir()}")
     selected = next((route for route in routes if route.route_id == default_route), routes[0])
@@ -230,10 +240,12 @@ def route_command(route: Route, preset: str, socket_path: Path) -> list[str]:
         if not script.exists():
             raise FileNotFoundError(f"route entry does not exist: {script}")
         program = [str(script)]
-    return [
+    command = [
         sys.executable,
         *program,
         "--socket",
         str(socket_path),
         *args_to_argv(resolved_arguments(route, preset)),
     ]
+    refuse_in_test(*command)
+    return command

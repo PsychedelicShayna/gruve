@@ -38,11 +38,13 @@ SPOKEN = re.compile(rf"\b({'|'.join(sorted(SYMBOLS, key=len, reverse=True))})\b"
 
 
 def write_symbols(text: str) -> str:
-    out = SPOKEN.sub(lambda match: SYMBOLS[match[0].lower()], text.strip())
-    out = re.sub(r"\s+([/._:=,;|])", r"\1", out)
-    out = re.sub(r"([/._:=|])\s+", r"\1", out)
-    out = re.sub(r"\s+(-{1,2})\s+", r" \1", out)
-    out = re.sub(r"\s{2,}", " ", out)
+    """It cannot know that a path starts anew: "cat slash tmp" becomes "cat/tmp", like "src slash main"."""
+    out = SPOKEN.sub(lambda match: SYMBOLS[match[0].lower()], " ".join(text.split()))
+    out = re.sub(r" *\n *", "\n", out)
+    out = re.sub(r" +([/._:=,;|])", r"\1", out)
+    out = re.sub(r"([/._:=|]) +", r"\1", out)
+    out = re.sub(r" +(-{1,2}) +", r" \1", out)
+    out = re.sub(r" {2,}", " ", out)
     return out.strip()
 
 

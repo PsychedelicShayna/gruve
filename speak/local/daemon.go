@@ -229,7 +229,8 @@ func (self *Daemon) Status() string {
 	defer self.voiceMu.Unlock()
 	self.currentMu.Lock()
 	current := self.currentVoice
-	speaking := self.speaking
+	// The next request may already be prepared while the last sentence is still heard.
+	speaking := self.speaking || self.player.Playing()
 	self.currentMu.Unlock()
 
 	var b strings.Builder

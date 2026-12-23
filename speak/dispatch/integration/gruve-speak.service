@@ -2,6 +2,9 @@
 Description=GRUVE voice selection and reading aloud
 After=gruve-voices.service
 Requires=gruve-voices.service
+# Temporary: the same service under its name from before GRUVE. Both would use the same sockets.
+Conflicts=bnuuy-voice.service
+After=bnuuy-voice.service
 
 [Service]
 Type=simple

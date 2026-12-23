@@ -27,6 +27,13 @@ cd link/go
 ./install.sh    # build, install, and enable/start the user service
 ```
 
+Then link the `gruve` command from this source tree, and keep the tree where it
+is. It needs Python 3.11 or newer.
+
+```sh
+ln -s "$(git rev-parse --show-toplevel)/service/bin/gruve" ~/.local/bin/gruve
+```
+
 `make` (or `make build`) builds the same binary; `make install` builds and
 installs it.
 
@@ -81,7 +88,7 @@ retry with a stable address using `--host` or choose another port.
 The PNG is owner-only and removed on exit, including Ctrl+C. The command
 stops after one redemption, five incorrect attempts or 90 seconds. Run it
 again for a fresh invitation. If an older phone has no scanner, manual
-setup remains available. See [the pairing protocol](PAIRING.md) for the
+setup remains available. See [the pairing protocol](go/PAIRING.md) for the
 exchange and receipt rules.
 
 ### Give each phone its own access
@@ -622,8 +629,8 @@ is no foreground Arm step or five-minute expiry.
 
 ### Verification and upgrades
 
-Run `go test -race ./...` in `link/go`, `apps/phone/protocol-test/run.sh`, `./build.sh`,
-and the offline Gradle APK build. Apply the workstation's requested systemd
+From the top of the repository, run `(cd link/go && go test -race ./... && ./build.sh)`,
+`apps/phone/protocol-test/run.sh`, and the offline Gradle APK build in `apps/phone`. Apply the workstation's requested systemd
 CPU scope to the entire verification command, including child processes.
 X11 integration uses a private Xvfb, not the live display. Runtime smoke
 checks use unique source/FIFO names, temporary configs/identities and separate

@@ -19,6 +19,12 @@ class ScaledSocket(socket.socket):
 
 
 class ClientTest(unittest.TestCase):
+    def test_commands_start_without_loading_asyncio(self):
+        for command in ('gruve.service', 'gruve.speak.dispatch', 'gruve.service.listen'):  # Each key press starts one.
+            with self.subTest(command):
+                script = f'import sys, {command}.__main__; sys.exit("asyncio" in sys.modules)'
+                self.assertEqual(subprocess.run([sys.executable, '-c', script]).returncode, 0)
+
     def test_waiting_client_is_interruptible_without_claiming_shutdown(self):
         with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
             runtime = Path(directory)
@@ -37,9 +43,14 @@ class ClientTest(unittest.TestCase):
             proc = subprocess.Popen([sys.executable, '-m', 'gruve.service', '--runtime', str(runtime), 'shutdown'],
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
-                self.assertTrue(received.wait(3))
-                proc.send_signal(signal.SIGINT)
-                out, err = proc.communicate(timeout=3)
+                self.assertTrue(received.wait(30))
+                for _ in range(100):  # One that comes just before it starts to wait is only seen with the next.
+                    proc.send_signal(signal.SIGINT)
+                    try:
+                        out, err = proc.communicate(timeout=.3)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertEqual(out, '')
             finally:
