@@ -8,7 +8,7 @@ use crate::earlier::EarlierOrder;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub snapshot: Snapshot,
-    /// Something still has to happen by itself: an answer, or giving up on it.
+    /// Something more will happen by itself, for example an answer, or giving up on it.
     pub is_waiting: bool,
     /// The disk refused something of the newest order.
     pub is_disk_failing: bool,

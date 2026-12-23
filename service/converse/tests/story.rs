@@ -84,7 +84,7 @@ async fn a_question_back_says_how_to_answer() {
 
 #[tokio::test(start_paused = true)]
 async fn a_kept_order_is_named_by_its_number() {
-    let printed = read_story(vec![Reply::Refuse("No model is selected.")]).await;
+    let printed = read_story(vec![Reply::Refuse(Duration::ZERO, "No model is selected.")]).await;
     let kept = "Kept as order 1.".to_owned();
     assert!(printed.contains(&kept), "{printed:?}");
 }
@@ -117,9 +117,10 @@ async fn an_order_that_stalls_is_over_at_last() {
 
 #[tokio::test(start_paused = true)]
 async fn a_reminder_that_is_refused_is_the_end() {
-    let refusal = Reply::Refuse("You have reached your usage limit.");
+    let words = "You have reached your usage limit.";
+    let refusal = Reply::Refuse(QUIET * 2, words);
     let printed = read_story(vec![Reply::Turn(vec![]), refusal]).await;
-    assert!(printed.contains(&"♪ delivered".to_owned()), "{printed:?}");
+    assert_eq!(printed.last().unwrap(), "♪ error: did not arrive");
 }
 
 #[tokio::test(start_paused = true)]
@@ -138,7 +139,7 @@ async fn a_reminder_is_waited_for_while_something_older_is_held() {
 #[tokio::test(start_paused = true)]
 async fn only_a_kept_order_can_be_chosen() {
     let mut world = begin_with_replies(vec![
-        Reply::Refuse("No model is selected."),
+        Reply::Refuse(Duration::ZERO, "No model is selected."),
         Reply::Late(Duration::from_secs(4), vec![Act::Report("yes", "It does.")]),
         Reply::Turn(vec![Act::Report("no", "It does not.")]),
     ])
@@ -168,9 +169,30 @@ async fn a_stopped_order_is_over_however_it_was_stopped() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_stop_is_over_when_the_program_has_stopped_or_is_given_up() {
+    let script = Shared::default();
+    script.lock().unwrap().replies = begin_and(Act::Stall).into();
+    script.lock().unwrap().ignores_stops = true;
+    let mut world = begin_with(launcher(script)).await;
+
+    let command = Command::Stop;
+    let stop = Some(Event::User { command });
+    let printed = read_from(&mut world, "Is the library open?", stop).await;
+    let explanation = "it did not stop when it was told to.";
+    assert!(
+        printed.iter().any(|line| line.ends_with(explanation)),
+        "{printed:?}"
+    );
+    assert_eq!(
+        printed.last().unwrap(),
+        "♪ error: microphone or engine gone"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn another_try_is_followed_to_its_answer() {
     let mut world = begin_with_replies(vec![
-        Reply::Refuse("No model is selected."),
+        Reply::Refuse(Duration::ZERO, "No model is selected."),
         Reply::Late(Duration::from_secs(4), vec![Act::Report("yes", "It does.")]),
     ])
     .await;

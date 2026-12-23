@@ -316,6 +316,14 @@ impl Conversation {
         seq
     }
 
+    /// Whether anything more will happen by itself: the machine expects something, a sound was not
+    /// heard yet, or the assistant's program has not stopped yet.
+    fn is_waiting(&self) -> bool {
+        self.timers.is_anything_awaited()
+            || self.speaker.is_anything_awaited()
+            || self.agent.is_stopping()
+    }
+
     /// Returns whether the conversation goes on.
     fn take_input(&mut self, input: Input) -> bool {
         // Whoever asked may be gone by the time of the answer. Then nobody needs it.
@@ -348,7 +356,7 @@ impl Conversation {
             Input::Status { status } => {
                 let _ = status.send(Status {
                     snapshot: self.snapshot(),
-                    is_waiting: self.timers.is_anything_awaited(),
+                    is_waiting: self.is_waiting(),
                     is_disk_failing: self.is_disk_problem_told,
                     earlier: self.earlier.clone(),
                 });
