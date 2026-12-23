@@ -136,10 +136,25 @@ impl Machine {
         }
     }
 
+    /// An order does not have to share its time with a reminder that is over.
+    fn await_next_turn(&mut self) {
+        let mut prompts = self.turn.prompts.iter();
+        let next = prompts.find(|prompted| prompted.accepted && prompted.is_awaited());
+        if let Some(prompt) = next.map(|prompted| prompted.prompt) {
+            self.await_turn_of(prompt);
+        }
+    }
+
     fn withdraw_reminder(&mut self) {
         // The assistant may have it already. Then its turn still comes, but nobody waits for that.
+        let mut is_over = false;
         for prompted in &mut self.turn.prompts {
+            let was_awaited = prompted.accepted && prompted.is_awaited();
             prompted.news.retain(|news| *news != News::Unreported);
+            is_over |= was_awaited && !prompted.is_awaited();
+        }
+        if is_over && self.turn.agent == AgentState::Asked {
+            self.await_next_turn();
         }
         self.turn.withdraw_news(|news| *news == News::Unreported);
         let is_pointless = |prompted: &Prompted| !prompted.accepted && !prompted.is_still_needed();
