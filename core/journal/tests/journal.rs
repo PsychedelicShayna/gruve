@@ -179,6 +179,18 @@ fn overheard_words_never_reach_the_disk() {
 }
 
 #[test]
+fn an_order_goes_on_in_memory_when_the_log_cannot_be_written() {
+    let places = Places::new();
+    let mut journal = places.open();
+    fs::remove_dir(places.state.path().join("log")).unwrap();
+
+    assert!(journal.append(&numbered(1, began(Began::Key))).is_err());
+    journal.record(UTT, &[5; 1000]).unwrap();
+    let recording = journal.recording(UTT).unwrap().unwrap();
+    assert_eq!(samples_in(&recording), [5; 1000]);
+}
+
+#[test]
 fn keeping_an_order_moves_all_of_it_and_the_recording_goes_on() {
     let places = Places::new();
     let mut journal = places.open();

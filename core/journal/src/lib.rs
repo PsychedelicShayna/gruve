@@ -59,13 +59,16 @@ impl Journal {
     pub fn append(&mut self, envelope: &Envelope) -> io::Result<()> {
         match belongs_to(&envelope.event) {
             Home::Nowhere => Ok(()),
+            // A full disk must not keep the folder in memory from following, so try both.
             Home::Log => {
-                self.log.append(envelope)?;
-                self.folders.follow(&envelope.event)
+                let logged = self.log.append(envelope);
+                self.folders.follow(&envelope.event)?;
+                logged
             }
             Home::Utterance(utt) => {
-                self.folders.follow(&envelope.event)?;
-                self.folders.write_heard(utt, envelope)
+                let followed = self.folders.follow(&envelope.event);
+                self.folders.write_heard(utt, envelope)?;
+                followed
             }
             Home::Segment(seg) => match self.folders.owner_of(seg) {
                 Some(utt) => self.folders.write_heard(utt, envelope),
