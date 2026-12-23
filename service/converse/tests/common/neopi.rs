@@ -42,6 +42,8 @@ pub enum Act {
 pub enum Reply {
     Turn(Vec<Act>),
     Refuse(&'static str),
+    /// It accepts the prompt and has nothing to do for it.
+    Nothing,
     /// It takes this long to accept the prompt.
     Late(Duration, Vec<Act>),
 }
@@ -70,12 +72,18 @@ struct Turn {
     acts: VecDeque<Act>,
 }
 
+struct Later {
+    at: Instant,
+    turn: Turn,
+    is_accepted: bool,
+}
+
 struct Program {
     script: Shared,
     commands: Lines<BufReader<DuplexStream>>,
     frames: DuplexStream,
     turn: Option<Turn>,
-    late: Option<(Instant, Turn)>,
+    late: Option<Later>,
     calls: usize,
 }
 
@@ -134,19 +142,29 @@ impl Program {
         let waiting = timeout(Duration::from_millis(1), self.commands.next_line()).await;
         if let Ok(Ok(Some(line))) = waiting {
             let command: Value = serde_json::from_str(&line).unwrap();
-            let next = {
+            let reply = {
                 let mut script = self.script.lock().unwrap();
                 script.prompts.push(command["message"].to_string());
-                let Some(Reply::Turn(acts)) = script.replies.pop_front() else {
-                    panic!("only a turn can follow a lost connection");
-                };
-                Turn {
-                    prompt: command["id"].clone(),
-                    acts: acts.into(),
-                }
+                script.replies.pop_front()
             };
-            self.grant(&command, json!({})).await;
-            self.late = Some((Instant::now(), next));
+            match reply {
+                Some(Reply::Turn(acts)) => {
+                    self.grant(&command, json!({})).await;
+                    let turn = Turn {
+                        prompt: command["id"].clone(),
+                        acts: acts.into(),
+                    };
+                    self.late = Some(Later {
+                        at: Instant::now(),
+                        turn,
+                        is_accepted: true,
+                    });
+                }
+                Some(Reply::Nothing) => {
+                    self.grant(&command, json!({"agentInvoked": false})).await;
+                }
+                other => panic!("{other:?} cannot follow a lost connection"),
+            }
         }
         self.say_result(
             &turn.prompt,
@@ -206,11 +224,14 @@ impl Program {
         true
     }
 
-    async fn begin(&mut self, turn: Turn) -> bool {
-        self.say(json!({
-            "id": turn.prompt, "type": "response", "command": "prompt", "success": true, "data": {},
-        }))
-        .await;
+    async fn begin(&mut self, turn: Turn, is_accepted: bool) -> bool {
+        if !is_accepted {
+            self.say(json!({
+                "id": turn.prompt, "type": "response", "command": "prompt",
+                "success": true, "data": {},
+            }))
+            .await;
+        }
         self.say(json!({"type": "agent_start"})).await;
         self.turn = Some(turn);
         self.act().await
@@ -230,8 +251,15 @@ impl Program {
         };
 
         match reply {
-            Reply::Turn(acts) => return self.begin(turn(acts)).await,
-            Reply::Late(after, acts) => self.late = Some((Instant::now() + after, turn(acts))),
+            Reply::Turn(acts) => return self.begin(turn(acts), false).await,
+            Reply::Nothing => self.grant(command, json!({"agentInvoked": false})).await,
+            Reply::Late(after, acts) => {
+                self.late = Some(Later {
+                    at: Instant::now() + after,
+                    turn: turn(acts),
+                    is_accepted: false,
+                });
+            }
             Reply::Refuse(error) => {
                 self.say(json!({
                     "id": prompt, "type": "response", "command": "prompt",
@@ -279,15 +307,15 @@ impl Program {
         self.say(ready).await;
 
         loop {
-            let late = self.late.as_ref().map(|(moment, _)| *moment);
+            let late = self.late.as_ref().map(|later| later.at);
             let lives_on = tokio::select! {
                 line = self.commands.next_line() => {
                     let Ok(Some(line)) = line else { return };
                     self.obey(&serde_json::from_str(&line).unwrap()).await
                 }
                 () = async { sleep_until(late.unwrap()).await }, if late.is_some() => {
-                    let (_, turn) = self.late.take().unwrap();
-                    self.begin(turn).await
+                    let later = self.late.take().unwrap();
+                    self.begin(later.turn, later.is_accepted).await
                 }
             };
             if !lives_on {

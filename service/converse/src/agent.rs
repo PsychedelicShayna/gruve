@@ -83,16 +83,22 @@ pub struct Report {
 #[derive(Default)]
 struct Unfinished {
     prompts: HashSet<PromptId>,
+    /// Those of them that NeoPi has accepted.
+    accepted: HashSet<PromptId>,
     is_turn_open: bool,
 }
 
 impl Unfinished {
     fn follow(&mut self, event: &Event) {
         match event {
+            Event::PromptAccepted { prompt } => {
+                self.accepted.insert(*prompt);
+            }
             Event::TurnStarted => self.is_turn_open = true,
             Event::TurnEnded { .. } => self.is_turn_open = false,
             Event::PromptRefused { prompt, .. } | Event::PromptDone { prompt, .. } => {
                 self.prompts.remove(prompt);
+                self.accepted.remove(prompt);
             }
             _ => {}
         }
@@ -145,6 +151,7 @@ impl Unsent {
 /// The end of a turn that failed for no clear reason, and what came after it. The result of its
 /// prompt may know more.
 struct UnclearEnd {
+    /// The turn may have worked on these. One that was accepted later cannot explain its end.
     prompts: HashSet<PromptId>,
     /// The first one is the end itself.
     heard: Vec<Heard>,
@@ -245,9 +252,9 @@ impl Attendant {
                 Event::TurnEnded {
                     error: Some(Problem::Agent),
                     ..
-                } if !self.unfinished.prompts.is_empty() => {
+                } if !self.unfinished.accepted.is_empty() => {
                     self.unclear_end = Some(UnclearEnd {
-                        prompts: self.unfinished.prompts.clone(),
+                        prompts: self.unfinished.accepted.clone(),
                         heard: vec![heard],
                         until: Instant::now() + RESULT_LIMIT,
                     });
@@ -257,19 +264,20 @@ impl Attendant {
             return;
         };
 
-        let result = match &heard.event {
-            Event::PromptDone { prompt, error, .. } if unclear.prompts.contains(prompt) => {
-                Some(*error)
-            }
-            _ => None,
-        };
-        if let Some(Some(reason)) = result
-            && let Event::TurnEnded { error, .. } = &mut unclear.heard[0].event
+        let mut is_clear = false;
+        if let Event::PromptDone { prompt, error, .. } = &heard.event
+            && unclear.prompts.remove(prompt)
         {
-            *error = Some(reason);
+            if let Some(reason) = error
+                && let Event::TurnEnded { error, .. } = &mut unclear.heard[0].event
+            {
+                *error = Some(*reason);
+                is_clear = true;
+            }
+            is_clear |= unclear.prompts.is_empty();
         }
         unclear.heard.push(heard);
-        if result.is_some() {
+        if is_clear {
             self.tell_unclear_end();
         }
     }

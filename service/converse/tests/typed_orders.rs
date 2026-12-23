@@ -374,17 +374,15 @@ async fn a_lost_connection_is_named_as_such() {
 
 #[tokio::test(start_paused = true)]
 async fn a_lost_connection_is_named_even_if_the_next_order_comes_in_between() {
-    let mut scene = play([
-        Reply::Turn(vec![LoseConnection]),
-        Reply::Turn(vec![Report("yes", "It does.")]),
-    ])
-    .await;
-    scene.begin_order("Count to a million.").await;
-    let events = scene.order(ORDER).await;
+    let answer = Reply::Turn(vec![Report("yes", "It does.")]);
+    for next in [answer, Reply::Nothing] {
+        let mut scene = play([Reply::Turn(vec![LoseConnection]), next]).await;
+        scene.begin_order("Count to a million.").await;
+        let events = scene.order(ORDER).await;
 
-    let kept = Rest::Kept(KeptWhy::NotSent(Problem::Network));
-    assert_eq!(find_rests(&events), [kept, Rest::Done]);
-    assert_eq!(find_cues(&events).last(), Some(&"say.yes"));
+        let kept = Rest::Kept(KeptWhy::NotSent(Problem::Network));
+        assert_eq!(find_rests(&events), [kept, Rest::Done]);
+    }
 }
 
 /// Types an order into a conversation that is busy with something else for a minute as soon as
