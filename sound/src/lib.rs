@@ -1,5 +1,7 @@
 //! Short sounds that tell where a dictation or conversation stands.
 
+mod level;
+mod resample;
 mod score;
 mod voice;
 
