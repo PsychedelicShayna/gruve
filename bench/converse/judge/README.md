@@ -46,11 +46,11 @@ Every sentence was asked three times, so 174 answers stand for 58 sentences.
 | | 0.99 | none of 174 cut short, 206 of 263 ended. The rest wait for an end phrase or 10 seconds |
 | `for_us`, in a window | 0.50 | 2 of 123 answers would send words meant for others, none of ours is held back |
 | `for_us`, after a wake phrase | 0.20 | no order held back, but 13 of 15 answers let a mistaken wake through |
-| | 0.30 | 5 of 15 let one through; 3 of 260 hold ours back, all from one unfinished sentence |
+| | 0.30 | 5 of 15 let one through; 3 of 260 hold ours back |
 | `needs_speech` | 0.30 and 0.70 | none on the wrong side, 8 of 263 in between |
 | Yes-or-no follow-ups | 0.50 and 0.70 | none of 54 held back, none said to require speech |
 
-Half of the answers take 0.22 s or less, and 9 of 10 at most 0.28 s. **Now and then the service is slow:** 1 of 576 took longer than the limit of 1.5 s, and in a bad moment 4 of 81. A plain script without the judge saw the same. What happens without an answer is therefore a case for every day.
+Half of the answers take 0.22 s or less, and 9 of 10 at most 0.28 s. **Now and then the service is slow:** 1 of 576 questions got no answer, and in a bad moment 4 of 81 took longer than the limit of 1.5 s. A plain script without the judge saw the same. What happens without an answer is therefore a case for every day.
 
 **What `complete` gets wrong** are sentences that sound finished and are not: "I want to dictate a letter." Real thinking pauses ("Give me a second to.") are rarely a problem. The length of the silence, which the judge is told, made no difference on the practice sentences.
 
