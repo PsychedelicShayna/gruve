@@ -52,3 +52,6 @@
 {"v":1,"seq":52,"mono_ms":5200,"audio":83200,"cause":51,"event":{"type":"run.open","open":true}}
 {"v":1,"seq":53,"mono_ms":5300,"audio":84800,"cause":52,"event":{"type":"notice","text":"The model provider is out of usage. Your order is saved.","hint":"try again","problem":"usage"}}
 {"v":1,"seq":54,"mono_ms":5400,"audio":86400,"cause":53,"event":{"type":"kept.chosen","utt":1,"send":true}}
+{"v":1,"seq":55,"mono_ms":5500,"audio":88000,"cause":54,"event":{"type":"tool.call","call":"call_3","tool":{"report":{"state":"complete","note":"The section was read."}}}}
+{"v":1,"seq":56,"mono_ms":5600,"audio":89600,"cause":55,"event":{"type":"tool.call","call":"call_4","tool":{"speak":{"text":"","worker":1,"purpose":"reading"}}}}
+{"v":1,"seq":57,"mono_ms":5700,"audio":91200,"cause":56,"event":{"type":"tool.call","call":"call_5","tool":{"invalid":{"name":"report","why":"`note` is missing"}}}}

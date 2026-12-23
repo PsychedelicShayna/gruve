@@ -10,7 +10,7 @@ event ─► the conversation machine ─► effects ─► the service carries 
 - An **effect** is something to do: play a cue, transcribe a segment, prompt the assistant. `leaves_machine()` tells whether it can send anything off this computer.
 - On the wire, each event is one JSON line with a sequence number. A new subscriber receives a snapshot first.
 
-There is one example per event and effect in [`tests/examples`](tests/examples). They are the wire format: a test reads each line, writes it again, and fails if anything changed or a name has no example.
+There is at least one example of every event and effect in [`tests/examples`](tests/examples). They are the wire format: a test reads each line, writes it again, and fails if anything changed or a name has no example. The lines are separate examples, not a conversation, so their `cause` and `audio` tell no story.
 
 ```sh
 cargo test

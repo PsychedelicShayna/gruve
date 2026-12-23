@@ -60,7 +60,6 @@ fn every_event_has_an_example_that_survives_a_round_trip() {
         .map(|envelope| envelope.event)
         .collect();
     assert_eq!(names_in(&events, "type"), all_names::<Event>("type"));
-    assert_eq!(events.len(), all_names::<Event>("type").len());
 }
 
 #[test]
