@@ -8,6 +8,20 @@ import sys
 JUDGE = Path(__file__).resolve().parents[2] / "converse/judge/target/release/gruve-joins"
 
 
+# English cardinal numbers are particularly easy to confuse by spelling.
+NUMBERS = frozenset("""
+zero one two three four five six seven eight nine ten eleven twelve thirteen
+fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty
+sixty seventy eighty ninety hundred thousand million billion trillion
+""".split())
+
+
+def quantity(word):
+    term = word.strip(".,!?;:").casefold()
+    return any(c.isdigit() for c in term) or all(
+        part.removesuffix("s") in NUMBERS for part in term.split("-"))
+
+
 def join_key(word):
     # Preserve case even for alphabetic tokens such as mW and MW.
     # Amounts, units and identifiers must agree exactly.
@@ -22,12 +36,18 @@ def alternative_join(left, right):
         pairs = list(zip(a[-size:], b[:size]))
         if not pairs[0][0] or not pairs[-1][0]:
             continue
+        # A separate request often capitalizes its first word. Do not
+        # relax case for acronyms, interior words or units after amounts.
+        first, onset = pairs[0]
+        if (first.islower() and first.isalpha() and onset.istitle()
+                and first == onset.lower() and (len(a) == size or not quantity(a[-size - 1]))):
+            pairs[0] = first, first
         different = [i for i, (x, y) in enumerate(pairs) if x != y]
         if len(different) != 1 or pairs[0][0] != pairs[0][1] or pairs[-1][0] != pairs[-1][1]:
             continue
         i = different[0]
         x, y = pairs[i]
-        if x.casefold() == y.casefold() or any(c.isdigit() for c in pairs[i - 1][0]):
+        if x.casefold() == y.casefold() or quantity(x) or quantity(y) or quantity(pairs[i - 1][0]):
             continue
         if (x.isalpha() and y.isalpha() and min(len(x), len(y)) >= 4
                 and SequenceMatcher(None, x, y).ratio() >= 0.6):
@@ -42,6 +62,8 @@ COMMON = frozenset("that this these those then them there their they what when w
 def candidates(words):
     for i, word in enumerate(words):
         plain = word.rstrip(".,!?;:")
+        if quantity(plain) or (i and quantity(words[i - 1])):
+            continue
         if plain.isalpha() and 4 <= len(plain) <= 40 and plain.casefold() not in COMMON:
             yield i, plain, plain.casefold()
 

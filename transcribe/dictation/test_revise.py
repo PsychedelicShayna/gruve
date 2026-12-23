@@ -177,3 +177,31 @@ class Revisions(unittest.IsolatedAsyncioTestCase):
                 third()
             self.assertEqual(text.parts[1], "Water the ferns.")
             self.assertTrue(text.parts[2].endswith("grow"))
+
+    async def test_one_new_sentence_capital_does_not_mask_an_overlap(self):
+        decision, _ = draft("We saw the yellow firms today", "The yellow ferns today again", True)
+        decision.ask = AsyncMock(return_value=[1, 0, 0])
+        await decision.review(2)
+        self.assertEqual(decision.draft.parts[1], "We saw")
+        self.assertEqual(decision.draft.parts[2], "The yellow ferns today again")
+
+    async def test_spoken_numbers_and_units_are_not_spelling_suggestions(self):
+        for left, right in [
+            ("It costs ten million dollars", "Ten billion dollars total"),
+            ("It costs thirteen dollars", "thirty dollars total"),
+            ("Use 10 meters here", "10 liters here instead"),
+        ]:
+            for overlap in (True, False):
+                decision, _ = draft(left, right, overlap)
+                decision.ask = AsyncMock(return_value=[1, 1, 1])
+                await decision.review(2)
+                self.assertEqual(decision.draft.transcript(), left + " " + right)
+                decision.ask.assert_not_called()
+
+    async def test_unit_at_start_of_second_clip_remains_case_sensitive(self):
+        left = "Use 10 mg at the input today"
+        right = "Mg at the inlet today"
+        decision, _ = draft(left, right, True)
+        decision.ask = AsyncMock(return_value=[1, 0, 0])
+        await decision.review(2)
+        self.assertEqual(decision.draft.transcript(), left + " " + right)
