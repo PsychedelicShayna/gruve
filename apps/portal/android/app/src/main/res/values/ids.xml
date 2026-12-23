@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stable IDs for the 16 auxiliary key slots built in code. -->
+<resources>
+    <item name="aux_slot_0" type="id" />
+    <item name="aux_slot_1" type="id" />
+    <item name="aux_slot_2" type="id" />
+    <item name="aux_slot_3" type="id" />
+    <item name="aux_slot_4" type="id" />
+    <item name="aux_slot_5" type="id" />
+    <item name="aux_slot_6" type="id" />
+    <item name="aux_slot_7" type="id" />
+    <item name="aux_slot_8" type="id" />
+    <item name="aux_slot_9" type="id" />
+    <item name="aux_slot_10" type="id" />
+    <item name="aux_slot_11" type="id" />
+    <item name="aux_slot_12" type="id" />
+    <item name="aux_slot_13" type="id" />
+    <item name="aux_slot_14" type="id" />
+    <item name="aux_slot_15" type="id" />
+    <item name="keyboard_panel" type="id" />
+</resources>

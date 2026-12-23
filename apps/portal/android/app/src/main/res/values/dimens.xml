@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Thumb-sized deck and pad geometry. Portrait default; see values-h760dp and values-land. -->
+<resources>
+    <dimen name="margin">8dp</dimen>
+    <dimen name="gap">6dp</dimen>
+    <dimen name="key_h">56dp</dimen>
+    <dimen name="speed_h">48dp</dimen>
+    <dimen name="menu_w">56dp</dimen>
+    <dimen name="header_h">56dp</dimen>
+    <dimen name="back_w">112dp</dimen>
+    <dimen name="deck_w">274dp</dimen>
+    <dimen name="zone_w">72dp</dimen>
+    <dimen name="zone_min_h">64dp</dimen>
+    <dimen name="zone_max_h">88dp</dimen>
+    <dimen name="corner_w">80dp</dimen>
+    <dimen name="corner_h">64dp</dimen>
+    <dimen name="strip_w">40dp</dimen>
+    <dimen name="exclusion_h">200dp</dimen>
+    <dimen name="exclusion_w">32dp</dimen>
+    <dimen name="key_text">14sp</dimen>
+    <dimen name="arrow_text">22sp</dimen>
+    <dimen name="menu_text">20sp</dimen>
+    <dimen name="status_text">12sp</dimen>
+</resources>

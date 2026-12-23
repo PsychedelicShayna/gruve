@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sensor Portal</string>
+    <string name="host_label">Listener host</string>
+    <string name="host_hint">192.0.2.10</string>
+    <string name="port_label">TCP port</string>
+    <string name="start">Start logging</string>
+    <string name="stop">Stop logging</string>
+    <string name="idle">Idle.</string>
+    <string name="bad_address">Enter a host and a port between 1 and 65535.</string>
+    <string name="need_location">Location permission is required.</string>
+</resources>

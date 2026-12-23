@@ -1,0 +1,13 @@
+[Unit]
+Description=Voice Portal: phone microphone as a PipeWire virtual source
+After=pipewire-pulse.service
+Wants=pipewire-pulse.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/voiceportald
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
