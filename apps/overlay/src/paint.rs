@@ -79,6 +79,23 @@ fn status_height(panel: &Panel) -> f32 {
     STATUS_ROW + (panel.status_rows - 1.0) * NEXT_STATUS_ROW
 }
 
+/// The height of the whole panel, compared with the size of the letters.
+fn panel_height(panel: &Panel) -> f32 {
+    let above_text = ABOVE_TEXT * panel.rows.min(1.0);
+    2.0 * ABOVE_AND_BELOW + above_text + ROW * panel.rows + status_height(panel)
+}
+
+/// The size of the letters with which the panel is at most `highest` pixels high. The person has
+/// to see everything they are asked to allow, even if it is small.
+fn fitting_size(panel: &Panel, wanted: f32, highest: f32) -> f32 {
+    let most = highest / panel_height(panel);
+    if wanted <= most {
+        return wanted;
+    }
+    // Whole sizes, because every new size draws all letters again.
+    most.floor().max(1.0)
+}
+
 /// What the background looks like. It is drawn again only when this changes.
 #[derive(Clone, Copy, PartialEq)]
 struct Backdrop {
@@ -89,6 +106,9 @@ struct Backdrop {
 
 /// Turns frames into pixels.
 pub struct Painter {
+    font: FontArc,
+    /// The size of the letters, if there is room for them.
+    wanted_size: f32,
     size: f32,
     text: Lettering,
     status: Lettering,
@@ -100,9 +120,11 @@ impl Painter {
     /// `size` is the font size in pixels. The text and the status line use the same font.
     pub fn new(font: FontArc, size: f32) -> Painter {
         Painter {
+            wanted_size: size,
             size,
             text: Lettering::new(font.clone(), size),
-            status: Lettering::new(font, size * STATUS_SIZE),
+            status: Lettering::new(font.clone(), size * STATUS_SIZE),
+            font,
             is_transparent: true,
             backdrop: None,
         }
@@ -116,6 +138,17 @@ impl Painter {
         }
     }
 
+    /// Takes the size of letters with which the frame is at most `highest` pixels high.
+    fn fit(&mut self, frame: &Frame, highest: f32) {
+        let size = fitting_size(&frame.panel, self.wanted_size, highest);
+        if size != self.size {
+            self.size = size;
+            self.text = Lettering::new(self.font.clone(), size);
+            self.status = Lettering::new(self.font.clone(), size * STATUS_SIZE);
+            self.backdrop = None;
+        }
+    }
+
     /// How many letters fit into a panel of this width.
     pub fn count_columns(&self, width: f32) -> usize {
         ((width - 2.0 * SIDE * self.size) / self.text.advance) as usize
@@ -125,12 +158,8 @@ impl Painter {
     fn measure(&self, frame: &Frame) -> (usize, usize) {
         let panel = &frame.panel;
         let width = panel.columns * self.text.advance + 2.0 * SIDE * self.size;
-        let above_text = ABOVE_TEXT * panel.rows.min(1.0);
-        let height = 2.0 * ABOVE_AND_BELOW + above_text + ROW * panel.rows + status_height(panel);
-        (
-            width.round() as usize,
-            (height * self.size).round() as usize,
-        )
+        let height = panel_height(panel) * self.size;
+        (width.round() as usize, height.round() as usize)
     }
 
     fn draw_backdrop(&mut self, frame: &Frame) -> Picture {
@@ -173,7 +202,9 @@ impl Painter {
         picture
     }
 
-    pub fn paint(&mut self, frame: &Frame) -> Picture {
+    /// Paints a frame with at most `highest` rows of pixels.
+    pub fn paint(&mut self, frame: &Frame, highest: usize) -> Picture {
+        self.fit(frame, highest as f32);
         let mut picture = self.draw_backdrop(frame);
         self.put_text(&mut picture, frame);
 
@@ -301,6 +332,30 @@ fn put_letter(
         for (column, share) in shares.iter().enumerate() {
             let (x, y) = (left + column as i32, top + row as i32);
             picture.blend(x, y, ink.color, ink.opacity * share);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_question_below_three_rows_of_speech_fits() {
+        let panel = |status_rows| Panel {
+            columns: 24.0,
+            rows: 3.0,
+            status_rows,
+            opacity: 1.0,
+        };
+
+        assert_eq!(fitting_size(&panel(1.0), 21.0, 984.0), 21.0);
+        for rows in [10.0, 40.0] {
+            for highest in [624.0, 984.0] {
+                let size = fitting_size(&panel(rows), 100.0, highest);
+                assert!(size * panel_height(&panel(rows)) <= highest);
+                assert!((size + 1.0) * panel_height(&panel(rows)) > highest);
+            }
         }
     }
 }

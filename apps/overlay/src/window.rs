@@ -27,12 +27,10 @@ use x11rb::{
 
 use crate::{Frame, paint::Painter, picture::Picture};
 
-/// Between the upper edge of the monitor and the panel.
+/// Between the upper edge of the monitor and the panel, and at least so much below it.
 const FROM_TOP: i32 = 48;
 /// Compared with the monitor.
 const WIDEST_PANEL: f32 = 0.95;
-/// Even the lowest monitor is as high as this many letters, so that a long question fits.
-const LEAST_ROWS: f32 = 14.0;
 /// The window comes back to the front at most this often.
 const RAISE_EVERY: Duration = Duration::from_millis(500);
 
@@ -188,7 +186,7 @@ pub struct X11Window {
 }
 
 impl X11Window {
-    /// `size` is the font size in pixels. On a low monitor it is smaller.
+    /// `size` is the font size in pixels.
     pub fn open(
         connection: Arc<RustConnection>,
         screen: usize,
@@ -211,10 +209,7 @@ impl X11Window {
             height: root.height_in_pixels.into(),
         };
         let root = root.root;
-        let heights = find_monitors(&connection, root)?.into_iter();
-        let lowest = heights.map(|place| place.height).min();
-        let highest_letter = lowest.unwrap_or(monitor.height) as f32 / LEAST_ROWS;
-        let painter = Painter::new(font, size.min(highest_letter));
+        let painter = Painter::new(font, size);
         connection.flush()?;
 
         Ok(X11Window {
@@ -403,7 +398,8 @@ impl Surface for X11Window {
             self.painter.set_transparent(is_transparent);
         }
 
-        let picture = self.painter.paint(frame);
+        let highest = (self.monitor.height - 2 * FROM_TOP).max(1);
+        let picture = self.painter.paint(frame, highest as usize);
         let width = picture.width as i32;
         let place = Rect {
             x: self.monitor.x + (self.monitor.width - width) / 2,
