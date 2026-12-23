@@ -35,9 +35,11 @@ pub fn shape(host: &str, rtt_ms: f64, mbit: u32, scratch: &Path) -> Result<()> {
     let hosts = scratch.join("hosts");
     fs::write(&hosts, format!("127.0.0.1 localhost {host}\n"))?;
     run("mount", &["--bind", hosts.to_str().ok_or("scratch path is not UTF-8")?, "/etc/hosts"])?;
-    // A name service daemon would answer from outside the namespace.
-    if Path::new("/var/run/nscd").exists() {
-        run("mount", &["-t", "tmpfs", "tmpfs", "/var/run/nscd"])?;
+    // These name services would answer from outside the namespace.
+    for service in ["/var/run/nscd", "/run/systemd/resolve"] {
+        if Path::new(service).exists() {
+            run("mount", &["-t", "tmpfs", "tmpfs", service])?;
+        }
     }
     Ok(())
 }

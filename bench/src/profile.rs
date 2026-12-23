@@ -9,7 +9,8 @@ pub struct Profile {
     pub host: &'static str,
     /// Measured as TCP connect time from one workstation; see README.
     pub rtt_ms: f64,
-    /// Time the provider spends on a request that does no recognition.
+    /// Time the provider spends on a request that does no recognition. A guess that stays in the
+    /// result; zero where every request recognises speech.
     pub serve_ms: f64,
     /// Recognition time: a fixed part, and a part per second of audio.
     pub process_ms: f64,
@@ -38,9 +39,9 @@ pub const PROFILES: [Profile; 4] = [
               process_ms: 800.0, process_per_second_ms: 40.0, spread_ms: 2400.0 },
     Profile { provider: "assemblyai", engine: "assemblyai", host: "api.assemblyai.com", rtt_ms: 214.0, serve_ms: 15.0,
               process_ms: 1500.0, process_per_second_ms: 40.0, spread_ms: 2400.0 },
-    Profile { provider: "openai", engine: "openai/gpt-transcribe", host: "api.openai.com", rtt_ms: 11.0, serve_ms: 150.0,
+    Profile { provider: "openai", engine: "openai/gpt-transcribe", host: "api.openai.com", rtt_ms: 11.0, serve_ms: 0.0,
               process_ms: 600.0, process_per_second_ms: 40.0, spread_ms: 0.0 },
-    Profile { provider: "xai", engine: "xai", host: "api.x.ai", rtt_ms: 11.0, serve_ms: 150.0,
+    Profile { provider: "xai", engine: "xai", host: "api.x.ai", rtt_ms: 11.0, serve_ms: 0.0,
               process_ms: 400.0, process_per_second_ms: 40.0, spread_ms: 0.0 },
 ];
 

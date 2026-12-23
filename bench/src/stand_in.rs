@@ -5,7 +5,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use std::{fs, thread};
+use std::{env, fs, thread};
 
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{HandshakeKind, ServerConfig, ServerConnection, StreamOwned};
@@ -191,7 +191,7 @@ impl StandIn {
                 let Some(seconds) = audio_seconds(body) else { return refuse(served, "unreadable audio") };
                 let done = now + self.profile.processing(seconds, state.phase);
                 state.log.jobs.push(Job { created: now, done, noticed: None });
-                Reply { status: 200, body: json!({"text": TRANSCRIPT}), at: done + (served - now) }
+                Reply { status: 200, body: json!({"text": TRANSCRIPT}), at: done }
             }
             _ => refuse(served, "the stand-in does not know this request"),
         }
@@ -243,7 +243,10 @@ fn tls(host: &str, authority: &Path) -> Result<ServerConfig> {
     ca.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign, rcgen::KeyUsagePurpose::DigitalSignature];
     ca.distinguished_name.push(rcgen::DnType::CommonName, "gruve-bench throwaway authority");
     let ca = ca.self_signed(&ca_key)?;
-    fs::write(authority, ca.pem())?;
+    // Beside the usual authorities, because loading those is part of what a connection costs.
+    let system = env::var("SSL_CERT_FILE").unwrap_or_else(|_| "/etc/ssl/certs/ca-certificates.crt".into());
+    let usual = fs::read_to_string(&system).map_err(|e| format!("{system}: {e}"))?;
+    fs::write(authority, format!("{usual}\n{}", ca.pem()))?;
 
     let key = rcgen::KeyPair::generate()?;
     let mut leaf = rcgen::CertificateParams::new(vec![host.to_owned()])?;
