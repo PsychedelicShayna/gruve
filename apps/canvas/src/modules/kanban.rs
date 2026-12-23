@@ -246,6 +246,10 @@ fn check_places(surface: &Surface) -> Result<(), String> {
         if let [a, b] = all[..]
             && thing.kind == "task"
         {
+            if let Some(column) = all.iter().find(|t| t.kind != "task") {
+                let (id, column) = (&thing.id, &column.id);
+                return Err(format!("task `{id}` can be between two tasks, but `{column}` is a column"));
+            }
             let [one, other] = [a, b].map(|t| column_of(surface, t, surface.things.len()));
             if one != other {
                 let (id, a, b) = (&thing.id, &a.id, &b.id);
@@ -535,6 +539,15 @@ mod tests {
         assert!(told.len() == 1 && told[0].starts_with("The person moved #"), "{told:?}");
         let told = news(json!([{"op": "set", "id": "a", "text": "A long story. ".repeat(20)}]));
         assert!(told.len() == 1 && told[0].contains("changed"), "{told:?}");
+    }
+
+    #[test]
+    fn a_task_is_never_between_columns() {
+        for (id, between) in [("d", "todo and done"), ("d", "done and todo"), ("a", "b and done")] {
+            let edit = json!({"op": "set", "id": id, "at": format!("between {between}")});
+            let error = plan().apply(&[edit]).unwrap_err();
+            assert!(error.contains("is a column"), "{error}");
+        }
     }
 
     #[test]
