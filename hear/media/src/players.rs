@@ -49,7 +49,9 @@ struct Asked {
 /// of their connection, which is never used again.
 #[derive(Clone, Copy)]
 enum Hold {
-    /// Told to pause, but it has not said that it did. Some players only say so when asked.
+    /// Told to pause, but it has not said by itself that it did. Some players only say so when
+    /// asked. The time counts anew from its answer to the order, because one that froze has only
+    /// begun then.
     Pausing { since: Instant, is_asked: bool },
     /// It said that it is paused, so it will also say when that changes.
     Paused,
@@ -160,6 +162,19 @@ impl Conductor {
         }
     }
 
+    fn restart_pausing(&mut self, player: &str) {
+        let Some(hold @ Hold::Pausing { .. }) = self.holds.get_mut(player) else {
+            return;
+        };
+        *hold = Hold::Pausing {
+            since: Instant::now(),
+            is_asked: false,
+        };
+        self.asked.retain(|_, asked| {
+            asked.player != player || !matches!(asked.question, Question::StateToConfirm)
+        });
+    }
+
     fn may_go_on(&self, player: &str, state: PlayerState) -> bool {
         match (self.holds.get(player), state) {
             // It may have said so by itself while this answer was on its way.
@@ -189,16 +204,19 @@ impl Conductor {
                     self.pause_player(&player);
                 }
             }
-            (Question::StateToConfirm, _) => match state {
-                Some(PlayerState::Paused) => self.note_state(&asked.player, PlayerState::Paused),
-                _ => self.let_go(&asked.player),
-            },
+            (Question::StateToConfirm, _) => {
+                // One that only says so when asked is asked again before it goes on.
+                if state != Some(PlayerState::Paused) {
+                    self.let_go(&asked.player);
+                }
+            }
             (Question::StateToResume, _) => {
                 match state.is_some_and(|state| self.may_go_on(&asked.player, state)) {
                     true => self.resume_player(&asked.player),
                     false => self.let_go(&asked.player),
                 }
             }
+            (Question::Pause, Some(_)) => self.restart_pausing(&asked.player),
             (Question::Pause | Question::Play, None) => self.let_go(&asked.player),
             _ => {}
         }
@@ -209,9 +227,16 @@ impl Conductor {
             return;
         };
         match (*hold, state) {
-            (Hold::Pausing { .. }, PlayerState::Paused) => *hold = Hold::Paused,
+            (
+                Hold::Pausing {
+                    is_asked: false, ..
+                },
+                PlayerState::Paused,
+            ) => *hold = Hold::Paused,
+            // Late, so this may be the person. Its answer will tell whether it knew the order.
+            (Hold::Pausing { .. }, PlayerState::Paused)
             // Said before it did what it was told.
-            (Hold::Pausing { .. }, PlayerState::Playing)
+            | (Hold::Pausing { .. }, PlayerState::Playing)
             | (Hold::Resuming { .. } | Hold::Paused, PlayerState::Paused) => {}
             (Hold::Resuming { .. }, _) => self.let_go(player),
             _ => self.hand_over(player),

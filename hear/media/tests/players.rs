@@ -151,16 +151,29 @@ fn a_player_that_ignored_the_pause_belongs_to_the_person() {
         ignores: true,
         ..Manners::default()
     };
-    let player = scene.player("one", "Playing", ignores);
+    let turns_deaf = Manners {
+        turns_deaf: true,
+        ..Manners::default()
+    };
+    let players = [
+        scene.player("one", "Playing", ignores),
+        scene.player("two", "Playing", turns_deaf),
+    ];
 
     scene.media.tell("pause");
-    wait_for("call", || player.calls() == ["Pause"]);
+    for player in &players {
+        wait_for("call", || player.calls() == ["Pause"]);
+    }
     thread::sleep(PATIENCE);
-    player.touch("Paused");
+    for player in &players {
+        player.touch("Paused");
+    }
     thread::sleep(A_WHILE);
     scene.media.tell("resume");
     thread::sleep(A_WHILE);
-    assert_eq!(player.calls(), ["Pause"]);
+    for player in &players {
+        assert_eq!(player.calls(), ["Pause"]);
+    }
 }
 
 #[test]
@@ -188,6 +201,7 @@ fn a_player_that_freezes_when_it_should_pause_goes_on_when_it_wakes() {
     let scene = Scene::new();
     let freezes = Manners {
         freeze: Duration::from_millis(2500),
+        delay: Duration::from_millis(100),
         ..Manners::default()
     };
     let player = scene.player("one", "Playing", freezes);
@@ -196,7 +210,8 @@ fn a_player_that_freezes_when_it_should_pause_goes_on_when_it_wakes() {
     wait_for("call", || player.calls() == ["Pause"]);
     scene.media.tell("resume");
     wait_for("order to go on", || player.calls() == ["Pause", "Play"]);
-    wait_for_state(&player, "Playing");
+    thread::sleep(A_WHILE);
+    assert_eq!(player.state(), "Playing");
 }
 
 #[test]
@@ -257,17 +272,21 @@ fn a_player_that_does_not_tell_its_state_is_asked() {
     };
     let untouched = scene.player("untouched", "Playing", silent);
     let stopped = scene.player("stopped", "Playing", silent);
+    let stopped_later = scene.player("stopped-later", "Playing", silent);
 
     scene.media.tell("pause");
-    wait_for_state(&untouched, "Paused");
-    wait_for_state(&stopped, "Paused");
+    for player in [&untouched, &stopped, &stopped_later] {
+        wait_for_state(player, "Paused");
+    }
     stopped.touch("Stopped");
     thread::sleep(PATIENCE);
+    stopped_later.touch("Stopped");
 
     scene.media.tell("resume");
     wait_for_state(&untouched, "Playing");
     thread::sleep(A_WHILE);
     assert_eq!(stopped.calls(), ["Pause"]);
+    assert_eq!(stopped_later.calls(), ["Pause"]);
 }
 
 #[test]

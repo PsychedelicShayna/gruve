@@ -22,6 +22,8 @@ pub struct Manners {
     pub refuses: bool,
     /// Neither answers Pause nor does it. It still tells its state.
     pub ignores: bool,
+    /// Neither does nor answers anything once it was told to pause.
+    pub turns_deaf: bool,
     /// Does what it is told without an answer.
     pub is_curt: bool,
     /// Hangs for this time when it is told to pause.
@@ -76,6 +78,9 @@ impl Inside {
     fn answer(&self, call: &Message) {
         let member = call.member().unwrap().to_string();
         if &*call.interface().unwrap() == PROPERTIES {
+            if self.manners.turns_deaf && !self.calls.lock().unwrap().is_empty() {
+                return;
+            }
             assert_eq!(call.get2(), (Some(PLAYER), Some("PlaybackStatus")));
             let state = *self.state.lock().unwrap();
             if self.manners.tells_late {
@@ -87,7 +92,7 @@ impl Inside {
         }
 
         self.calls.lock().unwrap().push(member.clone());
-        if self.manners.ignores {
+        if self.manners.ignores || self.manners.turns_deaf {
             return;
         }
         if member == "Pause" {
