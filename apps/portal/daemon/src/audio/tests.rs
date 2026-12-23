@@ -269,15 +269,22 @@ fn fifo_delivery_respects_demand_and_latency_and_never_replays_after_reconnect()
     let grant = sessions.grant(IP, &p, now).unwrap();
     let mut rx = Receiver::new(&sessions, Duration::from_millis(20)).unwrap();
     let data = [42; 1920];
+    let accepted = Cell::new(None);
     let mut send = |seq, sink: &mut dyn PcmOutput| {
-        rx.receive(
+        rx.receive_observed(
             SocketAddr::new(IP, 54321),
             &mut seal(&grant, seq, &data),
             now,
             sink,
+            |peer, seq, pcm| {
+                assert_eq!(peer, SocketAddr::new(IP, 54321));
+                assert!(pcm == data);
+                accepted.set(Some(seq));
+            },
         )
     };
     assert_eq!(send(0, &mut sink).unwrap(), Delivery::Idle);
+    assert_eq!(accepted.get(), Some(0));
     assert_eq!(sink.queued_bytes().unwrap(), 0);
     demand.set(Some(true));
     assert_eq!(
@@ -288,6 +295,7 @@ fn fifo_delivery_respects_demand_and_latency_and_never_replays_after_reconnect()
         }
     );
     assert_eq!(send(2, &mut sink).unwrap(), Delivery::Dropped);
+    assert_eq!(accepted.get(), Some(2));
     assert_eq!(sink.queued_bytes().unwrap(), 1920);
     demand.set(None);
     assert_eq!(
@@ -322,9 +330,12 @@ fn fifo_delivery_respects_demand_and_latency_and_never_replays_after_reconnect()
     drop(_read);
     assert_eq!(replacement.queued_bytes().unwrap(), 1920);
     assert_eq!(
-        send(6, &mut replacement).unwrap_err().kind(),
+        send(7, &mut replacement).unwrap_err().kind(),
         io::ErrorKind::BrokenPipe
     );
+    assert_eq!(accepted.get(), Some(7));
+    assert_eq!(send(6, &mut replacement).unwrap(), Delivery::Late);
+    assert_eq!(accepted.get(), Some(7));
 }
 
 #[test]
@@ -386,4 +397,51 @@ fn output_drops_on_would_block_and_rechecks_revocation_after_queue_probe() {
     assert_eq!(send(1), Delivery::Skipped);
     assert_eq!(output.attempts, 1);
     assert!(!permit.is_valid());
+}
+
+#[test]
+fn takeover_cannot_play_a_frame_older_than_a_blocked_one() {
+    let (_r1, a) = owner();
+    let (_r2, b) = owner();
+    let table = Sessions::new(48000, 1).unwrap();
+    let mut gate = SenderGate::default();
+    let now = Instant::now();
+    let peer = SocketAddr::new(IP, 50200);
+    let first = table.grant(IP, &a, now).unwrap();
+    let second = table.grant(IP, &b, now).unwrap();
+    for (grant, seq, when, late, admit) in [
+        (&first, 1, now, false, true),
+        (&second, 10, now, false, false),
+        (&second, 9, now + SENDER_HOLD, true, false),
+        (&second, 11, now + SENDER_HOLD, false, true),
+        (&first, 0, now + 2 * SENDER_HOLD, true, false),
+    ] {
+        let mut bytes = seal(grant, seq, &[0, 1]);
+        let frame = table.open(IP, &mut bytes, when).unwrap();
+        assert_eq!(frame.is_late(), late);
+        assert_eq!(gate.admit(peer, &frame, when), admit);
+    }
+}
+
+#[test]
+fn stereo_requires_complete_interleaved_sample_pairs() {
+    let (_r, p) = owner();
+    let table = Sessions::new(44100, 2).unwrap();
+    let now = Instant::now();
+    let grant = table.grant(IP, &p, now).unwrap();
+    for (seq, size) in [0, 2, 6, MAX_PCM - 2, MAX_PCM + 4].into_iter().enumerate() {
+        let mut bytes = seal(&grant, seq as u32, &vec![0; size]);
+        assert_eq!(
+            table.open(IP, &mut bytes, now).err(),
+            Some(AudioError::Format)
+        );
+    }
+    for (seq, size) in [(5, 4), (6, MAX_PCM)] {
+        let pcm = [1, 2, 3, 4].repeat(size / 4);
+        let mut bytes = seal(&grant, seq, &pcm);
+        assert_eq!(
+            table.open(IP, &mut bytes, now).unwrap().pcm(),
+            Some(&pcm[..])
+        );
+    }
 }

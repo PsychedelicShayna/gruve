@@ -10,7 +10,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// All three calls run on the receive path and must be nonblocking. Return
+/// All calls run on the receive path and must be nonblocking. Return
 /// WouldBlock for a full pipe. Never queue frames for later playback here.
 pub trait PcmOutput {
     fn demanded(&self) -> io::Result<bool>;
@@ -88,7 +88,8 @@ impl<D: Fn() -> io::Result<bool>> PcmOutput for PipeWireFifo<D> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Delivery {
     Rejected(AudioError),
-    /// A competing sender, a late frame or a revoked phone.
+    Late,
+    /// A competing sender or a revoked phone.
     Skipped,
     Idle,
     Dropped,
@@ -130,14 +131,42 @@ impl<'a> Receiver<'a> {
         now: Instant,
         output: &mut dyn PcmOutput,
     ) -> io::Result<Delivery> {
+        self.receive_observed(peer, packet, now, output, |_, _, _| {})
+    }
+
+    /// Call the host's nonblocking receipt observer before demand and latency
+    /// checks, even on a later sink error. Never persist the borrowed audio.
+    pub fn receive_observed(
+        &mut self,
+        peer: SocketAddr,
+        packet: &mut [u8],
+        now: Instant,
+        output: &mut dyn PcmOutput,
+        accepted: impl FnOnce(SocketAddr, u32, &[u8]),
+    ) -> io::Result<Delivery> {
         let frame = match self.sessions.open(peer.ip(), packet, now) {
             Ok(frame) => frame,
             Err(error) => return Ok(Delivery::Rejected(error)),
         };
+        if frame.is_late() {
+            return Ok(Delivery::Late);
+        }
         if !self.gate.admit(peer, &frame, now) {
             return Ok(Delivery::Skipped);
         }
-        if !output.demanded()? {
+        let Some(pcm) = frame.pcm() else {
+            return Ok(Delivery::Skipped);
+        };
+        accepted(peer, frame.sequence(), pcm);
+        // Reserve BrokenPipe for the writer so a dead demand monitor
+        // cannot trigger a pointless FIFO reconnect loop.
+        if !output.demanded().map_err(|error| {
+            if error.kind() == io::ErrorKind::BrokenPipe {
+                io::Error::other(error)
+            } else {
+                error
+            }
+        })? {
             return Ok(Delivery::Idle);
         }
         let queued = output.queued_bytes()?;

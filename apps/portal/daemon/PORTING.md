@@ -142,9 +142,12 @@ Read into at least `audio::MAX_PACKET + 1` bytes so a truncated oversized
 datagram cannot look valid. Give `Sessions::open` the actual datagram slice,
 source IP and current monotonic time. Discard the buffer on any error.
 Authenticate and admit in arrival order with one `SenderGate` per source.
-The gate suppresses late frames and holds the active address and credential
-for two seconds after the last admitted frame, unless revoked first. Deliver
-only admitted frames. Check `Frame::pcm` at delivery and drop the frame if
+The gate suppresses frames below each session's highest authenticated
+sequence, even if a competing sender blocked that higher sequence. This
+intentionally tightens Go behavior during a takeover. The gate holds the
+active address and credential for two seconds after the last admitted
+frame, unless revoked first. Deliver only admitted frames. Check
+`Frame::pcm` at delivery and drop the frame if
 it returns `None`. Avoid queuing raw samples across a revocation boundary.
 
 A new grant replaces any pending grant for the same phone and IP. The
@@ -173,6 +176,11 @@ idle or suspended means false. Unknown node state or a dead monitor must be
 an error. Keep the runtime directory private to the service account. The
 adapter never removes files, unloads modules, starts commands or sets signals.
 
+Use `receive_observed` for the phone health screen. Its callback receives
+the peer, sequence and borrowed PCM of every admitted frame before checking
+demand. Update receipt time, recent totals and requested levels there.
+Count `Late` separately from rejected packets. Demand errors with kind
+`BrokenPipe` become `Other` so that only writer loss triggers reconnect.
 Record each delivery result in the host. An idle node gets no PCM. A full
 pipe or a frame that would exceed the latency limit drops the whole frame.
 On broken pipe, discard the writer and use a host timer to retry open (Go
