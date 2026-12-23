@@ -94,9 +94,11 @@ class Controller:
         self.clean_stop = False
         self.abandoned = False
         self.delivery = None
-        self.starting = None
+        self.unanswered = None  # A start or stop that waits for the engine.
         self.cut_off = False
         self.shutdown_deadline = None
+        self.drain = None
+        self.shutdown_error = None
         self.engine_completion = None
         self.completion_task = None
         self.completion_error = None
@@ -844,10 +846,21 @@ class Controller:
     def _abandon(self):
         """Start no further recording, stage or delivery; undelivered text is saved on exit."""
         self.abandoned = True
-        if self.starting is not None:
-            self.starting.cancel()  # An engine that never answers would hold the lock for minutes.
+        if self.unanswered is not None:
+            self.unanswered.cancel()  # An engine that never answers would hold the lock for minutes.
         if self.delivery is not None:
             self.delivery.cancel()
+
+    async def _until_abandoned(self, work, problem):
+        self.unanswered = self.task(work)
+        try:
+            await self.unanswered
+        except asyncio.CancelledError:
+            if not self.abandoned:
+                raise
+            raise RuntimeError(f'{problem} at shutdown') from None
+        finally:
+            self.unanswered = None
 
     def _withheld(self, phrase):
         if self.abandoned:
@@ -936,24 +949,19 @@ class Controller:
             loop = asyncio.get_running_loop()
             self.shutdown_deadline = min(loop.time() + timeout, self.shutdown_deadline or math.inf)
             loop.call_at(self.shutdown_deadline, self._abandon)
+            if self.drain is not None and not self.drain.expired():
+                self.drain.reschedule(self.shutdown_deadline)
         async with self.lock:
-            if self.shutdown.is_set() and command != 'shutdown':
+            if (self.shutdown.is_set() or self.abandoned) and command != 'shutdown':
                 raise RuntimeError('controller is shutting down')
             if command in ('start', 'stop', 'toggle'):
                 if command == 'stop' or command == 'toggle' and self.state['state'] in ('recording', 'connected', 'transcribing'):
-                    await self.stop()
-                elif self.abandoned:
-                    raise RuntimeError('controller is shutting down')
+                    if self.listener is not None:
+                        await self.stop()  # It watches the deadline by itself, to keep the text so far.
+                    else:
+                        await self._until_abandoned(self.stop(), 'the engine had not confirmed the stop')
                 else:
-                    self.starting = self.task(self.start())
-                    try:
-                        await self.starting
-                    except asyncio.CancelledError:
-                        if not self.abandoned:
-                            raise
-                        raise RuntimeError('the engine had not started at shutdown') from None
-                    finally:
-                        self.starting = None
+                    await self._until_abandoned(self.start(), 'the engine had not started')
             elif selecting:
                 self._check_selection()
                 name = self._cycle_target(request.get('step')) if command == 'engine-cycle' else request.get('name')
@@ -966,10 +974,12 @@ class Controller:
                 self.stop_ack_task = self.completion_task = self.engine_completion = self.engine_cleanup = None
                 await self.publish(engine=name, state='idle', pipeline='idle', error=None)
             elif command == 'shutdown':
+                if self.shutdown_error:
+                    raise RuntimeError(self.shutdown_error)  # Another request has already done it.
                 self.cut_off = self.capture_active  # The speaker may have been about to cancel.
                 try:
                     try:
-                        async with asyncio.timeout_at(self.shutdown_deadline):
+                        async with asyncio.timeout_at(self.shutdown_deadline) as self.drain:
                             await self.stop()
                             if self.completion_task is not None:
                                 await asyncio.shield(self.completion_task)
@@ -984,7 +994,10 @@ class Controller:
                                 await self.command('shutdown', 'stopped')
                     except TimeoutError:
                         self._abandon()
-                        raise RuntimeError(f'shutdown drain timed out after {timeout}s; unfinished work cancelled')
+                        self.shutdown_error = 'shutdown drain timed out; unfinished work cancelled'
+                        raise RuntimeError(self.shutdown_error) from None
+                    finally:
+                        self.drain = None
                 finally:
                     await self.kill()
                     self.shutdown.set()

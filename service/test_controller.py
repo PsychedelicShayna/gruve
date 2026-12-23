@@ -810,6 +810,32 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.serving, 5)
         self.assertIsNotNone(proc.returncode)
 
+    async def test_shutdown_does_not_wait_for_an_engine_that_never_answers_a_stop(self):
+        await self.call('start')
+        (self.root/'hold-stop').touch()
+        proc = self.controller.proc
+        stops = [asyncio.create_task(self.call('stop')) for _ in range(2)]  # The second waits for its turn.
+        while not (self.root/'saw-stop').exists():
+            await asyncio.sleep(.01)
+        with self.assertRaisesRegex(RuntimeError, 'drain timed out'):
+            await asyncio.wait_for(self.call('shutdown', timeout=.1), 5)
+        for stop, problem in zip(stops, ('had not confirmed the stop at shutdown', 'is shutting down')):
+            with self.assertRaisesRegex(RuntimeError, problem):
+                await stop
+        await asyncio.wait_for(self.serving, 5)
+        self.assertIsNotNone(proc.returncode)
+
+    async def test_a_second_shutdown_can_shorten_the_time_of_the_first(self):
+        await self.call('start')
+        (self.root/'hold-stop').touch()
+        first = asyncio.create_task(self.call('shutdown', timeout=60))
+        while not (self.root/'saw-stop').exists():
+            await asyncio.sleep(.01)
+        async with asyncio.timeout(5):
+            for command in (self.call('shutdown', timeout=.1), first):
+                with self.assertRaisesRegex(RuntimeError, 'drain timed out'):
+                    await command
+
     async def test_shutdown_refuses_a_command_already_waiting(self):
         self.use_action()
         await self.call('start')
