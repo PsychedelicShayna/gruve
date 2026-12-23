@@ -861,6 +861,26 @@ async fn mute_ends_a_live_conversation() {
 }
 
 #[tokio::test]
+async fn mute_from_elsewhere_ends_a_live_conversation_and_leaves_the_other_voice_as_it_is() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    let (page, mut own) = call_up(&assistant, &mut actor).await;
+    let mut mute = || {
+        assert!(at_once(&hub, "mute", std::slice::from_ref(&page)));
+        let messages = std::iter::from_fn(|| viewport.try_recv().ok());
+        let messages = messages.map(|message| serde_json::from_str::<Value>(&message).unwrap());
+        messages.filter(|message| message["type"] == "do").map(|message| message["what"].clone()).collect::<Vec<_>>()
+    };
+    // Every window hears it, because the words can come from one that does not talk.
+    assert_eq!(mute(), ["hang-up"]);
+    assert_eq!(told(&mut own).await, json!({"type": "do", "what": "hang-up"}));
+    assistant.hang_up(page.clone(), None);
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    // Without one it is about the voice that reads aloud.
+    assert_eq!(mute(), ["silent"]);
+}
+
+#[tokio::test]
 async fn what_the_live_voice_was_saying_ends_with_the_call_in_every_window() {
     for (next, rest) in [(None, vec!["Well, the"]), (Some("Wait"), vec![])] {
         let (_hub, assistant, mut actor, mut viewport) = start();

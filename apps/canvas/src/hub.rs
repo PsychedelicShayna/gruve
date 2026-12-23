@@ -56,6 +56,8 @@ struct State {
     mood: &'static str,
     /// What it said last, as the viewports were told, and before that the texts that are still being heard.
     said: Vec<(String, Arc<str>)>,
+    /// A viewport has a live conversation, or is about to.
+    talking: bool,
 }
 
 /// What drags one thing, from the moment a pointer takes it until it is released. It is over early if someone undoes the
@@ -248,6 +250,14 @@ impl Hub {
     /// Sends something that is not part of the canvas to every viewport.
     pub fn tell(&self, message: Value) {
         let _ = self.viewports.send(message.to_string().into());
+    }
+
+    pub fn talks(&self, talking: bool) {
+        self.state().talking = talking;
+    }
+
+    pub fn talking(&self) -> bool {
+        self.state().talking
     }
 
     pub fn set_mood(&self, mood: &'static str) {
