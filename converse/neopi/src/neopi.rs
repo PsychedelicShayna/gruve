@@ -18,9 +18,8 @@ use crate::stderr::LastWords;
 
 struct Process {
     last_words: LastWords,
-    /// Kills the process when dropped, so that the next one can have its session at once.
-    /// The newest message may then be missing from the session.
-    _child: Child,
+    /// Kills the process when dropped. The newest message may then be missing from the session.
+    child: Child,
     /// NeoPi watches the settings in it for as long as it runs.
     _settings: TempDir,
 }
@@ -64,7 +63,7 @@ impl NeoPi {
         let mut neopi = Self::over(BufReader::new(output), input);
         neopi.process = Some(Process {
             last_words: LastWords::listen(errors),
-            _child: child,
+            child,
             _settings: settings,
         });
         Ok(neopi)
@@ -163,6 +162,14 @@ impl NeoPi {
             .write_all(format!("{command}\n").as_bytes())
             .await?;
         Ok(self.input.flush().await?)
+    }
+
+    /// Kills NeoPi and waits until it is gone. Dropping it only does the first, and then the next
+    /// one can still find its session held.
+    pub async fn end(self) {
+        if let Some(mut process) = self.process {
+            let _ = process.child.kill().await;
+        }
     }
 
     /// The next frame, or the reason why there are no more. May be dropped halfway.

@@ -62,6 +62,17 @@ async fn a_broken_output_stays_broken() {
 }
 
 #[tokio::test]
+async fn it_is_gone_when_it_has_ended() {
+    let mut neopi = NeoPi::launch(&launch("patient", None)).unwrap();
+    let ready = neopi.next_frame().await.unwrap();
+    let process = Path::new("/proc").join(ready["pid"].to_string());
+    assert!(process.exists());
+
+    neopi.end().await;
+    assert!(!process.exists());
+}
+
+#[tokio::test]
 async fn complaints_do_not_stop_it() {
     let mut neopi = NeoPi::launch(&launch("talkative", None)).unwrap();
     let frame = timeout(Duration::from_secs(20), neopi.next_frame()).await;

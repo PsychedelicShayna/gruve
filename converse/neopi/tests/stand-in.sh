@@ -20,6 +20,10 @@ case "$*" in
     done
     echo '{"type":"ready"}'
     ;;
+*"--model patient"*)
+    echo "{\"type\":\"ready\",\"pid\":$$}"
+    exec sleep 20
+    ;;
 *"--model broken"*)
     echo '{"type":"ready"}'
     echo '{"type":"rpc_chunk"}'

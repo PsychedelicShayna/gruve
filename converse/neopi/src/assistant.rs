@@ -169,6 +169,11 @@ impl Assistant {
         }
     }
 
+    /// Ends NeoPi. Afterwards another one can go on with the conversation at once.
+    pub async fn end(self) {
+        self.neopi.end().await;
+    }
+
     /// Why it ended, for the log.
     pub fn why_it_ended(&self) -> Option<&str> {
         self.ended.as_deref()
