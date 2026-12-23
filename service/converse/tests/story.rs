@@ -5,9 +5,9 @@ mod common;
 use std::time::Duration;
 
 use common::neopi::{Act, Reply, Shared, launcher};
-use common::{World, begin_with};
-use gruve_converse::Story;
-use gruve_events::{Command, Event};
+use common::{World, begin_with, read_snapshot};
+use gruve_converse::{NotKept, Story};
+use gruve_events::{Command, Event, UttId};
 use tokio::time::timeout;
 
 /// As in the command.
@@ -27,22 +27,30 @@ async fn read_story(replies: Vec<Reply>) -> Vec<String> {
 /// Does what `say` does: types an order, and returns everything that is printed until the
 /// service says that nothing more will happen.
 async fn read_order(world: &mut World) -> Vec<String> {
-    let seq = world.type_in("Is the library open?").await;
-    read_from(world, seq).await
+    read_from(world, "Is the library open?", None).await
 }
 
-async fn read_from(world: &mut World, seq: u64) -> Vec<String> {
-    let mut events = world.handle.subscribe(Some(seq - 1)).await.unwrap();
-    let mut story = Story::begun_by(seq);
+/// The same, and says something else once the order is under way.
+async fn read_from(world: &mut World, text: &str, then: Option<Event>) -> Vec<String> {
+    let mut events = world.handle.subscribe(None).await.unwrap();
+    read_snapshot(&mut events).await;
+    let mut story = Story::begun_by(world.type_in(text).await);
+    if let Some(then) = then {
+        world.settle().await;
+        world.tell(then).await;
+    }
+
     let mut printed = Vec::new();
     loop {
-        match timeout(QUIET, events.next()).await {
-            Ok(line) => printed.extend(story.follow(&line.unwrap())),
-            Err(_) if world.handle.ask_status().await.unwrap().is_at_rest() => break,
-            Err(_) => {}
+        if let Ok(line) = timeout(QUIET, events.next()).await {
+            printed.extend(story.follow(&line.unwrap()));
+            continue;
+        }
+        let status = world.handle.ask_status().await.unwrap();
+        if !status.is_waiting && story.has_reached(status.snapshot.seq) {
+            break;
         }
     }
-    assert!(!story.is_about_nothing());
     printed.extend(story.find_last_words().map(str::to_owned));
     printed
 }
@@ -93,18 +101,59 @@ async fn an_earlier_question_is_not_repeated() {
     assert!(!waits(&read_order(&mut world).await));
 }
 
-fn begin_and_stall() -> Vec<Reply> {
-    let acts = vec![Act::Report("received", "On it."), Act::Stall];
-    vec![Reply::Turn(acts)]
+fn begin_and(end: Act) -> Vec<Reply> {
+    vec![Reply::Turn(vec![Act::Report("received", "On it."), end])]
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_order_that_stalls_is_over_at_last() {
-    let printed = read_story(begin_and_stall()).await;
-    assert!(
-        printed.contains(&"Kept as order 1.".to_owned()),
-        "{printed:?}"
-    );
+    // The program still answers after the first, and no longer after the second.
+    for end in [Act::Stall, Act::Hang] {
+        let printed = read_story(begin_and(end)).await;
+        let kept = "Kept as order 1.".to_owned();
+        assert!(printed.contains(&kept), "{printed:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reminder_that_is_refused_is_the_end() {
+    let refusal = Reply::Refuse("You have reached your usage limit.");
+    let printed = read_story(vec![Reply::Turn(vec![]), refusal]).await;
+    assert!(printed.contains(&"♪ delivered".to_owned()), "{printed:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reminder_is_waited_for_while_something_older_is_held() {
+    let mut world = begin_with_replies(vec![
+        Reply::Turn(vec![Act::Report("holding", "I have three of them.")]),
+        Reply::Turn(vec![]),
+        Reply::Late(Duration::from_secs(4), vec![Act::Report("yes", "It does.")]),
+    ])
+    .await;
+    read_order(&mut world).await;
+    let printed = read_order(&mut world).await;
+    assert_eq!(printed.last().unwrap(), "♪ yes");
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_kept_order_can_be_chosen() {
+    let mut world = begin_with_replies(vec![
+        Reply::Refuse("No model is selected."),
+        Reply::Late(Duration::from_secs(4), vec![Act::Report("yes", "It does.")]),
+        Reply::Turn(vec![Act::Report("no", "It does not.")]),
+    ])
+    .await;
+    read_order(&mut world).await;
+    let unknown = UttId(7);
+    let refused = world.handle.choose_kept(unknown, true).await;
+    assert_eq!(refused, Some(Err(NotKept(unknown))));
+
+    // It waits until the assistant has the other one, and is taken nevertheless.
+    world.type_in("And on Sundays?").await;
+    let chosen = world.handle.choose_kept(UttId(1), true).await;
+    assert!(matches!(chosen, Some(Ok(_))), "{chosen:?}");
+    let again = world.handle.choose_kept(UttId(1), true).await;
+    assert_eq!(again, Some(Err(NotKept(UttId(1)))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -112,11 +161,8 @@ async fn a_stopped_order_is_over_however_it_was_stopped() {
     let command = Command::Stop;
     let text = "stop".to_owned();
     for stop in [Event::User { command }, Event::Typed { text }] {
-        let mut world = begin_with_replies(begin_and_stall()).await;
-        let seq = world.type_in("Is the library open?").await;
-        world.settle().await;
-        world.tell(stop).await;
-        let printed = read_from(&mut world, seq).await;
+        let mut world = begin_with_replies(begin_and(Act::Stall)).await;
+        let printed = read_from(&mut world, "Is the library open?", Some(stop)).await;
         assert_eq!(printed.last().unwrap(), "♪ stopped");
     }
 }
@@ -129,7 +175,6 @@ async fn another_try_is_followed_to_its_answer() {
     ])
     .await;
     read_order(&mut world).await;
-    let seq = world.type_in("try again").await;
-    let printed = read_from(&mut world, seq).await;
+    let printed = read_from(&mut world, "try again", None).await;
     assert_eq!(printed.last().unwrap(), "♪ yes");
 }

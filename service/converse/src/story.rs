@@ -10,9 +10,8 @@ use gruve_sound::meaning;
 pub struct Story {
     /// The number of the event that began it.
     begun_by: u64,
+    /// The newest number whose event has arrived here, or is contained in a snapshot that has.
     last_seen: u64,
-    has_gap: bool,
-    has_found_order: bool,
     /// The assistant said during this story that it waits for the person. What it held before
     /// is no part of it.
     is_waiting_for_them: bool,
@@ -29,17 +28,14 @@ impl Story {
     pub fn begun_by(seq: u64) -> Story {
         Story {
             begun_by: seq,
-            last_seen: seq - 1,
-            has_gap: false,
-            has_found_order: false,
+            last_seen: 0,
             is_waiting_for_them: false,
         }
     }
 
-    /// Whether the event that began it was not about any order, for example because a kept one
-    /// has gone meanwhile.
-    pub fn is_about_nothing(&self) -> bool {
-        !self.has_found_order && !self.has_gap
+    /// Whether everything up to that number has been told.
+    pub fn has_reached(&self, seq: u64) -> bool {
+        self.last_seen >= seq
     }
 
     /// What to say at the end.
@@ -74,24 +70,24 @@ impl Story {
         }
     }
 
-    /// Takes the next line of the conversation, and returns what to print about it.
+    /// Takes the next line of the conversation, and returns what to print about it. The first
+    /// snapshot is not a part of the story, so leave it out.
     pub fn follow(&mut self, line: &Line) -> Option<String> {
-        // How things stood before is no part of it.
-        let Line::Event(Envelope {
-            seq, cause, event, ..
-        }) = line
-        else {
-            return None;
+        let Envelope { seq, event, .. } = match line {
+            Line::Event(envelope) => envelope,
+            Line::Snapshot { snapshot, .. } => {
+                self.last_seen = snapshot.seq;
+                self.is_waiting_for_them = snapshot.held.is_some();
+                return Some("(It went too fast. Something is missing here.)".to_owned());
+            }
         };
 
-        self.has_gap |= *seq != self.last_seen + 1;
         self.last_seen = *seq;
-        match event {
-            Event::UttBegan { .. } | Event::UttStage { .. } | Event::UttRest { .. } => {
-                self.has_found_order |= *cause == Some(self.begun_by);
-            }
-            Event::Held { report } => self.is_waiting_for_them = report.is_some(),
-            _ => {}
+        if *seq < self.begun_by {
+            return None;
+        }
+        if let Event::Held { report } = event {
+            self.is_waiting_for_them = report.is_some();
         }
         Story::describe(event)
     }

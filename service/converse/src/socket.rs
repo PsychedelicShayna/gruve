@@ -21,7 +21,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::time::{sleep, timeout};
 
 use crate::complain::complain;
-use crate::{Handle, Subscription};
+use crate::{Handle, NotKept, Subscription};
 
 /// How often a silent conversation looks whether its followers are still there.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
@@ -35,11 +35,9 @@ enum Request {
     End { end: bool },
 }
 
+/// `kept.chosen` does as well, and is looked at before it is taken.
 fn comes_from_a_person(event: &Event) -> bool {
-    matches!(
-        event,
-        Event::Typed { .. } | Event::User { .. } | Event::KeptChosen { .. }
-    )
+    matches!(event, Event::Typed { .. } | Event::User { .. })
 }
 
 async fn write_line(output: &mut OwnedWriteHalf, line: &impl Serialize) -> io::Result<()> {
@@ -76,6 +74,16 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
                 };
                 return pass_on(subscription, &mut output).await;
             }
+            Ok(Request::Tell {
+                event: Event::KeptChosen { utt, send },
+            }) => match handle.choose_kept(utt, send).await {
+                None => return Ok(()),
+                Some(Err(NotKept(utt))) => format!("order {} is not kept", utt.0),
+                Some(Ok(seq)) => {
+                    write_line(&mut output, &json!({"v": VERSION, "seq": seq})).await?;
+                    continue;
+                }
+            },
             Ok(Request::Tell { event }) if comes_from_a_person(&event) => {
                 let Some(seq) = handle.tell(event).await else {
                     return Ok(());

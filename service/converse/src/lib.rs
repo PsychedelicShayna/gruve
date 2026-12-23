@@ -26,7 +26,7 @@ pub use client::{Client, Next, read_line};
 pub use conversation::Conversation;
 pub use earlier::{EarlierOrder, read_earlier_orders};
 pub use folders::Folders;
-pub use handle::{Handle, Subscription};
+pub use handle::{Handle, NotKept, Subscription};
 pub use service::{launch_neopi, run};
 pub use socket::serve;
 pub use speaker::Speaker;

@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
-use gruve_events::{Envelope, Event, Line, Snapshot, VERSION};
+use gruve_events::{Envelope, Event, Line, Snapshot, UttId, VERSION};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{mpsc, oneshot};
 
@@ -18,6 +18,12 @@ pub enum Input {
         event: Event,
         number: oneshot::Sender<u64>,
     },
+    /// The person picked a kept order.
+    Choose {
+        utt: UttId,
+        send: bool,
+        number: oneshot::Sender<Result<u64, NotKept>>,
+    },
     Subscribe {
         after: Option<u64>,
         start: oneshot::Sender<Start>,
@@ -28,6 +34,10 @@ pub enum Input {
     },
     End,
 }
+
+/// It was sent again or dropped meanwhile, or it never existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotKept(pub UttId);
 
 pub struct Arrived {
     pub input: Input,
@@ -69,6 +79,13 @@ impl Handle {
     pub async fn tell(&self, event: Event) -> Option<u64> {
         let (number, its_number) = oneshot::channel();
         self.send(Input::Event { event, number })?;
+        its_number.await.ok()
+    }
+
+    /// Sends a kept order again or drops it, and returns the number of that event.
+    pub async fn choose_kept(&self, utt: UttId, send: bool) -> Option<Result<u64, NotKept>> {
+        let (number, its_number) = oneshot::channel();
+        self.send(Input::Choose { utt, send, number })?;
         its_number.await.ok()
     }
 

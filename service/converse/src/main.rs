@@ -13,6 +13,8 @@ use jiff::tz::TimeZone;
 /// Longer than any sound lasts. After this much silence, everything has been heard.
 const QUIET: Duration = Duration::from_secs(2);
 
+const SWITCHED_OFF: &str = "Conversations were switched off.";
+
 /// Talk with an assistant that answers in short sounds. So far you type, and read what each
 /// sound means.
 #[derive(Parser)]
@@ -130,7 +132,7 @@ fn describe_status(status: &Status) -> String {
     let mut lines = vec!["Conversations are on. The microphone is not used yet.".to_owned()];
 
     let now = match &snapshot.held {
-        _ if !status.is_at_rest() => "The assistant is busy.".to_owned(),
+        _ if status.is_waiting => "The assistant is busy.".to_owned(),
         Some(held) => format!("The assistant waits for you: {}", held.note),
         None => "Nothing is going on.".to_owned(),
     };
@@ -150,11 +152,16 @@ fn describe_status(status: &Status) -> String {
     lines.join("\n") + "\n"
 }
 
-/// Prints what happens after the event with that number, until nothing more does.
-fn tell_story(folders: &Folders, asking: &mut Client, seq: u64) -> anyhow::Result<Story> {
-    let mut story = Story::begun_by(seq);
+/// Tells the service something, and prints what comes of it until nothing more does.
+fn tell_story(folders: &Folders, asking: &mut Client, event: Event) -> anyhow::Result<()> {
+    // It follows before it asks, so nothing can be missed in between.
     let mut following = Client::connect(&folders.socket())?;
-    following.subscribe(Some(seq - 1))?;
+    following.subscribe(None)?;
+    let Next::Line(_snapshot) = following.read(None)? else {
+        bail!(SWITCHED_OFF);
+    };
+    let mut story = Story::begun_by(asking.tell(event)?);
+
     loop {
         match following.read(Some(QUIET))? {
             Next::Line(line) => {
@@ -162,24 +169,27 @@ fn tell_story(folders: &Folders, asking: &mut Client, seq: u64) -> anyhow::Resul
                     writeln!(stdout(), "{words}")?;
                 }
             }
-            Next::Quiet if asking.ask_status()?.is_at_rest() => break,
-            Next::Quiet => {}
-            Next::Ended => bail!("Conversations were switched off."),
+            Next::Quiet => {
+                let status = asking.ask_status()?;
+                // The answer may be about something that is still on its way here.
+                if !status.is_waiting && story.has_reached(status.snapshot.seq) {
+                    break;
+                }
+            }
+            Next::Ended => bail!(SWITCHED_OFF),
         }
     }
     if let Some(words) = story.find_last_words() {
         writeln!(stdout(), "{words}")?;
     }
-    Ok(story)
+    Ok(())
 }
 
 fn say(folders: &Folders, client: &mut Client, text: String) -> anyhow::Result<()> {
     if text.trim().is_empty() {
         bail!("There is nothing to say.");
     }
-    let seq = client.tell(Event::Typed { text })?;
-    tell_story(folders, client, seq)?;
-    Ok(())
+    tell_story(folders, client, Event::Typed { text })
 }
 
 fn choose_kept(
@@ -189,11 +199,7 @@ fn choose_kept(
     send: bool,
 ) -> anyhow::Result<()> {
     let utt = UttId(number);
-    let seq = client.tell(Event::KeptChosen { utt, send })?;
-    if tell_story(folders, client, seq)?.is_about_nothing() {
-        bail!("Nothing was done with order {number}.");
-    }
-    Ok(())
+    tell_story(folders, client, Event::KeptChosen { utt, send })
 }
 
 fn print_events(client: &mut Client, after: Option<u64>) -> anyhow::Result<()> {

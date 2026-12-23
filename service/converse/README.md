@@ -79,7 +79,7 @@ One JSON object per line in both directions.
 - With `"after":41`, the snapshot is followed by the events since number 41. It already contains what they changed. If one of them is no longer among the last 256, only the snapshot comes.
 - After `subscribe`, a connection only receives. Send orders over another one.
 - Whoever falls more than 256 events behind receives a new snapshot in place of what is missing.
-- A client can send what a person does: `typed`, `user` and `kept.chosen`. The event `user` with the command `off` is what the person says to close the ear; the service goes on. The command line's `off` sends `end` instead.
+- A client can send what a person does: `typed`, `user` and `kept.chosen`. An order that is not kept any more cannot be chosen, and the answer is `{"v":1,"error":"order 7 is not kept"}`. The event `user` with the command `off` is what the person says to close the ear; the service goes on. The command line's `off` sends `end` instead.
 
 If the disk is full, orders go on and a notice says that they are not saved.
 
