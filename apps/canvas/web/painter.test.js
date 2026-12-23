@@ -58,6 +58,12 @@ test('what shows through a hole or an empty outline can be hit', () => {
   // Something filled hides what is behind it, also a line.
   const line = path('line', [[-90, 5], [90, 5]]), cover = path('cover', square(60), []);
   expect([at([line, cover], 0), at([cover, line], 0), at([line, cover], 85)]).toEqual(['cover', 'line', 'line']);
+  // Also if a line of its own, its border or a scribble, is a little farther away than the hidden one.
+  const hatched = { ...cover, shapes: [...cover.shapes, ...path('', [[-60, -4], [60, -4]]).shapes] };
+  expect([at([line, hatched], 0, 4), at([line, cover], 55, 5), at([hatched, line], 0, 4)]).toEqual(['cover', 'cover', 'line']);
+  // A hole belongs to what can be seen through it, even if that is bigger.
+  const wide = path('wide', square(90), []);
+  expect([at([wide, ring], 0), at([wide, ring], 60)]).toEqual(['wide', 'ring']);
 });
 
 test('a ring is drawn as long as any of it is in view', () => {
