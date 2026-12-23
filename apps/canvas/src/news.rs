@@ -66,11 +66,13 @@ pub fn learn(known: &Stage, before: &Stage, after: &Stage) -> Stage {
             continue;
         }
         let target = learned.surfaces.iter_mut().find(|s| s.id == surface.id);
-        let (Some(target), Some(previous)) = (target, previous) else {
+        let Some(previous) = previous else {
             learned.surfaces.retain(|s| s.id != surface.id);
             learned.surfaces.push(surface.clone());
             continue;
         };
+        // It edits something it has not heard about yet, which stays news.
+        let Some(target) = target else { continue };
         if previous.title != surface.title {
             target.title.clone_from(&surface.title);
         }
@@ -90,7 +92,8 @@ pub fn learn(known: &Stage, before: &Stage, after: &Stage) -> Stage {
                     }
                 }
                 (Some(old), _) => old.clone_from(thing),
-                (None, _) => target.things.push(thing.clone()),
+                (None, None) => target.things.push(thing.clone()),
+                (None, Some(_)) => {}
             }
         }
     }

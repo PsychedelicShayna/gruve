@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::modules::{self, Module};
+use crate::names::Names;
 use crate::schema::{self, Kind, Place, Type};
 
 const MAX_THINGS: usize = 1000;
@@ -61,7 +62,7 @@ pub struct Surface {
     pub title: String,
     pub options: Map<String, Value>,
     pub things: Vec<Thing>,
-    next_n: u32,
+    pub next_n: u32,
 }
 
 impl Surface {
@@ -83,7 +84,7 @@ impl Surface {
     }
 
     /// The id behind an id or a call number.
-    fn resolve(&self, name: &str) -> Result<String, String> {
+    pub fn resolve(&self, name: &str) -> Result<String, String> {
         let found = match name.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) {
             Some(n) => self.things.iter().find(|t| t.n == n),
             None => self.thing(name),
@@ -187,7 +188,8 @@ fn plain(value: &Value) -> String {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
     pub surfaces: Vec<Surface>,
-    /// The surfaces in view, in reading order. The first one is current: edits that name no surface go there.
+    /// The surfaces in view, in reading order. The first one is current: edits go there if they name no surface and
+    /// none was opened before them.
     pub shown: Vec<String>,
 }
 
@@ -197,6 +199,10 @@ pub struct Applied {
     pub stage: Stage,
     /// Things that are new, with their surface: how the assistant learns their numbers.
     pub added: Vec<(String, u32, String)>,
+    /// All names that were given, also to what is gone again at the end.
+    pub names: Names,
+    /// The ids made for edits that came without one, by their place.
+    pub made: Vec<(usize, String)>,
 }
 
 impl Stage {
@@ -243,27 +249,37 @@ impl Stage {
         self.shown.first().and_then(|id| self.surface(id))
     }
 
-    /// Never gives out a number again that `other`, an earlier or later state of this stage, has already used.
-    pub fn keep_numbers(&mut self, other: &Stage) {
-        for surface in &mut self.surfaces {
-            surface.next_n = surface.next_n.max(other.surface(&surface.id).map_or(0, |s| s.next_n));
-        }
+    /// Whether a person would see any difference, apart from the numbers of things to come.
+    pub fn looks_like(&self, other: &Stage) -> bool {
+        let mut there = other.clone();
+        there.surfaces.iter_mut().zip(&self.surfaces).for_each(|(there, here)| there.next_n = here.next_n);
+        *self == there
     }
 
-    /// Applies all edits, or explains which one is wrong and changes nothing.
+    /// Goes on counting where `names` is, so that a saved canvas does, too.
+    pub fn count_on(&mut self, names: &Names) {
+        self.surfaces.iter_mut().for_each(|s| s.next_n = s.next_n.max(names.next(&s.id)));
+    }
+
+    /// Applies edits to a stage without a past.
     pub fn apply(&self, edits: &[Value]) -> Result<Applied, String> {
+        self.apply_after(&Names::of(self), edits)
+    }
+
+    /// Applies all edits, or explains which one is wrong and changes nothing. `past` is what names have meant so far.
+    pub fn apply_after(&self, past: &Names, edits: &[Value]) -> Result<Applied, String> {
         let mut stage = self.clone();
+        let mut names = Naming { past, new: Names::default(), view: &self.shown };
+        let mut made = Vec::new();
         let mut touched: Vec<String> = Vec::new();
         // What was opened last is what the edits after it are about, even if something else stands first in view.
         let mut opened = None;
         for (i, edit) in edits.iter().enumerate() {
             let surface = stage
-                .edit(edit, opened.as_ref())
+                .edit(edit, opened.as_ref(), &mut names, &mut |id| made.push((i, id)))
                 .map_err(|e| format!("Edit {} is wrong: {e}. Nothing was changed.", i + 1))?;
-            match edit["op"].as_str() {
-                Some("open") => opened = surface.clone(),
-                Some("show" | "close") => opened = None,
-                _ => {}
+            if edit["op"] == "open" {
+                opened = surface.clone();
             }
             touched.extend(surface.filter(|id| !touched.contains(id)));
         }
@@ -278,17 +294,23 @@ impl Stage {
                 surface.things.iter().filter(|t| before.and_then(|s| s.thing(&t.id)).is_none_or(|old| old.n != t.n));
             added.extend(new.map(|t| (surface.id.clone(), t.n, t.id.clone())));
         }
-        Ok(Applied { stage, added })
+        Ok(Applied { stage, added, names: names.new, made })
     }
 
     /// Applies one edit and returns the surface whose things it changed. Unless the edit names one, that is `opened`.
-    fn edit(&mut self, edit: &Value, opened: Option<&String>) -> Result<Option<String>, String> {
+    fn edit(
+        &mut self,
+        edit: &Value,
+        opened: Option<&String>,
+        names: &mut Naming,
+        made: &mut dyn FnMut(String),
+    ) -> Result<Option<String>, String> {
         let mut edit = edit.as_object().ok_or("an edit is an object such as {\"op\":\"put\", ...}")?.clone();
         // `put` is by far the most common edit, so it may be left out.
         let op = take_text(&mut edit, "op")?.unwrap_or_else(|| "put".into());
         let named = take_text(&mut edit, "surface")?;
         if op == "open" {
-            return self.open(named, edit).map(Some);
+            return self.open(named, edit, names).map(Some);
         }
         if op == "show" {
             let mut ids: Vec<String> = Vec::new();
@@ -315,7 +337,9 @@ impl Stage {
         let index = self.surfaces.iter().position(|s| s.id == id).ok_or(missing)?;
         let surface = &mut self.surfaces[index];
         match op.as_str() {
-            "put" => put(surface, edit)?,
+            "put" => {
+                put(surface, edit, names)?.map(made);
+            }
             "set" => {
                 for id in take_ids(&mut edit, "id")? {
                     let id = surface.resolve(&id)?;
@@ -327,12 +351,14 @@ impl Stage {
                         &edit,
                         &mut surface.things[thing].props,
                     )?;
+                    surface.module().edited(surface, &id, &edit);
                 }
             }
             "remove" => {
                 let ids = take_ids(&mut edit, "id")?;
                 no_more(&op, &edit)?;
                 let ids: Vec<_> = ids.iter().map(|id| surface.resolve(id)).collect::<Result<_, _>>()?;
+                surface.module().removing(surface, &ids)?;
                 ids.iter().for_each(|id| surface.remove(id));
             }
             "tidy" => {
@@ -345,7 +371,12 @@ impl Stage {
             "close" => {
                 no_more(&op, &edit)?;
                 self.surfaces.remove(index);
+                names.new.close(&id);
                 self.shown.retain(|s| *s != id);
+                if self.shown.is_empty() {
+                    // Back to what was there before, if the one that is gone was only passing through.
+                    self.shown = names.view.iter().filter(|id| self.surface(id).is_some()).cloned().collect();
+                }
                 if self.shown.is_empty() {
                     self.shown.extend(self.surfaces.last().map(|s| s.id.clone()));
                 }
@@ -357,7 +388,7 @@ impl Stage {
     }
 
     /// Creates a surface, or changes the title and options of one that exists. Either way it is in view afterwards.
-    fn open(&mut self, id: Option<String>, mut edit: Map<String, Value>) -> Result<String, String> {
+    fn open(&mut self, id: Option<String>, mut edit: Map<String, Value>, names: &Naming) -> Result<String, String> {
         let id = id.ok_or("`open` needs a `surface`: a short id for it")?;
         check_id(&id)?;
         let module = take_text(&mut edit, "module")?;
@@ -365,6 +396,9 @@ impl Stage {
         let index = match self.surfaces.iter().position(|s| s.id == id) {
             Some(index) => index,
             None => {
+                if names.past.had(&id) || names.new.had(&id) {
+                    return Err(format!("the surface `{id}` was closed; open a new one with another id"));
+                }
                 let module = module.clone().ok_or("`open` needs a `module`")?;
                 if modules::find(&module).is_none() {
                     let known: Vec<_> = modules::ALL.iter().map(|m| m.name()).collect();
@@ -408,8 +442,22 @@ impl Stage {
     }
 }
 
-/// Adds a thing, or replaces one while keeping its number and place.
-fn put(surface: &mut Surface, mut edit: Map<String, Value>) -> Result<(), String> {
+/// The names a batch goes by: those from before, and those it gives.
+struct Naming<'a> {
+    past: &'a Names,
+    new: Names,
+    /// What was in view before it.
+    view: &'a [String],
+}
+
+impl Naming<'_> {
+    fn number(&self, surface: &str, id: &str) -> Option<u32> {
+        self.past.number(surface, id).or_else(|| self.new.number(surface, id))
+    }
+}
+
+/// Adds a thing, or replaces one while keeping its number and place. Returns the id if it had to make one.
+fn put(surface: &mut Surface, mut edit: Map<String, Value>, names: &mut Naming) -> Result<Option<String>, String> {
     let kind = take_text(&mut edit, "kind")?;
     let id = take_text(&mut edit, "id")?;
     let existing = match &id {
@@ -425,7 +473,13 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>) -> Result<(), String
         (None, None) => return Err("`put` needs a `kind`".into()),
     };
     let kind = surface.kind(&kind)?;
-    let n = existing.map_or(surface.next_n, |i| surface.things[i].n);
+    let known = id.as_ref().and_then(|id| names.number(&surface.id, id));
+    let next = surface.next_n.max(names.past.next(&surface.id)).max(names.new.next(&surface.id));
+    // Not a name that something else had.
+    let free = |n: &u32| names.number(&surface.id, &format!("{}-{n}", kind.name)).is_none();
+    let new = || if id.is_some() { next } else { (next..).find(free).unwrap_or(next) };
+    let n = existing.map(|i| surface.things[i].n).or(known).unwrap_or_else(new);
+    let nameless = id.is_none();
     let id = match (existing, id) {
         (Some(i), _) => surface.things[i].id.clone(),
         (None, Some(id)) => id,
@@ -446,11 +500,13 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>) -> Result<(), String
             if surface.thing(&id).is_some() {
                 return Err(format!("`{id}` is taken; choose another id"));
             }
-            surface.next_n += 1;
-            surface.things.push(Thing { id, n, kind: kind.name.into(), pos: None, props });
+            surface.next_n = surface.next_n.max(n + 1);
+            names.new.give(&surface.id, &id, n);
+            surface.things.push(Thing { id: id.clone(), n, kind: kind.name.into(), pos: None, props });
+            return Ok(Some(id).filter(|_| nameless));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Ids appear inside spoken places and links, so they are single plain words.
@@ -562,9 +618,33 @@ pub mod tests {
     }
 
     #[test]
-    fn a_thing_that_is_added_again_is_reported_with_its_new_number() {
-        let edits = [json!({"op": "remove", "id": "a"}), json!({"kind": "card", "id": "a", "title": "Again"})];
-        assert_eq!(board().apply(&edits).unwrap().added, [("plan".to_owned(), 5, "a".to_owned())]);
+    fn a_name_keeps_its_number_and_a_number_its_name() {
+        let mut names = Names::of(&board());
+        let remove = json!({"op": "remove", "id": "a"});
+        let gone =
+            board().apply_after(&names, &[remove, json!({"kind": "card", "id": "note-6", "title": "New"})]).unwrap();
+        names.keep(&gone);
+        let again = [json!({"kind": "note", "id": "a", "text": "Again"}), json!({"kind": "note", "text": "x"})];
+        let applied = gone.stage.apply_after(&names, &again).unwrap();
+        let added = |n, id: &str| ("plan".to_owned(), n, id.to_owned());
+        assert_eq!(applied.added, [added(2, "a"), added(7, "note-7")]);
+        assert_eq!(applied.made, [(1, "note-7".to_owned())]);
+        // Also within one batch.
+        let twice = [&again[1..], &[json!({"op": "remove", "id": "note-5"})], &again[1..]].concat();
+        assert_eq!(board().apply(&twice).unwrap().added, [added(6, "note-6")]);
+    }
+
+    #[test]
+    fn the_id_of_a_closed_surface_is_not_used_again() {
+        let anew =
+            [json!({"op": "close", "surface": "plan"}), json!({"op": "open", "surface": "plan", "module": "board"})];
+        let error = board().apply(&anew).unwrap_err();
+        assert!(error.starts_with("Edit 2 is wrong: the surface `plan` was closed; open a new one"), "{error}");
+        let mut names = Names::of(&board());
+        let closed = board().apply_after(&names, &anew[..1]).unwrap();
+        names.keep(&closed);
+        let bare = json!({"op": "open", "surface": "plan"});
+        assert!(closed.stage.apply_after(&names, &[bare]).unwrap_err().contains("another id"));
     }
 
     #[test]

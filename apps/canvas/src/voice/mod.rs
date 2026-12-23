@@ -2,23 +2,29 @@
 //!
 //! An engine is a program that never plays anything itself. It prints `READY`, then reads one sentence per line. Its
 //! answer to each is sound in frames: a little-endian `u32` with the number of bytes, then that many bytes of mono
-//! 32-bit float samples at 24 kHz. A frame of zero bytes ends the sentence. GRUVE's `bnuuy-phonon` speaks this.
+//! 32-bit float samples at 24 kHz. A frame of zero bytes ends the sentence. GRUVE's `bnuuy-phonon` speaks this. A
+//! script that starts an engine has to `exec` it, because only the program itself is ended with the canvas.
 
+mod ears;
 mod sentences;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, anyhow, ensure};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::process::{ChildStdout, Command};
+use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedReceiver, UnboundedSender};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
 
 use crate::hub::Hub;
+use ears::Ears;
+pub use ears::{Ear, Sound};
 pub use sentences::Sentences;
 
 /// A piece of what the assistant says.
@@ -32,42 +38,10 @@ pub struct Sentence {
     pub text: String,
 }
 
-/// What a viewport hears, in order.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Sound {
-    Begins(Sentence),
-    Samples(Vec<u8>),
-    Ends,
-    /// Falls silent at once and forgets what has not been played.
-    Hush,
-}
-
-enum Order {
-    Say(Sentence),
-    Hush,
-}
-
 pub struct Voice {
-    orders: UnboundedSender<Order>,
+    /// Sentences with the round they belong to.
+    orders: UnboundedSender<(u64, Sentence)>,
     ears: Ears,
-}
-
-/// The viewports that can play sound. Only the last one does, or the same words would come from several places.
-#[derive(Clone, Default)]
-struct Ears(Arc<Mutex<Vec<UnboundedSender<Sound>>>>);
-
-impl Ears {
-    fn all(&self) -> std::sync::MutexGuard<'_, Vec<UnboundedSender<Sound>>> {
-        let mut ears = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        ears.retain(|ear| !ear.is_closed());
-        ears
-    }
-
-    fn send(&self, sound: Sound) {
-        if let Some(ear) = self.all().last() {
-            let _ = ear.send(sound);
-        }
-    }
 }
 
 impl Voice {
@@ -80,25 +54,22 @@ impl Voice {
 
     pub fn say(&self, sentence: Sentence) {
         // The receiver only goes away with the process.
-        let _ = self.orders.send(Order::Say(sentence));
+        let _ = self.orders.send((self.ears.expect(), sentence));
     }
 
+    /// Silence at once, also from what is already on its way.
     pub fn hush(&self) {
-        let _ = self.orders.send(Order::Hush);
+        self.ears.hush();
     }
 
-    /// Lets a viewport hear the voice. The one that called this last is the one that does.
-    pub fn listen(&self, ear: &UnboundedSender<Sound>) {
-        let mut ears = self.ears.all();
-        if ears.last().is_some_and(|last| last.same_channel(ear)) {
-            return;
-        }
-        // Whatever the other one was still playing would go on beside the new one.
-        if let Some(last) = ears.last() {
-            let _ = last.send(Sound::Hush);
-        }
-        ears.retain(|other| !other.same_channel(ear));
-        ears.push(ear.clone());
+    /// Adds a viewport. It hears the voice when no other one is there or when it is used.
+    pub fn stand_by(&self, ear: &Arc<Ear>) {
+        self.ears.stand_by(ear);
+    }
+
+    /// Moves the voice to a viewport: always if it `takes` it, or else only if nothing is being said elsewhere.
+    pub fn listen(&self, ear: &Arc<Ear>, takes: bool) {
+        self.ears.listen(ear, takes);
     }
 }
 
@@ -121,99 +92,134 @@ struct Speaker {
     ears: Ears,
     engine: Option<Engine>,
     /// What is still to be said after the current sentence.
-    queue: VecDeque<Sentence>,
+    queue: VecDeque<(u64, Sentence)>,
 }
 
 impl Speaker {
-    async fn run(mut self, mut orders: UnboundedReceiver<Order>) {
-        self.wake().await;
+    async fn run(mut self, mut orders: UnboundedReceiver<(u64, Sentence)>) {
+        self.engine = Some(Engine::launch(&self.command));
         loop {
             tokio::select! {
                 order = orders.recv() => match order {
-                    Some(Order::Say(sentence)) => self.queue.push_back(sentence),
-                    Some(Order::Hush) => {
-                        self.queue.clear();
-                        // An engine cannot be interrupted, but it is faster than speech. The rest goes unheard.
-                        if let Some(engine) = &mut self.engine {
-                            engine.unheard = true;
-                        }
-                        self.ears.send(Sound::Hush);
-                    }
+                    Some(order) => self.queue.push_back(order),
                     None => return,
                 },
-                samples = next_frame(&mut self.engine) => self.pass_on(samples),
+                frame = next_frame(&mut self.engine, &self.ears) => self.pass_on(frame),
             }
-            self.go_on().await;
+            self.go_on();
         }
     }
 
-    fn pass_on(&mut self, frame: Option<Vec<u8>>) {
+    fn pass_on(&mut self, frame: Result<Vec<u8>, String>) {
         let Some(engine) = &mut self.engine else { return };
-        let Some(samples) = frame else {
-            self.engine = None;
-            self.ears.send(Sound::Ends);
-            return self.fail("The voice stopped. It starts again with the next words.");
+        let samples = match frame {
+            Ok(samples) => samples,
+            Err(problem) => {
+                let missed = !engine.warm || engine.round.is_some_and(|round| self.ears.want(round));
+                self.engine = None;
+                // If nobody was going to hear it, what comes next simply gets a new engine.
+                if missed || self.queue.is_empty() {
+                    self.queue.clear();
+                    self.ears.give_up();
+                    self.hub.tell(json!({"type": "problem", "text": problem}));
+                }
+                return;
+            }
         };
         let ends = samples.is_empty();
-        if !engine.unheard {
-            self.ears.send(if ends { Sound::Ends } else { Sound::Samples(samples) });
+        match engine.round {
+            Some(round) if ends => self.ears.end(round),
+            Some(round) => self.ears.send(round, Sound::Samples(samples)),
+            None => {}
         }
-        engine.busy = !ends;
+        if ends {
+            (engine.busy, engine.warm) = (false, true);
+        }
     }
 
     /// Starts the next sentence if nothing is being said.
-    async fn go_on(&mut self) {
-        if self.queue.is_empty() || self.engine.as_ref().is_some_and(|engine| engine.busy) || !self.wake().await {
+    fn go_on(&mut self) {
+        // An engine cannot be interrupted, but it is faster than speech. The rest of its sentence goes unheard.
+        self.queue.retain(|(round, _)| self.ears.want(*round));
+        if self.queue.is_empty() {
             return;
         }
-        // Waking the engine makes it busy with its warm-up.
-        let Some(engine) = self.engine.as_mut().filter(|engine| !engine.busy) else { return };
-        let Some(sentence) = self.queue.pop_front() else { return };
-        match engine.say(&sentence.text).await {
-            Ok(()) => {
-                engine.unheard = false;
-                self.ears.send(Sound::Begins(sentence));
-            }
-            Err(_) => self.pass_on(None),
+        // A new one is busy with its warm-up.
+        let engine = self.engine.get_or_insert_with(|| Engine::launch(&self.command));
+        if engine.busy {
+            return;
         }
-    }
-
-    async fn wake(&mut self) -> bool {
-        if self.engine.is_none() {
-            match Engine::launch(&self.command).await {
-                Ok(engine) => self.engine = Some(engine),
-                Err(error) => self.fail(&format!("The voice could not start: {error:#}")),
-            }
-        }
-        self.engine.is_some()
-    }
-
-    fn fail(&mut self, problem: &str) {
-        self.queue.clear();
-        self.hub.tell(json!({"type": "problem", "text": problem}));
+        let Some((round, sentence)) = self.queue.pop_front() else { return };
+        engine.say(&sentence.text);
+        engine.round = Some(round);
+        self.ears.send(round, Sound::Begins(sentence));
     }
 }
 
-/// Never resolves while the engine has nothing to say, so that `select!` keeps waiting for orders.
-async fn next_frame(engine: &mut Option<Engine>) -> Option<Vec<u8>> {
-    match engine {
-        Some(engine) => engine.frames.recv().await,
-        None => std::future::pending().await,
+/// Never resolves while the engine has nothing to say, or while the viewport is far behind.
+async fn next_frame(engine: &mut Option<Engine>, ears: &Ears) -> Result<Vec<u8>, String> {
+    let Some(engine) = engine else { return std::future::pending().await };
+    if engine.round.is_some_and(|round| ears.want(round)) {
+        ears.room().await;
     }
+    engine.frames.recv().await.unwrap_or_else(|| Err(STOPPED.into()))
 }
 
+const STOPPED: &str = "The voice stopped. It starts again with the next words.";
+
+/// How long an engine may take to be ready, to take a sentence, and for each piece of its answer.
+const START: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
+/// A running engine. All waiting for it happens in a task of its own, so that a hung one never keeps anyone waiting.
 struct Engine {
-    input: ChildStdin,
-    /// Ends when the engine does.
-    frames: UnboundedReceiver<Vec<u8>>,
+    texts: UnboundedSender<String>,
+    frames: Receiver<Result<Vec<u8>, String>>,
     busy: bool,
-    unheard: bool,
-    /// Ends the process when dropped.
-    _child: Child,
+    /// Who is to hear what it says now: nobody during the warm-up.
+    round: Option<u64>,
+    /// It has said something before.
+    warm: bool,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // The process ends with it.
+        self.task.abort();
+    }
 }
 
 impl Engine {
-    async fn launch(command: &[String]) -> anyhow::Result<Self> {
+    fn launch(command: &[String]) -> Self {
+        let (texts, given) = mpsc::unbounded_channel();
+        // A few frames ahead are enough. Beyond that, the engine waits.
+        let (sender, frames) = mpsc::channel(8);
+        let command = command.to_vec();
+        let task = tokio::spawn(async move {
+            if let Err(problem) = serve(&command, given, &sender).await {
+                let _ = sender.send(Err(problem)).await;
+            }
+        });
+        let mut engine = Self { texts, frames, busy: false, round: None, warm: false, task };
+        // The first sentence takes an engine much longer than the others, so that one is not for anybody.
+        engine.say("Hello.");
+        engine
+    }
+
+    fn say(&mut self, text: &str) {
+        self.busy = true;
+        // If it is gone, the frames say so.
+        let _ = self.texts.send(text.to_owned());
+    }
+}
+
+async fn serve(
+    command: &[String],
+    mut texts: UnboundedReceiver<String>,
+    frames: &Sender<Result<Vec<u8>, String>>,
+) -> Result<(), String> {
+    let started = async {
         let mut child = Command::new(&command[0])
             .args(&command[1..])
             .stdin(Stdio::piped())
@@ -224,42 +230,47 @@ impl Engine {
             .with_context(|| format!("starting {}", command[0]))?;
         let input = child.stdin.take().context("no input")?;
         let mut output = BufReader::new(child.stdout.take().context("no output")?);
-        let ready = async {
-            let mut line = String::new();
-            output.read_line(&mut line).await?;
-            ensure!(line.trim() == "READY", "{} did not say that it is ready", command[0]);
-            Ok(())
+        let mut line = String::new();
+        // Something else could print without end.
+        (&mut output).take(100).read_line(&mut line).await?;
+        ensure!(line.trim() == "READY", "{} did not say that it is ready", command[0]);
+        anyhow::Ok((child, input, output))
+    };
+    let started = timeout(START, started).await.unwrap_or_else(|_| Err(anyhow!("it took too long")));
+    let (_child, mut input, mut output) = started.map_err(|e| format!("The voice could not start: {e:#}"))?;
+    let mut patience = START;
+    while let Some(text) = texts.recv().await {
+        let write = async {
+            input.write_all(format!("{text}\n").as_bytes()).await?;
+            input.flush().await
         };
-        tokio::time::timeout(Duration::from_secs(30), ready).await.context("it took too long")??;
-        let (sender, frames) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Ok(frame) = read_frame(&mut output).await {
-                if sender.send(frame).is_err() {
-                    return;
-                }
+        let hung = |_| "The voice did not answer any more. It starts again with the next words.".to_owned();
+        timeout(patience, write).await.map_err(hung)?.map_err(|_| STOPPED)?;
+        loop {
+            let frame = timeout(patience, read_frame(&mut output)).await.map_err(hung)??;
+            let ends = frame.is_empty();
+            if frames.send(Ok(frame)).await.is_err() {
+                return Ok(());
             }
-        });
-        let mut engine = Self { input, frames, busy: false, unheard: true, _child: child };
-        // The first sentence takes an engine much longer than the others, so that one is not for anybody.
-        engine.say("Hello.").await?;
-        Ok(engine)
+            if ends {
+                break;
+            }
+        }
+        patience = PATIENCE;
     }
-
-    async fn say(&mut self, text: &str) -> anyhow::Result<()> {
-        self.busy = true;
-        self.input.write_all(format!("{text}\n").as_bytes()).await?;
-        Ok(self.input.flush().await?)
-    }
+    Ok(())
 }
 
-async fn read_frame(output: &mut BufReader<ChildStdout>) -> anyhow::Result<Vec<u8>> {
-    let length = output.read_u32_le().await? as usize;
+async fn read_frame(output: &mut BufReader<ChildStdout>) -> Result<Vec<u8>, String> {
+    let length = output.read_u32_le().await.map_err(|_| STOPPED)? as usize;
     // Something that is not this protocol would otherwise ask for gigabytes.
     if length > 1 << 20 || !length.is_multiple_of(4) {
-        bail!("a frame of {length} bytes");
+        return Err(format!(
+            "The voice sent a frame of {length} bytes, which cannot be sound. It starts again with the next words."
+        ));
     }
     let mut samples = vec![0; length];
-    output.read_exact(&mut samples).await?;
+    output.read_exact(&mut samples).await.map_err(|_| STOPPED)?;
     Ok(samples)
 }
 

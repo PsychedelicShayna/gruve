@@ -86,6 +86,8 @@ pub enum Event {
         tool: String,
         arguments: Value,
     },
+    /// Words of the person have reached the assistant. If it was busy, that takes until its next message.
+    Heard,
     /// The assistant finished with a prompt.
     Answered {
         problem: Option<String>,
@@ -126,7 +128,7 @@ impl NeoPi {
             })
             .collect();
         self.request(json!({"id": "tools", "type": "set_host_tools", "tools": tools})).await?;
-        let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_update"], "messageUpdates": "delta"});
+        let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_start", "message_update"], "messageUpdates": "delta"});
         self.request(events).await
     }
 
@@ -212,6 +214,7 @@ fn outcome(frame: &Value) -> Option<Option<String>> {
 fn understand(frame: &Value) -> Option<Event> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     match frame["type"].as_str()? {
+        "message_start" => (frame["message"]["role"] == "user").then_some(Event::Heard),
         "message_update" => {
             let update = &frame["assistantMessageEvent"];
             let block = format!("{}:{}", text(&frame["messageId"]), update["contentIndex"]);
