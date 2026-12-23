@@ -195,11 +195,19 @@ impl Machine {
     /// The newest order that the assistant has not confirmed. One that was given up counts too,
     /// because it can still be accepted.
     fn find_unconfirmed_order(&self) -> Option<UttId> {
-        let mut open = self.utterances.open.iter();
-        let mut prompts = self.turn.prompts.iter();
-        open.rfind(|open| open.stage != Stage::Sent)
-            .map(|open| open.utt)
-            .or_else(|| prompts.rfind(|prompted| prompted.is_given_up)?.order)
+        let current = self.turn.order.as_ref().map(|order| order.utt);
+        let given_up = self
+            .turn
+            .prompts
+            .iter()
+            .filter(|prompted| prompted.is_given_up)
+            .filter_map(|prompted| prompted.order)
+            .rfind(|utt| current.is_none_or(|current| *utt >= current));
+        self.utterances
+            .open
+            .iter()
+            .rfind(|open| open.stage != Stage::Sent)
+            .map_or(given_up, |open| Some(open.utt))
     }
 
     pub(crate) fn never_mind(&mut self) {
