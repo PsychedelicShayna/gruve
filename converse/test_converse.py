@@ -1,0 +1,69 @@
+"""Talking with an agent and with a model, both stand-ins."""
+import io
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from . import acp, agent, chat
+
+AGENT = '''
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    result = {'sessionId': 'one'} if message['method'] == 'session/new' else {}
+    if message['method'] == 'session/prompt':
+        assert message['params']['sessionId'] == 'one'
+        text = 'heard ' + message['params']['prompt'][0]['text']
+        print(json.dumps({'method': 'session/update', 'params': {'update': {
+            'sessionUpdate': 'agent_message_chunk', 'content': {'text': text}}}}))
+    print(json.dumps({'id': message['id'], 'result': result}), flush=True)
+'''
+
+
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.settings = Path(directory.name) / 'agent.toml'
+        environment = patch.dict(os.environ, EVA_EARS_HOME=directory.name)
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def test_sends_every_phrase_in_one_session_and_prints_the_answers(self):
+        program = self.settings.with_suffix('.py')
+        program.write_text(AGENT)
+        self.settings.write_text(f'argv = {[sys.executable, str(program)]}\n')
+        said = io.StringIO()
+        with patch.object(agent, 'receive', return_value=['git log dash dash oneline', 'back slash single quote', 'stop']), \
+                patch.object(sys, 'argv', ['agent', '--terminal']), redirect_stdout(said), redirect_stderr(io.StringIO()):
+            agent.main()
+        self.assertEqual(said.getvalue(), 'heard git log --oneline\nheard \\ \'\nheard stop\n')
+
+    def test_starts_no_agent_that_nobody_chose(self):
+        with self.assertRaisesRegex(RuntimeError, 'agent.toml'):
+            acp.chosen_agent()
+
+
+class ChatTests(unittest.TestCase):
+    def test_collects_until_submit_and_keeps_the_conversation(self):
+        asked, spoken = [], []
+
+        def respond(body, timeout):
+            asked.append((body['input'][0]['content'], body.get('previous_response_id')))
+            return f'answer {len(asked)}', f'id {len(asked)}'
+
+        with patch.object(chat, 'respond', respond), patch.object(chat, 'speak', spoken.append), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            talk = chat.Chat(chat.parse_args([]))
+            for phrase in 'What time', 'is it? Enter.', 'send', 'Thanks, submit':
+                talk.handle(phrase)
+        self.assertEqual(asked, [('What time is it?', None), ('Thanks,', 'id 1')])
+        self.assertEqual(spoken, ['answer 1', 'answer 2'])
+
+
+if __name__ == '__main__':
+    unittest.main()

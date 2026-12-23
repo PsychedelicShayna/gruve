@@ -1,0 +1,20 @@
+[route]
+id = "agent-pager"
+name = "Agent Pager"
+order = 1
+group = "agents"
+description = "Direct the agent named in agent.toml by voice, in a window that shows its work. Speak, queue, execute, interrupt and hide without touching the keyboard."
+module = "gruve.converse.pager.launch"
+
+[arguments]
+fallback_route = "dictation:paste"
+forever = true
+
+[presets.default]
+name = "Agent Pager"
+description = "While the window is hidden, speech is pasted (dictation:paste)."
+
+[presets.no-fallback]
+name = "Agent Pager Only"
+description = "While the window is hidden, only its own commands do something."
+fallback_route = ""
