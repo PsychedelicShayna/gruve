@@ -8,7 +8,7 @@ The first is the longest.
 w2 hands failed.
 w3 builder stopped by the person.
 w4 scout had no progress for 15 minutes and was stopped.
-w8 finished only a part.
+w8 did part of it.
 w5 finished, from before the fresh conversation. Its result is saved.
 w6 failed, from before the fresh conversation.
 speech finished, heard in full.

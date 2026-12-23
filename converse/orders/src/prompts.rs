@@ -2,7 +2,8 @@
 //!
 //! Workers read pages that anyone may have written, and window titles come from such pages
 //! too. Their words must never look like GRUVE's own. A report therefore stands between data
-//! marks that it cannot contain, and everything quoted within a line stays within that line.
+//! marks that it cannot contain, a line in it that poses as a heading is marked as a quotation,
+//! and everything quoted within a line stays within that line.
 
 use gruve_events::{Aloud, Began, Kind, News, OrderFacts, Outcome, Prompting, Words, WorkerId};
 use serde::Serialize;
@@ -90,20 +91,49 @@ fn cut_report(report: &str) -> (&str, Option<usize>) {
     }
 }
 
+/// Whether a line inside a report poses as one of the headings that this file writes.
+fn looks_like_heading(line: &str) -> bool {
+    let words = line
+        .trim_start_matches(|character: char| !character.is_alphanumeric())
+        .to_lowercase();
+    words.starts_with("gruve order") || words.starts_with("gruve news")
+}
+
+/// The part of a report that is passed on, with every false heading marked as a quotation.
+fn make_report_safe(report: &str) -> String {
+    let lines: Vec<_> = report
+        .split([
+            '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ])
+        .map(|line| match looks_like_heading(line) {
+            true => format!("> {line}"),
+            false => line.to_owned(),
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// The reports that a message passes on.
+fn find_reports(news: &[News]) -> impl Iterator<Item = &str> {
+    news.iter().filter_map(|item| match item {
+        News::Worker {
+            report,
+            from_before: false,
+            ..
+        } => Some(cut_report(report).0),
+        _ => None,
+    })
+}
+
 /// A mark that none of the reports contains, whatever a worker has guessed.
 fn make_unforgeable(mark: &str, news: &[News]) -> String {
-    let is_in_a_report = |mark: &str| {
-        news.iter().any(|item| match item {
-            News::Worker { report, .. } => report.contains(mark),
-            _ => false,
-        })
-    };
+    let is_free = |mark: &String| find_reports(news).all(|report| !report.contains(mark));
+    let numbered = (2_u32..).map(|number| format!("{mark}-{number}"));
 
-    let mut mark = mark.to_owned();
-    while mark.is_empty() || is_in_a_report(&mark) {
-        mark.push('0');
-    }
-    mark
+    std::iter::once(mark.to_owned())
+        .chain(numbered)
+        .find(is_free)
+        .expect("a report is too short to contain every number")
 }
 
 fn name_beginning(began: Began) -> String {
@@ -187,7 +217,7 @@ fn render_outcome(worker: WorkerId, outcome: Outcome, surroundings: &Surrounding
     let name = surroundings.describe(worker);
     let ending = match outcome {
         Outcome::Finished => "finished",
-        Outcome::Partly => "finished only a part",
+        Outcome::Partly => "did part of it",
         Outcome::Failed => "failed",
         Outcome::Stopped => "stopped by the person",
         Outcome::TimedOut => "had no progress for 15 minutes and was stopped",
@@ -200,7 +230,7 @@ fn render_earlier_outcome(worker: WorkerId, outcome: Outcome) -> String {
     let name = worker_name(worker);
     let (ending, result) = match outcome {
         Outcome::Finished => ("finished", " Its result is saved."),
-        Outcome::Partly => ("finished only a part", " Its result is saved."),
+        Outcome::Partly => ("did part of it", " Its result is saved."),
         Outcome::Failed => ("failed", ""),
         Outcome::Stopped => ("stopped by the person", ""),
         Outcome::TimedOut => ("was stopped without progress", ""),
@@ -232,7 +262,10 @@ fn render_report(report: &str, mark: &str) -> String {
         })
         .unwrap_or_default();
 
-    format!("{notice}--- data {mark} ---\n{passed_on}\n--- end {mark} ---\n")
+    format!(
+        "{notice}--- data {mark} ---\n{}\n--- end {mark} ---\n",
+        make_report_safe(passed_on)
+    )
 }
 
 fn render_item(item: &News, surroundings: &Surroundings, mark: &str) -> String {
@@ -287,10 +320,14 @@ fn render_news(news: &[News], surroundings: &Surroundings) -> String {
     format!("[gruve news]\n{items}")
 }
 
-/// The message that is sent to the assistant.
+/// The message that is sent to the assistant. News that comes with an order stands above it.
 pub fn render(body: &Prompting, surroundings: &Surroundings) -> String {
     match body {
-        Prompting::Order(order) => render_order(order, surroundings),
+        Prompting::Order(order) if order.news.is_empty() => render_order(order, surroundings),
+        Prompting::Order(order) => {
+            let news = render_news(&order.news, surroundings);
+            format!("{news}\n{}", render_order(order, surroundings))
+        }
         Prompting::News(news) => render_news(news, surroundings),
     }
 }

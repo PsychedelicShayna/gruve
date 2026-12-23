@@ -11,7 +11,8 @@ What the assistant is told, and how its answers are read. The conversation machi
 
 - `render` writes the message for an order or for news. The caller adds what only it knows: the window title, running times, a worker's last line, and a random mark.
 - `read_call` turns the arguments of a tool call into a `Tool`. A bad call becomes `Tool::Invalid` with a sentence that tells the model what to correct.
-- A worker's report may come from a hostile page. It stands between two data marks, and the mark is lengthened until the report does not contain it, so a report cannot end its own block. Titles and other short quotes stay on their line.
+- News that comes with an order stands above it, in the same message.
+- A worker's report may come from a hostile page. It stands between two data marks that it cannot contain, so it cannot end its own block. A line in it that poses as one of our headings is marked with `>`. Titles and other short quotes stay on their line.
 
 To see a prompt, open an example. To change the wording, change the code and the example together:
 
