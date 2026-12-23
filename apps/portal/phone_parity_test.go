@@ -253,6 +253,8 @@ func compareRegistryFiles(t *testing.T) {
 		ok         bool
 	}{
 		{"canonical", doc, true},
+		{"positional book", `[1,true,[]]`, false},
+		{"positional phone", fmt.Sprintf(`{"version":1,"shared_enabled":true,"phones":[["%s","Desk","%s",null]]}`, id, phoneHash("audio", a)), false},
 		{"exact-size", padded, true},
 		{"oversize", padded + " ", false},
 		{"empty", "", false},
