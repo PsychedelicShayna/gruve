@@ -11,7 +11,7 @@ cargo build --release
 ./target/release/gruve-bench check result.json --budget budget.json
 ```
 
-It needs Linux with user namespaces, `unshare`, `ip`, `tc` with the netem scheduler, `mount` and the system's certificate bundle; and for the engine, a Python with `numpy` and `onnxruntime` and the Silero model it documents. A run takes about a minute. It opens no microphone and touches no running service.
+It needs Linux with user namespaces, `unshare`, `ip`, `tc` with the netem scheduler, `mount` and the system's certificate bundle; and for the engine, a Python with `numpy` and `onnxruntime` and the Silero model it documents. The engine must be at `71b962f` or later; the submodule in this repository is still pinned to an older commit that lacks most providers. A run takes about a minute. It opens no microphone and touches no running service.
 
 **To compare two versions**, give both in one run: `--variant base=DIR --variant head=DIR`. They take turns under the same conditions and are compared sample by sample. Do not compare result files from different machines.
 
