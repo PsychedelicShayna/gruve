@@ -785,7 +785,13 @@ impl<'a> Plot<'a> {
                 let first = end[0] + if self.stacked { 10.0 } else { self.written_beyond(most) + 16.0 };
                 // Another note about the same label stands behind the earlier ones.
                 let row = placed.iter().filter(|r| r.y == end[1]);
-                let at = [row.map(|r| r.right() + 36.0).fold(first, f32::max), end[1]];
+                let from = row.map(|r| r.right() + 36.0).fold(first, f32::max);
+                // The line of a goal just there would run through how it begins.
+                let goals = self.goals.iter().filter_map(|g| g.props.get("value")?.as_f64()).map(|g| self.reach(g));
+                let mut goals: Vec<f32> = goals.collect();
+                goals.sort_by(f32::total_cmp);
+                let clear = |at: f32, goal: &f32| if (at - 6.0..at + 60.0).contains(goal) { goal + 10.0 } else { at };
+                let at = [goals.iter().fold(from, clear), end[1]];
                 placed.push(Rect::new(at[0], at[1], wide, high));
                 let text = Shape::text([0.0, -high / 2.0], vec![text], NOTE, LEADING, color);
                 nodes.push(whole(note, at, Rect::new(0.0, -high / 2.0, wide, high), Enter::Fade, vec![text]));
@@ -1531,6 +1537,20 @@ mod tests {
                     assert!(area.x >= bounds.x && area.right() <= bounds.right() && area.y >= bounds.y, "{area:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn no_goal_runs_through_how_a_note_on_a_lying_bar_begins() {
+        let label = format!("{LONG_NAME} May");
+        for value in 97..130 {
+            let values = json!({&label: 96, format!("{LONG_NAME} June"): 60});
+            let goal = json!({"kind": "goal", "id": "g", "value": value});
+            let note = json!({"kind": "note", "id": "n", "on": label, "text": "The best one"});
+            let stage = chart(json!({}), vec![sold(values), goal, note]);
+            assert!(lies(&stage, &label));
+            let (line, words) = (node(&stage, "g").at[0], node(&stage, "n").at[0]);
+            assert!(!(words - 3.0..words + 50.0).contains(&line), "{value}: {line} {words}");
         }
     }
 
