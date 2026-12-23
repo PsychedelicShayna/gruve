@@ -1,0 +1,16 @@
+[package]
+name = "gruve-dictation"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "GRUVE dictation preview updates shared by batch and streaming recognition"
+publish = false
+
+[dependencies]
+gruve-events = { path = "../../core/events" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[workspace]

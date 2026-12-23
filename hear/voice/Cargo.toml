@@ -1,0 +1,12 @@
+[package]
+name = "gruve-voice"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Frame-by-frame speech detection for GRUVE"
+publish = false
+
+[dependencies]
+earshot = "=2.0.0"
+
+[workspace]
