@@ -42,7 +42,7 @@ struct Folder {
     order: Order,
     heard: Option<File>,
     recording: Option<Recording>,
-    /// The event that ended its newest speech. Answers to earlier questions miss that speech.
+    /// The newest event that added speech. Answers to earlier questions miss that speech.
     last_speech: u64,
 }
 
@@ -165,6 +165,9 @@ impl Folders {
             Event::UttReopened { .. } => {
                 order.ending = None;
                 order.stage = Stage::Collecting;
+                order.whole = None;
+                order.cleaned = None;
+                folder.last_speech = envelope.seq;
             }
             Event::UttStage { stage, .. } => {
                 order.stage = *stage;

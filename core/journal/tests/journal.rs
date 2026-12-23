@@ -262,6 +262,11 @@ fn text_from_before_the_newest_speech_does_not_count() {
         journal.order(UTT).unwrap().whole.as_deref(),
         Some("water the plants")
     );
+
+    let reopened = Event::UttReopened { utt: UTT };
+    journal.append(&numbered(7, reopened)).unwrap();
+    journal.append(&whole(8, 4, "water the plants")).unwrap();
+    assert_eq!(journal.order(UTT).unwrap().whole, None);
 }
 
 #[test]
