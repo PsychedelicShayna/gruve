@@ -1,0 +1,441 @@
+//! The whole conversation against an assistant that is played by the test, over the real protocol.
+
+use std::sync::Mutex;
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf, duplex, split};
+use tokio::sync::broadcast::Receiver;
+
+use super::*;
+
+/// The assistant's side of the connection.
+struct Actor {
+    input: Lines<BufReader<ReadHalf<DuplexStream>>>,
+    output: WriteHalf<DuplexStream>,
+}
+
+impl Actor {
+    async fn send(&mut self, frame: Value) {
+        self.output.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
+    }
+
+    async fn receive(&mut self) -> Value {
+        let line =
+            tokio::time::timeout(Duration::from_secs(5), self.input.next_line()).await.expect("nothing was sent");
+        serde_json::from_str(&line.unwrap().expect("the canvas hung up")).unwrap()
+    }
+
+    /// Gets ready the way NeoPi does.
+    async fn greet(&mut self) {
+        self.send(json!({"type": "ready"})).await;
+        for expected in ["set_host_tools", "set_event_filter"] {
+            let command = self.receive().await;
+            assert_eq!(command["type"], expected);
+            self.send(json!({"type": "response", "id": command["id"], "success": true})).await;
+        }
+    }
+
+    async fn update(&mut self, block: usize, update: Value) {
+        let mut update = update;
+        update["contentIndex"] = json!(block);
+        self.send(json!({"type": "message_update", "messageId": "m", "assistantMessageEvent": update})).await;
+    }
+
+    async fn finish(&mut self, prompt: &Value) {
+        self.send(json!({"type": "prompt_result", "id": prompt["id"], "status": "completed"})).await;
+    }
+}
+
+fn start() -> (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>) {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let (canvas, actor) = duplex(1 << 16);
+    let (read, write) = split(canvas);
+    let connection = Mutex::new(Some(NeoPi::over(BufReader::new(read), write)));
+    let viewport = hub.watch().1;
+    let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
+    let assistant = Assistant::with(hub.clone(), connect);
+    let (read, output) = split(actor);
+    (hub, assistant, Actor { input: BufReader::new(read).lines(), output }, viewport)
+}
+
+fn say(text: &str) -> Utterance {
+    Utterance { text: text.into(), pointed: vec![], view: None }
+}
+
+/// Skips to the next message of this type.
+async fn see(viewport: &mut Receiver<Arc<str>>, kind: &str) -> Value {
+    loop {
+        let message =
+            tokio::time::timeout(Duration::from_secs(5), viewport.recv()).await.expect("the viewport saw nothing");
+        let message: Value = serde_json::from_str(&message.unwrap()).unwrap();
+        if message["type"] == kind {
+            return message;
+        }
+    }
+}
+
+const EDITS: &str =
+    r#"{"edits":[{"op":"open","surface":"s","module":"board"},{"kind":"note","id":"a","text":"Hello"}]}"#;
+
+#[tokio::test]
+async fn words_become_speech_and_paint() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("  Put hello on a board "));
+    assert_eq!(see(&mut viewport, "heard").await["text"], "Put hello on a board");
+    let prompt = actor.receive().await;
+    assert_eq!(prompt["message"], "[canvas]\nThe canvas is empty.\n[/canvas]\nThe person says: Put hello on a board");
+
+    actor.update(0, json!({"type": "text_delta", "delta": "Here "})).await;
+    actor.update(0, json!({"type": "text_delta", "delta": "it is."})).await;
+    actor.update(0, json!({"type": "text_end", "content": "Here it is!"})).await;
+    assert_eq!(see(&mut viewport, "say").await["text"], "Here ");
+    assert_eq!(see(&mut viewport, "say").await["text"], "Here it is.");
+    // The end has the last word about the text.
+    let said = see(&mut viewport, "say").await;
+    assert_eq!((&said["text"], &said["done"]), (&json!("Here it is!"), &json!(true)));
+
+    // The note shows while the call is still being written.
+    actor.update(1, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
+    actor.update(1, json!({"type": "toolcall_delta", "delta": &EDITS[..EDITS.len() - 2]})).await;
+    assert_eq!(see(&mut viewport, "stage").await["shown"][0]["scene"]["nodes"][0]["thing"], "a");
+    assert!(hub.stage().surfaces.is_empty());
+
+    let arguments: Value = serde_json::from_str(EDITS).unwrap();
+    actor.send(json!({"type": "host_tool_call", "id": "c", "toolName": "canvas_paint", "arguments": arguments})).await;
+    let answer = actor.receive().await;
+    assert_eq!((&answer["id"], &answer["isError"]), (&json!("c"), &json!(false)));
+    assert_eq!(answer["result"]["content"][0]["text"], "Done. New: #1 a.");
+    assert_eq!(hub.stage().current().unwrap().things.len(), 1);
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    let arguments: Value = serde_json::from_str(EDITS).unwrap();
+    actor.send(json!({"type": "host_tool_call", "id": "c", "toolName": "canvas_paint", "arguments": arguments})).await;
+    actor.receive().await;
+    actor.finish(&prompt).await;
+
+    hub.gesture(&crate::hub::Hand::default(), "s", "a", modules::Gesture::Move([300.0, 0.0]), false).unwrap();
+    let pointed =
+        vec![Pointed { surface: "s".into(), id: "a".into() }, Pointed { surface: "s".into(), id: "gone".into() }];
+    assistant.say(Utterance { text: "make this one red".into(), pointed, view: None });
+    assert_eq!(
+        actor.receive().await["message"],
+        "[canvas]\nThe person moved #1 `a` on `s` to [300,0].\nThe person sees `s`.\nThe person points at #1 `a` on `s`.\nThe person points at something that is gone.\n[/canvas]\n\
+         The person says: make this one red"
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_call_is_explained_to_the_assistant() {
+    let (_hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    assistant.say(say("hello"));
+    actor.receive().await;
+    for (tool, arguments, problem) in [
+        ("canvas_paint", json!({"edits": [{"op": "remove", "id": "a"}]}), "names no surface"),
+        ("canvas_paint", json!({"surface": "x", "edits": [{"op": "remove", "id": "a"}]}), "no surface `x`"),
+        ("canvas_paint", json!({}), "must be a list"),
+        ("canvas_look", json!({"surface": "x"}), "no surface `x`"),
+        ("other", json!({}), "no tool `other`"),
+    ] {
+        actor.send(json!({"type": "host_tool_call", "id": "c", "toolName": tool, "arguments": arguments})).await;
+        let answer = actor.receive().await;
+        assert_eq!(answer["isError"], true);
+        assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains(problem), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_call_takes_its_draft_with_it() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    for surface in ["b", "a"] {
+        hub.edit(&[json!({"op": "open", "surface": surface, "module": "board"})]).unwrap();
+    }
+    assistant.say(say("clean up"));
+    actor.receive().await;
+    let text = r#"{"edits":[{"op":"close","surface":"a"},{"op":"tidy"}]}"#;
+    actor.update(0, json!({"type": "toolcall_start", "block": {"id": "c", "name": "canvas_paint"}})).await;
+    actor.update(0, json!({"type": "toolcall_delta", "delta": text})).await;
+    while see(&mut viewport, "stage").await["shown"][0]["id"] != "b" {}
+    let arguments: Value = serde_json::from_str(text).unwrap();
+    let call = json!({"type": "host_tool_call", "id": "c", "toolCallId": "c", "toolName": "canvas_paint", "arguments": arguments});
+    actor.send(call).await;
+    assert_eq!(actor.receive().await["isError"], true);
+    assert_eq!(see(&mut viewport, "stage").await["shown"][0]["id"], "a");
+    assert_eq!(hub.view()[0], "a");
+}
+
+#[tokio::test]
+async fn stopping_aborts_the_answer_and_takes_back_the_draft() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("draw"));
+    let prompt = actor.receive().await;
+    actor.update(0, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
+    actor.update(0, json!({"type": "toolcall_delta", "delta": &EDITS[..EDITS.len() - 2]})).await;
+    assert_eq!(see(&mut viewport, "stage").await["shown"].as_array().unwrap().len(), 1);
+    assistant.say(say("Stop!"));
+    // A plain `abort` would go on with words that were said in the meantime.
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    assert!(see(&mut viewport, "stage").await["shown"].as_array().unwrap().is_empty());
+    // A call that was already on its way comes too late.
+    let arguments: Value = serde_json::from_str(EDITS).unwrap();
+    actor.send(json!({"type": "host_tool_call", "id": "c", "toolName": "canvas_paint", "arguments": arguments})).await;
+    assert_eq!(actor.receive().await["isError"], true);
+    assert!(hub.stage().surfaces.is_empty());
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn stopping_while_it_speaks_ends_the_caption() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    actor.update(0, json!({"type": "text_delta", "delta": "Once upon"})).await;
+    assert_eq!(see(&mut viewport, "say").await["done"], false);
+    assistant.stop();
+    let said = see(&mut viewport, "say").await;
+    assert_eq!((&said["text"], &said["done"]), (&json!("Once upon"), &json!(true)));
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    // The rest of it is not shown, but the next answer is.
+    actor.update(0, json!({"type": "text_delta", "delta": " a time"})).await;
+    assistant.say(say("something shorter"));
+    let next = actor.receive().await;
+    actor.finish(&prompt).await;
+    actor.update(1, json!({"type": "text_delta", "delta": "Yes."})).await;
+    assert_eq!(see(&mut viewport, "say").await["text"], "Yes.");
+    actor.finish(&next).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn two_paint_calls_in_one_answer_show_together() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("draw"));
+    actor.receive().await;
+    let more = r#"{"surface":"s","edits":[{"kind":"note","id":"b","text":"More"}]}"#;
+    let count = |stage: &Value| stage["shown"][0]["scene"]["nodes"].as_array().map_or(0, Vec::len);
+    for (block, call, text, nodes) in [(0, "one", EDITS, 1), (1, "two", more, 2)] {
+        actor.update(block, json!({"type": "toolcall_start", "block": {"id": call, "name": "canvas_paint"}})).await;
+        actor.update(block, json!({"type": "toolcall_delta", "delta": text})).await;
+        assert_eq!(count(&see(&mut viewport, "stage").await), nodes);
+    }
+    for (call, text) in [("one", EDITS), ("two", more)] {
+        let arguments: Value = serde_json::from_str(text).unwrap();
+        let frame = json!({"type": "host_tool_call", "id": call, "toolCallId": call, "toolName": "canvas_paint", "arguments": arguments});
+        actor.send(frame).await;
+        assert_eq!(actor.receive().await["isError"], false);
+        // No picture in between lacks the second note, or what points at it would be lost.
+        assert_eq!(count(&see(&mut viewport, "stage").await), 2);
+        assert_eq!(hub.picture().current().unwrap().things.len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_call_without_a_proper_beginning_does_not_turn_the_view() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    for surface in ["b", "a"] {
+        hub.edit(&[json!({"op": "open", "surface": surface, "module": "board"})]).unwrap();
+    }
+    actor.greet().await;
+    assistant.say(say("show me b"));
+    let prompt = actor.receive().await;
+    // The first one does not say what it is, the second gets another name, and the third is never announced.
+    for (block, start) in [(0, json!({})), (1, json!({"id": "2", "name": "canvas_paint"}))] {
+        actor.update(block, json!({"type": "toolcall_start", "block": start})).await;
+        actor
+            .update(block, json!({"type": "toolcall_delta", "delta": r#"{"edits":[{"op":"show","surfaces":["b"]}]}"#}))
+            .await;
+        while see(&mut viewport, "stage").await["shown"][0]["id"] != "b" {}
+    }
+    hub.show(&["a".into()]).unwrap();
+    for call in ["one", "two", "three"] {
+        let arguments = json!({"edits": [{"op": "show", "surfaces": ["b"]}]});
+        let frame = json!({"type": "host_tool_call", "id": call, "toolCallId": call, "toolName": "canvas_paint", "arguments": arguments});
+        actor.send(frame).await;
+        assert_eq!(actor.receive().await["isError"], false);
+        assert_eq!(hub.view()[0], "a", "after {call}");
+    }
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    // What they ask for from now on comes into view again.
+    assistant.say(say("now show me b"));
+    actor.receive().await;
+    let arguments = json!({"edits": [{"op": "show", "surfaces": ["b"]}]});
+    actor
+        .send(json!({"type": "host_tool_call", "id": "four", "toolName": "canvas_paint", "arguments": arguments}))
+        .await;
+    actor.receive().await;
+    assert_eq!(hub.view()[0], "b");
+}
+
+#[tokio::test]
+async fn a_finished_call_replaces_its_beginning_whatever_it_was_called() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    actor.greet().await;
+    assistant.say(say("hello"));
+    actor.receive().await;
+    let note = |text: &str| json!({"kind": "note", "text": text, "at": [10, 0.5]});
+    // One that looks and does not say so yet, and two that paint, of which the end has not come through.
+    actor.update(0, json!({"type": "toolcall_start", "block": {}})).await;
+    for (block, text) in [(1, "first"), (2, "second")] {
+        let start = json!({"id": format!("early-{block}"), "name": "canvas_paint"});
+        actor.update(block, json!({"type": "toolcall_start", "block": start})).await;
+        // JavaScript writes the same number in its own way later.
+        let delta = format!(r#"{{"surface":"s","edits":[{},"#, note(text)).replace("10", "10.0");
+        actor.update(block, json!({"type": "toolcall_delta", "delta": delta})).await;
+    }
+    let texts = |stage: &Value| {
+        let text = stage.to_string();
+        ["first", "second"].map(|word| text.matches(&format!("\"{word}\"")).count())
+    };
+    while texts(&see(&mut viewport, "stage").await) != [1, 1] {}
+    let mut call = async |tool: &str, arguments: Value| {
+        let frame = json!({"type": "host_tool_call", "id": "c", "toolName": tool, "arguments": arguments});
+        actor.send(frame).await;
+        actor.receive().await["isError"].clone()
+    };
+    assert_eq!(call("canvas_look", json!({})).await, false);
+    let wrong = json!({"surface": "s", "edits": [note("first"), {"op": "?"}]});
+    assert_eq!(call("canvas_paint", wrong).await, true);
+    assert_eq!(hub.picture().current().unwrap().things.len(), 1);
+    assert_eq!(call("canvas_paint", json!({"surface": "s", "edits": [note("second")]})).await, false);
+    assert_eq!(hub.picture().current().unwrap().things.len(), 1);
+}
+
+#[tokio::test]
+async fn words_mean_what_was_in_view_when_they_were_said() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    for surface in ["b", "a"] {
+        let open = json!({"op": "open", "surface": surface, "module": "board"});
+        hub.edit(&[open, json!({"kind": "note", "id": "n", "text": surface})]).unwrap();
+    }
+    // The assistant is still starting.
+    assistant.say(say("remove number one"));
+    hub.show(&["b".into()]).unwrap();
+    actor.greet().await;
+    let message = actor.receive().await["message"].as_str().unwrap().to_owned();
+    assert!(message.starts_with("[canvas]\nSurface `a`") && message.contains("The person sees `a`."), "{message}");
+    let edits = json!([{"op": "remove", "id": "#1"}]);
+    for (arguments, refused) in [(json!({"edits": edits}), true), (json!({"surface": "a", "edits": edits}), false)] {
+        let call = json!({"type": "host_tool_call", "id": "c", "toolName": "canvas_paint", "arguments": arguments});
+        actor.send(call).await;
+        assert_eq!(actor.receive().await["isError"], refused);
+    }
+    let left = |surface: &str| hub.stage().surface(surface).unwrap().things.len();
+    assert_eq!((left("a"), left("b")), (0, 1));
+    assert_eq!(hub.view()[0], "b");
+}
+
+#[tokio::test]
+async fn the_viewport_knows_best_what_was_in_view() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    let open = |surface| json!({"op": "open", "surface": surface, "module": "board"});
+    hub.edit(&[open("a"), json!({"kind": "note", "id": "n", "text": "a"})]).unwrap();
+    let view = Some(hub.view());
+    // Something else comes into view while the words are on their way.
+    hub.edit(&[open("b")]).unwrap();
+    assistant.say(Utterance { view, ..say("remove number one") });
+    assert!(actor.receive().await["message"].as_str().unwrap().contains("The person sees `a`."));
+}
+
+#[tokio::test]
+async fn a_prompt_that_is_refused_counts_once_and_its_news_is_told_again() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board", "title": "Plan"})]).unwrap();
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    actor.send(json!({"type": "response", "id": prompt["id"], "success": false, "error": "No key"})).await;
+    assert_eq!(see(&mut viewport, "problem").await["text"], "No key");
+    assistant.say(say("again"));
+    let next = actor.receive().await;
+    assert!(next["message"].as_str().unwrap().contains("Plan"));
+    // The late report of the first one does not end the second.
+    let failure = json!({"type": "prompt_result", "id": prompt["id"], "status": "error"});
+    actor.send(failure).await;
+    actor.update(0, json!({"type": "text_delta", "delta": "Yes"})).await;
+    while see(&mut viewport, "mood").await["mood"] != "speaking" {}
+    actor.finish(&next).await;
+    assert_eq!(see(&mut viewport, "mood").await["mood"], "idle");
+}
+
+#[tokio::test]
+async fn news_that_was_withdrawn_with_a_stop_is_told_again() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    assistant.say(say("hello"));
+    actor.receive().await;
+    hub.edit(&[json!({"kind": "note", "id": "a", "text": "mine"})]).unwrap();
+    assistant.say(say("look at this"));
+    assert!(actor.receive().await["message"].as_str().unwrap().contains("mine"));
+    assistant.stop();
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    assistant.say(say("now"));
+    assert!(actor.receive().await["message"].as_str().unwrap().contains("mine"));
+}
+
+#[test]
+fn instant_words_need_no_assistant() {
+    let hub = Hub::open(None).unwrap();
+    let mut viewport = hub.watch().1;
+    let mut next = || serde_json::from_str::<Value>(&viewport.try_recv().unwrap()).unwrap();
+    assert!(at_once(&hub, "show the numbers"));
+    assert_eq!(next()["type"], "heard");
+    assert_eq!(next()["what"], "numbers");
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    assert!(at_once(&hub, "Undo that."));
+    assert!(hub.stage().surfaces.is_empty());
+    assert!(!at_once(&hub, "stop") && !at_once(&hub, "hello"));
+}
+
+#[tokio::test]
+async fn a_failure_is_shown_and_a_lost_assistant_is_missed_only_when_needed() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    let failure =
+        json!({"type": "prompt_result", "id": prompt["id"], "status": "error", "error": {"message": "No credit"}});
+    actor.send(failure).await;
+    assert_eq!(see(&mut viewport, "problem").await["text"], "No credit");
+    drop(actor);
+    assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("stopped"));
+    assistant.say(say("are you there"));
+    assert_eq!(see(&mut viewport, "problem").await["text"], "The assistant could not start: it is gone");
+    let unsaid = see(&mut viewport, "unsaid").await;
+    assert_eq!((&unsaid["text"], &unsaid["view"]), (&json!("are you there"), &json!([])));
+}
+
+#[test]
+fn every_edit_gets_the_surface_it_is_for() {
+    let edits = [
+        json!({"op": "remove", "id": "a"}),
+        json!({"op": "set", "surface": "other", "id": "a"}),
+        json!({"op": "open", "surface": "new"}),
+        json!({"kind": "note", "text": "b"}),
+        json!({"op": "show", "surfaces": ["old"]}),
+        json!({"op": "tidy"}),
+        json!({"op": "close"}),
+    ];
+    let surfaces = |given| -> Vec<Value> {
+        addressed(given, &edits).map(|edit| edit.map_or(json!("refused"), |edit| edit["surface"].clone())).collect()
+    };
+    let rest = [json!("other"), json!("new"), json!("new"), Value::Null, json!("new"), Value::Null];
+    assert_eq!(surfaces(Some("old")), [&[json!("old")], &rest[..]].concat());
+    assert_eq!(surfaces(None), [&[json!("refused")], &rest[..]].concat());
+}

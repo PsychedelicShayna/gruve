@@ -1,18 +1,21 @@
 // The viewport: keeps the connection, gives every shown surface a frame, and turns pointer and keys into messages.
 import { color, css, setTheme } from './palette.js';
 import { View } from './painter.js';
+import { talk } from './talk.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 const views = new Map();
 let shown = [], surfaces = [];
-let numbers = 0, numbersAim = 0;
+/** Words that came back, with what was in view and pointed at when they were said. Said again unchanged, they mean the same. */
+let returned = null;
+let numbers = 0, numbersAim = 0, numbersKept = false;
 let drawing = false, last = 0;
 
 // ---------- theme ----------
 const prefersLight = matchMedia('(prefers-color-scheme: light)');
-let theme = localStorage.getItem('theme') || (prefersLight.matches ? 'light' : 'dark');
-setTheme(theme);
+const wear = theme => { setTheme(theme); talk.recolour(); wake(); };
+setTheme(localStorage.getItem('theme') || (prefersLight.matches ? 'light' : 'dark'));
 
 // ---------- connection ----------
 let socket, retry = 400;
@@ -22,7 +25,18 @@ function connect() {
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.type === 'stage') update(message);
-    if (message.type === 'problem') notice(message.text, 5000);
+    if (message.type === 'problem') notice(message.text, 7000);
+    if (message.type === 'do') DO[message.what]?.();
+    // The assistant has them now. Words that act by themselves leave them.
+    if (message.taken) views.forEach(view => view.pointed.clear());
+    // Words come back together with what they pointed at, unless the person is already saying something else.
+    if (message.type === 'unsaid' && talk.takeBack(message.text)) {
+      views.forEach(view => view.pointed.clear());
+      for (const { surface, id } of message.pointed) views.get(surface)?.pointed.add(id);
+      returned = message;
+      wake();
+    }
+    talk.hear(message);
   };
   socket.onclose = () => {
     notice('The canvas is not running. Reconnecting…');
@@ -30,7 +44,22 @@ function connect() {
     retry = Math.min(retry * 1.6, 5000);
   };
 }
-const send = message => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
+
+/** What a viewport does by itself when it is told in a word. */
+const DO = {
+  numbers: () => { numbersKept = true; look(); },
+  'no-numbers': () => { numbersKept = false; look(); },
+  fit: () => { shown.forEach(id => views.get(id).fit()); wake(); },
+  light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
+  dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
+};
+
+/** Returns whether there is a connection to send it on. */
+function send(message) {
+  if (socket?.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify(message));
+  return true;
+}
 
 let noticeTimer;
 function notice(text, duration) {
@@ -51,6 +80,7 @@ function update(message) {
     views.get(id).update(scene, now, message.live);
   }
   $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
+  for (const view of views.values()) for (const id of view.pointed) if (!view.has(id)) view.pointed.delete(id);
   $('welcome').classList.toggle('on', message.shown.every(s => !s.title && !s.scene.nodes.length));
   document.title = message.shown[0]?.title ? `${message.shown[0].title} · GRUVE Canvas` : 'GRUVE Canvas';
   arrange();
@@ -69,7 +99,10 @@ function frames(count, w, h) {
 function arrange() {
   const all = frames(shown.length, innerWidth, innerHeight);
   shown.forEach((id, i) => {
-    views.get(id).place(all[i]);
+    const [, y, , h] = all[i];
+    const view = views.get(id);
+    // At least half of a frame stays for the picture. A caption that comes or goes during a drag must not move it.
+    view.place(all[i], held?.moved ? view.floor : y + h < innerHeight ? 44 : Math.min(h / 2, talk.height()));
     const title = $('titles').children[i];
     title.style.transform = `translate(${all[i][0]}px, ${all[i][1]}px)`;
     title.classList.toggle('small', shown.length > 1);
@@ -119,6 +152,8 @@ function divide() {
 const viewAt = (x, y) => shown.map(id => views.get(id)).find(({ frame: [fx, fy, w, h] }) => x >= fx && y >= fy && x < fx + w && y < fy + h);
 let held = null;
 
+// A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
+canvas.addEventListener('mousedown', event => event.preventDefault());
 canvas.addEventListener('pointerdown', event => {
   const view = viewAt(event.clientX, event.clientY);
   // The right button opens a menu, which can swallow its release.
@@ -126,7 +161,7 @@ canvas.addEventListener('pointerdown', event => {
   canvas.setPointerCapture(event.pointerId);
   const node = event.button === 0 ? view.hit(event.clientX, event.clientY) : null;
   const [x, y] = view.toSurface(event.clientX, event.clientY);
-  held = { pointer: event.pointerId, view, x: event.clientX, y: event.clientY, moved: false, node: node?.drag ? node : null, grip: node && [x - node.at[0], y - node.at[1]] };
+  held = { pointer: event.pointerId, view, x: event.clientX, y: event.clientY, moved: false, thing: node?.thing, node: node?.drag ? node : null, grip: node && [x - node.at[0], y - node.at[1]] };
 });
 
 canvas.addEventListener('pointermove', event => {
@@ -159,9 +194,19 @@ for (const name of ['pointerup', 'pointercancel']) {
   canvas.addEventListener(name, event => {
     if (event.pointerId !== held?.pointer) return;
     if (held.moved && held.node) moveHeld(event, false);
+    else if (!held.moved && event.type === 'pointerup') point(held);
     held = null;
+    arrange();
     canvas.classList.remove('grabbing');
   });
+}
+
+/** A click points at a thing, so that "this" has a meaning. Another click takes it back. */
+function point({ view, thing }) {
+  returned = null;
+  if (!thing) views.forEach(v => v.pointed.clear());
+  else if (!view.pointed.delete(thing)) view.pointed.add(thing);
+  wake();
 }
 
 canvas.addEventListener('wheel', event => {
@@ -178,27 +223,51 @@ canvas.addEventListener('dblclick', event => {
   wake();
 });
 
-// ---------- keys ----------
+// ---------- words ----------
+/** The numbers show as long as the person is putting something into words, which is when they are needed. */
+function look() {
+  numbersAim = numbersKept || talk.typing ? 1 : 0;
+  wake();
+}
+
+/** Other words, or the same ones said anew, are about what is in view now, and not about what was pointed at then. */
+function edited() {
+  for (const { surface, id } of returned?.pointed || []) views.get(surface)?.pointed.delete(id);
+  returned = null;
+  wake();
+}
+
+talk.start({
+  changed: look,
+  resized: arrange,
+  say(text) {
+    const pointed = [...views.values()].flatMap(view => [...view.pointed].map(id => ({ surface: view.id, id })));
+    const same = returned?.view && returned.text === text;
+    if (!send({ type: 'say', text, ...(same ? { pointed: returned.pointed, view: returned.view } : { pointed, view: shown }) })) return false;
+    returned = null;
+    return true;
+  },
+  edited,
+  /** Escape stops the assistant, or else takes back what was pointed at. */
+  escape(busy) {
+    if (!busy && [...views.values()].some(view => view.pointed.size)) point({});
+    else send({ type: 'stop' });
+  },
+});
+
 addEventListener('keydown', event => {
-  const key = event.key.toLowerCase();
-  if (event.ctrlKey || event.metaKey) {
-    if (key === 'z') { event.preventDefault(); send({ type: event.shiftKey ? 'redo' : 'undo' }); }
-    return;
-  }
-  if (key === 'n') numbersAim = 1 - numbersAim;
-  if (key === 'f') shown.forEach(id => views.get(id).fit());
-  if (key === 't') {
-    theme = theme === 'dark' ? 'light' : 'dark';
-    localStorage.setItem('theme', theme);
-    setTheme(theme);
-  }
-  if (key === 'tab' && surfaces.length > 1) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !talk.typing) {
     event.preventDefault();
+    send({ type: event.shiftKey ? 'redo' : 'undo' });
+  }
+  if (event.key === 'Tab') {
+    event.preventDefault();
+    if (surfaces.length < 2) return;
     const step = event.shiftKey ? surfaces.length - 1 : 1;
     const at = surfaces.findIndex(s => s.id === shown[0]);
-    send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] });
+    // Words that came back are about what was in view, together with what they pointed at.
+    if (send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] })) edited();
   }
-  wake();
 });
 
 addEventListener('resize', arrange);

@@ -112,6 +112,8 @@ export class View {
     this.farthest = 0.05;      // the smallest zoom by hand: far enough to see what fit() shows
     this.free = false;         // the person moved the camera, so it stays where they put it
     this.bounds = [0, 0, 0, 0];
+    this.floor = 0;            // how much of the frame's bottom belongs to the conversation
+    this.pointed = new Set();  // things the person points at
   }
 
   update(scene, now, live) {
@@ -132,9 +134,10 @@ export class View {
     if (!this.free && !live) this.fit();
   }
 
-  place(frame) {
+  place(frame, floor) {
     // This runs after every message. During a drag the camera has to stay, or the thing slides away under the pointer.
-    const same = this.aim && frame.every((v, i) => v === this.frameAim[i]);
+    const same = this.aim && this.floor === floor && frame.every((v, i) => v === this.frameAim[i]);
+    this.floor = floor;
     this.frameAim = frame;
     this.frame ??= frame;
     if (!this.free && !same) this.fit();
@@ -146,7 +149,7 @@ export class View {
     if (!this.frameAim) return;
     const [, , w, h] = this.frameAim, [x, y, bw, bh] = this.bounds;
     // Room for the title and some air, but never most of a small frame.
-    const air = Math.min(1, w / 300, h / 400), [top, side, bottom] = [84 * air, 44 * air, 96 * air];
+    const air = Math.min(1, w / 300, h / 400), [top, side, bottom] = [84 * air, 44 * air, this.floor * air];
     const zoom = clamp(Math.min((w - 2 * side) / Math.max(bw, 1), (h - top - bottom) / Math.max(bh, 1)), 0.00001, 1.3);
     this.farthest = Math.min(0.05, zoom);
     this.aim = { x: x + bw / 2, y: y + bh / 2 + (bottom - top) / 2 / zoom, zoom };
@@ -171,6 +174,10 @@ export class View {
   toSurface(sx, sy, camera = this.camera) {
     const [fx, fy, fw, fh] = this.frame;
     return [(sx - fx - fw / 2) / camera.zoom + camera.x, (sy - fy - fh / 2) / camera.zoom + camera.y];
+  }
+
+  has(thing) {
+    return [...this.actors.values()].some(actor => actor.node.thing === thing && !actor.leaving);
   }
 
   /** The topmost thing under a point on the screen. */
@@ -223,6 +230,7 @@ export class View {
       if (ended && !inSight(actor.node, seen)) continue;
       drawPose(ctx, pose, look.pixels * camera.zoom);
     }
+    for (const { node, leaving } of this.actors.values()) if (!leaving && this.pointed.has(node.thing)) drawRing(ctx, node, camera.zoom);
     if (look.numbers > 0.01) {
       for (const { node, leaving } of this.actors.values()) if (node.n && !leaving) drawNumber(ctx, node, look.numbers, camera.zoom);
     }
@@ -334,12 +342,22 @@ function arrow(ctx, [x, y], [bx, by], width) {
   ctx.stroke();
 }
 
+/** Marks what the person points at. */
+function drawRing(ctx, node, zoom) {
+  const [x, y, w, h] = node.area, gap = 7 / zoom;
+  ctx.beginPath();
+  ctx.roundRect(node.at[0] + x - gap, node.at[1] + y - gap, w + 2 * gap, h + 2 * gap, 18);
+  ctx.strokeStyle = css(color('ink'));
+  ctx.lineWidth = 2.5 / zoom;
+  ctx.stroke();
+}
+
 /** The number a person says to mean this thing. It keeps its size on the screen at any zoom. */
 function drawNumber(ctx, node, alpha, zoom) {
   // A link has no corner to sit on, so its number is smaller and rests just above the middle.
   const link = node.shapes[0]?.shape === 'curve', [ax, ay] = node.area;
   ctx.save();
-  ctx.translate(node.at[0] + (link ? 0 : ax + 4), node.at[1] + (link ? ay : ay + 2));
+  ctx.translate(node.at[0] + (link ? 0 : ax + 4), node.at[1] + (link ? ay - 5 / zoom : ay + 2));
   ctx.scale(1 / zoom, 1 / zoom);
   ctx.globalAlpha = alpha;
   ctx.font = `700 ${link ? 12 : 15}px ${FONTS.body}`;

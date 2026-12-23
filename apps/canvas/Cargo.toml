@@ -13,5 +13,5 @@ anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 ttf-parser = "0.25"

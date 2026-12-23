@@ -28,6 +28,7 @@ Still to come: `apps/overlay`, for an assistant that needs no hands.
 - [Listening](docs/listening.md): leave the microphone open, and every phrase is handled as you finish it
 - [Speaking](speak/README.md): have selected text read aloud
 - [Phone](link/README.md): use a phone as the microphone
+- [Canvas](apps/canvas/README.md): talk to an assistant that draws what it means
 
 `gruve --help`, `gruve listen --help`, `gruve speak --help` and `gruve pair --help` list the commands.
 
