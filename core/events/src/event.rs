@@ -34,7 +34,7 @@ pub enum Tool {
     },
 }
 
-/// One thing that happened. Its wire name is `group.what`.
+/// One thing that happened. Its wire name is `group.what`, or a single word.
 ///
 /// `sample` counts 16 kHz mono samples since the microphone opened.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,7 +47,7 @@ pub enum Event {
     MicDown { why: Problem },
     #[serde(rename = "speech.start")]
     SpeechStart { seg: SegId, sample: u64 },
-    /// Live only, 10 per second. Never written to the journal.
+    /// Live only, 10 per second. Never written to the journal. `prob` is from 0 to 1.
     #[serde(rename = "speech.level")]
     SpeechLevel { seg: SegId, sample: u64, prob: f32 },
     #[serde(rename = "speech.end")]
@@ -56,7 +56,8 @@ pub enum Event {
     #[serde(rename = "pc.audio")]
     PcAudio { playing: bool },
     /// Sent when the second listen confirms the phrase, and again with `closed` when its
-    /// segment ends. `before` and `after` are the words around the phrase.
+    /// segment ends. `before` and `after` are the words around the phrase. `onset` is the first
+    /// sample of the person's sentence, not of the phrase.
     #[serde(rename = "wake.heard")]
     WakeHeard {
         seg: SegId,
@@ -131,7 +132,9 @@ pub enum Event {
     },
     #[serde(rename = "agent.retry")]
     AgentRetry { delay_ms: u64, usage: bool },
-    /// Any frame from the agent, at most one per second.
+    /// Any frame from the agent, at most one per second. The answer to `ProbeAgent` is always
+    /// sent, with the event that asked as its `cause`. It shows that the process lives, but not
+    /// that the turn makes progress.
     #[serde(rename = "agent.alive")]
     AgentAlive,
     #[serde(rename = "new_session.done")]
@@ -149,6 +152,7 @@ pub enum Event {
     WorkerDone {
         worker: WorkerId,
         outcome: Outcome,
+        /// Uncut. Only the prompt shortens it, and says so.
         report: String,
         /// Text for the person's ears. The assistant learns only its length and beginning.
         aloud: Option<String>,
@@ -182,6 +186,7 @@ pub enum Event {
     VoiceEnded { speech: SpeechId },
     #[serde(rename = "voice.failed")]
     VoiceFailed { speech: SpeechId, problem: Problem },
+    /// The cue has been heard to its end.
     #[serde(rename = "cue.played")]
     CuePlayed { cue: Cue },
 

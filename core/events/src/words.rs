@@ -63,7 +63,7 @@ pub enum Began {
     Released,
 }
 
-/// What ended an utterance.
+/// What ended an utterance. One that reached the greatest length has no ending, only a rest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ending {
@@ -265,7 +265,8 @@ pub enum Command {
     On,
 }
 
-/// A sound by its meaning. A sound pack decides what it sounds like.
+/// A sound by its meaning. A sound pack decides what it sounds like. A new cue also belongs in
+/// [`Cue::ALL`], otherwise its name cannot be read back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum Cue {

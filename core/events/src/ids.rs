@@ -1,4 +1,5 @@
-//! Numbers that name one thing each. A number is never used twice in one journal.
+//! Numbers that name one thing each. A number is never used twice for the same kind of thing in
+//! one journal. The judge's questions and the desk's are counted separately.
 
 use serde::{Deserialize, Serialize};
 

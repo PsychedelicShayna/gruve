@@ -28,7 +28,7 @@ pub enum Effect {
         cue: Cue,
         trim_db: i8,
     },
-    /// Start a timer, replacing one of the same name.
+    /// Start a timer, replacing one of the same name. `after` is in whole milliseconds.
     Set {
         timer: Timer,
         generation: u32,
@@ -128,7 +128,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    /// Whether carrying this out can send something off the machine.
+    /// Whether carrying this out can take what was said, or anything made from it, off the machine.
     ///
     /// Every effect is listed, so that a new one cannot be forgotten here.
     pub fn leaves_machine(&self) -> bool {
@@ -142,7 +142,7 @@ impl Effect {
                 !local
             }
             Effect::Speak { fallback, .. } => !fallback,
-            // The tool answers are fixed sentences.
+            // Tool answers reach the assistant's provider, but never repeat what was heard.
             Effect::AnswerTool { .. }
             | Effect::Emit(_)
             | Effect::Cue { .. }
