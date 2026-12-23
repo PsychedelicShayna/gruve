@@ -128,7 +128,7 @@ pub struct LiveArgs {
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
-    /// Override model directory. Also honored via EVA_MODELS_DIR.
+    /// Override model directory. Also honored via GRUVE_LISTENER_MODELS.
     #[arg(long, value_name = "PATH")]
     pub models_dir: Option<PathBuf>,
 }
