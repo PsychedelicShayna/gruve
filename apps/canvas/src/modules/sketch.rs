@@ -4,9 +4,9 @@
 //! like a proposal rather than a result, so it invites changes. The wobble depends only on the thing's id, so a shape
 //! keeps its character while it is moved and edited.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::Module;
+use super::{Gesture, Module};
 use crate::path::{self, Stroke, line, towards};
 use crate::scene::{Enter, Node, Rect, Scene, Shape};
 use crate::schema::{Field, Kind, Place, Type};
@@ -18,6 +18,8 @@ const GAP: f32 = 36.0;
 /// The room between an arrow and what it connects, and the least length of one.
 const CLEAR: f32 = 12.0;
 const SHORTEST: f32 = 28.0;
+/// How big the words in a shape are: the first that fits into the size it was given.
+const SIZES: [f32; 8] = [25.0, 22.0, 19.0, 16.0, 14.0, 12.0, 10.5, 9.0];
 /// The distance between the lines of a scribbled fill.
 const HATCH: f32 = 9.0;
 
@@ -98,6 +100,10 @@ impl Module for Sketch {
 
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
         for thing in &surface.things {
+            // An edit cannot bring one, but a saved canvas can.
+            if thing.kind == "path" && path::parse(thing.text("d")).is_none() {
+                return Err(format!("`d` of `{}` is not SVG path data", thing.id));
+            }
             for (field, id) in [("from", thing.text("from")), ("to", thing.text("to")), ("on", thing.text("on"))] {
                 if surface.thing(id).is_some_and(|t| t.kind == "arrow") {
                     return Err(format!("`{field}` of `{}` cannot be an arrow", thing.id));
@@ -125,16 +131,36 @@ impl Module for Sketch {
         let areas = nodes.iter().map(|n| Rect::new(n.area.x + n.at[0], n.area.y + n.at[1], n.area.w, n.area.h));
         Scene { bounds: Rect::around(areas).unwrap_or_default(), dots: false, nodes }
     }
+
+    /// The way is a whole number, so that every part goes exactly as far, also one that is a path.
+    fn gesture(&self, surface: &Surface, id: &str, gesture: Gesture) -> Vec<Value> {
+        let Gesture::Move(to) = gesture;
+        let Some(from) = surface.thing(id).and_then(|t| t.pos) else { return vec![] };
+        let to = [0, 1].map(|i| from[i] + (to[i] - from[i]).round());
+        vec![json!({"op": "set", "id": id, "at": to})]
+    }
 }
 
 /// Gives every shape its centre. Parts follow what they are on, unless the same batch places them.
 fn place(surface: &mut Surface) -> Result<(), String> {
-    // A path is where its data says, also when it was just drawn anew.
+    // A path that was just drawn is where its data says, wherever else the things around it go.
+    let mut placed = Vec::new();
     for thing in surface.things.iter_mut().filter(|t| t.kind == "path") {
-        thing.pos = extent(thing).1;
+        let own = extent(thing).1;
+        if thing.pos == own {
+            continue;
+        }
+        match own {
+            // Drawn anew, it takes its parts along.
+            Some(own) if thing.pos.is_some() => {
+                thing.props.entry("at").or_insert_with(|| json!(own));
+            }
+            _ => thing.pos = own,
+        }
+        placed.push(thing.id.clone());
     }
     let wish = |t: &Thing| t.props.get("at").and_then(Place::parse);
-    let placed: Vec<String> = surface.things.iter().filter(|t| at(t).is_some()).map(|t| t.id.clone()).collect();
+    placed.extend(surface.things.iter().filter(|t| at(t).is_some()).map(|t| t.id.clone()));
     loop {
         // Whether a thing is where it stays: nothing moves it any more, neither itself nor what it is part of.
         let settled = |id: &str| {
@@ -257,17 +283,27 @@ fn bounds(strokes: &[Stroke]) -> Rect {
 /// The lines of a text and the room they take.
 fn written(thing: &Thing) -> (Vec<String>, [f32; 2], Style) {
     let size = thing.props.get("height").and_then(Value::as_f64).map_or(28.0, |h| h.clamp(12.0, 160.0) as f32);
-    let size = if thing.kind == "text" { size } else { 25.0 };
-    let style = Style { font: Font::Hand, size, weight: 400 };
-    let given = thing.props.get("size").and_then(|size| size[0].as_f64()).map(|w| w as f32);
+    let size = if thing.kind == "text" { size } else { SIZES[0] };
+    let mut style = Style { font: Font::Hand, size, weight: 400 };
+    let words = thing.text("text");
+    let given = thing.props.get("size").and_then(|size| Some([size[0].as_f64()? as f32, size[1].as_f64()? as f32]));
     let widest = match (thing.kind.as_str(), given) {
         ("text", _) => (size * 12.0).max(520.0),
         // An ellipse has less room above and below its middle.
-        ("oval", Some(wide)) => (wide * 0.75).max(40.0),
-        (_, Some(wide)) => (wide - 24.0).max(40.0),
+        ("oval", Some([wide, _])) => wide * 0.75,
+        (_, Some([wide, _])) => wide - (wide / 5.0).min(24.0),
         _ => 300.0,
     };
-    let words = thing.text("text");
+    if let ("box" | "oval", Some([_, high])) = (thing.kind.as_str(), given) {
+        // Smaller letters are better than words that are cut in two or stick out.
+        let fits = |size: &f32| {
+            let style = Style { size: *size, ..style };
+            words.split_whitespace().all(|word| text::width(word, style) <= widest)
+                && text::wrap(words, style, widest).len() as f32 * size * LEADING <= high
+        };
+        style.size = SIZES.into_iter().find(fits).unwrap_or(SIZES[SIZES.len() - 1]);
+    }
+    let size = style.size;
     let lines = if words.trim().is_empty() { vec![] } else { text::wrap(words, style, widest) };
     let wide = lines.iter().map(|l| text::width(l, style)).fold(0.0, f32::max);
     let high = lines.len() as f32 * size * LEADING;
@@ -537,8 +573,6 @@ impl Hand {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::stage::{Stage, tests::stage};
 
@@ -589,6 +623,44 @@ mod tests {
         assert_eq!(data(&moved), "M 330 290L 500 160L 670 290Z");
         let anew = moved.apply(&[json!({"op": "set", "id": "roof", "d": "M0 0 L10 0 L10 20 Z"})]).unwrap().stage;
         assert_eq!(pos(&anew, "roof"), [5.0, 10.0]);
+    }
+
+    #[test]
+    fn a_path_drawn_anew_goes_once_and_takes_its_parts_along() {
+        let anew = json!({"op": "set", "id": "roof", "d": "M330 290 L500 160 L670 290 Z"});
+        let house_goes = json!({"op": "set", "id": "house", "at": [500, 400]});
+        // The knob is on the roof and goes as far as the roof does, whatever the house does.
+        for edits in [vec![anew.clone()], vec![anew.clone(), house_goes.clone()], vec![house_goes.clone(), anew]] {
+            let moved = house().apply(&edits).unwrap().stage;
+            assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[500.0, 225.0], [500.0, 220.0]]);
+        }
+        let flag = json!({"kind": "path", "id": "flag", "on": "house", "d": "M500 100 L540 110 L500 120 Z"});
+        for edits in [vec![flag.clone(), house_goes.clone()], vec![house_goes, flag]] {
+            assert_eq!(pos(&house().apply(&edits).unwrap().stage, "flag"), [520.0, 110.0]);
+        }
+        let both = json!({"op": "set", "id": "roof", "d": "M0 0 L10 0 L10 20 Z", "at": [410, 215]});
+        let moved = house().apply(&[both]).unwrap().stage;
+        assert_eq!([pos(&moved, "roof"), pos(&moved, "knob")], [[410.0, 215.0], [410.0, 210.0]]);
+    }
+
+    #[test]
+    fn a_drag_takes_every_part_exactly_as_far() {
+        let stage = house();
+        let edits = Sketch.gesture(stage.current().unwrap(), "house", Gesture::Move([433.337, 391.518]));
+        let moved = stage.apply(&edits).unwrap().stage;
+        for id in ["house", "roof", "knob"] {
+            let (before, after) = (pos(&stage, id), pos(&moved, id));
+            assert_eq!([after[0] - before[0], after[1] - before[1]], [33.0, 12.0], "{id}");
+        }
+    }
+
+    #[test]
+    fn a_saved_path_that_cannot_be_drawn_is_refused() {
+        let saved = serde_json::to_string(&house()).unwrap();
+        assert_eq!(Stage::load(&saved).unwrap(), house());
+        let broken = saved.replace("M230 270 L400 140 L570 270 Z", "circle");
+        assert_ne!(broken, saved);
+        assert!(Stage::load(&broken).unwrap_err().contains("`d` of `roof` is not SVG path data"));
     }
 
     #[test]
@@ -703,15 +775,20 @@ mod tests {
             {"kind": "box", "id": "narrow", "text": words, "size": [100, 150]},
             {"kind": "box", "id": "free", "text": words},
         ]));
-        let widest = |id: &str| {
-            let text = node(&stage, id).shapes.into_iter().find_map(|s| match s {
-                Shape::Text { lines, .. } => Some(lines),
-                _ => None,
-            });
-            let style = Style { font: Font::Hand, size: 25.0, weight: 400 };
-            text.unwrap().iter().map(|l| text::width(l, style)).fold(0.0, f32::max)
-        };
-        assert!(widest("narrow") <= 76.0 && widest("free") > 100.0);
+        let wide = |id: &str| written(stage.current().unwrap().thing(id).unwrap()).1[0];
+        assert!(wide("narrow") <= 80.0 && wide("free") > 100.0);
+    }
+
+    #[test]
+    fn words_get_smaller_before_they_stick_out_or_break() {
+        for (kind, text, size) in
+            [("box", "house", [30, 60]), ("box", "to the station", [90, 40]), ("oval", "station", [60, 40])]
+        {
+            let stage = sketch(json!([{"kind": kind, "id": "x", "text": text, "size": size}]));
+            let (lines, [wide, high], style) = written(stage.current().unwrap().thing("x").unwrap());
+            assert!(wide <= size[0] as f32 && high <= size[1] as f32, "{lines:?} {wide} {high}");
+            assert!(style.size < SIZES[0] && lines.join(" ") == text, "{lines:?} {}", style.size);
+        }
     }
 
     #[test]
