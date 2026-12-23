@@ -162,6 +162,42 @@ pub struct Leaving {
     pub since: u64,
 }
 
+/// The letters at the end of a text settling one after the other, from left to right.
+struct Reveal {
+    seg: SegId,
+    /// The place of its first letter in the text.
+    first: usize,
+    letters: u64,
+    begins: u64,
+    lasts: u64,
+}
+
+impl Reveal {
+    fn new(seg: SegId, first: usize, letters: usize, begins: u64) -> Reveal {
+        let letters = letters as u64;
+        let lasts = (letters * REVEAL_MS_PER_LETTER).clamp(SHORTEST_REVEAL_MS, LONGEST_REVEAL_MS);
+
+        Reveal {
+            seg,
+            first,
+            letters,
+            begins,
+            lasts,
+        }
+    }
+
+    /// When the letter at this place settles, a little out of turn. `None` before the reveal.
+    fn settles_at(&self, place: usize) -> Option<u64> {
+        let turn = place.checked_sub(self.first)? as u64 + 1;
+        let late = scrambled([self.seg.0, place as u64, 0, 0]) % (REVEAL_DISORDER + 1);
+        Some(self.begins + self.lasts * (turn + late) / (self.letters + REVEAL_DISORDER))
+    }
+
+    fn ends(&self) -> u64 {
+        self.begins + self.lasts
+    }
+}
+
 /// One stretch of speech between two pauses.
 #[derive(Clone, Debug)]
 pub struct Piece {
@@ -634,50 +670,41 @@ impl Line {
             .iter()
             .rposition(Option::is_some)
             .map_or(0, |last| last + 1);
-        let added = (text.len() - kept) as u64;
-        let is_reveal = kept == 0 || had_unknown_after || added > REVEAL_DISORDER;
+        let added = text.len() - kept;
+        let is_reveal = kept == 0 || had_unknown_after || added as u64 > REVEAL_DISORDER;
         // A reveal that is still going on finishes first.
-        let is_revealing = now < piece.reveal_ends;
         let old_ends = old.iter().map(Letter::known_from).max().unwrap_or(0);
         let begins = now.max(earlier_ends).max(old_ends);
-        let lasts = (added * REVEAL_MS_PER_LETTER).clamp(SHORTEST_REVEAL_MS, LONGEST_REVEAL_MS);
+        let reveal = (is_reveal && added > 0).then(|| Reveal::new(piece.seg, kept, added, begins));
+
         // When everything to the left is known.
-        let mut underlined = 0;
-
-        piece.letters = text
-            .iter()
-            .enumerate()
-            .map(|(place, letter)| {
-                if let Some(survivor) = survivors[place] {
-                    underlined = underlined.max(old[survivor].known_from());
-                    return old[survivor];
-                }
-
-                let arrival = if is_reveal && place >= kept {
-                    let late = scrambled([piece.seg.0, place as u64, 0, 0]) % (REVEAL_DISORDER + 1);
-                    let turn = (place - kept) as u64 + late + 1;
-                    let at = begins + lasts * turn / (added + REVEAL_DISORDER);
-                    underlined = underlined.max(at);
-                    Arrival::Settles { at, underlined }
-                } else if underlined > now {
-                    // It must not be readable before the letters to its left.
-                    let at = underlined;
+        let mut known_from = 0;
+        for (place, letter) in text.iter().enumerate() {
+            let letter = if let Some(survivor) = survivors[place] {
+                old[survivor]
+            } else {
+                // No letter is readable before those to its left.
+                let turn = reveal.as_ref().and_then(|reveal| reveal.settles_at(place));
+                let at = turn.unwrap_or(known_from);
+                let underlined = known_from.max(at);
+                let arrival = if at >= now {
                     Arrival::Settles { at, underlined }
                 } else {
-                    Arrival::Appears {
-                        at: now + LEAVING_MS,
-                    }
+                    let at = now + LEAVING_MS;
+                    Arrival::Appears { at }
                 };
                 Letter::new(*letter, arrival)
-            })
-            .collect();
+            };
+            known_from = known_from.max(letter.known_from());
+            piece.letters.push(letter);
+        }
 
-        if is_reveal && added > 0 {
-            if !is_revealing {
+        if let Some(reveal) = reveal {
+            if now >= piece.reveal_ends {
                 piece.reveal_begins = begins;
             }
-            piece.reveal_ends = begins + lasts;
-            self.settled_at = self.settled_at.max(begins + lasts + UNDERLINE_FADES_MS);
+            piece.reveal_ends = reveal.ends();
+            self.settled_at = self.settled_at.max(reveal.ends() + UNDERLINE_FADES_MS);
         }
 
         let mut has_survived = vec![false; old.len()];
