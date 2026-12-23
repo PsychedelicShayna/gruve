@@ -17,7 +17,8 @@ pub const REPORT_LIMIT: usize = 12_000;
 /// The most characters of anything that stands within a line: a title, a note, a reason.
 const LINE_LIMIT: usize = 300;
 
-/// The most characters of a text for reading aloud. The rest is only for the person's ears.
+/// How much of the beginning of a text for reading aloud the assistant sees. The rest is only
+/// for the person's ears.
 const ALOUD_LIMIT: usize = 200;
 
 /// What the machine cannot know.
@@ -69,18 +70,17 @@ fn name_choice(choice: impl Serialize) -> String {
     }
 }
 
-/// Puts text on one line and cuts it there. Line breaks of every kind count as spaces.
+/// Cuts text and puts it on one line. Line breaks of every kind count as spaces.
 fn make_one_line(text: &str, most_characters: usize) -> String {
-    let words: Vec<_> = text
+    let (beginning, ending) = match text.char_indices().nth(most_characters) {
+        Some((end, _)) => (&text[..end], "…"),
+        None => (text, ""),
+    };
+    let words: Vec<_> = beginning
         .split(|character: char| character.is_whitespace() || character.is_control())
         .filter(|word| !word.is_empty())
         .collect();
-    let line = words.join(" ");
-
-    match line.char_indices().nth(most_characters) {
-        Some((end, _)) => format!("{}…", &line[..end]),
-        None => line,
-    }
+    words.join(" ") + ending
 }
 
 /// Text in quotation marks that it cannot close itself.
@@ -208,7 +208,10 @@ fn render_order(order: &OrderFacts, surroundings: &Surroundings) -> String {
         lines.push("resend: may have run before; check before repeating anything".to_owned());
     }
 
-    let text = order.cleaned.as_ref().unwrap_or(&order.raw);
+    let cleaned = order.cleaned.as_ref();
+    let text = cleaned
+        .filter(|cleaned| !cleaned.trim().is_empty())
+        .unwrap_or(&order.raw);
     format!(
         "{}\n\n{text}\n\nAs heard: {}\n",
         lines.join("\n"),
