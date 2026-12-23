@@ -5,6 +5,11 @@ from ..core.paths import listener_options
 from ..core.process import argv, installed
 
 
+# Temporary: a configuration from before GRUVE can name an engine by its old module.
+OLD_ENGINES = {f'bnuuy_stt.engines.{name}': f'gruve.transcribe.cloud.{name}' for name in ('xai', 'assemblyai', 'soniox', 'openai')}
+OLD_ENGINES['bnuuy_stt.engines.local'] = 'gruve.transcribe.local.worker'
+
+
 def engine_spec(name, configured):
     """What the settings say about this engine, or else how to start a built-in one."""
     if name in configured:
@@ -19,8 +24,7 @@ def engine_spec(name, configured):
         spec = {'protocol': 'jsonl', 'argv': [sys.executable, '-P', '-m', *_program(name), '--socket', '{socket}']}
     if not isinstance(spec, dict) or spec.get('protocol') not in ('jsonl', 'process'):
         raise ValueError(f'unknown engine or invalid protocol: {name}')
-    argv(spec.get('argv'))
-    return spec
+    return {**spec, 'argv': [OLD_ENGINES.get(word, word) for word in argv(spec.get('argv'))]}
 
 
 def _program(name):
