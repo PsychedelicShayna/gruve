@@ -222,7 +222,9 @@ fn a_restart_forgets_what_was_undecided_but_not_what_the_disk_refused() {
     let day = day.to_zoned_datetime(jiff::tz::TimeZone::system()).date();
     let obstacle = places.state.path().join(format!("orders/{day}-2"));
     fs::write(&obstacle, "").unwrap();
+    let changed_at = journal.order(moving).unwrap().changed_at;
     assert!(journal.keep(moving).is_err());
+    assert_eq!(journal.order(moving).unwrap().changed_at, changed_at);
     drop(journal);
 
     let mut journal = places.open();

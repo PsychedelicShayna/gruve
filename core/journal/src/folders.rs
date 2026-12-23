@@ -107,7 +107,12 @@ impl Folders {
             .filter(|folder| folder.order.for_us && !folder.on_disk)
             .map(|folder| folder.order.utt)
             .collect();
-        waiting.into_iter().try_for_each(|utt| self.keep(utt))
+        // One that cannot move must not hold up the others.
+        let mut result = Ok(());
+        for utt in waiting {
+            result = result.and(self.keep(utt));
+        }
+        result
     }
 
     fn forget_undecided(&mut self) -> io::Result<()> {
@@ -251,6 +256,13 @@ impl Folders {
         let Some(folder) = self.open.get_mut(&utt) else {
             return Ok(());
         };
+        // First, so that trying again after an error does not write the line twice.
+        if let Event::SpeechStart { .. } | Event::SpeechEnd { .. } = envelope.event {
+            folder.last_speech = folder.last_speech.max(envelope.seq);
+            folder.order.whole = None;
+            folder.order.cleaned = None;
+            folder.save()?;
+        }
         if folder.heard.is_none() {
             let path = folder.path.join(HEARD);
             let mut file = files::open_for_append(&path)?;
@@ -258,13 +270,6 @@ impl Folders {
             folder.heard = Some(file);
         }
         files::append_line(folder.heard.as_mut().expect("opened above"), envelope)?;
-
-        if let Event::SpeechStart { .. } | Event::SpeechEnd { .. } = envelope.event {
-            folder.last_speech = folder.last_speech.max(envelope.seq);
-            folder.order.whole = None;
-            folder.order.cleaned = None;
-            folder.save()?;
-        }
         if folder.order.rest.is_some() {
             folder.heard = None;
         }
@@ -315,8 +320,9 @@ impl Folders {
         }
 
         // Written down first, so that a later start knows it even if the copy fails.
+        // It is not a change of the order, so trying again does not make it look newer.
         folder.order.for_us = true;
-        folder.save()?;
+        folder.write_order()?;
         if let Err(why) = copy(&folder.path, &kept) {
             // It goes on in memory, and nothing half finished stays behind.
             let _ = fs::remove_dir_all(&kept);
@@ -371,6 +377,10 @@ impl Folders {
 impl Folder {
     fn save(&mut self) -> io::Result<()> {
         self.order.changed_at = Timestamp::now();
+        self.write_order()
+    }
+
+    fn write_order(&self) -> io::Result<()> {
         files::replace(
             &self.path.join(ORDER),
             &serde_json::to_vec_pretty(&self.order)?,
