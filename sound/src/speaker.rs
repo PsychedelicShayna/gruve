@@ -20,7 +20,7 @@ use crate::mixer::{Mixer, Played};
 use crate::sound::Listeners;
 
 const BYTES_PER_SAMPLE: usize = size_of::<f32>();
-/// The most samples that are mixed at once. PipeWire never asks for more.
+/// The most samples that are mixed at once. If PipeWire asks for more, it gets this many.
 const LONGEST_BLOCK: usize = 8192;
 /// How often to look for cues that are over.
 const REPORT_INTERVAL: Duration = Duration::from_millis(10);
@@ -186,13 +186,16 @@ fn run_stream(
     Ok(())
 }
 
-/// Passes each report on when its cue has really ended, not when it was mixed.
-fn report_played(mut played: Consumer<Played>, listeners: &Listeners) {
+/// Passes each report on when its cue has really ended, not when it was mixed. If the speaker is
+/// lost before that, the end was not heard and nobody is told.
+fn report_played(mut played: Consumer<Played>, listeners: &Listeners, is_open: &AtomicBool) {
     loop {
         let mixer_is_gone = played.is_abandoned();
         while let Ok(report) = played.pop() {
             thread::sleep(report.end.saturating_sub(monotonic_now()));
-            listeners.tell(report);
+            if is_open.load(Ordering::Relaxed) {
+                listeners.tell(report);
+            }
         }
         if mixer_is_gone {
             return;
@@ -207,9 +210,10 @@ impl Speaker {
         let (started, has_started) = mpsc::channel();
         let is_open = Arc::new(AtomicBool::new(true));
 
-        thread::Builder::new()
-            .name("sound-reports".into())
-            .spawn(move || report_played(played, &listeners))?;
+        thread::Builder::new().name("sound-reports".into()).spawn({
+            let is_open = is_open.clone();
+            move || report_played(played, &listeners, &is_open)
+        })?;
         let thread = thread::Builder::new().name("speaker".into()).spawn({
             let is_open = is_open.clone();
             move || {
@@ -239,5 +243,42 @@ impl Drop for Speaker {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gruve_events::Cue;
+    use rtrb::RingBuffer;
+
+    use super::*;
+
+    #[test]
+    fn a_cue_that_is_cut_off_with_the_speaker_is_not_reported() {
+        let (mut reports, played) = RingBuffer::new(2);
+        let listeners = Listeners::default();
+        let heard = listeners.add();
+        let is_open = Arc::new(AtomicBool::new(true));
+        let thread = thread::spawn({
+            let (listeners, is_open) = (listeners.clone(), is_open.clone());
+            move || report_played(played, &listeners, &is_open)
+        });
+
+        let report = |cue, end| Played {
+            cue,
+            asked_by: 0,
+            start: Duration::ZERO,
+            end,
+        };
+        let now = monotonic_now();
+        reports.push(report(Cue::Listening, now)).unwrap();
+        assert_eq!(heard.recv().unwrap().cue, Cue::Listening);
+
+        let later = now + Duration::from_millis(300);
+        reports.push(report(Cue::Sent, later)).unwrap();
+        is_open.store(false, Ordering::Relaxed);
+        drop(reports);
+        thread.join().unwrap();
+        assert!(heard.try_recv().is_err());
     }
 }

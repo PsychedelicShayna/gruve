@@ -17,7 +17,7 @@ use crate::{Pack, Tape};
 pub(crate) struct Listeners(Arc<Mutex<Vec<Sender<Played>>>>);
 
 impl Listeners {
-    fn add(&self) -> Receiver<Played> {
+    pub(crate) fn add(&self) -> Receiver<Played> {
         let (sender, receiver) = channel();
         self.0.lock().unwrap().push(sender);
         receiver
