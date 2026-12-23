@@ -97,7 +97,10 @@ impl Hub {
         let mut state = self.state();
         let applied = state.stage.apply(edits)?;
         state.dragging = None;
-        state.advance(applied.stage);
+        // An edit that changes nothing is not a step, and must not take away what can be redone.
+        if applied.stage != state.stage {
+            state.advance(applied.stage);
+        }
         let saved = self.publish(&state);
         let added: Vec<_> = applied.added.iter().map(|(_, n, id)| format!("#{n} {id}")).collect();
         let done = if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) };
@@ -264,6 +267,16 @@ mod tests {
         assert_eq!(hub.stage().shown, ["s"]);
         assert!(hub.step(false));
         assert!(hub.stage().surface("t").unwrap().thing("b").is_some());
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_is_not_a_step() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "set", "id": "a", "color": "sky"})]).unwrap();
+        hub.step(true);
+        hub.edit(&[json!({"op": "set", "id": "a", "text": "a"})]).unwrap();
+        assert!(hub.step(false));
+        assert_eq!(hub.stage().current().unwrap().thing("a").unwrap().text("color"), "sky");
     }
 
     #[test]
