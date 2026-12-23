@@ -106,7 +106,6 @@ func (s *clipServer) handle(c net.Conn) {
 	c.SetDeadline(time.Now().Add(clipConnTimeout))
 	st, summary := s.process(r)
 	if st != clipOK {
-		s.health.fail("clipboard", errors.New(summary))
 		s.logf("clipboard: %s from %s: %s", summary, c.RemoteAddr(), clipStatusText(st))
 	} else {
 		s.logf("clipboard: %s from %s", summary, c.RemoteAddr())
@@ -118,7 +117,13 @@ func (s *clipServer) handle(c net.Conn) {
 
 // process reads one request and acts on it. The token is checked on the header
 // alone, so an unauthenticated peer cannot make the daemon read a megabyte.
-func (s *clipServer) process(r io.Reader) (byte, string) {
+func (s *clipServer) process(r io.Reader) (status byte, summary string) {
+	var owner *phonePermit
+	defer func() {
+		if status != clipOK && status != clipAuth && owner.valid() {
+			s.health.fail("clipboard", errors.New(summary))
+		}
+	}()
 	hdr := make([]byte, clipHeaderLen)
 	if _, err := io.ReadFull(r, hdr); err != nil {
 		return clipMalformed, "short header (" + err.Error() + ")"
@@ -148,7 +153,7 @@ func (s *clipServer) process(r io.Reader) (byte, string) {
 	return s.applyFor(owner, method, text)
 }
 
-// apply sets the clipboard and then pastes, holding the lock so two phones
+// applyFor sets the clipboard and then pastes, holding the lock so two phones
 // (or two taps) cannot interleave one request's set with another's paste.
 func (s *clipServer) applyFor(owner *phonePermit, method pasteMethod, text []byte) (byte, string) {
 	s.mu.Lock()
@@ -162,7 +167,7 @@ func (s *clipServer) applyFor(owner *phonePermit, method pasteMethod, text []byt
 	if !owner.valid() {
 		return clipAuth, "rejected"
 	}
-	if err := s.dt.setClipboard(owner.context(), sess, text); err != nil {
+	if err := s.dt.setClipboard(sess, text); err != nil {
 		s.logf("clipboard: set on %s: %v", sess.kind, err)
 		return clipSetFailed, "set failed"
 	}

@@ -216,9 +216,10 @@ func (s *inputServer) handle(c net.Conn) {
 	injector := &inputInjector{tool: tool, sess: sess, written: s.written}
 	var held [4]bool
 	defer func() {
-		s.control.mu.Lock()
-		defer s.control.mu.Unlock()
 		defer injector.close()
+		// Releases take priority between physical clipboard commands.
+		s.control.dt.releases.Lock()
+		defer s.control.dt.releases.Unlock()
 		if err := injector.cleanup(&held); err != nil {
 			s.control.health.fail("input", err)
 			logf("input cleanup: %v", err)
@@ -381,6 +382,13 @@ func (s *inputServer) handle(c net.Conn) {
 			}
 			if q.op == portalKey {
 				err = injector.key(key)
+			} else if owner != nil {
+				// One coalesced pointer operation at most may be in flight.
+				// Settle held state only after the child confirms completion.
+				err = injector.run(append(args, "getmouselocation", "--shell"))
+				if err == nil {
+					err = injector.awaitBarrier(2 * time.Second)
+				}
 			} else {
 				err = injector.run(args)
 			}
@@ -410,7 +418,12 @@ func (s *inputServer) handle(c net.Conn) {
 }
 
 func runInputAction(lifetime context.Context, sess session, argv []string) error {
-	ctx, cancel := context.WithTimeout(lifetime, 2*time.Second)
+	// An action may itself issue a key chord. Deny undispatched actions
+	// but allow one started command to finish under the original timeout.
+	if err := lifetime.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(lifetime), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = overlayEnv(os.Environ(), sess.env)

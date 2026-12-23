@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -394,12 +395,15 @@ func overlayEnv(base []string, set map[string]string) []string {
 // desktop does the clipboard set and the paste on the user's session. Fields
 // are hooks so tests can replace the machine.
 type desktop struct {
-	cfg     *config
-	probe   func() probe
-	look    func(string) (string, bool)
-	run     func(ctx context.Context, c command, env map[string]string, text []byte) ([]byte, error)
-	logf    func(format string, args ...any)
-	timeout time.Duration
+	// A waiting input cleanup (writer) runs before the next paste group
+	// (reader), even while another phone owns clipboard transaction order.
+	releases sync.RWMutex
+	cfg      *config
+	probe    func() probe
+	look     func(string) (string, bool)
+	run      func(ctx context.Context, c command, env map[string]string, text []byte) ([]byte, error)
+	logf     func(format string, args ...any)
+	timeout  time.Duration
 }
 
 func newDesktop(cfg *config) *desktop {
@@ -436,12 +440,14 @@ func (d *desktop) report() {
 }
 
 // setClipboard puts text on the system clipboard of the user's session.
-func (d *desktop) setClipboard(ctx context.Context, s session, text []byte) error {
+func (d *desktop) setClipboard(s session, text []byte) error {
 	c, err := copyCommand(s.kind, d.look)
 	if err != nil {
 		return err
 	}
-	_, err = d.run(ctx, c, s.env, text)
+	// A selection owner may outlive the tool. Finish the copy under the
+	// original timeout so revocation cannot turn success into a false failure.
+	_, err = d.run(context.Background(), c, s.env, text)
 	return err
 }
 
@@ -466,21 +472,29 @@ func (d *desktop) paste(ctx context.Context, s session, m pasteMethod, text []by
 	if err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// Finish the in-flight key sequence, including modifier restoration.
-	// Keep the original timeout as a last resort for a hung process.
-	if m != pasteType {
-		_, err = d.run(context.WithoutCancel(ctx), c, s.env, nil)
-		return err
-	}
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), typeTimeout)
 	defer cancel()
-	return typeInChunks(ctx, text, 32, func(part []byte) error {
-		_, err := d.run(bounded, c, s.env, part)
+	emit := func(part []byte) error {
+		d.releases.RLock()
+		defer d.releases.RUnlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Let key-up and modifier restoration finish on revocation. A
+		// stalled managed command has its own shorter teardown bound.
+		commandCtx := bounded
+		if ctx.Done() != nil {
+			var stop context.CancelFunc
+			commandCtx, stop = context.WithTimeout(bounded, 2*time.Second)
+			defer stop()
+		}
+		_, err := d.run(commandCtx, c, s.env, part)
 		return err
-	})
+	}
+	if m != pasteType {
+		return emit(nil)
+	}
+	return typeInChunks(ctx, text, 32, emit)
 }
 
 // Managed sessions stop between short complete commands. Both protocols

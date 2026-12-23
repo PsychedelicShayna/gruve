@@ -209,11 +209,20 @@ func TestPhoneClipboardRevokedDuringBody(t *testing.T) {
 	if status, _ := s.process(input); status != clipAuth || input.Len() != len(request)-clipHeaderLen {
 		t.Fatal("revoked credential read the body")
 	}
+	if _, failed := s.health.errors["clipboard"]; failed {
+		t.Fatal("intentional revocation reported as a clipboard fault")
+	}
 }
 
-// Use injected X11 tools to force a blocked TEXT, queued motion and a held
-// button in a regular headless test. No desktop or display server is used.
-func TestPhoneRevocationCancelsTypingAndReleasesButton(t *testing.T) {
+// Stall one real session at a known command boundary with injected tools.
+// No desktop or display server is used.
+func TestPhoneRevocationReleasesButton(t *testing.T) {
+	for _, blocked := range []string{"typing", "pointer", "other phone copying"} {
+		t.Run(blocked, func(t *testing.T) { testPhoneReleasesButton(t, blocked) })
+	}
+}
+
+func testPhoneReleasesButton(t *testing.T, blocked string) {
 	dir := t.TempDir()
 	sleep, err := exec.LookPath("sleep")
 	if err != nil {
@@ -230,11 +239,12 @@ keycode 133 = Super_L'`,
 		"xdotool": `if [ "$1" != "-" ]; then printf '%s' "$*" > "$PORTAL_MARKER"; exit; fi
 while IFS= read -r action; do
   case "$action" in
-    type*)
+    type*|click*)
        if [ -e "$PORTAL_MARKER.typing" ]; then : > "$PORTAL_MARKER.moved"; fi
        : > "$PORTAL_MARKER.typing"
        while [ ! -e "$PORTAL_MARKER.complete" ]; do "$PORTAL_SLEEP" 0.01; done
        printf 'X=0\nY=0\nSCREEN=0\nWINDOW=0\n' ;;
+    mousedown*) printf 'X=0\nY=0\nSCREEN=0\nWINDOW=0\n' ;;
     mouseup*) printf '%s' "$action" > "$PORTAL_MARKER"
        printf 'X=0\nY=0\nSCREEN=0\nWINDOW=0\n' ;;
     mousemove*) : > "$PORTAL_MARKER.moved" ;;
@@ -288,10 +298,41 @@ done`,
 	if status, _ := portalResponse(t, c, portalButton); status != clipOK {
 		t.Fatal("button not held")
 	}
-	send(portalText, bytes.Repeat([]byte("x"), 2048))
-	send(portalMove, []byte{0, 1, 0, 1})
 	marker := os.Getenv("PORTAL_MARKER")
-	waitInputFile(t, marker+".typing", nil)
+	finishCopy := make(chan struct{}, 1)
+	copied := make(chan byte, 1)
+	if blocked == "other phone copying" {
+		_, audio, _, err := issuePhone(&cfg, "Other", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner := requirePhone(t, r, audio, cfg.Token, false)
+		started := make(chan struct{})
+		dt.look = lookIn("xclip", "xdotool")
+		dt.run = func(ctx context.Context, c command, env map[string]string, text []byte) ([]byte, error) {
+			close(started)
+			select {
+			case <-finishCopy:
+				return nil, nil
+			case <-time.After(3 * time.Second):
+				return nil, context.DeadlineExceeded
+			}
+		}
+		go func() { status, _ := control.applyFor(owner, pasteNone, []byte("other")); copied <- status }()
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("second phone did not start copying")
+		}
+	} else {
+		if blocked == "typing" {
+			send(portalText, bytes.Repeat([]byte("x"), 2048))
+		} else {
+			send(portalButton, []byte{4, 2})
+		}
+		send(portalMove, []byte{0, 1, 0, 1})
+		waitInputFile(t, marker+".typing", nil)
+	}
 	if err := managePhones(cfg.PhonesFile, "remove-phone", id, "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
@@ -303,6 +344,12 @@ done`,
 		t.Fatal(err)
 	}
 	waitInputFile(t, marker, []byte("mouseup 1 getmouselocation --shell"))
+	if blocked == "other phone copying" {
+		finishCopy <- struct{}{}
+		if <-copied != clipOK {
+			t.Fatal("release waited behind unrelated clipboard operation")
+		}
+	}
 	if _, err := os.Stat(marker + ".moved"); !os.IsNotExist(err) {
 		t.Fatal("queued motion dispatched after revocation")
 	}
@@ -358,5 +405,25 @@ func TestPhoneTextBoundaries(t *testing.T) {
 		return nil
 	}); err != nil || len(chunks) != 3 || chunks[0] != "ab😀c" || chunks[1] != "語de⛄" || chunks[2] != "f" {
 		t.Fatal("split UTF-8 text")
+	}
+}
+
+func TestPhoneActionCompletesOnlyIfAlreadyStarted(t *testing.T) {
+	dir := t.TempDir()
+	start := filepath.Join(dir, "start")
+	end := filepath.Join(dir, "end")
+	argv := []string{"/bin/sh", "-c", `printf start > "$1"; sleep 0.2; printf end > "$2"`, "-", start, end}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- runInputAction(ctx, session{}, argv) }()
+	waitInputFile(t, start, []byte("start"))
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal("interrupted action")
+	}
+	waitInputFile(t, end, []byte("end"))
+	if err := runInputAction(ctx, session{}, argv); err != context.Canceled {
+		t.Fatal("started action after revoke")
 	}
 }
