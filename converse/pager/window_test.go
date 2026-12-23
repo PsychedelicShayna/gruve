@@ -25,6 +25,30 @@ func TestAClosedWindowIsNoLongerVisible(t *testing.T) {
 	}
 }
 
+func TestTheScreenGetsTheNewestSnapshot(t *testing.T) {
+	const count = 200000
+	updates, done := make(chan Snapshot, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		for snap := range updates {
+			if snap.Status == "last" {
+				return
+			}
+		}
+	}()
+	go func() {
+		for range count {
+			keepLatest(updates, Snapshot{Status: "earlier"})
+		}
+		keepLatest(updates, Snapshot{Status: "last"})
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the screen gets no more updates")
+	}
+}
+
 func TestPunctuationAloneGoesToTheOtherRoute(t *testing.T) {
 	folder := t.TempDir()
 	handled := make(chan string, 1)

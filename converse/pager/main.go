@@ -835,6 +835,16 @@ func pidAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }
 
+// keepLatest puts snap in place of one that was not shown yet. It is the only sender, so there is
+// room after that, whether the old one was taken here or by the screen in the meantime.
+func keepLatest(updates chan Snapshot, snap Snapshot) {
+	select {
+	case <-updates:
+	default:
+	}
+	updates <- snap
+}
+
 func runViewer(controlPath string) error {
 	conn, err := net.Dial("unix", controlPath)
 	if err != nil {
@@ -872,12 +882,7 @@ func runViewer(controlPath string) error {
 			if err := dec.Decode(&snap); err != nil {
 				return
 			}
-			select {
-			case updates <- snap:
-			default:
-				<-updates
-				updates <- snap
-			}
+			keepLatest(updates, snap)
 		}
 	}()
 
