@@ -163,6 +163,8 @@ test('letter by letter, exactly that lights up which the finished text is about'
   alike(named('St.', 'St. Louis'), ['Go to St. Louis.', 'Go to St. *Louis*.', 'Go to St. Mark.', 'Go to St.']);
   alike(named('Green Tea', 'Green Tea: Latte'), ['We chose Green Tea: Latte.', 'We chose Green Tea: hot.', 'Green Tea. Latte.']);
   alike(named('York', 'New York. A Guide'), ['Read New York. A Guide.', 'Read New York. A map.', 'York. A Guide.']);
+  alike(named('Budget', 'Budget 1,200'), ['Budget 1,200.', 'Budget 1,200 and more.', 'Budget 1,2 and 3.', 'Budget 1,20.', 'Budget 1,2.']);
+  alike(named('Budget', 'Budget 1,200,000 for May'), ['Budget 1,200,000 for May.', 'Budget 1,200,000.', 'Budget 1,200.']);
   alike(named('May'), ['May *I* ask?', 'May **we** use it?', '**May** I?', '*May* was warm.', 'May *is* warm.']);
   const numbers = [1, 2, 5, 20, 21, 200].map(n => ({ surface: 's', key: `${n} `, n, name: '' }));
   alike(numbers, ['Number 1.5.', 'Number 1,200.', 'Number 1,5.', 'Number 1. Then 5.', 'Number 1, then 5.', '#1.5 is no thing, #2 is.', '#1.', 'Numbers 1, 2 and 5.', 'Numbers 1,2.', 'Numbers 1,200 and 2.', 'Numbers 1,200,000 and 2.', 'Numbers 1,200, and 2.', '#1,200,000.', 'Number 1,200,000.', 'Numbers 1,200,2.', 'Number twenty\none.', 'Number twenty-one.', 'Number twenty.']);
@@ -172,6 +174,7 @@ test('what the finished text is about', () => {
   const at = (text, names) => keys(text, named(...names));
   expect(at('Ship Release 1.5.', ['Release', 'Release 1.5'])).toBe('b');
   expect(at('Go to St. Louis.', ['St.', 'St. Louis'])).toBe('b');
+  expect(at('Budget 1,200.', ['Budget', 'Budget 1,200'])).toBe('b');
   expect(['May *I* ask?', 'May **we** use it?', '**May** I?', 'May *was* warm.'].map(text => at(text, ['May']))).toEqual(['', '', '', 'a']);
   const things = [1, 2].map(n => ({ surface: 's', key: `${n}`, n, name: '' }));
   expect([keys('Numbers 1,200,000 and 2.', things), keys('Numbers 1,200, and 2.', things)]).toEqual(['', '']);

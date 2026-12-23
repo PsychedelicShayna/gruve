@@ -1,6 +1,6 @@
 //! What changed on the canvas behind the assistant's back, in words.
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::stage::{Stage, Surface, Thing, same};
 
@@ -38,10 +38,14 @@ fn changes(old: &Surface, new: &Surface) -> Vec<String> {
             changes.push(format!("The person removed #{} `{}` from `{on}`.", thing.n, thing.id));
         }
     }
+    let shifted = new.module().shifted(old, new);
     for thing in &new.things {
         match old.thing(&thing.id) {
             Some(before) if before == thing => {}
             Some(before) if *before == Thing { pos: before.pos, ..thing.clone() } => {
+                if shifted.contains(&thing.id.as_str()) {
+                    continue;
+                }
                 let [x, y] = thing.pos.unwrap_or_default();
                 changes.push(format!("The person moved #{} `{}` on `{on}` to [{x:.0},{y:.0}].", thing.n, thing.id));
             }
@@ -107,17 +111,29 @@ fn carry(target: &mut Map<String, Value>, before: &Map<String, Value>, after: &M
         (before, after) => before.is_some() || after.is_some(),
     };
     for key in before.keys().chain(after.keys()).filter(differs) {
-        match after.get(key) {
-            Some(value) => drop(target.insert(key.clone(), value.clone())),
-            None => drop(target.shift_remove(key)),
+        match (target.get_mut(key), before.get(key), after.get(key)) {
+            // Of the values of a chart, the assistant may have changed one and the person another.
+            (Some(Value::Object(known)), Some(Value::Object(before)), Some(Value::Object(after)))
+                if !same(&json!(known), &json!(before)) =>
+            {
+                carry(known, before, after);
+                let order = |of: &Map<String, Value>, other: &Map<String, Value>| {
+                    of.keys().filter(|key| other.contains_key(*key)).cloned().collect::<Vec<_>>()
+                };
+                if order(before, after) != order(after, before) {
+                    let mut old = std::mem::take(known);
+                    known.extend(after.keys().filter_map(|key| old.shift_remove_entry(key)));
+                    known.append(&mut old);
+                }
+            }
+            (_, _, Some(value)) => drop(target.insert(key.clone(), value.clone())),
+            (_, _, None) => drop(target.shift_remove(key)),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
-
     use super::*;
     use crate::stage::tests::stage;
 
@@ -166,6 +182,26 @@ mod tests {
         assert!(since(Some(&learned), &turned).is_empty());
         // Undoing it brings the old order back, and that is news again.
         assert!(since(Some(&learned), &known)[0].contains(r#"values:{"Jan":1,"Feb":2}"#));
+    }
+
+    #[test]
+    fn a_value_the_person_changed_is_news_when_the_assistant_changes_another() {
+        let set = |stage: &Stage, values: Value| after(stage, json!({"op": "set", "id": "sold", "values": values}));
+        let known = stage(json!([
+            {"op": "open", "surface": "s", "module": "chart"},
+            {"kind": "series", "id": "sold", "values": {"Jan": 80, "Feb": 7, "March": 4}},
+        ]));
+        let corrected = set(&known, json!({"Jan": 12}));
+        let painted = set(&corrected, json!({"March": 50, "April": 9, "Feb": null}));
+        let learned = learn(&known, &corrected, &painted);
+        assert!(since(Some(&learned), &painted)[0].contains(r#"values:{"Jan":12,"March":50,"April":9}"#));
+        // Nothing else is: without the correction, there is no news.
+        assert!(since(Some(&learned), &set(&painted, json!({"Jan": 80}))).is_empty());
+        // An order that the assistant chose is known, also beside a correction.
+        let turned =
+            after(&corrected, json!({"kind": "series", "id": "sold", "values": {"March": 4, "Feb": 7, "Jan": 12}}));
+        let learned = learn(&known, &corrected, &turned);
+        assert!(since(Some(&learned), &set(&turned, json!({"Jan": 80}))).is_empty());
     }
 
     #[test]

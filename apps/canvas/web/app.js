@@ -170,6 +170,8 @@ function divide() {
 const viewAt = (x, y) => shown.map(id => views.get(id)).find(({ frame: [fx, fy, w, h] }) => x >= fx && y >= fy && x < fx + w && y < fy + h);
 let held = null;
 
+// A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
+canvas.addEventListener('mousedown', event => event.preventDefault());
 canvas.addEventListener('pointerdown', event => {
   const view = viewAt(event.clientX, event.clientY);
   // The right button opens a menu, which can swallow its release.
