@@ -92,9 +92,10 @@ impl Module for Kanban {
         }
     }
 
-    /// A task that was just moved beside another one is not in its old column any more, and must not go with it.
-    /// A task that was moved in the same batch must not go with the column it has left.
+    /// A task that was moved in the same batch must not go with the column it has left. A mistake about its new column has
+    /// to be found now, because the task may be gone when everything is checked in the end.
     fn removing(&self, surface: &mut Surface, ids: &[String]) -> Result<(), String> {
+        check_columns(surface)?;
         let leaves =
             |t: &&Thing| t.kind == "task" && t.props.contains_key("at") && ids.iter().any(|id| id == t.text("column"));
         let leaving: Vec<&Thing> = surface.things.iter().filter(leaves).collect();
@@ -119,15 +120,7 @@ impl Module for Kanban {
     }
 
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
-        for task in surface.things.iter().filter(|t| t.kind == "task") {
-            if surface.thing(task.text("column")).is_some_and(|c| c.kind != "column") {
-                return Err(format!(
-                    "`column` of task `{}` must name a column, not `{}`",
-                    task.id,
-                    task.text("column")
-                ));
-            }
-        }
+        check_columns(surface)?;
         check_places(surface)?;
         follow_neighbours(surface);
         arrange(surface);
@@ -197,6 +190,17 @@ fn follow_neighbours(surface: &mut Surface) {
             task.props.insert("column".into(), json!(column));
         }
     }
+}
+
+/// Whether every task is in a column, as far as that is known.
+fn check_columns(surface: &Surface) -> Result<(), String> {
+    for task in surface.things.iter().filter(|t| t.kind == "task") {
+        let column = task.text("column");
+        if surface.thing(column).is_some_and(|c| c.kind != "column") {
+            return Err(format!("`column` of task `{}` must name a column, not `{column}`", task.id));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses places that cannot all be true.
@@ -562,6 +566,23 @@ mod tests {
         }
         assert!(plan().apply(&[json!({"op": "set", "id": "todo", "limit": 2})]).is_ok());
         assert!(plan().apply(&[json!({"op": "tidy"})]).unwrap_err().contains("nothing to arrange"));
+    }
+
+    #[test]
+    fn a_wrong_column_is_noticed_before_anything_is_removed() {
+        let stage = stage(json!([
+            {"op": "open", "surface": "s", "module": "kanban"},
+            {"kind": "column", "id": "2", "title": "To do"},
+            {"kind": "column", "id": "1", "title": "Done"},
+            {"kind": "task", "id": "a", "column": "2", "title": "a"},
+            {"kind": "task", "id": "b", "column": "2", "title": "b"},
+            {"kind": "task", "id": "d", "column": "1", "title": "d"},
+        ]));
+        let wrong = json!({"op": "set", "id": "a", "column": "#4", "at": "above #5"});
+        for gone in ["#1", "b"] {
+            let error = stage.apply(&[wrong.clone(), json!({"op": "remove", "id": gone})]).unwrap_err();
+            assert!(error.contains("`column` of task `a` must name a column, not `b`"), "{error}");
+        }
     }
 
     #[test]
