@@ -4,7 +4,12 @@
 
 use gruve_events::Command;
 
-const WAKE_PHRASES: &[&[&str]] = &[&["computer"], &["number", "one"]];
+const WAKE_PHRASES: &[&[&str]] = &[
+    &["computer"],
+    &["number", "one"],
+    &["number", "1"],
+    &["no", "1"],
+];
 
 const LEAD_IN_WORDS: &[&str] = &[
     "hey", "ok", "okay", "alright", "right", "yes", "yeah", "yep", "so", "well", "um", "uh", "and",
@@ -51,28 +56,37 @@ pub(crate) enum Meaning<'a> {
 struct Word {
     /// Lower case, without punctuation.
     plain: String,
-    /// Where it ends in the original text.
+    /// Where the next word begins in the original text.
     end: usize,
 }
 
-fn make_plain(token: &str) -> String {
-    token
-        .to_lowercase()
-        .replace('’', "'")
-        .chars()
-        .filter(|character| character.is_alphanumeric() || *character == '\'')
-        .collect()
-}
-
+/// Everything that is no letter, digit or apostrophe separates words, with or without a space.
 fn split_into_words(text: &str) -> Vec<Word> {
-    let mut words = Vec::new();
-    let mut end = 0;
+    let mut words: Vec<Word> = Vec::new();
+    let mut is_inside = false;
 
-    for token in text.split_inclusive(char::is_whitespace) {
-        end += token.len();
-        let plain = make_plain(token);
-        if !plain.is_empty() {
-            words.push(Word { plain, end });
+    for (place, character) in text.char_indices() {
+        let is_apostrophe = matches!(character, '\'' | '’');
+        if !character.is_alphanumeric() && !is_apostrophe {
+            is_inside = false;
+            continue;
+        }
+
+        if !is_inside {
+            is_inside = true;
+            if let Some(before) = words.last_mut() {
+                before.end = place;
+            }
+            words.push(Word {
+                plain: String::new(),
+                end: text.len(),
+            });
+        }
+        if let Some(word) = words.last_mut() {
+            match is_apostrophe {
+                true => word.plain.push('\''),
+                false => word.plain.extend(character.to_lowercase()),
+            }
         }
     }
 
