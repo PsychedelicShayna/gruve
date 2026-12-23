@@ -273,6 +273,8 @@ def main(provider, *, models=None) -> int:
             close = getattr(provider, "close", None)
             if close is not None:
                 cleanup.callback(close)
+            if models is not None and segments and not provider.PREPARES:
+                raise RuntimeError(f"{args.model} reports no segments")
             return serve(args, provider)
     except KeyboardInterrupt:
         return 130

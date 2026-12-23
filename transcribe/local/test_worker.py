@@ -186,6 +186,12 @@ class LocalTests(unittest.TestCase):
         with patch.object(sys, "argv", argv), patch.object(local.batch, "serve", return_value=0) as serve:
             self.assertEqual(local.batch.main(local.LocalProvider, models=["whisper-base"]), 0)
             self.assertTrue(serve.call_args.args[1].each)
+            serve.reset_mock()
+            argv[4] = local.NEMOTRON
+            with patch.object(local.batch, "emit") as emit:
+                self.assertEqual(local.batch.main(local.LocalProvider, models=[local.NEMOTRON]), 1)
+            emit.assert_called_once_with("error", error=f"{local.NEMOTRON} reports no segments")
+            serve.assert_not_called()
             with patch("sys.stderr"), self.assertRaises(SystemExit):
                 local.batch.main(lambda model, language: self.fail("must not start"), models=["whisper-base"])
 
