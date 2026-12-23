@@ -207,7 +207,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     fn lost(&mut self, problem: &str) {
         self.neopi = None;
-        (self.open, self.stopped) = (0, 0);
+        (self.open, self.stopped, self.missed) = (0, 0, false);
         self.settle();
         self.feel(Mood::Away);
         self.hub.tell(json!({"type": "problem", "text": problem}));
@@ -370,7 +370,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     let stage = self.hub.stage();
                     stage.surface(id).map(|s| s.describe()).ok_or_else(|| format!("there is no surface `{id}`"))
                 }
-                None => Ok(self.hub.look()),
+                None => Ok(self.hub.look(!self.drafts.is_empty())),
             },
             _ => Err(format!("there is no tool `{tool}`")),
         }

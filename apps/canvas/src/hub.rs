@@ -192,13 +192,15 @@ impl Hub {
         self.picture().shown
     }
 
-    /// The canvas in words for the assistant, which from then on knows what is in view.
-    pub fn look(&self) -> String {
+    /// The canvas in words for the assistant, which from then on knows what is in view. If it has already `written` more,
+    /// that was before it could read this, and nobody can tell which surface it meant if the person turned meanwhile.
+    pub fn look(&self, written: bool) -> String {
         let state = &mut *self.state();
+        let turned = state.known.as_ref().is_some_and(|known| known.shown != state.stage.shown);
+        state.unsure = written && (state.unsure || turned);
         if let Some(known) = &mut state.known {
             known.shown.clone_from(&state.stage.shown);
         }
-        state.unsure = false;
         state.untold.retain(|id| !state.stage.shown.contains(id));
         state.stage.describe()
     }
@@ -226,7 +228,12 @@ impl Hub {
         let known_view = state.known.as_ref().map(|known| &known.shown);
         let meant = if drafted.is_some_and(|shown| shown == view) { known_view.map_or(view, |v| v) } else { view };
         let meant: Vec<String> = meant.iter().filter(|id| now.surface(id).is_some()).cloned().collect();
-        if !meant.is_empty() {
+        let gone = view.first().filter(|id| now.surface(id).is_none() && !meant.contains(id));
+        let gone = gone.filter(|_| drafted.is_none_or(|shown| shown != view));
+        if gone.is_some() {
+            // Then no other surface may take its place.
+            now.shown.clear();
+        } else if !meant.is_empty() {
             now.shown = meant;
         }
         let elsewhere = state.turned || known_view.is_some_and(|known| *known != now.shown);
@@ -241,7 +248,10 @@ impl Hub {
             news.extend(seen.map(|s| format!("As it is now: {}", s.describe())));
             state.untold.retain(hidden);
         }
-        if state.draft.is_some() {
+        if let Some(id) = gone {
+            news.push(format!("The person said this about surface `{id}`, which is gone."));
+        }
+        if state.draft.is_some() && !view.is_empty() {
             // Without this, nobody could tell whether the words are about the draft or about what was there before.
             news.push(format!("In view when the person said this: `{}`.", view.join("`, `")));
         }
@@ -262,8 +272,8 @@ impl Hub {
         let drafted = state.draft.take().is_some();
         if !rest.is_empty() {
             state.draft = Some((rest, Stage::default()));
-        } else if state.unsure && result.is_ok() {
-            // The draft that the person turned away from is done, and they have spoken since. Their words count now.
+        } else if result.is_ok() {
+            // The draft that the person turned away from is done. What the assistant shows from now on, it means to show.
             state.turned = false;
         }
         match result {
@@ -581,7 +591,7 @@ mod tests {
         assert!(has(&hub.stage(), "s") && !has(&hub.stage(), "t"));
         assert_eq!(hub.stage().shown, ["s"]);
         // Once it has looked, or has turned to a surface itself, it means that one.
-        hub.look();
+        hub.look(false);
         hub.paint(&[json!({"kind": "note", "id": "b", "text": "b"})], vec![]).unwrap();
         assert!(hub.stage().surface("s").unwrap().thing("b").is_some());
         hub.show(&["t".into()]).unwrap();
@@ -611,6 +621,51 @@ mod tests {
         // The assistant goes on where it was.
         hub.paint(&[note("c")], vec![]).unwrap();
         assert_eq!(hub.stage().surface("t").unwrap().things.len(), 2);
+    }
+
+    #[test]
+    fn a_board_shown_after_that_draft_comes_into_view() {
+        let hub = hub();
+        news(&hub, false);
+        let open = |surface: &str| json!({"op": "open", "surface": surface, "module": "board"});
+        hub.draft(Some(vec![open("t")]));
+        hub.show(&["s".into()]).unwrap();
+        hub.paint(&[open("t")], vec![]).unwrap();
+        assert_eq!(hub.view(), ["s"]);
+        hub.paint(&[json!({"op": "show", "surfaces": ["t"]})], vec![]).unwrap();
+        assert_eq!(hub.view(), ["t"]);
+    }
+
+    #[test]
+    fn a_look_does_not_redirect_what_was_already_written() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+        hub.edit(&[json!({"kind": "note", "id": "a", "text": "another"})]).unwrap();
+        news(&hub, false);
+        hub.show(&["s".into()]).unwrap();
+        let before = hub.stage();
+        hub.look(true);
+        let remove = [json!({"op": "remove", "id": "#1"})];
+        assert!(hub.paint(&remove, vec![]).unwrap_err().contains("name the `surface`"));
+        assert_eq!(hub.stage(), before);
+        // After another look it has read what is in view.
+        hub.look(false);
+        hub.paint(&remove, vec![]).unwrap();
+        assert!(hub.stage().surface("s").unwrap().things.is_empty());
+    }
+
+    #[test]
+    fn words_about_a_surface_that_is_gone_mean_no_other() {
+        let hub = hub();
+        let view = hub.view();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"}), json!({"kind": "note", "text": "b"})])
+            .unwrap();
+        hub.edit(&[json!({"op": "close", "surface": "s"})]).unwrap();
+        let news = hub.news(&view, false);
+        assert!(news.last().unwrap().contains("about surface `s`, which is gone"), "{news:?}");
+        assert!(hub.paint(&[json!({"op": "remove", "id": "#1"})], vec![]).is_err());
+        hub.paint(&[json!({"op": "remove", "surface": "t", "id": "#1"})], vec![]).unwrap();
+        assert_eq!(hub.view(), ["t"]);
     }
 
     #[test]
