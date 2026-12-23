@@ -13,7 +13,7 @@ The Grand Unified Voice Engine: dictation, speech and voice control for a Linux 
 | [`apps/portal`](apps/portal) | phone microphone and input | here; its Go daemon is being replaced by Rust |
 | `apps/eva-ears` | wake word and conversation listening | not here yet |
 | [`apps/whiteboard`](apps/whiteboard) | the original voice whiteboard | here, for reference only |
-| [`apps/canvas`](apps/canvas) | its replacement: a viewport for a voice assistant to paint on | here; the assistant is not connected yet |
+| [`apps/canvas`](apps/canvas) | its replacement: a viewport for a voice assistant to paint on | here |
 
 The two submodules are private and will be removed when their code is imported. They are also older than the status bar block: selecting an engine from the bar and the Phonon voice need the versions still to come.
 
