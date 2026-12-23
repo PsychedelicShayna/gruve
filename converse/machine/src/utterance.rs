@@ -335,18 +335,21 @@ impl Machine {
         }
     }
 
-    /// The assistant cannot be reached, so nothing that waits for it can go.
-    pub(crate) fn keep_waiting_orders(&mut self, problem: Problem) {
+    /// The assistant cannot be reached, so nothing that waits for it can go. An order that is
+    /// still being checked waits for it too, or it would start the assistant again by itself.
+    /// Returns whether there was any.
+    pub(crate) fn keep_waiting_orders(&mut self, problem: Problem) -> bool {
         let waiting: Vec<_> = self
             .utterances
             .open
             .iter()
-            .filter(|open| open.stage != Stage::Sent && open.is_ready)
+            .filter(|open| open.stage != Stage::Sent)
             .map(|open| open.utt)
             .collect();
-        for utt in waiting {
-            self.keep(utt, KeptWhy::NotSent(problem));
+        for utt in &waiting {
+            self.keep(*utt, KeptWhy::NotSent(problem));
         }
+        !waiting.is_empty()
     }
 
     fn send_again(&mut self, place: usize) {
