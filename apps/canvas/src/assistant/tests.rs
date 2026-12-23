@@ -1,5 +1,6 @@
 //! The whole conversation against an assistant that is played by the test, over the real protocol.
 
+use std::slice;
 use std::sync::Mutex;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf, duplex, split};
@@ -52,14 +53,21 @@ fn start() -> (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>) {
 
 fn start_with(voice: impl FnOnce(&Arc<Hub>) -> Option<Arc<Voice>>) -> (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>) {
     let hub = Arc::new(Hub::open(None).unwrap());
-    let (canvas, actor) = duplex(1 << 16);
-    let (read, write) = split(canvas);
-    let connection = Mutex::new(Some(NeoPi::over(BufReader::new(read), write)));
+    let (neopi, actor) = connection();
+    let connection = Mutex::new(Some(neopi));
     let viewport = hub.watch().1;
     let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
     let assistant = Assistant::with(hub.clone(), voice(&hub), connect);
+    (hub, assistant, actor, viewport)
+}
+
+/// The two ends of a connection.
+fn connection() -> (NeoPi, Actor) {
+    let (canvas, actor) = duplex(1 << 16);
+    let (read, write) = split(canvas);
+    let neopi = NeoPi::over(BufReader::new(read), write);
     let (read, output) = split(actor);
-    (hub, assistant, Actor { input: BufReader::new(read).lines(), output }, viewport)
+    (neopi, Actor { input: BufReader::new(read).lines(), output })
 }
 
 fn say(text: &str) -> Utterance {
@@ -439,13 +447,13 @@ fn instant_words_need_no_assistant() {
     let hub = Hub::open(None).unwrap();
     let mut viewport = hub.watch().1;
     let mut next = || serde_json::from_str::<Value>(&viewport.try_recv().unwrap()).unwrap();
-    assert!(at_once(&hub, "show the numbers"));
+    assert!(at_once(&hub, "show the numbers", &[]));
     assert_eq!(next()["type"], "heard");
     assert_eq!(next()["what"], "numbers");
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
-    assert!(at_once(&hub, "Undo that."));
+    assert!(at_once(&hub, "Undo that.", &[]));
     assert!(hub.stage().surfaces.is_empty());
-    assert!(!at_once(&hub, "stop") && !at_once(&hub, "hello"));
+    assert!(!at_once(&hub, "stop", &[]) && !at_once(&hub, "hello", &[]));
 }
 
 #[tokio::test]
@@ -588,4 +596,431 @@ fn every_edit_gets_the_surface_it_is_for() {
     let rest = [json!("other"), json!("new"), json!("new"), Value::Null, json!("new"), Value::Null];
     assert_eq!(surfaces(Some("old")), [&[json!("old")], &rest[..]].concat());
     assert_eq!(surfaces(None), [&[json!("refused")], &rest[..]].concat());
+}
+
+/// A live conversation between a viewport and an actor, with the first answer already given.
+async fn call_up(assistant: &Assistant, actor: &mut Actor) -> (Page, mpsc::Receiver<Arc<str>>) {
+    let (page, mut own) = Page::new();
+    ring(assistant, &page, &mut own, 7).await;
+    assistant.call("the offer".into(), vec![], Caller { page: page.clone(), call: 7 });
+    let command = actor.receive().await;
+    assert_eq!((&command["type"], &command["sdpOffer"]), (&json!("live_connect"), &json!("the offer")));
+    actor.send(json!({"type": "response", "id": command["id"], "success": true, "data": {"voice": "sol", "sdpAnswer": "the answer"}})).await;
+    assert_eq!(told(&mut own).await, json!({"type": "live", "is": "answer", "call": 7, "sdp": "the answer"}));
+    (page, own)
+}
+
+/// A viewport asks for a call and may open its microphone.
+async fn ring(assistant: &Assistant, page: &Page, own: &mut mpsc::Receiver<Arc<str>>, call: u64) {
+    assistant.ring(Caller { page: page.clone(), call });
+    assert_eq!(told(own).await, json!({"type": "live", "is": "go", "call": call}));
+}
+
+async fn told(own: &mut mpsc::Receiver<Arc<str>>) -> Value {
+    let message = tokio::time::timeout(Duration::from_secs(5), own.recv()).await.expect("the caller was told nothing");
+    serde_json::from_str(&message.unwrap()).unwrap()
+}
+
+impl Actor {
+    async fn transcript(&mut self, role: &str, turn: usize, text: &str, last: bool) {
+        self.send(json!({"type": "live_transcript", "role": role, "turn": turn, "text": text, "final": last})).await;
+    }
+
+    /// The live voice hands over what the person said.
+    async fn delegate(&mut self, text: &str) {
+        let content = format!("<realtime_delegation>\n  <input>{text}</input>\n</realtime_delegation>");
+        let message = json!({"role": "custom", "customType": "live-delegation", "content": content});
+        self.send(json!({"type": "message_start", "message": message})).await;
+    }
+
+    async fn end(&mut self) {
+        self.send(json!({"type": "agent_end", "messages": [], "isTerminal": true, "yielded": true})).await;
+    }
+
+    async fn call_tool(&mut self, tool: &str, arguments: Value) -> (String, bool) {
+        self.send(json!({"type": "host_tool_call", "id": "c", "toolName": tool, "arguments": arguments})).await;
+        let answer = self.receive().await;
+        assert_eq!(answer["type"], "host_tool_result");
+        (answer["result"]["content"][0]["text"].as_str().unwrap().into(), answer["isError"] == true)
+    }
+}
+
+#[tokio::test]
+async fn a_live_conversation_shows_what_both_say_and_paints() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    let _call = call_up(&assistant, &mut actor).await;
+    actor.transcript("user", 1, "Put hello", false).await;
+    let heard = see(&mut viewport, "heard").await;
+    assert_eq!((&heard["text"], &heard["live"]), (&json!("Put hello"), &json!("1-1")));
+    actor.transcript("user", 1, "Put hello on a board", true).await;
+    actor.delegate("Put hello on a board").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    // What the assistant writes is told by the live voice, so only that is shown.
+    actor.update(0, json!({"type": "text_end", "content": "Written, not said."})).await;
+    // It opens a surface, so nothing is missing on an empty canvas.
+    let (report, failed) = actor.call_tool(PAINT, serde_json::from_str(EDITS).unwrap()).await;
+    assert!(!failed, "{report}");
+    assert_eq!(hub.stage().surfaces[0].things.len(), 1);
+    actor.transcript("assistant", 2, "There it is.", true).await;
+    let said = see(&mut viewport, "say").await;
+    assert_eq!((&said["text"], &said["done"], &said["aloud"]), (&json!("There it is."), &json!(true), &json!(false)));
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn live_words_learn_what_they_are_about_before_they_change_it() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    let (caller, mut own) = call_up(&assistant, &mut actor).await;
+    let at_a = || vec![Pointed { surface: "s".into(), id: "a".into(), part: None }];
+    assistant.point(at_a(), caller.clone());
+    // Somebody else's pointing does not count.
+    assistant.point(vec![], Page::new().0);
+    let red = || json!({"surface": "s", "edits": [{"op": "set", "id": "a", "color": "rose"}]});
+    // The point has to arrive first, and a transcript is no proof of that. Its own answer is.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    actor.delegate("Make this red").await;
+    assert_eq!(told(&mut own).await["is"], "taken");
+    // What is going to be refused does not flash up.
+    actor.update(1, json!({"type": "toolcall_start", "block": {"id": "x", "name": PAINT}})).await;
+    actor.update(1, json!({"type": "toolcall_delta", "delta": red().to_string()})).await;
+    let (problem, failed) = actor.call_tool(PAINT, red()).await;
+    assert!(failed && problem.contains("The person points at #1 `a` on `s`."), "{problem}");
+    assert!(problem.contains("text:\"Hello\""), "{problem}");
+    assert!(hub.stage().surface("s").unwrap().thing("a").unwrap().props.get("color").is_none());
+    let (report, failed) = actor.call_tool(PAINT, red()).await;
+    assert!(!failed && !report.contains("[canvas]"), "{report}");
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+
+    // Nothing has changed since, so the next words can be carried out at once.
+    actor.delegate("And now blue").await;
+    let (report, failed) = actor.call_tool(PAINT, red()).await;
+    assert!(!failed, "{report}");
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+
+    // Looking tells it as well, and once is enough.
+    assistant.point(at_a(), caller);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    actor.delegate("What is this?").await;
+    let (seen, _) = actor.call_tool(LOOK, json!({})).await;
+    assert!(seen.contains("points at #1 `a`") && seen.contains("text:\"Hello\""), "{seen}");
+    assert!(!actor.call_tool(PAINT, red()).await.1);
+}
+
+#[tokio::test]
+async fn live_commands_are_carried_out_once() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    hub.edit(&[json!({"op": "put", "surface": "s", "kind": "note", "text": "one"})]).unwrap();
+    hub.edit(&[json!({"op": "put", "surface": "s", "kind": "note", "text": "two"})]).unwrap();
+    let (_caller, mut own) = call_up(&assistant, &mut actor).await;
+    actor.transcript("user", 1, "Undo", false).await;
+    actor.transcript("user", 1, "Undo.", true).await;
+    actor.delegate("Undo.").await;
+    // The assistant is not needed for that.
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    assert_eq!(hub.stage().surface("s").unwrap().things.len(), 1);
+    actor.end().await;
+
+    // While it works, a command does not end the work, except for "stop".
+    actor.delegate("Draw a house").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    actor.transcript("user", 2, "Show the numbers", true).await;
+    actor.delegate("Show the numbers").await;
+    assert_eq!(see(&mut viewport, "do").await["what"], "numbers");
+    actor.transcript("user", 3, "Stop!", true).await;
+    assert_eq!(told(&mut own).await["is"], "quiet");
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    assert!(actor.call_tool(PAINT, json!({"surface": "s", "edits": [{"kind": "note", "text": "late"}]})).await.1);
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn mute_ends_a_live_conversation() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    let (_page, mut own) = call_up(&assistant, &mut actor).await;
+    // It is unmuted already.
+    actor.transcript("user", 1, "Unmute.", true).await;
+    actor.transcript("user", 2, "Mute.", true).await;
+    assert_eq!(told(&mut own).await["is"], "over");
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    // The setting of the other voice stays as it is.
+    while let Ok(message) = viewport.try_recv() {
+        assert!(!message.contains(r#""type":"do""#), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_outlives_the_live_conversation_is_said_once_and_whole() {
+    let ear = Arc::new(Ear::default());
+    let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
+    let (_hub, assistant, mut actor, mut viewport) = start_with(|hub| {
+        let voice = Voice::start(hub.clone(), ["sh", "-c", silent].map(String::from).into());
+        voice.stand_by(&ear);
+        Some(Arc::new(voice))
+    });
+    actor.greet().await;
+    let (page, _own) = call_up(&assistant, &mut actor).await;
+    actor.delegate("Draw a house").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    actor.update(0, json!({"type": "text_delta", "delta": "The house is red. The do"})).await;
+    // By the answer to this it has read the words above.
+    actor.call_tool(LOOK, json!({})).await;
+    assistant.hang_up(page, None);
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    actor.update(0, json!({"type": "text_delta", "delta": "or is blue."})).await;
+    actor.update(0, json!({"type": "text_end", "content": "The house is red. The door is blue."})).await;
+    actor.end().await;
+    let mut shown = vec![];
+    loop {
+        let message: Value = serde_json::from_str(&viewport.recv().await.unwrap()).unwrap();
+        match message["type"].as_str() {
+            Some("say") => shown.push(message["text"].as_str().unwrap().to_owned()),
+            Some("mood") if message["mood"] == "idle" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(shown, ["The house is red. The door is blue."; 2]);
+    let mut said = vec![];
+    while said.len() < 2 {
+        if let Sound::Begins(sentence) = tokio::time::timeout(Duration::from_secs(5), ear.next()).await.unwrap() {
+            said.push(sentence.text);
+        }
+    }
+    assert_eq!(said, ["The house is red.", "The door is blue."]);
+    let more = tokio::time::timeout(Duration::from_millis(200), async {
+        while !matches!(ear.next().await, Sound::Begins(_)) {}
+    });
+    assert!(more.await.is_err(), "something was said twice");
+}
+
+#[tokio::test]
+async fn only_one_viewport_talks_live_at_a_time() {
+    let (_hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    let (first, mut own) = call_up(&assistant, &mut actor).await;
+    let (second, mut other) = Page::new();
+    // It hears that before it opens a microphone, and nothing it offers anyway counts.
+    assistant.ring(Caller { page: second.clone(), call: 8 });
+    assert_eq!(told(&mut other).await["problem"], "You are already talking in another window.");
+    assistant.call("another offer".into(), vec![], Caller { page: second.clone(), call: 8 });
+    assert_eq!(told(&mut other).await["is"], "over");
+    // Hanging up is for who called.
+    assistant.hang_up(second.clone(), Some(8));
+    assistant.hang_up(first.clone(), Some(7));
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    // The next call waits until the last one is over. Until the window hangs up, no other can begin.
+    ring(&assistant, &second, &mut other, 8).await;
+    assistant.ring(Caller { page: first.clone(), call: 8 });
+    assert_eq!(told(&mut own).await["is"], "over");
+    assistant.call("another offer".into(), vec![], Caller { page: second.clone(), call: 8 });
+    actor.transcript("assistant", 9, "a late word", true).await;
+    actor.send(json!({"type": "live_end"})).await;
+    actor.send(json!({"type": "response", "id": "hang-up", "success": true})).await;
+    let command = actor.receive().await;
+    assert_eq!(command["sdpOffer"], "another offer");
+    // An assistant without a live voice says so, and the way is free again.
+    actor.send(json!({"type": "response", "id": command["id"], "success": false, "error": "Unknown command"})).await;
+    let over = told(&mut other).await;
+    assert_eq!(
+        (&over["is"], &over["problem"]),
+        (&json!("over"), &json!("The live voice could not be reached: Unknown command"))
+    );
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    actor.send(json!({"type": "response", "id": "hang-up", "success": false, "error": "Unknown command"})).await;
+    // Until that window has closed its microphone, no other opens one. What it says about an older call changes nothing.
+    assistant.hang_up(second.clone(), Some(7));
+    assistant.ring(Caller { page: first.clone(), call: 8 });
+    assert_eq!(told(&mut own).await["is"], "over");
+    assistant.hang_up(second.clone(), Some(8));
+    ring(&assistant, &first, &mut own, 8).await;
+    assistant.call("a third".into(), vec![], Caller { page: first, call: 8 });
+    assert_eq!(actor.receive().await["sdpOffer"], "a third");
+    // When the assistant goes, the conversation goes with it.
+    drop(actor);
+    assert_eq!(told(&mut own).await, json!({"type": "live", "is": "over", "call": 8, "problem": null}));
+}
+
+#[tokio::test]
+async fn what_live_words_are_about_is_kept_until_it_is_told() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    // It was pointed at before the conversation began, and goes along with the call.
+    let (page, mut own) = Page::new();
+    ring(&assistant, &page, &mut own, 1).await;
+    let at_a = vec![Pointed { surface: "s".into(), id: "a".into(), part: None }];
+    assistant.call("the offer".into(), at_a.clone(), Caller { page: page.clone(), call: 1 });
+    actor.receive().await;
+    actor.delegate("Make this red").await;
+    // More words, about nothing in particular, do not make the assistant forget it.
+    actor.delegate("Actually blue").await;
+    // Neither does a look at something that is not there.
+    let (problem, failed) = actor.call_tool(LOOK, json!({"surface": "wrong"})).await;
+    assert!(failed && problem == "there is no surface `wrong`", "{problem}");
+    let blue = || json!({"surface": "s", "edits": [{"op": "set", "id": "a", "color": "sky"}]});
+    let (problem, failed) = actor.call_tool(PAINT, blue()).await;
+    assert!(failed && problem.contains("The person points at #1 `a` on `s`."), "{problem}");
+    assert!(!actor.call_tool(PAINT, blue()).await.1);
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn a_viewport_that_calls_again_can_tell_its_calls_apart() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    let (page, mut own) = call_up(&assistant, &mut actor).await;
+    actor.transcript("user", 1, "Hello", false).await;
+    assert_eq!(see(&mut viewport, "heard").await["live"], "1-1");
+    actor.send(json!({"type": "live_end", "error": "gone"})).await;
+    assert_eq!(told(&mut own).await["call"], 7);
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    ring(&assistant, &page, &mut own, 9).await;
+    assistant.call("again".into(), vec![], Caller { page: page.clone(), call: 9 });
+    // This call still waits, and already remembers what is pointed at.
+    assistant.point(vec![Pointed { surface: "s".into(), id: "a".into(), part: None }], page);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    actor.send(json!({"type": "response", "id": "hang-up", "success": true})).await;
+    let command = actor.receive().await;
+    actor.send(json!({"type": "response", "id": command["id"], "success": true, "data": {"sdpAnswer": "new"}})).await;
+    let answer = told(&mut own).await;
+    assert_eq!((&answer["is"], &answer["call"]), (&json!("answer"), &json!(9)));
+    // Every conversation counts its turns from the start, and still these are other words.
+    actor.transcript("user", 1, "Hello again", false).await;
+    assert_eq!(see(&mut viewport, "heard").await["live"], "2-1");
+    actor.delegate("What is this?").await;
+    assert_eq!(told(&mut own).await["is"], "taken");
+}
+
+#[tokio::test]
+async fn a_spoken_command_never_reaches_the_next_call() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    let (page, mut own) = call_up(&assistant, &mut actor).await;
+    // They are talking, so this opens nothing.
+    actor.transcript("user", 1, "Talk to me", true).await;
+    actor.transcript("user", 2, "Hang up", true).await;
+    // It says which call is over, so that a new one is not meant.
+    assert_eq!(told(&mut own).await, json!({"type": "live", "is": "over", "call": 7, "problem": null}));
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    ring(&assistant, &page, &mut own, 8).await;
+    // No window was told to do anything by itself.
+    while let Ok(message) = viewport.try_recv() {
+        assert!(!message.contains("\"do\""), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn typed_words_are_answered_in_writing_once_the_live_ones_are() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    let (_page, _own) = call_up(&assistant, &mut actor).await;
+    actor.delegate("Draw a house").await;
+    actor.update(0, json!({"type": "text_end", "content": "Here is a house."})).await;
+    assistant.say(say("And what is the time?"));
+    let prompt = actor.receive().await;
+    // The live words are answered, and only then the assistant begins with the others.
+    actor.send(json!({"type": "agent_end", "messages": [], "isTerminal": false, "yielded": true})).await;
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    actor.update(1, json!({"type": "text_end", "content": "It is noon."})).await;
+    // What answers the live words is told by the live voice and not shown twice.
+    assert_eq!(see(&mut viewport, "say").await["text"], "It is noon.");
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn typed_words_right_after_a_live_answer_are_answered_in_writing() {
+    for finished in [true, false] {
+        let (_hub, assistant, mut actor, mut viewport) = start();
+        actor.greet().await;
+        let (_page, _own) = call_up(&assistant, &mut actor).await;
+        actor.delegate("Draw a house").await;
+        assistant.say(say("And what is the time?"));
+        let prompt = actor.receive().await;
+        actor.update(0, json!({"type": "text_end", "content": "Here is a house."})).await;
+        // It goes on without saying that it has answered the live words, or takes the others along before it has.
+        let reason = if finished { "stop" } else { "toolUse" };
+        actor.send(json!({"type": "turn_end", "message": {"role": "assistant", "stopReason": reason}})).await;
+        actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+        actor.update(1, json!({"type": "text_end", "content": "It is noon."})).await;
+        if finished {
+            assert_eq!(see(&mut viewport, "say").await["text"], "It is noon.");
+        }
+        actor.end().await;
+        actor.finish(&prompt).await;
+        loop {
+            let message: Value = serde_json::from_str(&viewport.recv().await.unwrap()).unwrap();
+            assert_ne!(message["type"], "say", "the live voice tells it");
+            if message["mood"] == "idle" {
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_viewport_that_missed_something_starts_afresh() {
+    let (page, mut own) = Page::new();
+    (0..100).for_each(|_| page.tell(&json!({})));
+    assert!(tokio::time::timeout(Duration::from_millis(20), page.behind()).await.is_err());
+    page.tell(&json!({"type": "live", "is": "over"}));
+    tokio::time::timeout(Duration::from_secs(5), page.behind()).await.expect("nobody noticed");
+    assert!(own.recv().await.is_some());
+}
+
+#[tokio::test]
+async fn calls_are_told_apart_across_two_assistants() {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let (connections, mut actors): (Vec<_>, Vec<_>) = [connection(), connection()].into_iter().unzip();
+    let connections = Mutex::new(connections);
+    let connect = move || connections.lock().unwrap().pop().ok_or_else(|| anyhow::anyhow!("it is gone"));
+    let assistant = Assistant::with(hub.clone(), None, connect);
+    let mut viewport = hub.watch().1;
+    for nth in 1..=2 {
+        let mut actor = actors.pop().unwrap();
+        actor.greet().await;
+        if nth == 2 {
+            assert_eq!(actor.receive().await["type"], "prompt");
+            assert_eq!(see(&mut viewport, "heard").await["text"], "Are you there?");
+        }
+        let (page, _own) = call_up(&assistant, &mut actor).await;
+        actor.transcript("user", 1, "Hello", false).await;
+        assert_eq!(see(&mut viewport, "heard").await["live"], format!("{nth}-1"));
+        drop(actor);
+        assistant.hang_up(page, None);
+        if nth == 1 {
+            // Words wake the next one.
+            while see(&mut viewport, "mood").await["mood"] != "away" {}
+            assistant.say(say("Are you there?"));
+        }
+    }
+}
+
+#[test]
+fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
+    let hub = Hub::open(None).unwrap();
+    let mut viewports = hub.watch().1;
+    let (page, mut own) = Page::new();
+    let mut broadcast = || serde_json::from_str::<Value>(&viewports.try_recv().unwrap()).unwrap();
+    for (words, what) in [("Talk to me.", "call"), ("Hang up.", "hang-up")] {
+        assert!(at_once(&hub, words, slice::from_ref(&page)));
+        assert_eq!(broadcast()["type"], "heard");
+        // Always on this way and never on the other, or the one said last could arrive first.
+        assert_eq!(serde_json::from_str::<Value>(&own.try_recv().unwrap()).unwrap()["what"], what);
+    }
+    assert!(at_once(&hub, "hang up", &[]));
+    assert_eq!(broadcast()["type"], "heard");
+    assert!(is_call("talk to me") && at_once(&hub, "talk to me", &[]));
+    assert_eq!((broadcast()["type"].take(), broadcast()["type"].take()), (json!("heard"), json!("problem")));
 }

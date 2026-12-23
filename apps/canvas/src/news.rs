@@ -67,6 +67,9 @@ fn changes(old: &Surface, new: &Surface, held: &[&str]) -> Vec<String> {
 /// different from what it knew.
 pub fn learn(known: &Stage, before: &Stage, after: &Stage) -> Stage {
     let mut learned = known.clone();
+    if before.shown != after.shown {
+        learned.shown.clone_from(&after.shown);
+    }
     learned.surfaces.retain(|s| after.surface(&s.id).is_some() || before.surface(&s.id).is_none());
     for surface in &after.surfaces {
         let previous = before.surface(&surface.id);

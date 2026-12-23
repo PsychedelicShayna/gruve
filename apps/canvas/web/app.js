@@ -5,6 +5,7 @@ import { Listener } from './mentions.js';
 import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
+import { live } from './live.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -32,11 +33,12 @@ function connect() {
     if (data instanceof ArrayBuffer) return voice.play(data);
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
+    if (message.type === 'live') return live.hear(message);
     if (message.type === 'stage') update(message);
     if (message.type === 'problem') notice(message.text, 7000);
     if (message.type === 'do') DO[message.what]?.();
     // The assistant has them now. Words that act by themselves leave them.
-    if (message.taken) views.forEach(view => view.pointed.clear());
+    if (message.taken) unpoint();
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid' && talk.takeBack(message.text)) {
       views.forEach(view => view.pointed.clear());
@@ -48,6 +50,7 @@ function connect() {
   };
   socket.onclose = () => {
     voice.lost();
+    live.lost();
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
@@ -61,7 +64,11 @@ const DO = {
   fit: () => { shown.forEach(id => views.get(id).fit()); wake(); },
   light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
   aloud: () => { voice.turn(true); notice('Voice on', 1500); },
-  silent: () => { voice.turn(false); notice('Voice off', 1500); },
+  // Whoever says "mute" to the live voice wants it to be quiet, and not to go on listening.
+  silent: () => { if (live.state !== 'off') return live.hangUp(); voice.turn(false); notice('Voice off', 1500); },
+  // A page that nobody looks at must not open the microphone.
+  call: () => { if (document.visibilityState === 'visible') live.call(); },
+  'hang-up': () => live.hangUp(),
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
 };
 
@@ -97,6 +104,7 @@ function update(message) {
   listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
   for (const view of views.values()) for (const key of view.pointed) if (!view.meaning(key)) view.pointed.delete(key);
+  live.point(pointed());
   $('welcome').classList.toggle('on', message.shown.every(s => !s.title && !s.scene.nodes.length));
   document.title = message.shown[0]?.title ? `${message.shown[0].title} · GRUVE Canvas` : 'GRUVE Canvas';
   arrange();
@@ -225,6 +233,17 @@ function point({ view, key }) {
   if (!key) views.forEach(v => v.pointed.clear());
   else if (!view.pointed.delete(key)) view.pointed.add(key);
   talk.linger();
+  live.point(pointed());
+  wake();
+}
+
+/** What the person points at, in the words of the server. */
+const pointed = () => [...views.values()].flatMap(view => [...view.pointed].map(key => ({ surface: view.id, ...view.meaning(key) })));
+
+/** The assistant has been told what this was. */
+function unpoint() {
+  views.forEach(view => view.pointed.clear());
+  live.point(pointed());
   wake();
 }
 
@@ -258,14 +277,32 @@ function edited() {
   wake();
 }
 
+live.start({
+  send,
+  problem: text => notice(text, 7000),
+  pointed,
+  taken: unpoint,
+  changed() {
+    const button = $('call'), { state } = live;
+    button.hidden = !live.there;
+    button.classList.toggle('calling', state === 'calling');
+    button.classList.toggle('on', state === 'on');
+    button.lastElementChild.textContent = { off: '', calling: 'Connecting', on: 'Listening' }[state];
+    button.setAttribute('aria-label', state === 'off' ? 'Talk' : 'Stop listening');
+    button.setAttribute('aria-pressed', String(state !== 'off'));
+    if (state === 'off') talk.ended();
+    talk.wake();
+  },
+});
+$('call').addEventListener('click', () => live.toggle());
+
 talk.start({
   changed: look,
   spoken: line => listener.hear(line),
   resized: arrange,
   say(text) {
-    const pointed = [...views.values()].flatMap(view => [...view.pointed].map(key => ({ surface: view.id, ...view.meaning(key) })));
     const same = returned?.view && returned.text === text;
-    if (!send({ type: 'say', text, ...(same ? { pointed: returned.pointed, view: returned.view } : { pointed, view: shown }) })) return false;
+    if (!send({ type: 'say', text, ...(same ? { pointed: returned.pointed, view: returned.view } : { pointed: pointed(), view: shown }) })) return false;
     returned = null;
     return true;
   },
@@ -278,6 +315,10 @@ talk.start({
 });
 
 addEventListener('keydown', event => {
+  if (event.ctrlKey && event.code === 'Space' && !event.repeat) {
+    event.preventDefault();
+    if (live.there) live.toggle();
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !talk.typing) {
     event.preventDefault();
     send({ type: event.shiftKey ? 'redo' : 'undo' });
