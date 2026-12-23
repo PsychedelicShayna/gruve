@@ -29,7 +29,7 @@ It checks every 5 ms while it waits, and again in the same uninterrupted moment 
 |---|---|---|
 | Another window lies on top | complete | the covered part is grey |
 | Part of it is off the screen | complete | that part is grey |
-| The window has a hole | the hole is empty | the hole is grey |
+| The window has a hole | the hole is grey | the hole is grey |
 
 `complete` is false if anything is grey. A menu is a window of its own, so an open menu is not in the picture. Some compositors step aside for fullscreen programs; then the right column applies.
 

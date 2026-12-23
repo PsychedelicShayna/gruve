@@ -98,10 +98,12 @@ fn a_part_off_the_screen_is_grey_without_a_compositor_only() {
     assert!(pixels.pixels().all(|pixel| pixel.0 == GREEN));
 }
 
-#[test]
-fn what_shows_through_a_hole_is_grey() {
+fn check_that_a_hole_is_grey(is_composited: bool) {
     let display = PrivateDisplay::start();
-    let _behind = display.open_window("Behind", 0xff0000);
+    let behind = display.open_window("Behind", 0xff0000);
+    if is_composited {
+        start_compositing(&behind);
+    }
     let window = display.open_window("Floating", 0x00c000);
     let hole = Rectangle {
         x: 20,
@@ -109,20 +111,16 @@ fn what_shows_through_a_hole_is_grey() {
         width: 40,
         height: 50,
     };
-    window
-        .connection
-        .shape_rectangles(
-            SO::SUBTRACT,
-            SK::BOUNDING,
-            ClipOrdering::UNSORTED,
-            window.id,
-            0,
-            0,
-            &[hole],
-        )
-        .unwrap()
-        .check()
-        .unwrap();
+    let cut = window.connection.shape_rectangles(
+        SO::SUBTRACT,
+        SK::BOUNDING,
+        ClipOrdering::UNSORTED,
+        window.id,
+        0,
+        0,
+        &[hole],
+    );
+    cut.unwrap().check().unwrap();
 
     let (picture, pixels) = take_picture(&display);
 
@@ -131,6 +129,16 @@ fn what_shows_through_a_hole_is_grey() {
         let is_hole = (20..60).contains(&x) && (30..80).contains(&y);
         assert_eq!(pixel.0, if is_hole { GREY } else { GREEN }, "at {x}, {y}");
     }
+}
+
+#[test]
+fn what_shows_through_a_hole_is_grey() {
+    check_that_a_hole_is_grey(false);
+}
+
+#[test]
+fn a_hole_is_grey_with_a_compositor_too() {
+    check_that_a_hole_is_grey(true);
 }
 
 #[test]

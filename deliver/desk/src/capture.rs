@@ -1,9 +1,9 @@
 //! Copies the pixels of one window, and nothing of any other.
 //!
-//! With a compositor each window is drawn on its own surface, so the copy is complete. Without
-//! one there is only the screen: whatever lies on top of the window, or shows through a hole in
-//! it, would be in the copy, and what is off the screen does not exist. All of that is painted
-//! grey instead.
+//! With a compositor each window is drawn on its own surface, so nothing can hide it. Without
+//! one there is only the screen: whatever lies on top of the window would be in the copy, and
+//! what is off the screen does not exist. A hole in the window can show something else in both
+//! cases. All of that is painted grey instead.
 
 use image::{Rgb, RgbImage};
 use x11rb::connection::Connection;
@@ -172,15 +172,16 @@ pub(crate) fn capture(
         .ok_or_else(|| DeskStop::Failed("the window is off the screen".to_owned()))?;
 
     let mut own = vec![copied];
+    for layer in [window].iter().chain(&frames) {
+        let shape = find_shape(connection, root, *layer)?;
+        own = own
+            .iter()
+            .flat_map(|part| shape.iter().filter_map(|other| intersect(*part, *other)))
+            .collect();
+    }
+
     let mut covers = Vec::new();
     if !is_composited {
-        for layer in [window].iter().chain(&frames) {
-            let shape = find_shape(connection, root, *layer)?;
-            own = own
-                .iter()
-                .flat_map(|part| shape.iter().filter_map(|other| intersect(*part, *other)))
-                .collect();
-        }
         covers = find_covers(connection, root, outermost)?;
         covers.retain(|cover| intersect(area, *cover).is_some());
     }
