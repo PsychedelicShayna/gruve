@@ -18,7 +18,7 @@ Some words act at once, without the assistant, when they are all you say: *stop*
 
 ## Design
 
-**Surfaces and things.** The canvas holds surfaces. A surface is painted by one module and holds *things*: a card, a link, later a bar or a task. Everything about addressing, checking, undo, storage and animation works on things and is shared by all modules.
+**Surfaces and things.** The canvas holds surfaces. A surface is painted by one module and holds *things*: a card, a link, a series of numbers. Everything about addressing, checking, undo, storage and animation works on things and is shared by all modules.
 
 **Every thing has a number.** The assistant names things by an id it chose. A person says the number on the screen: "move 3 below 7". The numbers stay with their things and are never reused, so pointing with a mouse is optional.
 
@@ -35,6 +35,14 @@ Some words act at once, without the assistant, when they are all you say: *stop*
 **You see it paint.** Tool calls arrive piece by piece, and each edit shows as soon as it has been written. Until the call is complete this is only a draft: it is not saved, cannot be undone, and disappears if the call turns out to be wrong or you say stop.
 
 **It knows what you did.** The canvas remembers what the assistant last knew. With your next words it passes on what is different since then: what you moved, removed or undid, and what you point at. Its own edits are not repeated to it.
+
+## Modules
+
+**`board`** is for ideas and how they relate: cards, notes, groups and links. It arranges them along their links, folds long chains into rows, and leads links around what is in the way.
+
+**`chart`** is for numbers: bars, lines, areas and donuts, with goals and remarks. "March was forty" changes one bar. Click a bar or a slice and say "this" to mean that one value.
+
+![Bars with a target line and a remark](docs/chart.png)
 
 ## In the viewport
 
