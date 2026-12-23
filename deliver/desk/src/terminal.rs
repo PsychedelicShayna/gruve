@@ -153,9 +153,13 @@ mod tests {
     fn a_helper_that_cannot_be_looked_into_may_be_a_terminal() {
         let own = Some(std::process::id());
         let mut ended = Command::new("true").spawn().unwrap();
-        while !means_ended(&read_status(ended.id())) {
-            std::thread::yield_now();
-        }
+        let wait_until = |is_so: &dyn Fn() -> bool| {
+            (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                is_so()
+            })
+        };
+        assert!(wait_until(&|| means_ended(&read_status(ended.id()))));
         assert!(!look_into(own).is_running);
 
         // Nobody may look into a program whose file cannot be read. Some systems have one file for
@@ -169,10 +173,8 @@ mod tests {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o111)).unwrap();
         let mut helper = Command::new(&program).arg("60").spawn().unwrap();
         // The system closes it off a moment after the start.
-        let is_closed_off = (0..200).any(|_| {
-            std::thread::sleep(Duration::from_millis(5));
-            fs::read_dir(format!("/proc/{}/fd", helper.id())).is_err()
-        });
+        let is_closed_off =
+            wait_until(&|| fs::read_dir(format!("/proc/{}/fd", helper.id())).is_err());
         let found = look_into(own);
         helper.kill().unwrap();
         helper.wait().unwrap();
