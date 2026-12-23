@@ -228,6 +228,64 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(self.transcribe(provider), "words")
         self.assertIsNot(provider.worker, worker)
 
+    def test_a_worker_that_dies_after_stop_is_replaced_once(self):
+        log = self.root / "log"
+        with wave.open(str(self.wav), "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", ""))
+        # The guess is still being decoded, or the model still loading, at stop.
+        for name, body in {
+            "decoding": "print(READY, flush=True); input(); input(); sys.exit(1)",
+            "loading": "input(); time.sleep(0.3); print(READY + '\\n' + ERROR, flush=True); sys.exit(1)",
+        }.items():
+            with self.subTest(name):
+                log.unlink(missing_ok=True)
+                self.install(f'''
+                    READY, ERROR = '{{"state":"ready"}}', '{{"state":"error"}}'
+                    log = open({str(log)!r}, "a+")
+                    log.seek(0)
+                    first = not log.read()
+                    print("start", file=log, flush=True)
+                    if first:
+                        {body}
+                    print(READY, flush=True)
+                    print(input(), file=log, flush=True)
+                    print('{{"state":"done","text":"words"}}', flush=True)
+                    sys.stdin.read()
+                ''')
+                provider = self.provider("whisper-base")
+                provider.each, provider.pauses = True, [1, 2]
+                provider.prepare(self.raw, [(0, 5)], [])
+                self.assertIsNone(provider.worker.poll())
+                self.assertEqual(self.transcribe(provider), "words")
+                starts = log.read_text().splitlines()
+                self.assertEqual(starts[:2], ["start", "start"])
+                self.assertEqual(local.json.loads(starts[2]), {
+                    "command": "transcribe", "path": str(self.wav), "pauses": [1, 2], "each": True})
+                self.assertEqual(provider.pauses, [])
+
+    def test_only_a_failed_head_start_is_tried_again_and_never_a_timeout(self):
+        log = self.root / "log"
+        with wave.open(str(self.wav), "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", ""))
+        for guess, body, starts in (
+                (True, "sys.exit(1)", 2), (False, "sys.exit(1)", 1), (True, "time.sleep(10)", 1)):
+            with self.subTest(guess=guess, body=body):
+                log.unlink(missing_ok=True)
+                self.install(f'''
+                    print("start", file=open({str(log)!r}, "a"), flush=True)
+                    print('{{"state":"ready"}}', flush=True)
+                    while json.loads(input())["command"] != "transcribe":
+                        pass
+                    {body}
+                ''')
+                provider = self.provider("whisper-base")
+                provider.wait_ready()
+                if guess:
+                    provider.prepare(self.raw, [(0, 5)], [])
+                with self.assertRaisesRegex(RuntimeError, "^whisper-base: transcribe failed$"):
+                    self.transcribe(provider, 0.3)
+                self.assertEqual(log.read_text().count("start"), starts)
+
     def test_a_worker_that_always_dies_is_reported_at_the_end(self):
         self.install("sys.exit(1)")
         provider = self.provider("whisper-base")
