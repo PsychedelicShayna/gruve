@@ -261,6 +261,10 @@ fn text_from_before_the_newest_speech_does_not_count() {
         from: 0,
         to: 1,
     };
+    let speech_started = Event::SpeechStart {
+        seg: SEG,
+        sample: 0,
+    };
     let whole = |seq, asked, text: &str| {
         let event = Event::TextWhole {
             utt: UTT,
@@ -276,19 +280,20 @@ fn text_from_before_the_newest_speech_does_not_count() {
     journal.append(&whole(3, 2, "water")).unwrap();
     assert_eq!(journal.order(UTT).unwrap().whole.as_deref(), Some("water"));
 
-    journal.append(&numbered(4, speech_ended())).unwrap();
+    journal.append(&numbered(4, speech_started)).unwrap();
     journal.append(&whole(5, 2, "water")).unwrap();
     assert_eq!(journal.order(UTT).unwrap().whole, None);
+    journal.append(&numbered(6, speech_ended())).unwrap();
 
-    journal.append(&whole(6, 4, "water the plants")).unwrap();
+    journal.append(&whole(7, 6, "water the plants")).unwrap();
     assert_eq!(
         journal.order(UTT).unwrap().whole.as_deref(),
         Some("water the plants")
     );
 
     let reopened = Event::UttReopened { utt: UTT };
-    journal.append(&numbered(7, reopened)).unwrap();
-    journal.append(&whole(8, 4, "water the plants")).unwrap();
+    journal.append(&numbered(8, reopened)).unwrap();
+    journal.append(&whole(9, 6, "water the plants")).unwrap();
     assert_eq!(journal.order(UTT).unwrap().whole, None);
 }
 

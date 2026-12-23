@@ -29,8 +29,10 @@ pub struct Order {
     pub rest: Option<Rest>,
     /// What was heard, by segment.
     pub segments: BTreeMap<SegId, String>,
-    /// The text of the whole recording, recognised in one pass.
+    /// The text of the whole recording, recognised in one pass. It can arrive too late to be
+    /// used; what was really sent is up to the conversation machine.
     pub whole: Option<String>,
+    /// The same for the cleaned text.
     pub cleaned: Option<String>,
     /// The words of an order that was typed instead of spoken.
     pub typed: Option<String>,
@@ -44,7 +46,7 @@ struct Folder {
     order: Order,
     heard: Option<File>,
     recording: Option<Recording>,
-    /// The newest event that added speech. Answers to earlier questions miss that speech.
+    /// The newest event about its speech. Answers to earlier questions miss that speech.
     last_speech: u64,
 }
 
@@ -253,8 +255,8 @@ impl Folders {
         }
         files::append_line(folder.heard.as_mut().expect("opened above"), envelope)?;
 
-        if let Event::SpeechEnd { .. } = envelope.event {
-            folder.last_speech = envelope.seq;
+        if let Event::SpeechStart { .. } | Event::SpeechEnd { .. } = envelope.event {
+            folder.last_speech = folder.last_speech.max(envelope.seq);
             folder.order.whole = None;
             folder.order.cleaned = None;
             folder.save()?;
