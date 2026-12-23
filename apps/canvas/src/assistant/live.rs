@@ -236,7 +236,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             }
             Live::Transcript { person: false, turn, text, done } => {
                 let line = format!("live-{nth}-{turn}");
-                self.hub.say(json!({"type": "say", "line": line, "text": text, "done": done, "aloud": false}));
+                self.hub.say(&line, &text, done, false, false);
             }
             Live::Free => unreachable!("dealt with above"),
         }

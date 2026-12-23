@@ -54,8 +54,8 @@ struct State {
     untold: Vec<String>,
     /// What the assistant is doing.
     mood: &'static str,
-    /// What it said last, as the viewports were told.
-    said: Option<Arc<str>>,
+    /// What it said last, as the viewports were told, and before that the texts that are still being heard.
+    said: Vec<(String, Arc<str>)>,
 }
 
 /// What drags one thing, from the moment a pointer takes it until it is released. It is over early if someone undoes the
@@ -211,15 +211,26 @@ impl Hub {
         (vec![state.message(), mood_message(state.mood)], self.viewports.subscribe())
     }
 
-    /// Sends what the assistant says, and keeps it for viewports that come while it is still being heard.
-    pub fn say(&self, message: Value) {
+    /// Sends what the assistant says, and keeps it for viewports that come while it is still being heard. A new text takes
+    /// the place of the ones before it, unless they are `still_heard`.
+    pub fn say(&self, line: &str, text: &str, done: bool, aloud: bool, still_heard: bool) {
+        let message = json!({"type": "say", "line": line, "text": text, "done": done, "aloud": aloud});
         let message: Arc<str> = message.to_string().into();
-        self.state().said = Some(message.clone());
+        let said = &mut self.state().said;
+        match said.iter_mut().find(|(other, _)| other == line) {
+            Some((_, old)) => *old = message.clone(),
+            None => {
+                if !still_heard {
+                    said.clear();
+                }
+                said.push((line.into(), message.clone()));
+            }
+        }
         let _ = self.viewports.send(message);
     }
 
-    pub fn said(&self) -> Option<Arc<str>> {
-        self.state().said.clone()
+    pub fn said(&self) -> Vec<Arc<str>> {
+        self.state().said.iter().map(|(_, message)| message.clone()).collect()
     }
 
     /// Sends something that is not part of the canvas to every viewport.

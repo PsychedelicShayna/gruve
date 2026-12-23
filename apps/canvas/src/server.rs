@@ -232,7 +232,9 @@ async fn talk(
             voice.stand_by(ear);
             next.push(json!({"type": "voice", "is": "there"}).to_string().into());
             // Otherwise the rest of what is being said would come without its words.
-            next.extend(app.hub.said().filter(|_| voice.busy()));
+            if voice.busy() {
+                next.extend(app.hub.said());
+            }
         }
         if app.assistant.is_some() {
             next.push(json!({"type": "live", "is": "there"}).to_string().into());

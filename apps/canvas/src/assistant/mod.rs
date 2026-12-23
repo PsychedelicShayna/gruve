@@ -425,8 +425,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let line = self.line.get_or_insert_with(|| Line { block, interrupted, ..Line::default() });
         line.text = text;
         let voice = self.voice.as_ref().filter(|_| !line.interrupted && !self.phone.busy());
-        self.hub
-            .say(json!({"type": "say", "line": line.block, "text": line.text, "done": done, "aloud": voice.is_some()}));
+        let heard = voice.is_some_and(|voice| voice.busy());
+        self.hub.say(&line.block, &line.text, done, voice.is_some(), heard);
         if let Some(voice) = voice {
             line.sentences.next(&line.block, &line.text, done).into_iter().for_each(|sentence| voice.say(sentence));
         }
@@ -440,7 +440,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.drafts.clear();
         if let Some(line) = self.line.take() {
             let aloud = self.voice.is_some() && !line.interrupted;
-            self.hub.say(json!({"type": "say", "line": line.block, "text": line.text, "done": true, "aloud": aloud}));
+            self.hub.say(&line.block, &line.text, true, aloud, aloud);
         }
         self.hub.draft(vec![]);
     }
