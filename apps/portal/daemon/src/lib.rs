@@ -39,3 +39,6 @@ fn read_text(reader: &mut impl Read, len: usize) -> Option<String> {
     let text = String::from_utf8(data).ok()?;
     (!text.contains('\0')).then_some(text)
 }
+
+#[cfg(target_os = "linux")]
+pub mod phones;

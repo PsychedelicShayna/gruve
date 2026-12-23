@@ -54,3 +54,38 @@ writes, and close on failure. A partial reply makes delivery uncertain.
 6. Make the Rust service opt-in only after the installed client can switch
    between servers without changing its saved settings. Preserve the Go
    binary and configuration for rollback through the transition.
+
+## Phone registry on Linux
+
+`phones::Registry::open` reads the private v1 JSON written by Go. The
+absolute, normalized path must name a regular file owned by the service
+account with mode 0600. Its immediate parent must belong to the same
+account and prohibit group and other writes. Use a trusted directory tree.
+The final directory and file may not be symlinks. The read limit is 256 KiB
+and the registry can contain up to 128 phones.
+
+This reader targets canonical files from the Go writer. Hand-edited files
+are not interchangeable. Rust rejects duplicate JSON keys, case variants
+of field names and unpaired surrogate escapes that Go may accept. Both
+reject positional arrays. Label checks follow Go 1.26's Unicode 15.0
+printable categories, with a limit of 64 characters.
+
+Only call `Registry::legacy()` if the host deliberately has no registry.
+A configured file that fails to open must prevent service startup. Share a
+registry across listeners and pass the listener's own shared token and scope
+to `authorize`. Authentication refreshes from disk. Keep each returned permit
+with its session, check `is_valid` before delivering effects and use
+`wait_revoked` to wake idle handlers. Scope authorization remains the
+handler's responsibility. Compare generations to isolate phones at the same
+IP, including phones sharing a network address with the legacy credential.
+
+Keep the guard from `Registry::watch` alive or drive `reload` from the host's
+event loop. The guard watches directory changes and rechecks every 250 ms
+even without inotify. Dropping the guard stops and joins that worker.
+A failed reload revokes every permit, including shared access. A name change
+keeps existing permits alive. Removal or a verifier change invalidates both
+scopes for that phone. Restoring a file cannot revive an invalidated permit.
+
+The `phone_probe` Cargo example is a development fixture. Use only temporary
+registries and synthetic credentials. It reads test commands from stdin and
+prints opaque handle numbers and public IDs. It has no listening socket.
