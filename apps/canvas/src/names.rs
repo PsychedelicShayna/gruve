@@ -81,7 +81,9 @@ impl Names {
     pub fn complete(&self, stage: &Stage, call: u64, edits: &[Value]) -> Vec<Value> {
         let mut edits = edits.to_vec();
         for ((_, i), id) in self.made.range((call, 0)..=(call, usize::MAX)) {
-            let Some(edit) = edits.get_mut(*i).filter(|edit| edit["id"].is_null()) else { continue };
+            let Some(edit) = edits.get_mut(*i).filter(|edit| edit.is_object() && edit["id"].is_null()) else {
+                continue;
+            };
             // Unless someone took it on purpose meanwhile.
             if stage.surface(edit["surface"].as_str().unwrap_or_default()).is_none_or(|s| s.thing(id).is_none()) {
                 edit["id"] = json!(id);

@@ -286,13 +286,14 @@ async fn a_finished_call_replaces_its_beginning_whatever_it_was_called() {
     actor.greet().await;
     assistant.say(say("hello"));
     actor.receive().await;
-    let note = |text: &str| json!({"kind": "note", "text": text});
+    let note = |text: &str| json!({"kind": "note", "text": text, "at": [10, 0.5]});
     // One that looks and does not say so yet, and two that paint, of which the end has not come through.
     actor.update(0, json!({"type": "toolcall_start", "block": {}})).await;
     for (block, text) in [(1, "first"), (2, "second")] {
         let start = json!({"id": format!("early-{block}"), "name": "canvas_paint"});
         actor.update(block, json!({"type": "toolcall_start", "block": start})).await;
-        let delta = format!(r#"{{"surface":"s","edits":[{},"#, note(text));
+        // JavaScript writes the same number in its own way later.
+        let delta = format!(r#"{{"surface":"s","edits":[{},"#, note(text)).replace("10", "10.0");
         actor.update(block, json!({"type": "toolcall_delta", "delta": delta})).await;
     }
     let texts = |stage: &Value| {
