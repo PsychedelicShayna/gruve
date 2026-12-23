@@ -44,4 +44,5 @@
     <include layout="@layout/screen_clipboard" />
 
     <include layout="@layout/screen_setup" />
+    <include layout="@layout/screen_pair" />
 </FrameLayout>
