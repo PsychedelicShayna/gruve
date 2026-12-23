@@ -325,6 +325,46 @@ fn orders_that_overtake_a_slow_player_end_as_the_last_one_says() {
     wait_for_state(&player, "Playing");
 }
 
+/// Players with every mix of habits that a working player may have.
+fn all_kinds() -> impl Iterator<Item = Manners> {
+    (0..24).map(|number| Manners {
+        is_literal: number & 1 != 0,
+        is_curt: number & 2 != 0,
+        delay: Duration::from_millis(if number & 4 != 0 { 150 } else { 0 }),
+        is_silent: number / 8 == 1,
+        tells_late: number / 8 == 2,
+        ..Manners::default()
+    })
+}
+
+#[test]
+fn every_kind_of_player_ends_as_the_last_order_says() {
+    // Fast enough that the slow ones have not carried out one order when the next one comes.
+    let gap = Duration::from_millis(60);
+    let check = |orders: &[&str], end: &str| {
+        let scene = Scene::new();
+        let start = |(number, manners)| scene.player(&format!("p{number}"), "Playing", manners);
+        let players: Vec<Player> = all_kinds().enumerate().map(start).collect();
+        for order in orders {
+            scene.media.tell(order);
+            thread::sleep(gap);
+        }
+        // The silent ones are asked only after a second, twice at most.
+        thread::sleep(2 * PATIENCE + A_WHILE);
+        for (player, manners) in players.iter().zip(all_kinds()) {
+            let calls = player.calls();
+            assert_eq!(player.state(), end, "{orders:?} {calls:?} {manners:?}");
+            let is_repeated = calls.windows(2).any(|two| two[0] == two[1]);
+            assert!(!is_repeated, "{orders:?} {calls:?} {manners:?}");
+        }
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| check(&["pause", "resume"], "Playing"));
+        scope.spawn(|| check(&["pause", "resume", "pause"], "Paused"));
+        scope.spawn(|| check(&["pause", "resume", "pause", "resume"], "Playing"));
+    });
+}
+
 #[test]
 fn a_player_that_does_not_tell_its_state_is_asked() {
     let scene = Scene::new();
