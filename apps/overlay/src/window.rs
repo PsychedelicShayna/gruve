@@ -13,7 +13,7 @@ use x11rb::{
     errors::ReplyError,
     protocol::{
         ErrorKind, Event,
-        randr::{ConnectionExt as _, MonitorInfo},
+        randr::{ConnectionExt as _, MonitorInfo, NotifyMask},
         shape::SK,
         xfixes::ConnectionExt as _,
         xproto::{
@@ -231,6 +231,12 @@ impl X11Window {
         connection
             .change_window_attributes(root, &options)?
             .check()?;
+        // A mode change alone can turn a full-screen cover into a smaller window.
+        let changes = NotifyMask::SCREEN_CHANGE
+            | NotifyMask::OUTPUT_CHANGE
+            | NotifyMask::CRTC_CHANGE
+            | NotifyMask::RESOURCE_CHANGE;
+        connection.randr_select_input(root, changes)?.check()?;
         let painter = Painter::new(font, size);
         connection.flush()?;
 
@@ -318,6 +324,7 @@ impl X11Window {
             Event::UnmapNotify(e) => e.window != self.window,
             Event::DestroyNotify(e) => e.window != self.window,
             Event::PropertyNotify(e) => e.atom == self.atoms._NET_CLIENT_LIST,
+            Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => true,
             _ => false,
         }
     }

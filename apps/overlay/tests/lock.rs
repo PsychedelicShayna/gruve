@@ -8,7 +8,7 @@ use std::{
 };
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{ConnectionExt, CreateWindowAux, MapState, WindowClass},
+    protocol::xproto::{ConnectionExt, CreateWindowAux, ImageFormat, MapState, WindowClass},
 };
 
 struct Process(Child);
@@ -149,4 +149,24 @@ fn lock_discards_the_picture_and_late_corrections() {
     send(begin);
     send(r#"{"type":"speech.start","seg":3,"sample":0}"#);
     eventually(|| visible(panel));
+    send(r#"{"type":"speech.end","seg":3,"from":0,"to":16000}"#);
+    send(r#"{"type":"text.segment","seg":3,"rev":1,"text":"Fresh","last":true,"witness":"clear"}"#);
+
+    // Compare settled pixels on this display, independent of the installed font.
+    let pixels = || {
+        x.get_image(ImageFormat::Z_PIXMAP, root, 0, 0, 800, 250, u32::MAX)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .data
+    };
+    sleep(Duration::from_millis(1500));
+    let fresh = pixels();
+    assert!(fresh.iter().any(|byte| *byte != 0));
+    send(private);
+    sleep(Duration::from_millis(500));
+    assert!(
+        pixels() == fresh,
+        "a late correction changed the fresh words"
+    );
 }
