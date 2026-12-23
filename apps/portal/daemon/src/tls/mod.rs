@@ -75,7 +75,7 @@ impl Endpoint {
         shared_audio: &Token,
         health: Option<&dyn Fn(HealthQuery) -> Map<String, Value>>,
     ) -> io::Result<()> {
-        self.control(socket, registry, shared_audio, health, None)
+        self.control(socket, registry, shared_audio, health, None, None)
     }
 
     /// Enable VPCT audio grants for this source. The same sessions table
@@ -88,7 +88,28 @@ impl Endpoint {
         health: Option<&dyn Fn(HealthQuery) -> Map<String, Value>>,
         sessions: &Sessions,
     ) -> io::Result<()> {
-        self.control(socket, registry, shared_audio, health, Some(sessions))
+        self.control(socket, registry, shared_audio, health, Some(sessions), None)
+    }
+
+    /// Enable VPCL on the audio control port. Supply the same per-desktop
+    /// service on every listener. VPCT audio grants remain optional.
+    pub fn serve_control_with_clipboard(
+        &self,
+        socket: TcpStream,
+        registry: &Registry,
+        shared_audio: &Token,
+        health: Option<&dyn Fn(HealthQuery) -> Map<String, Value>>,
+        sessions: Option<&Sessions>,
+        clipboard: &clipboard::Service,
+    ) -> io::Result<()> {
+        self.control(
+            socket,
+            registry,
+            shared_audio,
+            health,
+            sessions,
+            Some(clipboard),
+        )
     }
 
     fn control(
@@ -98,6 +119,7 @@ impl Endpoint {
         shared_audio: &Token,
         health: Option<&dyn Fn(HealthQuery) -> Map<String, Value>>,
         sessions: Option<&Sessions>,
+        service: Option<&clipboard::Service>,
     ) -> io::Result<()> {
         let peer = socket.peer_addr()?;
         let mut stream = self.accept(socket)?;
@@ -105,6 +127,9 @@ impl Endpoint {
         let mut magic = [0; 4];
         stream.read_exact(&mut magic)?;
         let authorize = |field: &[u8; 32]| registry.authorize(Scope::Audio, field, shared_audio);
+        if &magic == b"VPCL" {
+            stream.sock.deadline = Instant::now() + Duration::from_secs(10);
+        }
         let mut reader = magic.as_slice().chain(&mut stream);
         let mut reply = Zeroizing::new(Vec::new());
         if &magic == b"VPCT" {
@@ -168,11 +193,16 @@ impl Endpoint {
                 body.as_deref().map(String::as_str).or(diagnostic),
             )?;
         } else {
-            let reason =
-                clipboard::read_authorized(&mut reader, |field| authorize(field).is_some(), false)
-                    .err()
-                    .unwrap_or(clipboard::Rejection::Disabled);
-            clipboard::write_reply(&mut *reply, clipboard::Reply::Rejected(reason))?;
+            let status = match clipboard::read_authorized(&mut reader, authorize, service.is_some())
+            {
+                Err(rejection) => clipboard::Reply::Rejected(rejection),
+                Ok((request, permit)) => match service {
+                    Some(service) => service.apply(&permit, request),
+                    None => clipboard::Reply::Rejected(clipboard::Rejection::Disabled),
+                },
+            };
+            clipboard::write_reply(&mut *reply, status)?;
+            stream.sock.deadline = Instant::now() + Duration::from_secs(5);
         }
         stream.write_all(&reply)?;
         finish(&mut stream)

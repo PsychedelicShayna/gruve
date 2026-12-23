@@ -4,7 +4,7 @@
 use crate::{MAX_TEXT, Token, read_text};
 use std::io::{self, Read, Write};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PasteMethod {
     Default = 0,
@@ -42,14 +42,15 @@ pub fn read_request(
     token: &Token,
     enabled: bool,
 ) -> Result<Request, Rejection> {
-    read_authorized(reader, |field| token.matches(field), enabled)
+    read_authorized(reader, |field| token.matches(field).then_some(()), enabled)
+        .map(|(request, ())| request)
 }
 
-pub(crate) fn read_authorized(
+pub(crate) fn read_authorized<P>(
     reader: &mut impl Read,
-    check: impl FnOnce(&[u8; 32]) -> bool,
+    check: impl FnOnce(&[u8; 32]) -> Option<P>,
     enabled: bool,
-) -> Result<Request, Rejection> {
+) -> Result<(Request, P), Rejection> {
     use Rejection::*;
     let mut header = [0; 44];
     reader.read_exact(&mut header).map_err(|_| Malformed)?;
@@ -70,14 +71,12 @@ pub(crate) fn read_authorized(
     if len > MAX_TEXT {
         return Err(TooLarge);
     }
-    if !check(header[12..].try_into().expect("fixed header")) {
-        return Err(Auth);
-    }
+    let permit = check(header[12..].try_into().expect("fixed header")).ok_or(Auth)?;
     if !enabled {
         return Err(Disabled);
     }
     let text = read_text(reader, len).ok_or(Malformed)?;
-    Ok(Request { method, text })
+    Ok((Request { method, text }, permit))
 }
 
 /// Code 6 means the clipboard already changed, unlike VPCR's unsupported
@@ -102,3 +101,8 @@ pub fn write_reply(writer: &mut impl Write, reply: Reply) -> io::Result<()> {
     };
     writer.write_all(&[code])
 }
+
+#[cfg(target_os = "linux")]
+mod service;
+#[cfg(target_os = "linux")]
+pub use service::{Backend, Failed, Service};
