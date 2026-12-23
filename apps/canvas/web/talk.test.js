@@ -47,7 +47,8 @@ setTheme('dark');
 
 let sent = [], escaped = [];
 voice.start({ began: () => talk.wake(), blocked() {} });
-talk.start({ changed() {}, resized() {}, edited() {}, say: text => sent.push(text), escape: busy => escaped.push(busy) });
+let edits = 0;
+talk.start({ changed() {}, resized() {}, edited: () => edits++, say: text => sent.push(text), escape: busy => escaped.push(busy) });
 const words = $('words');
 
 /** Lets time pass, with timers and pictures. */
@@ -174,4 +175,14 @@ test('Escape first stops the voice, also when it is only on its way or its words
   expect(words.value).toBe('');
   tell('comes');
   expect(voice.busy).toBe(true);
+});
+
+test('whoever changes the words hears of it, and whoever only moves in them does not', () => {
+  const before = edits;
+  words.tell('keydown', { key: 'ArrowLeft' });
+  expect(edits).toBe(before);
+  type('x');
+  expect(edits).toBe(before + 1);
+  words.tell('keydown', { key: 'Escape' });
+  expect([edits, words.value]).toEqual([before + 2, '']);
 });
