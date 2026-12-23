@@ -163,6 +163,8 @@ impl Machine {
             resend: false,
         });
 
+        // Nobody types by accident, so it has to survive from the first moment.
+        self.act(Effect::KeepAudio { utt });
         self.enter_stage(utt, Stage::Checking);
         self.act(Effect::AskJudge {
             ask,
