@@ -310,6 +310,19 @@ impl Hub {
         news
     }
 
+    /// Whether `news` would tell more than the assistant knows.
+    pub fn has_news(&self, view: &[String]) -> bool {
+        let state = self.state();
+        match &state.known {
+            None => !state.stage.surfaces.is_empty(),
+            Some(known) => {
+                known.shown != view
+                    || view.iter().any(|id| state.untold.contains(id))
+                    || !news::since(Some(known), &state.stage).is_empty()
+            }
+        }
+    }
+
     /// For an assistant that has seen nothing yet, or may have missed something.
     pub fn forget_known(&self) {
         self.state().known = None;

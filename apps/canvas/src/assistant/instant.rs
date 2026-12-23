@@ -26,6 +26,8 @@ pub fn find(text: &str) -> Option<Action> {
         "voice off" | "mute" => Action::Viewport("silent"),
         "voice on" | "unmute" => Action::Viewport("aloud"),
         "dark" | "dark mode" | "lights off" => Action::Viewport("dark"),
+        "talk to me" | "talk with me" | "start listening" | "go live" => Action::Viewport("call"),
+        "hang up" | "stop listening" | "stop talking to me" => Action::Viewport("hang-up"),
         _ => return None,
     })
 }

@@ -90,10 +90,31 @@ pub enum Event {
     },
     /// Words of the person have reached the assistant. If it was busy, that takes until its next message.
     Heard,
-    /// The assistant finished with a prompt.
+    /// The assistant finished with a prompt, or with words from a live conversation.
     Answered {
         problem: Option<String>,
     },
+    /// Words from a live conversation have reached the assistant. `begins` unless it is already busy with such words. Then
+    /// one `Answered` follows for all of them.
+    Spoken {
+        text: String,
+        begins: bool,
+    },
+    Live(Live),
+}
+
+/// What happens in a live conversation. The person has it with a voice of its own, which hands to the assistant what it
+/// cannot do itself.
+#[derive(Debug, PartialEq)]
+pub enum Live {
+    /// The other end took the call, or why not.
+    Answer { call: u64, sdp: Result<String, String> },
+    /// What the person or the voice has said so far in one turn.
+    Transcript { person: bool, turn: u64, text: String, done: bool },
+    /// The other end is gone.
+    Ends { problem: Option<String> },
+    /// After `hang_up`: there can be another call now.
+    Free,
 }
 
 pub struct NeoPi {
@@ -104,6 +125,9 @@ pub struct NeoPi {
     prompts: u64,
     /// The prompts that are not answered yet.
     open: Vec<String>,
+    calls: u64,
+    /// It is busy with words from a live conversation. These are no prompts.
+    spoken: bool,
     /// Ends the process when dropped.
     _child: Option<Child>,
 }
@@ -129,7 +153,16 @@ impl NeoPi {
                 }
             }
         });
-        Self { output: output.lines(), input: lines, _writer: writer, prompts: 0, open: vec![], _child: None }
+        Self {
+            output: output.lines(),
+            input: lines,
+            _writer: writer,
+            prompts: 0,
+            open: vec![],
+            calls: 0,
+            spoken: false,
+            _child: None,
+        }
     }
 
     /// Waits until the assistant is ready, then hands it the tools.
@@ -143,7 +176,7 @@ impl NeoPi {
             })
             .collect();
         self.request(json!({"id": "tools", "type": "set_host_tools", "tools": tools})).await?;
-        let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_start", "message_update"], "messageUpdates": "delta"});
+        let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_start", "message_update", "agent_end"], "messageUpdates": "delta"});
         self.request(events).await
     }
 
@@ -174,6 +207,18 @@ impl NeoPi {
         self.write(&json!({"type": "abort_and_restore_queue"}))
     }
 
+    /// Begins a live conversation with the viewport whose offer this is. Returns the number of the call.
+    pub fn call(&mut self, offer: &str) -> anyhow::Result<u64> {
+        self.calls += 1;
+        self.write(&json!({"id": format!("{CALL}{}", self.calls), "type": "live_connect", "sdpOffer": offer}))?;
+        Ok(self.calls)
+    }
+
+    /// Ends the live conversation. It also has to be told when that ended by itself, to know when the next can begin.
+    pub fn hang_up(&mut self) -> anyhow::Result<()> {
+        self.write(&json!({"id": HANG_UP, "type": "live_stop"}))
+    }
+
     pub fn answer(&mut self, call: String, result: Result<String, String>) -> anyhow::Result<()> {
         let is_error = result.is_err();
         let text = result.unwrap_or_else(|error| error);
@@ -186,7 +231,15 @@ impl NeoPi {
         loop {
             // Dropped halfway by `select!`, this loses nothing: the reader keeps an unfinished line.
             let frame = self.read().await.ok()?;
-            if let Some(problem) = outcome(&frame) {
+            if let Some(event) = live(&frame) {
+                return Some(Event::Live(event));
+            } else if let Some(text) = spoken(&frame) {
+                return Some(Event::Spoken { text, begins: !std::mem::replace(&mut self.spoken, true) });
+            } else if let Some(problem) = end(&frame) {
+                if std::mem::take(&mut self.spoken) {
+                    return Some(Event::Answered { problem });
+                }
+            } else if let Some(problem) = outcome(&frame) {
                 // One that fails early can be reported in both ways, and counts once.
                 if let Some(i) = self.open.iter().position(|id| frame["id"] == **id) {
                     self.open.remove(i);
@@ -214,6 +267,59 @@ impl NeoPi {
     }
 }
 
+const CALL: &str = "live-";
+const HANG_UP: &str = "hang-up";
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+fn live(frame: &Value) -> Option<Live> {
+    Some(match frame["type"].as_str()? {
+        "response" if frame["id"] == HANG_UP => Live::Free,
+        "response" => {
+            let call = frame["id"].as_str()?.strip_prefix(CALL)?.parse().ok()?;
+            let sdp = frame["data"]["sdpAnswer"].as_str().filter(|_| frame["success"] == true);
+            let problem = || frame["error"].as_str().unwrap_or("There was no answer.").to_owned();
+            Live::Answer { call, sdp: sdp.map(str::to_owned).ok_or_else(problem) }
+        }
+        "live_transcript" => Live::Transcript {
+            person: frame["role"] == "user",
+            turn: frame["turn"].as_u64()?,
+            text: text(&frame["text"]),
+            done: frame["final"] == true,
+        },
+        "live_end" => Live::Ends { problem: frame["error"].as_str().map(str::to_owned) },
+        _ => return None,
+    })
+}
+
+/// The words of the person that a live conversation hands to the assistant. Empty if it only has something to say itself.
+fn spoken(frame: &Value) -> Option<String> {
+    let message = &frame["message"];
+    if frame["type"] != "message_start" || message["customType"] != "live-delegation" {
+        return None;
+    }
+    let content = match &message["content"] {
+        Value::Array(parts) => parts.iter().map(|part| text(&part["text"])).collect(),
+        content => text(content),
+    };
+    let input = content.split_once("<input>").and_then(|(_, rest)| rest.split_once("</input>"));
+    let plain = |(input, _): (&str, &str)| input.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    Some(input.map(plain).unwrap_or_default())
+}
+
+/// Whether the assistant is done with everything it was busy with, and with what problem.
+fn end(frame: &Value) -> Option<Option<String>> {
+    let goes_on = || if frame["yielded"].is_null() { frame["isTerminal"] == false } else { frame["yielded"] == false };
+    if frame["type"] != "agent_end" || goes_on() {
+        return None;
+    }
+    let last = frame["messages"].as_array().and_then(|messages| messages.last());
+    let failed = last.filter(|last| last["stopReason"] == "error");
+    Some(failed.map(|last| last["errorMessage"].as_str().unwrap_or("The assistant failed.").to_owned()))
+}
+
 /// Whether this ends a prompt, and with what problem. Usually a `prompt_result` does, but one that is not even accepted
 /// only gets a response.
 fn outcome(frame: &Value) -> Option<Option<String>> {
@@ -227,7 +333,6 @@ fn outcome(frame: &Value) -> Option<Option<String>> {
 }
 
 fn understand(frame: &Value) -> Option<Event> {
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     match frame["type"].as_str()? {
         "message_start" => (frame["message"]["role"] == "user").then_some(Event::Heard),
         "message_update" => {

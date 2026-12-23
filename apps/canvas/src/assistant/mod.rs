@@ -2,6 +2,7 @@
 
 mod draft;
 mod instant;
+mod live;
 mod neopi;
 
 use std::cmp::Reverse;
@@ -18,6 +19,8 @@ use crate::stage::Thing;
 use crate::voice::{Ear, Sentences, Voice};
 use draft::Draft;
 use instant::Action;
+pub use live::Caller;
+use live::Phone;
 pub use neopi::Launch;
 use neopi::{Event, NeoPi, Tool};
 
@@ -45,6 +48,11 @@ enum Ask {
     /// What was said, the surfaces in view at that moment, and who is told when the voice has fallen silent for it.
     Say(Utterance, Vec<String>, Option<Arc<Ear>>),
     Stop(Option<Arc<Ear>>),
+    /// A viewport offers a connection for a live conversation.
+    Call(String, Caller),
+    HangUp(Caller),
+    /// What the person points at while they talk live. That replaces what they pointed at before.
+    Point(Vec<Pointed>, Caller),
 }
 
 /// The way into the conversation. It runs until this is dropped.
@@ -89,6 +97,20 @@ impl Assistant {
 
     pub fn stop(&self, ear: Option<Arc<Ear>>) {
         let _ = self.asks.send(Ask::Stop(ear));
+    }
+
+    /// Begins a live conversation. The caller hears how that goes.
+    pub fn call(&self, offer: String, caller: Caller) {
+        let _ = self.asks.send(Ask::Call(offer, caller));
+    }
+
+    /// Ends the live conversation, if it is this caller's.
+    pub fn hang_up(&self, caller: Caller) {
+        let _ = self.asks.send(Ask::HangUp(caller));
+    }
+
+    pub fn point(&self, pointed: Vec<Pointed>, caller: Caller) {
+        let _ = self.asks.send(Ask::Point(pointed, caller));
     }
 }
 
@@ -182,6 +204,12 @@ struct Conversation<C> {
     /// Paint calls that are not carried out yet, in the order they were written.
     drafts: Vec<Writing>,
     line: Option<Line>,
+    phone: Phone,
+    /// It is busy with words from a live conversation, among others.
+    spoken: bool,
+    /// Such words came without what they are about: the surfaces in view and what was pointed at. It is told when it looks
+    /// at the canvas or changes it.
+    untold: Option<(Vec<String>, Vec<Pointed>)>,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
@@ -200,6 +228,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             missed: false,
             drafts: vec![],
             line: None,
+            phone: Phone::Free,
+            spoken: false,
+            untold: None,
         }
     }
 
@@ -210,9 +241,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 ask = asks.recv() => match ask {
                     Some(Ask::Say(utterance, view, ear)) => self.say(utterance, view, ear).await,
                     Some(Ask::Stop(ear)) => self.stop(ear),
+                    Some(Ask::Call(offer, caller)) => self.call_up(offer, caller).await,
+                    Some(Ask::HangUp(caller)) => self.hang_up(&caller),
+                    Some(Ask::Point(pointed, caller)) => self.phone.point(pointed, &caller),
                     None => return,
                 },
                 event = next_event(&mut self.neopi) => match event {
+                    Some(Event::Live(event)) => self.live(event).await,
                     Some(event) => self.hear(event),
                     None => self.lost("The assistant stopped. It starts again when you speak."),
                 },
@@ -252,6 +287,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.neopi = None;
         (self.open, self.stopped, self.missed) = (0, 0, false);
         (self.unheard, self.unaware) = (0, false);
+        (self.spoken, self.untold) = (false, None);
+        self.cut_off();
         self.settle();
         self.feel(Mood::Away);
         self.hub.tell(json!({"type": "problem", "text": problem}));
@@ -310,6 +347,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         // First, because the assistant may take its time. From here on nothing it still says counts.
         self.stopped = self.open;
         self.hush();
+        self.phone.tell(json!({"type": "live", "is": "quiet"}));
         self.answer(ear);
         if self.open > 0
             && let Some(neopi) = &mut self.neopi
@@ -345,7 +383,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let interrupted = self.unaware;
         let line = self.line.get_or_insert_with(|| Line { block, interrupted, ..Line::default() });
         line.text = text;
-        let voice = self.voice.as_ref().filter(|_| !line.interrupted);
+        let voice = self.voice.as_ref().filter(|_| !line.interrupted && !self.phone.busy());
         self.hub
             .say(json!({"type": "say", "line": line.block, "text": line.text, "done": done, "aloud": voice.is_some()}));
         if let Some(voice) = voice {
@@ -388,6 +426,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
             }
             Event::Answered { problem } => self.answered(problem),
+            Event::Spoken { text, begins } => self.spoken(&text, begins),
+            Event::Live(_) => {}                   // `run` deals with it.
             Event::Heard if self.stopped > 0 => {} // Words from before the stop are not the ones that are waited for.
             Event::Heard => {
                 self.unheard = self.unheard.saturating_sub(1);
@@ -396,11 +436,16 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             _ if self.stopped > 0 => {}
             Event::Say { block, delta } => {
                 self.feel(Mood::Speaking);
+                if self.told_live() {
+                    return;
+                }
                 let so_far = self.line.as_ref().filter(|line| line.block == block).map_or("", |line| &line.text);
                 self.speak(block, format!("{so_far}{delta}"), false);
             }
             Event::Said { block, text } => {
-                self.speak(block, text, true);
+                if !self.told_live() {
+                    self.speak(block, text, true);
+                }
                 self.feel(Mood::Thinking);
             }
             Event::CallBegins { block, call, tool } => {
@@ -451,10 +496,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     /// An answer can hold several paint calls, and none is carried out before all are written. So they show together.
     fn written(&self) -> Vec<Written> {
-        let written = |Writing { begun, draft, .. }: &Writing| Written {
-            call: *begun,
+        let written = |Writing { begun, draft, .. }: &Writing| {
             // Up to the first edit that has no surface yet.
-            edits: addressed(draft.surface(), draft.edits()).map_while(Result::ok).collect(),
+            let mut edits: Vec<_> = addressed(draft.surface(), draft.edits()).map_while(Result::ok).collect();
+            if self.untold.is_some() {
+                // The rest is going to be refused.
+                edits.truncate(self.new_ones(&edits));
+            }
+            Written { call: *begun, edits }
         };
         self.drafts.iter().map(written).collect()
     }
@@ -467,6 +516,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.unheard = self.unheard.min(self.open);
         if self.open == 0 {
             (self.unheard, self.unaware) = (0, false);
+            (self.spoken, self.untold) = (false, None);
             // Not earlier, because another prompt may still go by what is known.
             if std::mem::take(&mut self.missed) {
                 self.hub.forget_known();
@@ -480,22 +530,43 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     }
 
     /// `begun` is when the call was begun.
-    fn call(&self, tool: &str, arguments: &Value, begun: u64) -> Result<String, String> {
+    fn call(&mut self, tool: &str, arguments: &Value, begun: u64) -> Result<String, String> {
         match tool {
             PAINT => {
                 let edits = arguments["edits"].as_array().ok_or("`edits` must be a list of edits".to_owned());
                 let edits = edits.and_then(|edits| addressed(arguments["surface"].as_str(), edits).collect());
                 // What it showed so far is still in view.
-                let edits = edits.inspect_err(|_| self.hub.draft(self.written()))?;
-                self.hub.paint(&Written { call: begun, edits }, self.written())
-            }
-            LOOK => match arguments["surface"].as_str() {
-                Some(id) => {
-                    let stage = self.hub.stage();
-                    stage.surface(id).map(|s| s.describe()).ok_or_else(|| format!("there is no surface `{id}`"))
+                let edits: Vec<Value> = edits.inspect_err(|_| self.hub.draft(self.written()))?;
+                if self.new_ones(&edits) < edits.len()
+                    && let Some(context) = self.catch_up()
+                {
+                    self.hub.draft(self.written());
+                    return Err(format!(
+                        "{context}The person's words came without this, so nothing was changed yet. Paint again, knowing it."
+                    ));
                 }
-                None => Ok(self.hub.look()),
-            },
+                let report = self.hub.paint(&Written { call: begun, edits }, self.written())?;
+                Ok(match self.catch_up() {
+                    Some(context) => format!("{report}\n{context}"),
+                    None => report,
+                })
+            }
+            LOOK => {
+                let named = arguments["surface"].as_str();
+                if self.untold.is_some() {
+                    // Then this says how everything in view is now, and not only what changed.
+                    self.hub.forget_known();
+                }
+                let context = self.catch_up();
+                match named {
+                    Some(id) => {
+                        let stage = self.hub.stage();
+                        let surface = stage.surface(id).ok_or_else(|| format!("there is no surface `{id}`"))?;
+                        Ok(context.unwrap_or_default() + &surface.describe())
+                    }
+                    None => Ok(context.unwrap_or_else(|| self.hub.look())),
+                }
+            }
             _ => Err(format!("there is no tool `{tool}`")),
         }
     }
@@ -580,6 +651,8 @@ const CHARACTER: &str = r##"You are the voice of GRUVE Canvas. You talk with one
 - Everything there belongs to the person. Remove or rewrite their things only when asked. They can undo any step.
 
 A message may begin with a [canvas] block. The canvas wrote it, not the person: it says what they changed, which surface they see and what they point at. Their words are about that surface. "This" and "here" mean what they point at. If what they mean is gone, say so and change nothing in its place.
+
+A message inside <realtime_delegation> comes from a live conversation. A second voice talks with the person there. It hands you what they said as `input`, and tells them in its own words what you answer; a `voice_note` is its own remark. No [canvas] block comes with it. So before you change something that is already there, or if you do not know what they mean, call canvas_look: it also tells you what they point at. Single commands such as "stop", "undo" or "show the numbers" have been carried out when they reach you: do nothing about them.
 "##;
 
 #[cfg(test)]
