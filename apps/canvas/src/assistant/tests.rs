@@ -416,7 +416,8 @@ async fn a_failure_is_shown_and_a_lost_assistant_is_missed_only_when_needed() {
     assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("stopped"));
     assistant.say(say("are you there"));
     assert_eq!(see(&mut viewport, "problem").await["text"], "The assistant could not start: it is gone");
-    assert_eq!(see(&mut viewport, "unsaid").await["text"], "are you there");
+    let unsaid = see(&mut viewport, "unsaid").await;
+    assert_eq!((&unsaid["text"], &unsaid["view"]), (&json!("are you there"), &json!([])));
 }
 
 #[test]

@@ -99,8 +99,8 @@ pub fn at_once(hub: &Hub, text: &str) -> bool {
 }
 
 /// Gives words back to the viewport that nobody could take, so that they need not be said again.
-pub fn give_back(hub: &Hub, Utterance { text, pointed, .. }: &Utterance) {
-    hub.tell(json!({"type": "unsaid", "text": text.trim(), "pointed": pointed}));
+pub fn give_back(hub: &Hub, Utterance { text, pointed, view }: &Utterance) {
+    hub.tell(json!({"type": "unsaid", "text": text.trim(), "pointed": pointed, "view": view}));
 }
 
 /// What the assistant is doing, shown by the line at the bottom of the viewport.
@@ -231,7 +231,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return self.stop().await;
         }
         if !self.wake().await {
-            return give_back(&self.hub, &utterance);
+            return give_back(&self.hub, &Utterance { view: Some(view), ..utterance });
         }
         let message = format!("{}The person says: {text}", self.context(&view, &utterance.pointed));
         if self.open == 0 {

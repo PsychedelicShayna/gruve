@@ -7,6 +7,8 @@ const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 const views = new Map();
 let shown = [], surfaces = [];
+/** Words that came back, with what was in view and pointed at when they were said. Said again unchanged, they mean the same. */
+let returned = null;
 let numbers = 0, numbersAim = 0, numbersKept = false;
 let drawing = false, last = 0;
 
@@ -31,6 +33,7 @@ function connect() {
     if (message.type === 'unsaid' && talk.takeBack(message.text)) {
       views.forEach(view => view.pointed.clear());
       for (const { surface, id } of message.pointed) views.get(surface)?.pointed.add(id);
+      returned = message;
       wake();
     }
     talk.hear(message);
@@ -198,6 +201,7 @@ for (const name of ['pointerup', 'pointercancel']) {
 
 /** A click points at a thing, so that "this" has a meaning. Another click takes it back. */
 function point({ view, thing }) {
+  returned = null;
   if (!thing) views.forEach(v => v.pointed.clear());
   else if (!view.pointed.delete(thing)) view.pointed.add(thing);
   wake();
@@ -229,7 +233,10 @@ talk.start({
   resized: arrange,
   say(text) {
     const pointed = [...views.values()].flatMap(view => [...view.pointed].map(id => ({ surface: view.id, id })));
-    return send({ type: 'say', text, pointed, view: shown });
+    const same = returned?.view && returned.text === text;
+    if (!send({ type: 'say', text, ...(same ? { pointed: returned.pointed, view: returned.view } : { pointed, view: shown }) })) return false;
+    returned = null;
+    return true;
   },
   /** Escape stops the assistant, or else takes back what was pointed at. */
   escape(busy) {
@@ -245,6 +252,7 @@ addEventListener('keydown', event => {
   }
   if (event.key === 'Tab') {
     event.preventDefault();
+    returned = null;
     const step = event.shiftKey ? surfaces.length - 1 : 1;
     const at = surfaces.findIndex(s => s.id === shown[0]);
     if (surfaces.length > 1) send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] });
