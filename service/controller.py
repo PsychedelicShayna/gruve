@@ -94,6 +94,7 @@ class Controller:
         self.clean_stop = False
         self.abandoned = False
         self.delivery = None
+        self.starting = None
         self.cut_off = False
         self.shutdown_deadline = None
         self.engine_completion = None
@@ -841,8 +842,10 @@ class Controller:
         return await deliver(pipeline, phrase.text, self.publish)
 
     def _abandon(self):
-        """Start no further stage or delivery; undelivered text is saved on exit."""
+        """Start no further recording, stage or delivery; undelivered text is saved on exit."""
         self.abandoned = True
+        if self.starting is not None:
+            self.starting.cancel()  # An engine that never answers would hold the lock for minutes.
         if self.delivery is not None:
             self.delivery.cancel()
 
@@ -939,8 +942,18 @@ class Controller:
             if command in ('start', 'stop', 'toggle'):
                 if command == 'stop' or command == 'toggle' and self.state['state'] in ('recording', 'connected', 'transcribing'):
                     await self.stop()
+                elif self.abandoned:
+                    raise RuntimeError('controller is shutting down')
                 else:
-                    await self.start()
+                    self.starting = self.task(self.start())
+                    try:
+                        await self.starting
+                    except asyncio.CancelledError:
+                        if not self.abandoned:
+                            raise
+                        raise RuntimeError('the engine had not started at shutdown') from None
+                    finally:
+                        self.starting = None
             elif selecting:
                 self._check_selection()
                 name = self._cycle_target(request.get('step')) if command == 'engine-cycle' else request.get('name')

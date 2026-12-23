@@ -43,6 +43,7 @@ print(json.dumps({'state':'idle'}),flush=True)
 for line in sys.stdin:
  r=json.loads(line);cmd=r['command'];note(cmd)
  if cmd=='start':
+  if (root/'mute-start').exists():continue
   active=True;result={'state':'recording'}
   if (root/'orphan-mode').exists():
    import subprocess
@@ -796,6 +797,18 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         await self.controller.completion_task
         self.assertEqual((self.root/'ran').read_text(), 'onetwo')
         self.assertEqual(self.controller.state['state'], 'idle')
+
+    async def test_shutdown_does_not_wait_for_an_engine_that_never_answers_a_start(self):
+        (self.root/'mute-start').touch()
+        start = asyncio.create_task(self.call('start'))
+        while self.controller.proc is None or not self.controller.pending:
+            await asyncio.sleep(.01)
+        proc = self.controller.proc
+        await asyncio.wait_for(self.call('shutdown', timeout=.1), 5)
+        with self.assertRaisesRegex(RuntimeError, 'had not started at shutdown'):
+            await start
+        await asyncio.wait_for(self.serving, 5)
+        self.assertIsNotNone(proc.returncode)
 
     async def test_shutdown_refuses_a_command_already_waiting(self):
         self.use_action()
