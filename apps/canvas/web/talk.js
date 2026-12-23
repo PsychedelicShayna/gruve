@@ -6,12 +6,12 @@ const $ = id => document.getElementById(id);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 
 let handlers;
-let fade;
+let fade, busy = false;
 
 export const talk = {
   typing: false,
 
-  /** `say(text)`, `escape()`, and `changed()` when `typing` changed. */
+  /** `say(text)`, which returns whether the words are on their way, `escape(busy)`, and `changed()` when `typing` changed. */
   start(given) {
     handlers = given;
     const words = $('words');
@@ -19,12 +19,14 @@ export const talk = {
     words.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.isComposing) {
         const text = words.value.trim();
+        // Without a connection the words stay, so that nobody has to repeat them.
+        if (text && !handlers.say(text)) return;
         words.value = '';
         typed(false);
-        if (text) handlers.say(text);
       }
       if (event.key === 'Escape') {
-        if (words.value === '') handlers.escape();
+        // Stopping comes first, and keeps what was dictated in the meantime.
+        if (busy || words.value === '') return handlers.escape(busy);
         words.value = '';
         typed(false);
       }
@@ -46,23 +48,49 @@ export const talk = {
     if (message.type === 'heard') {
       show('heard', message.text);
       show('said', '');
-      clearTimeout(fade);
+      fadeAfter(10000);
     }
     if (message.type === 'say' && message.text.trim()) {
       show('said', message.text.trim());
       clearTimeout(fade);
       // Long enough to read it twice.
-      if (message.done) fade = setTimeout(() => ['said', 'heard'].forEach(id => $(id).classList.remove('on')), 5000 + message.text.length * 70);
+      if (message.done) fadeAfter(5000 + message.text.length * 70);
     }
+  },
+
+  /** Puts words back into their place if it is empty. Returns whether it was. */
+  takeBack(text) {
+    if ($('words').value !== '') return false;
+    $('words').value = text;
+    typed(true);
+    return true;
+  },
+
+  /** Draws the line again, in the colours of another theme. */
+  recolour() {
+    if (asleep) drawWave();
   },
 };
 
+function fadeAfter(time) {
+  clearTimeout(fade);
+  fade = setTimeout(() => ['said', 'heard'].forEach(id => show(id, '')), time);
+}
+
 function show(id, text) {
+  const line = $(id);
+  line.classList.toggle('on', text !== '');
   if (text) {
-    $(id).textContent = text;
+    line.textContent = text;
     handlers.resized();
+  } else {
+    // Its room is free again once it has faded out.
+    setTimeout(() => {
+      if (line.classList.contains('on')) return;
+      line.textContent = '';
+      handlers.resized();
+    }, 500);
   }
-  $(id).classList.toggle('on', text !== '');
 }
 
 function typed(typing) {
@@ -86,6 +114,9 @@ let mood = MOODS.away, now = [...MOODS.away], phase = 0, last = 0, asleep = fals
 
 function feel(name) {
   mood = MOODS[name] || MOODS.idle;
+  busy = !['away', 'idle'].includes(name);
+  // Without motion there is no way there, only the mood itself.
+  if (still.matches) now = [...mood];
   if (asleep) { asleep = false; requestAnimationFrame(wave); }
 }
 
