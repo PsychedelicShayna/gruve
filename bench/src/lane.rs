@@ -71,8 +71,9 @@ impl Lane {
     pub fn run(&self) -> Result<Vec<Sample>> {
         let profile = profile::profile(&self.provider);
         let rtt = Duration::from_secs_f64(profile.rtt_ms / 1000.0);
-        let scratch = Scratch(env::temp_dir().join(format!("gruve-bench-{}", process::id())));
-        fs::create_dir(&scratch.0)?;
+        let path = env::temp_dir().join(format!("gruve-bench-{}", process::id()));
+        fs::create_dir(&path)?;
+        let scratch = Scratch(path);
         link::shape(profile.host, profile.rtt_ms, profile::UPLINK_MBIT, &scratch.0)?;
         let authority = scratch.0.join("authority.pem");
         let server = StandIn::start(profile, &authority)?;

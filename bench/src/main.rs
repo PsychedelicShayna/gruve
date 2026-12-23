@@ -106,9 +106,11 @@ fn dictation(args: impl Iterator<Item = String>) -> Result<ExitCode> {
     if running.is_empty() {
         return Err("no scenario has that name".into());
     }
+    // Wait for every lane before reporting a failure, so none is left running.
+    let finished: Vec<_> = running.into_iter().map(|lane| lane.join()).collect();
     let mut results = Vec::new();
-    for lane in running {
-        results.extend(lane.join().map_err(|_| "a lane panicked")??);
+    for lane in finished {
+        results.extend(lane.map_err(|_| "a lane panicked")??);
     }
     results.sort_by(|a, b| (&a.scenario, &a.variant, a.index).cmp(&(&b.scenario, &b.variant, b.index)));
     let report = Report { machine: report::machine(&python), uplink_mbit: profile::UPLINK_MBIT, samples: results };
