@@ -1,6 +1,6 @@
 //! The one live canvas: applies edits, remembers history, saves, and tells every open viewport.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -167,9 +167,17 @@ impl Hub {
     fn apply(&self, state: &mut State, edits: &[Value]) -> Result<String, String> {
         let applied = state.stage.apply(edits)?;
         state.dragging = None;
-        state.advance(applied.stage);
+        // An edit that changes nothing is not a step, and must not take away what can be redone.
+        if applied.stage != state.stage {
+            state.advance(applied.stage);
+        }
         let saved = self.publish(state);
-        let added: Vec<_> = applied.added.iter().map(|(_, n, id)| format!("#{n} {id}")).collect();
+        // With several surfaces in view it is not obvious where something went.
+        let several = state.stage.shown.len() > 1;
+        let name = |(surface, n, id): &(String, u32, String)| {
+            if several { format!("#{n} {id} on `{surface}`") } else { format!("#{n} {id}") }
+        };
+        let added: Vec<_> = applied.added.iter().map(name).collect();
         let done = if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) };
         Ok(saved.map_or_else(|problem| format!("{done} {problem}"), |()| done.clone()))
     }
@@ -188,6 +196,11 @@ impl Hub {
         let target = state.stage.surface(surface).ok_or("that surface is gone")?;
         let mut edits = target.module().gesture(target, id, gesture);
         if edits.is_empty() {
+            drop(state);
+            // The end of a drag still has to be saved, even if the last place means nothing.
+            if !live {
+                self.let_go(surface, id);
+            }
             return Ok(());
         }
         for edit in &mut edits {
@@ -248,16 +261,28 @@ impl Hub {
     }
 }
 
+/// The path with something added to its full name, so that `a.v1` and `a.v2` stay apart.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
 /// Keeps a second canvas away from the same file, because each would overwrite what the other saved.
 fn lock(path: &Path) -> anyhow::Result<File> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
     // A file of its own, because saving replaces the canvas file.
-    let beside = path.with_extension("json.lock");
-    let file = File::create(&beside).with_context(|| format!("cannot write {}", beside.display()))?;
-    file.try_lock().map_err(|_| {
-        anyhow!("{} is open in another canvas; use --file for a different one, or --no-file", path.display())
+    let beside = with_suffix(path, ".lock");
+    // Its content is left alone, in case someone has a file of that name.
+    let file = File::options().create(true).truncate(false).write(true).open(&beside);
+    let file = file.with_context(|| format!("cannot write {}", beside.display()))?;
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => {
+            anyhow!("{} is open in another canvas; use --file for a different one, or --no-file", path.display())
+        }
+        TryLockError::Error(error) => anyhow!("cannot lock {}: {error}", beside.display()),
     })?;
     Ok(file)
 }
@@ -267,7 +292,7 @@ fn save(path: &Path, stage: &Stage) -> anyhow::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let partial = path.with_extension("json.partial");
+    let partial = with_suffix(path, ".partial");
     std::fs::write(&partial, serde_json::to_string(stage)?)?;
     std::fs::rename(&partial, path).with_context(|| format!("writing {}", path.display()))
 }
@@ -340,6 +365,24 @@ mod tests {
     }
 
     #[test]
+    fn the_report_names_the_surface_when_several_are_in_view() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+        hub.show(&["s".into(), "t".into()]).unwrap();
+        assert_eq!(hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap(), "Done. New: #2 b on `s`.");
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_is_not_a_step() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "set", "id": "a", "color": "sky"})]).unwrap();
+        hub.step(true);
+        hub.edit(&[json!({"op": "set", "id": "a", "text": "a"})]).unwrap();
+        assert!(hub.step(false));
+        assert_eq!(hub.stage().current().unwrap().thing("a").unwrap().text("color"), "sky");
+    }
+
+    #[test]
     fn undo_does_not_free_a_number_for_something_else() {
         let hub = hub();
         hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
@@ -371,6 +414,17 @@ mod tests {
         assert!(hub.paint(&edits).is_err());
         assert!(!later.try_recv().unwrap().contains("\"thing\":\"b\""));
         assert!(hub.step(true) && !hub.step(true));
+    }
+
+    #[test]
+    fn a_lock_keeps_to_its_own_canvas_and_harms_no_file() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.v1.lock"), "precious").unwrap();
+        let _one = Hub::open(Some(folder.join("a.v1"))).unwrap();
+        let _two = Hub::open(Some(folder.join("a.v2"))).unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("a.v1.lock")).unwrap(), "precious");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

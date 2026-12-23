@@ -263,17 +263,24 @@ fn edge(surface: &Surface, id: &str, new: &str, direction: [f32; 2]) -> Option<R
 fn settle_asked(surface: &mut Surface) {
     // A place may refer to a thing that is itself waiting for its place, so repeat while that helps.
     loop {
-        let ready = surface.things.iter().position(|t| {
-            let place = t.props.get("at").and_then(Place::parse);
-            let settled = |t: &Thing| area(surface, t).is_some() && !t.props.contains_key("at");
-            // A group has its place once all its members have theirs.
-            let placed = |id: &str| {
-                surface
-                    .thing(id)
-                    .is_some_and(|t| settled(t) && t.list("of").filter_map(|m| surface.thing(m)).all(settled))
+        let settled = |t: &Thing| area(surface, t).is_some() && !t.props.contains_key("at");
+        // Whether everything a place depends on is settled. The group around a neighbour counts too, if that is possible.
+        let ready = |t: &Thing, with_borders: bool| {
+            let holds = |group: &Thing, id: &str| group.list("of").any(|member| member == id);
+            // The thing itself may be a member. It does not have to wait for itself.
+            let complete = |group: &Thing| {
+                group.list("of").filter(|id| *id != t.id).filter_map(|id| surface.thing(id)).all(settled)
             };
-            place.is_some_and(|p| p.neighbours().into_iter().all(|id| id != t.id && placed(id)))
-        });
+            let known = |id: &str| {
+                let around = |group: &&Thing| holds(group, id) && !holds(group, &t.id);
+                id != t.id
+                    && surface.thing(id).is_some_and(|n| settled(n) && complete(n))
+                    && (!with_borders || surface.things.iter().filter(around).all(complete))
+            };
+            t.props.get("at").and_then(Place::parse).is_some_and(|place| place.neighbours().into_iter().all(known))
+        };
+        let next = |with_borders| surface.things.iter().position(|t| ready(t, with_borders));
+        let ready = next(true).or_else(|| next(false));
         let Some(i) = ready else { break };
         let place = surface.things[i].props.shift_remove("at").as_ref().and_then(Place::parse);
         let thing = &surface.things[i];
@@ -997,6 +1004,36 @@ mod tests {
             json!({"kind": "group", "id": "g", "of": ["a", "b"]}),
         ]);
         assert!(rect(&stage, "c").x > rect(&stage, "g").right());
+    }
+
+    #[test]
+    fn a_place_beside_a_member_waits_for_the_rest_of_the_group() {
+        let stage = board(vec![
+            json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]}),
+            json!({"kind": "note", "id": "c", "text": "c", "at": "right of a"}),
+            json!({"kind": "note", "id": "b", "text": "b", "at": [262, 0]}),
+            json!({"kind": "group", "id": "g", "of": ["a", "b"]}),
+        ]);
+        assert!(rect(&stage, "c").x > rect(&stage, "g").right());
+        // Here the group cannot be complete first, because its other member waits for c.
+        let stage = board(vec![
+            json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]}),
+            json!({"kind": "note", "id": "c", "text": "c", "at": "right of a"}),
+            json!({"kind": "note", "id": "b", "text": "b", "at": "below c"}),
+            json!({"kind": "group", "id": "g", "of": ["a", "b"]}),
+        ]);
+        assert!(rect(&stage, "c").x > rect(&stage, "a").right() && rect(&stage, "b").y > rect(&stage, "c").bottom());
+    }
+
+    #[test]
+    fn a_member_can_move_beside_its_own_group() {
+        let stage = board(vec![
+            json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]}),
+            json!({"kind": "note", "id": "c", "text": "c", "at": [0, 200]}),
+            json!({"kind": "group", "id": "g", "of": ["a", "c"]}),
+        ]);
+        let moved = stage.apply(&[json!({"op": "set", "id": "c", "at": "right of g"})]).unwrap().stage;
+        assert!(rect(&moved, "c").x > rect(&stage, "g").right());
     }
 
     #[test]
