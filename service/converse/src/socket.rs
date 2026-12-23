@@ -4,7 +4,7 @@
 //! |---|---|
 //! | `{"subscribe":true,"after":null}` | a snapshot, and then every event |
 //! | `{"event":{"type":"typed","text":"…"}}` | `{"v":1,"seq":41}`, the number of that event |
-//! | `{"end":true}` | nothing. The connection closes when the service is gone |
+//! | `{"end":true}` | nothing. The connection closes when the conversation has ended |
 //!
 //! A client can only send what a person does. Everything else is for GRUVE's own parts to say.
 
@@ -85,8 +85,8 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
                 "only typed, user and kept.chosen can be sent here".to_owned()
             }
             Ok(Request::End { end: true }) => {
-                handle.end();
-                return std::future::pending().await;
+                handle.end().await;
+                return Ok(());
             }
             Ok(Request::Subscribe(_) | Request::End { .. }) => {
                 "leave it out instead of sending false".to_owned()

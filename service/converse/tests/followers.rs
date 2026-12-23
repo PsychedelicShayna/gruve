@@ -6,7 +6,7 @@ use common::{begin, read_snapshot};
 use gruve_converse::serve;
 use gruve_events::{Event, Line};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 
@@ -92,9 +92,8 @@ async fn who_is_behind_at_the_end_still_learns_how_it_ended() {
     for _ in 0..TOO_MANY {
         world.tell(Event::AgentAlive).await;
     }
-    world.handle.end();
-    // The conversation is gone once it answers no more.
-    while world.handle.tell(Event::AgentAlive).await.is_some() {}
+    world.handle.end().await;
+    assert_eq!(world.handle.tell(Event::AgentAlive).await, None);
 
     assert_eq!(read_snapshot(&mut world.events).await.seq, TOO_MANY);
     assert_eq!(world.events.next().await, None);
@@ -170,4 +169,8 @@ async fn the_socket_can_end_the_conversation() {
     let mut client = UnixStream::connect(&path).await.unwrap();
     client.write_all(b"{\"end\":true}\n").await.unwrap();
     assert_eq!(world.events.next().await, None);
+    // This connection is closed too, although this program goes on.
+    let mut rest = String::new();
+    client.read_to_string(&mut rest).await.unwrap();
+    assert_eq!(rest, "");
 }

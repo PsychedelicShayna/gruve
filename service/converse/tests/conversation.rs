@@ -280,14 +280,16 @@ async fn a_full_disk_is_told_once_per_order() {
     }
     let mut events = world.handle.subscribe(Some(0)).await.unwrap();
     assert_eq!(read_snapshot(&mut events).await.kept.len(), 2);
-    world.handle.end();
+    let command = Command::TryAgain;
+    world.tell(Event::User { command }).await;
+    world.handle.end().await;
 
     let mut told = 0;
     while let Some(line) = events.next().await {
         let line = serde_json::to_value(&line).unwrap();
         told += usize::from(line["event"]["problem"] == "disk");
     }
-    assert_eq!(told, 2);
+    assert_eq!(told, 3);
 }
 
 #[tokio::test(start_paused = true)]
@@ -302,7 +304,7 @@ async fn off_is_about_the_ear_and_leaves_the_rest_alone() {
 #[tokio::test(start_paused = true)]
 async fn after_the_end_nothing_comes_any_more() {
     let mut world = begin().await;
-    world.handle.end();
+    world.handle.end().await;
     assert_eq!(world.events.next().await, None);
     let text = ORDER.to_owned();
     assert_eq!(world.handle.tell(Event::Typed { text }).await, None);

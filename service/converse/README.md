@@ -23,7 +23,7 @@ One JSON object per line in both directions.
 |---|---|
 | `{"subscribe":true,"after":null}` | a snapshot, and then every event |
 | `{"event":{"type":"typed","text":"What time is it?"}}` | `{"v":1,"seq":41}`, the number that this event got |
-| `{"end":true}` | nothing. The connection closes when the service is gone |
+| `{"end":true}` | nothing. The connection closes when the conversation has ended |
 
 - With `"after":41`, the snapshot is followed by the events since number 41. It already contains what they changed. If one of them is no longer among the last 256, only the snapshot comes.
 - After `subscribe`, a connection only receives. Send orders over another one.

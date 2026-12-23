@@ -90,10 +90,12 @@ impl Handle {
         Some(Subscription::begin(self.clone(), start))
     }
 
-    /// Ends the conversation. An order that is under way stays where it is in the journal.
-    pub fn end(&self) {
+    /// Ends the conversation, and returns once it has ended. An order that is under way stays
+    /// where it is in the journal.
+    pub async fn end(&self) {
         // If this fails, it has ended already.
         let _ = self.send(Input::End);
+        self.inputs.closed().await;
     }
 }
 

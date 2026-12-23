@@ -8,7 +8,9 @@ use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, OnceLock};
 
-use gruve_events::{Effect, Envelope, Event, Outcome, Problem, Snapshot, SpeechId, WorkerId};
+use gruve_events::{
+    Command, Effect, Envelope, Event, Outcome, Problem, Snapshot, SpeechId, WorkerId,
+};
 use gruve_journal::Journal;
 use gruve_machine::{Limits, Machine};
 use tokio::sync::mpsc;
@@ -34,6 +36,17 @@ fn no_voice(speech: SpeechId) -> Event {
         speech,
         problem: Problem::Voice,
     }
+}
+
+fn gives_an_order(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Typed { .. }
+            | Event::KeptChosen { send: true, .. }
+            | Event::User {
+                command: Command::TryAgain
+            }
+    )
 }
 
 pub struct Conversation {
@@ -109,7 +122,7 @@ impl Conversation {
 
     /// Everybody learns of the event, the journal first.
     fn publish(&mut self, event: Event, cause: Option<u64>) -> Envelope {
-        if let Event::Typed { .. } | Event::KeptChosen { send: true, .. } = event {
+        if gives_an_order(&event) {
             self.is_disk_problem_told = false;
         }
 
@@ -243,7 +256,7 @@ impl Conversation {
     /// Runs until somebody ends it, or until nobody has a handle any more.
     ///
     /// Inputs and timers are taken in the order in which they came, however long the loop was
-    /// busy: an answer that was in time is not late because the disk was slow.
+    /// busy.
     pub async fn run(mut self) {
         loop {
             tokio::select! {
