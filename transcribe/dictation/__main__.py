@@ -13,6 +13,7 @@ import tempfile
 import time
 import wave
 
+from ...core import process as _  # In a test, it replaces the recorders with ones that refuse.
 from ...core.paths import python_path, state_home
 from .compose import Draft
 from .job import PROVIDERS

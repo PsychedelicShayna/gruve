@@ -1,0 +1,4 @@
+#!/bin/sh
+# Comes first in the PATH of every test, under the name of each recorder.
+echo "a test may not record" >&2
+exit 1

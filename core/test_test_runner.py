@@ -14,10 +14,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from .process import installed, refuse_in_test
+if os.environ.get('GRUVE_TEST') != '1':
+    raise RuntimeError('this file tests core/python/run_tests.py; start it with that')
+
+from .process import installed, refuse_in_test, without_installed
 from ..service.controller import Controller
 from ..service.listen import session
-import run_tests
 
 CONTAIN = Path(__file__).with_name('python') / 'contain.py'
 OWN = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/bin'
@@ -62,8 +64,8 @@ class SafeguardTests(unittest.TestCase):
             program.chmod(0o755)
             path = f"{folder}{os.pathsep}{os.environ['PATH']}"
             with patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=home)):
-                self.assertNotIn(str(folder), run_tests.without_installed(path))
-                self.assertEqual(run_tests.without_installed('/usr/bin'), '/usr/bin')
+                self.assertNotIn(str(folder), without_installed(path))
+                self.assertEqual(without_installed('/usr/bin'), '/usr/bin')
                 with patch.dict(os.environ, PATH=path, GRUVE_LISTENER_HOME=home), patch('subprocess.Popen') as popen:
                     for command in ['gruve-listen'], [str(program)], ['env', 'A=b', 'gruve-listen']:
                         with self.subTest(command), self.assertRaisesRegex(RuntimeError, 'may not use'):

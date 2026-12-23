@@ -13,12 +13,13 @@ import ast
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
-import pwd
 import site
 import subprocess
 import sys
 import tempfile
 import time
+
+from gruve.core.process import path_in_test
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -63,25 +64,13 @@ def run(job):
         return name, *run_in(home, tests)
 
 
-def without_installed(path):
-    """PATH without the folders in which this user installs programs. A link out of their home may stay."""
-    own = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
-    return os.pathsep.join(folder for folder in path.split(os.pathsep)
-                           if os.path.isabs(folder) and not Path(os.path.realpath(folder)).is_relative_to(own))
-
-
 def run_in(home, tests):
     private = 'XDG_', 'BNUUY_', 'GRUVE_', 'PULSE_', 'PIPEWIRE_'
     screen = 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'SWAYSOCK', 'I3SOCK', 'DBUS_SESSION_BUS_ADDRESS'
     env = {key: value for key, value in os.environ.items() if not key.startswith(private) and key not in screen}
     folders = {f'XDG_{name}_HOME': f'{home}/{name.lower()}' for name in ('CONFIG', 'DATA', 'STATE', 'CACHE')}
     env |= {'HOME': home, 'XDG_RUNTIME_DIR': home, 'PYTHONUSERBASE': site.getuserbase(), 'GRUVE_TEST': '1', **folders}
-    refusing = Path(home, 'refusing')
-    refusing.mkdir()
-    for recorder in 'arecord', 'pw-record', 'parec':
-        (refusing / recorder).write_text('#!/bin/sh\necho "a test may not record" >&2\nexit 1\n')
-        (refusing / recorder).chmod(0o755)
-    env['PATH'] = f"{refusing}{os.pathsep}{without_installed(env.get('PATH', os.defpath))}"
+    env['PATH'] = path_in_test(env.get('PATH', os.defpath))
     env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(HERE), env.get('PYTHONPATH')]))
     began = time.monotonic()
     result = subprocess.run([sys.executable, HERE / 'contain.py', sys.executable, '-P', '-m', 'unittest', *tests],

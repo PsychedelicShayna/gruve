@@ -148,8 +148,9 @@ impl Capture {
                 _ = sleep_until(deadline), if stopped.is_some() => anyhow::bail!("recorder did not stop"),
                 _=stop.recv(), if stopped.is_none()=>{
                     stopped=Some(Instant::now());
+                    // It has an id only until it was waited for, so this is still our recorder.
                     if let Some(pid)=child.id() {
-                        kill(Pid::from_raw(pid as i32),Signal::SIGINT)?;
+                        kill(one_process(pid)?,Signal::SIGINT)?;
                     }
                     continue
                 },
@@ -176,9 +177,23 @@ impl Capture {
     }
 }
 
+/// To the system, 0, 1 and negative numbers mean many processes, up to all of this user's.
+fn one_process(pid: u32) -> Result<Pid> {
+    let pid = i32::try_from(pid)?;
+    ensure!(pid > 1, "not the number of a process that we started: {pid}");
+    Ok(Pid::from_raw(pid))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_number_that_means_many_processes_is_refused() {
+        for pid in [0, 1, u32::MAX, 1 << 31] {
+            assert!(one_process(pid).is_err(), "{pid}");
+        }
+        assert_eq!(one_process(2).unwrap(), Pid::from_raw(2));
+    }
     #[test]
     fn idle_is_free_and_onsets_have_nonoverlapping_history() {
         let (tx, mut rx) = mpsc::unbounded_channel();
