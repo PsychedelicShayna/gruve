@@ -33,6 +33,8 @@ pub struct OrderFacts {
     pub missing: Vec<UttId>,
     /// Sent again; the first attempt may have run.
     pub resend: bool,
+    /// What the assistant does not know yet, oldest first. It is told before the order.
+    pub news: Vec<News>,
 }
 
 /// Something that happened and that the assistant has to know. It is never an order.
