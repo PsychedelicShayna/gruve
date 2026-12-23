@@ -412,18 +412,18 @@ mod tests {
         for page in [&one, &other] {
             pages.uses(page);
         }
-        for words in ["talk to me", "hang up"] {
-            assert!(assistant::at_once(&hub, words, &pages.meant(words)));
-        }
-        // Both come the same way, so a page that is behind does them in this order, too.
+        // They come the same way, so a page that is behind does them in this order, too.
         let told = |page: &mut mpsc::Receiver<Arc<str>>| -> Vec<Value> {
             let messages = std::iter::from_fn(|| page.try_recv().ok());
             messages.map(|message| serde_json::from_str::<Value>(&message).unwrap()["what"].take()).collect()
         };
-        assert_eq!(
-            (told(&mut own), told(&mut others)),
-            (vec![json!("hang-up")], vec![json!("call"), json!("hang-up")])
-        );
+        for end in ["hang up", "stop listening", "mute", "voice off"] {
+            for words in ["talk to me", end] {
+                assert!(assistant::at_once(&hub, words, &pages.meant(words)));
+            }
+            let told = (told(&mut own), told(&mut others));
+            assert_eq!(told, (vec![json!("hang-up")], vec![json!("call"), json!("hang-up")]), "{end}");
+        }
     }
 
     #[test]
