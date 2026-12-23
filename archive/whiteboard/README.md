@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **Reference only.** This is a snapshot of the original whiteboard, kept so its behaviour can be studied while
-> GRUVE Canvas is built from scratch. New work goes in [`apps/canvas`](../canvas). The instructions below and in
+> GRUVE Canvas is built from scratch. New work goes in [`apps/canvas`](../../apps/canvas). The instructions below and in
 > the linked documents are the original ones. If you already use the whiteboard, following them can change your
 > installation:
 >
