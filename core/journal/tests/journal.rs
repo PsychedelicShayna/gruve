@@ -154,15 +154,38 @@ fn overheard_words_never_reach_the_disk() {
         text: "secret two".into(),
     };
     journal.append(&numbered(4, text)).unwrap();
+    let others = [
+        Event::WakeHeard {
+            seg: SEG,
+            phrase: Phrase::Computer,
+            onset: 0,
+            before: vec!["secret before".into()],
+            after: vec!["secret after".into()],
+            quiet_ms: 0,
+            witness: Witness::Clear,
+            closed: true,
+        },
+        Event::TextWhole {
+            utt: UTT,
+            text: "secret whole".into(),
+        },
+        Event::Shaped {
+            utt: UTT,
+            text: "secret shaped".into(),
+        },
+    ];
+    for (seq, event) in (5..).zip(others) {
+        journal.append(&numbered(seq, event)).unwrap();
+    }
     journal.record(UTT, &[500; SAMPLE_RATE as usize]).unwrap();
     let ended = Event::UttEnded {
         utt: UTT,
         ending: Ending::Phrase("secret three".into()),
     };
-    journal.append(&numbered(5, ended)).unwrap();
+    journal.append(&numbered(8, ended)).unwrap();
     journal
         .append(&numbered(
-            6,
+            9,
             Event::UttRest {
                 utt: UTT,
                 rest: Rest::Parked,

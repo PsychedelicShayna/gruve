@@ -176,6 +176,50 @@ fn belongs_to(event: &Event) -> Home {
             utt,
             ending: Ending::Phrase(_),
         } => Home::Utterance(*utt),
-        _ => Home::Log,
+        // Every event is listed, so that a new one that carries words cannot slip in here.
+        Event::MicUp { .. }
+        | Event::MicDown { .. }
+        | Event::PcAudio { .. }
+        | Event::Dictation { .. }
+        | Event::TextWholeFailed { .. }
+        | Event::JudgeAnswer { .. }
+        | Event::JudgeFailed { .. }
+        | Event::ShapeFailed { .. }
+        | Event::AgentUp
+        | Event::AgentDown { .. }
+        | Event::PromptAccepted { .. }
+        | Event::PromptRefused { .. }
+        | Event::PromptDone { .. }
+        | Event::TurnStarted
+        | Event::TurnEnded { .. }
+        | Event::AgentRetry { .. }
+        | Event::AgentAlive
+        | Event::NewSessionDone { .. }
+        | Event::ReportSeen { .. }
+        | Event::ToolCall { .. }
+        | Event::WorkerProgress { .. }
+        | Event::WorkerDone { .. }
+        | Event::DeskAsk { .. }
+        | Event::DeskAskGone { .. }
+        | Event::DeskDone { .. }
+        | Event::VoiceFirst { .. }
+        | Event::VoiceSentence { .. }
+        | Event::VoiceEnded { .. }
+        | Event::VoiceFailed { .. }
+        | Event::CuePlayed { .. }
+        | Event::User { .. }
+        | Event::KeptChosen { .. }
+        | Event::Typed { .. }
+        | Event::KeyTalk { .. }
+        | Event::TimerFired { .. }
+        | Event::Ear { .. }
+        | Event::UttBegan { .. }
+        | Event::UttEnded { .. }
+        | Event::UttReopened { .. }
+        | Event::UttStage { .. }
+        | Event::UttRest { .. }
+        | Event::Held { .. }
+        | Event::RunOpen { .. }
+        | Event::Notice { .. } => Home::Log,
     }
 }
