@@ -45,3 +45,6 @@ pub mod phones;
 
 #[cfg(target_os = "linux")]
 pub mod tls;
+
+#[cfg(target_os = "linux")]
+pub mod audio;

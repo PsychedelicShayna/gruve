@@ -98,7 +98,7 @@ key permissions and certificate validity before use. The phone must pin
 the SHA-256 of the server's DER SubjectPublicKeyInfo before transmitting
 application data. Keep using the provisioned identity from Go. The Rust
 handler uses TLS 1.2 or 1.3, disables session resumption and installs no
-global provider. Only the disposable test harnesses opt into ring.
+global provider. Only the disposable test harnesses use the ring TLS provider.
 
 The host owns listening, concurrency limits, shutdown and any worker pool.
 Dispatch each accepted connection promptly to a blocking worker. Keep
@@ -128,3 +128,34 @@ ports and returns a synthetic health report and a supplied test credential.
 Its listener remains open after lockout or redemption to test rejections.
 Use a private pipe and temporary identities only. This fixture does not
 write the registry or install a service.
+
+## Encrypted audio on Linux
+
+Give each source one `audio::Sessions` table. Enable VPCT audio grants
+explicitly with `Endpoint::serve_control_with_audio` and share that table
+with one UDP loop. The default control handler still disables grants. The
+UDP implementation uses ring for AES-256-GCM and the operating system RNG.
+Call `Sessions::purge` on a maintenance timer to release expired or revoked
+slots during quiet periods. Every packet and new grant checks validity too.
+
+Read into at least `audio::MAX_PACKET + 1` bytes so a truncated oversized
+datagram cannot look valid. Give `Sessions::open` the actual datagram slice,
+source IP and current monotonic time. Discard the buffer on any error.
+Authenticate and admit in arrival order with one `SenderGate` per source.
+The gate suppresses frames below each session's highest authenticated
+sequence, even if a competing sender blocked that higher sequence. This
+intentionally tightens Go behavior during a takeover. The gate holds the
+active address and credential for two seconds after the last admitted
+frame, unless revoked first. Deliver only admitted frames. Check
+`Frame::pcm` at delivery and drop the frame if
+it returns `None`. Avoid queuing raw samples across a revocation boundary.
+
+A new grant replaces any pending grant for the same phone and IP. The
+current key stays valid until the first authenticated replacement packet.
+A session expires after ten minutes. Sequence numbers must never wrap.
+
+`audio_probe` shares an ephemeral loopback port for TCP control and UDP.
+Supply temporary PEM certificate and key paths and a test registry path
+(or `-` for legacy), then one hex-encoded disposable audio token via a pipe.
+The fixture emits one digest or rejection per datagram. It never opens
+an audio device.

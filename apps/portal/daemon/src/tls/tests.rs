@@ -61,6 +61,41 @@ fn control_request(op: u8, field: &[u8], body: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn full_audio_table_returns_busy_without_credentials() {
+    let (endpoint, cfg) = identity();
+    let shared = Token::new(b"fixture").unwrap();
+    let registry = Registry::legacy();
+    let owner = registry
+        .authorize(Scope::Audio, &shared.0, &shared)
+        .unwrap();
+    let sessions = Sessions::new(48000, 1).unwrap();
+    for peer in 2..=9 {
+        sessions
+            .grant(
+                Ipv4Addr::new(127, 0, 0, peer).into(),
+                &owner,
+                Instant::now(),
+            )
+            .unwrap();
+    }
+    let (socket, server) = pair();
+    let mut client = connect(cfg, socket);
+    thread::scope(|scope| {
+        let task = scope.spawn(|| {
+            endpoint.serve_control_with_audio(server, &registry, &shared, None, &sessions)
+        });
+        client
+            .write_all(&control_request(2, b"fixture", &[]))
+            .unwrap();
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).unwrap();
+        assert_eq!(&response[..8], b"VPCR\x01\x02\x07\x00");
+        assert!(&response[12..] == br#"{"message":"audio session unavailable"}"#);
+        task.join().unwrap().unwrap();
+    });
+}
+
+#[test]
 fn control_checks_header_before_body_and_calls_only_enabled_health() {
     let (endpoint, cfg) = identity();
     let shared = Token::new(b"fixture").unwrap();

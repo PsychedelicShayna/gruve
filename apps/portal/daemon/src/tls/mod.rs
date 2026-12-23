@@ -2,6 +2,7 @@
 //! owns listeners, admission limits, certificate provisioning and shutdown.
 //! Clients must pin the server SPKI before sending any application bytes.
 
+use crate::audio::{AudioError, Sessions};
 use crate::control::{self, Request, Status};
 use crate::{
     Token, clipboard,
@@ -14,6 +15,7 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 const HANDSHAKE: Duration = Duration::from_secs(4);
 const CONTROL: Duration = Duration::from_secs(2);
@@ -73,6 +75,30 @@ impl Endpoint {
         shared_audio: &Token,
         health: Option<&dyn Fn(HealthQuery) -> Map<String, Value>>,
     ) -> io::Result<()> {
+        self.control(socket, registry, shared_audio, health, None)
+    }
+
+    /// Enable VPCT audio grants for this source. The same sessions table
+    /// must back the source's UDP receive loop. No input credentials here.
+    pub fn serve_control_with_audio(
+        &self,
+        socket: TcpStream,
+        registry: &Registry,
+        shared_audio: &Token,
+        health: Option<&dyn Fn(HealthQuery) -> Map<String, Value>>,
+        sessions: &Sessions,
+    ) -> io::Result<()> {
+        self.control(socket, registry, shared_audio, health, Some(sessions))
+    }
+
+    fn control(
+        &self,
+        socket: TcpStream,
+        registry: &Registry,
+        shared_audio: &Token,
+        health: Option<&dyn Fn(HealthQuery) -> Map<String, Value>>,
+        sessions: Option<&Sessions>,
+    ) -> io::Result<()> {
         let peer = socket.peer_addr()?;
         let mut stream = self.accept(socket)?;
         stream.sock.deadline = Instant::now() + CONTROL;
@@ -80,37 +106,46 @@ impl Endpoint {
         stream.read_exact(&mut magic)?;
         let authorize = |field: &[u8; 32]| registry.authorize(Scope::Audio, field, shared_audio);
         let mut reader = magic.as_slice().chain(&mut stream);
-        let mut reply = Vec::new();
+        let mut reply = Zeroizing::new(Vec::new());
         if &magic == b"VPCT" {
             let result = control::read_authorized(&mut reader, authorize);
             let decoded = result.is_ok();
             let (op, status, body) = match result {
                 Err(rejected) => (rejected.op, rejected.status, None),
                 Ok((op, request, permit)) => {
-                    let body = match request {
+                    let (status, body) = match request {
+                        _ if !permit.is_valid() => (Status::Auth, None),
                         Request::Health {
                             port,
                             sequence,
                             levels,
-                        } if permit.is_valid() => health.map(|snapshot| {
-                            Value::Object(snapshot(HealthQuery {
-                                peer,
-                                port,
-                                sequence,
-                                levels,
-                            }))
-                            .to_string()
-                        }),
-                        _ => None,
+                        } => match health {
+                            None => (Status::Disabled, None),
+                            Some(snapshot) => {
+                                let json = Value::Object(snapshot(HealthQuery {
+                                    peer,
+                                    port,
+                                    sequence,
+                                    levels,
+                                }))
+                                .to_string();
+                                (Status::Success, Some(Zeroizing::new(json)))
+                            }
+                        },
+                        Request::Audio => match sessions {
+                            None => (Status::Disabled, None),
+                            Some(table) => match table.grant(peer.ip(), &permit, Instant::now()) {
+                                Ok(grant) => (Status::Success, Some(grant.body())),
+                                Err(AudioError::Unauthorized) => (Status::Auth, None),
+                                Err(_) => (Status::Busy, None),
+                            },
+                        },
+                        _ => (Status::Unsupported, None),
                     };
-                    if !permit.is_valid() {
-                        (op, Status::Auth, None)
-                    } else if body.is_some() {
-                        (op, Status::Success, body)
-                    } else if matches!(request, Request::Health { .. } | Request::Audio) {
-                        (op, Status::Disabled, None)
+                    if permit.is_valid() {
+                        (op, status, body)
                     } else {
-                        (op, Status::Unsupported, None)
+                        (op, Status::Auth, None)
                     }
                 }
             };
@@ -126,13 +161,18 @@ impl Endpoint {
                 }
                 _ => Some(r#"{"message":"health authentication/protocol rejected"}"#),
             };
-            control::write_reply(&mut reply, op, status, body.as_deref().or(diagnostic))?;
+            control::write_reply(
+                &mut *reply,
+                op,
+                status,
+                body.as_deref().map(String::as_str).or(diagnostic),
+            )?;
         } else {
             let reason =
                 clipboard::read_authorized(&mut reader, |field| authorize(field).is_some(), false)
                     .err()
                     .unwrap_or(clipboard::Rejection::Disabled);
-            clipboard::write_reply(&mut reply, clipboard::Reply::Rejected(reason))?;
+            clipboard::write_reply(&mut *reply, clipboard::Reply::Rejected(reason))?;
         }
         stream.write_all(&reply)?;
         finish(&mut stream)
