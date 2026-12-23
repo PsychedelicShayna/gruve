@@ -4,11 +4,10 @@ use std::time::Duration;
 
 use gruve_events::{Event, Problem, PromptId};
 use gruve_neopi::{Assistant, Delivery};
-use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::provider::{launch, provide};
+use crate::provider::{launch, provide, reserve};
 
 /// A gateway of NeoPi's own kind. NeoPi judges its failures later than those of a provider.
 const NO_GATEWAY: &str = "no connection to a gateway";
@@ -37,8 +36,8 @@ async fn fail(port: u16, transport: &str) -> (Option<Problem>, Option<Problem>) 
 #[tokio::test]
 #[ignore = "starts the real NeoPi"]
 async fn a_turn_and_its_prompt_name_the_same_problem() {
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let nobody = closed.local_addr().unwrap().port();
+    let (_place, nobody) = reserve();
+    let nobody = nobody.port();
 
     let quota = r#"{"error": {"code": "insufficient_quota", "message": "You exceeded your current quota"}}"#;
     let limit = r#"{"error": {"message": "Your monthly spend limit has been reached"}}"#;
@@ -73,9 +72,6 @@ async fn a_turn_and_its_prompt_name_the_same_problem() {
             Problem::Agent,
         ),
     ];
-
-    // Only now, or one of the others could have been given this port.
-    drop(closed);
 
     let mut runs = JoinSet::new();
     for (name, port, problem) in cases {

@@ -5,13 +5,14 @@
 //! there. `NEOPI` must therefore not name a script that looks for the program in the home folder.
 
 use std::fs::{self, Permissions};
+use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use gruve_neopi::Launch;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 /// An answer that a model would give.
@@ -21,6 +22,14 @@ pub const ANSWER: &str = concat!(
     "\n\ndata: [DONE]\n\n"
 );
 
+/// A place that refuses every connection. Nobody else gets it, and a provider can move in later.
+pub fn reserve() -> (TcpSocket, SocketAddr) {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = socket.local_addr().unwrap();
+    (socket, address)
+}
+
 /// A provider that gives every request the same answer. Returns its port and what it is asked.
 pub async fn provide(status: &'static str, body: &'static str) -> (u16, UnboundedReceiver<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -28,7 +37,7 @@ pub async fn provide(status: &'static str, body: &'static str) -> (u16, Unbounde
     (port, provide_on(listener, status, body))
 }
 
-/// The same for a port that is already known.
+/// The same in a place that is already known.
 pub fn provide_on(
     listener: TcpListener,
     status: &'static str,
@@ -114,7 +123,8 @@ pub fn launch(folder: &Path, port: u16, transport: &str, retry: bool) -> Launch 
     let neopi = std::env::var("NEOPI").expect("NEOPI names the program");
     let program = folder.join("neopi.sh");
     let script = format!(
-        "#!/bin/sh\nexport HOME='{}' PI_CODING_AGENT_DIR='{}'\nexec {neopi} \"$@\"\n",
+        "#!/bin/sh\nunset PI_CONFIG_FILES OMP_PROFILE PI_PROFILE\n\
+         export HOME='{}' PI_CODING_AGENT_DIR='{}'\nexec {neopi} \"$@\"\n",
         folder.display(),
         settings.display()
     );

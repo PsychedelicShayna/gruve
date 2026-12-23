@@ -1,26 +1,22 @@
 //! How NeoPi gets through a lost connection.
 
-use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use gruve_events::{Event, Problem, PromptId};
 use gruve_neopi::{Assistant, Delivery};
 use tempfile::TempDir;
-use tokio::net::TcpListener;
+use tokio::net::TcpSocket;
 use tokio::time::timeout;
 
-use crate::provider::{ANSWER, launch, provide_on};
+use crate::provider::{ANSWER, launch, provide_on, reserve};
 
-/// An assistant that has a prompt, and a provider that nobody can reach. Returns its address.
-async fn ask_without_connection(folder: &TempDir) -> (Assistant, SocketAddr) {
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = closed.local_addr().unwrap();
-    drop(closed);
-
+/// An assistant that has a prompt, and the place where it looks for a provider in vain.
+async fn ask_without_connection(folder: &TempDir) -> (Assistant, TcpSocket) {
+    let (place, address) = reserve();
     let launch = launch(folder.path(), address.port(), "", true);
     let mut assistant = Assistant::launch(&launch, 1).await.unwrap();
     ask(&mut assistant, PromptId(1)).await;
-    (assistant, address)
+    (assistant, place)
 }
 
 async fn ask(assistant: &mut Assistant, prompt: PromptId) {
@@ -81,7 +77,7 @@ fn turn(prompt: PromptId, text: &str, error: Option<Problem>) -> Vec<Event> {
 async fn a_lost_connection_is_given_up_and_the_next_order_works() {
     let folder = tempfile::tempdir().unwrap();
     let start = Instant::now();
-    let (mut assistant, address) = ask_without_connection(&folder).await;
+    let (mut assistant, place) = ask_without_connection(&folder).await;
 
     let (events, retries) = hear_turn(&mut assistant).await;
     println!("given up after {:?}", start.elapsed());
@@ -89,8 +85,7 @@ async fn a_lost_connection_is_given_up_and_the_next_order_works() {
     // The person's settings say nine.
     assert_eq!(retries, 2);
 
-    let listener = TcpListener::bind(address).await.unwrap();
-    let _requests = provide_on(listener, "200 OK", ANSWER);
+    let _requests = provide_on(place.listen(8).unwrap(), "200 OK", ANSWER);
     ask(&mut assistant, PromptId(2)).await;
     let (events, retries) = hear_turn(&mut assistant).await;
     assert_eq!(events, turn(PromptId(2), "Hello.", None));
@@ -102,11 +97,10 @@ async fn a_lost_connection_is_given_up_and_the_next_order_works() {
 async fn a_short_interruption_is_survived() {
     let folder = tempfile::tempdir().unwrap();
     let start = Instant::now();
-    let (mut assistant, address) = ask_without_connection(&folder).await;
+    let (mut assistant, place) = ask_without_connection(&folder).await;
     while !matches!(hear(&mut assistant).await, Event::AgentRetry { .. }) {}
 
-    let listener = TcpListener::bind(address).await.unwrap();
-    let _requests = provide_on(listener, "200 OK", ANSWER);
+    let _requests = provide_on(place.listen(8).unwrap(), "200 OK", ANSWER);
     let (events, _) = hear_turn(&mut assistant).await;
     println!("answered after {:?}", start.elapsed());
     // The turn has already begun.
