@@ -2,7 +2,7 @@
 
 use crate::player::{COLUMNS, Player, SEED, rows};
 use gruve_events::{Began, Envelope, Event, Line, SegId, Stage, UttId, VERSION, Witness};
-use gruve_overlay::{Frame, GREY, Glyph, STATUS_SIZE, VISIBLE_ROWS, frame};
+use gruve_overlay::{Frame, GREY, Glyph, StatusRow, VISIBLE_ROWS, frame, part_columns};
 
 const STREAMS: [&str; 4] = ["one-order", "hum-and-echo", "three-rows", "waiting"];
 const FRAME_MS: u64 = 16;
@@ -260,14 +260,9 @@ fn the_name_of_a_sound_never_covers_the_status() {
             if let (Some(status), Some(sound)) = (&frame.status, &frame.sound)
                 && sound.opacity > 0.0
             {
-                let letters = [Some(status.line.text.as_str()), status.line.hint.as_deref()]
-                    .into_iter()
-                    .flatten()
-                    .chain([sound.name])
-                    .map(|part| part.chars().count() + 2)
-                    .sum::<usize>();
-                // Between them is a gap of two small letters. Half a text letter of it may be missing.
-                let width = letters as f32 * STATUS_SIZE;
+                let last_row = status.rows.last().map_or(0.0, StatusRow::columns);
+                let width = last_row + part_columns(sound.name);
+                // Half a letter of the gap between them may be missing.
                 assert!(width <= frame.panel.columns + 0.5, "{name} {}", player.now);
                 were_together = true;
             }

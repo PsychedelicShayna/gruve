@@ -2,6 +2,8 @@
 
 use gruve_events::{Cue, State};
 
+use crate::wrap::wrap_words;
+
 /// Its letters, compared with those of the text.
 pub const STATUS_SIZE: f32 = 0.68;
 
@@ -48,30 +50,72 @@ impl StatusLine {
         }
     }
 
-    /// The same line in at most this many columns. The longer part loses its end, because the
-    /// shorter one tells what to do or whose turn it is.
-    pub fn shortened(mut self, columns: usize) -> StatusLine {
-        let too_wide = self.columns() - columns as f32;
-        if too_wide <= 0.0 {
-            return self;
-        }
+    /// The line in rows that fit into this many columns. Nothing is left out: the person has to
+    /// know exactly what they allow.
+    pub fn rows(&self, columns: usize) -> Vec<StatusRow> {
+        let width = (columns as f32 / STATUS_SIZE) as usize - 2;
+        let mut rows: Vec<StatusRow> = split_into_rows(&self.text, width)
+            .into_iter()
+            .map(|text| StatusRow {
+                text,
+                hint: String::new(),
+            })
+            .collect();
 
-        let text = &mut self.text;
-        let longer = match &mut self.hint {
-            Some(hint) if hint.chars().count() > text.chars().count() => hint,
-            _ => text,
+        let Some(hint) = &self.hint else {
+            return rows;
         };
-        let too_many = (too_wide / STATUS_SIZE).ceil() as usize + 1;
-        let kept = longer.chars().count().saturating_sub(too_many);
-        let begin: String = longer.chars().take(kept).collect();
-        *longer = format!("{}…", begin.trim_end());
-        self
+        match rows.last_mut() {
+            Some(last) if last.text.chars().count() + 2 + hint.chars().count() <= width => {
+                last.hint.clone_from(hint);
+            }
+            _ => rows.extend(
+                split_into_rows(hint, width)
+                    .into_iter()
+                    .map(|hint| StatusRow {
+                        text: String::new(),
+                        hint,
+                    }),
+            ),
+        }
+        rows
     }
+}
 
+/// One row of the status line. Either part may be empty.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusRow {
+    pub text: String,
+    pub hint: String,
+}
+
+impl StatusRow {
     /// Its width in letters of the text.
     pub fn columns(&self) -> f32 {
-        part_columns(&self.text) + self.hint.as_deref().map_or(0.0, part_columns)
+        let parts = [&self.text, &self.hint].into_iter();
+        parts
+            .filter(|part| !part.is_empty())
+            .map(|part| part_columns(part))
+            .sum()
     }
+}
+
+fn split_into_rows(text: &str, width: usize) -> Vec<String> {
+    let letters: Vec<char> = text
+        .chars()
+        .map(|letter| if letter.is_control() { ' ' } else { letter })
+        .collect();
+    let mut rows: Vec<String> = Vec::new();
+
+    for (letter, cell) in letters.iter().zip(wrap_words(&letters, 0, width).cells) {
+        let row = cell / width;
+        rows.resize(row + 1, String::new());
+        let is_swallowed = cell % width < rows[row].chars().count();
+        if !is_swallowed {
+            rows[row].push(*letter);
+        }
+    }
+    rows
 }
 
 /// The width of one part of the line in letters of the text, with the dot or gap before it.

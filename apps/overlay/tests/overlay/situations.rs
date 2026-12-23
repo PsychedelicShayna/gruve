@@ -1,8 +1,7 @@
 //! Checks what the status line says in every situation.
 
-use crate::player::{COLUMNS, Player, rows};
+use crate::player::{Player, rows};
 use gruve_events::Line;
-use gruve_overlay::STATUS_SIZE;
 
 /// Plays events that are 1 s apart, and returns the status after the last of them.
 fn status_after(events: &[&str]) -> Option<String> {
@@ -75,17 +74,30 @@ fn it_shows_the_exact_step_that_needs_an_answer() {
     assert_status(&[harmless, serious, gone], "open “Letters” say: yes");
 }
 
-/// How to answer must always be readable.
+/// The person has to know exactly what they allow, and how.
 #[test]
-fn a_long_step_is_shortened_but_not_its_answer() {
-    let what = "open the folder with the letters ".repeat(5);
-    let ask =
-        format!(r#"{{"type":"desk.ask","ask":1,"worker":null,"what":"{what}","serious":true}}"#);
-    let status = status_after(&[&ask]).expect("the question is shown");
+fn a_long_step_is_shown_in_full() {
+    let steps = ["Letters", "Invoices"].map(|folder| {
+        let what = "move everything from the desk and from the drawer below it, ".repeat(3);
+        format!("{what}into the folder “{folder}”")
+    });
 
-    assert!(status.starts_with("open the folder with the letters open"));
-    assert!(status.ends_with("… say: number one, do it"), "{status}");
-    assert!((status.chars().count() as f32 + 3.0) * STATUS_SIZE <= COLUMNS as f32);
+    for what in &steps {
+        let ask = format!(
+            r#"{{"v":1,"seq":1,"mono_ms":1000,"audio":0,"cause":null,"event":{{"type":"desk.ask","ask":1,"worker":null,"what":"{what}","serious":true}}}}"#
+        );
+        let ask = serde_json::from_str(&ask).expect("the event is in the format of the stream");
+        let mut player = Player::over([ask]);
+        player.advance(1000);
+
+        let frame = player.frame();
+        let rows = frame.status.expect("the question is shown").rows;
+        let shown: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(shown.join("").trim_end(), what);
+        assert_eq!(rows[rows.len() - 1].hint, "say: number one, do it");
+        assert_eq!(frame.panel.status_rows, rows.len() as f32);
+        assert!(rows.iter().all(|row| row.columns() <= frame.panel.columns));
+    }
 }
 
 #[test]

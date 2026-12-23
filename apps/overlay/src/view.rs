@@ -11,7 +11,7 @@ use gruve_events::{
 use crate::{
     line::Line,
     motion::{GLIDE_MS, Motion},
-    status::{StatusLine, Tone, describe_sound, part_columns},
+    status::{StatusLine, StatusRow, Tone, describe_sound, part_columns},
 };
 
 /// Speech that belongs to no utterance yet. A wake word may claim the last few pieces.
@@ -73,6 +73,7 @@ pub struct View {
     pub(crate) columns: Motion,
     /// 1 with room for text, 0 for the status line alone.
     pub(crate) text_room: Motion,
+    pub(crate) status_rows: Motion,
 }
 
 impl View {
@@ -101,6 +102,7 @@ impl View {
             text_opacity: Motion::resting(0.0),
             columns: Motion::resting(columns as f32),
             text_room: Motion::resting(0.0),
+            status_rows: Motion::resting(1.0),
         }
     }
 
@@ -126,6 +128,7 @@ impl View {
             &self.text_opacity,
             &self.columns,
             &self.text_room,
+            &self.status_rows,
         ];
         let text = (self.text_opacity.at(now_ms) > 0.0)
             .then(|| self.line.next_change(now_ms))
@@ -451,9 +454,7 @@ impl View {
 
         for moment in moments {
             let has_text = self.has_text_at(moment);
-            let status = self
-                .describe_situation(has_text, moment)
-                .map(|status| status.shortened(self.line.columns));
+            let status = self.describe_situation(has_text, moment);
             self.move_panel(has_text, status.as_ref(), moment);
 
             if self.statuses.last().is_none_or(|(_, last)| *last != status) {
@@ -475,11 +476,17 @@ impl View {
         // What is not seen yet takes its shape at once instead of growing into it.
         let was_visible = self.opacity.at(moment) > 0.0;
         let lasts = if was_visible { GLIDE_MS } else { 0 };
+        let widest = self.line.columns as f32;
+        let rows = status.map_or(Vec::new(), |status| status.rows(self.line.columns));
         let columns = if has_text {
-            self.line.columns as f32
+            widest
         } else {
-            status.map_or(0.0, StatusLine::columns)
-                + sound.map_or(0.0, |sound| part_columns(sound.name))
+            let last = rows.last().map_or(0.0, StatusRow::columns);
+            let sound = sound.map_or(0.0, |sound| part_columns(sound.name));
+            rows.iter()
+                .map(StatusRow::columns)
+                .fold(last + sound, f32::max)
+                .min(widest)
         };
         let text_opacity = match (has_text, self.is_parked) {
             (false, _) => 0.0,
@@ -496,6 +503,8 @@ impl View {
         self.columns.go(columns, moment + panel_waits, lasts);
         self.text_room
             .go(f32::from(has_text), moment + panel_waits, lasts);
+        self.status_rows
+            .go(rows.len().max(1) as f32, moment + panel_waits, lasts);
         self.text_opacity
             .go(text_opacity, moment + text_waits, lasts.min(TEXT_FADES_MS));
     }

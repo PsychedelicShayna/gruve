@@ -16,5 +16,5 @@ mod wrap;
 
 pub use frame::{Frame, GREEN, GREY, Glyph, Ink, Panel, ShownSound, ShownStatus, WHITE, frame};
 pub use line::VISIBLE_ROWS;
-pub use status::{STATUS_SIZE, StatusLine, Tone, part_columns};
+pub use status::{STATUS_SIZE, StatusLine, StatusRow, Tone, part_columns};
 pub use view::View;

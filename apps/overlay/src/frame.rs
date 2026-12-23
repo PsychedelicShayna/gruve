@@ -6,7 +6,7 @@ use crate::{
         VISIBLE_ROWS,
     },
     motion::passed,
-    status::{StatusLine, part_columns},
+    status::{StatusLine, StatusRow, part_columns},
     unknown::Unknown,
     view::{STATUS_FADES_MS, View},
     wrap::{Place, place_after},
@@ -35,18 +35,20 @@ pub struct Glyph {
     pub underline: f32,
 }
 
-/// What everything stands on, measured in letters and rows of text. The status line needs
-/// room below.
+/// What everything stands on, measured in letters and rows of text. The rows of the status
+/// line need room below.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Panel {
     pub columns: f32,
     pub rows: f32,
+    pub status_rows: f32,
     pub opacity: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShownStatus {
     pub line: StatusLine,
+    pub rows: Vec<StatusRow>,
     pub opacity: f32,
     /// How much of a short period for an answer is left, from 1 to 0.
     pub time_left: Option<f32>,
@@ -80,10 +82,10 @@ struct Drawing<'line> {
     now: u64,
     top: f32,
     opacity: f32,
-    glyphs: Vec<Glyph>,
-}
     /// Up to this cell, known letters are still leaving.
     leaves_until: Option<f32>,
+    glyphs: Vec<Glyph>,
+}
 
 impl Drawing<'_> {
     fn put(&mut self, letter: char, place: Place, ink: Ink, underline: f32) {
@@ -112,11 +114,11 @@ impl Drawing<'_> {
 
         for index in 0..count {
             let cell = begin + index as f32;
-            let ink = Ink {
-                color: GREY,
             if self.leaves_until >= Some(cell) {
                 continue;
             }
+            let ink = Ink {
+                color: GREY,
                 opacity: (end - cell).min(1.0) * opacity,
             };
             let place = place_after(cell, self.line.columns);
@@ -163,9 +165,9 @@ impl Drawing<'_> {
 
         let columns = self.line.columns;
         let cell_of = |letter: &Letter| (letter.place.row * columns) as f32 + letter.place.column;
+        let leaves_until = self.leaves_until;
         let first_unknown = piece.first_unknown(self.now);
         let is_revealing = self.now >= piece.reveal_begins;
-        let leaves_until = self.leaves_until;
         let mut free = begin;
 
         for (index, letter) in piece.letters.iter().enumerate() {
@@ -234,6 +236,7 @@ fn draw_status(view: &View, now: u64) -> Option<ShownStatus> {
 
     Some(ShownStatus {
         line: status.clone(),
+        rows: status.rows(view.line.columns),
         opacity,
         time_left,
     })
@@ -250,7 +253,8 @@ fn draw_sound(view: &View, now: u64) -> Option<ShownSound> {
     let status = [going, present]
         .into_iter()
         .flatten()
-        .map(StatusLine::columns)
+        .filter_map(|status| status.rows(view.line.columns).pop())
+        .map(|last| last.columns())
         .fold(0.0, f32::max);
     let needed = part_columns(sound.name) + status;
     let missing = needed - view.columns.at(now);
@@ -270,11 +274,11 @@ pub fn frame(view: &View, now_ms: u64, seed: u64) -> Frame {
         now: now_ms,
         top: view.line.top.at(now_ms),
         opacity: view.text_opacity.at(now_ms),
+        leaves_until: view.line.leaves_until(now_ms),
         glyphs: Vec::new(),
     };
 
     if drawing.opacity > 0.0 {
-        leaves_until: view.line.leaves_until(now_ms),
         drawing.put_leaving();
         for (piece, begin) in view.line.pieces_with_begin(now_ms) {
             drawing.put_piece(piece, begin, seed);
@@ -285,6 +289,7 @@ pub fn frame(view: &View, now_ms: u64, seed: u64) -> Frame {
         panel: Panel {
             columns: view.columns.at(now_ms),
             rows: view.line.rows.at(now_ms) * view.text_room.at(now_ms),
+            status_rows: view.status_rows.at(now_ms),
             opacity: view.opacity.at(now_ms),
         },
         glyphs: drawing.glyphs,
