@@ -152,6 +152,14 @@ class BatchTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in self.provider.prepare.call_args_list],
                          [[(0, 20 * 512 + vad.PADDING)], None])
 
+    def test_a_pause_that_ends_within_one_read_is_still_noticed(self):
+        self.provider.PREPARES, self.provider.on_segment, self.provider.prepare = True, None, Mock()
+        self.load.return_value = Scores([1] * 10 + [0] * 16 + [1] * 22)
+        self.drive("start", "stop")
+        end = 10 * 512 + vad.PADDING
+        self.assertEqual([call.args[1:] for call in self.provider.prepare.call_args_list],
+                         [([(0, end)], []), ([(0, end)], [end]), (None, [])])
+
     def test_preflight_failure_never_opens_microphone(self):
         self.provider.preflight.side_effect = RuntimeError("missing key")
         events = self.drive("start")

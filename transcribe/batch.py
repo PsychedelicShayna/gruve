@@ -88,16 +88,24 @@ class Recording:
     def advance(self) -> None:
         if self.link is not None:
             self.link.refresh()
-        if self.scan is not None:
+        if self.scan is None:
+            return
+        if self.provider is None:
             self.scan.advance()
-            if self.provider is not None:
-                spans = self.scan.if_stopped_now()
-                pauses = self.scan.pauses() if spans else []
-                if (spans, pauses) != self.prepared:
-                    self.prepared = spans, pauses
-                    self.provider.prepare(self.capture.raw, spans, pauses)
-                if self.provider.on_segment is not None:
-                    self.provider.read_segments()
+            return
+        # Frame by frame, or a pause that ends within one call goes unseen.
+        for _ in range(32):
+            before = self.scan.samples
+            self.scan.advance(limit=1)
+            if self.scan.samples == before:
+                break
+            spans = self.scan.if_stopped_now()
+            pauses = self.scan.pauses() if spans else []
+            if (spans, pauses) != self.prepared:
+                self.prepared = spans, pauses
+                self.provider.prepare(self.capture.raw, spans, pauses)
+        if self.provider.on_segment is not None:
+            self.provider.read_segments()
 
     def stop(self) -> tuple[Path, int]:
         try:
