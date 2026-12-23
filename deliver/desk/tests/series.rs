@@ -405,7 +405,18 @@ fn no_input_device_is_added() {
         r#"[{"do":"key","key":"Left"},{"do":"click","x":5,"y":5},{"do":"scroll","lines":2}]"#,
     )
     .unwrap();
-    let during = list_devices();
+    let during = thread::scope(|scope| {
+        let during = scope.spawn(|| {
+            sleep(Duration::from_millis(200));
+            list_devices()
+        });
+        run(
+            &mut desk,
+            r#"[{"do":"key","key":"Left"},{"do":"wait","ms":600},{"do":"key","key":"Left"}]"#,
+        )
+        .unwrap();
+        during.join().unwrap()
+    });
     drop(desk);
 
     assert!(before.contains("Virtual core XTEST keyboard"));

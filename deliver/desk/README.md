@@ -6,7 +6,7 @@ Presses keys and takes pictures in the window in front of you, with exact timing
 [{"do": "key", "key": "Left", "times": 3, "gap_ms": 250}, {"do": "wait", "ms": 250}, {"do": "picture"}]
 ```
 
-It is the only part of GRUVE that touches the desktop, and it works on X11. It does not decide what is allowed; that is [`converse/permit`](../../converse/permit).
+It is the only part of the assistant that touches the desktop, and it works on X11. It does not decide what is allowed; that is [`converse/permit`](../../converse/permit).
 
 **It stops at once when**
 
@@ -31,7 +31,7 @@ It checks every 5 ms while it waits, and again right before each press. No other
 | Part of it is off the screen | complete | that part is grey |
 | The window has a hole | the hole is grey | the hole is grey |
 
-`complete` is false if anything is grey. A menu is a window of its own, so an open menu is not in the picture. Some compositors step aside for fullscreen programs; then the right column applies.
+`complete` is false if anything is grey. Everything else on the screen stands still while the pixels are copied, about 50 ms for a 4K window on a busy machine. A menu is a window of its own, so an open menu is not in the picture. Some compositors step aside for fullscreen programs; then the right column applies.
 
 **What it knows about a window:** its process as the X server reports it, its class and title, whether a terminal runs inside, and whether that terminal waits for a password. It finds terminals by what they do, so an editor with a built-in shell counts too, and so does a program that has started a terminal. It misses a password prompt inside `tmux` or on another machine. It does not know which field of a web page or program has the focus.
 

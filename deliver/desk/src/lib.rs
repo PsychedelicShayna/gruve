@@ -1,8 +1,8 @@
 //! Acts in the window in front of the person: presses keys, types, clicks and takes pictures.
 //!
-//! This is the only part of GRUVE that touches the desktop. It performs a series of steps with
-//! exact timing in one window, the *aim*, and gives up as soon as that window is no longer in
-//! front, the person uses the keyboard or the mouse, or somebody sets the stop flag.
+//! This is the only part of the assistant that touches the desktop. It performs a series of
+//! steps with exact timing in one window, the *aim*, and gives up as soon as that window is no
+//! longer in front, the person uses the keyboard or the mouse, or somebody sets the stop flag.
 //!
 //! It does not judge whether a step is allowed. That is decided before, in `gruve-permit`.
 
