@@ -46,9 +46,9 @@ From the table in [techniques](techniques.md):
 
 ## 3. Structure
 
-- **The dictation engines, speech engines and `eva-ears` still have to be imported.** The [decision record](adr/0001-one-repository.md) lists where each one goes.
+- **The dictation and speech engines still have to be imported.** The [decision record](adr/0001-one-repository.md) lists where each one goes.
 - **The status bar block cannot be built from a public clone.** It depends on `bnuuy-rustblocks`, which is private. Importing that as a crate would fix it.
 - **Engine names live in two places.** `bnuuy-stt` and `gruve-block` each hold a list of labels that must be kept in step. The controller could send the label with the engine name.
 - **Tests do not run automatically.** There is no CI. It can start with `gruve-block` once that builds without private access.
-- **Go is being replaced by Rust.** The Go parts are `bnuuy-tts`, the daemon in `apps/portal`, whose Rust replacement has begun, and one route in `eva-ears`.
+- **Go is being replaced by Rust.** The Go parts are `bnuuy-tts`, the daemon in `apps/portal`, whose Rust replacement has begun, and one route in `apps/eva-ears`.
 - **Three transcription models are due to shut down on 2027-02-26**, according to OpenAI's notice as recorded when they were added: `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1`. `gpt-transcribe` is the replacement already in the selector. Check the notice again before removing them.

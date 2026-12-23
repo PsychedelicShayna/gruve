@@ -11,7 +11,7 @@ The Grand Unified Voice Engine: dictation, speech and voice control for a Linux 
 | `engines/tts` | text to speech | not here yet; older version in the [`bnuuy-tts`](bnuuy-tts) submodule |
 | [`engines/dispatch`](engines/dispatch) | chooses which voice speaks | here |
 | [`apps/portal`](apps/portal) | phone microphone and input | here; its Go daemon is being replaced by Rust |
-| `apps/eva-ears` | wake word and conversation listening | not here yet |
+| [`apps/eva-ears`](apps/eva-ears) | wake word and conversation listening | here |
 | [`apps/whiteboard`](apps/whiteboard) | the original voice whiteboard | here, for reference only |
 | `apps/canvas` | its replacement | not here yet |
 
