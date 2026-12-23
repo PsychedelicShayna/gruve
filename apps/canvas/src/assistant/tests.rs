@@ -196,17 +196,18 @@ async fn stopping_while_it_speaks_ends_the_caption() {
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
 }
 
-#[tokio::test]
-async fn instant_words_never_reach_the_assistant() {
-    let (hub, assistant, mut actor, mut viewport) = start();
-    actor.greet().await;
+#[test]
+fn instant_words_need_no_assistant() {
+    let hub = Hub::open(None).unwrap();
+    let mut viewport = hub.watch().1;
+    let mut next = || serde_json::from_str::<Value>(&viewport.try_recv().unwrap()).unwrap();
+    assert!(at_once(&hub, "show the numbers"));
+    assert_eq!(next()["type"], "heard");
+    assert_eq!(next()["what"], "numbers");
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
-    assistant.say(say("Undo that."));
-    assistant.say(say("show the numbers"));
-    assert_eq!(see(&mut viewport, "do").await["what"], "numbers");
+    assert!(at_once(&hub, "Undo that."));
     assert!(hub.stage().surfaces.is_empty());
-    assistant.say(say("hello"));
-    assert!(actor.receive().await["message"].as_str().unwrap().ends_with("hello"));
+    assert!(!at_once(&hub, "stop") && !at_once(&hub, "hello"));
 }
 
 #[tokio::test]

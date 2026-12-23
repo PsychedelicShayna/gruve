@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::assistant::{Assistant, Utterance};
+use crate::assistant::{self, Assistant, Utterance};
 use crate::hub::Hub;
 use crate::modules::{self, Gesture};
 
@@ -169,6 +169,7 @@ async fn talk(app: &App, mut socket: WebSocket, held: &mut Option<(String, Strin
 fn handle(app: &App, text: &str, held: &mut Option<(String, String)>) -> Result<(), String> {
     let assistant = || app.assistant.as_ref().ok_or("There is no assistant. Install NeoPi and start the canvas again.");
     match serde_json::from_str(text).map_err(|e| e.to_string())? {
+        FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text) => {}
         FromViewport::Say(utterance) => assistant()?.say(utterance),
         FromViewport::Stop => assistant()?.stop(),
         FromViewport::Move { surface, id, to, live } => {

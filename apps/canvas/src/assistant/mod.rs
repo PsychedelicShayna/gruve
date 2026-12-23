@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use crate::hub::Hub;
 use crate::modules;
 use draft::Draft;
+use instant::Action;
 pub use neopi::Launch;
 use neopi::{Event, NeoPi, Tool};
 
@@ -63,6 +64,26 @@ impl Assistant {
     pub fn stop(&self) {
         let _ = self.asks.send(Ask::Stop);
     }
+}
+
+/// Carries out words that need no assistant, so they work without one and while it is busy or still starting. Returns
+/// whether these were such words. Stopping is not among them, because only the conversation knows what to stop.
+pub fn at_once(hub: &Hub, text: &str) -> bool {
+    let Some(action) = instant::find(text).filter(|action| *action != Action::Stop) else { return false };
+    hub.tell(json!({"type": "heard", "text": text.trim()}));
+    let moved = match action {
+        Action::Undo => hub.step(true),
+        Action::Redo => hub.step(false),
+        Action::Viewport(what) => {
+            hub.tell(json!({"type": "do", "what": what}));
+            true
+        }
+        Action::Stop => unreachable!("filtered above"),
+    };
+    if !moved {
+        hub.tell(json!({"type": "problem", "text": "There is nothing further that way."}));
+    }
+    true
 }
 
 /// What the assistant is doing, shown by the line at the bottom of the viewport.
@@ -176,8 +197,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return;
         }
         self.hub.tell(json!({"type": "heard", "text": text}));
-        if let Some(action) = instant::find(text) {
-            return self.act(action).await;
+        if instant::find(text) == Some(Action::Stop) {
+            return self.stop().await;
         }
         if !self.wake().await {
             return;
@@ -203,19 +224,6 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             }
         }
         if news.is_empty() { String::new() } else { format!("[canvas]\n{}\n[/canvas]\n", news.join("\n")) }
-    }
-
-    async fn act(&mut self, action: instant::Action) {
-        use instant::Action;
-        let moved = match action {
-            Action::Stop => return self.stop().await,
-            Action::Undo => self.hub.step(true),
-            Action::Redo => self.hub.step(false),
-            Action::Viewport(what) => return self.hub.tell(json!({"type": "do", "what": what})),
-        };
-        if !moved {
-            self.hub.tell(json!({"type": "problem", "text": "There is nothing further that way."}));
-        }
     }
 
     async fn stop(&mut self) {
