@@ -1,0 +1,11 @@
+[package]
+name = "voiceportald"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep the port testable without the root workspace's private dependencies.
+[workspace]
+
+[dependencies]
+subtle = { version = "=2.6.1", default-features = false }
