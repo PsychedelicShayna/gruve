@@ -153,7 +153,7 @@ fun main(args: Array<String>) {
     val wrongFailure = AtomicReference<Throwable?>()
     val pinRejected = CountDownLatch(1)
     val wrong = InputConnection("00".repeat(32)) { _, message ->
-        if (message.contains("pin mismatch")) pinRejected.countDown()
+        if (message.startsWith("Check PC identity")) pinRejected.countDown()
         if (message == "Disconnected") wrongStopped.countDown()
     }
     val wrongWorker = thread(isDaemon = true) {
