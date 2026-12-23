@@ -1,7 +1,7 @@
 // A live conversation with a browser and a server that only pretend to be there.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 
-let allowed, tracks, peers, sent, problems, connected, audios;
+let allowed, tracks, peers, sent, problems, connected, audios, pointed, taken, late = [];
 const wait = () => new Promise(resolve => setImmediate(resolve));
 const stream = () => {
   const track = { stopped: false, stop() { this.stopped = true; } };
@@ -21,12 +21,14 @@ class Peer {
 }
 const meter = { fftSize: 4, connect() {}, disconnect() {}, getFloatTimeDomainData: samples => samples.fill(0.1) };
 Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: () => allowed() }, configurable: true });
-const before = { AudioContext: globalThis.AudioContext, addEventListener: globalThis.addEventListener };
+const before = { AudioContext: globalThis.AudioContext, addEventListener: globalThis.addEventListener, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
 const pretend = {
   RTCPeerConnection: Peer,
   AudioContext: class { resume() {} createAnalyser() { return { ...meter }; } createMediaStreamSource() { return { ...meter }; } },
   Audio: class { muted = false; constructor() { audios.push(this); } play() { return Promise.resolve(); } },
   addEventListener() {},
+  setTimeout: act => late.push(act),
+  clearTimeout: id => { late[id - 1] = () => {}; },
 };
 
 const { live } = await import('./live.js');
@@ -36,13 +38,18 @@ beforeEach(() => {
   Object.assign(globalThis, pretend);
   live.over();
   [allowed, tracks, peers, sent, problems, connected, audios] = [async () => stream(), [], [], [], [], true, []];
-  live.start({ changed() {}, send: message => { if (connected) sent.push(message); return connected; }, problem: text => problems.push(text) });
+  [pointed, taken, late] = [[], 0, []];
+  live.there = true;
+  live.start({ changed() {}, pointed: () => pointed, taken: () => { taken++; pointed = []; }, send: message => { if (connected) sent.push(message); return connected; }, problem: text => problems.push(text) });
 });
 afterEach(() => { live.over(); Object.assign(globalThis, before); });
 
+/** The server answers the last call. */
+const hear = message => live.hear({ call: sent.findLast(({ type }) => type === 'call').call, ...message });
+
 async function talking() {
   await live.call();
-  live.hear({ is: 'answer', sdp: 'theirs' });
+  hear({ is: 'answer', sdp: 'theirs' });
   peers.at(-1).becomes('connected');
   peers.at(-1).ontrack({ streams: [{}] });
 }
@@ -51,9 +58,9 @@ test('a call connects the microphone with the voice, and hanging up lets go of i
   const call = live.call();
   expect(live.state).toBe('calling');
   await call;
-  expect(sent).toEqual([{ type: 'call', offer: 'mine' }]);
+  expect(sent).toEqual([{ type: 'call', call: expect.any(Number), offer: 'mine', pointed: [] }]);
   expect(peers[0].channel).toBe('oai-events');
-  live.hear({ is: 'answer', sdp: 'theirs' });
+  hear({ is: 'answer', sdp: 'theirs' });
   expect(peers[0].answer).toEqual({ type: 'answer', sdp: 'theirs' });
   peers[0].becomes('connected');
   expect(live.state).toBe('on');
@@ -88,7 +95,7 @@ test('whatever goes wrong, the microphone is closed and the person is told', asy
   connected = true;
 
   await live.call();
-  live.hear({ is: 'answer', sdp: 'nonsense' });
+  hear({ is: 'answer', sdp: 'nonsense' });
   await wait();
   expect(problems.pop()).toContain('no such thing');
 
@@ -97,7 +104,7 @@ test('whatever goes wrong, the microphone is closed and the person is told', asy
   expect(problems.pop()).toContain('cut off');
 
   await talking();
-  live.hear({ is: 'over', problem: 'The live voice ended.' });
+  hear({ is: 'over', problem: 'The live voice ended.' });
   expect(problems.pop()).toBe('The live voice ended.');
   expect(live.state).toBe('off');
   expect(tracks).toHaveLength(4);
@@ -112,7 +119,7 @@ test('whatever goes wrong, the microphone is closed and the person is told', asy
 test('after "stop" the voice is silent until it says something new', async () => {
   await talking();
   live.says('live-1-2');
-  live.hear({ is: 'quiet' });
+  hear({ is: 'quiet' });
   expect(audios.at(-1).muted).toBe(true);
   expect(live.levels().voice).toBe(0);
   live.says('live-1-2');
@@ -120,4 +127,60 @@ test('after "stop" the voice is silent until it says something new', async () =>
   live.says('live-1-4');
   expect(audios.at(-1).muted).toBe(false);
   expect(live.levels().voice).toBeGreaterThan(0);
+});
+
+test('without an assistant no microphone opens, however it is asked for', async () => {
+  live.lost();
+  await live.call();
+  expect([live.state, tracks.length, sent]).toEqual(['off', 0, []]);
+  expect(problems).toHaveLength(1);
+  // The next server may have none either.
+  live.hear({ is: 'there' });
+  await talking();
+  live.lost();
+  expect([live.there, live.state, tracks[0].stopped]).toEqual([false, 'off', true]);
+});
+
+test('a call that nobody answers ends by itself', async () => {
+  await live.call();
+  late.forEach(act => act());
+  expect([live.state, tracks[0].stopped, sent.at(-1).type]).toEqual(['off', true, 'hangup']);
+  expect(problems.pop()).toContain('did not answer');
+  await talking();
+  late.forEach(act => act());
+  expect(live.state).toBe('on');
+});
+
+test('news about an earlier call does not touch the new one', async () => {
+  await talking();
+  const { call } = sent[0];
+  live.toggle();
+  await live.call();
+  pointed = [{ surface: 's', id: 'a' }];
+  for (const is of ['over', 'answer', 'taken', 'quiet']) live.hear({ is, call, sdp: 'old', problem: null });
+  expect([live.state, tracks[1].stopped, peers[1].answer, taken]).toEqual(['calling', false, undefined, 0]);
+  hear({ is: 'answer', sdp: 'new' });
+  expect(peers[1].answer.sdp).toBe('new');
+});
+
+test('the server always knows what is pointed at', async () => {
+  const [a, b] = ['a', 'b'].map(id => [{ surface: 's', id }]);
+  pointed = a;
+  const call = live.call();
+  // Before the call is made nobody would remember it, so it goes along with the call.
+  live.point(pointed);
+  await call;
+  expect(sent).toEqual([{ type: 'call', call: expect.any(Number), offer: 'mine', pointed: a }]);
+  live.point(a);
+  live.point(b);
+  live.point(b);
+  expect(sent.slice(1)).toEqual([{ type: 'point', pointed: b }]);
+  // The server has forgotten what it passed on, and the same thing can be meant again.
+  hear({ is: 'taken' });
+  live.point(pointed);
+  expect([taken, sent.length]).toEqual([1, 2]);
+  live.point(b);
+  // Typed words take it along as well, and then it is gone from the page.
+  live.point([]);
+  expect(sent.slice(2)).toEqual([{ type: 'point', pointed: b }, { type: 'point', pointed: [] }]);
 });

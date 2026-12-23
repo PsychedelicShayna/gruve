@@ -5,7 +5,11 @@ let peer = null, microphone = null, sound = null, context, ears = null, mouth = 
 let attempt = 0;
 /** The voice is silent until it says something other than this. `null` while it can be heard. */
 let hushed = null, line = '';
-let handlers = { changed() {}, send: () => false, problem() {} };
+/** The server knows of this call, and what is pointed at in it. */
+let offered = false, told = '', patience = 0;
+/** In milliseconds. The assistant may still have to start. */
+const LONGEST = 60000;
+let handlers = { changed() {}, send: () => false, problem() {}, pointed: () => [], taken() {} };
 
 export const live = {
   /** `off`, `calling` or `on`. The microphone is open whenever it is not off. */
@@ -13,7 +17,10 @@ export const live = {
   /** The server has an assistant, so there may be a live voice. */
   there: false,
 
-  /** `changed()` when the state did, `send(message)`, which returns whether it is on its way, and `problem(text)`. */
+  /**
+   * `changed()` when the state did, `send(message)`, which returns whether it is on its way, `problem(text)`, `pointed()`
+   * for what the person points at, and `taken()` when the assistant has been told that.
+   */
   start(given) { handlers = given; },
 
   toggle() {
@@ -23,6 +30,8 @@ export const live = {
 
   async call() {
     if (this.state !== 'off') return;
+    // Otherwise the microphone would be open for nobody.
+    if (!this.there) return handlers.problem('There is no assistant that could listen.');
     const mine = ++attempt;
     become('calling');
     try {
@@ -49,7 +58,10 @@ export const live = {
       ears = meter(stream);
       await peer.setLocalDescription(await peer.createOffer());
       if (mine !== attempt) return;
-      if (!handlers.send({ type: 'call', offer: peer.localDescription.sdp })) this.lose('The canvas is not running.');
+      const pointed = handlers.pointed();
+      if (!handlers.send({ type: 'call', call: mine, offer: peer.localDescription.sdp, pointed })) return this.lose('The canvas is not running.');
+      [offered, told] = [true, JSON.stringify(pointed)];
+      patience = setTimeout(() => { if (mine === attempt && this.state === 'calling') this.lose('The live voice did not answer.'); }, LONGEST);
     } catch (error) {
       if (mine === attempt) this.lose(error.name === 'NotAllowedError' ? 'The browser does not let the canvas use the microphone.' : `The microphone cannot be used: ${error.message}`);
     }
@@ -67,9 +79,25 @@ export const live = {
     handlers.problem(problem);
   },
 
+  /** The server is gone, and perhaps the next one has no assistant. */
+  lost() {
+    this.there = false;
+    this.over();
+    handlers.changed();
+  },
+
+  /** Nobody sends the words of a live conversation, so the server has to know at any time what "this" is. */
+  point(pointed) {
+    if (!offered) return;
+    const now = JSON.stringify(pointed);
+    if (now !== told && handlers.send({ type: 'point', pointed })) told = now;
+  },
+
   /** Lets go of the microphone and everything else. */
   over() {
     attempt++;
+    offered = false;
+    clearTimeout(patience);
     if (microphone) silence(microphone);
     for (const end of [ears, mouth]) end?.from.disconnect();
     const old = peer;
@@ -79,9 +107,14 @@ export const live = {
     become('off');
   },
 
-  hear({ is, sdp, problem }) {
+  hear({ is, call, sdp, problem }) {
     if (is === 'there') { this.there = true; handlers.changed(); }
-    if (this.state === 'off') return;
+    // What still comes from an earlier call says nothing about this one.
+    if (this.state === 'off' || call !== attempt) return;
+    if (is === 'taken') {
+      told = '[]';
+      handlers.taken();
+    }
     if (is === 'answer') {
       const mine = attempt;
       peer?.setRemoteDescription({ type: 'answer', sdp }).catch(error => { if (mine === attempt) this.lose(`The live voice could not be reached: ${error.message}`); });

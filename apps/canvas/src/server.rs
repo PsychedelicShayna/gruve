@@ -1,7 +1,7 @@
 //! The local web server: the viewport's files, its live connection, and a door for scripts.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Json, Request, State};
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::assistant::{self, Assistant, Caller, Pointed, Utterance};
+use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
 use crate::voice::{Ear, Sentence, Sound, Voice};
@@ -28,6 +28,29 @@ pub struct App {
     pub voice: Option<Arc<Voice>>,
     /// Serves the viewport's files from here instead of from the binary, to work on them without rebuilding.
     pub web: Option<PathBuf>,
+    pub pages: Pages,
+}
+
+/// The open viewports, the one that was used last at the end.
+#[derive(Default)]
+pub struct Pages(Mutex<Vec<Page>>);
+
+impl Pages {
+    fn all(&self) -> MutexGuard<'_, Vec<Page>> {
+        let mut pages = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        pages.retain(|page| !page.is_closed());
+        pages
+    }
+
+    fn uses(&self, page: &Page) {
+        let mut pages = self.all();
+        pages.retain(|other| !other.same_channel(page));
+        pages.push(page.clone());
+    }
+
+    fn last_used(&self) -> Option<Page> {
+        self.all().last().cloned()
+    }
 }
 
 pub fn router(app: Arc<App>) -> Router {
@@ -117,8 +140,10 @@ async fn look(State(app): State<Arc<App>>) -> String {
 
 /// Words from somewhere else than a viewport, such as a dictation program.
 async fn say(State(app): State<Arc<App>>, Json(utterance): Json<Utterance>) -> Response {
+    // Only one microphone may open, and any page that has one open may close it.
+    let page = if assistant::is_call(&utterance.text) { app.pages.last_used() } else { None };
     match &app.assistant {
-        _ if assistant::at_once(&app.hub, &utterance.text) => StatusCode::ACCEPTED.into_response(),
+        _ if assistant::at_once(&app.hub, &utterance.text, page.as_ref()) => StatusCode::ACCEPTED.into_response(),
         Some(assistant) => {
             assistant.say(utterance);
             StatusCode::ACCEPTED.into_response()
@@ -147,9 +172,11 @@ enum FromViewport {
     Show {
         surfaces: Vec<String>,
     },
-    /// It offers a connection for a live conversation.
+    /// It offers a connection for a live conversation. `call` is its own number for that.
     Call {
+        call: u64,
         offer: String,
+        pointed: Vec<Pointed>,
     },
     HangUp,
     /// What the person points at while they talk live.
@@ -165,6 +192,7 @@ async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respons
 async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     let (mut held, ear) = (None, Arc::new(Ear::default()));
     let (back, own) = mpsc::channel(100);
+    app.pages.uses(&back);
     talk(&app, socket, &mut held, &ear, back.clone(), own).await;
     if let Some(assistant) = &app.assistant {
         assistant.hang_up(back);
@@ -187,7 +215,7 @@ async fn talk(
     socket: WebSocket,
     held: &mut Held,
     ear: &Arc<Ear>,
-    back: Caller,
+    back: Page,
     mut own: mpsc::Receiver<Arc<str>>,
 ) {
     let (mut sink, mut stream) = socket.split();
@@ -263,9 +291,10 @@ fn sound_message(sound: Sound) -> Message {
     Message::Text(voice.to_string().into())
 }
 
-fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Caller) -> Result<(), String> {
+fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -> Result<(), String> {
     let assistant = || app.assistant.as_ref().ok_or(NO_ASSISTANT);
     let message = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    app.pages.uses(back);
     if let Some(voice) = &app.voice {
         // The voice follows the person to the viewport they use. If they only look at another one, it finishes first.
         voice.listen(ear, matches!(message, FromViewport::Say(_) | FromViewport::Stop));
@@ -273,7 +302,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Caller)
     // The viewport has gone quiet for whatever was asked. This was nothing that ends what is being said.
     let goes_on = || app.voice.iter().for_each(|voice| voice.answer(ear, true));
     match message {
-        FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text) => goes_on(),
+        FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text, Some(back)) => goes_on(),
         FromViewport::Say(utterance) => match assistant() {
             Ok(_) if utterance.text.trim().is_empty() => goes_on(),
             Ok(assistant) => assistant.say_from(utterance, Some(ear.clone())),
@@ -300,7 +329,14 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Caller)
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,
         FromViewport::Redo => app.hub.step(false).then_some(()).ok_or("Nothing to redo.")?,
         FromViewport::Show { surfaces } => app.hub.show(&surfaces)?,
-        FromViewport::Call { offer } => assistant()?.call(offer, back.clone()),
+        FromViewport::Call { call, offer, pointed } => {
+            let caller = Caller { page: back.clone(), call };
+            match assistant() {
+                Ok(assistant) => assistant.call(offer, pointed, caller),
+                // Its microphone is open already, so it has to hear that this call is over.
+                Err(problem) => assistant::refuse(&caller, problem),
+            }
+        }
         FromViewport::HangUp => assistant()?.hang_up(back.clone()),
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
     }
@@ -329,6 +365,29 @@ mod tests {
         assert!(!local("127.0.0.1:8790", Some("http://127.0.0.1:3000")));
         assert!(!local("127.0.0.1:8790", Some("null")));
         assert!(!local("rebound.example.com:8790", None));
+    }
+
+    #[test]
+    fn a_page_whose_call_is_refused_hears_that_it_is_over() {
+        let app = App {
+            hub: Arc::new(Hub::open(None).unwrap()),
+            assistant: None,
+            voice: None,
+            web: None,
+            pages: Pages::default(),
+        };
+        let ((one, mut own), (other, _own)) = (mpsc::channel(9), mpsc::channel(9));
+        let call = json!({"type": "call", "call": 3, "offer": "mine", "pointed": []}).to_string();
+        handle(&app, &call, &mut None, &Arc::default(), &one).unwrap();
+        let over: Value = serde_json::from_str(&own.try_recv().unwrap()).unwrap();
+        assert_eq!((&over["is"], &over["call"], &over["problem"]), (&json!("over"), &json!(3), &json!(NO_ASSISTANT)));
+        // Words from elsewhere reach the window that was used last, as long as it is open.
+        app.pages.uses(&other);
+        assert!(app.pages.last_used().unwrap().same_channel(&other));
+        handle(&app, &json!({"type": "hangup"}).to_string(), &mut None, &Arc::default(), &one).unwrap_err();
+        assert!(app.pages.last_used().unwrap().same_channel(&one));
+        drop(own);
+        assert!(app.pages.last_used().unwrap().same_channel(&other));
     }
 
     #[test]

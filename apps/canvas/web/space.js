@@ -7,6 +7,9 @@ const FOV = 0.62;
 /** How far a flat scene can be tipped, in radians: from just below the floor to straight above. */
 const TIP = [-0.35, 1.54];
 
+/** Enough directions to look from that nothing leaves the frame between two of them. */
+const ROUND = Array.from({ length: 24 }, (_, i) => (i * Math.PI) / 12);
+
 // ---------- vectors ----------
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -382,20 +385,31 @@ export class SpaceView extends View {
     const outline = this.outline();
     const size = Math.hypot(...add(high, low, -1)) || 1;
     const [, , w, h] = this.frameAim, { top, side, bottom } = this.room();
-    const covers = far => {
-      const range = [Infinity, Infinity, -Infinity, -Infinity];
-      for (const angle of turn ? [0, 0.8, 1.6, 2.4, 3.2, 4, 4.8, 5.6] : [yaw]) {
-        const see = lens({ ...camera, yaw: angle, far, shift: [0, 0] }, w, h);
-        for (const [point, r] of outline) {
-          const [x, y, depth] = project(see, point);
-          if (depth - r < size * 0.05) return null;
-          // A little more than what a ball of this size covers, because it is seen at an angle.
-          const high = (r * 1.1) / Math.tan(FOV / 2) / (depth - r), wide = (high * h) / w;
-          range[0] = Math.min(range[0], x - wide); range[1] = Math.min(range[1], y - high);
-          range[2] = Math.max(range[2], x + wide); range[3] = Math.max(range[3], y + high);
-        }
+    // How far to the right, up and behind the middle each point is, with its radius. Moving away changes none of that. All
+    // in one row, because there can be a hundred thousand of them.
+    const angles = turn ? ROUND : [yaw], seen = new Float64Array(angles.length * outline.length * 4);
+    let next = 0;
+    for (const angle of angles) {
+      const { right, up, front } = stand({ ...camera, yaw: angle, shift: [0, 0] });
+      for (const [point, r] of outline) {
+        const p = add(point, target, -1);
+        seen[next++] = dot(p, right); seen[next++] = dot(p, up); seen[next++] = dot(p, front); seen[next++] = r;
       }
-      return range;
+    }
+    const covers = far => {
+      const tall = 1 / Math.tan(FOV / 2), broad = (tall * h) / w;
+      let [left, low, right, high] = [Infinity, Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < seen.length; i += 4) {
+        const depth = far + seen[i + 2], r = seen[i + 3], front = depth - r;
+        if (front < size * 0.05) return null;
+        // A little more than what a ball of this size covers, because it is seen at an angle.
+        const more = (r * 1.1) / front, across = seen[i] / depth, up = seen[i + 1] / depth;
+        if (across - more < left) left = across - more;
+        if (across + more > right) right = across + more;
+        if (up - more < low) low = up - more;
+        if (up + more > high) high = up + more;
+      }
+      return [left * broad, low * tall, right * broad, high * tall];
     };
     let [near, far] = [size * 0.3, size * 60];
     for (let i = 0; i < 24; i++) {
@@ -518,7 +532,8 @@ export class SpaceView extends View {
 
   onScreen(point) {
     const [fx, fy, w, h] = this.frame, [x, y, depth] = project(this.see, point);
-    return depth > 0 ? [fx + ((x + 1) / 2) * w, fy + ((1 - y) / 2) * h, depth] : null;
+    // What is nearer than this is not drawn.
+    return depth > this.seen.far * NEAR ? [fx + ((x + 1) / 2) * w, fy + ((1 - y) / 2) * h, depth] : null;
   }
 
   draw(ctx, now, elapsed, look) {
@@ -692,12 +707,15 @@ export class SpaceView extends View {
     placed.sort((a, b) => a.at[2] - b.at[2]);
     this.words = [];
     for (const item of placed) {
-      const { key, node, leaving, pose, glow, at } = item;
+      const { key, node, leaving, pose, glow, at } = item, boxes = [];
       for (const { shape, alpha } of pose.shapes) {
         if (shape.shape !== 'text') continue;
         ctx.font = `${shape.weight} ${shape.size}px Figtree, system-ui, sans-serif`;
         const wide = Math.max(...shape.lines.map(line => ctx.measureText(line).width)) / 2 + 5, high = shape.lines.length * shape.size * shape.leading;
-        const top = at[1] + shape.at[1], home = [at[0] - wide, top, at[0] + wide, top + high];
+        // At the side of the frame it moves in, but goes along with a thing that leaves the frame.
+        const [fx, , fw] = this.frame, middle = Math.min(Math.max(fx + wide, fx + fw - wide), Math.max(fx + wide, at[0]));
+        const x = at[0] + Math.min(wide, Math.max(-wide, middle - at[0]));
+        const top = at[1] + shape.at[1], home = [x - wide, top, x + wide, top + high];
         // Up past everything that is in the way, or down if there is no room.
         const free = way => {
           const box = [...home];
@@ -708,14 +726,15 @@ export class SpaceView extends View {
           return box;
         };
         const up = free(-1), box = up[1] < this.frame[1] && home[1] >= this.frame[1] ? free(1) : up;
-        taken.push(box);
+        boxes.push(box);
         item.below = shape.at[1] >= 0;
         item.rise = top - box[1];
+        item.x = x;
         if (!leaving) this.words.push({ node, box });
         if (Math.abs(item.rise) > high * 1.5) line(ctx, at, [at[0], item.rise > 0 ? box[3] : box[1]], 'ink/30', pose.alpha * alpha);
         ctx.save();
-        ctx.translate(at[0], at[1] - item.rise);
-        ctx.globalAlpha = pose.alpha * alpha * Math.min(1, pose.drawn * 1.5 - 0.5 || 1);
+        ctx.translate(x, at[1] - item.rise);
+        ctx.globalAlpha = pose.alpha * alpha * Math.min(1, Math.max(0, pose.drawn * 1.5 - 0.5));
         DRAW.text(ctx, glow ? { ...shape, fill: rgba(shape.fill).map((v, i) => lerp(v, amber[i], glow)) } : shape);
         // Words that float have no body that could get an edge.
         if (this.pointed.has(key) && !solid.has(key)) {
@@ -727,13 +746,15 @@ export class SpaceView extends View {
         }
         ctx.restore();
       }
+      // Its old words and its new ones do not make room for each other.
+      taken.push(...boxes);
     }
     if (look.numbers <= 0.01) return;
     const [fx, fy, w, h] = this.frame;
-    for (const { node, leaving, at, below, rise = 0 } of placed) {
+    for (const { node, leaving, at, x: middle = at[0], below, rise = 0 } of placed) {
       if (!node.n || leaving) continue;
       const wide = Math.max(26, 15 + String(node.n).length * 9) / 2 + 1;
-      const home = [at[0], at[1] - rise + (below ? -9 : 9)];
+      const home = [middle, at[1] - rise + (below ? -9 : 9)];
       const room = SPOTS.map(([x, y]) => [home[0] + x * (wide * 2 + 2), home[1] + y * 29]).find(([x, y]) => {
         const box = [x - wide, y - 14, x + wide, y + 14];
         return !covers(box) && box[0] >= fx && box[1] >= fy && box[2] <= fx + w && box[3] <= fy + h;

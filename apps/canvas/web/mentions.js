@@ -14,7 +14,7 @@ const PLACES = new Set('column list card task board chart bar slice line group b
 const PEOPLE = new Set('i we you he she it they this that the a'.split(' '));
 
 /** One number or word. A comma between digits is part of a number only if thousands follow it: "1,200", but "1,2 and 3". */
-const WORD = /#?(?:\d{1,3}(?:,\d{3})+(?![\d,])(?:\.\d+)?|\d+(?:\.\d+)*|[\p{L}\p{N}]+(?:['’]\p{L}+)?)/gu;
+const WORD = /#?(?:\d{1,3}(?:,\d{3})+(?!,?\d)(?:\.\d+)?|\d+(?:\.\d+)*|[\p{L}\p{N}]+(?:['’]\p{L}+)?)/gu;
 /** Between two words, this begins something new. */
 const STOP = /[.!?…:;\n]/;
 
@@ -99,7 +99,7 @@ function find(text, things, whole, owners) {
   const meant = (name, at) => {
     const end = at + name.length, said_ = said.slice(at, end), next = said[end]?.word;
     if (name.length === 1 && DAYS.has(name[0].word)) {
-      return capital(said_[0].as) && !(['may', 'mar'].includes(name[0].word) && starts(at) && PEOPLE.has(next) && CLOSE.test(said[end].gap));
+      return capital(said_[0].as) && !(['may', 'mar'].includes(name[0].word) && starts(at) && PEOPLE.has(next) && close(said[end].gap));
     }
     if (!name.every(vague)) return true;
     if (quoted(at, end)) return true;
@@ -110,7 +110,7 @@ function find(text, things, whole, owners) {
   /** A name began that the text can still complete. Until that is clear, a shorter one inside it means nothing. */
   let coming = false;
   /** "May" at the start is a month only if nobody asks for something with it. */
-  const asks = (name, at) => name.length === 1 && ['may', 'mar'].includes(name[0].word) && starts(at) && (at + 1 === partial || (at + 1 === said.length && CLOSE.test(text.slice(said[at].to))));
+  const asks = (name, at) => name.length === 1 && ['may', 'mar'].includes(name[0].word) && starts(at) && (at + 1 === partial || (at + 1 === said.length && close(text.slice(said[at].to))));
 
   for (let at = 0; at < said.length;) {
     const number = numbered(said, at, text, partial);
@@ -128,10 +128,14 @@ function find(text, things, whole, owners) {
     const joined = (name, k) => k === 0 || !STOP.test(said[at + k].gap) || STOP.test(name[k].gap);
     const fits = names.find(({ name }) => name.every(({ word }, k) => said[at + k]?.word === word && joined(name, k)) && meant(name, at));
     // A longer name may be on its way, also in the middle of a word.
-    const longer = !STOP.test(text.slice(said.at(-1).to)) && names.some(({ name }) => {
-      const rest = said.slice(at), last = partial - at;
-      return rest.length <= name.length && (rest.length < name.length || last >= 0) &&
-        rest.every(({ word, as }, k) => (word === name[k].word || (k === last && becomes(as, name[k]))) && joined(name, k));
+    const after = text.slice(said.at(-1).to);
+    const longer = names.some(({ name }) => {
+      const rest = said.slice(at), last = rest.length - 1, next = name[last + 1];
+      if (last >= name.length) return false;
+      // "Release 1." can become "Release 1.5", and "St." can become "St. Louis", but "Tea." is no "Tea Time".
+      const grows = after === '' ? rest[last].word === name[last].word || becomes(rest[last].as, name[last]) : bared(name[last].as).startsWith(bared(rest[last].as + after));
+      const goes = next && rest[last].word === name[last].word && (!STOP.test(after) || STOP.test(next.gap));
+      return (grows || goes) && rest.every(({ word }, k) => (word === name[k].word || (k === last && grows)) && joined(name, k));
     });
     coming ||= longer;
     if (fits) {
@@ -149,8 +153,10 @@ function find(text, things, whole, owners) {
 const LARGE = ['hundred', 'thousand', 'million'];
 /** Between the words of one number, and between a number and what makes it a larger one, there is only this. */
 const CLOSE = /^(?:[^\S\n]|[\u2010-\u2013-])*$/;
-/** At the end of a text, digits can follow this: "1.5", "1,200". */
-const GOES_ON = /^(?:\.|,\d{0,2})?$/;
+/** The same, although some of it may be emphasized. */
+const close = gap => CLOSE.test(gap.replace(/[*_]/g, ''));
+/** At the end of a text, digits can follow this: "1.5", "1,200", "1,200,000". */
+const GOES_ON = /^(?:\.|(?:,\d{3})*,\d{0,2})?$/;
 
 /**
  * The number of a thing, if one is said here: "#3", "number 3", "number twenty-one", or one more after "numbers 3 and".

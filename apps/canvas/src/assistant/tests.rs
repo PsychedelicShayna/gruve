@@ -460,13 +460,13 @@ fn instant_words_need_no_assistant() {
     let hub = Hub::open(None).unwrap();
     let mut viewport = hub.watch().1;
     let mut next = || serde_json::from_str::<Value>(&viewport.try_recv().unwrap()).unwrap();
-    assert!(at_once(&hub, "show the numbers"));
+    assert!(at_once(&hub, "show the numbers", None));
     assert_eq!(next()["type"], "heard");
     assert_eq!(next()["what"], "numbers");
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
-    assert!(at_once(&hub, "Undo that."));
+    assert!(at_once(&hub, "Undo that.", None));
     assert!(hub.stage().surfaces.is_empty());
-    assert!(!at_once(&hub, "stop") && !at_once(&hub, "hello"));
+    assert!(!at_once(&hub, "stop", None) && !at_once(&hub, "hello", None));
 }
 
 #[tokio::test]
@@ -612,14 +612,14 @@ fn every_edit_gets_the_surface_it_is_for() {
 }
 
 /// A live conversation between a viewport and an actor, with the first answer already given.
-async fn call_up(assistant: &Assistant, actor: &mut Actor) -> (Caller, mpsc::Receiver<Arc<str>>) {
-    let (caller, mut own) = mpsc::channel(100);
-    assistant.call("the offer".into(), caller.clone());
+async fn call_up(assistant: &Assistant, actor: &mut Actor) -> (Page, mpsc::Receiver<Arc<str>>) {
+    let (page, mut own) = mpsc::channel(100);
+    assistant.call("the offer".into(), vec![], Caller { page: page.clone(), call: 7 });
     let command = actor.receive().await;
     assert_eq!((&command["type"], &command["sdpOffer"]), (&json!("live_connect"), &json!("the offer")));
     actor.send(json!({"type": "response", "id": command["id"], "success": true, "data": {"voice": "sol", "sdpAnswer": "the answer"}})).await;
-    assert_eq!(told(&mut own).await, json!({"type": "live", "is": "answer", "sdp": "the answer"}));
-    (caller, own)
+    assert_eq!(told(&mut own).await, json!({"type": "live", "is": "answer", "call": 7, "sdp": "the answer"}));
+    (page, own)
 }
 
 async fn told(own: &mut mpsc::Receiver<Arc<str>>) -> Value {
@@ -658,7 +658,7 @@ async fn a_live_conversation_shows_what_both_say_and_paints() {
     let _call = call_up(&assistant, &mut actor).await;
     actor.transcript("user", 1, "Put hello", false).await;
     let heard = see(&mut viewport, "heard").await;
-    assert_eq!((&heard["text"], &heard["live"]), (&json!("Put hello"), &json!(1)));
+    assert_eq!((&heard["text"], &heard["live"]), (&json!("Put hello"), &json!("1-1")));
     actor.transcript("user", 1, "Put hello on a board", true).await;
     actor.delegate("Put hello on a board").await;
     while see(&mut viewport, "mood").await["mood"] != "thinking" {}
@@ -754,14 +754,14 @@ async fn only_one_viewport_talks_live_at_a_time() {
     actor.greet().await;
     let (first, mut own) = call_up(&assistant, &mut actor).await;
     let (second, mut other) = mpsc::channel(100);
-    assistant.call("another offer".into(), second.clone());
+    assistant.call("another offer".into(), vec![], Caller { page: second.clone(), call: 8 });
     assert_eq!(told(&mut other).await["problem"], "You are already talking in another window.");
     // Hanging up is for who called.
     assistant.hang_up(second.clone());
     assistant.hang_up(first.clone());
     assert_eq!(actor.receive().await["type"], "live_stop");
     // The next call waits until the last one is over.
-    assistant.call("another offer".into(), second.clone());
+    assistant.call("another offer".into(), vec![], Caller { page: second.clone(), call: 8 });
     actor.transcript("assistant", 9, "a late word", true).await;
     actor.send(json!({"type": "live_end"})).await;
     actor.send(json!({"type": "response", "id": "hang-up", "success": true})).await;
@@ -776,9 +776,78 @@ async fn only_one_viewport_talks_live_at_a_time() {
     );
     assert_eq!(actor.receive().await["type"], "live_stop");
     actor.send(json!({"type": "response", "id": "hang-up", "success": false, "error": "Unknown command"})).await;
-    assistant.call("a third".into(), first);
+    assistant.call("a third".into(), vec![], Caller { page: first, call: 8 });
     assert_eq!(actor.receive().await["sdpOffer"], "a third");
     // When the assistant goes, the conversation goes with it.
     drop(actor);
-    assert_eq!(told(&mut own).await, json!({"type": "live", "is": "over", "problem": null}));
+    assert_eq!(told(&mut own).await, json!({"type": "live", "is": "over", "call": 8, "problem": null}));
+}
+
+#[tokio::test]
+async fn what_live_words_are_about_is_kept_until_it_is_told() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    // It was pointed at before the conversation began, and goes along with the call.
+    let (page, _own) = mpsc::channel(100);
+    let at_a = vec![Pointed { surface: "s".into(), id: "a".into(), part: None }];
+    assistant.call("the offer".into(), at_a.clone(), Caller { page: page.clone(), call: 1 });
+    actor.receive().await;
+    actor.delegate("Make this red").await;
+    // More words, about nothing in particular, do not make the assistant forget it.
+    actor.delegate("Actually blue").await;
+    // Neither does a look at something that is not there.
+    let (problem, failed) = actor.call_tool(LOOK, json!({"surface": "wrong"})).await;
+    assert!(failed && problem == "there is no surface `wrong`", "{problem}");
+    let blue = || json!({"surface": "s", "edits": [{"op": "set", "id": "a", "color": "sky"}]});
+    let (problem, failed) = actor.call_tool(PAINT, blue()).await;
+    assert!(failed && problem.contains("The person points at #1 `a` on `s`."), "{problem}");
+    assert!(!actor.call_tool(PAINT, blue()).await.1);
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn a_viewport_that_calls_again_can_tell_its_calls_apart() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    let (page, mut own) = call_up(&assistant, &mut actor).await;
+    actor.transcript("user", 1, "Hello", false).await;
+    assert_eq!(see(&mut viewport, "heard").await["live"], "1-1");
+    actor.send(json!({"type": "live_end", "error": "gone"})).await;
+    assert_eq!(told(&mut own).await["call"], 7);
+    assert_eq!(actor.receive().await["type"], "live_stop");
+    assistant.call("again".into(), vec![], Caller { page: page.clone(), call: 9 });
+    // This call still waits, and already remembers what is pointed at.
+    assistant.point(vec![Pointed { surface: "s".into(), id: "a".into(), part: None }], page);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    actor.send(json!({"type": "response", "id": "hang-up", "success": true})).await;
+    let command = actor.receive().await;
+    actor.send(json!({"type": "response", "id": command["id"], "success": true, "data": {"sdpAnswer": "new"}})).await;
+    let answer = told(&mut own).await;
+    assert_eq!((&answer["is"], &answer["call"]), (&json!("answer"), &json!(9)));
+    // Every conversation counts its turns from the start, and still these are other words.
+    actor.transcript("user", 1, "Hello again", false).await;
+    assert_eq!(see(&mut viewport, "heard").await["live"], "2-1");
+    actor.delegate("What is this?").await;
+    assert_eq!(told(&mut own).await["is"], "taken");
+}
+
+#[test]
+fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
+    let hub = Hub::open(None).unwrap();
+    let mut viewports = hub.watch().1;
+    let (page, mut own) = mpsc::channel(9);
+    let mut broadcast = || serde_json::from_str::<Value>(&viewports.try_recv().unwrap()).unwrap();
+    for (words, what) in [("Talk to me.", "call"), ("Hang up.", "hang-up")] {
+        assert!(at_once(&hub, words, Some(&page)));
+        assert_eq!(broadcast()["type"], "heard");
+        assert_eq!(serde_json::from_str::<Value>(&own.try_recv().unwrap()).unwrap()["what"], what);
+    }
+    // From elsewhere: whoever talks can hang up, and nobody begins.
+    assert!(at_once(&hub, "hang up", None));
+    assert_eq!((broadcast()["type"].take(), broadcast()["what"].take()), (json!("heard"), json!("hang-up")));
+    assert!(is_call("talk to me") && at_once(&hub, "talk to me", None));
+    assert_eq!((broadcast()["type"].take(), broadcast()["type"].take()), (json!("heard"), json!("problem")));
 }
