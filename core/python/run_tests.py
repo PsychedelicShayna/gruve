@@ -13,6 +13,7 @@ import ast
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import pwd
 import site
 import subprocess
 import sys
@@ -62,6 +63,13 @@ def run(job):
         return name, *run_in(home, tests)
 
 
+def without_installed(path):
+    """PATH without the folders in which this user installs programs. A link out of their home may stay."""
+    own = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    return os.pathsep.join(folder for folder in path.split(os.pathsep)
+                           if os.path.isabs(folder) and not Path(os.path.realpath(folder)).is_relative_to(own))
+
+
 def run_in(home, tests):
     private = 'XDG_', 'BNUUY_', 'GRUVE_', 'PULSE_', 'PIPEWIRE_'
     screen = 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'SWAYSOCK', 'I3SOCK', 'DBUS_SESSION_BUS_ADDRESS'
@@ -73,7 +81,7 @@ def run_in(home, tests):
     for recorder in 'arecord', 'pw-record', 'parec':
         (refusing / recorder).write_text('#!/bin/sh\necho "a test may not record" >&2\nexit 1\n')
         (refusing / recorder).chmod(0o755)
-    env['PATH'] = f"{refusing}{os.pathsep}{env.get('PATH', os.defpath)}"
+    env['PATH'] = f"{refusing}{os.pathsep}{without_installed(env.get('PATH', os.defpath))}"
     env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(HERE), env.get('PYTHONPATH')]))
     began = time.monotonic()
     result = subprocess.run([sys.executable, HERE / 'contain.py', sys.executable, '-P', '-m', 'unittest', *tests],

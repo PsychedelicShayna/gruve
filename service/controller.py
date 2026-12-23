@@ -14,7 +14,7 @@ from ..core.control import peer
 from ..core.engines import engine_names
 from ..core.files import save
 from ..core.paths import listener_home
-from ..core.process import processor_time, recorders, run
+from ..core.process import processor_time, recorders, refuse_in_test, run
 from ..hear.stuck import Watch
 
 
@@ -303,6 +303,7 @@ class Controller:
         self.received_segments = 0
         self.speech_error = None
         command = [x.replace('{socket}', str(self.runtime/'speech.sock')) for x in spec['argv']]
+        refuse_in_test(*command)
         self.connected.clear()
         name = self.state['engine']
         if spec['protocol'] == 'process' and name in ('parakeet', 'parakeet-classic'):

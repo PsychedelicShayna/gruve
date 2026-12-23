@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.paths import listen_settings, listener_home as data_dir
+from ...core.process import refuse_in_test
 
 
 BUILT_IN = Path(__file__).with_name("routes")
@@ -239,10 +240,12 @@ def route_command(route: Route, preset: str, socket_path: Path) -> list[str]:
         if not script.exists():
             raise FileNotFoundError(f"route entry does not exist: {script}")
         program = [str(script)]
-    return [
+    command = [
         sys.executable,
         *program,
         "--socket",
         str(socket_path),
         *args_to_argv(resolved_arguments(route, preset)),
     ]
+    refuse_in_test(*command)
+    return command

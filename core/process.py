@@ -2,6 +2,7 @@
 import contextlib
 import os
 import pwd
+import shutil
 import signal
 import subprocess
 from pathlib import Path
@@ -9,17 +10,19 @@ from pathlib import Path
 RECORDERS = ('arecord', 'pw-record')
 
 
-def refuse_in_test(*paths, source=''):
-    """While GRUVE_TEST is set, refuse the microphone and what this user has installed.
+def refuse_in_test(*command, source=''):
+    """While GRUVE_TEST is set, refuse the microphone and what this user has installed, by path or by name.
 
     A test that forgot a stand-in has once recorded for real, and typed what was said.
     """
     if not os.environ.get('GRUVE_TEST'):
         return
-    if source == 'mic':
+    command = [str(part) for part in command]
+    if source == 'mic' or ('--source', 'mic') in zip(command, command[1:]):
         raise RuntimeError('a test may not use the microphone')
     own = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local'  # Whatever HOME says.
-    for path in paths:
+    for part in command:
+        path = shutil.which(part) or part
         if any(Path(one).is_relative_to(own) for one in (path, os.path.realpath(path))):
             raise RuntimeError(f'a test may not use {path}')
 

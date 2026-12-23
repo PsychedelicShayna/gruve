@@ -2,6 +2,7 @@
 
 Nothing here can record: every program is `sleep` or `false`.
 """
+import asyncio
 import os
 import pwd
 import subprocess
@@ -10,10 +11,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from .process import installed, refuse_in_test
+from ..service.controller import Controller
 from ..service.listen import session
+import run_tests
 
 CONTAIN = Path(__file__).with_name('python') / 'contain.py'
 OWN = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/bin'
@@ -48,6 +52,34 @@ class SafeguardTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'may not use'):
                 refuse_in_test(Path(folder) / 'link')
         refuse_in_test('/bin/false', source='stdin')
+
+    def test_refuses_an_installed_program_that_is_named_without_its_folder(self):
+        with tempfile.TemporaryDirectory() as home:
+            folder = Path(home, '.local/bin')
+            folder.mkdir(parents=True)
+            program = folder / 'gruve-listen'
+            program.write_text(f'#!/bin/sh\ntouch {home}/ran\n')
+            program.chmod(0o755)
+            path = f"{folder}{os.pathsep}{os.environ['PATH']}"
+            with patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=home)):
+                self.assertNotIn(str(folder), run_tests.without_installed(path))
+                self.assertEqual(run_tests.without_installed('/usr/bin'), '/usr/bin')
+                with patch.dict(os.environ, PATH=path, GRUVE_LISTENER_HOME=home), patch('subprocess.Popen') as popen:
+                    for command in ['gruve-listen'], [str(program)], ['env', 'A=b', 'gruve-listen']:
+                        with self.subTest(command), self.assertRaisesRegex(RuntimeError, 'may not use'):
+                            refuse_in_test(*command)
+                    with self.assertRaisesRegex(RuntimeError, 'may not use'):
+                        session.start({'daemon': {'binary': 'gruve-listen', 'source': 'stdin'}})
+                    popen.assert_not_called()
+                    service = Controller({'engines': {'own': {'protocol': 'process', 'argv': ['gruve-listen', '{socket}']}}},
+                                         Path(home, 'run'), Path(home, 'state'), Path(home, 'config'))
+                    service.state['engine'] = 'own'
+                    with self.assertRaisesRegex(RuntimeError, 'may not use'):
+                        asyncio.run(service.spawn())
+                    self.assertIsNone(service.proc)
+            self.assertFalse(Path(home, 'ran').exists())
+        with self.assertRaisesRegex(RuntimeError, 'microphone'):
+            refuse_in_test('/bin/false', '--source', 'mic')
 
     def test_the_listener_starts_nothing_with_a_forgotten_setting(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, GRUVE_LISTENER_HOME=folder), \
