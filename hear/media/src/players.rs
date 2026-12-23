@@ -65,8 +65,9 @@ enum Hold {
     SeenPaused,
     /// It said that it is paused, so it will also say when that changes.
     Paused,
-    /// Told to go on, but it has not said that it did.
-    Resuming { since: Instant },
+    /// Told to go on, but it has not said that it did. If it was still playing then, it may have
+    /// ignored that, and pauses only now.
+    Resuming { since: Instant, was_playing: bool },
     /// The person has started or stopped it since. It stays theirs until the next resume.
     TakenOver,
 }
@@ -123,10 +124,11 @@ impl Conductor {
         self.expect(call, Question::Pause, player);
     }
 
-    fn resume_player(&mut self, player: &str) {
+    fn resume_player(&mut self, player: &str, was_playing: bool) {
         self.forget_questions(player);
         let hold = Hold::Resuming {
             since: Instant::now(),
+            was_playing,
         };
         self.holds.insert(player.to_owned(), hold);
         let call = self.bus.play(player);
@@ -159,7 +161,7 @@ impl Conductor {
 
         for (player, hold) in self.holds.clone() {
             match hold {
-                Hold::Paused => self.resume_player(&player),
+                Hold::Paused => self.resume_player(&player, false),
                 Hold::Pausing { .. } | Hold::Overdue | Hold::SeenPaused => {
                     let call = self.bus.ask_state(&player);
                     self.expect(call, Question::StateToResume, &player);
@@ -222,9 +224,11 @@ impl Conductor {
                 _ => self.let_go(&asked.player),
             },
             (Question::StateToResume, _) => {
-                match state.is_some_and(|state| self.may_go_on(&asked.player, state)) {
-                    true => self.resume_player(&asked.player),
-                    false => self.let_go(&asked.player),
+                match state.filter(|state| self.may_go_on(&asked.player, *state)) {
+                    Some(state) => {
+                        self.resume_player(&asked.player, state == PlayerState::Playing);
+                    }
+                    None => self.let_go(&asked.player),
                 }
             }
             (Question::Pause, Some(_)) => self.note_order_taken(&asked.player),
@@ -242,12 +246,18 @@ impl Conductor {
                 *hold = Hold::Paused;
                 // This is what it was asked, so its answer is no longer needed.
                 if self.is_resuming(player) {
-                    self.resume_player(player);
+                    self.resume_player(player, false);
                 }
             }
             (Hold::Overdue, PlayerState::Paused) => *hold = Hold::SeenPaused,
             // Said before it did what it was told.
             (Hold::Pausing { .. } | Hold::Overdue, PlayerState::Playing) => {}
+            (
+                Hold::Resuming {
+                    was_playing: true, ..
+                },
+                PlayerState::Paused,
+            ) => self.resume_player(player, false),
             (Hold::SeenPaused | Hold::Paused | Hold::Resuming { .. }, PlayerState::Paused) => {}
             (Hold::TakenOver, _) => {}
             (Hold::Resuming { .. }, _) => self.let_go(player),
@@ -283,7 +293,7 @@ impl Conductor {
                     self.expect(call, Question::StateToConfirm, &player);
                 }
                 // It has had its chance to go on.
-                Hold::Resuming { since } if !is_recent(since) => self.let_go(&player),
+                Hold::Resuming { since, .. } if !is_recent(since) => self.let_go(&player),
                 _ => {}
             }
         }
@@ -292,7 +302,7 @@ impl Conductor {
     fn next_deadline(&self) -> Option<Instant> {
         let answers = self.asked.values().filter_map(|asked| asked.until);
         let holds = self.holds.values().filter_map(|hold| match hold {
-            Hold::Pausing { since } | Hold::Resuming { since } => Some(*since + PATIENCE),
+            Hold::Pausing { since } | Hold::Resuming { since, .. } => Some(*since + PATIENCE),
             _ => None,
         });
         answers.chain(holds).min()

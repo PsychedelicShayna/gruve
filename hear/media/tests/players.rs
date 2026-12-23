@@ -183,6 +183,23 @@ fn a_player_that_paused_late_goes_on_only_if_it_still_answers() {
 }
 
 #[test]
+fn a_player_that_ignores_play_before_it_has_paused_goes_on() {
+    let scene = Scene::new();
+    let is_literal = Manners {
+        is_literal: true,
+        delay: Duration::from_millis(100),
+        ..Manners::default()
+    };
+    let player = scene.player("one", "Playing", is_literal);
+
+    scene.media.tell("pause");
+    wait_for("call", || player.calls() == ["Pause"]);
+    scene.media.tell("resume");
+    wait_for_state(&player, "Paused");
+    wait_for_state(&player, "Playing");
+}
+
+#[test]
 fn a_missing_answer_to_an_old_order_does_not_undo_a_new_one() {
     let scene = Scene::new();
     let curt = Manners {

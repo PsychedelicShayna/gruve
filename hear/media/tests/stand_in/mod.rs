@@ -38,6 +38,8 @@ pub struct Manners {
     pub ponders: Duration,
     /// Does what it is told before it answers.
     pub acts_first: bool,
+    /// Does nothing when it is told to play while it still plays.
+    pub is_literal: bool,
     /// Answers at once, and does what it was told only after this time.
     pub delay: Duration,
 }
@@ -58,6 +60,10 @@ pub struct Player {
 }
 
 impl Inside {
+    fn state(&self) -> &'static str {
+        *self.state.lock().unwrap()
+    }
+
     fn set_state(&self, state: &'static str) {
         let mut current = self.state.lock().unwrap();
         if *current == state {
@@ -90,7 +96,7 @@ impl Inside {
             }
             assert_eq!(call.get2(), (Some(PLAYER), Some("PlaybackStatus")));
             thread::sleep(self.manners.ponders);
-            let state = *self.state.lock().unwrap();
+            let state = self.state();
             if self.manners.tells_late || self.manners.tells_instead {
                 self.tell(state);
             }
@@ -124,7 +130,8 @@ impl Inside {
         if !self.manners.is_curt {
             self.channel.send(call.method_return()).unwrap();
         }
-        if self.manners.acts_first {
+        let is_needless = self.manners.is_literal && self.state() == state;
+        if self.manners.acts_first || is_needless {
             return;
         }
         let _ = self.acts.send((Instant::now() + self.manners.delay, state));
@@ -195,7 +202,7 @@ impl Player {
     }
 
     pub fn state(&self) -> &'static str {
-        *self.inside.state.lock().unwrap()
+        self.inside.state()
     }
 
     /// What it was told to do, in order.
