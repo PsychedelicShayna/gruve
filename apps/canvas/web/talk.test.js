@@ -504,3 +504,14 @@ test('marks do not make a short word long', () => {
   pass(3000);
   expect(sent).toEqual(['Maybe.']);
 });
+
+test('words come back only to where they do not mix with others', () => {
+  expect(talk.takeBack('Make it larger.')).toBe(true);
+  expect(talk.takeBack('Make it larger. And blue.', 'Make it larger.')).toBe(true);
+  expect(words.value).toBe('Make it larger. And blue.');
+  expect(talk.takeBack('Hello.')).toBe(false);
+  expect(words.value).toBe('Make it larger. And blue.');
+  // They wait for the person, who may no longer want them.
+  pass(5000);
+  expect(sent).toEqual([]);
+});

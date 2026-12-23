@@ -238,6 +238,26 @@ async fn an_assistant_that_cannot_be_written_to_is_lost_at_once() {
     drop(hears);
     assistant.say(say("hello"));
     assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("stopped"));
+    assert_eq!(see(&mut viewport, "unsaid").await["text"], "hello");
+}
+
+#[tokio::test]
+async fn words_that_did_not_reach_a_lost_assistant_come_back() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    let at = || vec![Pointed { surface: "s".into(), id: "a".into(), part: None }];
+    for (words, pointed) in [("draw a house", vec![]), ("make this red", at()), ("and larger", vec![])] {
+        assistant.say(Utterance { pointed, ..say(words) });
+        actor.receive().await;
+    }
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    drop(actor);
+    // It knew the first, and the others come back in order, with what they were about.
+    let back = see(&mut viewport, "unsaid").await;
+    assert_eq!((&back["text"], &back["pointed"][0]["id"]), (&json!("make this red"), &json!("a")));
+    assert_eq!(back["view"], json!(["s"]));
+    assert_eq!(see(&mut viewport, "unsaid").await["text"], "and larger");
 }
 
 #[tokio::test]
@@ -406,6 +426,7 @@ async fn a_prompt_that_is_refused_counts_once_and_its_news_is_told_again() {
     let prompt = actor.receive().await;
     actor.send(json!({"type": "response", "id": prompt["id"], "success": false, "error": "No key"})).await;
     assert_eq!(see(&mut viewport, "problem").await["text"], "No key");
+    assert_eq!(see(&mut viewport, "unsaid").await["text"], "hello");
     assistant.say(say("again"));
     let next = actor.receive().await;
     assert!(next["message"].as_str().unwrap().contains("Plan"));

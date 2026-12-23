@@ -41,12 +41,7 @@ function connect() {
     // The assistant has them now. Words that act by themselves leave them.
     if (message.taken) views.forEach(view => view.pointed.clear());
     // Words come back together with what they pointed at, unless the person is already saying something else.
-    if (message.type === 'unsaid' && talk.takeBack(message.text)) {
-      views.forEach(view => view.pointed.clear());
-      for (const { surface, id, part } of message.pointed) views.get(surface)?.pointAt(id, part);
-      returned = message;
-      wake();
-    }
+    if (message.type === 'unsaid') takeBack(message);
     talk.hear(message);
   };
   socket.onclose = () => {
@@ -56,6 +51,16 @@ function connect() {
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
   };
+}
+
+/** Several that come back one after the other are said again together. */
+function takeBack({ text, pointed, view }) {
+  const all = returned ? { text: `${returned.text} ${text}`, pointed: [...returned.pointed, ...pointed], view } : { text, pointed, view };
+  if (!talk.takeBack(all.text, returned?.text)) return;
+  views.forEach(view => view.pointed.clear());
+  for (const { surface, id, part } of all.pointed) views.get(surface)?.pointAt(id, part);
+  returned = all;
+  wake();
 }
 
 /** What a viewport does by itself when it is told in a word. */

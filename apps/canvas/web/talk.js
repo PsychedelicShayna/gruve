@@ -98,9 +98,9 @@ export const talk = {
     }
   },
 
-  /** Puts words back into their place if it is empty. Returns whether it was. */
-  takeBack(text) {
-    if ($('words').value !== '') return false;
+  /** Puts words back into their place, if only `there` is in it. Returns whether that was so. */
+  takeBack(text, there = '') {
+    if ($('words').value !== there) return false;
     $('words').value = text;
     typed(true);
     return true;
