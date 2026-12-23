@@ -69,6 +69,13 @@ fn end(text: &str, whole: bool) -> Option<usize> {
             }
             _ => false,
         };
+        if ends && c != '\n' {
+            match inside(text, after, whole || limit.is_some()) {
+                Some(true) => continue,
+                Some(false) => {}
+                None => return None,
+            }
+        }
         if ends {
             let rest = &text[after..];
             return Some(text.len() - rest.trim_start().len());
@@ -84,6 +91,25 @@ fn end(text: &str, whole: bool) -> Option<usize> {
         return Some(text.len() - text[cut..].trim_start().len());
     }
     (whole && !text.is_empty()).then_some(text.len())
+}
+
+/// Whether a place is in the middle of `code` or of the words of a [link](address), which are never cut in two. `None` if
+/// that depends on what follows.
+fn inside(text: &str, at: usize, whole: bool) -> Option<bool> {
+    let begin = text[..at].rfind('\n').map_or(0, |line| line + 1);
+    let (before, rest) = (&text[begin..at], &text[at..]);
+    let (rest, over) = rest.split_once('\n').map_or((rest, whole), |(rest, _)| (rest, true));
+    if !before.matches('`').count().is_multiple_of(2) {
+        return if rest.contains('`') { Some(true) } else { over.then_some(false) };
+    }
+    let Some(open) = before.rfind('[').filter(|open| !before[*open..].contains(']')) else { return Some(false) };
+    if before[..open].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+        return Some(false);
+    }
+    match rest.split_once(']') {
+        Some((_, "")) | None => over.then_some(false),
+        Some((_, next)) => Some(next.starts_with('(')),
+    }
 }
 
 fn is_mark(c: char) -> bool {
@@ -126,7 +152,12 @@ fn finishes(text: &str, rest: &str, whole: bool) -> Option<bool> {
 
 /// What an engine should read: one line, without the marks that are only meant for the eye.
 fn speakable(text: &str) -> String {
-    let text = without_tags(&without_addresses(text));
+    let text = without_addresses(text);
+    // In `code` these brackets mean something.
+    let parts: Vec<_> = text.split('`').collect();
+    let code = |i: usize| i % 2 == 1 && i + 1 < parts.len();
+    let parts = parts.iter().enumerate().map(|(i, part)| if code(i) { (*part).into() } else { without_tags(part) });
+    let text = parts.collect::<Vec<_>>().join("`");
     let mut spoken = String::new();
     let letters: Vec<char> = text.chars().collect();
     for (i, &c) in letters.iter().enumerate() {
@@ -341,5 +372,28 @@ mod tests {
     fn positions_count_like_the_viewport_does() {
         let found = Sentences::default().next("l", "🎉 Yes! Go", true);
         assert_eq!(found.iter().map(|s| (s.from, s.to)).collect::<Vec<_>>(), [(0, 8), (8, 10)]);
+    }
+
+    #[test]
+    fn links_and_code_are_not_cut_in_two() {
+        for (text, right) in [
+            ("Read [New York. A guide](https://example.org/travel). Next.", vec!["Read New York. A guide.", "Next."]),
+            ("Use `#include <a>` and `Vec<i>` for now. Next.", vec!["Use include <a> and Vec<i> for now.", "Next."]),
+            ("Call `a. b` here. Next.", vec!["Call a. b here.", "Next."]),
+            // These only begin like one.
+            ("See [this. That", vec!["See [this.", "That"]),
+            ("See [this. That] here. Next.", vec!["See [this.", "That] here.", "Next."]),
+            ("A lone ` mark. Next.", vec!["A lone mark.", "Next."]),
+            ("<b>Bold `x` words</b>. Next.", vec!["Bold x words.", "Next."]),
+        ] {
+            // However it arrives, what was handed out early is the same.
+            for step in [1, 3, text.len()] {
+                let (mut sentences, mut found) = (Sentences::default(), vec![]);
+                for end in (step..text.len()).step_by(step).chain([text.len()]) {
+                    found.extend(sentences.next("l", &text[..end], end == text.len()));
+                }
+                assert_eq!(found.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), right, "{text} by {step}");
+            }
+        }
     }
 }
