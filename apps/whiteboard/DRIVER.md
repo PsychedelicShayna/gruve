@@ -5,10 +5,10 @@ The human supplies meaning. Translate their request into the smallest suitable c
 ## Start and inspect
 
 ```sh
-python3 apps/whiteboard/boardctl.py start
-python3 apps/whiteboard/boardctl.py open
-python3 apps/whiteboard/boardctl.py state
-python3 apps/whiteboard/boardctl.py marks
+python3 boardctl.py start
+python3 boardctl.py open
+python3 boardctl.py state
+python3 boardctl.py marks
 ```
 
 The page is http://127.0.0.1:8770. Start is idempotent; open once. `state` returns `objects` by id, `presets` (name → parameters and doc), `physics`, `seq`, the human's `view` and unread `marks`. Coordinates are world pixels: x rightward, y downward. An object's `x`,`y` is its origin in its parent's frame (world for roots).
@@ -16,7 +16,7 @@ The page is http://127.0.0.1:8770. Start is idempotent; open once. `state` retur
 ## Send and confirm
 
 ```sh
-python3 apps/whiteboard/boardctl.py send '{"op":"create","object":{"id":"idea","type":"card","x":-200,"y":0,"title":"An idea","text":"Its definition."}}' --wait
+python3 boardctl.py send '{"op":"create","object":{"id":"idea","type":"card","x":-200,"y":0,"title":"An idea","text":"Its definition."}}' --wait
 ```
 
 JSON can also arrive on stdin. HTTP: POST `/commands`. Send one command, an array, or `{"requestId":"…","commands":[…]}` to deduplicate retries. A whole array is validated before any of it applies, then executes in order. `--wait` waits up to 10 s for the browser to finish; HTTP success alone means accepted. Errors name the field and what was expected — read them and resend.

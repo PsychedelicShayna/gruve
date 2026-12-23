@@ -4,7 +4,7 @@ For the CURRENT reusable board on port 8770, read [DRIVER.md](DRIVER.md) (sets, 
 The shortest driver prompt is [QUICKSTART.md](QUICKSTART.md).
 Everything below describes the preserved port-8769 prototype, not the current interface.
 
-Open http://127.0.0.1:8769. Server: python3 apps/whiteboard/server.py
+Open http://127.0.0.1:8769. Server: python3 server.py
 
 POST JSON objects or an array to http://127.0.0.1:8769/commands.
 The browser receives each command over Server-Sent Events and changes the corresponding object without navigating or reloading.
