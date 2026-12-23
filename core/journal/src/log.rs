@@ -35,7 +35,7 @@ impl Log {
         {
             let path = self.folder.join(format!("{day}.jsonl"));
             let mut file = files::open_for_append(&path)?;
-            files::close_torn_line(&path, &mut file)?;
+            files::close_torn_line(&mut file)?;
             self.today = Some((day, file));
         }
         let (_, file) = self.today.as_mut().expect("opened above");
@@ -129,9 +129,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink("/dev/full", folder.path().join("2026-03-09.jsonl")).unwrap();
 
-        // Reading /dev/full never ends, so open it the way `append_on` would and write.
-        let mut file = files::open_for_append(&folder.path().join("2026-03-09.jsonl")).unwrap();
-        let why = files::append_line(&mut file, &event(1)).unwrap_err();
+        let mut log = Log::open(folder.path()).unwrap();
+        let why = log.append_on(date(2026, 3, 9), &event(1)).unwrap_err();
         assert_eq!(why.kind(), io::ErrorKind::StorageFull);
     }
 }

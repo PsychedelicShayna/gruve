@@ -172,6 +172,8 @@ fn overheard_words_never_reach_the_disk() {
 
     assert!(all_text_in(places.runtime.path()).contains("secret two"));
     assert!(!all_text_in(places.state.path()).contains("secret"));
+    let orders = fs::read_dir(places.state.path().join("orders")).unwrap();
+    assert_eq!(orders.count(), 0, "the recording must not be there either");
 
     journal.forget(UTT).unwrap();
     assert!(!all_text_in(places.runtime.path()).contains("secret"));
@@ -267,6 +269,25 @@ fn cancelled_speech_that_was_never_kept_goes_after_a_day() {
     assert_eq!(journal.tidy(after(23)).unwrap().orders, 0);
     assert_eq!(journal.tidy(after(25)).unwrap().orders, 1);
     assert!(journal.order(UTT).is_none());
+}
+
+#[test]
+fn samples_that_the_header_misses_are_found_again() {
+    let places = Places::new();
+    let mut journal = places.open();
+    journal.append(&numbered(1, began(Began::Key))).unwrap();
+    journal.record(UTT, &[5; 1000]).unwrap();
+    journal.keep(UTT).unwrap();
+    let recording = journal.recording(UTT).unwrap().unwrap();
+    drop(journal);
+
+    // A crash between writing the samples and writing the length.
+    let mut content = fs::read(&recording).unwrap();
+    content.extend([5, 0].repeat(1000));
+    fs::write(&recording, content).unwrap();
+
+    let recording = places.open().recording(UTT).unwrap().unwrap();
+    assert_eq!(samples_in(&recording), [5; 2000]);
 }
 
 #[test]

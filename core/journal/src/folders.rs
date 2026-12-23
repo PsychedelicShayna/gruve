@@ -250,7 +250,7 @@ impl Folders {
         if folder.heard.is_none() {
             let path = folder.path.join(HEARD);
             let mut file = files::open_for_append(&path)?;
-            files::close_torn_line(&path, &mut file)?;
+            files::close_torn_line(&mut file)?;
             folder.heard = Some(file);
         }
         files::append_line(folder.heard.as_mut().expect("opened above"), envelope)?;
@@ -286,11 +286,14 @@ impl Folders {
         let Some(folder) = self.open.get_mut(&utt) else {
             return Ok(None);
         };
-        if let Some(recording) = &mut folder.recording {
-            recording.write_down()?;
-        }
         let path = folder.path.join(RECORDING);
-        Ok(path.exists().then_some(path))
+        match &mut folder.recording {
+            Some(recording) => recording.write_down()?,
+            // Opening it corrects the length, if a crash came before that was written.
+            None if path.exists() => drop(Recording::open(&path)?),
+            None => return Ok(None),
+        }
+        Ok(Some(path))
     }
 
     /// Moves the folder from memory to disk.

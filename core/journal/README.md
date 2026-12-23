@@ -9,7 +9,9 @@ Keeps every order you speak or type, and what happened to it. If the network, th
 
 **Words follow one rule.** An utterance begins in memory-backed storage. It moves to disk only once it is meant for the assistant. If it was not, or if GRUVE stops before that is decided, it is deleted and the log knows only that something was set aside. Speech that belongs to no utterance is not written at all.
 
-**A crash costs at most one second of a recording.** The files are complete at every moment, so there is nothing to repair.
+What you type was not overheard, so the log has it like any other event, even if you then cancel the order.
+
+**A crash costs at most one second of a recording.** If GRUVE stops at any moment, the files can still be read. After a power cut, the last few events can be missing.
 
 **Clean-up:** finished orders stay for 7 days or until they fill 500 MB. Orders that were set aside or cancelled stay for a day. An order that was never carried out stays until you send it or drop it.
 

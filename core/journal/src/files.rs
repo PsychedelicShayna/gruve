@@ -2,7 +2,7 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::Path;
 
 use gruve_events::Envelope;
@@ -68,9 +68,13 @@ pub fn read_lines(path: &Path) -> io::Result<Vec<Envelope>> {
 }
 
 /// Ends a line that a crash cut short, so that the next one starts fresh.
-pub fn close_torn_line(path: &Path, file: &mut File) -> io::Result<()> {
-    let content = fs::read(path)?;
-    if content.last().is_some_and(|byte| *byte != b'\n') {
+pub fn close_torn_line(file: &mut File) -> io::Result<()> {
+    let length = file.metadata()?.len();
+    let mut last = *b"\n";
+    if length > 0 {
+        file.read_exact_at(&mut last, length - 1)?;
+    }
+    if last != *b"\n" {
         file.write_all(b"\n")?;
     }
     Ok(())
