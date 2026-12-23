@@ -1,15 +1,15 @@
 # Phone registry compatibility check
 
 Run the same cases against the real Go registry and the Rust library. Build the
-Rust development example in the Rust checkout, then run the test in the Go
-checkout. Both commands start in their respective `apps/portal` directory.
+Rust development example in `link` of the Rust checkout, then run the test in
+`link/go` of the Go checkout.
 
 ```sh
-cargo build --locked --manifest-path daemon/Cargo.toml --example phone_probe
+cargo build --locked --example phone_probe
 ```
 
 ```sh
-PORTAL_RUST_PHONE_PROBE=/absolute/path/to/daemon/target/debug/examples/phone_probe \
+PORTAL_RUST_PHONE_PROBE=/absolute/path/to/link/target/debug/examples/phone_probe \
   go test -race -count=10 -run '^TestPhoneRegistryParity$' .
 ```
 

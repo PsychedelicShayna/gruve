@@ -1,5 +1,7 @@
 # One repository for the whole voice stack
 
+> The layout below was replaced by [0002](0002-folders-by-function.md) before all parts had been imported. The rest still holds.
+
 Every component of GRUVE lives in this repository. The older voice projects are imported and developed here from then on. This replaces the submodules GRUVE started with.
 
 ## Why
@@ -31,7 +33,7 @@ Platform code follows its platform: the Android app is Kotlin.
 | `engines/tts` | text to speech | `bnuuy-tts` |
 | `engines/dispatch` | chooses which voice speaks | `bnuuy-voice` |
 | `apps/portal` | phone microphone and input: daemon and Android app | `voiceportald` |
-| `apps/eva-ears` | wake word and conversation listening | `eva-ears` |
+| `apps/eva-ears` | listening all the time, without a wake word | `eva-ears` |
 | `apps/whiteboard` | the original whiteboard, kept as reference | `voice-whiteboard` |
 | `apps/canvas` | the new viewport, written from scratch | new |
 

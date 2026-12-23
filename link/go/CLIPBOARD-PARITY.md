@@ -2,14 +2,14 @@
 
 Run the Linux comparison with a matching Rust receiver checkout containing
 the `clipboard_probe` example. In that checkout build the example from
-`apps/portal/daemon`.
+`link`.
 
 ```sh
 cargo build --locked --example clipboard_probe
 export VOICEPORTAL_RUST_CLIPBOARD_PROBE="$PWD/target/debug/examples/clipboard_probe"
 ```
 
-In the same shell run the comparison from the Go checkout's `apps/portal`.
+In the same shell run the comparison from the Go checkout's `link/go`.
 
 ```sh
 go test -race -count=10 -run '^TestReceiverClipboardParity$' .

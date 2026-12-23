@@ -2,7 +2,7 @@
 
 Run from the Linux Go reference checkout. Build the Rust example from the
 receiver checkout with `cargo build --locked --example audio_probe` in
-its daemon crate. Set `PORTAL_RUST_AUDIO_PROBE` to that executable's
+`link`. Set `PORTAL_RUST_AUDIO_PROBE` to that executable's
 absolute path. Only use a trusted build. The test passes disposable TLS
 identities and synthetic credentials to it.
 
@@ -10,8 +10,8 @@ To include the Android packet encoder, use a Kotlin compiler and JDK 17.
 
 ```sh
 fixture=$(mktemp -d)
-client=android/app/src/main/java/dev/shayna/voiceportal
-kotlinc "$client/PinnedTls.kt" "$client/SecureAudio.kt" testdata/SyntheticAudio.kt \
+client=../../apps/phone/app/src/main/java/dev/shayna/voiceportal
+kotlinc "$client/PinnedTls.kt" "$client/SecureAudio.kt" ../testdata/SyntheticAudio.kt \
   -include-runtime -d "$fixture/audio.jar"
 printf '#!/bin/sh\nexec "%s" -jar "%s"\n' "$(command -v java)" "$fixture/audio.jar" > "$fixture/audio"
 chmod 700 "$fixture/audio"

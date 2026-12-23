@@ -2,29 +2,53 @@
 
 The Grand Unified Voice Engine: dictation, speech and voice control for a Linux desktop, in one repository. What makes one engine fast or reliable is written down and applied to the others.
 
-| Path | Role | State |
-|---|---|---|
-| [`apps/bar`](apps/bar) | i3blocks speech indicator and dictation engine selector | here |
-| [`service`](service), [`core`](core), [`hear`](hear), [`transcribe`](transcribe), [`shape`](shape), [`deliver`](deliver) | dictation: the `gruve` command, recording, speech to text, changing the text and pasting it | here |
-| [`speak`](speak) | text to speech, with local voices and xAI | here |
-| [`speak/dispatch`](speak/dispatch) | chooses which voice speaks | here |
-| [`sound`](sound) | short sounds for dictation and conversation | here |
-| [`link`](link), [`apps/phone`](apps/phone) | phone microphone and input, and the phone's app | here; the Go receiver is being replaced by Rust |
-| [`hear/listener`](hear/listener), [`service/listen`](service/listen) | listens all the time and hands on every phrase as you finish it | here |
-| [`archive/whiteboard`](archive/whiteboard) | the original voice whiteboard | here, for reference only |
-| [`apps/canvas`](apps/canvas) | its replacement: a viewport for a voice assistant to paint on | here; the assistant is not connected yet |
+Every folder is named for what it does.
+
+| Folder | What it does |
+|---|---|
+| [`service`](service) | the background service and the `gruve` command: starts engines, follows a recording from key press to text |
+| [`core`](core) | what every part needs: settings, paths, sign-in, starting programs, sockets |
+| [`hear`](hear) | records, finds speech and silence, and contains the [listener](hear/listener/README.md) |
+| [`transcribe`](transcribe) | speech to text, with providers in `cloud` and models on this computer in `local` |
+| [`shape`](shape) | changes the text before it is used: filters, writing styles, Vim commands |
+| [`deliver`](deliver) | puts text where it belongs: pasting, typing, the clipboard |
+| [`converse`](converse) | conversations with a model or a coding agent |
+| [`sound`](sound) | plays sound; `speak` uses the same player |
+| [`speak`](speak/README.md) | text to speech, with local voices and xAI |
+| [`link`](link/README.md) | connects a phone: microphone, clipboard and input |
+| [`apps`](apps) | what you look at: status bar, phone app, filter studio |
+| [`bench`](bench/README.md) | measures the delay from a key press to text or sound |
+| [`archive`](archive) | the original voice whiteboard, for reference only |
+
+Still to come: `apps/overlay`, for an assistant that needs no hands.
+
+## Start here
+
+- [Dictation](docs/dictation.md): press a key, speak, press again, and the text is pasted
+- [Listening](docs/listening.md): leave the microphone open, and every phrase is handled as you finish it
+- [Speaking](speak/README.md): have selected text read aloud
+- [Phone](link/README.md): use a phone as the microphone
+
+`gruve --help`, `gruve listen --help` and `gruve speak --help` list the commands.
+
+**Some names on disk are older than GRUVE**, for example `~/.config/bnuuy-stt`. They are temporary. Running installations depend on them, so they change in one planned step, not one by one.
 
 ## Documentation
 
 - [Techniques](docs/techniques.md): the rules, and which engines follow them
 - [Improvements](docs/improvements.md): what to work on next
 - [Glossary](CONTEXT.md): what the terms mean
-- [Decisions](docs/adr): why things are the way they are, starting with [one repository](docs/adr/0001-one-repository.md)
+- [Decisions](docs/adr): why things are the way they are
 
 ## Tests
 
 ```sh
-cargo test -p gruve-bar
+core/python/run_tests.py                 # all Python, or name folders: hear shape
+go test -buildvcs=false ./...            # Go; needs the mpv headers
+(cd link/go && go test -race ./...)
+(cd link && cargo test --locked)
+(cd hear/listener && cargo test --locked)
+cargo test --locked -p gruve-bar         # needs access to a private crate, bnuuy-rustblocks
 ```
 
-This needs access to `bnuuy-rustblocks`, which is still private.
+The Rust parts are separate packages on purpose, so that everything except the status bar can be built from a public clone.
