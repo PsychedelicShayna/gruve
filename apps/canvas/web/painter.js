@@ -3,7 +3,7 @@
 import { color, css } from './palette.js';
 
 const FONTS = { body: 'Figtree, system-ui, sans-serif', hand: '"Patrick Hand", cursive' };
-const MOVE = 520, ENTER = 480, LEAVE = 240, STAGGER = 55;
+const MOVE = 520, ENTER = 480, LEAVE = 240, STAGGER = 55, GLOW = 2600;
 
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -136,6 +136,8 @@ export class View {
     this.free = false;         // the person moved the camera, so it stays where they put it
     this.bounds = [0, 0, 0, 0];
     this.floor = 0;            // how much of the frame's bottom belongs to the conversation
+    this.names = {};           // what a person would call each thing
+    this.lit = new Map();      // when a node was last mentioned, by its key
     this.pointed = new Set();  // keys of the nodes the person points at
   }
 
@@ -205,6 +207,23 @@ export class View {
     return actor && !actor.leaving && { id: actor.node.thing, part: actor.node.part };
   }
 
+  /** Everything that can be talked about. A thing with parts, such as a series, is only its parts. */
+  things() {
+    const nodes = [...this.actors.values()].filter(({ node, leaving }) => node.thing && !leaving).map(actor => actor.node);
+    return nodes.map(({ key, n, thing, part }) => ({ key, n, name: part ?? this.names[thing], id: part === undefined ? thing : '' }));
+  }
+
+  light(key) {
+    this.lit.set(key, performance.now());
+  }
+
+  /** How brightly a node is lit: it comes on quickly and fades slowly. */
+  glow(key, now) {
+    const since = now - this.lit.get(key);
+    if (!(since < GLOW)) { this.lit.delete(key); return 0; }
+    return Math.min(1, since / 160) * (1 - Math.max(0, since - 900) / (GLOW - 900)) ** 2;
+  }
+
   /** The topmost thing under a point on the screen. */
   hit(sx, sy) {
     const [x, y] = this.toSurface(sx, sy);
@@ -252,7 +271,10 @@ export class View {
       if (!ended) moving = true;
       if (now < actor.start && !actor.from) continue;
       const pose = actor.pose(now);
+      const glow = this.lit.has(key) ? this.glow(key, now) : 0;
+      if (this.lit.has(key)) moving = true;
       if (ended && !inSight(actor.node, seen)) continue;
+      if (glow) drawGlow(ctx, pose, glow, look.pixels * camera.zoom);
       drawPose(ctx, pose, look.pixels * camera.zoom);
     }
     for (const { node, leaving } of this.actors.values()) if (!leaving && this.pointed.has(node.key)) drawRing(ctx, node, camera.zoom);
@@ -299,6 +321,23 @@ function drawPose(ctx, { at, alpha, scale, drawn, shapes }, pixels) {
     ctx.globalAlpha = alpha * item.alpha;
     DRAW[item.shape.shape](ctx, item.shape, drawn, pixels);
   }
+  ctx.restore();
+}
+
+/** Light behind a node, in its shape and colour. */
+function drawGlow(ctx, pose, glow, pixels) {
+  // What lies on a filled shape would only blur it. Lines and letters shine together.
+  const [{ shape: first }] = pose.shapes, paint = first.stroke || first.fill;
+  const lit = first.fill && first.shape !== 'text' ? pose.shapes.slice(0, 1) : pose.shapes;
+  const own = rgba(paint).slice(0, 3), light = color('canvas')[0] > 128, grey = Math.max(...own) - Math.min(...own) < 32;
+  // On a light canvas grey light would be a smudge, so what has no colour shines like a lamp.
+  const hue = light ? (grey ? color('amber').slice(0, 3) : own) : own.map(v => lerp(v, 255, 0.25));
+  ctx.save();
+  ctx.shadowColor = css([...hue, 0.95 * glow]);
+  ctx.shadowBlur = 46 * pixels;
+  // Once is a hint, twice is a light.
+  const shapes = lit.map(({ shape, alpha }) => ({ shape: { ...shape, lift: false }, alpha }));
+  for (let i = 0; i < 2; i++) drawPose(ctx, { ...pose, shapes }, pixels);
   ctx.restore();
 }
 

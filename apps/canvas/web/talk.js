@@ -15,7 +15,7 @@ let saying = null;
 export const talk = {
   typing: false,
 
-  /** `say(text)`, `escape()`, and `changed()` when `typing` changed. */
+  /** `spoken(text, from, to)` when more words have been said, `say(text)`, `escape()`, and `changed()` when `typing` changed. */
   start(given) {
     handlers = given;
     const words = $('words');
@@ -56,6 +56,7 @@ export const talk = {
       show('heard', message.text);
       lines.clear();
       say('');
+      $('said').replaceChildren(...[...$('said').children].map(part => Object.assign(part, { textContent: '' })));
     }
     if (message.type === 'say' && message.text.trim()) {
       lines.set(message.line, message.text);
@@ -118,6 +119,9 @@ function say(text, at = text.length) {
     // A word lights up when it begins.
     const cut = at < text.length ? at + text.slice(at).search(/\s|$/) : at;
     if (said.textContent.length === cut && said.textContent + ahead.textContent === text) return;
+    // A longer text of the same line goes on, and another line begins anew.
+    const before = text.startsWith(said.textContent) ? Math.min(said.textContent.length, cut) : 0;
+    if (cut > before) handlers.spoken(text, before, cut);
     const grown = said.textContent.length + ahead.textContent.length !== text.length;
     said.textContent = text.slice(0, cut);
     ahead.textContent = text.slice(cut);

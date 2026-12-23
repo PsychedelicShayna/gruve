@@ -29,6 +29,15 @@ impl Thing {
         self.props.get(field).and_then(Value::as_str).unwrap_or_default()
     }
 
+    /// What a person would call it, if it says anything at all.
+    pub fn name(&self) -> &str {
+        ["title", "text", "label"]
+            .map(|field| self.text(field))
+            .into_iter()
+            .find(|name| !name.is_empty())
+            .unwrap_or_default()
+    }
+
     pub fn list(&self, field: &str) -> impl Iterator<Item = &str> {
         self.props.get(field).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
     }

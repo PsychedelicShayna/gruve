@@ -1,6 +1,7 @@
 // The viewport: keeps the connection, gives every shown surface a frame, and turns pointer and keys into messages.
 import { color, css, setTheme } from './palette.js';
 import { View } from './painter.js';
+import { mentions } from './mentions.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
 
@@ -66,9 +67,10 @@ function update(message) {
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
   for (const id of views.keys()) if (!shown.includes(id)) views.delete(id);
-  for (const { id, scene } of message.shown) {
+  for (const { id, scene, names } of message.shown) {
     if (!views.has(id)) views.set(id, new View(id));
     views.get(id).update(scene, now, message.live);
+    views.get(id).names = names;
   }
   $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
   for (const view of views.values()) for (const key of view.pointed) if (!view.meaning(key)) view.pointed.delete(key);
@@ -220,6 +222,13 @@ voice.start({ began: () => talk.wake(), blocked: () => notice('Press any key to 
 
 talk.start({
   changed: look,
+  /** What is talked about lights up at that moment. */
+  spoken(text, from, to) {
+    for (const view of views.values()) {
+      for (const { key, end } of mentions(text, view.things())) if (end > from && end <= to) view.light(key);
+    }
+    wake();
+  },
   resized: arrange,
   say(text) {
     const pointed = [...views.values()].flatMap(view => [...view.pointed].map(key => ({ surface: view.id, ...view.meaning(key) })));

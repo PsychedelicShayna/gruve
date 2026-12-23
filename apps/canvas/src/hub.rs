@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, anyhow};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
 use crate::modules::Gesture;
@@ -50,9 +50,11 @@ impl State {
     /// What a viewport needs to draw everything.
     fn message(&self) -> Arc<str> {
         let stage = self.draft.as_ref().map_or(&self.stage, |(_, stage)| stage);
-        let shown = stage
-            .in_view()
-            .map(|s| json!({"id": s.id, "module": s.module, "title": s.title, "scene": s.module().paint(s)}));
+        let shown = stage.in_view().map(|s| {
+            // What a person would call each thing, to recognise it in what the assistant says.
+            let names: Map<_, _> = s.things.iter().map(|t| (t.id.clone(), t.name().into())).collect();
+            json!({"id": s.id, "module": s.module, "title": s.title, "scene": s.module().paint(s), "names": names})
+        });
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
         json!({
             "type": "stage",
