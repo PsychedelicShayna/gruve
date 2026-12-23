@@ -231,6 +231,8 @@ struct Conversation<C> {
     phone: Phone,
     /// The viewport that may have its microphone open.
     engaged: Option<Page>,
+    /// Live conversations so far.
+    calls: u64,
     /// It is busy with words from a live conversation, among others.
     spoken: bool,
     /// Such words came without what they are about: the surfaces in view and what was pointed at. It is told when it looks
@@ -256,6 +258,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             line: None,
             phone: Phone::Free,
             engaged: None,
+            calls: 0,
             spoken: false,
             untold: None,
         }

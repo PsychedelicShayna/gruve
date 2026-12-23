@@ -883,6 +883,33 @@ async fn a_viewport_that_missed_something_starts_afresh() {
     assert!(own.recv().await.is_some());
 }
 
+#[tokio::test]
+async fn calls_are_told_apart_across_two_assistants() {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let (connections, mut actors): (Vec<_>, Vec<_>) = [connection(), connection()].into_iter().unzip();
+    let connections = Mutex::new(connections);
+    let connect = move || connections.lock().unwrap().pop().ok_or_else(|| anyhow::anyhow!("it is gone"));
+    let assistant = Assistant::with(hub.clone(), None, connect);
+    let mut viewport = hub.watch().1;
+    for nth in 1..=2 {
+        let mut actor = actors.pop().unwrap();
+        actor.greet().await;
+        if nth == 2 {
+            assert_eq!(actor.receive().await["type"], "prompt");
+            assert_eq!(see(&mut viewport, "heard").await["text"], "Are you there?");
+        }
+        let (_page, _own) = call_up(&assistant, &mut actor).await;
+        actor.transcript("user", 1, "Hello", false).await;
+        assert_eq!(see(&mut viewport, "heard").await["live"], format!("{nth}-1"));
+        drop(actor);
+        if nth == 1 {
+            // Words wake the next one.
+            while see(&mut viewport, "mood").await["mood"] != "away" {}
+            assistant.say(say("Are you there?"));
+        }
+    }
+}
+
 #[test]
 fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
     let hub = Hub::open(None).unwrap();

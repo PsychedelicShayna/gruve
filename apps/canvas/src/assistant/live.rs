@@ -77,6 +77,8 @@ pub enum Phone {
         caller: Caller,
         /// The assistant's number for it.
         call: u64,
+        /// Its place among all calls, also those with an assistant before this one.
+        nth: u64,
         pointed: Vec<Pointed>,
         /// What the person said last, by its turn, and what they had in view when they began to say it.
         turn: Option<u64>,
@@ -155,7 +157,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let Some(neopi) = &mut self.neopi else { return };
         match neopi.call(&offer) {
             Ok(call) => {
-                self.phone = Phone::Busy { caller: by, call, pointed, turn: None, view: self.hub.view() };
+                self.calls += 1;
+                self.phone =
+                    Phone::Busy { caller: by, call, nth: self.calls, pointed, turn: None, view: self.hub.view() };
             }
             Err(error) => {
                 self.over(&by, None);
@@ -200,8 +204,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return;
         }
         // What still comes from a conversation that is over does not count.
-        let Phone::Busy { caller, call: current, turn: last, view, .. } = &mut self.phone else { return };
-        let caller = caller.clone();
+        let Phone::Busy { caller, call: current, nth, turn: last, view, .. } = &mut self.phone else { return };
+        let (caller, nth) = (caller.clone(), *nth);
         match event {
             Live::Answer { call, .. } if call != *current => {}
             Live::Answer { sdp: Ok(sdp), .. } => caller.tell("answer", json!({"sdp": sdp})),
@@ -221,7 +225,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 let text = text.trim();
                 if !text.is_empty() {
                     // Every conversation counts its turns from the start.
-                    self.hub.tell(json!({"type": "heard", "text": text, "live": format!("{current}-{turn}")}));
+                    self.hub.tell(json!({"type": "heard", "text": text, "live": format!("{nth}-{turn}")}));
                 }
                 match instant::find(text).filter(|_| done) {
                     Some(Action::Stop) => self.stop(None),
@@ -236,7 +240,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
             }
             Live::Transcript { person: false, turn, text, done } => {
-                let line = format!("live-{current}-{turn}");
+                let line = format!("live-{nth}-{turn}");
                 self.hub.say(json!({"type": "say", "line": line, "text": text, "done": done, "aloud": false}));
             }
             Live::Free => unreachable!("dealt with above"),
