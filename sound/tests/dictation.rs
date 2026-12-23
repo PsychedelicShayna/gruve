@@ -485,3 +485,104 @@ fn text_that_is_delivered_after_the_engine_has_exited_has_an_end_too() {
     ];
     assert_eq!(signals, expected);
 }
+
+#[test]
+fn a_cancel_is_confirmed_and_is_not_a_failure() {
+    let cancelled = Some("cancelled");
+    let failed = Some("example failure");
+    let cases: [(&str, &[Step], &[Cue]); 6] = [
+        (
+            "while recording",
+            &[
+                ("connected", "idle", None),
+                ("delivering", "idle", None),
+                ("idle", "idle", cancelled),
+            ],
+            &[Cue::Closed],
+        ),
+        (
+            "while starting",
+            &[
+                IDLE,
+                ("starting", "idle", None),
+                ("delivering", "idle", None),
+                ("idle", "idle", cancelled),
+            ],
+            &[Cue::Closed],
+        ),
+        (
+            "during delivery",
+            &[
+                ("transcribing", "idle", None),
+                ("delivering", "delivering", None),
+                ("delivering", "error", cancelled),
+                ("idle", "idle", cancelled),
+            ],
+            &[Cue::Closed],
+        ),
+        (
+            "during a command, while still recording",
+            &[
+                ("connected", "processing edit", None),
+                ("connected", "error", cancelled),
+                ("connected", "error", cancelled),
+                ("delivering", "error", cancelled),
+                ("idle", "idle", cancelled),
+                ("idle", "idle", cancelled),
+            ],
+            &[Cue::Closed],
+        ),
+        (
+            "and the next one fails",
+            &[
+                ("delivering", "delivering", None),
+                ("delivering", "error", cancelled),
+                ("idle", "idle", cancelled),
+                ("starting", "idle", None),
+                ("error", "idle", failed),
+            ],
+            &[Cue::Closed, Cue::ErrorEngine],
+        ),
+        (
+            "before anyone followed",
+            &[("idle", "idle", cancelled), ("idle", "idle", cancelled)],
+            &[],
+        ),
+    ];
+    for (name, steps, expected) in cases {
+        assert_eq!(cues_for(steps), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_cancel_is_confirmed_even_if_the_service_ends_before_it_is_done() {
+    let cancelled = Some("cancelled");
+    let closed = Signal::Play(Cue::Closed);
+    let while_recording = [
+        ("connected", "delivering", None),
+        ("connected", "error", cancelled),
+    ];
+    assert_eq!(
+        signals_for(&while_recording),
+        [Signal::GetReady, closed, Signal::Rest]
+    );
+    let after_recording = [
+        ("delivering", "delivering", None),
+        ("delivering", "error", cancelled),
+    ];
+    assert_eq!(
+        signals_for(&after_recording),
+        [Signal::GetReady, Signal::Rest, closed]
+    );
+}
+
+#[test]
+fn a_text_without_a_backup_copy_is_not_raw() {
+    let unsaved = Some("transcript backup failed: disk full");
+    let cues = cues_for(&[
+        ("delivering", "delivering", None),
+        ("delivering", "idle", unsaved),
+        ("idle", "idle", unsaved),
+    ]);
+    assert_eq!(cues, [Cue::Sent]);
+}
