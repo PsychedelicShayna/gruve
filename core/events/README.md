@@ -1,0 +1,17 @@
+# Conversation events
+
+The types that GRUVE's parts exchange while you talk to it. Listening, recognition, the assistant, sound and the overlay do not know each other. Each publishes events, or follows them.
+
+```text
+event ─► the conversation machine ─► effects ─► the service carries them out ─► more events
+```
+
+- An **event** is something that happened: `speech.end`, `tool.call`, `timer.fired`.
+- An **effect** is something to do: play a cue, transcribe a segment, prompt the assistant. `leaves_machine()` tells whether it can send anything off this computer.
+- On the wire, each event is one JSON line with a sequence number. A new subscriber receives a snapshot first.
+
+There is one example per event and effect in [`tests/examples`](tests/examples). They are the wire format: a test reads each line, writes it again, and fails if anything changed or a name has no example.
+
+```sh
+cargo test
+```
