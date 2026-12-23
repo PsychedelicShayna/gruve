@@ -133,7 +133,7 @@ impl StandIn {
             let first_byte = Instant::now();
             let (line, body, close) = read_request(&mut stream)?;
             let body_end = Instant::now();
-            let audio = body.windows(4).take(4096).any(|w| w == b"RIFF");
+            let audio = body.windows(4).take(4096).any(|w| w == b"RIFF" || w == b"fLaC");
             let reply = self.answer(&line, &body, first_byte, body_end);
             thread::sleep(reply.at.saturating_duration_since(Instant::now()));
             let text = if reply.status == 204 { String::new() } else { reply.body.to_string() };
@@ -206,9 +206,18 @@ fn refuse(at: Instant, why: &str) -> Reply {
 
 /// Length of the WAV audio inside a plain or multipart body.
 fn audio_seconds(body: &[u8]) -> Option<f64> {
-    let at = body.windows(4).take(4096).position(|w| w == b"RIFF")?;
-    // The multipart trailer follows the data, so the WAV reader finds its own end.
-    Some(clip::pcm(&body[at..]).ok()?.len() as f64 / (clip::RATE * 2) as f64)
+    let head = &body[..body.len().min(4096)];
+    if let Some(at) = head.windows(4).position(|w| w == b"RIFF") {
+        // The multipart trailer follows the data, so the WAV reader finds its own end.
+        return Some(clip::pcm(&body[at..]).ok()?.len() as f64 / (clip::RATE * 2) as f64);
+    }
+    let at = head.windows(4).position(|w| w == b"fLaC")?;
+    // STREAMINFO comes first: 20 bits of sample rate at its byte 10, and 36 bits of sample count
+    // that end at its byte 18.
+    let info = body.get(at + 8..at + 26)?;
+    let rate = u32::from_be_bytes([0, info[10], info[11], info[12]]) >> 4;
+    let count = u64::from_be_bytes([0, 0, 0, info[13] & 15, info[14], info[15], info[16], info[17]]);
+    (rate as usize == clip::RATE && count != 0).then(|| count as f64 / f64::from(rate))
 }
 
 fn read_request(stream: &mut impl BufRead) -> Result<(String, Vec<u8>, bool)> {
@@ -279,5 +288,16 @@ mod tests {
         assert_eq!(submit(), 200);
         server.begin(1);
         assert_eq!(submit(), 400, "the previous sample's upload does not count");
+    }
+
+    #[test]
+    fn flac_length_comes_from_its_header() {
+        // Inside a multipart body: 16 kHz, mono, 16 bits, 24000 samples.
+        let mut body = b"--x\r\nContent-Type: audio/flac\r\n\r\nfLaC\x80\0\0\x22".to_vec();
+        body.extend([0; 10]);
+        body.extend([0x03, 0xe8, 0x00, 0xf0, 0x00, 0x00, 0x5d, 0xc0]);
+        assert_eq!(audio_seconds(&body), Some(1.5));
+        assert_eq!(audio_seconds(&body[..body.len() - 1]), None);
+        assert_eq!(audio_seconds(b"neither format"), None);
     }
 }
