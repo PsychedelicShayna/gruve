@@ -203,3 +203,24 @@ fn a_failed_release_denies_close_success_and_latches_admission_closed() {
         assert_eq!(other.read(&mut [0]).unwrap(), 0);
     }
 }
+
+#[test]
+fn a_panicking_factory_cannot_reopen_the_service() {
+    let (endpoint, cfg) = identity();
+    let service = Service::new(
+        Registry::legacy(),
+        Token::new(b"test-only").unwrap(),
+        |_| true,
+        || panic!("synthetic factory failure"),
+    );
+    let (socket, server) = pair();
+    let mut client = connect(cfg, socket);
+    thread::scope(|scope| {
+        let task = scope.spawn(|| endpoint.serve_input(server, &service));
+        client
+            .write_all(&control_request(16, b"test-only", &[]))
+            .unwrap();
+        assert!(task.join().is_err());
+    });
+    assert_eq!(service.state(), ServiceState::ReleaseUnconfirmed);
+}

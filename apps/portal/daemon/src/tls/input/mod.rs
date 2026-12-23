@@ -124,6 +124,9 @@ pub struct Service {
 }
 
 impl Service {
+    /// Return a sink only after successful initialization. A factory
+    /// returning an error must leave no outstanding physical ownership.
+    /// A factory panic latches the service closed.
     pub fn new(
         registry: Registry,
         shared_input: Token,
@@ -256,6 +259,10 @@ impl Endpoint {
             if !lease.valid() {
                 return Ok(());
             }
+            // The factory may have initialized the physical adapter when
+            // it panics. A returned error, unlike a panic, guarantees
+            // the factory left no physical input ownership behind.
+            lease.pending_release = true;
             match (service.open)() {
                 Ok(sink) => {
                     let mut session = Session {
@@ -263,7 +270,6 @@ impl Endpoint {
                         holds: Holds::default(),
                         closed: false,
                     };
-                    lease.pending_release = true;
                     let mut close_requested = false;
                     let result = session.run(&mut io, &lease, token, &mut close_requested);
                     if let Err(error) = session.close() {
@@ -278,7 +284,10 @@ impl Endpoint {
                         reply(&mut io, 21, Status::Success, None)?;
                     }
                 }
-                Err(error) => failure(&mut io, op, error)?,
+                Err(error) => {
+                    lease.pending_release = false;
+                    failure(&mut io, op, error)?;
+                }
             }
         } else {
             reply(
