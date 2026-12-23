@@ -1,8 +1,9 @@
 package dev.shayna.voiceportal
 
 import java.io.IOException
-import java.net.SocketTimeoutException
-import javax.net.ssl.SSLException
+import java.nio.charset.CharacterCodingException
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 /** The daemon keeps the active key valid until it sees a frame with the new one. */
 internal fun renewAudio(
@@ -14,18 +15,24 @@ internal fun renewAudio(
     var active = initial
     var delay = active.remainingMs() * 4 / 5
     var retry = 1_000L
+    var lastFailure: IOException? = null
     while (!closed()) {
         sleep(delay)
         if (closed()) return
-        check(active.remainingMs() > 0) { "Audio key expired during renewal" }
+        if (active.remainingMs() == 0L) throw IllegalStateException("Audio key expired during renewal", lastFailure)
         try {
             active = renew()
+            lastFailure = null
             delay = active.remainingMs() * 4 / 5
             retry = 1_000L
         } catch (e: IOException) {
-            // A timeout wrapped by PinnedTls during the handshake is transient.
-            // Identity failures, malformed replies and explicit rejections are final.
-            if (e is SSLException && e.cause !is SocketTimeoutException) throw e
+            // TLS providers also wrap ordinary socket drops in SSLException.
+            // A failed identity check or a fully received invalid reply is final.
+            val terminal = generateSequence<Throwable>(e) { it.cause }.any {
+                it is CertificateException || it is SSLPeerUnverifiedException || it is CharacterCodingException
+            }
+            if (terminal) throw e
+            lastFailure = e
             val left = active.remainingMs()
             if (left <= 0) throw e
             delay = minOf(retry, left)

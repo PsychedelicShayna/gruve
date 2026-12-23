@@ -50,9 +50,13 @@ object PortalProtocol {
         require(String(h, 0, 4, Charsets.US_ASCII) == "VPCR" && h[4].toInt() == 1 && (h[5].toInt() and 255) == op && h[7].toInt() == 0) { "Port reachable; invalid VoicePortal response" }
         val n = ByteBuffer.wrap(h).order(ByteOrder.BIG_ENDIAN).getInt(8)
         require(n in 2..16384) { "Invalid reply length" }
+        val status = h[6].toInt() and 255
+        // A grant uses a dedicated connection. Its rejection is final even if
+        // the diagnostic body never arrives. Shared input sockets still drain it.
+        if (op == AUDIO) check(status == 0) { "Audio key request rejected ($status)" }
         val body = ByteArray(n); input.readFully(body)
         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-        return Reply(h[6].toInt() and 255, decoder.decode(ByteBuffer.wrap(body)).toString())
+        return Reply(status, decoder.decode(ByteBuffer.wrap(body)).toString())
     }
     fun send(output: OutputStream, op: Int, token: String, data: ByteArray = byteArrayOf()) {
         output.write(frame(op, token, data)); output.flush()

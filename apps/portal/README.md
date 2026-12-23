@@ -292,12 +292,14 @@ The GCM nonce is the random eight-byte prefix followed by the sequence u32;
 the entire header is AAD. A key's sequence starts at zero and never wraps or
 resumes. The phone renews on a separate worker at about eight minutes and
 switches at a frame boundary. Only the first valid packet of the new key
-retires the old active key. During a temporary network failure, the phone
-continues sending with the current key and retries renewal after 1, 2, 4,
-8 and then 10 seconds between attempts. Identity errors, rejected requests
-and invalid grants stop capture. The phone never extends a key or falls
-back to plaintext. The server enforces expiry and the phone stops using
-the old key five seconds early.
+retires the old active key. If a renewal request loses its connection
+while the UDP route and phone IP stay usable, the phone continues sending
+with the active key. It retries renewal after 1, 2, 4, 8 and then 10 seconds
+between attempts. If the key expires during backoff, capture stops without
+another attempt. Identity errors, rejected requests and invalid grants also
+stop capture. The phone never extends a key or falls back to plaintext.
+The server enforces expiry. The phone subtracts five seconds from the
+advertised lifetime on receipt as a local allowance for delivery time.
 
 Authentication precedes replay-window updates. Duplicate packets and packets
 outside a 64-sequence window are rejected; accepted but reordered audio is

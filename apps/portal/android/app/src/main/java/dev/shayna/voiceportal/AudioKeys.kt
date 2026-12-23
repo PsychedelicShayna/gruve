@@ -22,7 +22,6 @@ class AudioKeys(private val host: String, private val port: Int, private val tok
         }).use { s ->
             PortalProtocol.send(s.getOutputStream(), PortalProtocol.AUDIO, token)
             val reply = PortalProtocol.reply(DataInputStream(s.getInputStream()), PortalProtocol.AUDIO)
-            check(reply.status == 0) { "Audio key request rejected (${reply.status})" }
             JSONObject(reply.json)
         }
         socket = null
