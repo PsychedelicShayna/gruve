@@ -362,15 +362,25 @@ export class SpaceView extends View {
   }
 
   update(scene, now, live) {
-    const first = !this.space;
+    const first = !this.space, starts = !first && scene.space.turn && !this.space.turn;
     this.space = scene.space;
     // A label goes along with its thing, so its place belongs to what moves.
     const nodes = scene.nodes.map((node, i) => ({ ...node, spot: scene.space.spots[i] }));
     if (first || this.asked !== String(scene.space.view)) {
       this.free = this.turning = false;
       this.asked = String(scene.space.view);
+    } else if (starts) {
+      // It turns on from where the person has turned it to.
+      this.free = false;
+      this.turning = true;
     }
     super.update({ ...scene, nodes }, now, live);
+  }
+
+  /** The assistant was asked for the side it is set to, or to go on turning. A person may have moved it since it was set. */
+  aimed({ side }) {
+    this.turning = !side;
+    this.fit();
   }
 
   /** Brings everything into view, from where the scene wants to be seen or from where it has turned to. */

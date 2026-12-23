@@ -34,6 +34,7 @@ function connect() {
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
     if (message.type === 'stage') update(message);
+    if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
     if (message.type === 'problem') notice(message.text, 7000);
     if (message.type === 'do') DO[message.what]?.();
     // The assistant has them now. Words that act by themselves leave them.

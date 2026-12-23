@@ -81,6 +81,20 @@ test('a thin line can be hit without aiming well', () => {
   expect([at(5, 8), at(5, 14)]).toEqual(['line', undefined]);
 });
 
+test('a large curve can be hit wherever it is drawn', () => {
+  const at = (p, t) => [0, 1].map(k => (1 - t) ** 3 * p[0][k] + 3 * (1 - t) ** 2 * t * p[1][k] + 3 * (1 - t) * t * t * p[2][k] + t ** 3 * p[3][k]);
+  const points = [[-600, 300], [-600, -300], [600, -300], [600, 300]];
+  const node = path('arch', [[-600, 300], [600, 300]]);
+  node.shapes[0].points = points;
+  Object.assign(node, { area: [-600, -150, 1200, 450] });
+  const view = show([node]);
+  for (const zoom of [1, 3]) {
+    view.camera.zoom = zoom;
+    const missed = Array.from({ length: 101 }, (_, i) => at(points, i / 100)).filter(([x, y]) => !view.hit(200 + x * zoom, 100 + y * zoom));
+    expect(missed).toEqual([]);
+  }
+});
+
 test('what shows through a hole or an empty outline can be hit', () => {
   const at = (nodes, x, y = 0) => show(nodes).hit(200 + x, 100 + y)?.thing;
   const ring = path('ring', square(80), [curve(square(40))]), small = path('small', square(15), []);

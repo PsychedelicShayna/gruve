@@ -83,6 +83,8 @@ pub enum Phone {
         /// What the person said last, by its turn, and what they had in view when they began to say it.
         turn: Option<u64>,
         view: Vec<String>,
+        /// What the voice is just saying: the line and the words so far.
+        saying: Option<(String, String)>,
     },
     /// Until the last one is over, the next has to wait.
     Ending {
@@ -99,6 +101,13 @@ impl Phone {
     pub fn quiet(&self) {
         if let Phone::Busy { caller, .. } = self {
             caller.tell("quiet", json!({}));
+        }
+    }
+
+    /// Something newer has taken the place of what the voice was saying, so that does not come back when the call ends.
+    pub fn outdone(&mut self) {
+        if let Phone::Busy { saying, .. } = self {
+            *saying = None;
         }
     }
 
@@ -152,8 +161,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         match neopi.call(&offer) {
             Ok(call) => {
                 self.calls += 1;
-                self.phone =
-                    Phone::Busy { caller: by, call, nth: self.calls, pointed, turn: None, view: self.hub.view() };
+                self.phone = Phone::Busy {
+                    caller: by,
+                    call,
+                    nth: self.calls,
+                    pointed,
+                    turn: None,
+                    view: self.hub.view(),
+                    saying: None,
+                };
             }
             Err(error) => {
                 by.over(None);
@@ -174,19 +190,28 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     }
 
     fn end_call(&mut self) {
-        self.phone = Phone::Ending { next: None };
+        let ended = std::mem::replace(&mut self.phone, Phone::Ending { next: None });
+        self.cut_short(ended);
         if let Some(neopi) = &mut self.neopi {
             let sent = neopi.hang_up();
             self.check(sent);
         }
     }
 
+    /// What the voice was just saying does not go on, or every viewport would wait for the rest of it.
+    fn cut_short(&self, ended: Phone) {
+        if let Phone::Busy { saying: Some((line, text)), .. } = ended {
+            self.hub.say(&line, &text, true, false, false);
+        }
+    }
+
     /// There is no assistant any more, and with it no live conversation.
     pub(super) fn cut_off(&mut self) {
-        match std::mem::replace(&mut self.phone, Phone::Free) {
-            Phone::Busy { caller, .. } | Phone::Ending { next: Some((.., caller)) } => caller.over(None),
-            _ => {}
+        let ended = std::mem::replace(&mut self.phone, Phone::Free);
+        if let Phone::Busy { caller, .. } | Phone::Ending { next: Some((.., caller)) } = &ended {
+            caller.over(None);
         }
+        self.cut_short(ended);
     }
 
     pub(super) async fn live(&mut self, event: Live) {
@@ -199,7 +224,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return;
         }
         // What still comes from a conversation that is over does not count.
-        let Phone::Busy { caller, call: current, nth, turn: last, view, .. } = &mut self.phone else { return };
+        let Phone::Busy { caller, call: current, nth, turn: last, view, saying, .. } = &mut self.phone else { return };
         let (caller, nth) = (caller.clone(), *nth);
         match event {
             Live::Answer { call, .. } if call != *current => {}
@@ -216,6 +241,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Live::Transcript { person: true, turn, text, done } => {
                 if last.replace(turn) != Some(turn) {
                     *view = self.hub.view();
+                    // Its words make way for those of the person.
+                    *saying = None;
                 }
                 let text = text.trim();
                 if !text.is_empty() {
@@ -237,7 +264,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             }
             Live::Transcript { person: false, turn, text, done } => {
                 let line = format!("live-{nth}-{turn}");
-                self.hub.say(json!({"type": "say", "line": line, "text": text, "done": done, "aloud": false}));
+                self.hub.say(&line, &text, done, false, false);
+                *saying = (!done).then_some((line, text));
             }
             Live::Free => unreachable!("dealt with above"),
         }

@@ -617,6 +617,34 @@ async fn sentences_are_said_as_soon_as_they_are_written_until_the_person_speaks(
 }
 
 #[tokio::test]
+async fn texts_that_are_still_being_heard_are_kept_for_a_viewport_that_comes_back() {
+    // An engine that never gets to the end of a sentence.
+    let (hub, assistant, mut actor, mut viewport) = start_with(|hub| {
+        Some(Arc::new(Voice::start(hub.clone(), ["sh", "-c", "echo READY; cat > /dev/null"].map(String::from).into())))
+    });
+    let texts = || -> Vec<Value> {
+        hub.said().iter().map(|message| serde_json::from_str::<Value>(message).unwrap()["text"].clone()).collect()
+    };
+    actor.greet().await;
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    actor.update(0, json!({"type": "text_end", "content": "One."})).await;
+    actor.update(1, json!({"type": "text_delta", "delta": "Tw"})).await;
+    actor.update(1, json!({"type": "text_end", "content": "Two."})).await;
+    while see(&mut viewport, "say").await["text"] != "Two." {}
+    assert_eq!(texts(), ["One.", "Two."]);
+    // Nobody will hear those any more.
+    assistant.say(say("and now?"));
+    actor.receive().await;
+    actor.finish(&prompt).await;
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    actor.update(2, json!({"type": "text_end", "content": "Three."})).await;
+    while see(&mut viewport, "say").await["text"] != "Three." {}
+    assert_eq!(texts(), ["Three."]);
+}
+
+#[tokio::test]
 async fn words_that_were_dropped_do_not_silence_the_next_answer() {
     let ear = Arc::new(Ear::default());
     let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
@@ -829,6 +857,52 @@ async fn mute_ends_a_live_conversation() {
     // The setting of the other voice stays as it is.
     while let Ok(message) = viewport.try_recv() {
         assert!(!message.contains(r#""type":"do""#), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn what_the_live_voice_was_saying_ends_with_the_call_in_every_window() {
+    for (next, rest) in [(None, vec!["Well, the"]), (Some("Wait"), vec![])] {
+        let (_hub, assistant, mut actor, mut viewport) = start();
+        actor.greet().await;
+        let (page, _own) = call_up(&assistant, &mut actor).await;
+        actor.transcript("user", 1, "Tell me", true).await;
+        actor.transcript("assistant", 2, "Well, the", false).await;
+        assert_eq!(see(&mut viewport, "say").await["done"], false);
+        if let Some(words) = next {
+            // They have taken its place, so it does not come back.
+            actor.transcript("user", 3, words, false).await;
+            while see(&mut viewport, "heard").await["text"] != words {}
+        }
+        assistant.hang_up(page, None);
+        assert_eq!(actor.receive().await["type"], "live_stop");
+        let messages = std::iter::from_fn(|| viewport.try_recv().ok());
+        let messages = messages.map(|message| serde_json::from_str::<Value>(&message).unwrap());
+        let ended = messages.filter(|message| message["type"] == "say" && message["done"] == true);
+        assert_eq!(ended.map(|message| message["text"].clone()).collect::<Vec<_>>(), rest);
+    }
+}
+
+#[tokio::test]
+async fn what_the_live_voice_was_saying_does_not_come_back_over_something_newer() {
+    for voice_goes_on in [false, true] {
+        let (_hub, assistant, mut actor, mut viewport) = start();
+        actor.greet().await;
+        let (page, _own) = call_up(&assistant, &mut actor).await;
+        actor.transcript("assistant", 1, "Well, the", false).await;
+        see(&mut viewport, "say").await;
+        assistant.say(say("Something else"));
+        actor.receive().await;
+        if voice_goes_on {
+            actor.transcript("assistant", 1, "Well, the house", false).await;
+            see(&mut viewport, "say").await;
+            actor.update(0, json!({"type": "text_delta", "delta": "Here it is."})).await;
+            assert_eq!(see(&mut viewport, "say").await["text"], "Here it is.");
+        }
+        assistant.hang_up(page, None);
+        assert_eq!(actor.receive().await["type"], "live_stop");
+        let messages: Vec<_> = std::iter::from_fn(|| viewport.try_recv().ok()).collect();
+        assert!(!messages.iter().any(|message| message.contains("Well")), "{messages:?}");
     }
 }
 
