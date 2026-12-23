@@ -1,0 +1,221 @@
+//! `gruve-overlay play <file>`: shows a recorded stream in a window above everything.
+
+use std::{
+    error::Error,
+    fs::File,
+    io::BufReader,
+    ops::RangeInclusive,
+    process::ExitCode,
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender, channel},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use gruve_events::Line;
+use gruve_overlay::{
+    Frame, Painter, StreamClock, Surface, View, X11Window, follow, frame, load_font,
+};
+use x11rb::{
+    connection::{Connection, RequestConnection},
+    protocol::Event,
+    rust_connection::RustConnection,
+};
+
+const USAGE: &str = "usage: gruve-overlay play <stream.jsonl> [--font <family>] [--size <pixels>]";
+
+const COLUMNS: usize = 64;
+const DEFAULT_FONT: &str = "monospace";
+const DEFAULT_SIZE: f32 = 21.0;
+const SIZES: RangeInclusive<f32> = 6.0..=100.0;
+const FRAME: Duration = Duration::from_micros(16_667);
+
+type Failure = Box<dyn Error + Send + Sync>;
+
+struct Options {
+    stream: String,
+    font: String,
+    size: f32,
+}
+
+/// What the program waits for.
+enum Happening {
+    Stream(Line, StreamClock),
+    StreamEnded(Result<(), Failure>),
+    Screen(Event),
+    ScreenGone(Failure),
+}
+
+fn read_options(mut words: impl Iterator<Item = String>) -> Option<Options> {
+    if words.next()? != "play" {
+        return None;
+    }
+    let mut options = Options {
+        stream: words.next()?,
+        font: DEFAULT_FONT.to_owned(),
+        size: DEFAULT_SIZE,
+    };
+
+    while let Some(name) = words.next() {
+        let value = words.next()?;
+        match name.as_str() {
+            "--font" => options.font = value,
+            "--size" => options.size = value.parse().ok().filter(|size| SIZES.contains(size))?,
+            _ => return None,
+        }
+    }
+    Some(options)
+}
+
+fn follow_stream(path: &str, happenings: Sender<Happening>) -> Result<(), Failure> {
+    let source = BufReader::new(File::open(path)?);
+
+    thread::spawn(move || {
+        let result = follow(source, |line, clock| {
+            happenings.send(Happening::Stream(line, clock)).is_ok()
+        });
+        let _ = happenings.send(Happening::StreamEnded(result.map_err(Failure::from)));
+    });
+    Ok(())
+}
+
+fn follow_screen(connection: Arc<RustConnection>, happenings: Sender<Happening>) {
+    thread::spawn(move || {
+        loop {
+            let happening = match connection.wait_for_event() {
+                Ok(event) => Happening::Screen(event),
+                Err(error) => Happening::ScreenGone(error.into()),
+            };
+            let is_over = matches!(happening, Happening::ScreenGone(_));
+            if happenings.send(happening).is_err() || is_over {
+                break;
+            }
+        }
+    });
+}
+
+/// Waits for the next happening, but not longer than until `due`.
+fn wait(happenings: &Receiver<Happening>, due: Option<Instant>) -> Option<Happening> {
+    let Some(due) = due else {
+        return happenings.recv().ok();
+    };
+
+    let left = due.saturating_duration_since(Instant::now());
+    happenings.recv_timeout(left).ok()
+}
+
+/// Everything that is shown, and what it is shown on.
+struct Show<S: Surface> {
+    view: View,
+    surface: S,
+    /// There is no time before the first line of the stream.
+    clock: Option<StreamClock>,
+    /// Chooses the unknown letters.
+    seed: u64,
+    shown: Option<Frame>,
+    lines_shown: u32,
+}
+
+impl<S: Surface> Show<S> {
+    /// Draws the present moment, and returns when it has to be drawn again.
+    fn draw(&mut self) -> Result<Option<Instant>, Failure> {
+        let Some(clock) = self.clock else {
+            return Ok(None);
+        };
+
+        let began = Instant::now();
+        let now = clock.now_ms();
+        let frame = frame(&self.view, now, self.seed);
+
+        if frame.panel.opacity <= 0.0 {
+            self.surface.hide()?;
+            self.shown = None;
+        } else if self.shown.as_ref() != Some(&frame) {
+            let is_new = self.shown.is_none() || self.lines_shown != self.view.lines_begun();
+            if is_new {
+                self.lines_shown = self.view.lines_begun();
+                self.surface.follow_focus()?;
+            }
+            self.surface.draw(&frame)?;
+            self.shown = Some(frame);
+        }
+
+        let next = self.view.next_change(now);
+        Ok(next.map(|ms| began + FRAME.max(Duration::from_millis(ms - now))))
+    }
+}
+
+fn run(options: &Options) -> Result<(), Failure> {
+    let fonts = [load_font(&options.font)?, load_font(&options.font)?];
+    let painter = Painter::new(fonts, options.size);
+    let (connection, screen) = x11rb::connect(None)?;
+    let connection = Arc::new(connection);
+    connection.prefetch_maximum_request_bytes();
+
+    let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH)?;
+    let mut show = Show {
+        view: View::new(COLUMNS),
+        surface: X11Window::open(connection.clone(), screen, painter)?,
+        clock: None,
+        seed: since_1970.as_secs(),
+        shown: None,
+        lines_shown: 0,
+    };
+
+    let (sender, happenings) = channel();
+    follow_stream(&options.stream, sender.clone())?;
+    follow_screen(connection, sender);
+    let mut has_ended = false;
+    let mut redraw = None;
+
+    loop {
+        let raise = show.surface.next_raise();
+        let due = redraw.into_iter().chain(raise).min();
+        if has_ended && redraw.is_none() {
+            return show.surface.hide();
+        }
+
+        let first = wait(&happenings, due);
+        for happening in first.into_iter().chain(happenings.try_iter()) {
+            match happening {
+                Happening::Stream(line, clock) => {
+                    let now = match &line {
+                        Line::Event(envelope) => envelope.mono_ms,
+                        Line::Snapshot { .. } => clock.now_ms(),
+                    };
+                    show.view.follow(&line, now);
+                    show.clock = Some(clock);
+                    redraw = Some(redraw.unwrap_or_else(Instant::now));
+                }
+                Happening::StreamEnded(result) => {
+                    result?;
+                    has_ended = true;
+                }
+                Happening::Screen(event) => show.surface.notice(&event)?,
+                Happening::ScreenGone(error) => return Err(error),
+            }
+        }
+
+        show.surface.stay_on_top()?;
+        if redraw.is_some_and(|due| due <= Instant::now()) {
+            redraw = show.draw()?;
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let Some(options) = read_options(std::env::args().skip(1)) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+
+    match run(&options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("gruve-overlay: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
