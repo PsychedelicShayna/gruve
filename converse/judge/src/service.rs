@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use gruve_events::Problem;
-use reqwest::{Client, StatusCode, redirect, retry};
+use reqwest::{Client, Response, StatusCode, redirect, retry};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -54,14 +54,6 @@ fn name_refusal(status: StatusCode) -> Problem {
         402 => Problem::Usage,
         408 | 429 | 500.. => Problem::Network,
         _ => Problem::Unknown,
-    }
-}
-
-fn name_failure(error: &reqwest::Error) -> Problem {
-    match error {
-        error if error.is_timeout() => Problem::Timeout,
-        error if error.is_decode() => Problem::Unknown,
-        _ => Problem::Network,
     }
 }
 
@@ -112,20 +104,30 @@ impl Connection {
         &self,
         state: &State,
         questions: &RawValue,
-    ) -> Result<Reply, reqwest::Error> {
+    ) -> Result<Response, reqwest::Error> {
         let request = Request {
             model: &self.service.model,
             state,
             questions,
         };
-        let response = self
-            .client()
+        self.client()
             .post(&self.service.url)
             .bearer_auth(self.service.key.reveal())
             .json(&request)
             .send()
-            .await?;
-        response.error_for_status()?.json().await
+            .await
+    }
+
+    fn name_failure(&self, error: &reqwest::Error) -> Problem {
+        let problem = match error {
+            error if error.is_timeout() => Problem::Timeout,
+            error if error.is_decode() => Problem::Unknown,
+            _ => Problem::Network,
+        };
+        if problem != Problem::Unknown {
+            self.replace_client();
+        }
+        problem
     }
 
     /// Asks once. The errors name a kind of problem only, because the service may repeat the
@@ -136,19 +138,17 @@ impl Connection {
         questions: &RawValue,
         names: [&str; COUNT],
     ) -> Result<[f32; COUNT], Problem> {
-        let reply = match self.send(state, questions).await {
-            Ok(reply) => reply,
-            Err(error) => {
-                if let Some(status) = error.status() {
-                    return Err(name_refusal(status));
-                }
-                let problem = name_failure(&error);
-                if matches!(problem, Problem::Timeout | Problem::Network) {
-                    self.replace_client();
-                }
-                return Err(problem);
-            }
-        };
+        let response = self
+            .send(state, questions)
+            .await
+            .map_err(|error| self.name_failure(&error))?;
+        if response.status() != StatusCode::OK {
+            return Err(name_refusal(response.status()));
+        }
+        let reply: Reply = response
+            .json()
+            .await
+            .map_err(|error| self.name_failure(&error))?;
 
         let mut probabilities = [0.0; COUNT];
         for (probability, name) in probabilities.iter_mut().zip(names) {

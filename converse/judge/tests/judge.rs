@@ -208,7 +208,6 @@ async fn a_problem_is_named_without_the_words() {
         (402, Problem::Usage),
         (429, Problem::Network),
         (503, Problem::Network),
-        (307, Problem::Unknown),
         (400, Problem::Unknown),
     ];
 
@@ -217,6 +216,17 @@ async fn a_problem_is_named_without_the_words() {
         let answer = judge.ask(ASK, &heard(sentence)).await;
         assert_eq!(answer, Event::JudgeFailed { ask: ASK, problem });
     }
+}
+
+#[tokio::test]
+async fn a_redirect_is_no_answer() {
+    let Reply::Json(body) = verdict(0.9, 0.9, 0.1) else {
+        unreachable!()
+    };
+    let (judge, _) = start([Reply::Refusal(307, body.to_string())]).await;
+    let problem = Problem::Unknown;
+    let answer = judge.ask(ASK, &heard("Open the window list.")).await;
+    assert_eq!(answer, Event::JudgeFailed { ask: ASK, problem });
 }
 
 #[tokio::test]
