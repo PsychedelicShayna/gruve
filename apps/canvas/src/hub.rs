@@ -1,6 +1,7 @@
 //! The one live canvas: applies edits, remembers history, saves, and tells every open viewport.
 
 use std::fs::{File, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -32,6 +33,8 @@ struct State {
     past: Vec<Stage>,
     future: Vec<Stage>,
     dragging: Option<Drag>,
+    /// The hand that took something last and may still go on, also after an edit has ended its step in the history.
+    hand: Option<Hand>,
     /// What the assistant is still writing, and the stage with the edits that already work. Never saved.
     draft: Option<(Vec<Written>, Stage)>,
     /// The stage as the assistant knows it, or `None` if it knows nothing yet.
@@ -55,6 +58,12 @@ struct State {
 #[derive(Clone, Default)]
 pub struct Hand {
     over: Arc<AtomicBool>,
+}
+
+impl Hand {
+    fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.over, &other.over)
+    }
 }
 
 /// A thing that is being dragged. Until it is let go, that is no step in the history.
@@ -90,7 +99,7 @@ impl State {
 
     /// The same, and the hand has nothing in it any more.
     fn take_away(&mut self) -> bool {
-        self.dragging.iter().for_each(|drag| drag.hand.over.store(true, Relaxed));
+        self.hand.take().iter().for_each(|hand| hand.over.store(true, Relaxed));
         self.let_go()
     }
 
@@ -380,14 +389,13 @@ impl Hub {
         if hand.over.load(Relaxed) {
             return Ok(());
         }
-        let goes_on = state.dragging.take_if(|drag| Arc::ptr_eq(&drag.hand.over, &hand.over));
-        let from = goes_on.map_or_else(
-            || {
-                state.take_away();
-                state.stage.clone()
-            },
-            |drag| drag.from,
-        );
+        let goes_on = state.dragging.take_if(|drag| drag.hand.is(hand));
+        if !state.hand.as_ref().is_some_and(|held| held.is(hand)) && state.take_away() {
+            // What the other hand did is complete, and this drag may never be.
+            let _ = self.publish(&mut state);
+        }
+        state.hand = Some(hand.clone());
+        let from = goes_on.map_or_else(|| state.stage.clone(), |drag| drag.from);
         let edits = from.surface(surface).ok_or_else(|| "that surface is gone".to_owned()).map(|target| {
             let mut edits = target.module().gesture(target, id, gesture);
             edits.iter_mut().for_each(|edit| edit["surface"] = json!(surface));
@@ -405,6 +413,7 @@ impl Hub {
         state.dragging = Some(Drag { hand: hand.clone(), from });
         if !live {
             state.let_go();
+            state.hand = None;
         }
         // The viewports are told about a problem with saving, so the gesture itself has worked.
         let _ = self.publish(&mut state);
@@ -414,8 +423,11 @@ impl Hub {
     /// Ends a drag whose viewport went away before the pointer was released.
     pub fn let_go(&self, hand: &Hand) {
         let mut state = self.state();
-        if state.dragging.as_ref().is_some_and(|drag| Arc::ptr_eq(&drag.hand.over, &hand.over)) {
-            state.let_go();
+        if !state.hand.as_ref().is_some_and(|held| held.is(hand)) {
+            return;
+        }
+        state.hand = None;
+        if state.let_go() {
             let _ = self.publish(&mut state);
         }
     }
@@ -482,14 +494,23 @@ fn lock(path: &Path) -> anyhow::Result<File> {
     Ok(file)
 }
 
-/// Writes beside the file and renames, so that a crash leaves the old or the new canvas and never half of one.
+/// Writes beside the file and renames, so that a crash leaves the old or the new canvas and never half of one. It waits
+/// for the disk, so that this also holds when the power fails.
 fn save(path: &Path, stage: &Stage) -> anyhow::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
     let partial = with_suffix(path, ".partial");
-    std::fs::write(&partial, serde_json::to_string(stage)?)?;
-    std::fs::rename(&partial, path).with_context(|| format!("writing {}", path.display()))
+    let write = || {
+        let mut file = File::create(&partial)?;
+        file.write_all(serde_json::to_string(stage)?.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&partial, path)?;
+        // The new name is an entry in the folder, which is written on its own.
+        let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        File::open(folder)?.sync_all()
+    };
+    write().with_context(|| format!("writing {}", path.display()))
 }
 
 #[cfg(test)]
@@ -645,6 +666,42 @@ mod tests {
             assert_eq!(position(&Hub::open(Some(file.clone())).unwrap()), [90.0, 0.0], "{ending}");
         }
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_drag_that_another_hand_ends_is_saved_before_the_other_one_ends() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-hands-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let file = folder.join("canvas.json");
+        let hub = Hub::open(Some(file.clone())).unwrap();
+        hub.edit(&[open("s"), json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]})]).unwrap();
+        let (one, other) = (Hand::default(), Hand::default());
+        hub.gesture(&one, "s", "a", Gesture::Move([90.0, 0.0]), true).unwrap();
+        hub.gesture(&other, "s", "a", Gesture::Move([130.0, 0.0]), true).unwrap();
+        hub.gesture(&one, "s", "a", Gesture::Move([95.0, 0.0]), false).unwrap();
+        // The process is gone before the other hand lets go.
+        drop(hub);
+        assert_eq!(position(&Hub::open(Some(file)).unwrap()), [90.0, 0.0]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_drag_undone_after_an_edit_in_the_middle_stays_undone() {
+        let hub = hub();
+        let home = position(&hub);
+        let hand = Hand::default();
+        hub.gesture(&hand, "s", "a", Gesture::Move([90.0, 0.0]), true).unwrap();
+        hub.edit(&[note("s", "b")]).unwrap();
+        // The edit alone does not take it out of the hand.
+        hub.gesture(&hand, "s", "a", Gesture::Move([95.0, 0.0]), true).unwrap();
+        hub.edit(&[note("s", "c")]).unwrap();
+        for _ in 0..4 {
+            assert!(hub.step(true));
+        }
+        assert_eq!(position(&hub), home);
+        hub.gesture(&hand, "s", "a", Gesture::Move([98.0, 0.0]), false).unwrap();
+        assert_eq!(position(&hub), home);
+        assert!(hub.step(false), "it can still be redone");
     }
 
     #[test]
