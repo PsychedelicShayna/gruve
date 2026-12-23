@@ -81,14 +81,17 @@
     <string name="setup_note_streaming">Stop audio before changing its destination or source.</string>
     <string name="setup_audio">Microphone and clipboard</string>
     <string name="setup_pin_hint">Compare the pin with the one printed by voiceportald on your PC.</string>
-    <string name="setup_input_expand">＋  Add remote input</string>
-    <string name="setup_input_collapse">−  Remote input</string>
+    <string name="setup_input_expand">＋  Show remote input</string>
+    <string name="setup_input_collapse">−  Hide remote input</string>
     <string name="setup_input_hint">Optional · trackpad and keyboard</string>
     <string name="setup_use_host">Use PC address</string>
     <string name="setup_host_required">Enter the PC address first.</string>
     <string name="setup_input_required">Enter an input address or use the PC address.</string>
     <string name="setup_distinct">Use a separate token for input.</string>
-    <string name="setup_port_range">Use a base port up to 65531 for all five sources.</string>
+    <string name="setup_bad_port">Enter a port between 1 and 65535.</string>
+    <string name="setup_blank_token">Enter a token or clear the field completely.</string>
+    <string name="setup_long_token">Use at most 32 UTF-8 bytes.</string>
+    <string name="setup_port_range">Use a base port up to %1$d for all sources.</string>
     <string name="setup_bad_pin">Enter the verified 64-character server pin.</string>
     <string name="setup_need_token">Enter an audio token or add remote input.</string>
 </resources>

@@ -325,7 +325,7 @@ class MainActivity : Activity() {
             }
         }
         findViewById<Button>(R.id.setup_use_host).setOnClickListener {
-            val address = host.text.toString().trim()
+            val address = if (StreamService.streamers.isEmpty()) host.text.toString().trim() else savedHost()
             if (address.isEmpty()) setupError(host, R.string.setup_host_required)
             else {
                 inputHost.setText(address)
@@ -344,7 +344,6 @@ class MainActivity : Activity() {
             if (r - l != or - ol || b - t != ob - ot) padFrame.post { layoutPad() }
         }
         renderKeys()
-        fillSetupFields()
 
         // A rotation keeps the live TLS session: rebind its callback to this activity.
         val previous = lastNonConfigurationInstance as? Retained
@@ -438,6 +437,11 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------- navigation
 
     private fun showScreen(next: Screen) {
+        if (screen == Screen.SETUP && next != Screen.SETUP) {
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                .hideSoftInputFromWindow(host.windowToken, 0)
+            for (field in setupFields()) field.setText("")
+        }
         screen = next
         screens.forEach { (s, v) -> v.visibility = if (s == next) View.VISIBLE else View.GONE }
         if (next != Screen.INPUT) stopRepeat()
@@ -676,65 +680,71 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun setupError(field: EditText, message: Int) {
+    private fun setupError(field: EditText, message: Int, vararg args: Any) {
         if (field === inputHost || field === inputPort || field === inputToken) showInputFields(true)
         field.requestFocus()
-        field.error = getString(message)
+        field.error = getString(message, *args)
         field.post { field.requestRectangleOnScreen(android.graphics.Rect(0, 0, field.width, field.height)) }
     }
 
-    /** The fields always show what is saved; unsaved edits are dropped when the screen is left. */
+    /** Refill on entry. A rotation restores the in-memory draft after this step. */
     private fun fillSetupFields() {
         host.setText(prefs.getString("host", ""))
         port.setText(prefs.getInt("port", 47225).toString())
         token.setText(prefs.getString("token", ""))
         serverPin.setText(prefs.getString("server_pin", ""))
-        inputHost.setText(prefs.getString("input_host", prefs.getString("host", "")))
-        inputPort.setText(prefs.getInt("input_port", 47230).toString())
         inputToken.setText(prefs.getString("input_token", ""))
-        showInputFields(inputToken.text.isNotEmpty() || prefs.getString("input_host", "").orEmpty().isNotBlank())
+        // Older input profiles without a separate address used the microphone host.
+        val legacyHost = if (inputToken.text.isNotEmpty()) savedHost() else ""
+        inputHost.setText(prefs.getString("input_host", legacyHost))
+        inputPort.setText(prefs.getInt("input_port", 47230).toString())
+        showInputFields(inputToken.text.isNotEmpty())
         for (field in setupFields()) field.error = null
     }
 
     private fun saveSetup() {
+        for (field in setupFields()) field.error = null
         val streaming = StreamService.streamers.isNotEmpty()
-        val h = host.text.toString().trim()
-        val p = port.text.toString().toIntOrNull() ?: 0
-        val t = token.text.toString()
-        val pinText = serverPin.text.toString().trim()
+        val savedToken = prefs.getString("token", "").orEmpty()
+        val audio = if (streaming) savedToken else token.text.toString().trim()
+        val remote = inputToken.text.toString().trim()
+        if (inputToken.text.isNotEmpty() && remote.isEmpty()) return setupError(inputToken, R.string.setup_blank_token)
+        val changes = prefs.edit()
+        // A stream may start while Setup is open. Ignore locked audio drafts entirely.
+        if (!streaming) {
+            val h = host.text.toString().trim()
+            val p = port.text.toString().toIntOrNull() ?: 0
+            if (h.isBlank()) return setupError(host, R.string.setup_host_required)
+            if (p !in 1..65535) return setupError(port, R.string.setup_bad_port)
+            val maxBase = 65536 - Streamer.SOURCES.size
+            if (audio.isNotEmpty() && source.selectedItemPosition == 0 && p > maxBase)
+                return setupError(port, R.string.setup_port_range, maxBase)
+            if (token.text.isNotEmpty() && audio.isEmpty()) return setupError(token, R.string.setup_blank_token)
+            if (audio.toByteArray(Charsets.UTF_8).size > 32) return setupError(token, R.string.setup_long_token)
+            val disconnect = audio.isEmpty() && remote.isEmpty()
+            if (disconnect && savedToken.isEmpty() && prefs.getString("input_token", "").isNullOrEmpty())
+                return setupError(token, R.string.setup_need_token)
+            val pinText = serverPin.text.toString().trim()
+            val pin = if (disconnect && pinText.isEmpty()) "" else try {
+                PinnedTls.normalizePin(pinText)
+            } catch (_: javax.net.ssl.SSLPeerUnverifiedException) {
+                return setupError(serverPin, R.string.setup_bad_pin)
+            }
+            changes.putString("host", h).putInt("port", p).putString("token", audio).putString("server_pin", pin)
+        }
         val ih = inputHost.text.toString().trim()
         val ip = inputPort.text.toString().toIntOrNull() ?: 0
-        val it2 = inputToken.text.toString().trim()
-        if (h.isBlank()) return setupError(host, R.string.setup_host_required)
-        if (p !in 1..65535) return setupError(port, R.string.bad_address)
-        if (!streaming && t.isNotEmpty() && source.selectedItemPosition == 0 && p + Streamer.SOURCES.size - 1 > 65535)
-            return setupError(port, R.string.setup_port_range)
-        if (t.toByteArray(Charsets.UTF_8).size > 32) return setupError(token, R.string.bad_token)
-        if (t.isEmpty() && it2.isEmpty() && prefs.getString("token", "").isNullOrEmpty() &&
-            prefs.getString("input_token", "").isNullOrEmpty()) return setupError(token, R.string.setup_need_token)
-        // Clearing both tokens must still let the user disconnect a saved profile.
-        val pin = if (pinText.isEmpty() && t.isEmpty() && it2.isEmpty()) "" else try {
-            PinnedTls.normalizePin(pinText)
-        } catch (_: Exception) {
-            return setupError(serverPin, R.string.setup_bad_pin)
-        }
-        if (ip !in 1..65535) return setupError(inputPort, R.string.bad_input_port)
-        if (it2.isNotEmpty()) {
+        if (remote.isNotEmpty()) {
             if (ih.isEmpty()) return setupError(inputHost, R.string.setup_input_required)
-            if (!it2.matches(HEX32)) return setupError(inputToken, R.string.bad_input_token)
-            if (it2 == t) return setupError(inputToken, R.string.setup_distinct)
+            if (ip !in 1..65535) return setupError(inputPort, R.string.bad_input_port)
+            if (!remote.matches(HEX32)) return setupError(inputToken, R.string.bad_input_token)
+            if (remote == audio) return setupError(inputToken, R.string.setup_distinct)
         }
-        prefs.edit().apply {
-            // While streaming the audio destination is locked (its fields are disabled).
-            if (!streaming) { putString("host", h); putInt("port", p); putString("token", t); putString("server_pin", pin) }
-            putString("input_host", ih); putInt("input_port", ip); putString("input_token", it2)
-        }.apply()
+        if (ip in 1..65535) changes.putInt("input_port", ip)
+        changes.putString("input_host", ih).putString("input_token", remote).apply()
         results = emptyList(); checkedAt = 0; nextHealth = 0
         disconnectInput()
         connectInput()
-        fillSetupFields()
-        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-            .hideSoftInputFromWindow(host.windowToken, 0)
         Toast.makeText(this, R.string.setup_saved, Toast.LENGTH_SHORT).show()
         showScreen(Screen.INPUT)
         autoStartVoice(requestPermission = true)

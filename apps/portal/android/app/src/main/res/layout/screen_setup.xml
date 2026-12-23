@@ -67,6 +67,7 @@
 
                 <TextView style="@style/SetupLabel" android:labelFor="@+id/server_pin" android:text="@string/server_pin_label" />
                 <EditText android:id="@id/server_pin" style="@style/SetupField"
+                    android:imeOptions="actionDone|flagNoPersonalizedLearning"
                     android:hint="@string/server_pin_hint" android:inputType="textVisiblePassword|textNoSuggestions" />
                 <TextView style="@style/SetupLabel" android:layout_marginTop="8dp"
                     android:text="@string/setup_pin_hint" android:textColor="@color/text_dim" />
@@ -75,7 +76,7 @@
                     android:layout_marginTop="4dp" android:textColor="@color/warn" />
             </LinearLayout>
 
-            <LinearLayout style="@style/SetupPanel" android:paddingVertical="8dp">
+            <LinearLayout style="@style/SetupPanel">
                 <Button android:id="@+id/setup_input_toggle" style="@style/SetupLink"
                     android:text="@string/setup_input_expand" android:textSize="18sp" android:textStyle="bold" />
                 <TextView style="@style/SetupLabel" android:layout_marginTop="0dp"
