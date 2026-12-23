@@ -629,8 +629,8 @@ is no foreground Arm step or five-minute expiry.
 
 ### Verification and upgrades
 
-Run `go test -race ./...` in `link/go`, `apps/phone/protocol-test/run.sh`, `./build.sh`,
-and the offline Gradle APK build. Apply the workstation's requested systemd
+From the top of the repository, run `(cd link/go && go test -race ./... && ./build.sh)`,
+`apps/phone/protocol-test/run.sh`, and the offline Gradle APK build in `apps/phone`. Apply the workstation's requested systemd
 CPU scope to the entire verification command, including child processes.
 X11 integration uses a private Xvfb, not the live display. Runtime smoke
 checks use unique source/FIFO names, temporary configs/identities and separate

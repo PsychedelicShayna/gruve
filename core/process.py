@@ -8,9 +8,9 @@ from pathlib import Path
 RECORDERS = ('arecord', 'pw-record')
 
 
-def installed(name, old):
+def installed(name, old, folder=None):
     """An installed program of ours, or temporarily the name it had before GRUVE."""
-    folder = Path.home() / '.local/bin'
+    folder = Path(folder or Path.home() / '.local/bin')
     return folder / (name if (folder / name).exists() or not (folder / old).exists() else old)
 
 
