@@ -227,6 +227,7 @@ impl Privacy {
                 self.first_public.get_or_insert(seg);
                 true
             }
+            SpeechEvent::Shaped { .. } => self.first_public.is_some(),
             SpeechEvent::SpeechLevel { seg, .. }
             | SpeechEvent::SpeechEnd { seg, .. }
             | SpeechEvent::TextSegment { seg, .. }
@@ -279,7 +280,16 @@ fn run(options: &Options) -> Result<(), Failure> {
         for happening in first.into_iter().chain(happenings.try_iter()) {
             match happening {
                 Happening::Stream(line, clock) => {
-                    if covered || locked == Some(true) || !privacy.accepts(&line) {
+                    if covered || locked == Some(true) {
+                        continue;
+                    }
+                    if !privacy.accepts(&line) {
+                        // A snapshot replaces state after a gap. Even if we cannot
+                        // replay its contents, the old picture is no longer valid.
+                        if matches!(line, Line::Snapshot { .. }) {
+                            show.forget(columns)?;
+                            schedule.due = None;
+                        }
                         continue;
                     }
                     let now = match &line {
@@ -361,6 +371,7 @@ mod tests {
         };
         let late = r#"{"type":"text.segment","seg":2,"rev":2,"text":"private","last":true,"witness":"clear"}"#;
         assert!(!accepts(late));
+        assert!(!accepts(r#"{"type":"shaped","utt":1,"text":"old"}"#));
         assert!(accepts(r#"{"type":"speech.start","seg":3,"sample":0}"#));
         assert!(!accepts(late));
         assert!(accepts(

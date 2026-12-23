@@ -205,4 +205,12 @@ fn lock_discards_the_picture_and_late_corrections() {
         pixels() == fresh,
         "a late correction changed the fresh words"
     );
+    // A snapshot after a gap can mean the dictation ended while we were behind.
+    writeln!(
+        player.0.stdin.as_mut().unwrap(),
+        "{}",
+        include_str!("../../../core/events/tests/examples/snapshot.jsonl").trim()
+    )
+    .unwrap();
+    eventually(|| !visible(panel));
 }

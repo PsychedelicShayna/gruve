@@ -29,8 +29,10 @@ The panel appears at the top of the monitor where you are working. Clicks and ke
 The player hides the panel and forgets the conversation when logind reports a locked session
 (`LockedHint`) or an unmanaged X11 window covers an entire monitor. It watches both even while
 idle. It discards events during the lock. After unlocking, start a new dictation with new
-`speech.start` events. Late corrections for older pieces and snapshots that could restore them
-are ignored for the rest of the stream.
+`speech.start` events. Late corrections for older pieces are ignored. For the rest of this stream,
+a snapshot clears the panel because it may include older text without a segment number.
+Pending questions disappear on lock. New questions and notices can appear after unlock,
+even before new speech.
 
 A full-screen video or game inside a managed window, including an i3 frame, can still show the
 panel. An unmanaged full-screen game looks like a locker. Leave full screen and begin a new
