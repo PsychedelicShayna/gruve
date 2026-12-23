@@ -10,6 +10,9 @@ use crate::SAMPLE_RATE;
 use crate::mixer::{Mixer, Played};
 use crate::sound::Listeners;
 
+/// As with a speaker, reports are fetched often, because few of them can wait.
+const BLOCK_LENGTH: usize = 1024;
+
 struct Recording {
     mixer: Mixer,
     played: Consumer<Played>,
@@ -43,12 +46,14 @@ impl Tape {
         let added = (length.as_secs_f64() * f64::from(SAMPLE_RATE)).round() as usize;
         recording.samples.resize(already_heard + added, 0.0);
 
-        let heard_at = Duration::from_secs_f64(already_heard as f64 / f64::from(SAMPLE_RATE));
-        recording
-            .mixer
-            .mix(&mut recording.samples[already_heard..], heard_at);
-        while let Ok(played) = recording.played.pop() {
-            recording.listeners.tell(played);
+        let mut position = already_heard;
+        for block in recording.samples[already_heard..].chunks_mut(BLOCK_LENGTH) {
+            let heard_at = Duration::from_secs_f64(position as f64 / f64::from(SAMPLE_RATE));
+            recording.mixer.mix(block, heard_at);
+            position += block.len();
+            while let Ok(played) = recording.played.pop() {
+                recording.listeners.tell(played);
+            }
         }
     }
 

@@ -229,3 +229,17 @@ fn a_report_says_which_request_it_answers() {
         .collect();
     assert_eq!(answered, [(Cue::Closed, 7), (CANCELLED, 9)]);
 }
+
+#[test]
+fn no_report_is_lost_however_long_the_tape_runs_at_once() {
+    let room = open_room(&Pack::built_in());
+    room.sound.cue(Cue::Kept, 0, 0);
+    room.wait(ms(5));
+    for asked_by in 1..=64 {
+        room.sound.cue(Cue::Kept, 0, asked_by);
+    }
+    room.tape.advance(ms(30_000));
+
+    let answered = room.played.try_iter().map(|played| played.asked_by);
+    assert!(answered.eq(0..=64));
+}
