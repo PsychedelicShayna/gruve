@@ -65,7 +65,7 @@ impl Machine {
             || self.utterances.any_open()
             || !self.turn.unsent_news.is_empty()
             || self.turn.agent == AgentState::Running
-            || self.turn.owes_a_report()
+            || !self.turn.unreported.is_empty()
             || self.turn.is_awaiting_a_prompt()
     }
 

@@ -67,7 +67,8 @@ pub(crate) struct Turn {
     silence: Silence,
     /// A failure has been heard in this turn.
     is_failure_heard: bool,
-    /// What the assistant still has to be reminded of. Empty means that nobody needs a reminder.
+    /// What is done although the person never heard how it went. The reminder is about all of it,
+    /// so nobody needs one when this is empty.
     pub(crate) unreported: Vec<PromptId>,
     /// What the assistant wrote at the end of its last turn.
     last_words: String,
@@ -79,11 +80,6 @@ pub(crate) struct Turn {
 impl Turn {
     pub(crate) fn is_awaiting_a_prompt(&self) -> bool {
         self.prompts.iter().any(Prompted::is_awaited)
-    }
-
-    pub(crate) fn owes_a_report(&self) -> bool {
-        let mut prompts = self.prompts.iter();
-        prompts.any(|prompted| prompted.accepted && prompted.needs_a_report())
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -132,9 +128,6 @@ impl Machine {
     /// Somebody stopped it, and its turn was over by then. Whoever did that needs no reminder of
     /// it, but may need one of another order.
     fn note_stopped(&mut self, prompt: PromptId) {
-        if let Some(stopped) = self.find_prompt(prompt).filter(|it| it.is_done) {
-            stopped.is_answered = true;
-        }
         if self.turn.unreported.contains(&prompt) {
             self.turn.unreported.retain(|it| *it != prompt);
             if self.turn.unreported.is_empty() {
@@ -374,11 +367,43 @@ impl Machine {
         }
     }
 
+    /// The person was told, so what the turn already has done needs no report. An earlier turn has
+    /// nothing to do with it.
+    fn note_failure_heard(&mut self, problem: Problem) {
+        let is_running = self.turn.agent == AgentState::Running;
+        let was_over = |it: &Prompted| match is_running {
+            true => it.was_done_before,
+            false => it.is_done,
+        };
+        for prompted in &mut self.turn.prompts {
+            if prompted.accepted && !was_over(prompted) {
+                prompted.heard_failure = Some(problem);
+                self.turn.unreported.retain(|it| *it != prompted.prompt);
+            }
+        }
+    }
+
+    /// Nobody can be reminded now. The reminder goes with the next prompt.
+    fn keep_reminder(&mut self) -> bool {
+        let is_needed =
+            !self.turn.unreported.is_empty() && !self.turn.unsent_news.contains(&News::Unreported);
+        if is_needed {
+            self.keep_news(vec![News::Unreported]);
+        }
+        is_needed
+    }
+
     /// Stopping the assistant also ends what is on its way to it. Nobody knows whether that
     /// arrived, and an answer to it that still comes would be about the stop.
     fn give_up_turn(&mut self) {
+        let is_missed = self.turn.prompts.is_empty()
+            || self.turn.is_awaiting_a_prompt()
+            || !self.turn.unreported.is_empty();
+        if is_missed {
+            self.note_failure_heard(Problem::Timeout);
+        }
+
         let prompts = self.leave_turn(|_| true);
-        let is_missed = prompts.is_empty() || prompts.iter().any(Prompted::is_still_needed);
         self.act(Effect::StopAgent);
         let (accepted, unconfirmed): (Vec<_>, _) =
             prompts.into_iter().partition(|prompted| prompted.accepted);
@@ -387,6 +412,7 @@ impl Machine {
             is_kept |= !prompted.is_given_up;
             self.leave_unconfirmed(prompted);
         }
+        is_kept |= self.keep_reminder();
         if is_missed {
             self.complain_not_sent(Problem::Timeout, is_kept);
         }
@@ -405,24 +431,24 @@ impl Machine {
     }
 
     /// One failure often reaches several prompts and the turn itself. It is heard once, unless
-    /// it is another problem or reaches a prompt that was accepted since. It says nothing about an earlier turn.
+    /// it is another problem or reaches a prompt that was accepted since.
     fn fail_in_turn(&mut self, failed: Vec<Prompted>, problem: Problem) {
         let is_new = failed.iter().any(|it| it.heard_failure != Some(problem));
         let is_kept = self.fail_prompts(failed, problem);
         if is_new || !self.turn.is_failure_heard {
             self.turn.is_failure_heard = true;
-            for prompted in &mut self.turn.prompts {
-                if prompted.accepted && !prompted.was_done_before {
-                    prompted.heard_failure = Some(problem);
-                }
-            }
+            self.note_failure_heard(problem);
             self.complain_not_sent(problem, is_kept);
         }
     }
 
-    /// Whether the person knows where things stand, or will learn it without another reminder.
+    /// Whether the person knows where things stand, or will learn it without another reminder. One
+    /// that failed is only sent again by itself when something new is missing.
     fn is_settled(&self, over: &[Prompted]) -> bool {
-        !over.iter().any(Prompted::needs_a_report) || self.turn.news_is_due
+        let unreported = &self.turn.unreported;
+        let is_kept = self.turn.unsent_news.contains(&News::Unreported);
+        let is_new = over.iter().any(|it| unreported.contains(&it.prompt));
+        unreported.is_empty() || self.turn.news_is_due || (is_kept && !is_new)
     }
 
     /// One reminder is about everything, so there is never a second beside it.
@@ -444,9 +470,6 @@ impl Machine {
             self.row("T16");
         } else if !was_reminded {
             self.row("T17");
-            let unanswered = over.iter().filter(|prompted| prompted.needs_a_report());
-            let unanswered: Vec<_> = unanswered.map(|prompted| prompted.prompt).collect();
-            self.turn.unreported.extend(unanswered);
             self.tell_unreported();
         } else {
             self.row("T18");
@@ -475,6 +498,21 @@ impl Machine {
         }
     }
 
+    fn finish_prompt(&mut self, prompt: PromptId) {
+        let Some(prompted) = self.find_prompt(prompt) else {
+            return;
+        };
+        prompted.is_done = true;
+        let is_known = prompted.is_answered || prompted.heard_failure.is_some();
+        if let Some(utt) = prompted.order {
+            if !is_known {
+                self.turn.unreported.push(prompt);
+            }
+            self.row("U25");
+            self.finish(utt);
+        }
+    }
+
     pub(crate) fn prompt_done(&mut self, prompt: PromptId, error: Option<Problem>, aborted: bool) {
         if aborted {
             self.note_stopped(prompt);
@@ -497,11 +535,7 @@ impl Machine {
                 self.finish(utt);
             }
         } else {
-            prompted.is_done = true;
-            if let Some(utt) = order {
-                self.row("U25");
-                self.finish(utt);
-            }
+            self.finish_prompt(prompt);
         }
 
         self.clear_timer(Timer::First(prompt));
@@ -512,16 +546,11 @@ impl Machine {
 
     /// What the turn had from its beginning is over with it, even if nobody says so.
     fn finish_orders_of_turn(&mut self) {
-        let mut finished = Vec::new();
-        for prompted in &mut self.turn.prompts {
-            if prompted.is_taken_in && !prompted.is_done {
-                prompted.is_done = true;
-                finished.extend(prompted.order);
-            }
-        }
-        for utt in finished {
-            self.row("U25");
-            self.finish(utt);
+        let prompts = self.turn.prompts.iter();
+        let finished = prompts.filter(|it| it.is_taken_in && !it.is_done);
+        let finished: Vec<_> = finished.map(|prompted| prompted.prompt).collect();
+        for prompt in finished {
+            self.finish_prompt(prompt);
         }
     }
 
@@ -551,9 +580,11 @@ impl Machine {
         }
 
         self.row("T21");
+        self.note_failure_heard(problem);
         let lost = self.leave_turn(|_| true);
         self.turn.agent = AgentState::Down;
-        let (what_follows, hint) = match self.fail_prompts(lost, problem) {
+        let is_kept = self.fail_prompts(lost, problem);
+        let (what_follows, hint) = match self.keep_reminder() || is_kept {
             true => ("It is kept.", Some(TRY_AGAIN)),
             false => ("It starts again with the next order.", None),
         };

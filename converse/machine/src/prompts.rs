@@ -54,11 +54,6 @@ impl Prompted {
         self.order.is_some() || !self.news.is_empty()
     }
 
-    /// Nobody has told the person where things stand with it.
-    pub(crate) fn needs_a_report(&self) -> bool {
-        !self.is_answered && self.heard_failure.is_none() && self.is_still_needed()
-    }
-
     pub(crate) fn is_awaited(&self) -> bool {
         !self.is_given_up && !self.is_done && self.is_still_needed()
     }
@@ -216,7 +211,7 @@ impl Machine {
     }
 
     /// It goes with the next prompt, or alone when the person says "try again".
-    fn keep_news(&mut self, news: Vec<News>) {
+    pub(crate) fn keep_news(&mut self, news: Vec<News>) {
         if !news.is_empty() {
             self.turn.unsent_news.splice(0..0, news);
             self.turn.news_failed_seq = self.seq;
