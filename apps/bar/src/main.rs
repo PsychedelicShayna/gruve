@@ -234,7 +234,11 @@ fn default_config_dir() -> PathBuf {
 }
 
 fn default_launcher() -> PathBuf {
-    home_dir().join(".local/bin/bnuuy-stt")
+    let folder = home_dir().join(".local/bin");
+    // Temporary: an installation from before GRUVE has the command under its old name.
+    let old = folder.join("bnuuy-stt");
+    let new = folder.join("gruve");
+    if !new.exists() && old.exists() { old } else { new }
 }
 
 fn home_dir() -> PathBuf {
