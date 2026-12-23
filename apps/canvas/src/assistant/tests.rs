@@ -218,6 +218,29 @@ async fn stopping_does_not_wait_for_an_assistant_that_reads_nothing() {
 }
 
 #[tokio::test]
+async fn an_assistant_that_cannot_be_written_to_is_lost_at_once() {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let mut viewport = hub.watch().1;
+    let ((output, mut says), (input, hears)) = (duplex(1 << 16), duplex(1 << 16));
+    let connection = Mutex::new(Some(NeoPi::over(BufReader::new(output), input)));
+    let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
+    let assistant = Assistant::with(hub, None, connect);
+    let mut hears = BufReader::new(hears).lines();
+    says.write_all(b"{\"type\":\"ready\"}\n").await.unwrap();
+    for id in ["tools", "events"] {
+        hears.next_line().await.unwrap();
+        says.write_all(format!("{{\"type\":\"response\",\"id\":\"{id}\",\"success\":true}}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    // It still could say something, but nothing reaches it any more.
+    drop(hears);
+    assistant.say(say("hello"));
+    assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("stopped"));
+}
+
+#[tokio::test]
 async fn stopping_while_it_speaks_ends_the_caption() {
     let (_hub, assistant, mut actor, mut viewport) = start();
     actor.greet().await;
