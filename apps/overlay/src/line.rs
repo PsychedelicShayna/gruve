@@ -270,6 +270,7 @@ impl Piece {
             self.growing_since = None;
         }
 
+        self.ended = None;
         self.grown = self.grown_at(now);
         self.growing_since = is_speech.then_some(now);
     }
@@ -734,7 +735,8 @@ impl Line {
         self.settled_at = self.settled_at.max(now + LEAVING_MS + APPEARING_MS);
     }
 
-    /// Everything takes its final form and place at once.
+    /// Everything takes its final form and place at once. A piece that is not heard again has
+    /// ended.
     pub fn settle(&mut self) {
         for piece in &mut self.pieces {
             for letter in &mut piece.letters {
@@ -745,6 +747,7 @@ impl Line {
             piece.reveal_ends = 0;
             piece.shrinks_until = 0;
             piece.fades_at = piece.fades_at.map(|_| 0);
+            piece.ended = Some(0);
             piece.end = piece.end.as_ref().map(Motion::finished);
         }
         self.leaving.clear();

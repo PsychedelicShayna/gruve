@@ -203,6 +203,27 @@ fn a_problem_is_one_sentence_that_goes_after_a_while() {
 }
 
 #[test]
+fn restored_text_does_not_enter_the_next_line() {
+    let stored = include_str!("../../../../core/events/tests/examples/snapshot.jsonl");
+    let mut parked: serde_json::Value = serde_json::from_str(stored.trim()).expect("it is valid");
+    parked["snapshot"]["utterances"] = serde_json::json!([]);
+    let words = r#"{"type":"text.segment","seg":9,"rev":1,"text":"good night","last":true,"witness":"clear"}"#;
+
+    for snapshot in [stored.trim().to_owned(), parked.to_string()] {
+        let mut player = Player::over([
+            line(1100, r#"{"type":"dictation","active":true}"#),
+            line(1200, r#"{"type":"speech.start","seg":9,"sample":19200}"#),
+            line(2500, words),
+        ]);
+        let snapshot = serde_json::from_str(&snapshot).expect("it is a snapshot");
+        player.view.follow(&snapshot, 1000);
+
+        player.advance_to(4500);
+        assert_eq!(rows(&player.frame()), ["good night"]);
+    }
+}
+
+#[test]
 fn a_new_subscriber_sees_everything_at_once() {
     let stored = include_str!("../../../../core/events/tests/examples/snapshot.jsonl");
     let line: Line = serde_json::from_str(stored.trim()).expect("the stored example is valid");
