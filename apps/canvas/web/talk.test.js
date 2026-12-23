@@ -439,3 +439,54 @@ test('words go away after a while, and a sentence nobody knows does not stay', (
   pass(3000);
   expect(voice.busy).toBe(false);
 });
+
+test('a spoken stop leaves the words that were being said, although more was written', () => {
+  write('First one.', { line: 'a' });
+  tell('begins', { line: 'a', from: 0, to: 10 });
+  sound(2);
+  tell('ends');
+  pass(500);
+  const [lit, dark] = [said.textContent, ahead.textContent];
+  expect([lit, dark]).toEqual(['First', ' one.']);
+  write('Never said.', { line: 'b' });
+  talk.hear({ type: 'heard', text: 'stop', taken: false });
+  tell('hush');
+  // The server says once more how far it got with writing.
+  write('Never said.', { line: 'b' });
+  pass(1000);
+  expect([said.textContent, ahead.textContent]).toEqual([lit, dark]);
+  // The next answer takes its place.
+  write('Something new.', { line: 'c', aloud: false });
+  pass(100);
+  expect(said.textContent).toBe('Something new.');
+});
+
+test('in scripts without spaces the next sentence waits for its first sound, too', () => {
+  write('你好。世界！');
+  tell('begins', { line: 'l', from: 0, to: 3 });
+  sound(0.5);
+  tell('ends');
+  tell('begins', { line: 'l', from: 3, to: 6 });
+  pass(2000);
+  expect(said.textContent).toBe('你好。');
+  sound(0.5);
+  pass(500);
+  expect(said.textContent).toMatch(/^你好。世/);
+});
+
+test('a page that goes on in the middle of a sentence lights what was said before', () => {
+  write('One two three four.');
+  tell('begins', { line: 'l', from: 8, to: 19 });
+  pass(20);
+  expect(said.textContent).toBe('One two ');
+});
+
+test('marks do not make a short word long', () => {
+  for (const letter of 'Yes. ') { type(letter); pass(10); }
+  pass(3000);
+  expect(sent).toEqual([]);
+  words.value = '';
+  for (const letter of 'Maybe. ') { type(letter); pass(10); }
+  pass(3000);
+  expect(sent).toEqual(['Maybe.']);
+});
