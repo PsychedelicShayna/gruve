@@ -125,20 +125,28 @@ PipeWire provides the server). A Nix module is not included.
 
 ## Phone
 
-`android/` is a dependency-free Kotlin app (platform APIs only). Build a
-debug APK and install it:
+The Kotlin app uses ZXing Core 3.5.4 to read QR codes on the phone.
+It needs no Google Play services. With JDK 17 and Android SDK 34, build
+the debug APK and install it on a test device.
 
 ```sh
 cd android
 export ANDROID_HOME=~/Android/Sdk JAVA_HOME=/usr/lib/jvm/java-17-openjdk
-./gradlew --offline --max-workers=6 assembleDebug
+./gradlew --max-workers=6 assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Open **Setup** from the menu and enter the PC address, audio port, token
-and verified server pin. For remote input, also configure its address, port
-and separate input token. Capture uses a foreground service with a Wi-Fi
-performance lock and continues with the screen off.
+Run `voiceportald -pair` on the PC and tap **Scan PC code** on the phone.
+Camera access is requested only when you choose to scan. Pairing saves
+the verified connection with the microphone off. To enter settings by hand,
+open **Setup** and supply the PC address, audio port, token and verified
+server pin. Remote input has its own address, port and token.
+
+Capture runs in a foreground service with a Wi-Fi performance lock and
+continues with the screen off. If the PC denies microphone access on an
+individual profile, capture stops. An unreadable phone registry on the PC
+can also cause a denial. After restoring access, tap **Retry mic**. If the
+registration was removed, pair again instead.
 
 ### Phone controls
 
