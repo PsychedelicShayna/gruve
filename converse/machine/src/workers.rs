@@ -253,10 +253,15 @@ impl Machine {
         true
     }
 
-    /// From now on nobody can say that the order did nothing.
+    /// From now on nobody can say that the order did nothing. An order that is on its way may be
+    /// the one that is worked on, because its acceptance can get lost.
     pub(crate) fn note_work(&mut self) {
+        let prompts = &self.turn.prompts;
         for open in &mut self.utterances.open {
-            open.has_worked |= open.stage == Stage::Sent;
+            let is_on_its_way = prompts
+                .iter()
+                .any(|prompted| prompted.order == Some(open.utt));
+            open.has_worked |= open.stage == Stage::Sent || is_on_its_way;
         }
     }
 
