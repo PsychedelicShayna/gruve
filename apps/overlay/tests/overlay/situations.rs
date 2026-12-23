@@ -208,7 +208,9 @@ fn the_example_for_other_programs_does_what_it_says() {
         .lines()
         .filter(|line| line.starts_with("{\"v\""))
         .map(|line| serde_json::from_str(line).expect("it is in the format of the stream"));
-    let mut player = Player::over(example);
+    let next = r#"{"type":"dictation","active":true}"#;
+    let last = r#"{"type":"agent.alive"}"#;
+    let mut player = Player::over(example.chain([line(20_000, next), line(30_000, last)]));
 
     player.advance_to(1500);
     assert!(!player.frame().glyphs.is_empty());
@@ -222,8 +224,11 @@ fn the_example_for_other_programs_does_what_it_says() {
     assert_eq!(rows(&player.frame()), ["Water the ferns."]);
     player.advance_to(6900);
     assert!(rows(&player.frame())[0].len() > "Water the ferns.".len());
-    player.advance_to(8500);
-    assert_eq!(player.frame().panel.opacity, 0.0);
+    // The piece that was open does not come back with the next dictation.
+    for later in [8500, 21_000, 29_000] {
+        player.advance_to(later);
+        assert_eq!(player.frame().panel.opacity, 0.0, "at {later}");
+    }
 }
 
 #[test]

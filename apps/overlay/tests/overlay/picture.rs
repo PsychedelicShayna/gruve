@@ -538,30 +538,12 @@ fn a_sound_without_a_text_goes_after_a_while() {
 
 #[test]
 fn the_text_of_a_later_piece_ends_the_wait_for_an_earlier_one() {
-    let (sample, from, to) = (0, 0, 0);
-    let (cough, words) = (SegId(1), SegId(2));
-    let mut player = Player::over([
-        event(1000, Event::Dictation { active: true }),
-        event(1000, Event::SpeechStart { seg: cough, sample }),
-        event(
-            1100,
-            Event::SpeechEnd {
-                seg: cough,
-                from,
-                to,
-            },
-        ),
-        event(1400, Event::SpeechStart { seg: words, sample }),
-        event(
-            1900,
-            Event::SpeechEnd {
-                seg: words,
-                from,
-                to,
-            },
-        ),
-        event(2600, text(2, 1, "good morning")),
-    ]);
+    let mut lines = vec![event(1000, Event::Dictation { active: true })];
+    // A click, and words.
+    lines.extend(piece(1, 1000, 100));
+    lines.extend(piece(2, 1700, 300));
+    lines.push(event(2600, text(2, 1, "good morning")));
+    let mut player = play(lines);
 
     player.advance_to(2599);
     assert!(player.frame().glyphs.iter().all(is_unknown));
@@ -584,6 +566,116 @@ fn texts_can_come_in_any_order() {
     assert!(is_unknown(&frame.glyphs[0]) && text_of(&frame).ends_with("and good night"));
     player.advance_to(7000);
     assert_eq!(text_of(&player.frame()), "good morning and good night");
+}
+
+/// How many unknown letters can be seen. Spaces are none.
+fn unknown_letters(player: &Player) -> usize {
+    let glyphs = player.frame().glyphs;
+    glyphs.iter().filter(|glyph| is_unknown(glyph)).count()
+}
+
+#[test]
+fn a_waiting_piece_stays_while_the_words_after_it_change() {
+    let mut lines = vec![event(1000, Event::Dictation { active: true })];
+    lines.extend(piece(1, 1000, 1500));
+    lines.extend(piece(2, 3100, 1000));
+    lines.push(event(5000, text(2, 1, "and good night everybody")));
+    lines.push(event(7000, text(2, 2, "and a good night everybody")));
+    lines.push(event(9000, text(1, 1, "good morning")));
+    let mut player = play(lines);
+
+    player.advance_to(5900);
+    while player.now < 9600 {
+        player.advance(4);
+        check_overlap(&player);
+        // The first text settles from 9000 on, and until then nothing is missing.
+        if player.now < 9050 {
+            assert!(unknown_letters(&player) > 12, "at {}", player.now);
+        }
+    }
+    player.advance_to(11_000);
+    assert_eq!(
+        text_of(&player.frame()),
+        "good morning and a good night everybody"
+    );
+}
+
+#[test]
+fn a_short_word_waits_for_its_text() {
+    let mut lines = vec![event(1000, Event::Dictation { active: true })];
+    lines.extend(piece(1, 1000, 200));
+    lines.extend(piece(2, 2100, 1000));
+    lines.push(event(4000, text(2, 1, "and good night")));
+    lines.push(event(6000, text(1, 1, "Yes.")));
+    let mut player = play(lines);
+
+    player.advance_to(5900);
+    assert!(is_unknown(&player.frame().glyphs[0]));
+    player.advance_to(7500);
+    assert_eq!(text_of(&player.frame()), "Yes. and good night");
+}
+
+#[test]
+fn unknown_letters_after_the_words_go_without_a_last_text() {
+    let problem = Problem::Recognition;
+    for (failed, gone_by) in [(true, 5400), (false, 12_900)] {
+        let mut lines = vec![event(1000, Event::Dictation { active: true })];
+        lines.extend(piece(1, 1000, 3000));
+        lines.push(event(2000, text(1, 1, "water the")));
+        if failed {
+            let seg = SegId(1);
+            lines.push(event(5000, Event::TextFailed { seg, problem }));
+        }
+        let mut player = play(lines);
+
+        player.advance_to(4990);
+        assert!(unknown_letters(&player) > 12);
+        assert!(text_of(&player.frame()).starts_with("water the "));
+        while player.now < gone_by {
+            player.advance(FRAME_MS);
+        }
+        assert_eq!(text_of(&player.frame()), "water the");
+        assert_eq!(unknown_letters(&player), 0);
+        player.advance_to(gone_by + 1000);
+        assert_eq!(player.view.next_change(player.now), None);
+    }
+}
+
+#[test]
+fn a_piece_that_failed_comes_back_only_with_a_text() {
+    let (seg, problem) = (SegId(1), Problem::Recognition);
+    let mut lines = vec![event(1000, Event::Dictation { active: true })];
+    lines.extend(piece(1, 1000, 3000));
+    lines.push(event(2050, Event::TextFailed { seg, problem }));
+    lines.push(event(5000, text(1, 1, "water the ferns")));
+    let mut player = play(lines);
+
+    player.advance_to(2400);
+    while player.now < 4980 {
+        player.advance(FRAME_MS);
+        assert!(player.frame().glyphs.is_empty(), "at {}", player.now);
+    }
+    player.advance_to(6500);
+    assert_eq!(text_of(&player.frame()), "water the ferns");
+}
+
+#[test]
+fn a_level_after_the_delivery_does_not_open_the_next_dictation() {
+    let (seg, sample, prob) = (SegId(1), 0, 0.9);
+    let mut player = play(vec![
+        event(1000, Event::Dictation { active: true }),
+        event(1000, Event::SpeechStart { seg, sample }),
+        event(1900, Event::SpeechLevel { seg, sample, prob }),
+        event(2000, Event::Dictation { active: false }),
+        event(2050, Event::SpeechLevel { seg, sample, prob }),
+        event(9000, Event::Dictation { active: true }),
+        event(20_000, Event::AgentAlive),
+    ]);
+
+    for later in [8900, 10_000, 19_000] {
+        player.advance_to(later);
+        assert_eq!(player.frame().panel.opacity, 0.0, "at {later}");
+    }
 }
 
 #[test]
@@ -615,6 +707,12 @@ fn words_close_the_gap_of_a_piece_without_a_text() {
 fn a_level_after_the_end_changes_nothing() {
     let mut lines = vec![event(1000, Event::Dictation { active: true })];
     lines.extend(piece(1, 1000, 1000));
+    if let Some(Line::Event(last)) = lines.last_mut()
+        && let Event::SpeechEnd { to, .. } = &mut last.event
+    {
+        // Other programs may not count samples.
+        *to = 0;
+    }
     lines.push(event(2750, text(1, 1, "good morning")));
     let (seg, sample, prob) = (SegId(1), 0, 0.9);
     lines.push(event(3000, Event::SpeechLevel { seg, sample, prob }));

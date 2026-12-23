@@ -135,6 +135,7 @@ impl View {
 
     /// Takes in the next line of the stream. `now_ms` is on the clock of the stream.
     pub fn follow(&mut self, line: &StreamLine, now_ms: u64) {
+        self.pass_time(now_ms);
         match line {
             StreamLine::Event(envelope) => self.take_in(envelope, now_ms),
             StreamLine::Snapshot { snapshot, .. } => self.start_over(snapshot, now_ms),
@@ -369,11 +370,14 @@ impl View {
         self.dictating = active;
         if active {
             // Only a piece that still goes on belongs to the dictation.
+            self.line.presume_silent_over(now);
+            self.unclaimed.presume_silent_over(now);
             self.begin_line(u64::MAX, now);
             self.utt = None;
             self.stage = None;
         } else {
             self.line.give_up_unknown(now);
+            self.line.presume_over();
             self.end_line(FINISHED_MS, now);
         }
     }
