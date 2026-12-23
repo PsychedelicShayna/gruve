@@ -323,7 +323,7 @@ mod tests {
     fn command_order_and_model_are_checked_before_acknowledgement() {
         let begin = r#"{"command":"begin","path":"/dev/null"}"#;
         let finish = r#"{"command":"finish"}"#;
-        let path = std::env::temp_dir().join(format!("bnuuy-asr-order-{}.wav", std::process::id()));
+        let path = std::env::temp_dir().join(format!("gruve-asr-order-{}.wav", std::process::id()));
         std::fs::write(&path, wav(16_000)).unwrap();
         let transcribe = &json!({"command": "transcribe", "path": path}).to_string();
         assert!(request(begin, true, false).is_ok());
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn a_guess_joins_its_parts_and_is_dropped_if_the_audio_is_not_there() {
-        let path = std::env::temp_dir().join(format!("bnuuy-asr-guess-{}.pcm", std::process::id()));
+        let path = std::env::temp_dir().join(format!("gruve-asr-guess-{}.pcm", std::process::id()));
         let pcm: Vec<u8> = (0..10i16).flat_map(|n| (n * 1024).to_le_bytes()).collect();
         std::fs::write(&path, pcm).unwrap();
         let prepare = |spans: Value, path: &Path| {
