@@ -4,8 +4,8 @@
 //! another event, such as a message that disappears after a while.
 
 use gruve_events::{
-    AskId, EarState, Event, Line as StreamLine, Report, Rest, SegId, Snapshot, Stage, UttId,
-    Witness,
+    AskId, EarState, Envelope, Event, Line as StreamLine, Report, Rest, SegId, Snapshot, Stage,
+    UttId, Witness,
 };
 
 use crate::{
@@ -49,6 +49,8 @@ pub struct View {
     unclaimed: Line,
     utt: Option<UttId>,
     stage: Option<Stage>,
+    /// The number of the event with which the utterance went on after an ending.
+    reopened_by: Option<u64>,
     is_parked: bool,
     dictating: bool,
     /// When the text goes, once that is known.
@@ -81,6 +83,7 @@ impl View {
             unclaimed: Line::new(columns),
             utt: None,
             stage: None,
+            reopened_by: None,
             is_parked: false,
             dictating: false,
             text_until: None,
@@ -104,7 +107,7 @@ impl View {
     /// Takes in the next line of the stream. `now_ms` is on the clock of the stream.
     pub fn follow(&mut self, line: &StreamLine, now_ms: u64) {
         match line {
-            StreamLine::Event(envelope) => self.take_in(&envelope.event, now_ms),
+            StreamLine::Event(envelope) => self.take_in(envelope, now_ms),
             StreamLine::Snapshot { snapshot, .. } => self.start_over(snapshot, now_ms),
         }
         self.plan(now_ms);
@@ -210,8 +213,17 @@ impl View {
         self.text_until.get_or_insert(settled + after_ms);
     }
 
-    fn take_in(&mut self, event: &Event, now: u64) {
-        match event {
+    /// Whether a cleaned text is about everything that was said. It can be about the shorter
+    /// text from before the utterance went on.
+    fn is_current(&self, cleaned: &Envelope) -> bool {
+        let is_older = self
+            .reopened_by
+            .is_some_and(|reopened| cleaned.cause.is_some_and(|cause| cause < reopened));
+        self.stage != Some(Stage::Collecting) && !is_older
+    }
+
+    fn take_in(&mut self, envelope: &Envelope, now: u64) {
+        match &envelope.event {
             Event::SpeechStart { seg, .. } => {
                 self.line_of(*seg).start(*seg, now);
                 self.unclaimed.keep_newest(UNCLAIMED_PIECES);
@@ -228,7 +240,9 @@ impl View {
                 let is_echo = *witness == Witness::Echo;
                 self.line_of(*seg).write(*seg, *rev, text, is_echo, now);
             }
-            Event::Shaped { utt, text } if self.utt == Some(*utt) => self.line.clean_up(text, now),
+            Event::Shaped { utt, text } if self.utt == Some(*utt) && self.is_current(envelope) => {
+                self.line.clean_up(text, now);
+            }
             Event::Dictation { active } => self.dictate(*active, now),
 
             Event::UttBegan { utt, from, .. } => {
@@ -236,11 +250,13 @@ impl View {
                 self.begin_line(line, now);
                 self.utt = Some(*utt);
                 self.stage = Some(Stage::Collecting);
+                self.reopened_by = None;
             }
             Event::UttReopened { utt } if self.utt == Some(*utt) => {
                 let heard = std::mem::take(&mut self.unclaimed.pieces);
                 self.line.append(heard, now);
                 self.stage = Some(Stage::Collecting);
+                self.reopened_by = Some(envelope.seq);
                 self.text_until = None;
             }
             Event::UttStage { utt, stage } if self.utt == Some(*utt) => self.reach(*stage, now),
