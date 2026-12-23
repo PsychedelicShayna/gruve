@@ -22,7 +22,7 @@ PYTHONPATH="$PWD/core/python" python3 -P -m gruve.transcribe.dictation --provide
 catch a word in progress. WAV input ends at EOF or Ctrl-C. A file cannot
 supply sounds beyond its end. Without `--realtime`, file processing runs
 as fast as possible. Use `--provider xai` for Grok or `--provider openai` for GPT-4o mini
-transcription. The command opens a provider connection when recording starts
+transcription. This trial uses the mini model for its short-clip latency. The command opens a provider connection when recording starts
 and reuses available connections for later files. Idle time sends no audio.
 The language defaults to English. xAI handles language selection itself. Use `--language auto`
 for Soniox automatic detection. AssemblyAI requires a fixed language here

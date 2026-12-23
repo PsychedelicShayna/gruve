@@ -197,7 +197,7 @@ mod tests {
         let hard = limits.hard as usize;
         let mut input = vec![1i16; FRAME_SIZE];
         input.extend(vec![0; 50 * FRAME_SIZE]);
-        input.extend(vec![1; hard + 70 * FRAME_SIZE]);
+        input.extend((0..hard + 70 * FRAME_SIZE).map(|i| (i / FRAME_SIZE + 1) as i16));
         input.extend(vec![0; 8 * FRAME_SIZE]);
         input.extend(vec![2; 6 * FRAME_SIZE + 17]);
         let bytes = input
