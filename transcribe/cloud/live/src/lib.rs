@@ -52,7 +52,7 @@ impl Provider {
     }
 
     /// Read through EOF, then drain the final transcript. Discard previews on error.
-    /// Pace long replays to stay within the provider's backlog limit.
+    /// Pace long replays near real time to stay within the provider's backlog limit.
     /// Keep handshake tracing disabled: tungstenite traces the serialized request.
     pub async fn transcribe(
         self,
@@ -77,9 +77,17 @@ impl Provider {
         let socket = timeout(TIMEOUT, async {
             let stream = TcpStream::connect((host.as_str(), 443)).await?;
             stream.set_nodelay(true)?;
-            let (socket, _) = client_async_tls(request, stream)
-                .await
-                .map_err(|_| anyhow!("{self:?} handshake failed"))?;
+            let (socket, _) =
+                client_async_tls(request, stream)
+                    .await
+                    .map_err(|error| match error {
+                        tokio_tungstenite::tungstenite::Error::Http(response) => Rejected {
+                            code: Some(response.status().as_u16().into()),
+                            rate_limited: response.status().as_u16() == 429,
+                        }
+                        .into(),
+                        _ => anyhow!("{self:?} handshake failed"),
+                    })?;
             Ok::<_, anyhow::Error>(socket)
         })
         .await??;
@@ -151,11 +159,14 @@ impl Provider {
             match message {
                 Some(Ok(Message::Text(data))) => {
                     let value: Value = serde_json::from_str(&data)?;
+                    let before = transcript.revision;
                     if transcript.update(self, value, &mut preview)? {
                         ensure!(sent, "provider ended before all audio was sent");
                         return Ok(transcript.text(self));
                     }
-                    deadline = tokio::time::Instant::now() + TIMEOUT;
+                    if transcript.revision != before {
+                        deadline = tokio::time::Instant::now() + TIMEOUT;
+                    }
                 }
                 Some(Ok(Message::Close(_))) | None => bail!("stream closed without confirmation"),
                 Some(Err(_)) => bail!("stream disconnected"),
@@ -167,6 +178,8 @@ impl Provider {
 
 #[derive(Default)]
 struct Transcript {
+    revision: u64,
+    draft: String,
     finalized: String,
     turns: BTreeMap<u64, (String, bool)>,
 }
@@ -208,6 +221,7 @@ impl Transcript {
             Provider::Soniox => {
                 if let Some(tokens) = data["tokens"].as_array() {
                     let mut draft = String::new();
+                    let len = self.finalized.len();
                     for token in tokens {
                         let text = token["text"]
                             .as_str()
@@ -221,7 +235,11 @@ impl Transcript {
                             None => bail!("token has no state"),
                         }
                     }
-                    preview(format!("{}{draft}", self.finalized).trim());
+                    if self.finalized.len() != len || self.draft != draft {
+                        self.revision += 1;
+                        self.draft = draft;
+                        preview(format!("{}{}", self.finalized, self.draft).trim());
+                    }
                 }
                 Ok(data["finished"] == true)
             }
@@ -233,9 +251,12 @@ impl Transcript {
                     let text = data["transcript"]
                         .as_str()
                         .ok_or_else(|| anyhow!("missing transcript"))?;
-                    self.turns
-                        .insert(order, (text.to_owned(), data["end_of_turn"] == true));
-                    preview(&self.text(provider));
+                    let turn = (text.to_owned(), data["end_of_turn"] == true);
+                    if self.turns.get(&order) != Some(&turn) {
+                        self.turns.insert(order, turn);
+                        self.revision += 1;
+                        preview(&self.text(provider));
+                    }
                 }
                 let done = data["type"] == "Termination";
                 ensure!(
@@ -372,5 +393,23 @@ mod tests {
             peer
         );
         assert_eq!(result.unwrap(), "Done.");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ignored_messages_do_not_extend_the_drain() {
+        let (a, b) = duplex(65536);
+        let client = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        let peer = async {
+            for data in [r#"{"type":"Heartbeat"}"#, r#"{"type":"Termination"}"#] {
+                tokio::time::sleep(Duration::from_secs(7)).await;
+                let _ = server.send(Message::text(data)).await;
+            }
+        };
+        let (result, ()) = tokio::join!(
+            Provider::AssemblyAi.run(client, &[0; CHUNK][..], |_| {}),
+            peer
+        );
+        assert!(result.unwrap_err().to_string().contains("stalled"));
     }
 }
