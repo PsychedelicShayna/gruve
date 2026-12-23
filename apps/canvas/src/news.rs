@@ -24,10 +24,6 @@ pub fn since(known: Option<&Stage>, now: &Stage) -> Vec<String> {
             Some(old) => news.extend(changes(old, surface)),
         }
     }
-    if known.shown != now.shown {
-        let names: Vec<_> = now.shown.iter().map(|id| format!("`{id}`")).collect();
-        news.push(format!("Now in view: {}.", if names.is_empty() { "nothing".into() } else { names.join(", ") }));
-    }
     news
 }
 
@@ -97,9 +93,6 @@ pub fn learn(known: &Stage, before: &Stage, after: &Stage) -> Stage {
                 (None, _) => target.things.push(thing.clone()),
             }
         }
-    }
-    if before.shown != after.shown {
-        learned.shown.clone_from(&after.shown);
     }
     learned
 }
