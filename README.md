@@ -48,10 +48,10 @@ go test -buildvcs=false ./...            # Go; needs the mpv headers
 (cd link/go && go test -race ./...)
 (cd link && cargo test --locked)
 (cd hear/listener && cargo test --locked)
-cargo test --locked -p gruve-bar         # needs access to a private crate, bnuuy-rustblocks
+cargo test --locked -p gruve-bar
 ```
 
-The Rust parts are separate packages on purpose, so that everything except the status bar can be built from a public clone.
+The Rust parts are separate packages on purpose, so that each can be built without the others. The status bar uses [bunny-i3blocks](https://github.com/PsychedelicShayna/bunny-i3blocks), which cargo fetches.
 
 ## Licence
 

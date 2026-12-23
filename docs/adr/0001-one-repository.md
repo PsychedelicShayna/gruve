@@ -42,4 +42,4 @@ Platform code follows its platform: the Android app is Kotlin.
 - The `bnuuy-stt` and `bnuuy-tts` submodules stay until the pull request that imports each one removes it.
 - Everything imported becomes public. Credentials, personal details, real addresses, voice recordings and transcripts must be removed before the import is committed, because deleting them later leaves them in the history.
 - Installed launchers and services still run from the old locations. Importing a component does not move them; switching is a separate step for each one.
-- `gruve-block` still depends on a private crate, `bnuuy-rustblocks`, so this repository cannot yet be built from a public clone alone.
+- `gruve-block` depended on a private crate at first, so this repository could not be built from a public clone alone. That crate is now the public library [bunny-i3blocks](https://github.com/PsychedelicShayna/bunny-i3blocks).
