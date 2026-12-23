@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use rustls::{HandshakeKind, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::json;
 
 use crate::profile::Profile;
@@ -118,6 +118,10 @@ impl StandIn {
         let mut session = ServerConnection::new(config)?;
         while session.is_handshaking() {
             session.complete_io(&mut socket)?;
+        }
+        if session.handshake_kind() == Some(HandshakeKind::FullWithHelloRetryRequest) {
+            eprintln!("a handshake took an extra round trip, which the providers do not need");
+            return Err("handshake was retried".into());
         }
         self.state.lock().unwrap().log.connections[index].secured = Some(Instant::now());
         let mut stream = BufReader::new(StreamOwned::new(session, socket));
@@ -252,7 +256,9 @@ fn tls(host: &str, authority: &Path) -> Result<ServerConfig> {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
     // Deprecated for lacking post-quantum key exchange, which a loopback server does not need.
     #[allow(deprecated)]
-    let crypto = rustls::crypto::ring::default_provider();
+    let mut crypto = rustls::crypto::ring::default_provider();
+    // Clients send a key for this group at once. Preferring another costs a round trip that providers do not.
+    crypto.kx_groups = vec![rustls::crypto::ring::kx_group::X25519];
     Ok(ServerConfig::builder_with_provider(Arc::new(crypto))
         .with_safe_default_protocol_versions()?.with_no_client_auth().with_single_cert(vec![leaf.der().clone()], key)?)
 }
