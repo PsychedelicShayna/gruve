@@ -153,8 +153,8 @@ impl Machine {
                 order,
             });
             return Ok(format!(
-                "Worker {} continues. Its result arrives as a message. End your turn unless you \
-                 have more to start.",
+                "Worker {} has your message. Its result arrives as a message. End your turn \
+                 unless you have more to start.",
                 worker_name(id)
             ));
         }
@@ -216,7 +216,10 @@ impl Machine {
                 .map(|known| known.id);
             let id = known.ok_or("No such worker is running.")?;
             self.stop_worker(id);
-            return Ok(format!("Worker {} stopped.", worker_name(id)));
+            return Ok(format!(
+                "Worker {} is stopped. Tell them with report if they are waiting for its result.",
+                worker_name(id)
+            ));
         }
 
         let Some(order) = self.turn.order.as_ref().map(|order| order.utt) else {
