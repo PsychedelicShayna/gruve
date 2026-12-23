@@ -21,8 +21,8 @@ pub struct SpeechLane {
     pub scenario: String,
     pub text: PathBuf,
     pub variants: Vec<Variant>,
-    /// The speech-to-text engine, which owns the xAI sign-in.
-    pub sign_in: PathBuf,
+    /// The dictation checkout that owns the xAI sign-in, for a dispatcher from before they were one repository.
+    pub sign_in: Option<PathBuf>,
     pub python: PathBuf,
     pub samples: Vec<usize>,
 }
@@ -52,7 +52,7 @@ struct Dispatcher {
 
 /// Python looks for the dispatcher in the working directory first.
 fn command(python: &Path, root: &Path, home: &Path) -> Command {
-    let mut command = driver::cli(python, &root.join("bin/bnuuy-voice"), home);
+    let mut command = driver::cli(python, &driver::launcher(root, Some("speak")), home);
     command.current_dir(root);
     command
 }
@@ -62,7 +62,7 @@ impl Dispatcher {
         for dir in ["run", "bin", "state/bnuuy-voice"] {
             driver::private_dir(&home.join(dir))?;
         }
-        for tool in ["mpv", "bnuuy-tts"] {
+        for tool in ["mpv", "gruve-voices"] {
             fs::copy(std::env::current_exe()?, home.join("bin").join(tool))?;
         }
         fs::write(home.join("state/bnuuy-voice/selection.json"), r#"{"choice": "xai:eve"}"#)?;
@@ -71,10 +71,11 @@ impl Dispatcher {
         driver::listen(&home.join("bench.sock"), send)?;
 
         let path = format!("{}:{}", home.join("bin").display(), std::env::var("PATH")?);
-        let python_path = format!("{}:{}", lane.sign_in.display(), std::env::var("PYTHONPATH").unwrap_or_default());
+        let sign_in = lane.sign_in.as_ref().map(|dir| format!("{}:", dir.display())).unwrap_or_default();
+        let python_path = sign_in + &std::env::var("PYTHONPATH").unwrap_or_default();
         let mut daemon = command(&lane.python, root, &home);
         daemon.arg("daemon").env("PATH", path).env("PYTHONPATH", python_path).env("SSL_CERT_FILE", authority)
-            .env("BNUUY_TTS_BIN", home.join("bin/bnuuy-tts"))
+            .env("BNUUY_TTS_BIN", home.join("bin/gruve-voices"))
             .env("BNUUY_VOICE_ACCESS_TOKEN_FILE", home.join("xai-token.json"))
             .env(clip::SOCKET, home.join("bench.sock")).env(clip::CLIP, &lane.text)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(fs::File::create(home.join("daemon.log"))?);
