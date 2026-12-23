@@ -1,0 +1,246 @@
+//! The loop in the middle of a conversation.
+//!
+//! An event comes in, gets its number, is written to the journal and shown to everyone who
+//! follows. Then the machine says what to do about it, and that is done here. Whatever comes of
+//! it returns as another event.
+
+use std::collections::VecDeque;
+use std::io;
+
+use gruve_events::{
+    Command, Effect, Envelope, Event, Outcome, Problem, Snapshot, SpeechId, WorkerId,
+};
+use gruve_journal::Journal;
+use gruve_machine::{Limits, Machine};
+use tokio::sync::mpsc;
+
+use crate::Handle;
+use crate::clock::Clock;
+use crate::handle::{Input, Start};
+use crate::stream::Stream;
+use crate::timers::{Moment, Timers};
+
+fn no_worker(worker: WorkerId) -> Event {
+    Event::WorkerDone {
+        worker,
+        outcome: Outcome::Failed,
+        report: "There are no workers yet".to_owned(),
+        aloud: None,
+    }
+}
+
+fn no_voice(speech: SpeechId) -> Event {
+    Event::VoiceFailed {
+        speech,
+        problem: Problem::Voice,
+    }
+}
+
+pub struct Conversation {
+    machine: Machine,
+    journal: Journal,
+    stream: Stream,
+    timers: Timers,
+    clock: Clock,
+    /// The newest microphone sample. It stays at 0 until there is a listener.
+    sample: u64,
+    inputs: mpsc::UnboundedReceiver<Input>,
+    /// Answers that were known at once, each with the event that asked.
+    answers: VecDeque<(Event, u64)>,
+    /// The person knows that the current order is not on disk.
+    is_disk_problem_told: bool,
+}
+
+impl Conversation {
+    pub fn new(journal: Journal) -> (Conversation, Handle) {
+        let (sender, inputs) = mpsc::unbounded_channel();
+        let conversation = Conversation {
+            machine: Machine::new(Limits::default()),
+            journal,
+            stream: Stream::new(),
+            timers: Timers::default(),
+            clock: Clock::start(),
+            sample: 0,
+            inputs,
+            answers: VecDeque::new(),
+            is_disk_problem_told: false,
+        };
+        (conversation, Handle::new(sender))
+    }
+
+    fn now(&self) -> Moment {
+        Moment {
+            mono_ms: self.clock.now_ms(),
+            sample: self.sample,
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            // The machine only knows the numbers of the events that it was given.
+            seq: self.stream.last_seq(),
+            ..self.machine.snapshot()
+        }
+    }
+
+    /// An order goes on when the disk is full, but once per order the person hears of it.
+    fn check_saved(&mut self, saved: io::Result<()>, cause: u64) {
+        let Err(why) = saved else { return };
+        if self.is_disk_problem_told {
+            return;
+        }
+
+        self.is_disk_problem_told = true;
+        eprintln!("gruve-converse: the journal: {why}");
+        let notice = Event::Notice {
+            text: "The disk did not take it. The order goes on, but it is not saved.".to_owned(),
+            hint: None,
+            problem: Some(Problem::Disk),
+        };
+        self.answers.push_back((notice, cause));
+    }
+
+    /// Everybody learns of the event, the journal first.
+    fn publish(&mut self, event: Event, cause: Option<u64>) -> Envelope {
+        if let Event::Typed { .. } = event {
+            self.is_disk_problem_told = false;
+        }
+
+        let envelope = self.stream.number(event, cause, self.now());
+        let saved = self.journal.append(&envelope);
+        self.check_saved(saved, envelope.seq);
+        self.stream.publish(&envelope);
+        envelope
+    }
+
+    /// Does one thing that the machine asked for. `cause` is the event for which it did. A part
+    /// of GRUVE that does not exist yet answers at once, because the machine would wait for it.
+    fn carry_out(&mut self, effect: Effect, cause: u64) {
+        match effect {
+            Effect::Emit(event) => {
+                self.publish(event, Some(cause));
+            }
+            Effect::Set {
+                timer,
+                generation,
+                clock,
+                after,
+            } => {
+                let now = self.now();
+                self.timers.set(timer, generation, clock, after, now, cause);
+            }
+            Effect::Clear { timer } => self.timers.clear(timer),
+            Effect::KeepAudio { utt } => {
+                let saved = self.journal.keep(utt);
+                self.check_saved(saved, cause);
+            }
+            Effect::DropAudio { utt } => {
+                let saved = self.journal.forget(utt);
+                self.check_saved(saved, cause);
+            }
+
+            Effect::AskJudge { ask, .. } => {
+                let problem = Problem::Unknown;
+                self.answer(Event::JudgeFailed { ask, problem }, cause);
+            }
+            Effect::StartAgent => {
+                let problem = Problem::Agent;
+                self.answer(Event::AgentDown { problem }, cause);
+            }
+            Effect::StartWorker { worker, .. } | Effect::TellWorker { worker, .. } => {
+                self.answer(no_worker(worker), cause);
+            }
+            Effect::Speak { speech, .. } => self.answer(no_voice(speech), cause),
+
+            // Nothing plays sounds yet.
+            Effect::Cue { .. } => {}
+            // Only a running assistant is asked for these.
+            Effect::Prompt { .. }
+            | Effect::StopAgent
+            | Effect::AbortRetry
+            | Effect::ProbeAgent
+            | Effect::NewSession
+            | Effect::AnswerTool { .. } => {}
+            // Orders are typed, so nothing has to be recognised or cleaned up.
+            Effect::TranscribeSegment { .. }
+            | Effect::TranscribeWhole { .. }
+            | Effect::Shape { .. } => {}
+            // These end or answer something that has never begun.
+            Effect::CancelJudge { .. }
+            | Effect::StopWorker { .. }
+            | Effect::AnswerAsk { .. }
+            | Effect::ReleaseDesk
+            | Effect::PauseSpeech { .. }
+            | Effect::StopSpeech { .. }
+            | Effect::PauseMedia
+            | Effect::ResumeMedia => {}
+        }
+    }
+
+    fn answer(&mut self, event: Event, cause: u64) {
+        self.answers.push_back((event, cause));
+    }
+
+    fn take_one(&mut self, event: Event, cause: Option<u64>) -> u64 {
+        let envelope = self.publish(event, cause);
+        for effect in self.machine.step(&envelope) {
+            self.carry_out(effect, envelope.seq);
+        }
+        envelope.seq
+    }
+
+    /// Takes an event, and whatever follows from it at once. Returns its number.
+    fn take(&mut self, event: Event, cause: Option<u64>) -> u64 {
+        let seq = self.take_one(event, cause);
+        while let Some((answer, cause)) = self.answers.pop_front() {
+            self.take_one(answer, Some(cause));
+        }
+        seq
+    }
+
+    fn take_input(&mut self, input: Input) {
+        // Whoever asked may be gone by the time of the answer. Then nobody needs it.
+        match input {
+            Input::Event { event, number } => {
+                let seq = self.take(event, None);
+                let _ = number.send(seq);
+            }
+            Input::Subscribe { after, start } => {
+                let missed = after.map(|after| self.stream.find_missed(after));
+                let _ = start.send(Start {
+                    snapshot: self.snapshot(),
+                    missed: missed.unwrap_or_default(),
+                    live: self.stream.follow(),
+                });
+            }
+        }
+    }
+
+    fn fire_due_timers(&mut self) {
+        while let Some((fired, cause)) = self.timers.take_due(self.now()) {
+            self.take(fired, Some(cause));
+        }
+    }
+
+    /// Runs until the person switches conversations off, or until nobody has a handle any more.
+    pub async fn run(mut self) {
+        loop {
+            tokio::select! {
+                input = self.inputs.recv() => {
+                    let Some(input) = input else { return };
+                    let is_last = matches!(
+                        input,
+                        Input::Event { event: Event::User { command: Command::Off }, .. }
+                    );
+                    self.take_input(input);
+                    if is_last {
+                        return;
+                    }
+                }
+                () = self.clock.wait_until(self.timers.find_next_due_ms()) => {
+                    self.fire_due_timers();
+                }
+            }
+        }
+    }
+}
