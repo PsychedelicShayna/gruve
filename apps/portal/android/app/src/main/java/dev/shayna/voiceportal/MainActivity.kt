@@ -129,12 +129,11 @@ class MainActivity : Activity() {
         override fun run() {
             if (!visible) return
             render()
-            // While streaming, prove every source's reception on the PC; while
-            // idle, a slow probe of the base port keeps input/clipboard state true.
-            val streaming = StreamService.streamers.isNotEmpty()
-            if (!healthBusy && SystemClock.elapsedRealtime() >= nextHealth && (streaming || checkedAt == 0L)) {
-                doctor(false)
-            }
+            // A receipt probe needs a reference packet from each working stream.
+            val streams = StreamService.streamers
+            val due = if (streams.isEmpty()) checkedAt == 0L
+                else streams.all { it.error != null || it.lastSequence != null }
+            if (due && !healthBusy && SystemClock.elapsedRealtime() >= nextHealth) doctor(false)
             handler.postDelayed(this, 500)
         }
     }
@@ -380,7 +379,11 @@ class MainActivity : Activity() {
         super.onResume()
         visible = true
         getSystemService(ClipboardManager::class.java).addPrimaryClipChangedListener(clipboardListener)
-        nextHealth = 0 // prove the PC (and its input/clipboard flags) right away
+        if (StreamService.streamers.isEmpty()) {
+            healthGeneration++
+            results = emptyList(); checkedAt = 0
+        }
+        nextHealth = 0
         handler.post(tick)
         connectInput()
         autoStartVoice()
@@ -606,10 +609,12 @@ class MainActivity : Activity() {
             } finally { pool.shutdown() }
             handler.post {
                 healthBusy = false
-                if (generation == healthGeneration && captured === StreamService.streamers) {
-                    results = answer
-                    checkedAt = startedAt
+                if (generation != healthGeneration || captured !== StreamService.streamers) {
+                    nextHealth = 0
+                    return@post
                 }
+                results = answer
+                checkedAt = startedAt
                 if (visible) { render(); if (show) showHealth() }
             }
         }, "voiceportal-doctor").start()
@@ -617,11 +622,14 @@ class MainActivity : Activity() {
 
     private fun showHealth() {
         val body = TextView(this).apply {
-            text = if (results.isEmpty()) "No result yet. Tap Check PC health." else results.joinToString("\n\n") { "${it.name} · port ${it.port}\n${it.detail}" }
+            val age = SystemClock.elapsedRealtime() - checkedAt
+            text = if (results.isEmpty()) "No result yet. Tap Check PC health."
+                else if (age > HEALTH_FRESH_MS) "PC check expired. Tap Check PC health to refresh."
+                else results.joinToString("\n\n") { "${it.name} · port ${it.port}\n${it.detail}" }
             textSize = 12f; setTextColor(Color.LTGRAY); setTextIsSelectable(true); setPadding(dp(12), 0, dp(12), 0)
         }
         AlertDialog.Builder(this)
-            .setTitle("PC health")
+            .setTitle("PC health snapshot")
             .setView(ScrollView(this).apply { addView(body) })
             .setPositiveButton("Close", null).show()
     }
@@ -1215,9 +1223,7 @@ class MainActivity : Activity() {
         micAction.text = action
         micAction.isActivated = capture.isNotEmpty()
         if (state == MicStatus.SETUP) toggle.text = action
-        val idle = if (state == MicStatus.OFF) {
-            if (baseHealth()?.pc != null) "PC ready" else "PC not confirmed"
-        } else state.detail
+        val idle = if (state == MicStatus.OFF) idleHealth(age, baseHealth()?.audioHealthy) else state.detail
         status.text = "${state.title} · $idle" + (age?.let { " · checked ${it / 1000}s ago" } ?: "")
     }
 
@@ -1250,7 +1256,7 @@ class MainActivity : Activity() {
             when {
                 s.error != null -> line("✕ ${s.name}  → :${s.port}  → $pcName — ${s.error}", getColor(R.color.danger))
                 result == null -> line("… ${s.name}  → :${s.port}  → $pcName · peak ${s.peakLevel.get() * 100 / 32767}%", getColor(R.color.text))
-                SystemClock.elapsedRealtime() - checkedAt > 10_000 -> line("${s.name} · PC check expired", getColor(R.color.warn))
+                SystemClock.elapsedRealtime() - checkedAt > HEALTH_FRESH_MS -> line("${s.name} · PC check expired", getColor(R.color.warn))
                 result.receiving -> line("● ${s.name}  → :${s.port}  → $pcName · peak ${s.peakLevel.get() * 100 / 32767}% · ${result.detail.lineSequence().first()}",
                     getColor(if (result.output == PcOutput.FLOWING) R.color.accent else R.color.warn))
                 else -> {
