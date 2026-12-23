@@ -20,6 +20,12 @@ pub struct Manners {
     pub hangs: bool,
     /// Answers Pause with an error, and plays on.
     pub refuses: bool,
+    /// Neither answers Pause nor does it. It still tells its state.
+    pub ignores: bool,
+    /// Does what it is told without an answer.
+    pub is_curt: bool,
+    /// Hangs for this time when it is told to pause.
+    pub freeze: Duration,
     /// Does what it is told, but does not tell others that its state changed.
     pub is_silent: bool,
     /// Tells that its state changed only when it is asked, right before the answer.
@@ -81,12 +87,20 @@ impl Inside {
         }
 
         self.calls.lock().unwrap().push(member.clone());
+        if self.manners.ignores {
+            return;
+        }
+        if member == "Pause" {
+            thread::sleep(self.manners.freeze);
+        }
         if self.manners.refuses {
             let answer = call.error(&"org.example.No".into(), c"I would rather not");
             self.channel.send(answer).unwrap();
             return;
         }
-        self.channel.send(call.method_return()).unwrap();
+        if !self.manners.is_curt {
+            self.channel.send(call.method_return()).unwrap();
+        }
 
         let state = match member.as_str() {
             "Pause" => "Paused",

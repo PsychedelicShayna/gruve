@@ -16,7 +16,8 @@ use gruve_events::{Effect, Event};
 use playback::Playback;
 use players::Players;
 
-/// Runs until it is dropped.
+/// Runs until it is dropped. That takes at most about a second, if a player that is about to go
+/// on hangs.
 pub struct Media {
     players: Players,
     _playback: Playback,

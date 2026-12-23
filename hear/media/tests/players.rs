@@ -121,6 +121,85 @@ fn a_player_that_the_person_has_touched_is_left_alone() {
 }
 
 #[test]
+fn a_player_that_the_person_plays_during_a_conversation_is_not_paused_again() {
+    let scene = Scene::new();
+    let touched = scene.good_player("touched");
+
+    scene.media.tell("pause");
+    wait_for_state(&touched, "Paused");
+    thread::sleep(A_WHILE);
+    touched.touch("Playing");
+    thread::sleep(A_WHILE);
+    let started_later = scene.good_player("later");
+    scene.media.tell("pause");
+    wait_for_state(&started_later, "Paused");
+    thread::sleep(A_WHILE);
+    assert_eq!(touched.calls(), ["Pause"]);
+
+    // The next conversation starts afresh.
+    scene.media.tell("resume");
+    wait_for_state(&started_later, "Playing");
+    assert_eq!(touched.calls(), ["Pause"]);
+    scene.media.tell("pause");
+    wait_for_state(&touched, "Paused");
+}
+
+#[test]
+fn a_player_that_ignored_the_pause_belongs_to_the_person() {
+    let scene = Scene::new();
+    let ignores = Manners {
+        ignores: true,
+        ..Manners::default()
+    };
+    let player = scene.player("one", "Playing", ignores);
+
+    scene.media.tell("pause");
+    wait_for("call", || player.calls() == ["Pause"]);
+    thread::sleep(PATIENCE);
+    player.touch("Paused");
+    thread::sleep(A_WHILE);
+    scene.media.tell("resume");
+    thread::sleep(A_WHILE);
+    assert_eq!(player.calls(), ["Pause"]);
+}
+
+#[test]
+fn a_missing_answer_to_an_old_order_does_not_undo_a_new_one() {
+    let scene = Scene::new();
+    let curt = Manners {
+        is_curt: true,
+        ..Manners::default()
+    };
+    let player = scene.player("one", "Playing", curt);
+
+    scene.media.tell("pause");
+    wait_for_state(&player, "Paused");
+    scene.media.tell("resume");
+    wait_for_state(&player, "Playing");
+    scene.media.tell("pause");
+    wait_for_state(&player, "Paused");
+    thread::sleep(PATIENCE);
+    scene.media.tell("resume");
+    wait_for_state(&player, "Playing");
+}
+
+#[test]
+fn a_player_that_freezes_when_it_should_pause_goes_on_when_it_wakes() {
+    let scene = Scene::new();
+    let freezes = Manners {
+        freeze: Duration::from_millis(2500),
+        ..Manners::default()
+    };
+    let player = scene.player("one", "Playing", freezes);
+
+    scene.media.tell("pause");
+    wait_for("call", || player.calls() == ["Pause"]);
+    scene.media.tell("resume");
+    wait_for("order to go on", || player.calls() == ["Pause", "Play"]);
+    wait_for_state(&player, "Playing");
+}
+
+#[test]
 fn repeated_orders_do_no_harm() {
     let scene = Scene::new();
     let player = scene.good_player("one");
@@ -228,6 +307,21 @@ fn the_last_order_is_carried_out_before_the_end() {
     scene.media.tell("resume");
     assert!(scene.media.end() < Duration::from_secs(2));
     wait_for_state(&player, "Playing");
+}
+
+#[test]
+fn a_player_that_hangs_delays_the_end_by_a_second_at_most() {
+    let scene = Scene::new();
+    let freezes = Manners {
+        freeze: Duration::from_secs(4),
+        ..Manners::default()
+    };
+    let player = scene.player("one", "Playing", freezes);
+
+    scene.media.tell("pause");
+    wait_for("call", || player.calls() == ["Pause"]);
+    scene.media.tell("resume");
+    assert!(scene.media.end() < Duration::from_millis(1500));
 }
 
 #[test]

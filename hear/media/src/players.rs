@@ -2,7 +2,7 @@
 //!
 //! Every player is asked at the same time and answers when it can, so one that hangs costs the
 //! others nothing. While GRUVE keeps a player paused, it follows that player: as soon as it
-//! plays or stops for another reason, the person has taken it over and it is let go.
+//! plays or stops for another reason, the person has taken it over and it is left alone.
 
 use std::collections::HashMap;
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
@@ -14,7 +14,8 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::bus::{self, Bus, Heard, Lost, PlayerState};
 
-/// How long a player may take to answer. Then its answer no longer counts.
+/// How long a player may take to say that it plays, and then to pause. One that takes longer is
+/// not paused, or was paused by somebody else.
 const PATIENCE: Duration = Duration::from_secs(1);
 
 // The orders, as they travel to the thread.
@@ -27,6 +28,8 @@ enum Question {
     Names,
     /// Are you playing? Then pause.
     StateToPause,
+    /// Did you pause? If not, it is not GRUVE's doing when you do so later.
+    StateToConfirm,
     /// Are you still paused? Then go on.
     StateToResume,
     Pause,
@@ -36,19 +39,24 @@ enum Question {
 struct Asked {
     question: Question,
     player: String,
-    until: Instant,
+    /// When the answer no longer counts. A player that was told to pause has no limit: it does
+    /// what it is told in order, so however late its answer is, the pause came first. Nobody
+    /// waits for it, and without the answer it would stay paused forever.
+    until: Option<Instant>,
 }
 
-/// Where a player stands that GRUVE has paused. Players are known by the unique name of their
-/// connection, which is never used again.
+/// Where a player stands since GRUVE has told it to pause. Players are known by the unique name
+/// of their connection, which is never used again.
 #[derive(Clone, Copy)]
 enum Hold {
-    /// Told to pause, but it has not said that it did. Some players never do.
-    Pausing { since: Instant },
+    /// Told to pause, but it has not said that it did. Some players only say so when asked.
+    Pausing { since: Instant, is_asked: bool },
     /// It said that it is paused, so it will also say when that changes.
     Paused,
     /// Told to go on, but it has not said that it did.
     Resuming { since: Instant },
+    /// The person has started or stopped it since. It stays theirs until the next resume.
+    TakenOver,
 }
 
 /// Conversation with the players over one connection to the bus.
@@ -64,23 +72,37 @@ fn is_recent(since: Instant) -> bool {
 
 impl Conductor {
     fn expect(&mut self, call: u32, question: Question, player: &str) {
+        let has_limit = matches!(question, Question::Names | Question::StateToPause);
         let asked = Asked {
             question,
             player: player.to_owned(),
-            until: Instant::now() + PATIENCE,
+            until: has_limit.then(|| Instant::now() + PATIENCE),
         };
         self.asked.insert(call, asked);
     }
 
+    /// Answers to what this player was asked before must not change what happens now.
+    fn forget_questions(&mut self, player: &str) {
+        self.asked.retain(|_, asked| asked.player != player);
+    }
+
     fn let_go(&mut self, player: &str) {
+        self.forget_questions(player);
         if self.holds.remove(player).is_some() {
             self.bus.unfollow(player);
         }
     }
 
+    fn hand_over(&mut self, player: &str) {
+        self.let_go(player);
+        self.holds.insert(player.to_owned(), Hold::TakenOver);
+    }
+
     fn pause_player(&mut self, player: &str) {
+        self.forget_questions(player);
         let hold = Hold::Pausing {
             since: Instant::now(),
+            is_asked: false,
         };
         // It is followed before it pauses, so that nothing it says is missed.
         if self.holds.insert(player.to_owned(), hold).is_none() {
@@ -91,6 +113,7 @@ impl Conductor {
     }
 
     fn resume_player(&mut self, player: &str) {
+        self.forget_questions(player);
         let hold = Hold::Resuming {
             since: Instant::now(),
         };
@@ -132,6 +155,7 @@ impl Conductor {
                 }
                 Hold::Resuming { since } if is_recent(since) => {}
                 Hold::Resuming { .. } => self.let_go(&player),
+                Hold::TakenOver => drop(self.holds.remove(&player)),
             }
         }
     }
@@ -141,7 +165,7 @@ impl Conductor {
             // It may have said so by itself while this answer was on its way.
             (Some(Hold::Pausing { .. } | Hold::Paused), PlayerState::Paused) => true,
             // It has not got round to pausing yet.
-            (Some(Hold::Pausing { since }), PlayerState::Playing) => is_recent(*since),
+            (Some(Hold::Pausing { since, .. }), PlayerState::Playing) => is_recent(*since),
             _ => false,
         }
     }
@@ -157,10 +181,18 @@ impl Conductor {
                 }
             }
             (Question::StateToPause, Some(message)) => {
-                if let (Some(PlayerState::Playing), Some(player)) = (state, message.sender()) {
+                let Some(player) = message.sender() else {
+                    return;
+                };
+                let is_taken_over = matches!(self.holds.get(&*player), Some(Hold::TakenOver));
+                if state == Some(PlayerState::Playing) && !is_taken_over {
                     self.pause_player(&player);
                 }
             }
+            (Question::StateToConfirm, _) => match state {
+                Some(PlayerState::Paused) => self.note_state(&asked.player, PlayerState::Paused),
+                _ => self.let_go(&asked.player),
+            },
             (Question::StateToResume, _) => {
                 match state.is_some_and(|state| self.may_go_on(&asked.player, state)) {
                     true => self.resume_player(&asked.player),
@@ -181,7 +213,8 @@ impl Conductor {
             // Said before it did what it was told.
             (Hold::Pausing { .. }, PlayerState::Playing)
             | (Hold::Resuming { .. } | Hold::Paused, PlayerState::Paused) => {}
-            _ => self.let_go(player),
+            (Hold::Resuming { .. }, _) => self.let_go(player),
+            _ => self.hand_over(player),
         }
     }
 
@@ -199,42 +232,72 @@ impl Conductor {
         Ok(())
     }
 
-    fn give_up_waiting(&mut self) {
+    /// Does what is due by now.
+    fn keep_time(&mut self) {
         let now = Instant::now();
-        let late: Vec<Asked> = self
-            .asked
-            .extract_if(|_, asked| asked.until <= now)
-            .map(|(_, asked)| asked)
-            .collect();
+        self.asked
+            .retain(|_, asked| asked.until.is_none_or(|until| until > now));
 
-        for asked in late {
-            // Whether it is still paused stays unknown, and a pause may still come.
-            if matches!(asked.question, Question::StateToResume | Question::Play) {
-                self.let_go(&asked.player);
+        let mut to_ask = vec![];
+        for (player, hold) in &mut self.holds {
+            if let Hold::Pausing { since, is_asked } = hold
+                && !*is_asked
+                && !is_recent(*since)
+            {
+                *is_asked = true;
+                to_ask.push(player.clone());
             }
+        }
+        for player in to_ask {
+            let call = self.bus.ask_state(&player);
+            self.expect(call, Question::StateToConfirm, &player);
         }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        self.asked.values().map(|asked| asked.until).min()
+        let answers = self.asked.values().filter_map(|asked| asked.until);
+        let pauses = self.holds.values().filter_map(|hold| match hold {
+            Hold::Pausing {
+                since,
+                is_asked: false,
+            } => Some(*since + PATIENCE),
+            _ => None,
+        });
+        answers.chain(pauses).min()
+    }
+
+    fn is_resuming(&self) -> bool {
+        let mut asked = self.asked.values();
+        asked.any(|asked| matches!(asked.question, Question::StateToResume))
     }
 }
 
-/// Waits for an order, for the bus, or for the next deadline.
-fn wait(orders: Option<&PipeReader>, conductor: Option<&Conductor>) -> io::Result<bool> {
-    let left = conductor
-        .and_then(Conductor::next_deadline)
+/// Waits for an order, for the bus, or for the next deadline. Returns whether there is an order,
+/// or can be no more.
+fn wait(
+    orders: &PipeReader,
+    conductor: Option<&Conductor>,
+    end: Option<Instant>,
+) -> io::Result<bool> {
+    let deadline = conductor.and_then(Conductor::next_deadline);
+    let left = deadline
+        .into_iter()
+        .chain(end)
+        .min()
         .map(|deadline| deadline.saturating_duration_since(Instant::now()))
         .map(|left| Timespec::try_from(left).expect("a second fits"));
 
     let mut sources = vec![];
-    sources.extend(orders.map(|orders| PollFd::new(orders, PollFlags::IN)));
+    // At the end the pipe stays readable, which would never let anybody wait.
+    if end.is_none() {
+        sources.push(PollFd::new(orders, PollFlags::IN));
+    }
     sources.extend(conductor.map(|conductor| conductor.bus.watch()));
     match poll(&mut sources, left.as_ref()) {
         Ok(_) | Err(rustix::io::Errno::INTR) => {}
         Err(why) => return Err(why.into()),
     }
-    Ok(orders.is_some() && !sources[0].revents().is_empty())
+    Ok(end.is_none() && !sources[0].revents().is_empty())
 }
 
 fn connect() -> Option<Conductor> {
@@ -251,29 +314,35 @@ fn connect() -> Option<Conductor> {
     }
 }
 
-/// Carries out orders until there can be no more, and then what is left of the last one.
-fn follow_orders(orders: PipeReader) -> io::Result<()> {
-    let mut orders = Some(orders);
+/// Carries out orders until there can be no more. Players that are about to go on then get a
+/// last moment to answer.
+fn follow_orders(mut orders: PipeReader) -> io::Result<()> {
     let mut conductor: Option<Conductor> = None;
+    let mut end: Option<Instant> = None;
 
-    while orders.is_some() || conductor.as_ref().is_some_and(|it| !it.asked.is_empty()) {
-        let has_order = wait(orders.as_ref(), conductor.as_ref())?;
+    loop {
+        if let Some(end) = end
+            && (Instant::now() >= end || !conductor.as_ref().is_some_and(Conductor::is_resuming))
+        {
+            return Ok(());
+        }
+        let has_order = wait(&orders, conductor.as_ref(), end)?;
 
         if let Some(open) = &mut conductor {
             if open.hear().is_ok() {
-                open.give_up_waiting();
+                open.keep_time();
             } else {
                 eprintln!("gruve-media: lost the players");
                 conductor = None;
             }
         }
 
-        let mut order = [0];
-        let Some(reader) = orders.as_mut().filter(|_| has_order) else {
+        if !has_order {
             continue;
-        };
-        if reader.read(&mut order)? == 0 {
-            orders = None;
+        }
+        let mut order = [0];
+        if orders.read(&mut order)? == 0 {
+            end = Some(Instant::now() + PATIENCE);
             continue;
         }
 
@@ -284,7 +353,6 @@ fn follow_orders(orders: PipeReader) -> io::Result<()> {
             _ => {}
         }
     }
-    Ok(())
 }
 
 pub struct Players {

@@ -6,7 +6,7 @@ Keeps your music out of the way while you talk to GRUVE. When a conversation beg
 
 - Every player that is playing is paused, and only those go on later. What was paused or stopped before stays that way.
 - If you start, stop or pause a player yourself in between, it is yours again, and GRUVE leaves it alone.
-- All players are told at the same time. One that hangs, quits or refuses holds up nobody. After a second without an answer it is left alone.
+- All players are told at the same time. One that hangs, quits or refuses holds up nobody. One that does not say within a second that it plays is not paused. One that hangs only after it was told to pause goes on as soon as it answers again.
 - It works with every player that speaks MPRIS on D-Bus, as browsers and most music players do. Others play on.
 - It asks players for one thing: whether they play. It never reads or logs what they play. While GRUVE keeps a player paused, that player's announcements reach this program, and some contain a title; it steps over everything but the state.
 
