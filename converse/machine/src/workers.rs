@@ -13,6 +13,8 @@ const BEGINNING: usize = 200;
 pub(crate) struct Worker {
     pub(crate) id: WorkerId,
     pub(crate) kind: Kind,
+    /// The order it last got work for.
+    pub(crate) order: UttId,
     /// Its latest progress.
     pub(crate) line: String,
     /// The events that gave it work it has not finished. A result names the one it answers, so
@@ -109,6 +111,7 @@ impl Machine {
                 return Err(format!("There is no worker {}.", worker_name(id)));
             };
             known.jobs.push(seq);
+            known.order = order;
             self.act(Effect::TellWorker {
                 worker: id,
                 task,
@@ -127,6 +130,7 @@ impl Machine {
         self.workers.push(Worker {
             id,
             kind,
+            order,
             line: String::new(),
             jobs: vec![seq],
             finished_ms: 0,

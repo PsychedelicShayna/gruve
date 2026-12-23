@@ -1,6 +1,6 @@
 //! Questions about a desktop step that needs the person's word.
 
-use gruve_events::{AskId, Cue, Effect, News, Problem, State, Window, WorkerId};
+use gruve_events::{AskId, Cue, Effect, News, Problem, State, UttId, Window, WorkerId};
 
 use crate::Machine;
 use crate::notices::describe;
@@ -10,6 +10,8 @@ pub(crate) struct Ask {
     pub(crate) ask: AskId,
     pub(crate) what: String,
     pub(crate) serious: bool,
+    /// The order behind the step.
+    order: Option<UttId>,
 }
 
 #[derive(Debug, Default)]
@@ -37,14 +39,15 @@ impl Machine {
         }
 
         self.row("ask.open");
-        let is_wanted = match worker {
+        let order = match worker {
             Some(id) => self
                 .workers
                 .iter()
-                .any(|worker| worker.id == id && worker.is_running()),
-            None => self.turn.order.is_some(),
+                .find(|worker| worker.id == id && worker.is_running())
+                .map(|worker| worker.order),
+            None => self.turn.order.as_ref().map(|order| order.utt),
         };
-        if !is_wanted {
+        if order.is_none() {
             self.act(Effect::AnswerAsk { ask, allow: false });
             return;
         }
@@ -53,6 +56,7 @@ impl Machine {
             ask,
             what: what.to_owned(),
             serious,
+            order,
         });
         self.note_activity();
         self.open_run();
@@ -87,11 +91,13 @@ impl Machine {
         });
         if allow {
             self.play(Cue::Sent);
-            self.asks.allowed.push(ask);
             // Their word is a follow-up, so the order behind the step is as fresh as it.
-            if let Some(order) = &mut self.turn.order {
+            if let Some(order) = &mut self.turn.order
+                && Some(order.utt) == ask.order
+            {
                 order.renewed_ms = self.now_ms;
             }
+            self.asks.allowed.push(ask);
         } else {
             self.play(Cue::Say(State::Cancelled));
             self.tell(News::Refused {
