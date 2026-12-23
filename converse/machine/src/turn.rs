@@ -424,6 +424,17 @@ impl Machine {
         !over.iter().any(|prompted| self.needs_a_report(prompted)) || self.turn.news_is_due
     }
 
+    /// One reminder is about everything, so there is never a second beside it.
+    fn tell_unreported(&mut self) {
+        let is_on_its_way = |prompted: &Prompted| {
+            !prompted.accepted && !prompted.is_given_up && prompted.news.contains(&News::Unreported)
+        };
+        if !self.turn.prompts.iter().any(is_on_its_way) {
+            self.turn.withdraw_news(|news| *news == News::Unreported);
+            self.tell(News::Unreported);
+        }
+    }
+
     fn conclude(&mut self) {
         let over = self.leave_turn(|prompted| prompted.accepted);
         let was_reminded = over.last().is_some_and(Prompted::is_reminder);
@@ -435,7 +446,7 @@ impl Machine {
             let unanswered = over.iter().filter(|prompted| self.needs_a_report(prompted));
             let unanswered: Vec<_> = unanswered.map(|prompted| prompted.prompt).collect();
             self.turn.unreported.extend(unanswered);
-            self.tell(News::Unreported);
+            self.tell_unreported();
         } else {
             self.row("T18");
             self.turn.unreported.clear();
