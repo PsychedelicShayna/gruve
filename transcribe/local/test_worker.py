@@ -181,6 +181,14 @@ class LocalTests(unittest.TestCase):
             self.transcribe(provider)
         self.assertEqual(exchange.call_args.args, ("transcribe", 12))
 
+    def test_only_engines_that_report_segments_accept_the_option(self):
+        argv = ["engine", "--socket", "/unused", "--model", "whisper-base", "--segments=each"]
+        with patch.object(sys, "argv", argv), patch.object(local.batch, "serve", return_value=0) as serve:
+            self.assertEqual(local.batch.main(local.LocalProvider, models=["whisper-base"]), 0)
+            self.assertTrue(serve.call_args.args[1].each)
+            with patch("sys.stderr"), self.assertRaises(SystemExit):
+                local.batch.main(lambda model, language: self.fail("must not start"), models=["whisper-base"])
+
     def test_a_guess_for_a_lost_recording_never_reaches_the_next_one(self):
         self.install('''
             print('{"state":"ready"}', flush=True)

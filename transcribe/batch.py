@@ -253,6 +253,7 @@ def main(provider, *, models=None) -> int:
     parser.add_argument("--language", choices=("en", "es", "de", "auto"), default="en")
     if models is not None:
         parser.add_argument("--model", choices=models, required=True)
+    if getattr(provider, "SEGMENTS", False):
         parser.add_argument("--segments", nargs="?", const="growing", choices=("growing", "each"),
                             help="Report text at each pause while recording; the full text still comes after stop")
     args = parser.parse_args()
@@ -264,8 +265,9 @@ def main(provider, *, models=None) -> int:
     try:
         if models is not None:
             provider = provider(args.model, args.language)
-            provider.each = args.segments == "each"
-            if args.segments:
+            segments = getattr(args, "segments", None)
+            if segments:
+                provider.each = segments == "each"
                 provider.on_segment = lambda segment: emit("recording", type="segment", **segment)
         with contextlib.ExitStack() as cleanup:
             close = getattr(provider, "close", None)

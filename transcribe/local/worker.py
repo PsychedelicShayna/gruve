@@ -25,6 +25,8 @@ BEGIN_TIMEOUT = 5
 
 
 class LocalProvider:
+    SEGMENTS = True  # Can report text while recording.
+
     def __init__(self, model: str, language: str):
         if model not in MODEL_KEYS:
             raise ValueError("Unsupported local model")
