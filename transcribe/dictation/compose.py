@@ -66,7 +66,7 @@ class Draft:
     def refresh(self, index):
         text = self.original(index)
         if index in self.revisions:
-            previous, revised = self.revisions[index]
+            previous, revised, _ = self.revisions[index]
             if text == previous:
                 text = revised
             else:
@@ -76,16 +76,24 @@ class Draft:
         state = "corrected" if index in self.parts else "text"
         self.parts[index] = text
         self.emit(dict(self.pending[index], state=state, text=text))
-        # Each edit depends on the words immediately to its right. If those
-        # change, restore the original, including in any dependent edits.
+        # A join needs only the copied phrase. A contextual edit depends on
+        # the whole excerpt. A later cut outside that evidence is harmless.
         while index - 1 in self.revisions:
+            _, _, support = self.revisions[index - 1]
+            if self.supported(index - 1, support):
+                break
             index -= 1
             del self.revisions[index]
             self.parts[index] = self.original(index)
             self.emit(dict(self.pending[index], state="corrected", text=self.parts[index]))
 
-    def revise(self, index, text):
-        self.revisions[index] = (self.original(index), text)
+    def supported(self, index, support):
+        return self.parts[index + 1].split()[:len(support)] == support
+
+    def revise(self, index, text, support):
+        if not self.supported(index, support):
+            return  # An out-of-order result changed the evidence in flight.
+        self.revisions[index] = (self.original(index), text, support)
         self.refresh(index)
 
     def finish(self):

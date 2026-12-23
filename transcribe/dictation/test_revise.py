@@ -126,3 +126,54 @@ class Revisions(unittest.IsolatedAsyncioTestCase):
         decision.ask = AsyncMock(return_value=[1, 0, 0])
         await decision.review(2)
         self.assertEqual(decision.draft.transcript(), left + " " + right)
+
+    async def test_join_preserves_unit_case(self):
+        left = "We measured 10 mW at the input today"
+        right = "We measured 10 MW at the inlet today"
+        decision, _ = draft(left, right, overlap=True)
+        decision.ask = AsyncMock(return_value=[1, 0, 0])
+        await decision.review(2)
+        self.assertEqual(decision.draft.transcript(), left + " " + right)
+
+    async def test_join_survives_an_unrelated_tail_trim_and_adjacent_edit(self):
+        for before in (True, False):
+            for padding in ("", "word " * 25):
+                decision, _ = draft("We saw the yellow firms today",
+                                    "the yellow ferns today " + padding + "beside the plain by the door", True)
+                text = decision.draft
+                def third():
+                    text.heard({"type": "segment", "id": 3, "state": "pending", "text": "",
+                                "from": 160000, "to": 278400})
+                    text.answer(3, "by the door of the plane.")
+                async def reply(pair):
+                    if before:
+                        third()
+                    return [1, 0, 0]
+                decision.ask = reply
+                await decision.review(2)
+                if not before:
+                    third()
+                self.assertEqual(text.parts[1], "We saw")
+                decision.ask = AsyncMock(return_value=[0, 1, 1])
+                await decision.review(3)
+                self.assertEqual(text.parts[1], "We saw")
+                self.assertTrue(text.parts[2].endswith("beside the plane"))
+
+    async def test_context_correction_survives_a_trim_beyond_the_excerpt(self):
+        for before in (True, False):
+            decision, _ = draft("Water the firms.", "Those ferns " + "grow " * 24 + "by the door")
+            text = decision.draft
+            def third():
+                text.heard({"type": "segment", "id": 3, "state": "pending", "text": "",
+                            "from": 198400, "to": 316800})
+                text.answer(3, "by the door of the house.")
+            async def reply(pair):
+                if before:
+                    third()
+                return [0, 1, 1]
+            decision.ask = reply
+            await decision.review(2)
+            if not before:
+                third()
+            self.assertEqual(text.parts[1], "Water the ferns.")
+            self.assertTrue(text.parts[2].endswith("grow"))

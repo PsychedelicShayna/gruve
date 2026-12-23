@@ -9,10 +9,10 @@ JUDGE = Path(__file__).resolve().parents[2] / "converse/judge/target/release/gru
 
 
 def join_key(word):
-    # Ignore sentence capitalization and punctuation only for ordinary words.
+    # Preserve case even for alphabetic tokens such as mW and MW.
     # Amounts, units and identifiers must agree exactly.
     plain = word.rstrip(".,!?;:")
-    return plain.casefold() if plain.isalpha() else word
+    return plain if plain.isalpha() else word
 
 
 def alternative_join(left, right):
@@ -22,10 +22,13 @@ def alternative_join(left, right):
         pairs = list(zip(a[-size:], b[:size]))
         if not pairs[0][0] or not pairs[-1][0]:
             continue
-        different = [(x, y) for x, y in pairs if x != y]
+        different = [i for i, (x, y) in enumerate(pairs) if x != y]
         if len(different) != 1 or pairs[0][0] != pairs[0][1] or pairs[-1][0] != pairs[-1][1]:
             continue
-        x, y = different[0]
+        i = different[0]
+        x, y = pairs[i]
+        if x.casefold() == y.casefold() or any(c.isdigit() for c in pairs[i - 1][0]):
+            continue
         if (x.isalpha() and y.isalpha() and min(len(x), len(y)) >= 4
                 and SequenceMatcher(None, x, y).ratio() >= 0.6):
             return left[:-size]
@@ -118,16 +121,18 @@ class Decisions:
         if (not isinstance(scores, list) or len(scores) != 3 or
                 not all(type(p) in (float, int) and 0 <= p <= 1 for p in scores)):
             return
-        if (earlier, later) != (self.draft.parts[left], self.draft.parts[right]):
-            return  # An out-of-order result has already changed the boundary.
+        if earlier != self.draft.parts[left]:
+            return
         prefer_join, meaning, prefer_word = scores
         if join is not None and prefer_join >= 0.95:
             chosen = join
+            support = after[:len(a) - len(join)]
         elif correction and meaning >= 0.90 and prefer_word >= 0.95:
             chosen = correction
+            support = after
         else:
             return
-        self.draft.revise(left, " ".join(before[:-24] + chosen))
+        self.draft.revise(left, " ".join(before[:-24] + chosen), support)
 
     async def close(self):
         if self.task:
