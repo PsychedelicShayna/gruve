@@ -267,6 +267,9 @@ impl Stage {
             self.shown = ids;
             return Ok(None);
         }
+        if op == "close" && named.is_none() {
+            return Err("`close` needs a `surface`, because it deletes it".into());
+        }
         let id = named
             .or_else(|| self.current().map(|s| s.id.clone()))
             .ok_or("nothing is open yet; start with {\"op\":\"open\", ...}")?;
@@ -546,7 +549,8 @@ pub mod tests {
         assert_eq!(stage.surface("plan").unwrap().title, "New title");
         assert_eq!(stage.surface("plan").unwrap().things.len(), 4);
         assert_eq!(stage.shown, ["plan", "other"]);
-        let stage = stage.apply(&[json!({"op": "close"})]).unwrap().stage;
+        assert!(stage.apply(&[json!({"op": "close"})]).unwrap_err().contains("needs a `surface`"));
+        let stage = stage.apply(&[json!({"op": "close", "surface": "plan"})]).unwrap().stage;
         assert_eq!(stage.shown, ["other"]);
     }
 
