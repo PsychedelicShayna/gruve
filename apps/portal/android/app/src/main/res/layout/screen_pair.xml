@@ -1,0 +1,29 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/screen_pair" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:paddingHorizontal="24dp" android:paddingVertical="12dp"
+    android:background="@color/bg" android:visibility="gone">
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:fillViewport="true">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:gravity="center_horizontal|center_vertical">
+            <TextView style="@style/SetupHeading" android:text="VOICE PORTAL" android:gravity="center"
+                android:textSize="13sp" android:letterSpacing="0.18" />
+            <ImageView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:adjustViewBounds="true" android:layout_marginVertical="14dp"
+                android:src="@drawable/pair_link" android:importantForAccessibility="no" />
+            <TextView style="@style/SetupHeading" android:text="@string/pair_heading" android:textSize="30sp"
+                android:textColor="@color/text" android:gravity="center" />
+            <TextView style="@style/SetupLabel" android:text="@string/pair_uses"
+                android:gravity="center" android:textSize="17sp" android:layout_marginTop="10dp" />
+            <LinearLayout style="@style/SetupPanel" android:layout_marginTop="26dp" android:layout_marginBottom="12dp">
+                <TextView style="@style/SetupLabel" android:text="@string/pair_pc" />
+                <TextView style="@style/SetupHeading" android:text="@string/pair_command" android:fontFamily="monospace"
+                    android:layout_marginVertical="6dp" android:textIsSelectable="true" />
+                <TextView style="@style/SetupLabel" android:text="@string/pair_expires" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+    <Button android:id="@+id/pair_start" style="@style/PairAction" android:text="@string/pair_start" />
+    <Button android:id="@+id/pair_manual" style="@style/SetupLink" android:text="@string/pair_manual"
+        android:gravity="center" android:layout_width="match_parent" />
+</LinearLayout>

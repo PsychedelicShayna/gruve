@@ -33,6 +33,9 @@
                 android:textColor="@color/text"
                 android:textSize="28sp" />
 
+            <Button android:id="@+id/setup_scan" style="@style/SetupLink"
+                android:text="@string/pair_start" android:layout_width="match_parent" />
+
             <LinearLayout style="@style/SetupPanel">
                 <TextView style="@style/SetupHeading" android:text="@string/setup_audio" />
 
