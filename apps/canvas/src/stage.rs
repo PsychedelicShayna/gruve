@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::modules::{self, Module};
 use crate::names::Names;
-use crate::schema::{self, Kind, Place, Type};
+use crate::schema::{self, Kind, Place, Spot, Type};
 
 const MAX_THINGS: usize = 1000;
 const MAX_SURFACES: usize = 40;
@@ -64,11 +64,11 @@ impl Thing {
         self.props.get(field).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
     }
 
-    /// The things that `field` type `Ref` names, which this thing cannot exist without.
+    /// The things its `Ref` and `End` fields name, which this thing cannot exist without.
     fn anchors(&self, kind: &Kind) -> Vec<&str> {
         kind.fields
             .iter()
-            .filter(|f| matches!(f.kind, Type::Ref))
+            .filter(|f| matches!(f.kind, Type::Ref | Type::End))
             .map(|f| self.text(f.name))
             .filter(|id| !id.is_empty())
             .collect()
@@ -132,6 +132,11 @@ impl Surface {
                     |name: &str| if all { resolve(name) } else { resolve(name).or_else(|_| Ok(name.to_owned())) };
                 let linked = match field.kind {
                     Type::Ref => json!(known(value.as_str().unwrap_or_default())?),
+                    Type::End if value.is_string() => json!(known(value.as_str().unwrap_or_default())?),
+                    Type::Spot => match Spot::parse(value) {
+                        Some(spot) if value.is_string() => spot.renamed(known)?,
+                        _ => continue,
+                    },
                     Type::Refs => {
                         let mut ids: Vec<String> = Vec::new();
                         for name in self.things[i].list(field.name) {

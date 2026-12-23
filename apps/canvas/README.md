@@ -38,7 +38,7 @@ The canvas then says what the assistant writes, sentence by sentence. It sounds 
 
 **One kind of change.** The assistant, a dragging hand and a script all send the same edits. A batch applies completely or not at all, and an error says what would have worked, because its reader is a model that will try again.
 
-**A module is a function from things to shapes.** It declares its vocabulary and returns a display list ([`scene.rs`](src/scene.rs)). One painter in the browser animates from any list to the next, so a module needs no frontend code. To add one, implement [`Module`](src/modules/mod.rs) and add it to `ALL`; the assistant's guide is generated from the declaration.
+**A module is a function from things to shapes.** It declares its vocabulary and returns a display list ([`scene.rs`](src/scene.rs)). One painter in the browser animates from any list to the next, so a module needs no frontend code. Only scenes in space have a view of their own ([`space.js`](web/space.js)), which draws bodies with WebGL2. To add one, implement [`Module`](src/modules/mod.rs) and add it to `ALL`; the assistant's guide is generated from the declaration.
 
 **Layout happens in Rust.** Text is measured with the font files the browser uses. The assistant can therefore know where everything is without a browser, and says what belongs together instead of computing coordinates.
 
@@ -69,6 +69,10 @@ The canvas then says what the assistant writes, sentence by sentence. It sounds 
 **`sketch`** is for what things look like: scenes, floor plans, how something works. The assistant writes exact shapes, as SVG path data where it needs to, and the canvas draws them with a wobbling pen and scribbled fills. That looks like a proposal rather than a result, so it invites changes. Parts belong to a whole and move with it.
 
 ![A drawing of how a rain barrel works](docs/sketch.png)
+
+**`space`** is for things in three dimensions: how something is built, rooms, molecules, planets, geometry. The assistant puts simple solids together, by coordinates or by saying "on the table". Glass shows what is inside. Drag to turn the scene, or ask to see it from above.
+
+![A windmill with a see-through tower](docs/space.png)
 
 ## In the viewport
 

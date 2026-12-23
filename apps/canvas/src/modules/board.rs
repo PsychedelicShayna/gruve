@@ -145,7 +145,7 @@ impl Module for Board {
         // A link in a bow has its middle, where its number and label are, outside the boxes.
         let middles = nodes.iter().map(|n| Rect::centered(n.at, [n.area.w, n.area.h]));
         let bounds = Rect::around(areas.iter().map(|(_, r)| *r).chain(middles)).unwrap_or_default();
-        Scene { bounds, dots: true, nodes }
+        Scene { bounds, dots: true, nodes, space: None }
     }
 }
 

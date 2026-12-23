@@ -144,7 +144,7 @@ impl Module for Chart {
         // The value of a bar stands beside its area.
         let texts = nodes.iter().flat_map(|n| n.shapes.iter().filter_map(text_area).map(|area| moved(area, n.at)));
         let bounds = Rect::around(nodes.iter().map(|n| moved(n.area, n.at)).chain(texts)).unwrap_or_default();
-        Scene { bounds, dots: false, nodes }
+        Scene { bounds, dots: false, nodes, space: None }
     }
 
     fn gesture(&self, _surface: &Surface, _id: &str, _gesture: Gesture) -> Vec<serde_json::Value> {

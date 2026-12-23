@@ -5,9 +5,9 @@ import { color, css } from './palette.js';
 const FONTS = { body: 'Figtree, system-ui, sans-serif', hand: '"Patrick Hand", cursive' };
 const MOVE = 520, ENTER = 480, LEAVE = 240, STAGGER = 55, GLOW = 2600, RISE = 160;
 
-const still = matchMedia('(prefers-reduced-motion: reduce)');
+export const still = matchMedia('(prefers-reduced-motion: reduce)');
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const lerp = (a, b, t) => a + (b - a) * t;
+export const lerp = (a, b, t) => a + (b - a) * t;
 const lerpAll = (a, b, t) => a.map((v, i) => lerp(v, b[i], t));
 const glide = t => 1 - (1 - t) ** 4;
 const overshoot = t => 1 + 2.2 * (t - 1) ** 3 + 1.2 * (t - 1) ** 2;
@@ -30,6 +30,11 @@ function between(a, b, t) {
     const [inner, outer, from, sweep] = lerpAll([a.inner, a.outer, a.from, a.sweep], [b.inner, b.outer, b.from, b.sweep], t);
     return { ...b, inner, outer, from, sweep, fill: paint('fill') };
   }
+  if (b.shape === 'solid') {
+    if (a.form !== b.form || a.axis !== b.axis) return null;
+    return { ...b, center: lerpAll(a.center, b.center, t), size: lerpAll(a.size, b.size, t), detail: lerp(a.detail, b.detail, t), fill: paint('fill') };
+  }
+  if (b.shape === 'tube') return a.closed === b.closed ? { ...b, points: course(a.points, b.points, t), thick: lerp(a.thick, b.thick, t), fill: paint('fill') } : null;
   if (b.shape === 'text') {
     if (a.lines.join('\n') !== b.lines.join('\n') || a.weight !== b.weight || a.align !== b.align) return null;
     return { ...b, at: lerpAll(a.at, b.at, t), size: lerp(a.size, b.size, t), fill: paint('fill') };
@@ -53,7 +58,7 @@ function grown(shape, t, axis) {
   return shape.at ? { ...shape, at: on(shape.at) } : shape;
 }
 
-const rgba = paint => (typeof paint === 'string' ? color(paint) : paint);
+export const rgba = paint => (typeof paint === 'string' ? color(paint) : paint);
 
 /** The first part of a chain of cubic curves, up to `t` of its length in segments. */
 function partOf(points, t) {
@@ -114,12 +119,12 @@ class Actor {
         shapes.push({ shape, alpha: e });
       });
       if (t < 1) for (const old of from.shapes.slice(node.shapes.length)) shapes.push({ shape: old.shape, alpha: old.alpha * (1 - e) });
-      return { at: lerpAll(from.at, node.at, e), alpha: lerp(from.alpha, 1, e), scale: lerp(from.scale, 1, e), drawn: lerp(from.drawn, 1, e), shapes };
+      return { at: lerpAll(from.at, node.at, e), spot: node.spot && lerpAll(from.spot, node.spot, e), alpha: lerp(from.alpha, 1, e), scale: lerp(from.scale, 1, e), drawn: lerp(from.drawn, 1, e), shapes };
     }
     const axis = { reach: 0, rise: 1 }[node.enter];
     const shapes = node.shapes.map(shape => ({ shape: axis === undefined || t === 1 ? shape : grown(shape, glide(t), axis), alpha: 1 }));
     const pop = node.enter === 'pop';
-    return { at: node.at, alpha: clamp(t * 2.5, 0, 1), scale: pop ? lerp(0.8, 1, overshoot(t)) : 1, drawn: node.enter === 'draw' ? glide(t) : 1, shapes };
+    return { at: node.at, spot: node.spot, alpha: clamp(t * 2.5, 0, 1), scale: pop ? lerp(0.8, 1, overshoot(t)) : 1, drawn: node.enter === 'draw' ? glide(t) : 1, shapes };
   }
 }
 
@@ -140,6 +145,9 @@ export class View {
     this.lit = new Map();      // when a node was last mentioned, by its key
     this.pointed = new Set();  // keys of the nodes the person points at
   }
+
+  /** Gives back what it holds outside of the page's own memory. */
+  close() {}
 
   update(scene, now, live) {
     const seen = new Set();
@@ -385,7 +393,7 @@ function drawGlow(ctx, { area: [x, y, w, h] }, pose, glow, pixels) {
   ctx.restore();
 }
 
-const DRAW = {
+export const DRAW = {
   rect(ctx, { rect: [x, y, w, h], r, fill, stroke, width, lift }, _drawn, pixels) {
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, Math.max(0, Math.min(r, w / 2, h / 2)));
@@ -483,7 +491,7 @@ const DRAW = {
 };
 
 /** How far from a line a click still means it, in pixels. */
-const REACH = 9;
+export const REACH = 9;
 
 /**
  * Whether a point is on a line of a node, and how near, or on something filled, or in the empty middle of an outline. The
@@ -584,7 +592,7 @@ function drawRing(ctx, node, zoom) {
 }
 
 /** The number a person says to mean this thing. It keeps its size on the screen at any zoom. */
-function drawNumber(ctx, node, alpha, zoom) {
+export function drawNumber(ctx, node, alpha, zoom) {
   // A link has no corner to sit on, so its number is smaller and rests just above the middle. Neither have bare words, and
   // it would cover how they begin, so it follows them.
   const { shapes, area: [ax, ay, broad, tall] } = node;

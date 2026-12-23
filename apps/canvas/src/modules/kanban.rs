@@ -154,7 +154,7 @@ impl Module for Kanban {
         }
         let finished = |t: &Thing| surface.thing(t.text("column")).is_some_and(|c| c.text("done") == "yes");
         nodes.extend(tasks.into_iter().map(|(task, pos, size)| paint_task(task, pos, size, finished(task))));
-        Scene { bounds, dots: false, nodes }
+        Scene { bounds, dots: false, nodes, space: None }
     }
 
     /// Dropping a task anywhere over a column, or below it, puts it there.
