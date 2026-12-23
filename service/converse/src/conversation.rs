@@ -20,13 +20,14 @@ use gruve_orders::{Surroundings, render};
 use gruve_sound::meaning;
 use tokio::sync::mpsc;
 
+use crate::Handle;
 use crate::agent::{Agent, Errand, Launcher};
 use crate::clock::Clock;
 use crate::complain::complain;
 use crate::handle::{Arrived, Input, Start};
+use crate::speaker::{self, HeardCue, Speaker};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
-use crate::{Handle, Speaker};
 
 fn no_worker(worker: WorkerId) -> Event {
     Event::WorkerDone {
@@ -41,6 +42,14 @@ fn no_voice(speech: SpeechId) -> Event {
     Event::VoiceFailed {
         speech,
         problem: Problem::Voice,
+    }
+}
+
+fn unheard(cue: Cue) -> Event {
+    Event::Notice {
+        text: format!("You could not hear this sound: {}.", meaning(cue)),
+        hint: None,
+        problem: None,
     }
 }
 
@@ -156,12 +165,7 @@ impl Conversation {
     fn check_audible(&mut self, cue: Cue, played: anyhow::Result<()>, cause: u64) {
         let Err(why) = played else { return };
         complain("the speaker", format!("{why:#}"));
-        let notice = Event::Notice {
-            text: format!("You could not hear this sound: {}.", meaning(cue)),
-            hint: None,
-            problem: None,
-        };
-        self.answers.push_back((notice, cause));
+        self.answers.push_back((unheard(cue), cause));
     }
 
     fn play(&mut self, cue: Cue, trim_db: i8, cause: u64) {
@@ -347,9 +351,16 @@ impl Conversation {
                         break;
                     }
                 }
-                played = self.speaker.next() => {
+                sound = self.speaker.next() => {
                     self.fire_due_timers(self.clock.now_ms());
-                    self.take(Event::CuePlayed { cue: played.cue }, Some(played.asked_by));
+                    match sound {
+                        speaker::Outcome::Heard(HeardCue { cue, asked_by }) => {
+                            self.take(Event::CuePlayed { cue }, Some(asked_by));
+                        }
+                        speaker::Outcome::Lost { cue, asked_by } => {
+                            self.take(unheard(cue), Some(asked_by));
+                        }
+                    }
                 }
                 () = self.clock.wait_until(self.timers.find_next_due_ms()) => {
                     self.fire_due_timers(self.clock.now_ms());
