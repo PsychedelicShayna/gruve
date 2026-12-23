@@ -31,8 +31,14 @@ def find(parts):
 
 def split(name, path):
     """The file as a whole, or its tests in groups of at most MANY."""
-    tests = [f'{name}.{group.name}.{test.name}' for group in ast.parse(path.read_text()).body if isinstance(group, ast.ClassDef)
-             for test in group.body if isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef)) and test.name.startswith('test')]
+    try:
+        groups = [group for group in ast.parse(path.read_text()).body if isinstance(group, ast.ClassDef)]
+    except SyntaxError:  # Running it reports that.
+        return [(name, [name])]
+    if any(not ast.unparse(base).endswith('TestCase') for group in groups for base in group.bases):
+        return [(name, [name])]  # It may inherit tests, which are not in the text of the class.
+    tests = [f'{name}.{group.name}.{test.name}' for group in groups for test in group.body
+             if isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef)) and test.name.startswith('test')]
     parts = -(-len(tests) // MANY)
     if parts < 2:
         return [(name, [name])]
