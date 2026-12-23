@@ -13,8 +13,8 @@ type Step<'a> = (&'a str, &'a str, Option<&'a str>);
 
 const IDLE: Step = ("idle", "idle", None);
 
-/// Serves these states to one subscriber, then hangs up. Returns the cues that followed.
-fn cues_for(steps: &[Step]) -> Vec<Cue> {
+/// Serves these states to one subscriber, then hangs up. Returns the signals that followed.
+fn signals_for(steps: &[Step]) -> Vec<Signal> {
     let folder = TempDir::new().unwrap();
     let socket = folder.path().join("control.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -39,15 +39,18 @@ fn cues_for(steps: &[Step]) -> Vec<Cue> {
         }
     });
 
-    let mut cues = Vec::new();
-    follow_service(&socket, |signal| {
-        if let Signal::Play(cue) = signal {
-            cues.push(cue);
-        }
-    })
-    .unwrap();
+    let mut signals = Vec::new();
+    follow_service(&socket, |signal| signals.push(signal)).unwrap();
     service.join().unwrap();
-    cues
+    signals
+}
+
+fn cues_for(steps: &[Step]) -> Vec<Cue> {
+    let cue_of = |signal| match signal {
+        Signal::Play(cue) => Some(cue),
+        Signal::GetReady | Signal::Rest => None,
+    };
+    signals_for(steps).into_iter().filter_map(cue_of).collect()
 }
 
 #[test]
@@ -380,5 +383,32 @@ fn an_unexpected_line_is_reported_without_its_content() {
     assert!(
         why.contains("unexpected") && !why.contains("secret"),
         "{why}"
+    );
+}
+
+#[test]
+fn a_dictation_has_a_beginning_and_an_end_even_without_words() {
+    let start = [
+        IDLE,
+        ("starting", "idle", None),
+        ("connected", "idle", None),
+    ];
+    let began = [Signal::GetReady, Signal::Play(Cue::Listening)];
+
+    let without_words = [&start[..], &[("delivering", "idle", None), IDLE]].concat();
+    assert_eq!(
+        signals_for(&without_words),
+        [&began[..], &[Signal::Rest]].concat()
+    );
+
+    // A phrase in between does not end it.
+    let phrase = [
+        ("connected", "delivering", None),
+        ("connected", "idle", None),
+    ];
+    let with_phrase = [&start[..], &phrase, &[("delivering", "idle", None), IDLE]].concat();
+    assert_eq!(
+        signals_for(&with_phrase),
+        [&began[..], &[Signal::Play(Cue::Sent), Signal::Rest]].concat()
     );
 }

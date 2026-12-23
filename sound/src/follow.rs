@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use anyhow::Result;
 use gruve_sound::dictation::{Signal, follow_service};
-use gruve_sound::{Cue, Output, Pack, Sound};
+use gruve_sound::{Output, Pack, Sound};
 
 const RECONNECT_AFTER: Duration = Duration::from_secs(1);
-/// An open stream keeps the audio device awake, so it closes after this long without news.
+/// An open stream keeps the audio device awake, so it closes this long after a dictation.
 const CLOSE_SPEAKER_AFTER: Duration = Duration::from_secs(60);
 
 /// Stays with the service across its restarts.
@@ -41,11 +41,11 @@ fn open_speaker(pack: &Pack) -> Option<Sound> {
 
 fn play_signals(signals: &Receiver<Signal>, pack: &Pack) -> Result<()> {
     let mut speaker: Option<Sound> = None;
-    let mut is_recording = false;
+    let mut is_dictating = false;
     loop {
         let signal = match &speaker {
             // Someone may speak for minutes, and then the next cue must come at once.
-            Some(_) if is_recording => signals.recv()?,
+            Some(_) if is_dictating => signals.recv()?,
             None => signals.recv()?,
             Some(_) => match signals.recv_timeout(CLOSE_SPEAKER_AFTER) {
                 Ok(signal) => signal,
@@ -57,7 +57,14 @@ fn play_signals(signals: &Receiver<Signal>, pack: &Pack) -> Result<()> {
             },
         };
 
-        is_recording = signal == Signal::Play(Cue::Listening);
+        match signal {
+            Signal::GetReady => is_dictating = true,
+            Signal::Rest => {
+                is_dictating = false;
+                continue;
+            }
+            Signal::Play(_) => {}
+        }
 
         // Opened before the first cue is due, so that "go ahead" comes without delay.
         speaker = speaker

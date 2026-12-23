@@ -16,6 +16,8 @@ pub enum Signal {
     /// A dictation is about to begin, so a cue will follow soon.
     GetReady,
     Play(Cue),
+    /// The dictation is over, so nothing follows until the next one.
+    Rest,
 }
 
 /// The part of the published state that decides about cues.
@@ -175,16 +177,22 @@ impl Dictation {
         }
         let text = self.follow_text(&now);
         let recording = self.follow_recording(&now);
+        let has_ended = now.is_at_rest() && !self.last.is_at_rest();
         self.last = now;
         text.into_iter()
             .map(Signal::Play)
             .chain(recording)
+            .chain(has_ended.then_some(Signal::Rest))
             .collect()
     }
 
     /// The connection is gone. If a dictation was under way, it is lost.
-    fn lose(&self) -> Option<Signal> {
-        (!self.last.is_at_rest()).then_some(Signal::Play(Cue::ErrorEngine))
+    fn lose(&self) -> Vec<Signal> {
+        if self.last.is_at_rest() {
+            Vec::new()
+        } else {
+            vec![Signal::Play(Cue::ErrorEngine), Signal::Rest]
+        }
     }
 }
 
@@ -209,7 +217,7 @@ pub fn follow_service(socket: &Path, mut signal: impl FnMut(Signal)) -> Result<(
         }
     }
     dictation
-        .and_then(|dictation| dictation.lose())
+        .map_or_else(Vec::new, |dictation| dictation.lose())
         .into_iter()
         .for_each(signal);
     Ok(())
