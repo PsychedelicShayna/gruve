@@ -236,7 +236,7 @@ impl Machine {
             prompted.is_taken_in = prompted.accepted && !prompted.is_done && !is_begun;
             is_begun |= prompted.is_taken_in;
             prompted.is_answered &= prompted.is_done;
-            prompted.is_failure_heard &= prompted.is_done;
+            prompted.heard_failure.take_if(|_| !prompted.is_done);
             // What was shown before was about something else.
             prompted.has_worked &= prompted.is_done;
         }
@@ -401,14 +401,16 @@ impl Machine {
     }
 
     /// One failure often reaches several prompts and the turn itself. It is heard once, unless
-    /// it reaches a prompt that was accepted since. It says nothing about an earlier turn.
+    /// it is another problem or reaches a prompt that was accepted since. It says nothing about an earlier turn.
     fn fail_in_turn(&mut self, failed: Vec<Prompted>, problem: Problem) {
-        let is_new = failed.iter().any(|prompted| !prompted.is_failure_heard);
+        let is_new = failed.iter().any(|it| it.heard_failure != Some(problem));
         let is_kept = self.fail_prompts(failed, problem);
         if is_new || !self.turn.is_failure_heard {
             self.turn.is_failure_heard = true;
             for prompted in &mut self.turn.prompts {
-                prompted.is_failure_heard |= prompted.accepted && !prompted.was_done_before;
+                if prompted.accepted && !prompted.was_done_before {
+                    prompted.heard_failure = Some(problem);
+                }
             }
             self.complain_not_sent(problem, is_kept);
         }
@@ -416,7 +418,7 @@ impl Machine {
 
     fn needs_a_report(&self, prompted: &Prompted) -> bool {
         let is_pointless = prompted.is_reminder() && self.turn.unreported.is_empty();
-        !prompted.is_answered && !prompted.is_failure_heard && !is_pointless
+        !prompted.is_answered && prompted.heard_failure.is_none() && !is_pointless
     }
 
     /// Whether the person knows where things stand, or will learn it without another reminder.

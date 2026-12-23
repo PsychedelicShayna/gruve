@@ -32,8 +32,8 @@ pub(crate) struct Prompted {
     pub(crate) is_receipt_played: bool,
     /// The person has learned where things stand since.
     pub(crate) is_answered: bool,
-    /// The assistant had it when a failure was heard.
-    pub(crate) is_failure_heard: bool,
+    /// The last failure that was heard while the assistant had it.
+    pub(crate) heard_failure: Option<Problem>,
     pub(crate) is_done: bool,
     /// It was done when the running turn began.
     pub(crate) was_done_before: bool,
@@ -153,7 +153,7 @@ impl Machine {
             is_taken_in: false,
             is_receipt_played: false,
             is_answered: false,
-            is_failure_heard: false,
+            heard_failure: None,
             is_done: false,
             was_done_before: false,
             has_worked: false,
