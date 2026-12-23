@@ -347,7 +347,8 @@ class MainActivity : Activity() {
         fillSetupFields()
 
         // A rotation keeps the live TLS session: rebind its callback to this activity.
-        (lastNonConfigurationInstance as? InputConnection)?.let { retained ->
+        val previous = lastNonConfigurationInstance as? Retained
+        previous?.input?.let { retained ->
             input = retained
             val generation = ++inputGeneration
             retained.report = reporter(generation)
@@ -359,6 +360,11 @@ class MainActivity : Activity() {
         editing = savedInstanceState?.getBoolean(STATE_EDITING) ?: false
         setAux(savedInstanceState?.getBoolean(STATE_AUX) ?: false)
         showScreen(screen)
+        if (screen == Screen.SETUP) previous?.draft?.let { draft ->
+            for ((field, value) in draft) findViewById<EditText>(field).setText(value)
+            showInputFields(previous.expanded)
+            draft.clear()
+        }
         setEditing(editing)
         if (savedInstanceState?.getBoolean(STATE_KEYBOARD) == true && screen == Screen.INPUT)
             keyboardPanel.post { keyboardPanel.showKeyboard() }
@@ -389,7 +395,20 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
-    override fun onRetainNonConfigurationInstance(): Any? = input?.takeIf { isChangingConfigurations }
+    // Retain drafts only in memory across rotation. Never put credentials in the instance-state Bundle.
+    private class Retained(
+        val input: InputConnection?,
+        val draft: MutableMap<Int, String>?,
+        val expanded: Boolean,
+    )
+
+    override fun onRetainNonConfigurationInstance(): Any? {
+        if (!isChangingConfigurations) return null
+        val draft = if (screen == Screen.SETUP)
+            setupFields().associateTo(mutableMapOf()) { it.id to it.text.toString() }
+        else null
+        return Retained(input, draft, findViewById<View>(R.id.setup_input_fields).visibility == View.VISIBLE)
+    }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
