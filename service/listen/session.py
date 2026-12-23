@@ -305,7 +305,10 @@ def start(config: dict[str, Any]) -> int:
 
     daemon_proc: subprocess.Popen[str] | None = None
     try:
-        wait_for_socket(socket_path, route_proc, float(daemon.get("startup_timeout") or 8.0))
+        try:
+            wait_for_socket(socket_path, route_proc, float(daemon.get("startup_timeout") or 8.0))
+        except (RuntimeError, TimeoutError) as exc:
+            raise RuntimeError(f"{route.route_id}: {exc}; {route_log} says why") from None
         binary = str(daemon.get("binary") or installed("gruve-listen", "eva-ears"))
         daemon_cmd = [
             binary,
