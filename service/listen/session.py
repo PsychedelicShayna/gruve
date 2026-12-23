@@ -23,7 +23,7 @@ from typing import Any, Iterator
 from . import routes as route_lib
 from ...core.files import save
 from ...core.paths import listener_options, listener_socket, python_path
-from ...core.process import detach, installed, processor_time
+from ...core.process import detach, installed, processor_time, refuse_in_test
 from ...hear.stuck import Watch
 
 
@@ -308,6 +308,9 @@ def start_now(config: dict[str, Any]) -> int:
     route_lib.ensure_active_route()
     route, preset = route_lib.read_active_route()
     daemon = table(config, "daemon")
+    binary = str(daemon.get("binary") or installed("gruve-listen", "eva-ears"))
+    source = str(daemon.get("source") or "mic")
+    refuse_in_test(binary, route_lib.data_dir(), source=source)
     socket_path = Path(str(daemon.get("socket") or listener_socket()))
     route_log = Path(str(daemon.get("route_log_file") or route_lib.data_dir() / "route.log"))
     daemon_log = Path(str(daemon.get("log_file") or route_lib.data_dir() / "i3eva.log"))
@@ -338,12 +341,11 @@ def start_now(config: dict[str, Any]) -> int:
             wait_for_socket(socket_path, route_proc, float(daemon.get("startup_timeout") or 8.0))
         except (RuntimeError, TimeoutError) as exc:
             raise RuntimeError(f"{route.route_id}: {exc}; {route_log} says why") from None
-        binary = str(daemon.get("binary") or installed("gruve-listen", "eva-ears"))
         daemon_cmd = [
             binary,
             *listener_options(Path(str(daemon["config"])) if daemon.get("config") else None),
             "--source",
-            str(daemon.get("source") or "mic"),
+            source,
             "--output",
             f"unix:{socket_path}",
             "--format",

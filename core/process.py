@@ -1,6 +1,7 @@
 """Start programs and watch them."""
 import contextlib
 import os
+import pwd
 import signal
 import subprocess
 from pathlib import Path
@@ -8,10 +9,27 @@ from pathlib import Path
 RECORDERS = ('arecord', 'pw-record')
 
 
+def refuse_in_test(*paths, source=''):
+    """While GRUVE_TEST is set, refuse the microphone and what this user has installed.
+
+    A test that forgot a stand-in has once recorded for real, and typed what was said.
+    """
+    if not os.environ.get('GRUVE_TEST'):
+        return
+    if source == 'mic':
+        raise RuntimeError('a test may not use the microphone')
+    own = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local'  # Whatever HOME says.
+    for path in paths:
+        if any(Path(one).is_relative_to(own) for one in (path, os.path.realpath(path))):
+            raise RuntimeError(f'a test may not use {path}')
+
+
 def installed(name, old, folder=None):
     """An installed program of ours, or temporarily the name it had before GRUVE."""
     folder = Path(folder or Path.home() / '.local/bin')
-    return folder / (name if (folder / name).exists() or not (folder / old).exists() else old)
+    program = folder / (name if (folder / name).exists() or not (folder / old).exists() else old)
+    refuse_in_test(program)
+    return program
 
 
 def argv(value):

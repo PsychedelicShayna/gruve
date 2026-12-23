@@ -3,14 +3,20 @@
 
 Each test file runs in its own process, several at a time. A file with many tests is split over
 several processes.
+
+They get an empty home and runtime folder, no display and no recorder, and GRUVE_TEST is set. So a
+test that forgets a stand-in finds no installed program, settings, running service, microphone or
+window. A test file that leaves a program running fails, and the program is ended.
 """
 import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import site
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -50,12 +56,27 @@ def split(name, path):
 
 def run(job):
     name, tests = job
-    env = dict(os.environ)
+    with tempfile.TemporaryDirectory(prefix='gruve-') as home:
+        return name, *run_in(home, tests)
+
+
+def run_in(home, tests):
+    private = 'XDG_', 'EVA_', 'BNUUY_', 'GRUVE_', 'PULSE_', 'PIPEWIRE_'
+    screen = 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'SWAYSOCK', 'I3SOCK', 'DBUS_SESSION_BUS_ADDRESS'
+    env = {key: value for key, value in os.environ.items() if not key.startswith(private) and key not in screen}
+    folders = {f'XDG_{name}_HOME': f'{home}/{name.lower()}' for name in ('CONFIG', 'DATA', 'STATE', 'CACHE')}
+    env |= {'HOME': home, 'XDG_RUNTIME_DIR': home, 'PYTHONUSERBASE': site.getuserbase(), 'GRUVE_TEST': '1', **folders}
+    refusing = Path(home, 'refusing')
+    refusing.mkdir()
+    for recorder in 'arecord', 'pw-record', 'parec':
+        (refusing / recorder).write_text('#!/bin/sh\necho "a test may not record" >&2\nexit 1\n')
+        (refusing / recorder).chmod(0o755)
+    env['PATH'] = f"{refusing}{os.pathsep}{env.get('PATH', os.defpath)}"
     env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(HERE), env.get('PYTHONPATH')]))
     began = time.monotonic()
-    result = subprocess.run([sys.executable, '-P', '-m', 'unittest', *tests], cwd=ROOT, env=env,
-                            capture_output=True, text=True)
-    return name, result, time.monotonic() - began
+    result = subprocess.run([sys.executable, HERE / 'contain.py', sys.executable, '-P', '-m', 'unittest', *tests],
+                            cwd=ROOT, env=env, capture_output=True, text=True)
+    return result, time.monotonic() - began
 
 
 def main():
