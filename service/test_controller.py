@@ -856,6 +856,12 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root/'ran').exists())
         self.assertEqual((self.root/'last-transcript.txt').read_text(), 'one\ntwo')
 
+    async def deadline_passed(self):
+        """The time is over and the delivery that was running has been ended."""
+        async with asyncio.timeout(5):
+            while not self.controller.abandoned or self.controller.delivery is not None:
+                await asyncio.sleep(.005)
+
     async def test_deadline_stops_a_preset_that_is_already_running(self):
         self.use_action()
         gate = self.root/'filter-release'
@@ -882,7 +888,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
                     while not (self.root/'filtering').exists():
                         await asyncio.sleep(.01)
                 down = asyncio.create_task(self.call('shutdown', timeout=.1))
-                await asyncio.sleep(.2)
+                await self.deadline_passed()
                 gate.touch()  # The engine is still being torn down.
                 with self.assertRaisesRegex(RuntimeError, 'drain timed out'):
                     await down
@@ -943,7 +949,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
         for timeout in (.1, 60):  # A second request must not extend the first.
             requests.append(asyncio.create_task(self.call('shutdown', timeout=timeout)))
             await asyncio.sleep(.02)
-        await asyncio.sleep(.1)
+        await self.deadline_passed()
         (self.root/'destination-release').touch()
         await asyncio.wait(requests, timeout=3)
         await asyncio.wait_for(self.serving, 3)
