@@ -97,15 +97,27 @@ impl Module for Board {
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
         for thing in &surface.things {
             for (field, id) in [("from", thing.text("from")), ("to", thing.text("to"))] {
-                if surface.thing(id).is_some_and(|t| t.kind == "link") {
+                if surface.thing(id).is_some_and(is_link) {
                     return Err(format!("`{field}` of link `{}` cannot be another link", thing.id));
                 }
+            }
+            let place = thing.props.get("at").and_then(Place::parse);
+            let beside = place.iter().flat_map(Place::neighbours).find(|id| surface.thing(id).is_some_and(is_link));
+            if let Some(id) = beside {
+                return Err(format!("`at` of `{}` cannot name link `{id}`; name one of the things it joins", thing.id));
             }
             if let Some(id) = thing.list("of").find(|id| surface.thing(id).is_some_and(|t| !is_box(t))) {
                 return Err(format!("group `{}` cannot hold `{id}`; groups hold cards, notes and headings", thing.id));
             }
         }
+        // A replaced thing keeps its place, which means nothing to a link or a group.
+        surface.things.iter_mut().filter(|t| !is_box(t)).for_each(|t| t.pos = None);
         settle_asked(surface);
+        settle_new(surface);
+        // Now the places that were asked for beside something new.
+        settle_asked(surface);
+        // What is left waits for something that never gets a place, such as itself. It is placed like anything new.
+        surface.things.iter_mut().for_each(|t| drop(t.props.shift_remove("at")));
         settle_new(surface);
         Ok(())
     }
@@ -126,12 +138,17 @@ impl Module for Board {
                 .any(|other| [other.text("to"), other.text("from")] == ends);
             let others = areas.iter().filter(|(t, _)| is_box(t) && !ends.contains(&t.id.as_str()));
             let others: Vec<Rect> = others.map(|(_, r)| *r).collect();
-            Some(link(t, route(area_of(ends[0])?, area_of(ends[1])?, flow, &others, twin)))
+            let (from, to) = (area_of(ends[0])?, area_of(ends[1])?);
+            Some(link(t, from, to, route(from, to, flow, &others, twin)))
         }));
         nodes.extend(areas.iter().filter(|(t, _)| is_box(t)).map(|(t, r)| boxed(t, *r)));
         let bounds = Rect::around(areas.iter().map(|(_, r)| *r)).unwrap_or_default();
         Scene { bounds, dots: true, nodes }
     }
+}
+
+fn is_link(thing: &Thing) -> bool {
+    thing.kind == "link"
 }
 
 /// Whether a thing takes up room of its own.
@@ -203,6 +220,11 @@ fn taken(surface: &Surface, except: &str) -> Vec<Rect> {
     others.filter_map(|t| area(surface, t)).collect()
 }
 
+/// The areas of all placed cards, notes and headings except one.
+fn boxes(surface: &Surface, except: &str) -> Vec<Rect> {
+    surface.things.iter().filter(|t| is_box(t) && t.id != except).filter_map(|t| area(surface, t)).collect()
+}
+
 /// Moves a box in steps along `step` until it is clear of everything else.
 fn slide(mut rect: Rect, step: [f32; 2], taken: &[Rect]) -> Rect {
     // A step always leaves the box it hit, so this ends after at most one step for every box.
@@ -228,8 +250,8 @@ fn beside(anchor: Rect, size: [f32; 2], [dx, dy]: [f32; 2], gap: f32) -> Rect {
 fn edge(surface: &Surface, id: &str, new: &str, direction: [f32; 2]) -> Option<Rect> {
     let own = area(surface, surface.thing(id)?)?;
     let holds = |t: &&Thing, id: &str| t.list("of").any(|member| member == id);
-    let group = surface.things.iter().find(|t| holds(t, id) && !holds(t, new));
-    let whole = group.and_then(|g| area(surface, g)).unwrap_or(own);
+    let groups = surface.things.iter().filter(|t| holds(t, id) && !holds(t, new));
+    let whole = Rect::around(groups.filter_map(|g| area(surface, g)).chain([own]))?;
     Some(if direction[0] == 0.0 {
         Rect::new(own.x, whole.y, own.w, whole.h)
     } else {
@@ -237,14 +259,19 @@ fn edge(surface: &Surface, id: &str, new: &str, direction: [f32; 2]) -> Option<R
     })
 }
 
-/// Gives things the place that was asked for in `at`.
+/// Gives things the place that was asked for in `at`, as far as it is known yet.
 fn settle_asked(surface: &mut Surface) {
     // A place may refer to a thing that is itself waiting for its place, so repeat while that helps.
     loop {
         let ready = surface.things.iter().position(|t| {
             let place = t.props.get("at").and_then(Place::parse);
-            let placed =
-                |id: &str| surface.thing(id).is_some_and(|n| area(surface, n).is_some() && !n.props.contains_key("at"));
+            let settled = |t: &Thing| area(surface, t).is_some() && !t.props.contains_key("at");
+            // A group has its place once all its members have theirs.
+            let placed = |id: &str| {
+                surface
+                    .thing(id)
+                    .is_some_and(|t| settled(t) && t.list("of").filter_map(|m| surface.thing(m)).all(settled))
+            };
             place.is_some_and(|p| p.neighbours().into_iter().all(|id| id != t.id && placed(id)))
         });
         let Some(i) = ready else { break };
@@ -261,25 +288,71 @@ fn settle_asked(surface: &mut Surface) {
             }
             Some(Place::Between(a, b)) => {
                 let ([ax, ay], [bx, by]) = (around(&a).center(), around(&b).center());
-                [(ax + bx) / 2.0, (ay + by) / 2.0]
+                let middle = Rect::centered([(ax + bx) / 2.0, (ay + by) / 2.0], size);
+                let boxes = boxes(surface, &thing.id);
+                if boxes.iter().any(|b| b.overlaps(&middle)) {
+                    // Not enough room, so it goes to the nearer free side of the line between them.
+                    let across = if (bx - ax).abs() >= (by - ay).abs() { [0.0, 1.0] } else { [1.0, 0.0] };
+                    let [one, other] = [across, across.map(|d| -d)].map(|step| slide(middle, step, &boxes).center());
+                    let far = |c: [f32; 2]| (c[0] - middle.center()[0]).abs() + (c[1] - middle.center()[1]).abs();
+                    if far(one) <= far(other) { one } else { other }
+                } else {
+                    middle.center()
+                }
             }
             None => continue,
         };
         surface.things[i].pos = Some(center);
     }
-    // What is left waits for something that never gets a place, such as itself. It is placed like anything new.
-    surface.things.iter_mut().for_each(|t| drop(t.props.shift_remove("at")));
 }
 
-/// Finds room for everything that has no place yet.
+/// The group a thing belongs to and the area of the members that have a place.
+fn membership<'a>(surface: &'a Surface, id: &str) -> Option<(&'a Thing, Rect)> {
+    let group = surface.things.iter().find(|t| t.list("of").any(|member| member == id))?;
+    Some((group, Rect::around(group.list("of").filter_map(|id| area(surface, surface.thing(id)?)))?))
+}
+
+/// How much of the boxes that are not members the group of `id` would cover with `id` at `rect`. An area, because a
+/// close neighbour can touch the border without being taken in.
+fn taken_in(surface: &Surface, id: &str, rect: Rect) -> f32 {
+    let Some((group, members)) = membership(surface, id) else { return 0.0 };
+    let r = members.union(&rect).grow(GROUP_PAD);
+    let r = Rect::new(r.x, r.y - GROUP_TITLE, r.w, r.h + GROUP_TITLE);
+    let others = surface.things.iter().filter(|t| is_box(t) && group.list("of").all(|member| member != t.id));
+    let shared = |o: Rect| {
+        let (w, h) = (r.right().min(o.right()) - r.x.max(o.x), r.bottom().min(o.bottom()) - r.y.max(o.y));
+        w.max(0.0) * h.max(0.0)
+    };
+    others.filter_map(|t| area(surface, t)).map(shared).sum()
+}
+
+/// Room for a new member at the side of its group where the group stays compact and grows over nothing else.
+fn join(surface: &Surface, id: &str) -> Option<Rect> {
+    let (_, members) = membership(surface, id)?;
+    let size = measure(surface.thing(id)?).2;
+    let cost = |rect: &Rect| {
+        let grown = members.union(rect);
+        (taken_in(surface, id, *rect), (grown.w / SCREEN[0]).max(grown.h / SCREEN[1]))
+    };
+    let sides = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]].map(|side| beside(members, size, side, GAP * 0.6));
+    let best = sides.into_iter().min_by(|a, b| {
+        let (a, b) = (cost(a), cost(b));
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+    })?;
+    // Without a free side, not covering a neighbour matters more than staying close.
+    Some(slide(best, [0.0, 1.0], &boxes(surface, id)))
+}
+
+/// Finds room for everything that has no place yet and does not wait for one it asked for.
 fn settle_new(surface: &mut Surface) {
+    let is_waiting = |t: &&Thing| is_box(t) && t.pos.is_none() && !t.props.contains_key("at");
     let links: Vec<(String, String)> = surface
         .things
         .iter()
         .filter(|t| t.kind == "link")
         .map(|t| (t.text("from").to_owned(), t.text("to").to_owned()))
         .collect();
-    let waiting = surface.things.iter().filter(|t| is_box(t) && t.pos.is_none()).map(|t| t.id.clone());
+    let waiting = surface.things.iter().filter(is_waiting).map(|t| t.id.clone());
     let (remarks, mut waiting): (Vec<_>, Vec<_>) = waiting.partition(|id| is_remark(surface, id, &links));
     settle_linked(surface, &mut waiting, &links);
     settle_block(surface, waiting, &links);
@@ -313,7 +386,13 @@ fn settle_linked(surface: &mut Surface, waiting: &mut Vec<String>, links: &[(Str
                 Some((i, edge(surface, other, id, beside)?, beside, remark))
             })
         });
-        let Some((i, anchor, direction, remark)) = next else { break };
+        let Some((i, anchor, direction, remark)) = next else {
+            // Next to the other members of its group, if those already have a place.
+            let joining = waiting.iter().enumerate().find_map(|(i, id)| Some((i, join(surface, id)?)));
+            let Some((i, rect)) = joining else { break };
+            place(surface, &waiting.remove(i), rect.center());
+            continue;
+        };
         let id = waiting.remove(i);
         let size = measure(surface.thing(&id).expect("waiting things exist")).2;
         let along = if direction[0] == 0.0 { Flow::Down } else { Flow::Right };
@@ -324,6 +403,11 @@ fn settle_linked(surface: &mut Surface, waiting: &mut Vec<String>, links: &[(Str
             Flow::Down => (between_ranks(along, label), [1.0, 0.0]),
         };
         let rect = slide(beside(anchor, size, direction, gap), step, &taken(surface, &id));
+        // Beside its link, unless its group would then take in more neighbours than it has to.
+        let rect = match join(surface, &id) {
+            Some(joined) if taken_in(surface, &id, joined) < taken_in(surface, &id, rect) => joined,
+            _ => rect,
+        };
         place(surface, &id, rect.center());
     }
 }
@@ -414,7 +498,11 @@ fn compose(
         frames.push(block[0].1);
         blocks.push(block);
     }
-    let block_of = |id: &str| blocks.iter().position(|b| b.iter().any(|(member, _)| member == id));
+    // A link to a group is a link to its block.
+    let block_of = |id: &str| {
+        let holds = |member: &str| surface.thing(id).is_some_and(|t| t.list("of").any(|m| m == member));
+        blocks.iter().position(|b| b.iter().any(|(member, _)| member == id || holds(member)))
+    };
     let edges: Vec<(usize, usize)> =
         links.iter().filter_map(|(a, b)| Some((block_of(a)?, block_of(b)?))).filter(|(a, b)| a != b).collect();
     let sizes: Vec<[f32; 2]> = frames.iter().map(|r| [r.w, r.h]).collect();
@@ -509,6 +597,19 @@ fn color<'a>(thing: &'a Thing, default: &'a str) -> &'a str {
     }
 }
 
+/// The colour of text on a sheet of this colour.
+fn text_on(sheet: &str) -> &'static str {
+    // `ink` is dark in one theme and light in the other, and the canvas is always its opposite.
+    if sheet == "ink" {
+        return "canvas";
+    }
+    let part = |at: usize| sheet.get(at..at + 2).and_then(|h| u32::from_str_radix(h, 16).ok());
+    match (sheet.starts_with('#'), part(1), part(3), part(5)) {
+        (true, Some(r), Some(g), Some(b)) if 3 * r + 6 * g + b < 1200 => "#ffffff",
+        _ => "on-color",
+    }
+}
+
 fn heading_color(thing: &Thing) -> String {
     match thing.text("color") {
         "" | "ink" => "ink".to_owned(),
@@ -560,7 +661,7 @@ fn boxed(thing: &Thing, area: Rect) -> Node {
             let hue = color(thing, "amber");
             let sheet = Shape::Rect { rect: r, r: 5.0, fill: Some(hue.into()), stroke: None, width: 0.0, lift: true };
             let height = body.len() as f32 * NOTE.size * LEADING;
-            vec![sheet, Shape::text([r.x + 18.0, -height / 2.0], body, NOTE, LEADING, "on-color")]
+            vec![sheet, Shape::text([r.x + 18.0, -height / 2.0], body, NOTE, LEADING, text_on(hue))]
         }
     };
     node(thing, area, Enter::Pop, shapes)
@@ -646,7 +747,7 @@ fn on_curve([a, b, c, d]: &[[f32; 2]; 4], t: f32) -> [f32; 2] {
     [at(0), at(1)]
 }
 
-fn link(thing: &Thing, curve: [[f32; 2]; 4]) -> Node {
+fn link(thing: &Thing, from: Rect, to: Rect, curve: [[f32; 2]; 4]) -> Node {
     let middle = on_curve(&curve, 0.5);
     let local = |p: [f32; 2]| [p[0] - middle[0], p[1] - middle[1]];
     let hue = match thing.text("color") {
@@ -665,8 +766,16 @@ fn link(thing: &Thing, curve: [[f32; 2]; 4]) -> Node {
     if !thing.text("label").is_empty() {
         let label = label(thing);
         size[0] = text::width(&label, LABEL) + 12.0;
+        let high = LABEL.size * LEADING;
+        let covered = Rect::centered(middle, [size[0], high]);
+        // Cards are painted over links. Where they stand too close for the label, it goes above them.
+        let top = if curve[0][1] == curve[1][1] && (covered.overlaps(&from) || covered.overlaps(&to)) {
+            from.y.min(to.y) - high - 6.0 - middle[1]
+        } else {
+            -high / 2.0
+        };
         shapes.push(Shape::Text {
-            at: [0.0, -LABEL.size * LEADING / 2.0],
+            at: [0.0, top],
             lines: vec![label],
             size: LABEL.size,
             leading: LEADING,
@@ -721,6 +830,26 @@ mod tests {
         let stage = board(vec![card("a"), card("b"), card("c"), link("a", "b"), link("b", "c")]);
         assert!(rect(&stage, "a").right() < rect(&stage, "b").x && rect(&stage, "b").right() < rect(&stage, "c").x);
         assert_apart(&stage);
+    }
+
+    #[test]
+    fn a_label_fits_between_the_cards() {
+        let mut ab = link("a", "b");
+        ab["label"] = json!("requires approval");
+        let stage = board(vec![card("a"), card("b"), ab]);
+        let room = rect(&stage, "b").x - rect(&stage, "a").right();
+        assert!(room > text::width("requires approval", LABEL));
+    }
+
+    #[test]
+    fn a_label_between_cards_that_stand_close_goes_above_them() {
+        let mut ab = link("a", "b");
+        ab["label"] = json!("requires approval");
+        let stage = board(vec![card("a"), card("b")]).apply(&[ab]).unwrap().stage;
+        let scene = Board.paint(stage.current().unwrap());
+        let node = scene.nodes.iter().find(|n| n.key == "a-b").unwrap();
+        let Some(Shape::Text { at, .. }) = node.shapes.last() else { panic!("no label") };
+        assert!(node.at[1] + at[1] + LABEL.size * LEADING < rect(&stage, "a").y);
     }
 
     #[test]
@@ -828,6 +957,64 @@ mod tests {
     }
 
     #[test]
+    fn a_place_beside_something_new_is_kept() {
+        let stage = board(vec![card("a"), card("b"), json!({"kind": "note", "id": "c", "text": "c", "at": "below b"})]);
+        let (b, c) = (rect(&stage, "b"), rect(&stage, "c"));
+        assert!(c.y > b.bottom() && c.center()[0] == b.center()[0]);
+        assert_apart(&stage);
+    }
+
+    #[test]
+    fn a_place_beside_a_member_of_a_group_is_on_the_side_that_was_asked_for() {
+        let stage = board(vec![card("a"), json!({"kind": "group", "id": "g", "title": "Group", "of": ["a"]})]);
+        let put = |at: &str| {
+            let note = json!({"kind": "note", "id": "n", "text": "n", "at": at});
+            rect(&stage.apply(&[note]).unwrap().stage, "n")
+        };
+        let (a, g) = (rect(&stage, "a").center(), rect(&stage, "g"));
+        let (below, right) = (put("below a"), put("right of a"));
+        assert!(below.y > g.bottom() && below.center()[0] == a[0]);
+        assert!(right.x > g.right() && right.center()[1] == a[1]);
+        assert!(put("above a").bottom() < g.y && put("left of a").right() < g.x);
+    }
+
+    #[test]
+    fn a_place_beside_a_link_is_refused() {
+        let stage = board(vec![card("a"), card("b"), link("a", "b")]);
+        let error = stage.apply(&[json!({"op": "set", "id": "a", "at": "below #3"})]).unwrap_err();
+        assert!(error.contains("cannot name link `a-b`"), "{error}");
+    }
+
+    #[test]
+    fn a_place_beside_a_group_waits_for_all_its_members() {
+        let stage = board(vec![
+            json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]}),
+            json!({"kind": "note", "id": "c", "text": "c", "at": "right of g"}),
+            json!({"kind": "note", "id": "b", "text": "b", "at": [284, 0]}),
+            json!({"kind": "group", "id": "g", "of": ["a", "b"]}),
+        ]);
+        assert!(rect(&stage, "c").x > rect(&stage, "g").right());
+    }
+
+    #[test]
+    fn a_place_between_two_things_covers_neither() {
+        let note = |id: &str| json!({"kind": "note", "id": id, "text": id});
+        let mut c = note("c");
+        c["at"] = json!("between a and b");
+        let stage = board(vec![note("a"), note("b"), c]);
+        assert_apart(&stage);
+        let (a, b, c) = (rect(&stage, "a").center(), rect(&stage, "b").center(), rect(&stage, "c").center());
+        assert_eq!(c[0], (a[0] + b[0]) / 2.0);
+    }
+
+    #[test]
+    fn a_card_that_becomes_a_link_takes_no_room() {
+        let stage = board(vec![card("a"), card("b"), card("c")]);
+        let stage = stage.apply(&[json!({"kind": "link", "id": "c", "from": "a", "to": "b"})]).unwrap().stage;
+        assert_eq!(stage.current().unwrap().thing("c").unwrap().pos, None);
+    }
+
+    #[test]
     fn a_place_beside_something_does_not_cover_a_neighbour() {
         let stage = board(vec![card("a"), json!({"kind": "note", "id": "b", "text": "b", "at": "right of a"})]);
         let stage = stage.apply(&[json!({"kind": "note", "id": "c", "text": "c", "at": "right of a"})]).unwrap().stage;
@@ -893,6 +1080,37 @@ mod tests {
     }
 
     #[test]
+    fn a_new_member_joins_its_group_without_taking_in_others() {
+        let stage = board(vec![card("a")]).apply(&[card("b")]).unwrap().stage;
+        let group = json!({"kind": "group", "id": "g", "of": ["a", "c"]});
+        let after = stage.apply(&[card("c"), group]).unwrap().stage;
+        assert_eq!(rect(&after, "b"), rect(&stage, "b"));
+        assert!(!rect(&after, "g").overlaps(&rect(&after, "b")));
+        assert_apart(&after);
+    }
+
+    #[test]
+    fn a_linked_member_joins_its_group_without_taking_in_others() {
+        let stage = board(vec![card("a"), card("b")]);
+        let group = json!({"kind": "group", "id": "g", "of": ["a", "c"]});
+        let after = stage.apply(&[card("c"), group, link("a", "c")]).unwrap().stage;
+        // The two stand so close that the border of the group touches b, but b stays outside.
+        assert!(!rect(&after, "g").contains(rect(&after, "b").center()));
+        assert_apart(&after);
+    }
+
+    #[test]
+    fn linked_groups_follow_the_flow() {
+        let stage = stage(json!([
+            {"op": "open", "surface": "s", "module": "board", "flow": "down"},
+            card("a"), card("b"),
+            {"kind": "group", "id": "g", "of": ["a"]}, {"kind": "group", "id": "h", "of": ["b"]},
+            link("g", "h"),
+        ]));
+        assert!(rect(&stage, "h").y > rect(&stage, "g").bottom());
+    }
+
+    #[test]
     fn tidying_arranges_everything_again() {
         let stage = board(vec![card("a"), card("b"), link("a", "b")]);
         let messy = stage.apply(&[json!({"op": "set", "id": "a", "at": [900, 900]})]).unwrap().stage;
@@ -923,6 +1141,11 @@ mod tests {
         numbers.sort();
         assert_eq!(numbers, [1, 2, 3, 4]);
         assert!(scene.nodes.iter().all(|n| scene.bounds.grow(1.0).contains(n.at)));
+    }
+
+    #[test]
+    fn text_is_readable_on_every_sheet() {
+        assert_eq!(["amber", "ink", "#102040", "#ffee88"].map(text_on), ["on-color", "canvas", "#ffffff", "on-color"]);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The one live canvas: applies edits, remembers history, saves, and tells every open viewport.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -18,6 +19,8 @@ pub struct Hub {
     state: Mutex<State>,
     viewports: broadcast::Sender<Arc<str>>,
     file: Option<PathBuf>,
+    /// Held for as long as the canvas is open.
+    _lock: Option<File>,
 }
 
 #[derive(Default)]
@@ -25,8 +28,8 @@ struct State {
     stage: Stage,
     past: Vec<Stage>,
     future: Vec<Stage>,
-    /// A drag is under way: its steps so far are one change.
-    dragging: bool,
+    /// The surface and thing of a drag under way: its steps so far are one change.
+    dragging: Option<(String, String)>,
     /// Edits the assistant is still writing, and the stage with those that already work. Never saved.
     draft: Option<(Vec<Value>, Stage)>,
     /// The stage as the assistant knows it, or `None` if it knows nothing yet.
@@ -54,7 +57,7 @@ impl State {
         json!({
             "type": "stage",
             // The pointer is in charge during a drag, so the painter follows it instead of gliding after it.
-            "live": self.dragging,
+            "live": self.dragging.is_some(),
             "shown": shown.collect::<Vec<_>>(),
             "surfaces": all.collect::<Vec<_>>(),
         })
@@ -78,6 +81,7 @@ fn mood_message(mood: &str) -> Arc<str> {
 impl Hub {
     /// Opens the canvas saved in `file`, or an empty one. Without a file nothing is saved.
     pub fn open(file: Option<PathBuf>) -> anyhow::Result<Self> {
+        let lock = file.as_deref().map(lock).transpose()?;
         let stage = match &file {
             Some(path) if path.exists() => {
                 let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -87,11 +91,8 @@ impl Hub {
             }
             _ => Stage::default(),
         };
-        Ok(Self {
-            state: Mutex::new(State { stage, mood: "away", ..State::default() }),
-            viewports: broadcast::channel(64).0,
-            file,
-        })
+        let state = Mutex::new(State { stage, mood: "away", ..State::default() });
+        Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -165,11 +166,20 @@ impl Hub {
     /// Applies a batch and reports, in words, what the assistant needs to know about it.
     fn apply(&self, state: &mut State, edits: &[Value]) -> Result<String, String> {
         let applied = state.stage.apply(edits)?;
-        state.dragging = false;
+        state.dragging = None;
         state.advance(applied.stage);
-        self.publish(state);
+        let saved = self.publish(state);
         let added: Vec<_> = applied.added.iter().map(|(_, n, id)| format!("#{n} {id}")).collect();
-        Ok(if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) })
+        let done = if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) };
+        Ok(saved.map_or_else(|problem| format!("{done} {problem}"), |()| done.clone()))
+    }
+
+    /// Puts surfaces in view. Looking around is not a change, so it leaves undo and redo alone.
+    pub fn show(&self, surfaces: &[String]) -> Result<(), String> {
+        let mut state = self.state();
+        state.stage = state.stage.apply(&[json!({"op": "show", "surfaces": surfaces})])?.stage;
+        let _ = self.publish(&state);
+        Ok(())
     }
 
     /// Applies what a person did with a pointer. While `live`, later steps replace earlier ones in the same undo step.
@@ -177,21 +187,35 @@ impl Hub {
         let mut state = self.state();
         let target = state.stage.surface(surface).ok_or("that surface is gone")?;
         let mut edits = target.module().gesture(target, id, gesture);
+        if edits.is_empty() {
+            return Ok(());
+        }
         for edit in &mut edits {
             edit["surface"] = json!(surface);
         }
         let next = state.stage.apply(&edits)?.stage;
-        if state.dragging {
+        let target = Some((surface.to_owned(), id.to_owned()));
+        if state.dragging == target {
             state.stage = next;
         } else {
             state.advance(next);
         }
-        state.dragging = live;
+        state.dragging = target.filter(|_| live);
         if let Some((edits, _)) = state.draft.take() {
             state.redraft(edits);
         }
-        self.publish(&state);
+        // The viewports are told about a problem with saving, so the gesture itself has worked.
+        let _ = self.publish(&state);
         Ok(())
+    }
+
+    /// Ends a drag whose viewport went away before the pointer was released.
+    pub fn let_go(&self, surface: &str, id: &str) {
+        let mut state = self.state();
+        if state.dragging.as_ref().is_some_and(|(s, i)| s == surface && i == id) {
+            state.dragging = None;
+            let _ = self.publish(&state);
+        }
     }
 
     /// Steps back, or forward again. Returns whether there was anywhere to go.
@@ -199,25 +223,43 @@ impl Hub {
         let mut state = self.state();
         let state = &mut *state;
         let (from, to) = if back { (&mut state.past, &mut state.future) } else { (&mut state.future, &mut state.past) };
-        let Some(stage) = from.pop() else { return false };
+        let Some(mut stage) = from.pop() else { return false };
+        stage.keep_numbers(&state.stage);
         to.push(std::mem::replace(&mut state.stage, stage));
-        state.dragging = false;
-        self.publish(state);
+        state.dragging = None;
+        let _ = self.publish(state);
         true
     }
 
-    fn publish(&self, state: &State) {
+    /// Tells the viewports and saves. The change stands even if it cannot be saved, but then everyone hears about it.
+    fn publish(&self, state: &State) -> Result<(), String> {
         // Nobody watching is fine.
         let _ = self.viewports.send(state.message());
-        if state.dragging {
-            return;
+        if state.dragging.is_some() {
+            return Ok(());
         }
-        if let Some(path) = &self.file
-            && let Err(error) = save(path, &state.stage)
-        {
-            eprintln!("The canvas could not be saved: {error:#}");
-        }
+        let Some(path) = &self.file else { return Ok(()) };
+        save(path, &state.stage).map_err(|error| {
+            let problem = format!("The canvas could not be saved: {error:#}");
+            eprintln!("{problem}");
+            let _ = self.viewports.send(json!({"type": "problem", "text": problem}).to_string().into());
+            problem
+        })
     }
+}
+
+/// Keeps a second canvas away from the same file, because each would overwrite what the other saved.
+fn lock(path: &Path) -> anyhow::Result<File> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    // A file of its own, because saving replaces the canvas file.
+    let beside = path.with_extension("json.lock");
+    let file = File::create(&beside).with_context(|| format!("cannot write {}", beside.display()))?;
+    file.try_lock().map_err(|_| {
+        anyhow!("{} is open in another canvas; use --file for a different one, or --no-file", path.display())
+    })?;
+    Ok(file)
 }
 
 /// Writes beside the file and renames, so that a crash leaves the old or the new canvas and never half of one.
@@ -264,11 +306,45 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_that_never_ended_stays_apart_from_the_next_one() {
+        let hub = hub();
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        hub.gesture("s", "a", Gesture::Move([500.0, 0.0]), true).unwrap();
+        hub.gesture("s", "b", Gesture::Move([900.0, 0.0]), true).unwrap();
+        hub.let_go("s", "a");
+        assert!(hub.watch().0[0].contains("\"live\":true"), "the drag of b goes on");
+        hub.let_go("s", "b");
+        assert!(hub.watch().0[0].contains("\"live\":false"));
+        hub.step(true);
+        assert_eq!(position(&hub), [500.0, 0.0]);
+    }
+
+    #[test]
     fn undo_stops_at_the_beginning() {
         let hub = hub();
         assert!(hub.step(true));
         assert!(!hub.step(true));
         assert!(hub.stage().surfaces.is_empty());
+    }
+
+    #[test]
+    fn looking_at_another_surface_keeps_what_can_be_redone() {
+        let hub = hub();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        hub.step(true);
+        hub.show(&["s".into()]).unwrap();
+        assert_eq!(hub.stage().shown, ["s"]);
+        assert!(hub.step(false));
+        assert!(hub.stage().surface("t").unwrap().thing("b").is_some());
+    }
+
+    #[test]
+    fn undo_does_not_free_a_number_for_something_else() {
+        let hub = hub();
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        hub.step(true);
+        assert_eq!(hub.edit(&[json!({"kind": "note", "id": "c", "text": "c"})]).unwrap(), "Done. New: #3 c.");
     }
 
     #[test]
@@ -298,11 +374,28 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_cannot_be_saved_says_so() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-unsaved-{}", std::process::id()));
+        let hub = Hub::open(Some(folder.join("canvas.json"))).unwrap();
+        // A folder in the place of the file makes saving fail, whoever runs the test.
+        std::fs::create_dir_all(folder.join("canvas.json")).unwrap();
+        let mut later = hub.watch().1;
+        let report = hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        assert!(report.starts_with("Done. The canvas could not be saved"), "{report}");
+        assert!(later.try_recv().unwrap().contains("\"type\":\"stage\""));
+        assert!(later.try_recv().unwrap().contains("\"type\":\"problem\""));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn a_saved_canvas_comes_back_and_a_damaged_one_is_left_alone() {
         let path = std::env::temp_dir().join(format!("gruve-canvas-test-{}", std::process::id())).join("canvas.json");
         let hub = Hub::open(Some(path.clone())).unwrap();
         hub.edit(&[json!({"op": "open", "surface": "s", "module": "board", "title": "Kept"})]).unwrap();
-        assert_eq!(Hub::open(Some(path.clone())).unwrap().stage(), hub.stage());
+        assert!(Hub::open(Some(path.clone())).is_err(), "only one canvas at a time");
+        let stage = hub.stage();
+        drop(hub);
+        assert_eq!(Hub::open(Some(path.clone())).unwrap().stage(), stage);
         std::fs::write(&path, "{").unwrap();
         assert!(Hub::open(Some(path.clone())).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");

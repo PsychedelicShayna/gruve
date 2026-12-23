@@ -134,10 +134,12 @@ export class View {
   }
 
   place(frame, floor) {
+    // This runs after every message. During a drag the camera has to stay, or the thing slides away under the pointer.
+    const same = this.aim && this.floor === floor && frame.every((v, i) => v === this.frameAim[i]);
     this.floor = floor;
     this.frameAim = frame;
     this.frame ??= frame;
-    if (!this.free) this.fit();
+    if (!this.free && !same) this.fit();
   }
 
   /** Brings everything into view. */
@@ -146,7 +148,7 @@ export class View {
     if (!this.frameAim) return;
     const [, , w, h] = this.frameAim, [x, y, bw, bh] = this.bounds;
     const [top, side, bottom] = [84, 44, this.floor];
-    const zoom = clamp(Math.min((w - 2 * side) / Math.max(bw, 1), (h - top - bottom) / Math.max(bh, 1)), 0.05, 1.3);
+    const zoom = clamp(Math.min((w - 2 * side) / Math.max(bw, 1), (h - top - bottom) / Math.max(bh, 1)), 0.001, 1.3);
     this.aim = { x: x + bw / 2, y: y + bh / 2 + (bottom - top) / 2 / zoom, zoom };
     this.camera ??= { ...this.aim };
   }
@@ -161,7 +163,7 @@ export class View {
   zoom(factor, sx, sy) {
     this.free = true;
     const [x, y] = this.toSurface(sx, sy, this.aim);
-    const zoom = clamp(this.aim.zoom * factor, 0.05, 6);
+    const zoom = clamp(this.aim.zoom * factor, Math.min(0.05, this.aim.zoom), 6);
     const [fx, fy, fw, fh] = this.frame;
     this.aim = { zoom, x: x - (sx - fx - fw / 2) / zoom, y: y - (sy - fy - fh / 2) / zoom };
   }
@@ -179,10 +181,13 @@ export class View {
   hit(sx, sy) {
     const [x, y] = this.toSurface(sx, sy);
     let found = null;
-    for (const { node, leaving } of this.actors.values()) {
-      const [ax, ay, w, h] = node.area;
-      const [dx, dy] = [x - node.at[0] - ax, y - node.at[1] - ay];
-      if (!leaving && node.thing && dx >= 0 && dy >= 0 && dx <= w && dy <= h) found = node;
+    const now = performance.now();
+    for (const actor of this.actors.values()) {
+      const { node, leaving } = actor, [ax, ay, w, h] = node.area;
+      // Where it is painted, which is not yet where it belongs while it glides.
+      const at = actor.done(now) ? node.at : actor.pose(now).at;
+      const [dx, dy] = [x - at[0] - ax, y - at[1] - ay];
+      if (!leaving && node.thing && dx >= 0 && dy >= 0 && dx <= w && dy <= h) found = { ...node, at };
     }
     return found;
   }
@@ -347,7 +352,7 @@ function drawRing(ctx, node, zoom) {
 /** The number a person says to mean this thing. It keeps its size on the screen at any zoom. */
 function drawNumber(ctx, node, alpha, zoom) {
   // A link has no corner to sit on, so its number is smaller and rests just above the middle.
-  const link = node.shapes[0].shape === 'curve', [ax, ay] = node.area;
+  const link = node.shapes[0]?.shape === 'curve', [ax, ay] = node.area;
   ctx.save();
   ctx.translate(node.at[0] + (link ? 0 : ax + 4), node.at[1] + (link ? ay - 5 / zoom : ay + 2));
   ctx.scale(1 / zoom, 1 / zoom);

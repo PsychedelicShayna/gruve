@@ -124,16 +124,19 @@ impl Surface {
     fn remove(&mut self, id: &str) {
         let mut gone = vec![id.to_owned()];
         while let Some(id) = gone.pop() {
+            // References from the same batch may still use the number.
+            let number = self.thing(&id).map(|t| format!("#{}", t.n)).unwrap_or_default();
+            let named = |name: &str| name == id || name == number;
             self.things.retain(|t| t.id != id);
             let kinds = self.module().kinds();
             for thing in &mut self.things {
                 let Some(kind) = kinds.iter().find(|k| k.name == thing.kind) else { continue };
                 for field in kind.fields.iter().filter(|f| matches!(f.kind, Type::Refs)) {
                     if let Some(Value::Array(items)) = thing.props.get_mut(field.name) {
-                        items.retain(|item| item.as_str() != Some(&id));
+                        items.retain(|item| !item.as_str().is_some_and(named));
                     }
                 }
-                if thing.anchors(kind).contains(&id.as_str()) && !gone.contains(&thing.id) {
+                if thing.anchors(kind).into_iter().any(named) && !gone.contains(&thing.id) {
                     gone.push(thing.id.clone());
                 }
             }
@@ -190,12 +193,13 @@ pub struct Applied {
 impl Stage {
     /// Reads a saved stage, and refuses one that this version could not paint.
     pub fn load(text: &str) -> Result<Self, String> {
-        let stage: Stage = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        for surface in &stage.surfaces {
-            modules::find(&surface.module).ok_or_else(|| format!("unknown module `{}`", surface.module))?;
-            for thing in &surface.things {
-                surface.kind(&thing.kind)?;
-            }
+        let mut stage: Stage = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        for surface in &mut stage.surfaces {
+            let module =
+                modules::find(&surface.module).ok_or_else(|| format!("unknown module `{}`", surface.module))?;
+            // The checks every batch of edits goes through. They change nothing in a stage that passed them before.
+            surface.link_up()?;
+            module.settle(surface)?;
         }
         match stage.shown.iter().find(|id| stage.surface(id).is_none()) {
             Some(id) => Err(format!("shows `{id}`, which does not exist")),
@@ -230,6 +234,13 @@ impl Stage {
         self.shown.first().and_then(|id| self.surface(id))
     }
 
+    /// Never gives out a number again that `other`, an earlier or later state of this stage, has already used.
+    pub fn keep_numbers(&mut self, other: &Stage) {
+        for surface in &mut self.surfaces {
+            surface.next_n = surface.next_n.max(other.surface(&surface.id).map_or(0, |s| s.next_n));
+        }
+    }
+
     /// Applies all edits, or explains which one is wrong and changes nothing.
     pub fn apply(&self, edits: &[Value]) -> Result<Applied, String> {
         let mut stage = self.clone();
@@ -246,7 +257,8 @@ impl Stage {
             let settled = surface.link_up().and_then(|()| surface.module().settle(surface));
             settled.map_err(|e| format!("{}. Nothing was changed.", capitalized(&e)))?;
             let before = self.surface(&id);
-            let new = surface.things.iter().filter(|t| before.is_none_or(|s| s.thing(&t.id).is_none()));
+            let new =
+                surface.things.iter().filter(|t| before.and_then(|s| s.thing(&t.id)).is_none_or(|old| old.n != t.n));
             added.extend(new.map(|t| (surface.id.clone(), t.n, t.id.clone())));
         }
         Ok(Applied { stage, added })
@@ -262,7 +274,12 @@ impl Stage {
             return self.open(named, edit).map(Some);
         }
         if op == "show" {
-            let ids = take_ids(&mut edit, "surfaces")?;
+            let mut ids: Vec<String> = Vec::new();
+            for id in take_ids(&mut edit, "surfaces")? {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
             no_more(&op, &edit)?;
             if let Some(id) = ids.iter().find(|id| self.surface(id).is_none()) {
                 return Err(self.no_surface(id));
@@ -315,7 +332,7 @@ impl Stage {
         Ok(Some(id))
     }
 
-    /// Creates a surface and shows it, or changes the title and options of one that exists.
+    /// Creates a surface, or changes the title and options of one that exists. Either way it is in view afterwards.
     fn open(&mut self, id: Option<String>, mut edit: Map<String, Value>) -> Result<String, String> {
         let id = id.ok_or("`open` needs a `surface`: a short id for it")?;
         check_id(&id)?;
@@ -341,10 +358,12 @@ impl Stage {
                     things: vec![],
                     next_n: 1,
                 });
-                self.shown = vec![id.clone()];
                 self.surfaces.len() - 1
             }
         };
+        if !self.shown.contains(&id) {
+            self.shown = vec![id.clone()];
+        }
         let surface = &mut self.surfaces[index];
         if module.is_some_and(|m| m != surface.module) {
             return Err(format!("`{id}` is already a {}; open a new surface instead", surface.module));
@@ -431,7 +450,9 @@ fn take_text(edit: &mut Map<String, Value>, field: &str) -> Result<Option<String
 fn take_ids(edit: &mut Map<String, Value>, field: &str) -> Result<Vec<String>, String> {
     let ids: Vec<String> = match edit.shift_remove(field) {
         Some(Value::String(id)) => vec![id],
-        Some(Value::Array(items)) => items.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+        Some(Value::Array(items)) if items.iter().all(Value::is_string) => {
+            items.iter().filter_map(Value::as_str).map(str::to_owned).collect()
+        }
         _ => vec![],
     };
     if ids.is_empty() { Err(format!("`{field}` must be an id or a list of ids")) } else { Ok(ids) }
@@ -488,6 +509,14 @@ pub mod tests {
     }
 
     #[test]
+    fn a_list_of_ids_is_taken_whole_or_not_at_all() {
+        let error = board().apply(&[json!({"op": "remove", "id": ["a", 3]})]).unwrap_err();
+        assert!(error.contains("must be an id or a list of ids"), "{error}");
+        let shown = board().apply(&[json!({"op": "show", "surfaces": ["plan", "plan"]})]).unwrap().stage.shown;
+        assert_eq!(shown, ["plan"]);
+    }
+
+    #[test]
     fn removing_a_thing_takes_its_links_and_leaves_its_group() {
         let stage = board().apply(&[json!({"op": "remove", "id": "#2"})]).unwrap().stage;
         assert_eq!(ids(&stage), ["b", "g"]);
@@ -506,6 +535,18 @@ pub mod tests {
         let a = applied.stage.current().unwrap().thing("a").unwrap().clone();
         assert_eq!((a.n, a.kind.as_str()), (2, "note"));
         assert_eq!(a.pos, board().current().unwrap().thing("a").unwrap().pos);
+    }
+
+    #[test]
+    fn a_thing_that_is_added_again_is_reported_with_its_new_number() {
+        let edits = [json!({"op": "remove", "id": "a"}), json!({"kind": "card", "id": "a", "title": "Again"})];
+        assert_eq!(board().apply(&edits).unwrap().added, [("plan".to_owned(), 5, "a".to_owned())]);
+    }
+
+    #[test]
+    fn removing_takes_references_by_number_from_the_same_batch() {
+        let edits = [json!({"kind": "link", "from": "#2", "to": "b"}), json!({"op": "remove", "id": "a"})];
+        assert_eq!(ids(&board().apply(&edits).unwrap().stage), ["b", "g"]);
     }
 
     #[test]
@@ -530,10 +571,21 @@ pub mod tests {
     }
 
     #[test]
+    fn opening_a_surface_again_brings_it_back_for_the_edits_that_follow() {
+        let stage = board().apply(&[json!({"op": "open", "surface": "other", "module": "board"})]).unwrap().stage;
+        let edits = [json!({"op": "open", "surface": "plan"}), json!({"kind": "note", "text": "x"})];
+        let applied = stage.apply(&edits).unwrap();
+        assert_eq!(applied.stage.shown, ["plan"]);
+        assert_eq!(applied.added, [("plan".to_owned(), 5, "note-5".to_owned())]);
+    }
+
+    #[test]
     fn a_saved_stage_loads_again_and_a_broken_one_is_refused() {
         let stage = board();
         assert_eq!(Stage::load(&serde_json::to_string(&stage).unwrap()).unwrap(), stage);
         let broken = serde_json::to_string(&stage).unwrap().replace("\"module\":\"board\"", "\"module\":\"gone\"");
         assert_eq!(Stage::load(&broken).unwrap_err(), "unknown module `gone`");
+        let circle = serde_json::to_string(&stage).unwrap().replace("[\"a\",\"b\"]", "[\"g\"]");
+        assert!(Stage::load(&circle).unwrap_err().contains("cannot hold `g`"));
     }
 }

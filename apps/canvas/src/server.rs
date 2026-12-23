@@ -129,7 +129,16 @@ async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respons
     upgrade.on_upgrade(move |socket| serve_viewport(app, socket))
 }
 
-async fn serve_viewport(app: Arc<App>, mut socket: WebSocket) {
+async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
+    let mut held = None;
+    talk(&app, socket, &mut held).await;
+    if let Some((surface, id)) = held {
+        app.hub.let_go(&surface, &id);
+    }
+}
+
+/// Runs until the viewport goes away. `held` is the surface and thing its pointer still drags.
+async fn talk(app: &App, mut socket: WebSocket, held: &mut Option<(String, String)>) {
     let (mut next, mut changes) = app.hub.watch();
     loop {
         for message in next.drain(..) {
@@ -146,7 +155,7 @@ async fn serve_viewport(app: Arc<App>, mut socket: WebSocket) {
             },
             heard = socket.recv() => match heard {
                 Some(Ok(Message::Text(text))) => {
-                    if let Err(problem) = handle(&app, &text) {
+                    if let Err(problem) = handle(app, &text, held) {
                         next.push(json!({"type": "problem", "text": problem}).to_string().into());
                     }
                 }
@@ -157,15 +166,18 @@ async fn serve_viewport(app: Arc<App>, mut socket: WebSocket) {
     }
 }
 
-fn handle(app: &App, text: &str) -> Result<(), String> {
+fn handle(app: &App, text: &str, held: &mut Option<(String, String)>) -> Result<(), String> {
     let assistant = || app.assistant.as_ref().ok_or("There is no assistant. Install NeoPi and start the canvas again.");
     match serde_json::from_str(text).map_err(|e| e.to_string())? {
         FromViewport::Say(utterance) => assistant()?.say(utterance),
         FromViewport::Stop => assistant()?.stop(),
-        FromViewport::Move { surface, id, to, live } => app.hub.gesture(&surface, &id, Gesture::Move(to), live)?,
+        FromViewport::Move { surface, id, to, live } => {
+            app.hub.gesture(&surface, &id, Gesture::Move(to), live)?;
+            *held = live.then_some((surface, id));
+        }
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,
         FromViewport::Redo => app.hub.step(false).then_some(()).ok_or("Nothing to redo.")?,
-        FromViewport::Show { surfaces } => app.hub.edit(&[json!({"op": "show", "surfaces": surfaces})]).map(drop)?,
+        FromViewport::Show { surfaces } => app.hub.show(&surfaces)?,
     }
     Ok(())
 }
