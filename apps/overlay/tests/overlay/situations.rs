@@ -137,6 +137,31 @@ fn a_status_line_is_visible_only_where_the_panel_has_room() {
     assert!(most_rows > 1);
 }
 
+/// Two events in quick succession: the line between them is never seen, or it would flash.
+#[test]
+fn a_status_line_that_is_replaced_at_once_does_not_flash() {
+    let notice =
+        r#"{"type":"notice","text":"Your order is saved.","hint":null,"problem":"network"}"#;
+    let mut player = Player::over([
+        line(1000, r#"{"type":"run.open","open":true}"#),
+        line(3000, notice),
+        line(3001, &serious_ask("click “Send”")),
+        line(5000, r#"{"type":"agent.alive"}"#),
+    ]);
+    let mut opacity_before = 1.0;
+
+    player.advance_to(2999);
+    while player.advance(4) && player.now < 3400 {
+        let status = player.frame().status.expect("there is always a status");
+        assert_ne!(status.line.text, "Your order is saved.");
+        if status.line.text == "working" {
+            assert!(status.opacity <= opacity_before);
+            opacity_before = status.opacity;
+        }
+    }
+    assert!(opacity_before < 0.2);
+}
+
 #[test]
 fn a_problem_is_one_sentence_that_goes_after_a_while() {
     let notice = r#"{"type":"notice","text":"The network is down. Your order is saved.","hint":"try again","problem":"network"}"#;

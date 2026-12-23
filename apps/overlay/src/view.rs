@@ -459,21 +459,35 @@ impl View {
         for moment in moments {
             let has_text = self.has_text_at(moment);
             let status = self.describe_situation(has_text, moment);
-            self.move_panel(has_text, status.as_ref(), moment);
-
-            if self.statuses.last().is_none_or(|(_, last)| *last != status) {
-                self.statuses.push((moment, status));
-            }
+            self.move_panel(now, has_text, status.as_ref(), moment);
+            self.plan_status(status, moment);
         }
     }
 
-    fn move_panel(&mut self, has_text: bool, status: Option<&StatusLine>, moment: u64) {
+    fn plan_status(&mut self, status: Option<StatusLine>, moment: u64) {
+        // The one before goes first.
+        let last_appears = match &self.statuses[..] {
+            [.., (_, Some(_)), (begins, _)] => Some(begins + STATUS_FADES_MS),
+            [.., (_, None), (begins, _)] => Some(*begins),
+            _ => None,
+        };
+
+        match self.statuses.last_mut() {
+            Some((_, last)) if *last == status => {}
+            // Nobody has seen the last one yet. It would only flash.
+            Some((_, last)) if last_appears >= Some(moment) => *last = status,
+            _ => self.statuses.push((moment, status)),
+        }
+    }
+
+    fn move_panel(&mut self, now: u64, has_text: bool, status: Option<&StatusLine>, moment: u64) {
         let sound = self.sound.filter(|sound| moment < sound.until);
         let is_visible = has_text || status.is_some() || sound.is_some();
-        self.opacity.go(f32::from(is_visible), moment, GLIDE_MS);
+        self.opacity
+            .go(now, f32::from(is_visible), moment, GLIDE_MS);
         if !is_visible {
             // It keeps its shape while it fades.
-            self.text_opacity.go(0.0, moment, GLIDE_MS);
+            self.text_opacity.go(now, 0.0, moment, GLIDE_MS);
             return;
         }
 
@@ -507,15 +521,19 @@ impl View {
         for (size, wanted) in sizes {
             let closes = was_visible && wanted < size.at(moment);
             let waits = if closes { TEXT_FADES_MS } else { 0 };
-            size.go(wanted, moment + waits, lasts);
+            size.go(now, wanted, moment + waits, lasts);
         }
         let text_waits = if was_visible && has_text {
             TEXT_FADES_MS
         } else {
             0
         };
-        self.text_opacity
-            .go(text_opacity, moment + text_waits, lasts.min(TEXT_FADES_MS));
+        self.text_opacity.go(
+            now,
+            text_opacity,
+            moment + text_waits,
+            lasts.min(TEXT_FADES_MS),
+        );
     }
 }
 

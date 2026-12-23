@@ -68,8 +68,9 @@ impl Motion {
         Motion::resting(self.target())
     }
 
-    /// Plans a movement. Whatever was planned for later is forgotten.
-    pub fn go(&mut self, to: f32, begins: u64, lasts: u64) {
+    /// Plans a movement at the moment `now`. Whatever was planned for after its beginning is
+    /// forgotten.
+    pub fn go(&mut self, now: u64, to: f32, begins: u64, lasts: u64) {
         while self.moves.len() > 1 && self.moves[self.moves.len() - 1].begins >= begins {
             self.moves.pop();
         }
@@ -86,13 +87,13 @@ impl Motion {
             to,
         });
 
-        // Two are enough: the newest, and what is seen until it begins. Plans reach further.
-        let still_needed = self
+        // What was over before the present one began is never seen again.
+        let present = self
             .moves
             .iter()
-            .rposition(|planned| planned.begins + planned.lasts < begins)
+            .rposition(|planned| planned.begins <= now)
             .unwrap_or(0);
-        self.moves.drain(..still_needed);
+        self.moves.drain(..present);
     }
 
     /// When the value changes next: `now` while it moves, `None` if it rests for good.
@@ -116,22 +117,36 @@ mod tests {
     #[test]
     fn a_new_goal_starts_from_where_the_number_is() {
         let mut width = Motion::resting(10.0);
-        width.go(20.0, 1000, 200);
+        width.go(1000, 20.0, 1000, 200);
         let midway = width.at(1100);
-        width.go(0.0, 1100, 200);
+        width.go(1100, 0.0, 1100, 200);
 
         assert_eq!(width.at(1100), midway);
         assert_eq!(width.at(1300), 0.0);
     }
 
     #[test]
+    fn several_plans_do_not_disturb_the_present() {
+        let mut width = Motion::resting(64.0);
+        width.go(1000, 30.0, 1600, 100);
+        width.go(1000, 20.0, 3000, 100);
+        width.go(1000, 10.0, 9000, 100);
+
+        let moments = [1000, 1600, 2500, 5000, 9500];
+        assert_eq!(
+            moments.map(|now| width.at(now)),
+            [64.0, 64.0, 30.0, 20.0, 10.0]
+        );
+    }
+
+    #[test]
     fn later_plans_wait_and_can_be_replaced() {
         let mut opacity = Motion::resting(1.0);
-        opacity.go(0.0, 5000, 100);
+        opacity.go(1000, 0.0, 5000, 100);
         assert_eq!(opacity.at(4999), 1.0);
         assert_eq!(opacity.next_change(1000), Some(5000));
 
-        opacity.go(1.0, 2000, 100);
+        opacity.go(1000, 1.0, 2000, 100);
         assert_eq!(opacity.at(6000), 1.0);
         assert_eq!(opacity.next_change(1000), None);
     }

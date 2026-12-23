@@ -243,7 +243,7 @@ fn everything_stays_inside_the_panel() {
             let frame = player.frame();
             assert!(frame.panel.rows <= VISIBLE_ROWS as f32);
             for glyph in &frame.glyphs {
-                assert!((0.0..COLUMNS as f32).contains(&glyph.column), "{name}");
+                assert!((0.0..frame.panel.columns).contains(&glyph.column), "{name}");
                 assert!((-1.0..VISIBLE_ROWS as f32).contains(&glyph.row), "{name}");
                 assert!((0.0..=1.0).contains(&glyph.ink.opacity), "{name}");
             }

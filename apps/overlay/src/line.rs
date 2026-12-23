@@ -767,7 +767,7 @@ impl Line {
             if let Some(motion) = &mut piece.end {
                 let begins = now.max(piece.reveal_begins);
                 let lasts = piece.reveal_ends.saturating_sub(begins).max(GLIDE_MS);
-                motion.go(end as f32, begins, lasts);
+                motion.go(now, end as f32, begins, lasts);
                 if motion.next_change(now).is_some() {
                     self.settled_at = self.settled_at.max(begins + lasts);
                 }
@@ -804,7 +804,7 @@ impl Line {
             rows = rows.max(self.rows.target());
         }
 
-        self.top.go(top, now, GLIDE_MS);
-        self.rows.go(rows, now, GLIDE_MS);
+        self.top.go(now, top, now, GLIDE_MS);
+        self.rows.go(now, rows, now, GLIDE_MS);
     }
 }
