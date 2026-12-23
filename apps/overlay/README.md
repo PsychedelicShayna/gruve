@@ -20,7 +20,7 @@ You need X11, `fc-match`, and a compositor if the panel should be translucent wi
 cargo run --release -- play streams/one-order.jsonl
 ```
 
-`--font <family>` chooses the font, which should have letters of equal width (default: `monospace`), and `--size <pixels>` its size from 6 to 100 (default: 21). A row has 64 letters, or as many as fit on the narrowest monitor.
+`--font <family>` chooses the font, which should have letters of equal width (default: `monospace`), and `--size <pixels>` its size from 6 to 100 (default: 21). On a low monitor the letters are smaller, so that a long question fits. A row has 64 letters, or as many as fit on the narrowest monitor.
 
 The panel appears at the top of the monitor where you are working. Clicks and keys go to the windows below, and the focus stays where it is. The program ends with the recording, at most three seconds after its last event.
 

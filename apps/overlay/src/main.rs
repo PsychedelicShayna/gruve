@@ -15,9 +15,7 @@ use std::{
 };
 
 use gruve_events::Line;
-use gruve_overlay::{
-    Frame, Painter, StreamClock, Surface, View, X11Window, follow, frame, load_font,
-};
+use gruve_overlay::{Frame, StreamClock, Surface, View, X11Window, follow, frame, load_font};
 use x11rb::{
     connection::{Connection, RequestConnection},
     protocol::Event,
@@ -182,13 +180,12 @@ impl<S: Surface> Show<S> {
 
 fn run(options: &Options) -> Result<(), Failure> {
     let fonts = [load_font(&options.font)?, load_font(&options.font)?];
-    let painter = Painter::new(fonts, options.size);
     let (connection, screen) = x11rb::connect(None)?;
     let connection = Arc::new(connection);
     connection.prefetch_maximum_request_bytes();
 
     let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH)?;
-    let surface = X11Window::open(connection.clone(), screen, painter)?;
+    let surface = X11Window::open(connection.clone(), screen, fonts, options.size)?;
     let columns = surface.count_columns()?.min(MOST_COLUMNS);
     let mut show = Show {
         view: View::new(columns),

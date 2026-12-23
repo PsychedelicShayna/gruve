@@ -22,7 +22,6 @@ mod wrap;
 pub use frame::{Frame, GREEN, GREY, Glyph, Ink, Panel, ShownSound, ShownStatus, WHITE, frame};
 pub use lettering::load_font;
 pub use line::VISIBLE_ROWS;
-pub use paint::Painter;
 pub use status::{STATUS_SIZE, StatusLine, StatusRow, Tone, part_columns};
 pub use stream::{StreamClock, follow};
 pub use view::View;

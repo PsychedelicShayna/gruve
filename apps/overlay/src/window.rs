@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ab_glyph::FontVec;
 use x11rb::{
     NONE,
     connection::Connection,
@@ -30,6 +31,8 @@ use crate::{Frame, paint::Painter, picture::Picture};
 const FROM_TOP: i32 = 48;
 /// Compared with the monitor.
 const WIDEST_PANEL: f32 = 0.95;
+/// Even the lowest monitor is as high as this many letters, so that a long question fits.
+const LEAST_ROWS: f32 = 14.0;
 /// The window comes back to the front at most this often.
 const RAISE_EVERY: Duration = Duration::from_millis(500);
 
@@ -84,6 +87,11 @@ impl From<&MonitorInfo> for Rect {
             height: monitor.height.into(),
         }
     }
+}
+
+fn find_monitors(connection: &RustConnection, root: Window) -> Result<Vec<Rect>, Failure> {
+    let found = connection.randr_get_monitors(root, true)?;
+    Ok(found.reply()?.monitors.iter().map(Rect::from).collect())
 }
 
 /// Whether something shows windows with transparency. The owner of this selection does.
@@ -180,10 +188,12 @@ pub struct X11Window {
 }
 
 impl X11Window {
+    /// `size` is the font size in pixels. On a low monitor it is smaller.
     pub fn open(
         connection: Arc<RustConnection>,
         screen: usize,
-        painter: Painter,
+        fonts: [FontVec; 2],
+        size: f32,
     ) -> Result<X11Window, Failure> {
         connection.xfixes_query_version(5, 0)?.reply()?;
         connection.randr_query_version(1, 5)?.reply()?;
@@ -201,6 +211,10 @@ impl X11Window {
             height: root.height_in_pixels.into(),
         };
         let root = root.root;
+        let heights = find_monitors(&connection, root)?.into_iter();
+        let lowest = heights.map(|place| place.height).min();
+        let highest_letter = lowest.unwrap_or(monitor.height) as f32 / LEAST_ROWS;
+        let painter = Painter::new(fonts, size.min(highest_letter));
         connection.flush()?;
 
         Ok(X11Window {
@@ -219,15 +233,13 @@ impl X11Window {
         })
     }
 
-    fn find_monitors(&self) -> Result<Vec<Rect>, Failure> {
-        let found = self.connection.randr_get_monitors(self.root, true)?;
-        Ok(found.reply()?.monitors.iter().map(Rect::from).collect())
-    }
-
     /// How many letters fit side by side on every monitor.
     pub fn count_columns(&self) -> Result<usize, Failure> {
-        let widths = self.find_monitors()?.into_iter().map(|place| place.width);
-        let narrowest = widths.min().unwrap_or(self.monitor.width);
+        let monitors = find_monitors(&self.connection, self.root)?.into_iter();
+        let narrowest = monitors
+            .map(|place| place.width)
+            .min()
+            .unwrap_or(self.monitor.width);
         Ok(self.painter.count_columns(narrowest as f32 * WIDEST_PANEL))
     }
 
@@ -370,7 +382,7 @@ impl Surface for X11Window {
         let focus = self.find_focus()?;
         let pointer = self.connection.query_pointer(self.root)?.reply()?;
         let pointer = (pointer.root_x.into(), pointer.root_y.into());
-        let monitors = self.find_monitors()?;
+        let monitors = find_monitors(&self.connection, self.root)?;
 
         // On an empty desktop, the focus may be on a helper window that is nowhere.
         let monitor_at = |(x, y)| {
