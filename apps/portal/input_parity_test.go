@@ -146,7 +146,17 @@ func TestReceiverInputParity(t *testing.T) {
 
 func goInputPeer(t *testing.T, cfg *config, peer *tlsPeer, dir string) func() {
 	t.Helper()
+	if !filepath.IsAbs(dir) || len(filepath.SplitList(dir)) != 1 {
+		t.Fatal("fixture requires one absolute PATH entry")
+	}
 	t.Setenv("PATH", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	for _, key := range []string{"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "BASH_ENV", "ENV", "LD_PRELOAD", "LD_LIBRARY_PATH"} {
+		t.Setenv(key, "")
+	}
+	cfg.SessionDisplay = "invalid-fixture-display"
+	cfg.SessionXauthority = filepath.Join(dir, "no-xauthority")
 	marker := filepath.Join(dir, "released")
 	t.Setenv("VP_INPUT_MARKER", marker)
 	for name, script := range map[string]string{
@@ -165,9 +175,22 @@ done`,
 	} {
 		parityOK(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0700))
 	}
+	// loadInputKeyboard performs a separate lookup with a system fallback.
+	// Check its actual lookup before starting the listener and on every OPEN.
+	stub := func(name string) bool {
+		path := filepath.Join(dir, name)
+		fi, err := os.Lstat(path)
+		got, ok := lookTool(name)
+		return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm() == 0700 && ok && got == path
+	}
+	if !stub("xmodmap") || !stub("xdotool") || !stub("fixture") {
+		t.Fatal("private input stubs unavailable")
+	}
 	cfg.InputActions = map[string][]string{"fixture": {filepath.Join(dir, "fixture")}}
 	dt, _, _ := fakeDesktop(cfg)
-	dt.look = func(name string) (string, bool) { return filepath.Join(dir, name), name == "xdotool" }
+	dt.look = func(name string) (string, bool) {
+		return filepath.Join(dir, "xdotool"), name == "xdotool" && stub("xdotool") && stub("xmodmap")
+	}
 	control := serverFor(cfg, dt, cfg.Token)
 	reg, stop, err := watchPhones(cfg.PhonesFile, nil)
 	parityOK(t, err)
