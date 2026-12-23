@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tall portrait screens: bigger deck keys, the pad still keeps the rest. -->
+<resources>
+    <dimen name="key_h">64dp</dimen>
+</resources>

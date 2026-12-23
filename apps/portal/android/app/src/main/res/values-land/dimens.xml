@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Landscape: left-hand deck column, four-finger pad on the right. -->
+<resources>
+    <dimen name="key_h">72dp</dimen>
+    <dimen name="speed_h">64dp</dimen>
+    <dimen name="corner_w">88dp</dimen>
+    <dimen name="corner_h">72dp</dimen>
+</resources>

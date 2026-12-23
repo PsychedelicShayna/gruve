@@ -1,0 +1,4 @@
+Source: https://github.com/lucasjinreal/Kokoros
+Local README copyright statement: Copyright reserved by Lucas Jin under Apache License.
+Kokoro model and voice artifact origin: https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0
+No claim is made that embedded native dependencies share this license. This kit is for personal workstation transfer.
