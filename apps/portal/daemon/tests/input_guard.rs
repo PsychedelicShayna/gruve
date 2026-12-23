@@ -1,5 +1,5 @@
 #![cfg(target_os = "linux")]
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
@@ -165,4 +165,57 @@ fn partial_command_cannot_skip_release() {
     assert_eq!((log.calls, log.releases), (2, 1));
     assert_eq!(log.keys, [(1, 3)]);
     assert_eq!(log.buttons, [2]);
+}
+
+#[test]
+fn lost_press_acknowledgement_prevents_retry_and_requires_reconciliation() {
+    let (client, mut owner) = UnixStream::pair().unwrap();
+    let task = std::thread::spawn(move || {
+        let mut hello = [0; 2];
+        owner.read_exact(&mut hello).unwrap();
+        assert_eq!(hello, [20, 0]);
+        owner.write_all(&[0]).unwrap();
+        let mut packet = [0; 6];
+        owner.read_exact(&mut packet).unwrap();
+        assert_eq!(packet, [19, 4, 0, 1, 3, 1]);
+        // No confirmation of the press or cleanup.
+    });
+    let mut client = GuardClient::connect(client, |_| false).unwrap();
+    assert_eq!(press(&mut client), Err(SinkError::Failed));
+    assert!(!client.healthy());
+    assert_eq!(press(&mut client), Err(SinkError::Failed));
+    assert_eq!(client.release(&Holds::default()), Err(SinkError::Failed));
+    task.join().unwrap();
+}
+
+#[test]
+fn a_failed_health_check_can_still_confirm_release() {
+    struct Unhealthy(Fake);
+    impl Sink for Unhealthy {
+        fn healthy(&self) -> bool {
+            self.0.log.lock().unwrap().calls == 0
+        }
+        fn dispatch(&mut self, e: Event<'_>) -> Result<(), SinkError> {
+            self.0.dispatch(e)
+        }
+        fn release(&mut self, h: &Holds) -> Result<(), SinkError> {
+            self.0.release(h)
+        }
+    }
+    let (client, owner) = UnixStream::pair().unwrap();
+    let log = Arc::new(Mutex::new(Record::default()));
+    let sink = Unhealthy(Fake {
+        log: log.clone(),
+        fail_dispatch: false,
+        fail_release: false,
+    });
+    let task = std::thread::spawn(move || guard::serve(owner, Box::new(sink)));
+    let mut client = GuardClient::connect(client, |_| false).unwrap();
+    assert_eq!(press(&mut client), Err(SinkError::Failed));
+    client.release(&Holds::default()).unwrap();
+    task.join().unwrap().unwrap();
+    let log = log.lock().unwrap();
+    assert_eq!((log.calls, log.releases), (1, 1));
+    assert_eq!(log.keys, [(1, 3)]);
+    assert!(log.buttons.is_empty());
 }

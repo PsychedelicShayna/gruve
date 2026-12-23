@@ -178,7 +178,9 @@ release counts only. No platform input tools are invoked.
 For each approved OPEN, the host can create a fresh private
 `UnixStream::pair()`. Give one end to `input::guard::GuardClient::connect`
 in the receiver. The other end goes to `input::guard::serve` in a separate
-process that owns the real sink and survives receiver loss. Drop unused
+process that owns the real sink and survives receiver loss. Run the owner
+in an independent unit or scope, outside the receiver's group shutdown.
+A child killed alongside its parent cannot release anything. Drop unused
 descriptor copies in both processes. Keep the same allow-list on both ends.
 Never accept an external connection for this channel. It has no separate
 authentication and carries private text. The host creates, supervises and
@@ -187,6 +189,9 @@ reaps processes. This library installs no signal handlers.
 Each operation uses the VPCT opcode and body with a one-byte local length
 (up to 64 bytes). No phone credential is sent. A single status byte confirms
 completion. The receiver waits up to two seconds for each acknowledgment.
+The owner's health check, dispatch and any cleanup together must finish
+well within that two-second budget. A receiver lost during dispatch may
+cause a reply error even if cleanup succeeded. Reconcile on every error.
 Idle checks renew the guard lease. A seven-second read timeout also bounds
 inactivity when another process accidentally keeps a descriptor open.
 The owner independently tracks uncertain holds before dispatch, including

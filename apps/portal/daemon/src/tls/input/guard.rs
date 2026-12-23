@@ -165,6 +165,7 @@ pub fn serve(mut socket: UnixStream, sink: Box<dyn Sink>) -> io::Result<()> {
         match socket.read(&mut header[..1]) {
             Ok(0) => return session.close(),
             Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
         socket.read_exact(&mut header[1..])?;
@@ -184,7 +185,8 @@ pub fn serve(mut socket: UnixStream, sink: Box<dyn Sink>) -> io::Result<()> {
             return Err(io::ErrorKind::InvalidData.into());
         }
         if !session.sink.healthy() {
-            return Err(io::ErrorKind::NotConnected.into());
+            session.close()?;
+            return socket.write_all(&[5]);
         }
         if let Err(error) = session.handle(request, || true) {
             let status = if matches!(error, Reject::Sink(SinkError::Busy)) {
