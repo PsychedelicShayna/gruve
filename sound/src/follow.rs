@@ -59,7 +59,7 @@ fn play_signals(signals: &Receiver<Signal>, pack: &Pack) -> Result<()> {
             .filter(Sound::is_open)
             .or_else(|| open_speaker(pack));
         if let (Some(speaker), Signal::Play(cue)) = (&speaker, signal) {
-            speaker.cue(cue, 0);
+            speaker.cue(cue, 0, 0);
         }
     }
 }

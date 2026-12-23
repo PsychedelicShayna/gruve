@@ -32,7 +32,7 @@ fn ms(ms: u64) -> Duration {
 
 impl Room {
     fn play(&self, cues: &[Cue]) {
-        cues.iter().for_each(|&cue| self.sound.cue(cue, 0));
+        cues.iter().for_each(|&cue| self.sound.cue(cue, 0, 0));
     }
 
     /// Lets time pass in blocks as long as those of a real speaker.
@@ -82,7 +82,7 @@ fn a_cue_is_heard_exactly_as_the_pack_has_it() {
 fn trim_changes_the_level() {
     let pack = Pack::built_in();
     let room = open_room(&pack);
-    room.sound.cue(Cue::Sent, -6);
+    room.sound.cue(Cue::Sent, -6, 0);
     room.wait(ms(400));
 
     let ratio = loudest(&room.tape.samples(), 0, 400) / loudest(pack.sound(Cue::Sent), 0, 325);
@@ -154,7 +154,7 @@ fn stop_fades_out_and_forgets_what_waits() {
     let room = open_room(&pack);
     room.play(&[Cue::Transcribing, Cue::Sent, RECEIVED]);
     room.wait(ms(100));
-    room.sound.stop();
+    room.sound.stop(0);
     room.wait(ms(1000));
 
     // The interrupted cue is not reported, because it was not heard to its end.
@@ -173,7 +173,7 @@ fn stop_fades_out_and_forgets_what_waits() {
 #[test]
 fn stop_in_silence_is_confirmed_at_once() {
     let room = open_room(&Pack::built_in());
-    room.sound.stop();
+    room.sound.stop(0);
     room.wait(ms(300));
     assert_eq!(room.heard(), [(CANCELLED, 0, 250)]);
 }
@@ -196,7 +196,7 @@ fn a_cue_is_reported_as_soon_as_its_last_sample_is_out() {
     let room = open_room(&Pack::built_in());
     room.play(&[Cue::Listening]);
     room.wait(ms(200));
-    room.sound.stop();
+    room.sound.stop(0);
     room.wait(ms(300));
     assert_eq!(
         room.heard(),
@@ -208,7 +208,25 @@ fn a_cue_is_reported_as_soon_as_its_last_sample_is_out() {
 fn stop_works_even_if_nothing_was_taken_for_a_long_time() {
     let room = open_room(&Pack::built_in());
     room.play(&[Cue::Sent; 100]);
-    room.sound.stop();
+    room.sound.stop(0);
     room.wait(ms(1000));
     assert_eq!(room.heard(), [(CANCELLED, 0, 250)]);
+}
+
+#[test]
+fn a_report_says_which_request_it_answers() {
+    let room = open_room(&Pack::built_in());
+    room.sound.cue(Cue::Closed, 0, 7);
+    room.sound.cue(Cue::Closed, 0, 8);
+    room.wait(ms(400));
+    room.sound.stop(9);
+    room.wait(ms(400));
+
+    // The second one was interrupted.
+    let answered: Vec<(Cue, u64)> = room
+        .played
+        .try_iter()
+        .map(|played| (played.cue, played.asked_by))
+        .collect();
+    assert_eq!(answered, [(Cue::Closed, 7), (CANCELLED, 9)]);
 }

@@ -22,7 +22,7 @@ impl Player {
     }
 
     pub fn play(&self, cue: Cue) -> Result<()> {
-        self.sound.cue(cue, 0);
+        self.sound.cue(cue, 0, 0);
         self.played
             .recv_timeout(PATIENCE)
             .context("nothing was played; is there an audio output?")?;

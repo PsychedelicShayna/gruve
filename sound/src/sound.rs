@@ -63,19 +63,26 @@ impl Sound {
     }
 
     /// Queues a cue. `trim_db` is added to its own level.
-    pub fn cue(&self, cue: Cue, trim_db: i8) {
+    ///
+    /// `asked_by` comes back in [`Played`]. In GRUVE it is the number of the event that asked
+    /// for the cue. Without a listener it does not matter.
+    pub fn cue(&self, cue: Cue, trim_db: i8, asked_by: u64) {
         let gain = decibels_to_gain(f64::from(trim_db));
         let mut orders = self.orders.lock().unwrap();
         // The last place is kept for "stop". It is needed only if the speaker takes nothing.
         if orders.slots() > 1 {
-            let _ = orders.push(Order::Play { cue, gain });
+            let _ = orders.push(Order::Play {
+                cue,
+                gain,
+                asked_by,
+            });
         }
     }
 
     /// Silences everything, forgets what waits, and plays the sound for "stopped".
-    pub fn stop(&self) {
+    pub fn stop(&self, asked_by: u64) {
         // Full only if another "stop" is still waiting there.
-        let _ = self.orders.lock().unwrap().push(Order::Stop);
+        let _ = self.orders.lock().unwrap().push(Order::Stop { asked_by });
     }
 
     /// Reports each cue once it has been heard to its end. A cue that is stopped is not reported.

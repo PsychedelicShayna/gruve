@@ -29,8 +29,8 @@ fn duration_of(samples: u64) -> Duration {
 }
 
 pub enum Order {
-    Play { cue: Cue, gain: f32 },
-    Stop,
+    Play { cue: Cue, gain: f32, asked_by: u64 },
+    Stop { asked_by: u64 },
 }
 
 /// A cue that was heard to its end, with the time of its first and last sample.
@@ -40,18 +40,22 @@ pub enum Order {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Played {
     pub cue: Cue,
+    /// The number that came with the request.
+    pub asked_by: u64,
     pub start: Duration,
     pub end: Duration,
 }
 
 struct Waiting {
     cue: Cue,
+    asked_by: u64,
     gain: f32,
     since: u64,
 }
 
 struct Playing {
     cue: Cue,
+    asked_by: u64,
     sound: Arc<[f32]>,
     gain: f32,
     position: usize,
@@ -121,7 +125,7 @@ impl Mixer {
         (mixer, order_sender, played_receiver)
     }
 
-    fn add_to_queue(&mut self, cue: Cue, gain: f32) {
+    fn add_to_queue(&mut self, cue: Cue, gain: f32, asked_by: u64) {
         if cue == Cue::Transcribed {
             // The text is there, so "still recognising" would be wrong.
             self.waiting
@@ -130,26 +134,31 @@ impl Mixer {
         if self.waiting.len() < QUEUE_LENGTH {
             self.waiting.push(Waiting {
                 cue,
+                asked_by,
                 gain,
                 since: self.now,
             });
         }
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self, asked_by: u64) {
         self.waiting.clear();
         self.pause_until = self.now;
         if let Some(playing) = &mut self.playing {
             playing.fade_left.get_or_insert(STOP_FADE);
         }
-        self.add_to_queue(Cue::Say(State::Cancelled), 1.0);
+        self.add_to_queue(Cue::Say(State::Cancelled), 1.0, asked_by);
     }
 
     fn take_orders(&mut self) {
         while let Ok(order) = self.orders.pop() {
             match order {
-                Order::Play { cue, gain } => self.add_to_queue(cue, gain),
-                Order::Stop => self.stop(),
+                Order::Play {
+                    cue,
+                    gain,
+                    asked_by,
+                } => self.add_to_queue(cue, gain, asked_by),
+                Order::Stop { asked_by } => self.stop(asked_by),
             }
         }
     }
@@ -169,9 +178,15 @@ impl Mixer {
             .iter()
             .position(|waiting| is_from_engine(waiting.cue))
             .unwrap_or(0);
-        let Waiting { cue, gain, .. } = self.waiting.remove(next);
+        let Waiting {
+            cue,
+            asked_by,
+            gain,
+            ..
+        } = self.waiting.remove(next);
         self.playing = Some(Playing {
             cue,
+            asked_by,
             sound: self.sounds[&cue].clone(),
             gain,
             position: 0,
@@ -197,6 +212,7 @@ impl Mixer {
         // Nobody reads the reports if this fails, and the sound matters more.
         let _ = self.played.push(Played {
             cue: playing.cue,
+            asked_by: playing.asked_by,
             start: playing.start,
             end: heard_at,
         });
