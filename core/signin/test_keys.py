@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from . import keys
+from ..paths import PACKAGE
 
 
 def encoded(raw):
@@ -33,7 +34,7 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), "")
         if status == 1:
             self.assertEqual(stderr.getvalue(),
-                             f"{provider} key unavailable; run python3 -m gruve.core.signin.keys {provider}\n")
+                             f"{provider} key unavailable; run PYTHONPATH={PACKAGE} python3 -m gruve.core.signin.keys {provider}\n")
         elif status == 0:
             self.assertEqual(stderr.getvalue(), "")
         return stderr.getvalue()
@@ -102,7 +103,7 @@ class KeyTests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as error:
             keys.load_key("soniox")
         self.assertEqual(str(error.exception),
-                         "soniox key unavailable; run python3 -m gruve.core.signin.keys soniox")
+                         f"soniox key unavailable; run PYTHONPATH={PACKAGE} python3 -m gruve.core.signin.keys soniox")
 
     def test_missing_and_malformed_files_fail_closed(self):
         self.assert_unavailable()
