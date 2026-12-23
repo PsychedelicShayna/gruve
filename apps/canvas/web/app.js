@@ -125,7 +125,7 @@ canvas.addEventListener('pointerdown', event => {
   canvas.setPointerCapture(event.pointerId);
   const node = event.button === 0 ? view.hit(event.clientX, event.clientY) : null;
   const [x, y] = view.toSurface(event.clientX, event.clientY);
-  held = { view, x: event.clientX, y: event.clientY, moved: false, node: node?.drag ? node : null, grip: node && [x - node.at[0], y - node.at[1]] };
+  held = { pointer: event.pointerId, view, x: event.clientX, y: event.clientY, moved: false, node: node?.drag ? node : null, grip: node && [x - node.at[0], y - node.at[1]] };
 });
 
 canvas.addEventListener('pointermove', event => {
@@ -134,6 +134,7 @@ canvas.addEventListener('pointermove', event => {
     canvas.classList.toggle('grab', Boolean(node?.drag));
     return;
   }
+  if (event.pointerId !== held.pointer) return;
   const [dx, dy] = [event.clientX - held.x, event.clientY - held.y];
   // A trembling hand is not a drag.
   if (!held.moved && Math.hypot(dx, dy) < 6) return;
@@ -155,7 +156,8 @@ function moveHeld(event, live) {
 
 for (const name of ['pointerup', 'pointercancel']) {
   canvas.addEventListener(name, event => {
-    if (held?.moved && held.node) moveHeld(event, false);
+    if (event.pointerId !== held?.pointer) return;
+    if (held.moved && held.node) moveHeld(event, false);
     held = null;
     canvas.classList.remove('grabbing');
   });
