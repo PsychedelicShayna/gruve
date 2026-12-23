@@ -9,9 +9,11 @@ mod complain;
 mod conversation;
 mod handle;
 mod socket;
+mod speaker;
 mod stream;
 mod timers;
 
 pub use conversation::Conversation;
 pub use handle::{Handle, Subscription};
 pub use socket::serve;
+pub use speaker::Speaker;

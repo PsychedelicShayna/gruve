@@ -9,18 +9,19 @@ use std::io;
 use std::sync::{Arc, OnceLock};
 
 use gruve_events::{
-    Command, Effect, Envelope, Event, Outcome, Problem, Snapshot, SpeechId, WorkerId,
+    Command, Cue, Effect, Envelope, Event, Outcome, Problem, Snapshot, SpeechId, State, WorkerId,
 };
 use gruve_journal::Journal;
 use gruve_machine::{Limits, Machine};
+use gruve_sound::meaning;
 use tokio::sync::mpsc;
 
-use crate::Handle;
 use crate::clock::Clock;
 use crate::complain::complain;
 use crate::handle::{Arrived, Input, Start};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
+use crate::{Handle, Speaker};
 
 fn no_worker(worker: WorkerId) -> Event {
     Event::WorkerDone {
@@ -51,6 +52,7 @@ fn gives_an_order(event: &Event) -> bool {
 
 pub struct Conversation {
     machine: Machine,
+    speaker: Speaker,
     journal: Journal,
     stream: Stream,
     timers: Timers,
@@ -68,13 +70,14 @@ pub struct Conversation {
 
 impl Conversation {
     /// The journal must be empty, because the numbers of events and orders begin at 1.
-    pub fn new(journal: Journal) -> (Conversation, Handle) {
+    pub fn new(journal: Journal, speaker: Speaker) -> (Conversation, Handle) {
         let (sender, inputs) = mpsc::unbounded_channel();
         let clock = Clock::start();
         let end = Arc::default();
         let handle = Handle::new(sender, clock, Arc::clone(&end));
         let conversation = Conversation {
             machine: Machine::new(Limits::default()),
+            speaker,
             journal,
             stream: Stream::new(),
             timers: Timers::default(),
@@ -118,6 +121,29 @@ impl Conversation {
             problem: Some(Problem::Disk),
         };
         self.answers.push_back((notice, cause));
+        self.play(Cue::ErrorEngine, 0, cause);
+    }
+
+    /// Without a speaker, words take the place of the sound.
+    fn check_audible(&mut self, cue: Cue, played: anyhow::Result<()>, cause: u64) {
+        let Err(why) = played else { return };
+        complain("the speaker", format!("{why:#}"));
+        let notice = Event::Notice {
+            text: format!("You could not hear this sound: {}.", meaning(cue)),
+            hint: None,
+            problem: None,
+        };
+        self.answers.push_back((notice, cause));
+    }
+
+    fn play(&mut self, cue: Cue, trim_db: i8, cause: u64) {
+        let played = self.speaker.play(cue, trim_db, cause);
+        self.check_audible(cue, played, cause);
+    }
+
+    fn stop_sounds(&mut self, cause: u64) {
+        let stopped = self.speaker.stop(cause);
+        self.check_audible(Cue::Say(State::Cancelled), stopped, cause);
     }
 
     /// Everybody learns of the event, the journal first.
@@ -169,17 +195,17 @@ impl Conversation {
                 let problem = Problem::Unknown;
                 self.answer(Event::JudgeFailed { ask, problem }, cause);
             }
-            Effect::StartAgent => {
-                let problem = Problem::Agent;
-                self.answer(Event::AgentDown { problem }, cause);
-            }
             Effect::StartWorker { worker, .. } | Effect::TellWorker { worker, .. } => {
                 self.answer(no_worker(worker), cause);
             }
             Effect::Speak { speech, .. } => self.answer(no_voice(speech), cause),
 
-            // Nothing plays sounds yet.
-            Effect::Cue { .. } => {}
+            Effect::Cue { cue, trim_db } => self.play(cue, trim_db, cause),
+
+            Effect::StartAgent => {
+                let problem = Problem::Agent;
+                self.answer(Event::AgentDown { problem }, cause);
+            }
             // Only a running assistant is asked for these.
             Effect::Prompt { .. }
             | Effect::StopAgent
@@ -209,8 +235,17 @@ impl Conversation {
 
     fn take_one(&mut self, event: Event, cause: Option<u64>) -> u64 {
         let envelope = self.publish(event, cause);
-        for effect in self.machine.step(&envelope) {
-            self.carry_out(effect, &envelope);
+        let effects = self.machine.step(&envelope);
+        // Only "stop" lets go of the desk, and it also silences what plays or waits.
+        let is_stop = effects.contains(&Effect::ReleaseDesk);
+        for effect in effects {
+            match effect {
+                Effect::Cue {
+                    cue: Cue::Say(State::Cancelled),
+                    ..
+                } if is_stop => self.stop_sounds(envelope.seq),
+                effect => self.carry_out(effect, &envelope),
+            }
         }
         envelope.seq
     }
@@ -268,6 +303,10 @@ impl Conversation {
                         break;
                     }
                 }
+                played = self.speaker.next() => {
+                    self.fire_due_timers(self.clock.now_ms());
+                    self.take(Event::CuePlayed { cue: played.cue }, Some(played.asked_by));
+                }
                 () = self.clock.wait_until(self.timers.find_next_due_ms()) => {
                     self.fire_due_timers(self.clock.now_ms());
                 }
@@ -280,6 +319,7 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use gruve_events::{Kind, UttId};
+    use gruve_sound::{Pack, Tape};
 
     use super::*;
 
@@ -289,7 +329,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (state, runtime) = (folder.path().join("state"), folder.path().join("run"));
         let journal = Journal::open(&state, &runtime).unwrap();
-        let (mut conversation, _handle) = Conversation::new(journal);
+        let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
+        let (mut conversation, _handle) = Conversation::new(journal, speaker);
         let asked_by = conversation.publish(Event::AgentAlive, None);
 
         let (worker, speech) = (WorkerId(1), SpeechId(1));

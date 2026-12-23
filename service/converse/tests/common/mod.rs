@@ -2,10 +2,17 @@
 
 #![allow(dead_code, reason = "every test file uses its own part of this")]
 
-use gruve_converse::{Conversation, Handle, Subscription};
-use gruve_events::{Envelope, Event, Line, Snapshot};
+use std::time::Duration;
+
+use gruve_converse::{Conversation, Handle, Speaker, Subscription};
+use gruve_events::{Cue, Envelope, Event, Line, Snapshot};
 use gruve_journal::Journal;
+use gruve_sound::{Pack, Tape};
 use tempfile::TempDir;
+use tokio::time::timeout;
+
+/// Longer than any sound lasts, and shorter than anything the machine waits for twice.
+const QUIET: Duration = Duration::from_secs(4);
 
 pub struct World {
     pub folder: TempDir,
@@ -21,10 +28,16 @@ pub async fn read_snapshot(events: &mut Subscription) -> Snapshot {
     }
 }
 
+/// A conversation that does not run yet.
+pub fn prepare(folder: &TempDir) -> (Conversation, Handle) {
+    let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
+    let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
+    Conversation::new(journal, speaker)
+}
+
 pub async fn begin() -> World {
     let folder = tempfile::tempdir().unwrap();
-    let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
-    let (conversation, handle) = Conversation::new(journal);
+    let (conversation, handle) = prepare(&folder);
     tokio::spawn(conversation.run());
 
     let mut events = handle.subscribe(None).await.unwrap();
@@ -65,4 +78,24 @@ impl World {
             }
         }
     }
+
+    /// Everything until nothing happens any more.
+    pub async fn settle(&mut self) -> Vec<Envelope> {
+        let mut seen = Vec::new();
+        while let Ok(envelope) = timeout(QUIET, self.next()).await {
+            seen.push(envelope);
+        }
+        seen
+    }
+}
+
+/// The sounds that were heard, in order.
+pub fn find_cues(events: &[Envelope]) -> Vec<&'static str> {
+    events
+        .iter()
+        .filter_map(|envelope| match envelope.event {
+            Event::CuePlayed { cue } => Some(Cue::name(cue)),
+            _ => None,
+        })
+        .collect()
 }
