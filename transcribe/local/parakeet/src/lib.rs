@@ -42,10 +42,7 @@ impl Parakeet {
         // Zero would mean a thread for every core.
         let intra = config.intra_threads.clamp(1, MOST_THREADS);
         let inter = config.inter_threads.clamp(1, MOST_THREADS);
-        eprintln!(
-            "loading Parakeet from {}",
-            model_dir.display()
-        );
+        eprintln!("loading Parakeet from {}", model_dir.display());
         let loading = thread::Builder::new()
             .name("load-parakeet".into())
             .spawn(move || {
