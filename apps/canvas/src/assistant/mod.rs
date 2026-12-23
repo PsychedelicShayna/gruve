@@ -166,6 +166,10 @@ struct Conversation<C> {
     asked: u64,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
+    /// How many of these have not reached the assistant yet.
+    unheard: usize,
+    /// It still answers what was said before the person spoke again, which is only shown.
+    unaware: bool,
     /// How many of these the person stopped. What still arrives from them no longer counts.
     stopped: usize,
     /// A prompt failed, so its words, and the news with them, may never have reached the assistant.
@@ -185,6 +189,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             mood: Mood::Away,
             asked: 0,
             open: 0,
+            unheard: 0,
+            unaware: false,
             stopped: 0,
             missed: false,
             drafts: vec![],
@@ -240,6 +246,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn lost(&mut self, problem: &str) {
         self.neopi = None;
         (self.open, self.stopped, self.missed) = (0, 0, false);
+        (self.unheard, self.unaware) = (0, false);
         self.settle();
         self.feel(Mood::Away);
         self.hub.tell(json!({"type": "problem", "text": problem}));
@@ -254,6 +261,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if let Some(line) = &mut self.line {
             line.interrupted = true;
         }
+        // Until the words have reached it, the assistant goes on with an answer that they interrupt.
+        self.unaware |= self.open > 0;
         if !self.wake().await {
             return give_back(&self.hub, &Utterance { view: Some(view), ..utterance });
         }
@@ -262,6 +271,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             self.asked = self.hub.begin();
         }
         self.open += 1;
+        self.unheard += 1;
         self.feel(Mood::Thinking);
         if let Some(neopi) = &mut self.neopi {
             let sent = neopi.prompt(message).await;
@@ -317,12 +327,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             self.line = None;
             self.hush();
         }
-        let line = self.line.get_or_insert_with(|| Line { block, ..Line::default() });
+        let interrupted = self.unaware;
+        let line = self.line.get_or_insert_with(|| Line { block, interrupted, ..Line::default() });
         line.text = text;
-        self.hub.tell(json!({"type": "say", "line": line.block, "text": line.text, "done": done}));
-        if let Some(voice) = &self.voice
-            && !line.interrupted
-        {
+        let voice = self.voice.as_ref().filter(|_| !line.interrupted);
+        self.hub.tell(
+            json!({"type": "say", "line": line.block, "text": line.text, "done": done, "aloud": voice.is_some()}),
+        );
+        if let Some(voice) = voice {
             line.sentences.next(&line.block, &line.text, done).into_iter().for_each(|sentence| voice.say(sentence));
         }
         if done {
@@ -361,6 +373,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
             }
             Event::Answered { problem } => self.answered(problem),
+            Event::Heard => {
+                self.unheard = self.unheard.saturating_sub(1);
+                self.unaware &= self.unheard > 0;
+            }
             _ if self.stopped > 0 => {}
             Event::Say { block, delta } => {
                 self.feel(Mood::Speaking);
@@ -432,6 +448,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.stopped = self.stopped.saturating_sub(1);
         self.missed |= problem.is_some();
         if self.open == 0 {
+            (self.unheard, self.unaware) = (0, false);
             // Not earlier, because another prompt may still go by what is known.
             if std::mem::take(&mut self.missed) {
                 self.hub.forget_known();

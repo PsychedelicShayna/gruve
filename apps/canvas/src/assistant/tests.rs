@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, 
 use tokio::sync::broadcast::Receiver;
 
 use super::*;
-use crate::voice::Sound;
+use crate::voice::{Ear, Sound};
 
 /// The assistant's side of the connection.
 struct Actor {
@@ -425,10 +425,10 @@ async fn a_failure_is_shown_and_a_lost_assistant_is_missed_only_when_needed() {
 }
 
 /// The sentences a viewport hears, until the voice is told to be quiet.
-async fn hear(heard: &mut mpsc::UnboundedReceiver<Sound>) -> Vec<String> {
+async fn hear(ear: &Ear) -> Vec<String> {
     let mut sentences = vec![];
     loop {
-        match tokio::time::timeout(Duration::from_secs(10), heard.recv()).await.expect("nothing was heard").unwrap() {
+        match tokio::time::timeout(Duration::from_secs(10), ear.next()).await.expect("nothing was heard") {
             Sound::Begins(sentence) => sentences.push(sentence.text),
             Sound::Hush => return sentences,
             _ => {}
@@ -438,48 +438,58 @@ async fn hear(heard: &mut mpsc::UnboundedReceiver<Sound>) -> Vec<String> {
 
 #[tokio::test]
 async fn sentences_are_said_as_soon_as_they_are_written_until_the_person_speaks() {
-    let (ear, mut heard) = mpsc::unbounded_channel();
+    let ear = Arc::new(Ear::default());
     let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
     let (_hub, assistant, mut actor, mut viewport) = start_with(|hub| {
         let voice = Voice::start(hub.clone(), ["sh", "-c", silent].map(String::from).into());
-        voice.listen(&ear);
+        voice.stand_by(&ear);
         Some(Arc::new(voice))
     });
-    actor.greet().await;
-    assistant.say(say("hello"));
-    assert!(hear(&mut heard).await.is_empty());
-    let prompt = actor.receive().await;
-    actor.update(0, json!({"type": "text_delta", "delta": "Here it is. And th"})).await;
-    let first = heard.recv().await;
-    assert!(matches!(&first, Some(Sound::Begins(sentence)) if sentence.text == "Here it is."), "{first:?}");
-
-    assistant.say(say("no wait"));
-    assert!(hear(&mut heard).await.is_empty());
-    let second = actor.receive().await;
-    // What was already on its way is shown, but not said over the person's words.
-    actor.update(0, json!({"type": "text_delta", "delta": "is too. "})).await;
-    actor.update(0, json!({"type": "text_end", "content": "Here it is. And this too. "})).await;
-    actor.finish(&prompt).await;
-    while see(&mut viewport, "say").await["text"] != "Here it is. And this too. " {}
-    actor.update(1, json!({"type": "text_delta", "delta": "All right"})).await;
-    actor.update(1, json!({"type": "text_end", "content": "All right"})).await;
-    let next = loop {
-        match tokio::time::timeout(Duration::from_secs(10), heard.recv()).await.expect("nothing was heard").unwrap() {
-            Sound::Begins(sentence) => break sentence.text,
-            other => assert_eq!(other, Sound::Ends),
+    let heard = json!({"type": "message_start", "message": {"role": "user"}});
+    let sentence = async || loop {
+        match tokio::time::timeout(Duration::from_secs(10), ear.next()).await.expect("nothing was heard") {
+            Sound::Begins(sentence) => return sentence.text,
+            other => assert_ne!(other, Sound::Hush),
         }
     };
-    assert_eq!(next, "All right");
-    actor.update(2, json!({"type": "text_delta", "delta": "Now"})).await;
+    actor.greet().await;
+    assistant.say(say("hello"));
+    assert!(hear(&ear).await.is_empty());
+    let prompt = actor.receive().await;
+    actor.send(heard.clone()).await;
+    actor.update(0, json!({"type": "text_delta", "delta": "Here it is. And th"})).await;
+    assert_eq!(sentence().await, "Here it is.");
+
+    assistant.say(say("no wait"));
+    assert!(hear(&ear).await.is_empty());
+    let second = actor.receive().await;
+    // What still belongs to the old answer is shown, but not said over the person's words.
+    actor.update(0, json!({"type": "text_delta", "delta": "is too. "})).await;
+    actor.update(0, json!({"type": "text_end", "content": "Here it is. And this too. "})).await;
+    actor.update(1, json!({"type": "text_end", "content": "One more thing."})).await;
+    let shown = loop {
+        let shown = see(&mut viewport, "say").await;
+        if shown["text"] == "One more thing." {
+            break shown;
+        }
+    };
+    assert_eq!(shown["aloud"], false);
+    // From here on it has heard them, although both prompts are answered only at the end.
+    actor.send(heard).await;
+    actor.update(2, json!({"type": "text_delta", "delta": "All right"})).await;
+    actor.update(2, json!({"type": "text_end", "content": "All right"})).await;
+    assert_eq!(sentence().await, "All right");
+    actor.update(3, json!({"type": "text_delta", "delta": "Now"})).await;
     while see(&mut viewport, "say").await["text"] != "Now" {}
 
     assistant.stop();
-    assert!(hear(&mut heard).await.is_empty());
-    actor.update(2, json!({"type": "text_delta", "delta": " more. And more. "})).await;
+    assert!(hear(&ear).await.is_empty());
+    actor.update(3, json!({"type": "text_delta", "delta": " more. And more. "})).await;
+    actor.finish(&prompt).await;
     actor.finish(&second).await;
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
     assistant.stop();
-    assert!(hear(&mut heard).await.is_empty());
+    assert!(hear(&ear).await.is_empty());
 }
 
 #[test]
