@@ -29,6 +29,8 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".PairActivity" android:exported="false" />
+
         <!-- Invisible target of the notification's "Paste to PC" action; see ClipboardSendActivity. -->
         <activity
             android:name=".ClipboardSendActivity"

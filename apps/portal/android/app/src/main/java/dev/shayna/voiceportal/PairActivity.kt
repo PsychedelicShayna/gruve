@@ -1,0 +1,212 @@
+package dev.shayna.voiceportal
+
+import android.Manifest
+import android.app.Activity
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.graphics.SurfaceTexture
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.TextureView
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.concurrent.thread
+
+/** Retain the exchange across rotations without saving a QR, profile or camera frame in a Bundle. */
+private class PairSession {
+    var result: PairResult? = null
+    var running = false
+    var input = false
+    var permissionPending = false
+    var cameraError = false
+    var notify: (() -> Unit)? = null
+    private var client: PairingClient? = null
+
+    fun redeem(text: String, prefs: SharedPreferences) {
+        val offer = runCatching { PairingProtocol.parse(text) }.getOrNull()
+        if (offer == null) {
+            result = PairResult.INVALID_CODE
+            notify?.invoke()
+            return
+        }
+        val connection = PairingClient()
+        client = connection
+        running = true
+        notify?.invoke()
+        thread(name = "Portal pairing") {
+            var withInput = false
+            val outcome = try {
+                connection.redeem(offer) { profile ->
+                    withInput = profile.inputToken != null
+                    savePair(prefs, profile)
+                }
+            } catch (_: Exception) {
+                PairResult.INTERRUPTED
+            }
+            Handler(Looper.getMainLooper()).post {
+                client = null
+                running = false
+                input = withInput
+                result = outcome
+                notify?.invoke()
+            }
+        }
+    }
+
+    fun cancel() {
+        val connection = client ?: return
+        thread(name = "Close pairing") { connection.close() }
+    }
+}
+
+class PairActivity : Activity(), TextureView.SurfaceTextureListener {
+    private lateinit var session: PairSession
+    private lateinit var preview: TextureView
+    private lateinit var action: Button
+    private lateinit var back: Button
+    private var scanner: PairScanner? = null
+    private var resumed = false
+    private val saved get() = session.result == PairResult.SAVED || session.result == PairResult.SAVED_NO_ACK
+    private fun allowed() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        setContentView(R.layout.activity_pair)
+        preview = findViewById(R.id.pair_preview)
+        preview.surfaceTextureListener = this
+        action = findViewById(R.id.pair_action)
+        back = findViewById(R.id.pair_back)
+        back.setOnClickListener { leave() }
+        session = lastNonConfigurationInstance as? PairSession ?: PairSession().apply {
+            if (state != null) result = PairResult.INTERRUPTED
+        }
+        session.notify = { render() }
+        if (state == null && !allowed()) askCamera()
+        render()
+    }
+
+    override fun onRetainNonConfigurationInstance(): Any = session
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        render()
+    }
+
+    override fun onPause() {
+        resumed = false
+        stopCamera()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        session.notify = null
+        if (!isChangingConfigurations) session.cancel()
+        super.onDestroy()
+    }
+
+    @Deprecated("Activity back handling")
+    override fun onBackPressed() = leave()
+
+    private fun leave() {
+        if (session.running) {
+            back.isEnabled = false
+            session.cancel()
+        } else {
+            if (saved) setResult(RESULT_OK)
+            finish()
+        }
+    }
+
+    private fun askCamera() {
+        session.permissionPending = true
+        requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grants: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grants)
+        session.permissionPending = false
+        render()
+    }
+
+    private fun message(title: String, detail: String) {
+        findViewById<TextView>(R.id.pair_title).text = title
+        findViewById<TextView>(R.id.pair_detail).text = detail
+    }
+
+    private fun render() {
+        val result = session.result
+        val scanning = result == null && !session.running && !session.cameraError && allowed()
+        preview.visibility = if (scanning) View.VISIBLE else View.GONE
+        findViewById<LinearLayout>(R.id.pair_message).gravity = if (scanning) Gravity.TOP else Gravity.CENTER
+        back.isEnabled = true
+        back.visibility = if (saved) View.GONE else View.VISIBLE
+        back.text = if (session.running || scanning) "Cancel" else "Back"
+        action.visibility = if (session.running || scanning || session.permissionPending) View.GONE else View.VISIBLE
+        action.text = if (saved) "Open controls" else "Scan again"
+        action.setOnClickListener {
+            if (saved) leave()
+            else {
+                session.cameraError = false
+                session.result = null
+                if (!allowed()) askCamera()
+                render()
+            }
+        }
+        when {
+            saved -> {
+                val access = if (session.input) "Microphone and remote input set up." else "Microphone set up. Remote input is unavailable on this connection."
+                val receipt = if (result == PairResult.SAVED_NO_ACK) " The PC may have missed confirmation." else ""
+                message("Paired with your PC", "$access Your mic is off.$receipt")
+            }
+            session.running -> message("Connecting…", "Checking the PC identity and saving your connection.")
+            result == PairResult.UNREACHABLE -> message("Couldn’t reach the PC", "Keep the code open. Check the network and allow the pairing port through the PC firewall.")
+            result == PairResult.IDENTITY -> message("PC identity didn’t match", "No code sent. Check the address and scan a new code from your PC.")
+            result == PairResult.EXPIRED -> message("Code expired", "Run voiceportald -pair again and scan within 90 seconds.")
+            result == PairResult.USED -> message("Already paired with this code", "Each code works once. Create a new one on your PC.")
+            result == PairResult.INVALID_CODE -> message("Code not recognized", "Scan the QR shown by voiceportald -pair on your PC.")
+            result == PairResult.INVALID_REPLY -> message("Unexpected reply", "Check your Voice Portal version and create a new code.")
+            result == PairResult.SAVE_FAILED -> message("Couldn’t save the connection", "Stop streaming and check available storage. Then create a new code.")
+            result != null -> message("Pairing interrupted", "Check your saved connection. You may need a new code.")
+            session.cameraError -> message("Camera unavailable", "Close other camera apps and try again, or go back to enter details manually.")
+            !allowed() -> message("Camera access needed", "Allow camera access to scan, or go back and enter details manually.")
+            else -> {
+                message("Scan the code", "Center the QR from your PC below. Keep all four corners in view.")
+                startCamera()
+            }
+        }
+    }
+
+    private fun startCamera() {
+        val texture = preview.surfaceTexture ?: return
+        if (!resumed || scanner != null || !allowed() || preview.visibility != View.VISIBLE) return
+        val reader = PairScanner(preview) { code ->
+            stopCamera()
+            if (code == null) {
+                session.cameraError = true
+                render()
+            } else session.redeem(code, getSharedPreferences("settings", MODE_PRIVATE))
+        }
+        scanner = reader
+        reader.start(texture, preview.display.rotation * 90)
+    }
+
+    private fun stopCamera() {
+        scanner?.close()
+        scanner = null
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) = startCamera()
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        stopCamera()
+        return true
+    }
+}

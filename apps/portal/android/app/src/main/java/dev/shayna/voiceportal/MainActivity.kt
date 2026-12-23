@@ -48,7 +48,7 @@ import java.util.concurrent.Executors
  * menu; the PC connection is edited only in SETUP and routed from prefs.
  */
 class MainActivity : Activity() {
-    private enum class Screen { INPUT, AUDIO, CLIPBOARD, SETUP }
+    private enum class Screen { INPUT, AUDIO, CLIPBOARD, SETUP, PAIR }
 
     // SETUP
     private lateinit var host: EditText
@@ -250,6 +250,7 @@ class MainActivity : Activity() {
         findViewById<LinearLayout>(R.id.pad_container).addView(keyboardPanel,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         screens = mapOf(
+            Screen.PAIR to findViewById(R.id.screen_pair),
             Screen.INPUT to findViewById(R.id.screen_input), Screen.AUDIO to findViewById(R.id.screen_audio),
             Screen.CLIPBOARD to findViewById(R.id.screen_clipboard), Screen.SETUP to findViewById(R.id.screen_setup),
         )
@@ -343,6 +344,9 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.send_clipboard).setOnClickListener { sendClipboardNow() }
 
         for (id in listOf(R.id.audio_back, R.id.clipboard_back, R.id.setup_back)) findViewById<Button>(id).setOnClickListener { showScreen(Screen.INPUT) }
+        findViewById<Button>(R.id.pair_start).setOnClickListener { beginPairing() }
+        findViewById<Button>(R.id.pair_manual).setOnClickListener { showScreen(Screen.SETUP) }
+        findViewById<Button>(R.id.setup_scan).setOnClickListener { beginPairing() }
         findViewById<Button>(R.id.setup_save).setOnClickListener { saveSetup() }
         findViewById<Button>(R.id.setup_input_toggle).setOnClickListener {
             val expand = findViewById<View>(R.id.setup_input_fields).visibility != View.VISIBLE
@@ -382,7 +386,7 @@ class MainActivity : Activity() {
         }
 
         screen = savedInstanceState?.getString(STATE_SCREEN)?.let { s -> Screen.values().firstOrNull { it.name == s } }
-            ?: if (inputConfigured() || prefs.getString("token", "").orEmpty().isNotEmpty()) Screen.INPUT else Screen.SETUP
+            ?: if (hasProfile()) Screen.INPUT else Screen.PAIR
         editing = savedInstanceState?.getBoolean(STATE_EDITING) ?: false
         setAux(savedInstanceState?.getBoolean(STATE_AUX) ?: false)
         showScreen(screen)
@@ -730,6 +734,35 @@ class MainActivity : Activity() {
     }
 
     /** Refill on entry. A rotation restores the in-memory draft after this step. */
+    private fun hasProfile() = !prefs.getString("token", "").isNullOrEmpty() ||
+        !prefs.getString("input_token", "").isNullOrEmpty()
+
+    private fun beginPairing() {
+        if (StreamService.streamers.isNotEmpty()) {
+            Toast.makeText(this, "Stop the mic before pairing another PC.", Toast.LENGTH_LONG).show()
+            return
+        }
+        fun scan() = startActivityForResult(Intent(this, PairActivity::class.java), REQUEST_PAIR)
+        if (!hasProfile()) return scan()
+        AlertDialog.Builder(this)
+            .setTitle("Replace this PC?")
+            .setMessage("A successful scan replaces the saved microphone and remote input settings. Only scan a code you created on a trusted PC.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Scan code") { _, _ -> scan() }
+            .show()
+    }
+
+    @Deprecated("Framework activity result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_PAIR || resultCode != RESULT_OK) return
+        disconnectInput()
+        source.setSelection(prefs.getInt("source_choice", 0).coerceIn(0, Streamer.SOURCES.size))
+        healthGeneration++
+        results = emptyList(); checkedAt = 0; nextHealth = 0
+        showScreen(Screen.INPUT)
+    }
+
     private fun fillSetupFields() {
         host.setText(prefs.getString("host", ""))
         port.setText(prefs.getInt("port", 47225).toString())
@@ -1382,6 +1415,7 @@ class MainActivity : Activity() {
         const val PANE_SLOTS = "pane_slots"
         const val PREFIX_SLOT = "tmux_prefix"
         const val LAYOUT_VERSION = 2
+        const val REQUEST_PAIR = 101
         const val STATE_SCREEN = "screen"
         const val STATE_EDITING = "editing"
         const val STATE_AUX = "aux"
