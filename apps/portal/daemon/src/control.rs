@@ -1,25 +1,10 @@
 //! VPCT v1 requests inside a pinned TLS connection. Mirrors Go's readPortal.
 
+pub use crate::Token;
+use crate::{MAX_TEXT, read_text};
 use std::io::Read;
-use subtle::ConstantTimeEq;
 
-const MAX_TEXT: usize = 1 << 20;
 const MAX_ACTION: usize = 64;
-
-/// The caller supplies the token for this listener. Input uses a separate token.
-pub struct Token([u8; 32]);
-
-impl Token {
-    /// Accept the configured token bytes and pad exactly as the Android frame does.
-    pub fn new(value: &[u8]) -> Option<Self> {
-        if value.is_empty() || value.len() > 32 {
-            return None;
-        }
-        let mut bytes = [0; 32];
-        bytes[..value.len()].copy_from_slice(value);
-        Some(Self(bytes))
-    }
-}
 
 /// Only frame-level checks happen here. The handler still needs to authorize
 /// the operation, validate input ranges and track held keys and buttons.
@@ -84,7 +69,7 @@ pub fn read_request(reader: &mut impl Read, token: &Token) -> Result<Request, Re
     if header[4] != 1 {
         return Err(reject(Status::Unsupported));
     }
-    if !bool::from(header[12..].ct_eq(&token.0)) {
+    if !token.matches(&header[12..]) {
         return Err(reject(Status::Auth));
     }
     let len = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
@@ -157,13 +142,8 @@ fn read_body(reader: &mut impl Read, op: u8, len: usize) -> Result<Request, Stat
             if len > limit {
                 return Err(TooLarge);
             }
-            let mut data = vec![0; len];
-            reader.read_exact(&mut data).map_err(|_| Malformed)?;
-            let text = String::from_utf8(data).map_err(|_| Malformed)?;
+            let text = read_text(reader, len).ok_or(Malformed)?;
             if op == 22 {
-                if text.contains('\0') {
-                    return Err(Malformed);
-                }
                 Request::Text(text)
             } else {
                 if text.is_empty()
