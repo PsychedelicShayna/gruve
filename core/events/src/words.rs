@@ -177,12 +177,18 @@ pub enum Kind {
     Builder,
 }
 
+/// How a worker's job ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Finished,
+    /// Some of it is done; the report says what is missing.
+    Partly,
     Failed,
+    /// Somebody stopped it.
     Stopped,
+    /// It was stopped because it made no progress.
+    TimedOut,
 }
 
 /// How much permission a desk step needs.

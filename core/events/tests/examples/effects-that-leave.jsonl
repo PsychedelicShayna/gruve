@@ -3,7 +3,7 @@
 {"effect":"ask_judge","ask":1,"utt":1,"silence_ms":1200}
 {"effect":"shape","utt":1,"raw":"water the plants"}
 {"effect":"prompt","prompt":1,"body":{"order":{"utt":3,"began":{"window":"long"},"words":"required","cleaned":"Read me section two.","raw":"read me section two thank you","held":{"state":"holding","note":"Found the article, 12 sections."},"workers":[1],"closed_unanswered":false,"speech_stopped":[3,9],"missing":[2],"resend":false}}}
-{"effect":"prompt","prompt":2,"body":{"news":[{"worker":{"worker":1,"outcome":"finished","report":"Left the section for reading.","aloud":{"chars":4200,"begins":"Section two."},"from_before":false}},"speech_finished","speech_failed",{"asked":{"ask":2,"what":"click \"Send\""}},{"refused":{"what":"press Return","why":"not asked for"}},"unreported",{"lost_in_restart":{"worker":2}}]}}
+{"effect":"prompt","prompt":2,"body":{"news":[{"worker":{"worker":1,"outcome":"finished","report":"Left the section for reading.","aloud":{"chars":4200,"begins":"Section two."},"from_before":false}},{"worker":{"worker":2,"outcome":"timed_out","report":"","aloud":null,"from_before":true}},"speech_finished","speech_failed",{"asked":{"ask":2,"what":"click \"Send\""}},{"refused":{"what":"press Return","why":"not asked for"}},"unreported",{"lost_in_restart":{"worker":2}}]}}
 {"effect":"start_worker","worker":1,"kind":"scout","task":"Find the article.","steps":[{"do":"key","key":"Left","times":2,"gap_ms":100}],"folder":null,"order":1}
 {"effect":"tell_worker","worker":1,"task":"Read section two.","steps":[],"order":3}
 {"effect":"speak","speech":1,"text":"It has twelve sections.","fallback":false,"from":0}

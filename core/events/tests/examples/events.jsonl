@@ -27,7 +27,7 @@
 {"v":1,"seq":27,"mono_ms":2700,"audio":43200,"cause":26,"event":{"type":"report.seen","call":"call_1","report":{"state":"received","note":"Looking for the article."}}}
 {"v":1,"seq":28,"mono_ms":2800,"audio":44800,"cause":27,"event":{"type":"tool.call","call":"call_2","tool":{"delegate":{"task":"Find the article in the picture.","kind":"scout","steps":[{"do":"key","key":"Left","times":2,"gap_ms":100},{"do":"wait","ms":500},{"do":"picture"},{"do":"text","text":"garden"},{"do":"scroll","lines":-3},{"do":"click","x":40,"y":60,"button":1}],"worker":null,"folder":null,"stop":false}}}}
 {"v":1,"seq":29,"mono_ms":2900,"audio":46400,"cause":28,"event":{"type":"worker.progress","worker":1,"line":"reading page 3"}}
-{"v":1,"seq":30,"mono_ms":3000,"audio":48000,"cause":29,"event":{"type":"worker.done","worker":1,"outcome":"finished","report":"Found the article, 12 sections.","aloud":"Section two. How to water a fern."}}
+{"v":1,"seq":30,"mono_ms":3000,"audio":48000,"cause":29,"event":{"type":"worker.done","worker":1,"outcome":"partly","report":"Found the article, 12 of 14 sections.","aloud":"Section two. How to water a fern."}}
 {"v":1,"seq":31,"mono_ms":3100,"audio":49600,"cause":30,"event":{"type":"desk.ask","ask":2,"worker":1,"what":"click \"Send\" in \"Letter\"","serious":true}}
 {"v":1,"seq":32,"mono_ms":3200,"audio":51200,"cause":31,"event":{"type":"desk.ask_gone","ask":2}}
 {"v":1,"seq":33,"mono_ms":3300,"audio":52800,"cause":32,"event":{"type":"desk.done","ask":2,"ok":false,"why":"the window in front changed"}}
