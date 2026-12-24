@@ -199,6 +199,13 @@ pub(crate) fn list_words(text: &str) -> Vec<String> {
     words.map(|word| word.plain).collect()
 }
 
+/// Whether somebody has only begun to ask for a fresh conversation, as in "Computer, fresh".
+pub(crate) fn begins_fresh_call(text: &str) -> bool {
+    let words = split_into_words(text);
+    let mut beginnings = find_beginnings(&words).into_iter();
+    beginnings.any(|begin| begin + 1 == words.len() && words[begin].plain == FRESH[0])
+}
+
 /// Whether anything is said besides calling GRUVE. "Yes" can be an answer, with the name or not.
 pub(crate) fn has_content(text: &str) -> bool {
     let words = split_into_words(text);
