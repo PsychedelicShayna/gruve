@@ -34,6 +34,7 @@ class PickerTest(unittest.TestCase):
             'AssemblyAI', 'Soniox', 'GPT Transcribe', '4o Mini STT', '4o STT', 'Whisper API',
             'Parakeet', 'Parakeet Live', 'Nemotron EN', 'Parakeet v3', 'Whisper Base',
             'Whisper Turbo', 'Whisper Small', 'Grok',
+            'Grok Live', 'Soniox Live',
         ])
 
     @patch('gruve.apps.bar.picker.request')
