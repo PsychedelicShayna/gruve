@@ -110,10 +110,12 @@ fn split_into_words(text: &str) -> Vec<Word> {
         }
     }
 
+    let begins: Vec<_> = words.iter().map(|word| word.begin).skip(1).collect();
+    let ends = begins.into_iter().chain([text.len()]);
     let mut before = 0;
-    for word in &mut words {
+    for (word, next) in words.iter_mut().zip(ends) {
         word.stands_alone =
-            is_plain_gap(&text[before..word.begin]) && ends_plainly(&text[word.end..]);
+            is_plain_gap(&text[before..word.begin]) && ends_plainly(&text[word.end..next]);
         before = word.end;
     }
     words
@@ -127,10 +129,16 @@ fn is_plain_gap(gap: &str) -> bool {
 
 /// Whether a number is over before this, as "1." is, but not "1%" or "1/2". In "1.5" the "5" is a
 /// word of its own, and no command has it.
-fn ends_plainly(rest: &str) -> bool {
-    let is_punctuation = |it: char| SEPARATORS.contains(&it) || matches!(it, '-' | '\'' | '(');
-    let next = rest.trim_start().chars().next();
-    next.is_none_or(|it| it.is_alphanumeric() || is_punctuation(it))
+fn ends_plainly(gap: &str) -> bool {
+    let is_plain =
+        |it: char| it.is_whitespace() || SEPARATORS.contains(&it) || matches!(it, '-' | '\'' | '(');
+    gap.chars().all(is_plain)
+}
+
+/// Whether a "1" in it belongs to another number, so that it can be no part of GRUVE's name.
+pub(crate) fn has_other_number(text: &str) -> bool {
+    let mut words = split_into_words(text).into_iter();
+    words.any(|word| word.plain == "1" && !word.stands_alone)
 }
 
 /// "One" is only looked for in GRUVE's name.
@@ -347,6 +355,9 @@ mod tests {
             "Number 1 €, do it.",
             "Number 1/2, do it.",
             "Do it, number 1%",
+            "Number 1,- €, do it.",
+            "Number 1.– €, do it.",
+            "Number 1 (%), do it.",
             "Number, one. Do it.",
         ];
         for text in texts {

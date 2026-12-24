@@ -517,6 +517,32 @@ impl Hearing<'_> {
             })
     }
 
+    /// Whether GRUVE's name is in the yes in every way in which the recording was ever understood.
+    fn is_named_everywhere(&self) -> bool {
+        let is_named_yes =
+            |words: &[String]| is_named(words) && read_command(words) == Some(Command::Approve);
+        let mut passes = self
+            .passes
+            .iter()
+            .filter(|it| it.pieces == self.pieces.len());
+        let is_in_passes = passes.all(|it| match &it.heard {
+            Some(heard) if !heard.is_empty() => is_named_yes(heard),
+            _ => true,
+        });
+        let is_in_pieces = |(place, piece): (usize, &&Piece)| {
+            let mut answers = piece.answers.iter().filter(|it| !it.is_empty());
+            answers.all(|answer| {
+                let texts = self.pieces.iter().enumerate().map(|(at, it)| {
+                    let own = it.heard.as_ref().filter(|_| it.has_own_words());
+                    if at == place { Some(answer) } else { own }
+                });
+                is_named_yes(&texts.flatten().flatten().cloned().collect::<Vec<_>>())
+            })
+        };
+        let is_any_missing = self.pieces.iter().any(|it| it.heard.is_none());
+        is_in_passes && (is_any_missing || self.pieces.iter().enumerate().all(is_in_pieces))
+    }
+
     /// Whether the person said yes to this question. What cannot be undone needs GRUVE's name, and
     /// everything else needs it if this PC may have said it. The name has to be said to the same
     /// question. Whatever follows does not matter.
@@ -525,7 +551,7 @@ impl Hearing<'_> {
             let is_theirs = || pieces.iter().all(|it| it.is_surely_theirs());
             read_command(words) == Some(Command::Approve)
                 && is_said_to(pieces, ask)
-                && (is_named(words) || !is_serious && is_theirs())
+                && (is_named(words) && self.is_named_everywhere() || !is_serious && is_theirs())
         };
         let pieces = self.pieces.iter().copied();
         let pieces: Vec<_> = pieces.filter(|it| it.has_own_words()).collect();

@@ -14,8 +14,8 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, ends_with_beginning, find_end_phrase, has_content, is_lead_in,
-    list_words, understand,
+    Meaning, begins_command, ends_with_beginning, find_end_phrase, has_content, has_other_number,
+    is_lead_in, list_words, understand,
 };
 use crate::utterance::Utterance;
 
@@ -375,6 +375,32 @@ impl Spoken {
         [self.join_text()].into_iter().chain(others).collect()
     }
 
+    /// Whether GRUVE's name is in this "yes" however anybody heard it. The name stands for a proof
+    /// that the person meant it, so one answer without it is enough to doubt that. Whoever is not
+    /// believed can say it again.
+    fn is_named_by_all(&self) -> bool {
+        let is_named_yes = |text: &str| {
+            let command = Command::Approve;
+            understand(text)
+                == Meaning::Command {
+                    command,
+                    by_name: true,
+                }
+        };
+        let passes = self
+            .passes
+            .iter()
+            .filter(|it| it.segments == self.segments.len());
+        let mut heard = passes.filter(|it| !it.words.is_empty());
+        let are_pieces_known = !self.is_text_missing();
+        let is_from_pc = |it: &Segment| {
+            it.heard == Heard::Words && it.find_newest_witness() == Some(Witness::Echo)
+        };
+        !self.segments.iter().any(is_from_pc)
+            && heard.all(|it| is_named_yes(&it.text))
+            && (!are_pieces_known || self.list_readings().iter().all(|it| is_named_yes(it)))
+    }
+
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
     /// has to be said while that question was the open one, GRUVE's name too. What follows does not
     /// matter.
@@ -382,12 +408,13 @@ impl Spoken {
         let Some(ask) = newest else {
             return Vec::new();
         };
+        let is_named_by_all = self.is_named_by_all();
         let read = |text: &str, pieces: &[&Segment]| match understand(text) {
             Meaning::Command { command, by_name }
                 if command == wanted && pieces.iter().all(|it| it.question == Some(ask)) =>
             {
                 Some(Reply {
-                    by_name,
+                    by_name: by_name && is_named_by_all,
                     is_theirs: pieces.iter().all(|it| it.is_surely_theirs()),
                 })
             }
@@ -418,7 +445,7 @@ impl Spoken {
         let is_part = |words: &[String]| yes.windows(words.len()).any(|part| part == words);
         let disputes = |answer: &str| match understand(answer) {
             Meaning::Command { command, .. } => command != Command::Approve,
-            _ => has_content(answer) && !is_part(&list_words(answer)),
+            _ => has_other_number(answer) || has_content(answer) && !is_part(&list_words(answer)),
         };
         // Whoever records everything also records what this PC says.
         let is_with_echo = |pass: &&Pass| {
@@ -505,14 +532,14 @@ impl Spoken {
         };
         request.is_answered = true;
         let segments = request.segments;
-        let words = list_words(text);
-        let is_known = |it: &Pass| it.asked == asked && it.words == words;
+        let text = text.trim();
+        let is_known = |it: &Pass| it.asked == asked && it.text == text;
         if !self.passes.iter().any(is_known) {
             self.passes.push(Pass {
                 asked,
                 segments,
-                text: text.trim().to_owned(),
-                words,
+                text: text.to_owned(),
+                words: list_words(text),
             });
         }
     }
