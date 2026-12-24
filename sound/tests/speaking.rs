@@ -2,6 +2,7 @@
 
 use std::f32::consts::TAU;
 use std::sync::mpsc::Receiver;
+use std::thread;
 use std::time::Duration;
 
 use gruve_sound::{Cue, Heard, Output, Pack, Played, SAMPLE_RATE, Sound, SpeechId, State, Tape};
@@ -371,6 +372,25 @@ fn whoever_follows_a_speech_learns_that_it_is_over() {
     assert!(!lost.is_over());
     drop(room.tape);
     assert!(lost.is_over());
+}
+
+#[test]
+fn a_voice_need_not_wait_for_a_speaker_that_takes_nothing() {
+    let room = open_room();
+    let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);
+    // Longer than what a voice may be ahead.
+    let voice = thread::spawn(move || feed.push(&tone(11_000)));
+    room.wait(ms(100));
+    room.sound.fade_speech(SPEECH, 30);
+    // The fade begins, and then the speaker stands still.
+    room.wait(ms(10));
+    assert!(!voice.join().unwrap());
+
+    let mut feed = room.sound.speech(SpeechId(2), SAMPLE_RATE);
+    room.sound.fade_speech(SpeechId(2), 30);
+    // The fade needs something to fade.
+    assert!(feed.push(&tone(20)));
+    assert!(!feed.push(&tone(20)));
 }
 
 #[test]

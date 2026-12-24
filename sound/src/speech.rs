@@ -87,8 +87,14 @@ impl SpeechFeed {
         duration_of(self.given)
     }
 
+    /// Also while the speaker takes nothing: what waits here is enough for the fade that somebody
+    /// asked for, so the voice need not wait until it is heard.
     fn has_no_listener(&self) -> bool {
-        self.pieces.is_abandoned() || self.progress.is_over()
+        let waiting = self.pieces.buffer().capacity() - self.pieces.slots();
+        let is_enough = |fade: u64| self.pieces.is_full() || waiting as u64 >= fade;
+        self.pieces.is_abandoned()
+            || self.progress.is_over()
+            || self.progress.wanted_fade().is_some_and(is_enough)
     }
 
     fn send(&mut self, piece: Piece) -> bool {
@@ -137,8 +143,8 @@ pub struct Speaking {
     pub id: SpeechId,
     pieces: Consumer<Piece>,
     sent: Arc<AtomicU64>,
-    /// The length of the fade that somebody asked for, in samples. It does not go through the queue
-    /// of the mixer, which can be full.
+    /// The length of the shortest fade that anybody asked for, in samples. It does not go through the
+    /// queue of the mixer, which can be full, and it stays, so that the voice sees it too.
     wanted_fade: Arc<AtomicU64>,
     /// Counted by [`Sound`](crate::Sound), which admits only so many at once.
     _place: Arc<()>,
@@ -189,6 +195,7 @@ impl Speaking {
     }
 
     pub fn fade_out(&mut self, length: u64) {
+        self.wanted_fade.fetch_min(length, Ordering::AcqRel);
         if self.has_begun() {
             self.fade.get_or_insert(Fade::over(length)).hurry(length);
         } else {
@@ -202,7 +209,7 @@ impl Speaking {
     }
 
     pub fn fade_out_if_asked(&mut self) {
-        let length = self.wanted_fade.swap(NO_FADE, Ordering::AcqRel);
+        let length = self.wanted_fade.load(Ordering::Acquire);
         if length != NO_FADE {
             self.fade_out(length);
         }
@@ -264,7 +271,7 @@ impl FadeRequest {
 pub struct Progress {
     sent: Arc<AtomicU64>,
     is_complete: Arc<AtomicBool>,
-    /// Goes with the [`Speaking`].
+    /// The fade that is wanted. Goes with the [`Speaking`].
     speech: Weak<AtomicU64>,
     /// Goes when the mixer goes, even if that never took the speech.
     mixer: Weak<()>,
@@ -288,5 +295,10 @@ impl Progress {
     /// that takes. Never true once the speaker is lost.
     pub fn will_be_reported(&self) -> bool {
         self.is_complete.load(Ordering::Relaxed) && self.mixer.strong_count() > 0
+    }
+
+    fn wanted_fade(&self) -> Option<u64> {
+        let length = self.speech.upgrade()?.load(Ordering::Acquire);
+        (length != NO_FADE).then_some(length)
     }
 }

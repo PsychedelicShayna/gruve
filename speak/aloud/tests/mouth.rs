@@ -261,10 +261,11 @@ fn after_a_stop_nothing_is_heard_or_told() {
     room.expect(&[first(), sentence(1, 2)]);
 
     room.mouth.stop();
+    // The voice need not wait until the speaker takes the rest.
+    wait_until(|| voice.list_said() == ["One.", "Two.", "interrupted"]);
     room.hear(2_000);
     room.expect(&[]);
     assert!(room.is_silent_after(340));
-    wait_until(|| voice.list_said() == ["One.", "Two.", "interrupted"]);
 }
 
 /// The limiter makes everything a little later. So the voice has ended, and its end is not heard.
