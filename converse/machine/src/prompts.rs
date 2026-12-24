@@ -7,7 +7,7 @@ use gruve_events::{
 };
 
 use crate::Machine;
-use crate::attempts::Origin;
+use crate::attempts::{Bond, Origin};
 use crate::notices::{TRY_AGAIN, describe};
 use crate::restart::Fresh;
 use crate::turn::{AgentState, CurrentOrder, Untold};
@@ -61,7 +61,11 @@ impl Prompted {
     pub(crate) fn find_origin(&self) -> Origin {
         let mut origin = self.news_origin.clone();
         if self.order.is_some() {
-            origin.add(self.prompt);
+            let bond = match self.may_be_over && self.is_done {
+                true => Bond::Weak,
+                false => Bond::Plain,
+            };
+            origin.add(self.prompt, bond);
         }
         origin
     }

@@ -10,26 +10,37 @@
 //!
 //! An attempt that was refused never arrived, so it is forgotten and counts nowhere.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use gruve_events::{PromptId, UttId};
 
 /// The attempts that something may be about.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Origin(BTreeSet<PromptId>);
+pub(crate) struct Origin(BTreeMap<PromptId, Bond>);
+
+/// How likely it is about one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Bond {
+    /// That one was done before, or in the turn before. Nobody can tell which.
+    Weak,
+    Plain,
+}
 
 impl Origin {
-    pub(crate) fn add(&mut self, attempt: PromptId) {
-        self.0.insert(attempt);
+    pub(crate) fn add(&mut self, attempt: PromptId, bond: Bond) {
+        let known = self.0.entry(attempt).or_insert(bond);
+        *known = bond.max(*known);
     }
 
     pub(crate) fn join(&mut self, other: &Origin) {
-        self.0.extend(&other.0);
+        for (attempt, bond) in &other.0 {
+            self.add(*attempt, *bond);
+        }
     }
 
     pub(crate) fn has(&self, attempt: PromptId) -> bool {
-        self.0.contains(&attempt)
+        self.0.contains_key(&attempt)
     }
 }
 
@@ -80,7 +91,7 @@ impl Attempts {
     }
 
     pub(crate) fn renew(&mut self, origin: &Origin, now_ms: u64) {
-        for id in &origin.0 {
+        for id in origin.0.keys() {
             if let Some(attempt) = self.0.get_mut(id) {
                 attempt.renewed_ms = now_ms;
             }
@@ -127,7 +138,7 @@ impl Attempts {
     }
 
     fn find_attempts(&self, origin: &Origin) -> impl Iterator<Item = &Attempt> {
-        origin.0.iter().filter_map(|id| self.0.get(id))
+        origin.0.keys().filter_map(|id| self.0.get(id))
     }
 
     pub(crate) fn is_any_taken_back(&self, origin: &Origin) -> bool {
@@ -158,10 +169,18 @@ impl Attempts {
             .map(|attempt| attempt.order)
     }
 
-    /// The part that is still allowed. New work can only be for that.
+    /// The part that is still allowed. New work can only be for that. If somebody stopped the rest,
+    /// a weak bond is not enough, because then the work is most likely for what was stopped.
     pub(crate) fn keep_allowed(&self, origin: &Origin) -> Origin {
-        let is_allowed = |id: &PromptId| self.0.get(id).is_some_and(|it| !it.is_taken_back);
-        Origin(origin.0.iter().copied().filter(is_allowed).collect())
+        let least = match self.is_any_taken_back(origin) {
+            true => Bond::Plain,
+            false => Bond::Weak,
+        };
+        let bonds = origin.0.iter().map(|(id, bond)| (*id, *bond));
+        let is_allowed = |(id, bond): &(PromptId, Bond)| {
+            *bond >= least && self.0.get(id).is_some_and(|it| !it.is_taken_back)
+        };
+        Origin(bonds.filter(is_allowed).collect())
     }
 
     pub(crate) fn is_older_than(&self, origin: &Origin, age: Duration, now_ms: u64) -> bool {

@@ -8,7 +8,7 @@ use gruve_events::{
 };
 
 use crate::Machine;
-use crate::attempts::{Attempts, Origin};
+use crate::attempts::{Attempts, Bond, Origin};
 use crate::notices::{TRY_AGAIN, describe};
 use crate::prompts::Prompted;
 use crate::restart::Fresh;
@@ -804,7 +804,7 @@ impl Machine {
 
         if let Some(problem) = error.filter(|_| !aborted) {
             if order.is_some() {
-                self.turn.failed.add(prompt);
+                self.turn.failed.add(prompt, Bond::Plain);
             }
             let failed = self.take_prompt(prompt).into_iter().collect();
             self.fail_in_turn(failed, problem);
