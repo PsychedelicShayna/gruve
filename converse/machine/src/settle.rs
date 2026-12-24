@@ -87,12 +87,14 @@ impl Machine {
         }
     }
 
+    /// A command has a time of its own. When that is over, nothing else is waited for.
     pub(crate) fn wait_for_whole(&mut self, utt: UttId) {
         let spoken = self.find_spoken(utt);
-        if spoken.is_some_and(|it| it.is_waiting_command()) && self.wait_for_answers(utt) {
-            return;
-        }
-        if !self.timers.is_running(Timer::Whole(utt)) {
+        if spoken.is_some_and(|it| it.is_waiting_command()) {
+            if !self.wait_for_answers(utt) {
+                self.whole_took_too_long(utt);
+            }
+        } else if !self.timers.is_running(Timer::Whole(utt)) {
             self.row("U15");
             self.start_timer(Timer::Whole(utt), self.limits.whole);
         }

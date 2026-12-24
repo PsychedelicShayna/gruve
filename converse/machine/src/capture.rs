@@ -741,15 +741,21 @@ impl Spoken {
     /// go on, the pieces tell it, and afterwards rather the whole recording. None if a piece has no
     /// text yet and nothing else tells it.
     fn read_meaning(&self, is_captured: bool) -> Option<Option<Command>> {
+        let in_pieces = find_waiting_command(&self.join_text());
         let is_awaited = self.is_text_awaited();
         let is_gap = is_awaited || self.is_text_missing() || self.is_piece_incomplete();
-        let pieces = (!is_gap).then(|| find_waiting_command(&self.join_text()));
+        let pieces = (!is_gap).then_some(in_pieces);
         let whole = self.find_usable_whole().map(find_waiting_command);
         let meaning = match is_captured {
             true => pieces.or(whole),
             false => whole.or(pieces),
         };
-        meaning.or((!is_awaited).then_some(None))
+
+        // What is still to come can be a noise, so the command stays. But that does not bring one
+        // back that is gone from the words before it.
+        let known = self.meaning.map(|(command, _)| command);
+        let can_stay = is_awaited && in_pieces == known;
+        meaning.or((!can_stay).then_some(None))
     }
 
     /// Returns whether they mean something else than before.
@@ -1044,10 +1050,12 @@ impl Spoken {
         self.is_sent_again && !passes.any(|it| it.segments == self.segments.len())
     }
 
-    /// Whether the recording can still turn out to have words although the pieces have none.
+    /// Whether the recording can still turn out to have words although the pieces have none. If nobody
+    /// ever heard anything but this PC, it cannot.
     pub(crate) fn is_whole_awaited(&self) -> bool {
-        let is_all_echo = self.segments.iter().all(Segment::is_echo);
-        matches!(self.whole, Whole::Asked(_)) && !self.has_words() && !is_all_echo
+        let is_from_pc = |it: &Segment| it.is_echo() && it.list_theirs().is_empty();
+        let is_only_pc = self.segments.iter().all(is_from_pc);
+        matches!(self.whole, Whole::Asked(_)) && !self.has_words() && !is_only_pc
     }
 
     fn is_end_unknown(&self) -> bool {
