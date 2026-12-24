@@ -41,7 +41,7 @@ pub(crate) struct Kept {
 impl Kept {
     /// Whether nothing can have come of it, in any attempt.
     pub(crate) fn did_not_arrive(&self) -> bool {
-        !self.utterance.resend && matches!(self.why, KeptWhy::NotSent(_))
+        matches!(self.why, KeptWhy::NotSent(_))
     }
 }
 
@@ -116,7 +116,13 @@ impl Machine {
         self.take_to_rest(utt, Rest::Done);
     }
 
-    pub(crate) fn keep(&mut self, utt: UttId, why: KeptWhy) {
+    pub(crate) fn keep(&mut self, utt: UttId, mut why: KeptWhy) {
+        // An earlier attempt may have been carried out, even if this one never left.
+        if let KeptWhy::NotSent(problem) = why
+            && self.utterances.find_open(utt).is_some_and(|it| it.resend)
+        {
+            why = KeptWhy::MayHaveRun(problem);
+        }
         if let Some(utterance) = self.take_to_rest(utt, Rest::Kept(why)) {
             self.utterances.kept.push(Kept {
                 utterance,
