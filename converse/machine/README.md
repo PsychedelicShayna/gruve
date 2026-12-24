@@ -17,7 +17,11 @@ It has no clock, microphone, network or speaker. The same events always give the
 
 Typed orders: they reach the assistant one after the other, and its reports become sounds. Lost, late and repeated answers, a program that dies or falls silent, a provider out of usage, "stop", "never mind", "try again" and "fresh conversation" are covered. "Explain" goes to the assistant.
 
-Still to come, each in its own part: workers and questions about the desktop, speech and music, orders that are spoken, restoring everything after a restart. Until then the assistant is told that it has no helpers, and what it wants to say aloud is shown on the screen. GRUVE cannot explain its own failures aloud either; the notice on the screen says why.
+Workers: the assistant sends helpers, gives them more to do and stops them. Their results wake it, or travel with the next order.
+
+Questions about the desktop: a step that needs the person's word is heard, and "yes" or "no" answers the newest one. A serious step needs GRUVE's name with it.
+
+Still to come, each in its own part: speech and music, orders that are spoken, restoring everything after a restart. Until then, what the assistant wants to say aloud is shown on the screen. GRUVE cannot explain its own failures aloud either; the notice on the screen says why.
 
 ## Where things are
 
@@ -26,6 +30,9 @@ Still to come, each in its own part: workers and questions about the desktop, sp
 | `utterance.rs` | an order, from the first moment to a resting place |
 | `turn.rs` | the assistant: starting it, and the beginning and end of its turn |
 | `prompts.rs` | what it is sent, and what becomes of what does not arrive |
+| `workers.rs` | who may be sent, and what becomes of a result |
+| `asks.rs` | questions about a desktop step, and who may still ask |
+| `attempts.rs` | for which order something is done, and whether that is still allowed |
 | `restart.rs` | "stop" and "fresh conversation" |
 | `reports.rs` | what each report sounds like and leads to |
 | `run.rs` | when a matter is over, and the soft sign that work goes on |
@@ -52,3 +59,29 @@ RECORD_TRACES=1 cargo test
 git diff ../../bench/converse/traces
 cargo test
 ```
+
+## For whom something is done
+
+The assistant never says for which order it sends a worker. So each job remembers every order that the assistant may have had in mind, and GRUVE says and allows only what is true for all of them:
+
+- A step is refused if any of those orders was taken back.
+- "A worker is still busy with it" is only said when the job can be for no other order. Otherwise GRUVE says "may".
+- "Yes" makes an order as fresh as if it had just been given, but only if the step surely belongs to it.
+
+In doubt GRUVE asks once more or refuses a step. It never does in silence what somebody has stopped.
+
+## Random conversations
+
+`tests/random.rs` plays thousands of conversations in which answers are lost, doubled or late. `tests/truth` keeps its own record of what really happened, and the test fails when GRUVE says or does something that does not fit. A failure prints the whole conversation, so it can become a trace.
+
+```sh
+CONVERSATIONS=100000 cargo test --release --test random
+CONVERSATION=4711 cargo test --release --test random
+```
+
+The machine relies on two things that the assistant's program has to keep, and the test keeps them too:
+
+- An order that is read in the middle of a turn is reported as done before the next turn begins.
+- "Aborted" means that somebody stopped the order. It is not said about a turn that failed by itself.
+
+When confirmations are lost or come minutes late, nobody can always tell whose turn is running. About three of a million such conversations still break a rule.
