@@ -110,7 +110,11 @@ impl Machine {
     pub(crate) fn weigh_earlier_answer(&mut self, utt: UttId) {
         if self.find_spoken(utt).is_some_and(|it| it.is_final) {
             self.check_final_text(utt);
-        } else if self.timers.is_running(Timer::Whole(utt)) {
+            return;
+        }
+        // "Stop" cannot wait.
+        let is_stop = |it: &mut Spoken| it.is_stop_in_whole();
+        if self.timers.is_running(Timer::Whole(utt)) || self.find_spoken(utt).is_some_and(is_stop) {
             self.text_changed(utt);
         }
     }

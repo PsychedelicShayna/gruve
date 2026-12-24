@@ -138,6 +138,7 @@ struct Request {
 struct Pass {
     asked: u64,
     segments: usize,
+    text: String,
     words: Vec<String>,
 }
 
@@ -415,6 +416,7 @@ impl Spoken {
             self.passes.push(Pass {
                 asked,
                 segments,
+                text: text.trim().to_owned(),
                 words,
             });
         }
@@ -435,10 +437,6 @@ impl Spoken {
 
     /// Whether only the whole recording has a "stop".
     pub(crate) fn is_stop_in_whole(&self) -> bool {
-        let is_stop = |text: &str| {
-            let command = Command::Stop;
-            matches!(understand(text), Meaning::Command { command: it, .. } if it == command)
-        };
         self.find_usable_whole().is_some_and(is_stop)
     }
 
@@ -473,12 +471,23 @@ impl Spoken {
         has_all_words && is_source_usable && !is_stop
     }
 
-    /// The text of the whole recording, if nothing speaks against it. It must not bring back what
-    /// this PC may have said, and it must not leave out what another answer had.
+    /// The text of the whole recording, if nothing speaks against it. A "stop" in any answer about
+    /// everything that was said is worth more than what the others say.
     pub(crate) fn find_usable_whole(&self) -> Option<&str> {
-        let Whole::Text(text) = &self.whole else {
-            return None;
+        let is_about_everything = |it: &&Pass| it.segments == self.segments.len();
+        let passes = self.passes.iter().filter(is_about_everything);
+        let stop = passes.map(|it| it.text.as_str()).find(|it| is_stop(it));
+        let whole = match &self.whole {
+            Whole::Text(text) => Some(text.as_str()),
+            _ => None,
         };
+        let mut texts = stop.into_iter().chain(whole);
+        texts.find(|text| self.is_usable(text))
+    }
+
+    /// Whether this can be the text of everything. It must not bring back what this PC may have said,
+    /// and it must not leave out what another answer had.
+    fn is_usable(&self, text: &str) -> bool {
         let words = list_words(text);
         let is_echoed = self.segments.iter().any(Segment::is_echo);
         let is_doubtful = has_more_words(&words, &self.segments)
@@ -491,7 +500,7 @@ impl Spoken {
         };
         let is_shorter = has_fewer_words(&words, &list_final_words(&self.segments))
             || self.passes.iter().any(leaves_out);
-        (!is_echoed && !is_doubtful && !is_shorter).then_some(text)
+        !is_echoed && !is_doubtful && !is_shorter
     }
 
     pub(crate) fn is_text_awaited(&self) -> bool {
@@ -589,6 +598,11 @@ impl Spoken {
 fn list_final_words(segments: &[Segment]) -> Vec<String> {
     let known = segments.iter().filter(|it| it.has_final_text());
     known.flat_map(|it| list_words(&it.text)).collect()
+}
+
+fn is_stop(text: &str) -> bool {
+    let command = Command::Stop;
+    matches!(understand(text), Meaning::Command { command: it, .. } if it == command)
 }
 
 /// "Cannot" has no fewer words than "can not".

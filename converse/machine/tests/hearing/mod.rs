@@ -236,7 +236,22 @@ impl Hearing<'_> {
 
     /// The text of the whole recording, unless it can contain what this PC said itself.
     fn find_usable_whole(&self) -> Option<Vec<String>> {
-        let whole = self.find_whole()?.heard.clone()?;
+        self.use_whole(self.find_whole()?)
+    }
+
+    /// Everybody who said "stop" wants it to count, also if another answer about the same recording
+    /// has different words.
+    fn list_stops(&self) -> Vec<Vec<String>> {
+        let passes = self.passes.iter();
+        let about_everything = passes.filter(|it| it.pieces == self.pieces.len());
+        let texts = about_everything.filter_map(|it| self.use_whole(it));
+        texts
+            .filter(|it| read_command(it) == Some(Command::Stop))
+            .collect()
+    }
+
+    fn use_whole(&self, whole: &Pass) -> Option<Vec<String>> {
+        let whole = whole.heard.clone()?;
         let heard = self.pieces.iter().filter_map(|piece| piece.heard.clone());
         let heard: Vec<_> = heard.flatten().collect();
         let has_more = whole.len() > heard.len() || is_nothing(&heard) && !is_nothing(&whole);
@@ -353,7 +368,9 @@ impl Hearing<'_> {
         let whole = self.find_usable_whole();
         // With fewer words than the pieces it proves nothing.
         let whole = whole.filter(|it| !is_any_made_up && it.len() >= count);
-        let mut texts = self.join_pieces().into_iter().chain(whole);
+        let stops = self.list_stops().into_iter();
+        let stops = stops.filter(|it| !is_any_made_up && it.len() >= count);
+        let mut texts = self.join_pieces().into_iter().chain(whole).chain(stops);
         !self.is_going_on()
             && self.pieces.iter().all(|it| it.heard.is_some())
             && texts.any(|it| read_command(&it) == Some(Command::Stop) && !self.loses_words(&it))
@@ -395,7 +412,8 @@ impl Hearing<'_> {
     }
 
     pub fn list_commands(&self) -> Vec<Said> {
-        let texts = self.list_texts();
+        let mut texts = self.list_texts();
+        texts.extend(self.list_stops());
         let commands = texts.iter().filter_map(|text| read_command(text));
         let said = commands.filter_map(|command| {
             let began = self.find_beginning_of(command)?.began;
