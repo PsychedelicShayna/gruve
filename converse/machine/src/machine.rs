@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use gruve_events::{
     AskId, Began, CallId, Clock, Command, Cue, EarState, Effect, Envelope, Event, KeptOrder,
-    OpenUtterance, Problem, PromptId, Report, RunningWorker, Snapshot, Timer, Tool, UttId,
+    OpenAsk, OpenUtterance, Problem, PromptId, Report, RunningWorker, Snapshot, Timer, Tool, UttId,
     WorkerId,
 };
 
+use crate::asks::Asks;
 use crate::attempts::Attempts;
 use crate::limits::Limits;
 use crate::run::Run;
@@ -65,6 +66,7 @@ pub struct Machine {
     pub(crate) run: Run,
     pub(crate) attempts: Attempts,
     pub(crate) workers: Vec<Worker>,
+    pub(crate) asks: Asks,
     /// The last report that waits for the person.
     pub(crate) held: Option<Report>,
     /// An order has been sent since, so the next answer may let go of what is held.
@@ -91,6 +93,7 @@ impl Machine {
             run: Run::default(),
             attempts: Attempts::default(),
             workers: Vec::new(),
+            asks: Asks::default(),
             held: None,
             held_is_answered: false,
             last_bad: None,
@@ -194,6 +197,8 @@ impl Machine {
                 self.start_fresh_conversation();
                 self.confirm_fresh_conversation();
             }
+            Command::Approve => self.answer_newest_ask(true),
+            Command::Refuse => self.answer_newest_ask(false),
             _ => {}
         }
     }
@@ -267,8 +272,16 @@ impl Machine {
                 report,
                 aloud,
             } => self.worker_done(*worker, *outcome, report, aloud.as_deref()),
+            Event::DeskAsk {
+                ask,
+                worker,
+                what,
+                serious,
+            } => self.desk_asked(*ask, *worker, what, *serious),
+            Event::DeskAskGone { ask } => self.desk_ask_gone(*ask),
+            Event::DeskDone { ask, ok, why } => self.desk_done(*ask, *ok, why),
 
-            // Hearing, questions about the desktop and speech come later. What the machine publishes itself changes nothing here.
+            // Hearing and speech come later. What the machine publishes itself changes nothing here.
             _ => {}
         }
     }
@@ -301,6 +314,11 @@ impl Machine {
             why: kept.why,
             text: kept.utterance.raw.clone(),
         });
+        let asks = self.asks.open.iter().map(|ask| OpenAsk {
+            ask: ask.ask,
+            what: ask.what.clone(),
+            serious: ask.serious,
+        });
         let workers = self
             .workers
             .iter()
@@ -319,7 +337,7 @@ impl Machine {
             parked: Vec::new(),
             kept: kept.collect(),
             held: self.held.clone(),
-            asks: Vec::new(),
+            asks: asks.collect(),
             workers: workers.collect(),
             run_open: self.run.open,
             speaking: None,

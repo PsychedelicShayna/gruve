@@ -8,9 +8,11 @@
 //! carries out, and every trace in `bench/converse/traces` names the rows it goes through.
 //!
 //! Each part of the conversation has its own file: the order, what the
-//! assistant is sent, its turn and its reports. So far orders are typed. Workers, questions about
-//! the desktop, speech and listening come later.
+//! assistant is sent, its turn and its reports. So far orders are typed. The
+//! assistant can send workers, and a step on the desktop can ask for the person's word. Speech and
+//! listening come later.
 
+mod asks;
 mod attempts;
 mod limits;
 mod machine;

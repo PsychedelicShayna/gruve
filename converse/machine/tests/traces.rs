@@ -31,16 +31,14 @@ const NAMED_ROWS: &[&str] = &[
     "ask.failed",
 ];
 
-/// What the machine cannot do yet: listen, speak, and ask about a step on the desktop.
+/// What the machine cannot do yet: listen and speak.
 fn list_rows_to_come() -> BTreeSet<String> {
     let ear = (1..=27).map(|number| format!("E{number}"));
     let spoken = (1..=19).chain([29]).map(|number| format!("U{number}"));
     let speech = (1..=9).map(|number| format!("M{number}"));
     // A sound is no answer to a question for words.
     let other_tools = [12, 19].map(|number| format!("T{number}"));
-    let questions = ["ask.open", "ask.answered", "ask.gone", "ask.failed"].map(str::to_owned);
-    let to_come = ear.chain(spoken).chain(speech).chain(other_tools);
-    to_come.chain(questions).collect()
+    ear.chain(spoken).chain(speech).chain(other_tools).collect()
 }
 
 fn list_all_rows() -> BTreeSet<String> {

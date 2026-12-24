@@ -154,7 +154,13 @@ impl Machine {
     /// Typed text needs no cleaning, and it is always meant for the assistant. Only whether it
     /// asks for spoken words is open. An order to explain certainly does.
     fn check_typed(&mut self, utt: UttId, text: &str) {
-        let asks_for_words = understand(text) == Meaning::Command(Command::Explain);
+        let asks_for_words = matches!(
+            understand(text),
+            Meaning::Command {
+                command: Command::Explain,
+                ..
+            }
+        );
         let question = (!asks_for_words).then(|| self.numbers.next_ask());
 
         self.utterances.open.push(Utterance {
@@ -254,6 +260,21 @@ impl Machine {
         true
     }
 
+    /// "Yes" and "no" are commands only while a question about the desktop is open. What cannot
+    /// be undone also needs GRUVE's name, so that no stray word allows it. So far only the
+    /// assistant explains anything.
+    fn is_command_now(&mut self, command: Command, by_name: bool) -> bool {
+        let is_serious = self.asks.open.last().map(|newest| newest.serious);
+        match (command, is_serious) {
+            (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
+            (Command::Approve, Some(true)) if !by_name => {
+                self.notify_with_hint("This cannot be undone.", "number one, do it");
+                false
+            }
+            _ => true,
+        }
+    }
+
     pub(crate) fn typed(&mut self, text: &str) {
         if text.trim().is_empty() {
             return;
@@ -268,8 +289,7 @@ impl Machine {
         });
 
         match understand(text) {
-            // GRUVE cannot explain anything itself yet, so that goes to the assistant.
-            Meaning::Command(command) if command != Command::Explain => {
+            Meaning::Command { command, by_name } if self.is_command_now(command, by_name) => {
                 let ending = Ending::Command(command);
                 self.emit(Event::UttEnded { utt, ending });
                 self.emit(Event::UttRest {

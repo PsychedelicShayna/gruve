@@ -674,6 +674,7 @@ impl Machine {
     fn is_work_going_on(&self) -> bool {
         let mut unsent = self.turn.unsent_news.iter();
         self.is_a_worker_running()
+            || !self.asks.open.is_empty()
             || self.turn.news_is_due
                 && unsent.any(|item| item.wakes && item.news != News::Unreported)
     }

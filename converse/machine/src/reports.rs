@@ -51,6 +51,12 @@ impl Machine {
                 "Worker {name} is still running. Report \"progress\", or stop it first."
             ));
         }
+        if !self.asks.open.is_empty() {
+            return Some(
+                "They have not answered the question about the desktop yet. End your turn."
+                    .to_owned(),
+            );
+        }
         None
     }
 

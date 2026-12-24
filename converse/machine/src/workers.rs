@@ -94,6 +94,7 @@ impl Machine {
     /// A stopped worker is gone. It cannot be given more work, and what it still says is stale.
     fn stop_worker(&mut self, id: WorkerId) {
         self.workers.retain(|worker| worker.id != id);
+        self.forget_asks_of(id);
         self.act(Effect::StopWorker { worker: id });
     }
 
@@ -119,11 +120,13 @@ impl Machine {
         self.turn
             .order
             .take_if(|current| attempts.find_order(current.prompt) == Some(order));
+        self.refuse_what_is_not_allowed();
     }
 
     /// The assistant never got the attempt, so nothing was meant for it.
     pub(crate) fn forget_attempt(&mut self, attempt: PromptId) {
         self.attempts.forget(attempt);
+        self.refuse_what_is_not_allowed();
     }
 
     fn check_that_another_may_run(&self) -> Result<(), String> {
@@ -336,7 +339,11 @@ impl Machine {
         worker.jobs.retain(|job| job.seq > finished);
         worker.finished_ms = now_ms;
         let from_before = worker.is_from_before;
+        let is_finished = !worker.is_running();
 
+        if is_finished {
+            self.refuse_asks_of(id);
+        }
         self.note_activity();
         let news = News::Worker {
             worker: id,

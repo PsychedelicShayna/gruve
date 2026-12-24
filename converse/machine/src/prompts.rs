@@ -486,10 +486,21 @@ impl Machine {
         }
     }
 
+    /// The assistant had the news already, but it was settled before the turn failed.
+    fn drop_settled_news(&self, failed: &mut Prompted) {
+        failed.news.retain(|item| match item.news {
+            News::Asked { ask, .. } => self.asks.open.iter().any(|open| open.ask == ask),
+            _ => true,
+        });
+    }
+
     /// Whether anything is kept because of it. What is already done cannot fail any more, and what
     /// was given up is kept already.
     pub(crate) fn fail_prompts(&mut self, mut failed: Vec<Prompted>, problem: Problem) -> bool {
         failed.retain(|prompted| !prompted.is_done);
+        for prompted in &mut failed {
+            self.drop_settled_news(prompted);
+        }
         failed.retain(Prompted::is_still_needed);
         let is_anything_kept = failed.iter().any(|prompted| !prompted.is_given_up);
         for prompted in failed {

@@ -38,13 +38,22 @@ const COMMANDS: &[(&[&str], Command)] = &[
     (FRESH, Command::Fresh),
     (&["explain"], Command::Explain),
     (&["why"], Command::Explain),
+    (&["yes"], Command::Approve),
+    (&["do", "it"], Command::Approve),
+    (&["go", "ahead"], Command::Approve),
+    (&["make", "it", "so"], Command::Approve),
+    (&["no"], Command::Refuse),
+    (&["don't"], Command::Refuse),
 ];
 
 /// What a complete utterance means to GRUVE itself.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Meaning<'a> {
     /// It is exactly one of the instant commands, with or without GRUVE's name.
-    Command(Command),
+    Command {
+        command: Command,
+        by_name: bool,
+    },
     /// It asks for a fresh conversation, and this is the first order in it.
     FreshThen(&'a str),
     Order,
@@ -101,7 +110,7 @@ fn ends_with(words: &[Word], phrase: &[&str]) -> bool {
 }
 
 /// The places where the content may begin: after no, some or all lead-in words and one wake
-/// phrase. All of them are tried, because a word like "yes" can also belong to what is meant.
+/// phrase. All of them are tried, because "yes" is a lead-in word and also a command.
 fn find_beginnings(words: &[Word]) -> Vec<usize> {
     let mut beginnings = vec![0];
     let mut at = 0;
@@ -168,7 +177,12 @@ pub(crate) fn understand(text: &str) -> Meaning<'_> {
     let beginnings = find_beginnings(&words);
 
     if let Some(command) = find_command(&words, &beginnings) {
-        return Meaning::Command(command);
+        let by_name = (0..words.len()).any(|at| {
+            WAKE_PHRASES
+                .iter()
+                .any(|phrase| starts_with(&words[at..], phrase))
+        });
+        return Meaning::Command { command, by_name };
     }
 
     let after_fresh = beginnings
@@ -188,24 +202,33 @@ mod tests {
     #[test]
     fn a_command_may_be_wrapped_in_politeness() {
         let commands = [
-            ("Stop.", Command::Stop),
-            ("Computer, stop!", Command::Stop),
-            ("stop, number one", Command::Stop),
-            ("Okay, Number One. Cancel that. Thank you.", Command::Stop),
-            ("try. Again", Command::TryAgain),
-            ("send it, over", Command::TryAgain),
-            ("Fresh conversation, thanks", Command::Fresh),
-            ("Computer,stop", Command::Stop),
-            ("Never mind.", Command::NeverMind),
-            ("Computer, why?", Command::Explain),
-            ("number-one: stop", Command::Stop),
-            ("No. 1, try again.", Command::TryAgain),
-            ("Send it, No. 1!", Command::TryAgain),
-            ("Stop, number 1", Command::Stop),
-            ("Stop, computer.", Command::Stop),
+            ("Stop.", Command::Stop, false),
+            ("Computer, stop!", Command::Stop, true),
+            ("stop, number one", Command::Stop, true),
+            (
+                "Okay, Number One. Cancel that. Thank you.",
+                Command::Stop,
+                true,
+            ),
+            ("try. Again", Command::TryAgain, false),
+            ("send it, over", Command::TryAgain, false),
+            ("Fresh conversation, thanks", Command::Fresh, false),
+            ("yes", Command::Approve, false),
+            ("yes, do it", Command::Approve, false),
+            ("Number one, make it so.", Command::Approve, true),
+            ("Don’t", Command::Refuse, false),
+            ("Computer,stop", Command::Stop, true),
+            ("Never mind.", Command::NeverMind, false),
+            ("Computer, why?", Command::Explain, true),
+            ("number-one: do it", Command::Approve, true),
+            ("No. 1, do it.", Command::Approve, true),
+            ("Do it, No. 1!", Command::Approve, true),
+            ("Stop, number 1", Command::Stop, true),
+            ("Stop, computer.", Command::Stop, true),
         ];
-        for (text, command) in commands {
-            assert_eq!(understand(text), Meaning::Command(command), "{text}");
+        for (text, command, by_name) in commands {
+            let meaning = Meaning::Command { command, by_name };
+            assert_eq!(understand(text), meaning, "{text}");
         }
     }
 
@@ -213,8 +236,7 @@ mod tests {
     fn a_command_inside_a_longer_order_is_part_of_the_order() {
         let orders = [
             "stop the kitchen timer",
-            "yes",
-            "send it tomorrow",
+            "do it tomorrow",
             "explain the first one",
             "never mind the dog",
             "yes, the second one",
