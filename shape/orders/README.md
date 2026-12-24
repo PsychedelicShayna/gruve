@@ -7,7 +7,7 @@ Repairs what the speech recogniser got wrong in an order, before the assistant g
 A model at OpenRouter repairs the text, and plain code then reads both texts side by side. Every word has to be the same or sound alike, in the same place. Only "uh", "the" and a false start such as "press the press the button" may differ. The order goes out as it was heard if
 
 - a word is gone, new or somewhere else, as when the model answers the order instead of repairing it,
-- anything but a plain word is not the same letter for letter: digits, signs, "A1", "Taxes.txt", or everything from the first quotation mark to the last,
+- anything but a plain word is not the same letter for letter: digits, signs, colons, "A1", "Taxes.txt", or everything from the first quotation mark to the last,
 - a number is written in another way, because "seven fifty" can be a time or a price, and "one hundred and five" one number or two,
 - it mentions a file, a folder, a branch or anything else with an exact name, and a word or a capital changed,
 - a word such as "not", "only", "left", "delete" or "send" was made from another one that sounds like it, or into one,

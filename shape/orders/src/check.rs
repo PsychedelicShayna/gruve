@@ -210,7 +210,9 @@ fn are_alike(heard: &[Word], repaired: &[Word]) -> bool {
         others.remove(place);
         sounds_like(&others.concat(), one)
     };
-    !heard.iter().any(Word::has_inner_capitals)
+    !heard
+        .iter()
+        .any(|it| it.has_inner_capitals() || it.has_apostrophe())
         && is_open(heard)
         && is_open(repaired)
         && sounds_like(&joined, one)
@@ -227,7 +229,7 @@ fn measure_false_start(rest: &[Word]) -> Option<usize> {
             && UNFINISHED.contains(&first[length - 1].text.as_str())
             && !first.iter().any(|it| it.mark == Mark::End)
             // "Rename a to a to b" means two of them.
-            && !first.iter().any(|it| it.text.len() == 1 || it.kind == Kind::Literal)
+            && !first.iter().any(|it| it.text.len() == 1 || is_number(it))
             && first
                 .iter()
                 .zip(others)
@@ -260,7 +262,12 @@ impl Comparison {
 
     /// Whether the word can be a unit. "Mm" is a billion times "mm", and "mils" are not "miles".
     fn is_behind_a_number(&self, heard: usize) -> bool {
-        let before = &self.heard[..heard];
+        let mut before = &self.heard[..heard];
+        while let [rest @ .., filler] = before
+            && is_one_of(filler, &FILLERS)
+        {
+            before = rest;
+        }
         let is_called =
             matches!(before, [.., number, one] if number.text == "number" && one.text == "one");
         let last = before.last();
@@ -279,14 +286,19 @@ impl Comparison {
             true
         } else if self.is_behind_a_number(heard) {
             false
-        } else if self.has_name || this.text.chars().count() == 1 && this.text != "i" {
-            // "X" can be another key than "x", but a sentence begins with a capital.
+        } else if self.has_name || this.text.chars().count() == 1 {
+            // "I" can be another key than "i", but a sentence begins with a capital.
             begins(&self.heard, heard)
                 && begins(&self.repaired, repaired)
                 && skip_first(&this.written) == skip_first(&that.written)
         } else {
-            let is_new = that.has_inner_capitals() && heard >= self.text_from;
-            !this.has_inner_capitals() && !is_new
+            let is_special = |it: &Word| it.has_inner_capitals() || it.has_apostrophe();
+            let is_text = heard >= self.text_from;
+            // The person can also have said "DON'T" with an apostrophe that looks different.
+            let is_kept = this.has_apostrophe()
+                && that.has_apostrophe()
+                && this.has_inner_capitals() == that.has_inner_capitals();
+            is_kept || !is_special(this) && !(is_text && is_special(that))
         }
     }
 
@@ -309,17 +321,40 @@ impl Comparison {
         is_side(before.take(2).collect()) && is_side(behind.take(2).collect())
     }
 
+    /// "~/draft!" can be a file with that name, so only a comma or a full stop can come or go there.
+    fn keeps_the_sign(&self, heard: usize, repaired: usize) -> bool {
+        let word = &self.heard[heard];
+        let (before, now) = (word.sign, self.repaired[repaired].sign);
+        let is_harmless = |it: Option<char>| it.is_none_or(|it| matches!(it, ',' | '.'));
+        let is_exact = self.has_name || word.kind == Kind::Literal;
+        !is_exact || before == now || is_harmless(before) && is_harmless(now)
+    }
+
+    /// Whether this only fills a pause. "5 um" is a length, and "ER" can be a name.
+    fn is_filler(&self, heard: usize) -> bool {
+        let word = &self.heard[heard];
+        // A comma behind it is only gone if there was one before it too.
+        let is_paused = word.mark == Mark::None
+            || heard + 1 == self.heard.len()
+            || word.mark == Mark::Pause && (heard == 0 || self.heard[heard - 1].mark != Mark::None);
+        FILLERS.contains(&word.text.as_str())
+            && !word.written.chars().any(char::is_uppercase)
+            && is_paused
+            && !self.is_behind_a_number(heard)
+    }
+
     /// Sentences end where they ended. Another full stop could make an order out of a text or a
     /// condition: "Type the sentence. Close this document." or "Delete it. Only if it is saved."
     fn keeps_the_sentence(&self, heard: usize, repaired: usize) -> bool {
         if repaired + 1 == self.repaired.len() {
-            return true;
+            return self.keeps_the_sign(heard, repaired);
         }
         let word = &self.heard[heard];
         let (before, now) = (word.mark, self.repaired[repaired].mark);
         let leads_on = is_one_of(word, &LEADS_ON) || is_one_of(word, &NEGATED);
-        let is_torn = now > before && leads_on;
+        let is_torn = now != before && leads_on;
         !is_torn
+            && self.keeps_the_sign(heard, repaired)
             && (now == Mark::End) == (before == Mark::End)
             && (now == before || !self.is_inside_a_number(heard))
     }
@@ -333,10 +368,7 @@ impl Comparison {
             if let Some(length) = measure_false_start(these) {
                 steps.push((length, 0, 0));
             }
-            let is_last = these.len() == 1;
-            if let Some(filler) = these.first().filter(|it| is_one_of(it, &FILLERS))
-                && (is_last || filler.mark != Mark::End)
-            {
+            if !these.is_empty() && self.is_filler(heard) {
                 steps.push((1, 0, 0));
             }
             let is_the = |words: &[Word]| {
@@ -427,9 +459,10 @@ mod tests {
             ("find it on get hub", "Find it on GitHub."),
             ("close window", "Close the window."),
             ("press five and weight", "Press five, and wait."),
-            ("set it to -$5 uh", "Set it to -$5."),
+            ("set it to -$5 now uh", "Set it to -$5 now."),
+            ("go left, uh, wait", "Go left, wait."),
             ("delete the file report", "Delete the file report."),
-            ("tell sarah i paws it", "Tell Sarah I pause it."),
+            ("tell sarah to paws it", "Tell Sarah to pause it."),
             (
                 "type \"he'll um\" and paws",
                 "Type \"he'll um\", and pause.",
@@ -513,6 +546,17 @@ mod tests {
             ("set the length to five mm", "Set the length to five Mm."),
             ("set the pressure to 5 mbar", "Set the pressure to 5 Mbar."),
             ("go five miles", "Go five mils."),
+            ("move 5 uh mm", "Move 5 Mm."),
+            ("move five uh miles", "Move five mils."),
+            ("set the width to 5 um", "Set the width to 5."),
+            ("set the inductance to 10 uH", "Set the inductance to 10."),
+            (
+                "pay one hundred uh, and twenty thousand dollars",
+                "Pay one hundred and twenty thousand dollars.",
+            ),
+            ("pay one hundred and uh, five", "Pay one hundred and five."),
+            ("delete cells A1, Z99", "Delete cells A1: Z99."),
+            ("delete rows 1, 100", "Delete rows 1: 100."),
         ]);
     }
 
@@ -556,6 +600,9 @@ mod tests {
             ("tell no one the password", "Tell No. 1 the password."),
             ("tell him no. 1 is enough", "Tell him number 1 is enough."),
             ("wait uh. stop", "Wait stop."),
+            ("email ER the invoice", "Email the invoice."),
+            ("do not, delete it", "Do not delete it."),
+            ("do not uh, delete it", "Do not delete it."),
             ("number one open file number one", "Number one, open file."),
             ("he hasnt paid", "He has paid."),
             ("save it then wait", "Save it."),
@@ -651,6 +698,9 @@ mod tests {
             ("type um", "Type."),
             ("type \"he'll\"", "Type \"hell\"."),
             ("type 'he'll'", "Type 'hell'."),
+            ("replace she'll with shell", "Replace shell with shell."),
+            ("replace well with well", "Replace we'll with well."),
+            ("open she'll", "Open shell."),
             ("delete \"Backup1\"", "Delete \"Backup 1\"."),
             ("type github", "Type GitHub."),
             ("type of the of the", "Type of the."),
@@ -696,6 +746,10 @@ mod tests {
             ("delete column A", "Delete column AN."),
             ("press A1", "Press a1."),
             ("press x", "Press X."),
+            ("press i in vim", "Press I in vim."),
+            ("copy it to D: now", "Copy it to D now."),
+            ("delete file ~/draft!", "Delete file ~/draft."),
+            ("delete file draft!", "Delete file draft."),
             ("delete the file REPORT", "Delete the file report."),
             ("re-sign the contract", "Resign the contract."),
             ("open notes_old.txt", "Open notes-old.txt."),

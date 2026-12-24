@@ -7,7 +7,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mark {
     None,
-    /// A comma or a colon.
+    /// A comma.
     Pause,
     /// The end of a sentence or a line.
     End,
@@ -27,9 +27,15 @@ pub struct Word {
     pub written: String,
     pub kind: Kind,
     pub mark: Mark,
+    /// The character that is the mark, unless the line ended.
+    pub sign: Option<char>,
 }
 
 impl Word {
+    pub fn has_apostrophe(&self) -> bool {
+        self.kind == Kind::Plain && self.written.contains(is_apostrophe)
+    }
+
     /// "GitHub" and "REPORT", but not "Report".
     pub fn has_inner_capitals(&self) -> bool {
         self.written.chars().skip(1).any(char::is_uppercase)
@@ -48,29 +54,31 @@ fn is_plain(written: &str) -> bool {
 
 fn read_mark(character: char) -> Mark {
     match character {
-        ',' | ':' => Mark::Pause,
+        ',' => Mark::Pause,
         '.' | '!' | '?' | ';' | '…' => Mark::End,
         _ => Mark::None,
     }
 }
 
 /// Takes one comma or full stop from the end. "..." and "?!" stay as they are.
-fn split_mark(piece: &str) -> (&str, Mark) {
+fn split_mark(piece: &str) -> (&str, Option<char>) {
     let mut characters = piece.chars();
-    let mark = characters.next_back().map_or(Mark::None, read_mark);
+    let sign = characters
+        .next_back()
+        .filter(|it| read_mark(*it) != Mark::None);
     let rest = characters.as_str();
     let is_single = rest
         .chars()
         .next_back()
         .is_some_and(|it| read_mark(it) == Mark::None);
-    match mark != Mark::None && is_single {
-        true => (rest, mark),
-        false => (piece, Mark::None),
+    match sign.is_some() && is_single {
+        true => (rest, sign),
+        false => (piece, None),
     }
 }
 
 fn read_piece(piece: &str) -> Word {
-    let (written, mark) = split_mark(piece);
+    let (written, sign) = split_mark(piece);
     let (kind, text) = match is_plain(written) {
         true => {
             let letters = written.chars().filter(|it| !is_apostrophe(*it));
@@ -82,7 +90,8 @@ fn read_piece(piece: &str) -> Word {
         text,
         written: written.to_owned(),
         kind,
-        mark,
+        mark: sign.map_or(Mark::None, read_mark),
+        sign,
     }
 }
 
@@ -134,12 +143,13 @@ pub fn read(text: &str) -> Vec<Word> {
         return words;
     };
     read_words(&text[..begin], &mut words);
-    let (written, mark) = split_mark(&text[begin..end]);
+    let (written, sign) = split_mark(&text[begin..end]);
     words.push(Word {
         text: written.to_owned(),
         written: written.to_owned(),
         kind: Kind::Literal,
-        mark,
+        mark: sign.map_or(Mark::None, read_mark),
+        sign,
     });
     read_words(&text[end..], &mut words);
     words
@@ -168,6 +178,7 @@ mod tests {
             ("wait... or ?!", "wait...|or|?!"),
             ("-$5, 5 MB. A1", "-$5 ,|5|mb .|A1"),
             ("to - 3 dB", "to|-|3|db"),
+            ("copy it to D: now", "copy|it|to|D:|now"),
             ("open Documents/Taxes.txt.", "open|Documents/Taxes.txt ."),
             ("cd ..", "cd|.."),
             ("", ""),
