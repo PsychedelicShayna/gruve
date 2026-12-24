@@ -206,6 +206,12 @@ pub(crate) fn begins_fresh_call(text: &str) -> bool {
     beginnings.any(|begin| begin + 1 == words.len() && words[begin].plain == FRESH[0])
 }
 
+/// Whether this only leads in to something, as in "Yes. Computer," or in silence.
+pub(crate) fn is_lead_in(text: &str) -> bool {
+    let words = split_into_words(text);
+    find_beginnings(&words).contains(&words.len())
+}
+
 /// Whether anything is said besides calling GRUVE. "Yes" can be an answer, with the name or not.
 pub(crate) fn has_content(text: &str) -> bool {
     let words = split_into_words(text);

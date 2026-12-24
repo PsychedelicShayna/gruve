@@ -14,7 +14,7 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_fresh_call, find_end_phrase, has_content, list_words, understand,
+    Meaning, begins_fresh_call, find_end_phrase, has_content, is_lead_in, list_words, understand,
 };
 use crate::utterance::Utterance;
 
@@ -216,29 +216,36 @@ impl Spoken {
             && matches!(meaning, Meaning::Command { command, .. } if command == wanted)
     }
 
-    /// The first pieces with words that together mean this. A "thank you" after them says nothing
+    /// The piece in which the words began that mean this. They can be spread over several, like
+    /// "fresh" and "conversation". GRUVE's name before them and a "thank you" after them say nothing
     /// new.
-    fn find_places(&self, is_meant: impl Fn(Meaning) -> bool) -> Option<Vec<&Segment>> {
-        let mut text = String::new();
-        let mut places = Vec::new();
-        for segment in self.segments.iter().filter(|it| it.heard == Heard::Words) {
-            text.push_str(&segment.text);
-            text.push(' ');
-            places.push(segment);
-            if is_meant(understand(&text)) {
-                return Some(places);
-            }
-        }
-        None
+    fn find_beginning<'a>(
+        pieces: &[&'a Segment],
+        is_meant: impl Fn(Meaning) -> bool,
+    ) -> Option<&'a Segment> {
+        let says_it = |pieces: &[&Segment]| {
+            let texts: Vec<_> = pieces.iter().map(|it| it.text.as_str()).collect();
+            is_meant(understand(&texts.join(" ")))
+        };
+        let end = (1..=pieces.len()).find(|end| says_it(&pieces[..*end]))?;
+        let begin = (0..end).rfind(|begin| says_it(&pieces[*begin..end]))?;
+        Some(pieces[begin])
     }
 
-    /// The pieces in which this command was said. If only the whole text contains it, it can have
-    /// been any of them, also one that seemed to have no words.
-    fn list_places_of(&self, wanted: Command) -> Vec<&Segment> {
+    fn list_pieces_with_words(&self) -> Vec<&Segment> {
+        let pieces = self.segments.iter().filter(|it| it.heard == Heard::Words);
+        pieces.collect()
+    }
+
+    /// The piece in which this command began. The first pieces can have been misheard. If none has
+    /// it, it can have been any of them, also one that seemed to have no words. Then the last one
+    /// counts.
+    fn find_place_of(&self, wanted: Command) -> Option<&Segment> {
         let is_meant = |meaning: Meaning| matches!(meaning, Meaning::Command { command, .. } if command == wanted);
-        let is_heard = self.is_exactly(wanted);
-        let places = self.find_places(is_meant).filter(|_| is_heard);
-        places.unwrap_or_else(|| self.segments.iter().collect())
+        let pieces = self.list_pieces_with_words();
+        let mut endings = (0..pieces.len()).map(|begin| &pieces[begin..]);
+        let place = endings.find_map(|ending| Self::find_beginning(ending, is_meant));
+        place.or(self.segments.last())
     }
 
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
@@ -316,27 +323,26 @@ impl Spoken {
 
     /// The event with which the command began. Whatever was ordered later is not meant by it.
     pub(crate) fn find_beginning_of(&self, command: Command) -> Option<u64> {
-        let places = self.list_places_of(command);
-        places.last().map(|it| it.began_seq)
+        self.find_place_of(command).map(|it| it.began_seq)
     }
 
     /// The same for a fresh conversation whose first order follows at once. If no piece has the
-    /// call, it was in the first one that has a part of it, or else at the beginning.
+    /// call, it began where the first words are, if they are a part of it, or else at the beginning.
     pub(crate) fn find_beginning_of_fresh(&self) -> Option<u64> {
         let fresh = Command::Fresh;
-        let places = self.find_places(|meaning| match meaning {
+        let pieces = self.list_pieces_with_words();
+        let place = Self::find_beginning(&pieces, |meaning| match meaning {
             Meaning::Command { command, .. } => command == fresh,
             Meaning::FreshThen(_) => true,
             Meaning::Order => false,
         });
-        let place = match &places {
-            Some(places) => places.last().copied(),
-            None => {
-                let mut pieces = self.segments.iter();
-                let begins_it = |it: &&Segment| begins_fresh_call(&it.text);
-                pieces.find(begins_it).or(self.segments.first())
-            }
-        };
+        let place = place.or_else(|| {
+            let mut pieces = self.segments.iter();
+            let says_something = |it: &&Segment| it.heard == Heard::Words && !is_lead_in(&it.text);
+            let begins_it = |it: &&Segment| begins_fresh_call(&it.text);
+            let first = pieces.find(says_something);
+            first.filter(begins_it).or(self.segments.first())
+        });
         place.map(|it| it.began_seq)
     }
 
