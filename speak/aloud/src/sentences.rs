@@ -23,18 +23,19 @@ const ABBREVIATIONS: &[&str] = &[
 /// Signs that only mean something on a screen are left out. Every line ends a sentence, so the
 /// points of a list are separate ones.
 pub fn split_into_sentences(text: &str) -> Vec<String> {
-    // The sign of the fence that began it.
-    let mut code: Option<char> = None;
+    // The fence that began it.
+    let mut code: Option<Fence> = None;
     let lines = text.lines().filter_map(|line| {
-        let fence = find_fence(line).filter(|it| code.is_none_or(|begun| begun == *it));
-        if fence.is_some() {
-            code = fence.filter(|_| code.is_none());
+        let fence = find_fence(line);
+        let Some(begun) = &code else {
+            code = fence;
+            return code.is_none().then(|| clean_line(line));
+        };
+        if fence.is_some_and(|it| it.closes(begun)) {
+            code = None;
             return None;
         }
-        Some(match code {
-            Some(_) => line.split_whitespace().collect::<Vec<_>>().join(" "),
-            None => clean_line(line),
-        })
+        Some(line.split_whitespace().collect::<Vec<_>>().join(" "))
     });
     lines
         .flat_map(|line| split_line(&line))
@@ -43,13 +44,32 @@ pub fn split_into_sentences(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The sign of a line such as "```sh" or "~~~". With more of them behind it, it is no fence but code in
-/// the middle of a line.
-fn find_fence(line: &str) -> Option<char> {
-    let line = line.trim_start();
+/// A line such as "```sh" or "~~~".
+struct Fence {
+    sign: char,
+    length: usize,
+    /// As the "sh" in "```sh".
+    has_name: bool,
+}
+
+impl Fence {
+    /// A shorter one, or one with a name, belongs to the code. It can be about Markdown itself.
+    fn closes(&self, begun: &Fence) -> bool {
+        self.sign == begun.sign && self.length >= begun.length && !self.has_name
+    }
+}
+
+/// With more of these signs behind it, it is no fence but code in the middle of a line.
+fn find_fence(line: &str) -> Option<Fence> {
+    let line = line.trim();
     let sign = line.chars().next().filter(|it| matches!(it, '`' | '~'))?;
     let after = line.trim_start_matches(sign);
-    (line.len() - after.len() >= 3 && !after.contains(sign)).then_some(sign)
+    let length = line.len() - after.len();
+    (length >= 3 && !after.contains(sign)).then_some(Fence {
+        sign,
+        length,
+        has_name: !after.is_empty(),
+    })
 }
 
 /// Without the signs of Markdown, and with one space between words.
@@ -615,6 +635,11 @@ mod tests {
         }
         let code = "~~~python\n__name__ ~~a~~\n```\n~~~\n__b__";
         assert_eq!(split_into_sentences(code), ["__name__ ~~a~~", "b"]);
+        let code = "~~~~markdown\n~~~\nKeep ~~this~~.\n~~~\n~~~~ sh\n~~~~~ \n~~a~~ b";
+        assert_eq!(
+            split_into_sentences(code),
+            ["Keep ~~this~~.", "~~~~ sh", "b"]
+        );
         let code = "Do this:\n```sh\n# a * b\n- x\n```\n*Done*";
         assert_eq!(
             split_into_sentences(code),
