@@ -47,6 +47,11 @@ impl Machine {
         if spoken.is_text_awaited() {
             return;
         }
+        if spoken.is_exactly(Command::Stop) {
+            // It cannot wait for a better text.
+            self.row("U7");
+            return self.obey_spoken(utt, Command::Stop);
+        }
         if !spoken.has_words() {
             self.row("U17");
             return self.rest_empty(utt);
