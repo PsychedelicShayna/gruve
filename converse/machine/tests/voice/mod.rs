@@ -19,7 +19,7 @@ struct Reading {
     sentence: u16,
     /// Its first word was heard, also before an interruption.
     is_heard: bool,
-    /// It can be heard at this moment.
+    /// It may be heard at this moment. Nobody can rely on the report of its first word.
     is_playing: bool,
     is_paused: bool,
 }
@@ -112,14 +112,13 @@ impl Voice {
         };
         let is_paused = reading.is_paused;
         match event {
-            Event::VoiceFirst { speech } if *speech == reading.speech && !is_paused => {
-                (reading.is_heard, reading.is_playing) = (true, true);
+            Event::VoiceFirst { speech } if *speech == reading.speech => {
+                reading.is_heard |= !is_paused;
             }
             // Both can have been on their way when somebody began to talk.
             Event::VoiceSentence { speech, index, .. } if *speech == reading.speech => {
                 reading.is_heard |= !is_paused;
-                reading.is_playing = !is_paused;
-                reading.sentence = *index;
+                reading.sentence = reading.sentence.max(*index);
             }
             Event::VoiceEnded { speech } if *speech == reading.speech => {
                 self.over.push(Over {
@@ -169,7 +168,7 @@ impl Voice {
                         is_fallback: *fallback,
                         sentence: *from,
                         is_heard: false,
-                        is_playing: false,
+                        is_playing: true,
                         is_paused: false,
                     };
                     self.begin(begun, stopped.take())?;

@@ -138,7 +138,7 @@ impl Machine {
     }
 
     /// This PC does not make a sound any more.
-    fn note_silence(&mut self) {
+    pub(crate) fn note_silence(&mut self) {
         let lingers = self.limits.sound_lingers.as_millis() as u64 * SAMPLES_PER_MS;
         self.ear.sound_until = self.sample + lingers;
     }
@@ -181,7 +181,7 @@ impl Machine {
             from: sample,
             asked,
             is_over_sound: self.ear.is_pc_playing
-                || self.is_voice_playing()
+                || self.is_voice_audible()
                 || sample < self.ear.sound_until,
         };
         match self.ear.mode {

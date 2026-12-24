@@ -63,6 +63,7 @@ struct Conversation {
     is_dictating: bool,
     is_pc_playing: bool,
     voice: Voice,
+    was_voice_playing: bool,
     /// Until when the microphone can hear a sound of the PC that is over.
     sound_until_ms: u64,
     /// When the newest question came, and since when nobody speaks.
@@ -122,6 +123,7 @@ impl Conversation {
             is_dictating: false,
             is_pc_playing: false,
             voice: Voice::default(),
+            was_voice_playing: false,
             sound_until_ms: 0,
             asked_ms: 0,
             quiet_ms: 0,
@@ -608,7 +610,13 @@ impl Conversation {
                 return;
             }
             at_ms += after_ms;
-            self.expect(at_ms, Source::Voice, 0, event);
+            // A report can be missing, or come behind the next one.
+            let late_ms = match self.dice.below(12) {
+                0 if !self.is_smooth => continue,
+                1 if !self.is_smooth => self.dice.below(1_500),
+                _ => 0,
+            };
+            self.expect(at_ms + late_ms, Source::Voice, 0, event);
         }
     }
 
@@ -1111,12 +1119,6 @@ impl Conversation {
                     piece.is_over_sound |= playing;
                 }
             }
-            Event::VoiceFirst { .. } | Event::VoiceSentence { .. } => {
-                let is_playing = self.voice.is_playing();
-                for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
-                    piece.is_over_sound |= is_playing;
-                }
-            }
             Event::Dictation { active } => self.is_dictating = *active,
             Event::AgentDown { .. } => {
                 self.due.retain(|due| due.source != Source::Assistant);
@@ -1137,6 +1139,7 @@ impl Conversation {
             .voice
             .follow_effects(Some(event), &rows, effects, is_listening);
         self.demand(result.is_ok(), result.err().unwrap_or_default());
+        self.follow_voice();
         let by = self.find_obeyed(effects);
         let mut said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
         if let Some(utt) = by {
@@ -1163,6 +1166,18 @@ impl Conversation {
         self.check_stop();
         self.check_settling();
         self.follow_questions();
+    }
+
+    /// Whoever speaks while GRUVE does may be GRUVE.
+    fn follow_voice(&mut self) {
+        let is_playing = self.voice.is_playing();
+        if self.was_voice_playing {
+            self.sound_until_ms = self.now_ms + LINGERS_MS;
+        }
+        self.was_voice_playing = is_playing;
+        for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
+            piece.is_over_sound |= is_playing;
+        }
     }
 
     /// Answers can be lost, so nothing may depend on them alone.

@@ -66,10 +66,11 @@ impl Machine {
         self.mouth.current.is_some() || !self.mouth.waiting.is_empty()
     }
 
-    /// Whether GRUVE's own voice can be heard now, by the microphone too.
-    pub(crate) fn is_voice_playing(&self) -> bool {
+    /// Whether GRUVE's own voice can be heard now, by the microphone too. The report of its first word
+    /// comes late or never, so that is from when it was asked to speak.
+    pub(crate) fn is_voice_audible(&self) -> bool {
         let mut current = self.mouth.current.iter();
-        current.any(|it| it.phase == Phase::Playing)
+        current.any(|it| matches!(it.phase, Phase::Preparing | Phase::Playing))
     }
 
     pub(crate) fn describe_speech(&self) -> Option<Speaking> {
@@ -177,6 +178,7 @@ impl Machine {
             sentence: from,
             of: 0,
         });
+        self.note_sound();
     }
 
     /// Whether the microphone is open, or an order that was spoken is not understood yet. GRUVE's own
@@ -201,6 +203,7 @@ impl Machine {
         self.row("M6");
         self.clear_voice_timers(speech);
         self.act(Effect::PauseSpeech { speech });
+        self.note_silence();
     }
 
     /// Whoever interrupts a speech with an order has heard enough of it. One that was not heard yet is
@@ -295,14 +298,15 @@ impl Machine {
         self.row("M3");
         self.clear_timer(Timer::FirstAudio(speech));
         self.start_timer(Timer::VoiceStall(speech), self.limits.voice_stall);
-        self.note_sound();
     }
 
+    /// These reports can be late or missing, also the one of the first word.
     pub(crate) fn voice_goes_on(&mut self, speech: SpeechId, sentence: u16, of: u16) {
+        self.voice_began(speech);
         let Some(current) = self.find_speech(speech) else {
             return;
         };
-        (current.sentence, current.of) = (sentence, of);
+        (current.sentence, current.of) = (current.sentence.max(sentence), of);
         if current.phase == Phase::Playing {
             self.note_activity();
             self.start_timer(Timer::VoiceStall(speech), self.limits.voice_stall);
@@ -314,6 +318,9 @@ impl Machine {
     fn take_speech(&mut self, speech: SpeechId) -> Option<Speech> {
         self.find_speech(speech)?;
         self.clear_voice_timers(speech);
+        if self.is_voice_audible() {
+            self.note_silence();
+        }
         self.mouth.current.take()
     }
 
