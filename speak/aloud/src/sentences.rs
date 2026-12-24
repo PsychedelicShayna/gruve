@@ -66,8 +66,9 @@ fn clean_line(line: &str) -> String {
         .find_map(|sign| content.strip_prefix(sign))
         .unwrap_or(content);
 
-    let signs = shorten_addresses(&keep_link_texts(&mark_code(content)));
-    let signs = leave_out_emphasis(&leave_out_crossed_out(&signs), '*');
+    // An address goes on up to the next space, so the marks behind it have to be found first.
+    let signs = leave_out_crossed_out(&keep_link_texts(&mark_code(content)));
+    let signs = leave_out_emphasis(&shorten_addresses(&signs), '*');
     let signs = leave_out_emphasis(&signs, '_');
     let is_space = |it: &Sign| it.sign.is_whitespace() || it.sign.is_control();
     let words: Vec<_> = signs.split(is_space).filter(|it| !it.is_empty()).collect();
@@ -82,7 +83,8 @@ fn clean_line(line: &str) -> String {
             word,
             [Sign {
                 sign: '—' | '–' | '-',
-                is_code: false
+                is_literal: false,
+                ..
             }]
         );
         let is_minus = is_number_at(place.checked_sub(1)) && is_number_at(Some(place + 1));
@@ -103,12 +105,14 @@ fn clean_line(line: &str) -> String {
 struct Sign {
     sign: char,
     /// It stands between backticks or behind a backslash, so it means itself.
-    is_code: bool,
+    is_literal: bool,
+    /// The number of the code that it is a part of. 0 is none.
+    code: usize,
 }
 
 impl Sign {
     fn is(&self, sign: char) -> bool {
-        self.sign == sign && !self.is_code
+        self.sign == sign && !self.is_literal
     }
 }
 
@@ -116,6 +120,7 @@ impl Sign {
 fn mark_code(line: &str) -> Vec<Sign> {
     let mut signs = Vec::new();
     let mut rest = line;
+    let mut count = 0;
     while let Some(first) = rest.chars().next() {
         let behind = &rest[first.len_utf8()..];
         if first == '`' {
@@ -123,8 +128,12 @@ fn mark_code(line: &str) -> Vec<Sign> {
             let ticks = &rest[..rest.len() - after.len()];
             // Without the same number of them behind it, it is no code.
             let (code, after) = split_at_ticks(after, ticks).unwrap_or(("", after));
-            let is_code = true;
-            signs.extend(code.chars().map(|sign| Sign { sign, is_code }));
+            count += 1;
+            signs.extend(code.chars().map(|sign| Sign {
+                sign,
+                is_literal: true,
+                code: count,
+            }));
             rest = after;
             continue;
         }
@@ -133,7 +142,8 @@ fn mark_code(line: &str) -> Vec<Sign> {
         let sign = escaped.unwrap_or(first);
         signs.push(Sign {
             sign,
-            is_code: escaped.is_some(),
+            is_literal: escaped.is_some(),
+            code: 0,
         });
         rest = &behind[escaped.map_or(0, char::len_utf8)..];
     }
@@ -231,6 +241,12 @@ fn leave_out_emphasis(signs: &[Sign], mark: char) -> Vec<Sign> {
 
     for (index, stars) in all.iter().enumerate() {
         let mut places = stars.places.clone();
+        if stars.is_behind_word && !stars.is_between {
+            // One that nothing closes, as in "**5 *-3 = -15**", stays.
+            let near = open.iter().rev().take(MOST_STARS_AHEAD);
+            let unclosed = near.map(Range::len).position(|it| it == places.len());
+            open.truncate(open.len() - unclosed.unwrap_or(0));
+        }
         let may_close = stars.is_behind_word && !stars.is_between_numbers;
         let closes = open.last().filter(|_| may_close).is_some_and(|it| {
             // It is a calculation if all that is open is closed behind it, as in "**2* -3**".
@@ -310,13 +326,17 @@ fn shorten_addresses(signs: &[Sign]) -> Vec<Sign> {
             false => begin_address(&signs[at..]),
         };
         let address = address.map(|begin| (begin, cut_address(&signs[at..], before)));
-        let place = address.map(|(begin, address)| find_place(address.get(begin..).unwrap_or(&[])));
-        let (Some((_, address)), Some(place @ [_, ..])) = (address, place) else {
+        let Some((begin, address)) = address.filter(|(_, it)| !it.is_empty()) else {
             kept.push(signs[at]);
             at += 1;
             continue;
         };
         at += address.len();
+        let place = find_place(address.get(begin..).unwrap_or(&[]));
+        if place.is_empty() {
+            kept.extend(address);
+            continue;
+        }
         if before == '<' && signs.get(at).is_some_and(|it| it.is('>')) {
             kept.pop();
             at += 1;
@@ -338,7 +358,12 @@ fn begin_address(signs: &[Sign]) -> Option<usize> {
 
 /// The address at the beginning, without the signs behind it that belong to the sentence.
 fn cut_address(signs: &[Sign], before: char) -> &[Sign] {
-    let ends_it = |it: &Sign| it.sign.is_whitespace() || "<>\"`*|".contains(it.sign);
+    let ends_it = |it: &Sign| {
+        // A dash or a quotation mark of a text, but not a letter as in "Käse".
+        let is_of_text = !it.sign.is_ascii() && !it.sign.is_alphanumeric();
+        let is_other = is_of_text || it.sign.is_whitespace() || it.code != signs[0].code;
+        is_other || "<>\"`*|".contains(it.sign)
+    };
     let length = signs.iter().position(ends_it).unwrap_or(signs.len());
     let address = &signs[..length];
 
@@ -349,7 +374,7 @@ fn cut_address(signs: &[Sign], before: char) -> &[Sign] {
         closing -= usize::from(is_closing);
         // As in "_https://example.org_".
         let is_mark = matches!(it.sign, '_' | '~') && it.sign == before;
-        !is_closing && !is_mark && !".,;:!?']}’”".contains(it.sign)
+        !is_closing && !is_mark && !".,;:!?']}".contains(it.sign)
     };
     let last = address.iter().rposition(belongs_to_it);
     &address[..last.map_or(0, |it| it + 1)]
@@ -578,6 +603,11 @@ mod tests {
                 "It is so, in ~/a or ~5 ~~ 6",
             ),
             ("```foo``` is *good*.", "foo is good."),
+            ("The sum is **5 *-3 = -15**.", "The sum is 5 *-3 = -15."),
+            (
+                "~~Click at https://example.org/preview~~ Wait for it.",
+                "Wait for it.",
+            ),
             ("Take No. 5 or no. 6.", "Take No. 5 or no. 6."),
         ];
         for (text, sentence) in cases {
@@ -618,6 +648,14 @@ mod tests {
                 "example.org",
             ),
             ("It is _https://example.org/a_ now", "It is example.org now"),
+            (
+                "Open `https://example.org/a`—never click.",
+                "Open example.org—never click.",
+            ),
+            (
+                "See https://example.org/Käse/a—don't click “https://example.org/b”.",
+                "See example.org—don't click “example.org”.",
+            ),
             ("Not https://name:secret@example.org/a", "Not example.org"),
             ("A www. or https:// alone", "A www. or https:// alone"),
         ];
@@ -648,6 +686,8 @@ mod tests {
             "~~a ",
             "_a ",
             "www.a(",
+            "www./",
+            "*a **b ",
         ] {
             let text = part.repeat(200_000 / part.len());
             assert!(!split_into_sentences(&text).is_empty() || part == "](");
