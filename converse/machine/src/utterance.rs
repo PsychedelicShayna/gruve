@@ -146,9 +146,11 @@ impl Machine {
 
     pub(crate) fn take_to_rest(&mut self, utt: UttId, rest: Rest) -> Option<Utterance> {
         self.cancel_question(utt);
-        let utterance = self.utterances.take_open(utt)?;
+        let mut utterance = self.utterances.take_open(utt)?;
         self.clear_timer(Timer::Check(utt));
-        if let Some(spoken) = &utterance.spoken {
+        if let Some(spoken) = &mut utterance.spoken {
+            // If it is sent after all, it goes out as it is.
+            spoken.shaping = None;
             self.forget_timers_of(utt, utterance.stage, spoken);
         }
         self.emit(Event::UttRest { utt, rest });
