@@ -2,8 +2,10 @@
 //!
 //! A program that reads web pages can be sent to this PC or to a router by any page, with a link, a
 //! redirect or a name that leads there. It cannot be if all of its connections go through here:
-//! the gate finds out the address itself and connects to exactly that one.
+//! the gate finds out the address itself and connects to exactly that one. So that nothing goes
+//! around it, the program gets a network of its own with no other way out.
 
+mod apart;
 mod public;
 mod relay;
 mod request;
@@ -19,6 +21,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket, lookup_host};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
+use apart::DOOR;
 use public::{is_at_home, is_public};
 use relay::{read_head, relay};
 use request::{Request, encode, read_request};
@@ -50,37 +53,39 @@ impl Gate {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await;
         let listener = listener.context("opening the gate for web pages")?;
         let address = listener.local_addr()?;
-        let serving = tokio::spawn(async move {
-            let mut connections = JoinSet::new();
-            loop {
-                tokio::select! {
-                    // An error here is about one connection that is gone already, or about too many
-                    // open files, which ends when others are done.
-                    accepted = listener.accept() => match accepted {
-                        Ok((program, _)) => {
-                            connections.spawn(serve(program, admitted.clone()));
-                        }
-                        Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-                    },
-                    Some(_) = connections.join_next() => {}
-                }
-            }
-        });
+        let serving = tokio::spawn(serve_all(listener, admitted));
         Ok(Gate { address, serving })
     }
 
-    /// Leads a program through the gate, if it follows the usual variables. Without this, the ones of
-    /// the person's session can lead around it.
-    pub fn guard(&self, program: &mut Command) {
-        let proxy = format!("http://{}", self.address);
+    /// Puts a program into a network of its own, in which there is nothing but this gate. That also
+    /// holds for every program that it starts. The command must be started once, and fails to start
+    /// where the system allows no such network.
+    pub fn enclose(command: &mut Command, admitted: Option<Target>) -> anyhow::Result<Gate> {
+        let door = apart::put_apart(command).context("making a network of its own")?;
+        let proxy = format!("http://{DOOR}");
         // Some programs only read them in capitals, and others only in small letters.
         for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-            program.env(name, &proxy);
-            program.env(name.to_lowercase(), &proxy);
+            command.env(name, &proxy);
+            command.env(name.to_lowercase(), &proxy);
         }
-        program.env_remove("NO_PROXY").env_remove("no_proxy");
+        // An empty one could be filled again from a file of the person's.
+        for name in ["NO_PROXY", "no_proxy"] {
+            command.env(name, "nobody.invalid");
+        }
+
+        let serving = tokio::spawn(async move {
+            // Without a listener, the program has not started, and says so itself.
+            if let Ok(listener) = door.receive().await {
+                serve_all(listener, admitted).await;
+            }
+        });
+        Ok(Gate {
+            address: DOOR,
+            serving,
+        })
     }
 
+    /// Where the program finds it.
     pub fn address(&self) -> SocketAddr {
         self.address
     }
@@ -104,9 +109,9 @@ async fn find_own(address: IpAddr) -> io::Result<IpAddr> {
     Ok(socket.local_addr()?.ip())
 }
 
-async fn is_outside(address: IpAddr) -> bool {
-    let own = find_own(address).await;
-    is_public(address) && own.is_ok_and(|own| !is_at_home(own, address))
+/// Whether the address is on the public Internet. If this PC has no way there at all, nobody can tell.
+async fn is_outside(address: IpAddr) -> io::Result<bool> {
+    Ok(is_public(address) && !is_at_home(find_own(address).await?, address))
 }
 
 /// Otherwise returns the status and the reason for the program.
@@ -117,8 +122,15 @@ async fn connect(target: &Target, is_admitted: bool) -> Result<TcpStream, (&'sta
 
     let mut why = (CLOSED, format!("{host} is not on the public Internet"));
     for address in found {
-        if !is_admitted && !is_outside(address.ip()).await {
-            continue;
+        if !is_admitted {
+            match is_outside(address.ip()).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    why = (UNREACHABLE, format!("There is no way to {host}: {error}"));
+                    continue;
+                }
+            }
         }
         match timeout(TO_CONNECT, TcpStream::connect(address)).await {
             Ok(Ok(server)) => return Ok(server),
@@ -127,6 +139,23 @@ async fn connect(target: &Target, is_admitted: bool) -> Result<TcpStream, (&'sta
         }
     }
     Err(why)
+}
+
+async fn serve_all(listener: TcpListener, admitted: Option<Target>) {
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            // An error here is about one connection that is gone already, or about too many open
+            // files, which ends when others are done.
+            accepted = listener.accept() => match accepted {
+                Ok((program, _)) => {
+                    connections.spawn(serve(program, admitted.clone()));
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            },
+            Some(_) = connections.join_next() => {}
+        }
+    }
 }
 
 async fn refuse(

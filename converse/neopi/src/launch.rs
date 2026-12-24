@@ -43,17 +43,13 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// `settings` is a file with [`SETTINGS`].
-    pub(crate) fn command(&self, settings: &Path) -> anyhow::Result<Command> {
+    /// What only the assistant needs. [`crate::NeoPi::run`] adds the rest.
+    pub(crate) fn command(&self) -> anyhow::Result<Command> {
         let mut command = Command::new(&self.program);
-        command.args(["--mode", "rpc", "--exit-with-parent"]);
 
         // The caller's tools are the only ones, and the caller checks what they do. NeoPi would
         // otherwise ask somebody for permission before each call, and nobody would see it.
         command.args(["--no-tools", "--approval-mode", "yolo"]);
-        command.args(["--no-title", "--no-lsp", "--no-mcp", "--no-extensions"]);
-        command.args(["--no-skills", "--no-rules", "--no-context-files"]);
-        command.arg("--config").arg(settings);
 
         match &self.conversation {
             None => {
@@ -73,16 +69,24 @@ impl Launch {
         }
         command.args(["--thinking", &self.thinking]);
         command.args(["--system-prompt", &self.instructions]);
-
-        // NeoPi's own reports about its tools go to its makers, and could quote the person.
-        command.env("PI_AUTO_QA", "0");
-
-        command
-            .current_dir(&self.working_folder)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        command.current_dir(&self.working_folder);
         Ok(command)
     }
+}
+
+/// What every NeoPi gets that GRUVE starts. The person's own additions stay with the person.
+pub(crate) fn complete(command: &mut Command, settings: &Path) {
+    command.args(["--mode", "rpc", "--exit-with-parent"]);
+    command.args(["--no-title", "--no-lsp", "--no-mcp", "--no-extensions"]);
+    command.args(["--no-skills", "--no-rules", "--no-context-files"]);
+    command.arg("--config").arg(settings);
+
+    // NeoPi's own reports about its tools go to its makers, and could quote the person.
+    command.env("PI_AUTO_QA", "0");
+
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 }

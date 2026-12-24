@@ -193,28 +193,71 @@ async fn a_server_that_is_down_is_not_called_closed() {
     assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
 }
 
+/// `unshare -rn` makes such a place. Its own address has to be up: `ip link set lo up`.
 #[tokio::test]
-async fn a_guarded_program_has_no_way_around() {
+#[ignore = "needs a place without any network"]
+async fn an_address_that_nobody_can_reach_from_here_is_not_called_closed() {
     let gate = Gate::open(None).await.unwrap();
-    let mut program = Command::new("env");
+    for address in ["9.9.9.9:443", "[2620:fe::fe]:443"] {
+        let answer = hear_refusal(&gate, &format!("CONNECT {address} HTTP/1.1\r\n\r\n")).await;
+        assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
+        assert!(answer.contains("There is no way to"), "{answer}");
+    }
+}
+
+/// What a shell prints that is shut in with the gate.
+async fn run_enclosed(script: &str, admitted: Option<Target>) -> String {
+    let mut program = Command::new("bash");
+    program.args(["-c", script]);
     program.env("NO_PROXY", "localhost").env("no_proxy", "*");
     program.env("http_proxy", "http://elsewhere:1");
-    gate.guard(&mut program);
+    let _gate = Gate::enclose(&mut program, admitted).unwrap();
+    let output = tokio::task::spawn_blocking(move || program.output().unwrap()).await;
+    let output = output.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
 
-    let output = String::from_utf8(program.output().unwrap().stdout).unwrap();
-    let is_about_proxies = |line: &&str| line.to_lowercase().contains("_proxy=");
-    let mut lines: Vec<_> = output.lines().filter(is_about_proxies).collect();
+#[tokio::test]
+async fn an_enclosed_program_knows_only_the_gate() {
+    let output = run_enclosed("env | grep -i _proxy= | sort -f; id -u", None).await;
+    let mut lines: Vec<_> = output.lines().collect();
+    let user = Command::new("id").arg("-u").output().unwrap().stdout;
+    let user = String::from_utf8(user).unwrap();
+    assert_eq!(lines.pop(), Some(user.trim()));
+
+    let names = ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY"].map(|it| (it, "http://127.0.0.1:3128"));
+    let names = names.into_iter().chain([("NO_PROXY", "nobody.invalid")]);
+    let mut wanted: Vec<_> = names
+        .flat_map(|(name, value)| {
+            [name.to_owned(), name.to_lowercase()].map(|it| format!("{it}={value}"))
+        })
+        .collect();
     lines.sort_unstable();
-    let names = [
-        "ALL_PROXY",
-        "HTTPS_PROXY",
-        "HTTP_PROXY",
-        "all_proxy",
-        "http_proxy",
-        "https_proxy",
-    ];
-    let proxy = gate.address();
-    let mut wanted = names.map(|name| format!("{name}=http://{proxy}"));
     wanted.sort_unstable();
     assert_eq!(lines, wanted);
+}
+
+#[tokio::test]
+async fn an_enclosed_program_has_no_way_around_the_gate() {
+    let port = serve().await;
+    let direct =
+        format!("(exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null && echo there || echo no way");
+    let count = "tail -n +3 /proc/net/dev | wc -l; tail -n +2 /proc/net/route | wc -l";
+    let output = run_enclosed(&format!("{direct}; {count}"), Some(local(port))).await;
+    assert_eq!(output, "no way\n1\n0\n");
+    let outside = std::fs::read_to_string("/proc/net/dev").unwrap();
+    assert!(outside.contains("lo:"));
+
+    let ask = |port| {
+        format!(
+            "exec 3<>/dev/tcp/127.0.0.1/3128; \
+             printf 'GET http://127.0.0.1:{port}/ HTTP/1.1\\r\\n\\r\\n' >&3; head -1 <&3"
+        )
+    };
+    let answer = run_enclosed(&ask(port), None).await;
+    assert_eq!(answer, "HTTP/1.1 403 Forbidden\r\n");
+    let port = serve_with("HTTP/1.1 200 OK\r\n\r\n").await;
+    let answer = run_enclosed(&ask(port), Some(local(port))).await;
+    assert_eq!(answer, "HTTP/1.1 200 OK\r\n");
 }

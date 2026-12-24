@@ -52,6 +52,11 @@ fn name_of(line: &str) -> Option<String> {
     Some(name.trim().to_ascii_lowercase())
 }
 
+/// A line that begins with a space goes on with the one before.
+fn goes_on(line: &str) -> bool {
+    line.starts_with([' ', '\t'])
+}
+
 /// Copies the lines that are for the other end. The others are about the connection to the gate, or
 /// say who the program is to it. A `Connection` line can name more of them. What makes no sense is
 /// left to the other end.
@@ -59,8 +64,17 @@ fn copy_lines<'a>(head: &mut String, lines: impl Iterator<Item = &'a str>, also_
     let lines: Vec<_> = lines.collect();
     let mut ours = vec!["connection".to_owned(), "keep-alive".to_owned()];
     ours.extend(also_ours.iter().map(|&it| it.to_owned()));
-    for (name, names) in lines.iter().filter_map(|line| line.split_once(':')) {
-        if name.trim().eq_ignore_ascii_case("connection") {
+    let mut is_connection = false;
+    for line in &lines {
+        let names = match line.split_once(':') {
+            _ if goes_on(line) => line,
+            Some((name, names)) => {
+                is_connection = name.trim().eq_ignore_ascii_case("connection");
+                names
+            }
+            None => continue,
+        };
+        if is_connection {
             ours.extend(names.split(',').map(|it| it.trim().to_ascii_lowercase()));
         }
     }
@@ -68,8 +82,7 @@ fn copy_lines<'a>(head: &mut String, lines: impl Iterator<Item = &'a str>, also_
     let is_ours = |name: String| name.starts_with("proxy-") || ours.contains(&name);
     let mut is_kept = true;
     for line in lines {
-        // A line that begins with a space goes on with the one before.
-        if !line.starts_with([' ', '\t']) {
+        if !goes_on(line) {
             is_kept = !name_of(line).is_some_and(is_ours);
         }
         if is_kept {
@@ -180,6 +193,9 @@ mod tests {
         let early = "HTTP/1.1 103 Early Hints\r\nLink: x\r\nConnection: X-Own\r\nX-Own: 1";
         let head = "HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n";
         assert_eq!(read_answer(early), Some((head.to_owned(), false)));
+        let folded = "HTTP/1.1 103 Early Hints\r\nLink: x\r\nConnection: X-One,\r\n X-Two\r\n\
+                      X-One: 1\r\nX-Two: 2";
+        assert_eq!(read_answer(folded), Some((head.to_owned(), false)));
         assert_eq!(read_answer("SSH-2.0-OpenSSH"), None);
     }
 
