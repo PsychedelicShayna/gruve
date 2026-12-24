@@ -444,14 +444,14 @@ impl Spoken {
     }
 
     /// Whether an answer to this request is the text of everything that was said. It can be, also
-    /// after nobody waited for it any more.
+    /// after nobody waited for it any more, but not if somebody has begun to say more since.
     pub(crate) fn takes_whole(&self, asked: Option<u64>) -> bool {
         match self.whole {
             Whole::Asked(awaited) => asked == Some(awaited),
             Whole::Missing => self
                 .requests
                 .last()
-                .is_some_and(|it| Some(it.asked) == asked),
+                .is_some_and(|it| Some(it.asked) == asked && it.segments == self.segments.len()),
             Whole::Text(_) => false,
         }
     }
