@@ -113,9 +113,15 @@ struct Segment {
     finals: Vec<Final>,
     /// The newest draft that had a doubt that the person said it.
     doubt: Option<(u32, Witness)>,
+    /// Its words were taken for the person's once, and a command began to wait anew for that.
+    has_renewed_wait: bool,
 }
 
 impl Segment {
+    fn is_going_on(&self) -> bool {
+        self.to.is_none() && !self.is_cut
+    }
+
     fn is_echo(&self) -> bool {
         self.witness == Some(Witness::Echo)
     }
@@ -269,14 +275,17 @@ pub(crate) struct Spoken {
     /// Why recognition failed last.
     pub(crate) problem: Problem,
     /// When a command in it began to wait for missing answers. Each of them gets its time from then
-    /// on, or from when it was asked if that was later. New words of the person begin a new wait, and
-    /// so does a piece that nobody recognised, but a noise does not. It could make the wait last for ever.
+    /// on, or from when it was asked if that was later. The first words of the person in a piece begin a
+    /// new wait, and so does a piece that nobody recognised. A noise does not, and neither do other
+    /// answers about the same piece. They could make the wait last for ever.
     pub(crate) waits_since_ms: Option<u64>,
     /// When the last of these answers is too late.
     pub(crate) waits_until_ms: Option<u64>,
     /// Nobody waits for the missing answers any more. Once something new is asked, they can still
     /// come together with that.
     has_given_up: bool,
+    /// It was kept, and somebody wants it to be sent after all.
+    pub(crate) is_sent_again: bool,
     /// The local recogniser has the last try.
     pub(crate) is_last_try: bool,
     /// All words are known, and the utterance has its final text.
@@ -307,6 +316,7 @@ impl Spoken {
             waits_since_ms: None,
             waits_until_ms: None,
             has_given_up: false,
+            is_sent_again: false,
             is_last_try: false,
             is_final: false,
             settled: String::new(),
@@ -330,6 +340,7 @@ impl Spoken {
             began_seq: speech.seq,
             finals: Vec::new(),
             doubt: None,
+            has_renewed_wait: false,
         });
     }
 
@@ -389,8 +400,7 @@ impl Spoken {
     }
 
     pub(crate) fn is_talking(&self) -> bool {
-        let is_going_on = |segment: &Segment| segment.to.is_none() && !segment.is_cut;
-        self.segments.iter().any(is_going_on)
+        self.segments.iter().any(Segment::is_going_on)
     }
 
     /// Whether the pieces are all known and are exactly this command.
@@ -908,6 +918,13 @@ impl Spoken {
         self.is_text_missing() || has_content(&self.join_text())
     }
 
+    /// Whether nobody ever recognised all of a recording that somebody wants to be sent. Then it
+    /// is not thrown away, although the pieces have no words.
+    pub(crate) fn is_wanted_but_unheard(&self) -> bool {
+        let mut passes = self.passes.iter();
+        self.is_sent_again && !passes.any(|it| it.segments == self.segments.len())
+    }
+
     /// Whether the recording can still turn out to have words although the pieces have none.
     pub(crate) fn is_whole_awaited(&self) -> bool {
         let is_all_echo = self.segments.iter().all(Segment::is_echo);
@@ -1052,7 +1069,7 @@ impl Machine {
         let spoken = self.utterances.open.iter_mut();
         let spoken = spoken.filter_map(|open| open.spoken.as_mut());
         for segment in spoken.flat_map(|it| &mut it.segments) {
-            segment.is_over_sound |= segment.to.is_none();
+            segment.is_over_sound |= segment.is_going_on();
         }
     }
 
@@ -1224,6 +1241,8 @@ impl Machine {
             true => Heard::Words,
             false => Heard::Nothing,
         };
+        let is_wait_renewed = has_words && !segment.has_renewed_wait;
+        segment.has_renewed_wait |= has_words;
         if is_kept || is_final {
             // It says nothing new to anybody, but it can show that the text is wrong, or when the
             // fresh conversation was asked for.
@@ -1235,7 +1254,7 @@ impl Machine {
         if has_words {
             spoken.is_ended_by_key = false;
         }
-        if has_words && is_new {
+        if is_wait_renewed {
             spoken.waits_since_ms = None;
         }
         let trim_db = match spoken.is_talking() {

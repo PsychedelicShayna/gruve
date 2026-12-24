@@ -88,6 +88,10 @@ struct Word {
 /// Every sign that a recogniser writes for an apostrophe.
 const APOSTROPHES: &[char] = &['\'', '’', '‘', 'ʼ', 'ʻ', '′', '´', '`', '＇'];
 
+/// Behind a number these can mean inches. They can also close a quotation, but in doubt a number is
+/// not GRUVE's name.
+const DOUBLE_QUOTES: &[char] = &['"', '”'];
+
 /// Everything that is no letter or digit separates words, with or without a space. Only an apostrophe
 /// inside a word belongs to it. At its beginning or end it is a quotation mark.
 fn split_into_words(text: &str) -> Vec<Word> {
@@ -131,8 +135,10 @@ fn split_into_words(text: &str) -> Vec<Word> {
     let mut before = 0;
     for (word, next) in words.iter_mut().zip(ends) {
         let after = &text[word.end..next];
-        // In 1' and 1'' the sign says what is counted.
-        let is_measure = word.plain.ends_with(char::is_numeric) && after.starts_with(APOSTROPHES);
+        // In 1' and 1" the sign says what is counted, also with a space before it.
+        let sign = after.trim_start();
+        let is_sign = sign.starts_with(APOSTROPHES) || sign.starts_with(DOUBLE_QUOTES);
+        let is_measure = word.plain.ends_with(char::is_numeric) && is_sign;
         word.stands_alone =
             is_plain_gap(&text[before..word.begin]) && ends_plainly(after) && !is_measure;
         before = word.end;
@@ -534,6 +540,11 @@ mod tests {
             "Number, one. Do it.",
             "No. 1', do it.",
             "No. 1'', do it.",
+            "No. 1\", do it.",
+            "No. 1”, do it.",
+            "No. 1 ', do it.",
+            "No. 1 \", do it.",
+            "No. 1\u{202f}′, do it.",
             "No. 1′, do it.",
             "Number 1’, do it.",
         ];

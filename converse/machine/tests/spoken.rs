@@ -665,7 +665,17 @@ impl Conversation {
         );
 
         match rest {
-            Rest::Empty => self.demand(hearing.has_nothing(self.now_ms), "words are thrown away"),
+            Rest::Empty => {
+                self.demand(hearing.has_nothing(self.now_ms), "words are thrown away");
+                let mut passes = hearing.passes.iter();
+                let is_all = |it: &Pass| it.pieces == hearing.pieces.len() && it.heard.is_some();
+                let mut pieces = hearing.pieces.iter();
+                let is_from_pc = !hearing.pieces.is_empty() && pieces.all(|it| it.is_known_echo());
+                self.demand(
+                    !order.was_kept || is_from_pc || passes.any(is_all),
+                    "a recording that was sent again is thrown away unheard",
+                );
+            }
             Rest::Done => self.demand(
                 order.times_sent > 0
                     || !hearing.list_commands().is_empty()
@@ -698,8 +708,7 @@ impl Conversation {
     fn is_meant(&self, order: &Order, said: &Said) -> bool {
         // Also one that went out or was dropped since then, because it was the one that was meant.
         let is_newer = |other: &Order| {
-            let mut times = [said.began_first, said.began].into_iter();
-            times.any(|it| other.find_waiting_since(it) > Some(order.given))
+            other.find_waiting_since(said.began_first, said.began) > Some(order.given)
         };
         order.given <= said.said_last
             && match said.command {
@@ -715,10 +724,8 @@ impl Conversation {
 
     /// "Try again" means the last order that had failed by then, whichever possible time counts.
     fn is_retry_of(&self, order: &Order, said: &Said) -> bool {
-        let is_newer = |other: &Order| {
-            let mut times = [said.began_first, said.began].into_iter();
-            times.any(|it| other.find_kept_since(it) > Some(order.kept))
-        };
+        let is_newer =
+            |other: &Order| other.find_kept_since(said.began_first, said.began) > Some(order.kept);
         !said.is_denied && order.kept <= said.began_first && !self.orders.values().any(is_newer)
     }
 
