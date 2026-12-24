@@ -691,9 +691,8 @@ impl Spoken {
         let leaves_out = |pass: &Pass| {
             let (before, after) = self.segments.split_at(pass.segments);
             // What this PC said is not missed.
-            let theirs = after.iter().filter(|it| !it.is_echo());
-            let theirs = theirs.flat_map(|it| list_final_words(slice::from_ref(it)));
-            let known: Vec<_> = pass.words.iter().cloned().chain(theirs).collect();
+            let heard = leave_out_echo(&pass.words, before);
+            let known = [heard, list_own_words(after)].concat();
             has_more_words(&pass.words, before) && has_fewer_words(&words, &known)
         };
         let mut readings = self.list_readings().into_iter();
@@ -796,6 +795,34 @@ impl Spoken {
 fn list_final_words(segments: &[Segment]) -> Vec<String> {
     let known = segments.iter().filter(|it| it.has_final_text());
     known.flat_map(|it| list_words(&it.text)).collect()
+}
+
+/// The words of these pieces that this PC did not say.
+fn list_own_words(segments: &[Segment]) -> Vec<String> {
+    let theirs = segments.iter().filter(|it| !it.is_echo());
+    theirs
+        .flat_map(|it| list_final_words(slice::from_ref(it)))
+        .collect()
+}
+
+/// An answer about these pieces without what this PC said in some of them, as far as the answer has
+/// the same words for that.
+fn leave_out_echo(words: &[String], segments: &[Segment]) -> Vec<String> {
+    let mut theirs = Vec::new();
+    let mut rest = words;
+    for echo in segments.iter().filter(|it| it.is_echo()) {
+        let said = list_final_words(slice::from_ref(echo));
+        let place = match said.is_empty() {
+            true => None,
+            false => rest.windows(said.len()).position(|it| it == said),
+        };
+        if let Some(place) = place {
+            theirs.extend_from_slice(&rest[..place]);
+            rest = &rest[place + said.len()..];
+        }
+    }
+    theirs.extend_from_slice(rest);
+    theirs
 }
 
 fn is_stop(text: &str) -> bool {
