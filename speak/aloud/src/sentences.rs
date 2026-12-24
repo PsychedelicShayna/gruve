@@ -9,6 +9,8 @@ const SHORTEST_PART: usize = 100;
 
 /// Longer ones are no addresses, so nobody looks for their end.
 const LONGEST_ADDRESS: usize = 2_000;
+/// So many stars are looked at to tell an emphasis from a calculation.
+const MOST_STARS_AHEAD: usize = 100;
 
 const CLOSERS: &[char] = &[')', ']', '"', '\'', '”', '’', '»'];
 
@@ -143,21 +145,19 @@ fn split_at_ticks<'a>(text: &'a str, ticks: &str) -> Option<(&'a str, &'a str)> 
 /// Stars next to each other.
 struct Stars {
     places: Range<usize>,
-    /// So many spaces stand before them.
-    word: usize,
     is_behind_word: bool,
     is_before_word: bool,
-    /// They stand between two things like the sign of a calculation, as in "2*3" or "a*(b + c)".
+    /// They stand between two things like the sign of a calculation, as in "2*3", "2*-3" or
+    /// "a*(b + c)".
     is_between: bool,
+    /// As in "2*3", which can be nothing but a calculation.
     is_between_numbers: bool,
 }
 
 fn list_stars(signs: &[Sign]) -> Vec<Stars> {
     let mut all = Vec::new();
-    let mut word = 0;
     let mut at = 0;
     while at < signs.len() {
-        word += usize::from(signs[at].sign.is_whitespace());
         let count = signs[at..].iter().take_while(|it| it.is('*')).count();
         if count == 0 {
             at += 1;
@@ -166,19 +166,46 @@ fn list_stars(signs: &[Sign]) -> Vec<Stars> {
         // At either end of the line there might as well be a space.
         let before = at.checked_sub(1).map_or(' ', |it| signs[it].sign);
         let after = signs.get(at + count).map_or(' ', |it| it.sign);
-        let ends_something = before.is_alphanumeric() || matches!(before, ')' | ']');
-        let begins_something = after.is_alphanumeric() || matches!(after, '(' | '[');
+        let ends_something = before.is_alphanumeric() || matches!(before, ')' | ']' | '%');
         all.push(Stars {
             places: at..at + count,
-            word,
             is_behind_word: !before.is_whitespace(),
             is_before_word: !after.is_whitespace(),
-            is_between: ends_something && begins_something,
+            is_between: ends_something && begins_value(&signs[at + count..]),
             is_between_numbers: before.is_ascii_digit() && after.is_ascii_digit(),
         });
         at += count;
     }
     all
+}
+
+/// Also with a sign before it, as in "-3", "$5" or "-.5".
+fn begins_value(signs: &[Sign]) -> bool {
+    let is_prefix = |it: &Sign| matches!(it.sign, '-' | '−' | '+' | '$' | '€' | '£');
+    let prefixes = signs.iter().take(2).take_while(|it| is_prefix(it)).count();
+    let mut value = signs[prefixes..].iter().map(|it| it.sign);
+    value.next().is_some_and(|first| {
+        first.is_alphanumeric()
+            || matches!(first, '(' | '[')
+            || (first == '.' && value.next().is_some_and(|it| it.is_ascii_digit()))
+    })
+}
+
+/// How many stars close something that was opened before all of these.
+fn count_next_closing(later: &[Stars]) -> usize {
+    let mut open = 0;
+    let near = later.iter().take(MOST_STARS_AHEAD);
+    for stars in near.filter(|it| !it.is_between) {
+        let count = stars.places.len();
+        if !stars.is_behind_word {
+            open += usize::from(stars.is_before_word) * count;
+        } else if count > open {
+            return count - open;
+        } else {
+            open -= count;
+        }
+    }
+    0
 }
 
 /// Leaves out the stars around words. All others stay, as in "2*3".
@@ -191,14 +218,17 @@ fn leave_out_emphasis(signs: &[Sign]) -> Vec<Sign> {
     for (index, stars) in all.iter().enumerate() {
         let mut places = stars.places.clone();
         let closes = if stars.is_between {
-            // As in "**un**believable". It is a calculation if others close them behind it, or if
-            // they are not as many.
-            let mut later = all[index + 1..]
-                .iter()
-                .take_while(|it| it.word == stars.word);
-            !stars.is_between_numbers
-                && !later.any(|it| it.is_behind_word && !it.is_between)
-                && open.last().is_some_and(|it| it.len() == places.len())
+            // As in "**un**believable". It is a calculation if what is open is closed behind it.
+            let opened = open.last().filter(|_| !stars.is_between_numbers);
+            opened.is_some_and(|it| {
+                let closing = count_next_closing(&all[index + 1..]);
+                match it.len().checked_sub(places.len()) {
+                    None => false,
+                    Some(0) => closing != it.len(),
+                    // As in "***un**believable*".
+                    Some(rest) => closing == rest,
+                }
+            })
         } else {
             stars.is_behind_word
         };
@@ -389,6 +419,15 @@ mod tests {
                 "It is *un*believable, **so**me say",
                 "It is unbelievable, some say",
             ),
+            ("The change is **3*-2 = -6**.", "The change is 3*-2 = -6."),
+            ("Is *3*-2 = -6* or *a*-b*?", "Is 3*-2 = -6 or a*-b?"),
+            ("Take **0.5*.25** or `1`*-.5", "Take 0.5*.25 or 1*-.5"),
+            ("Pay **3*$5** or **50%*8**", "Pay 3*$5 or 50%*8"),
+            ("In **10**-15 minutes, *5*.", "In 10-15 minutes, 5."),
+            (
+                "A ***well**-known* **un**do and ***one* two**",
+                "A well-known undo and one two",
+            ),
             ("Is 2**3 or *2*3* 5 \\* 3?", "Is 2**3 or 2*3 5 * 3?"),
             ("In C:\\temp *and* here", "In C:\\temp and here"),
             ("Call `callbacks[0](value)`.", "Call callbacks[0](value)."),
@@ -415,7 +454,14 @@ mod tests {
     #[test]
     fn a_long_line_takes_no_longer_than_many_short_ones() {
         // Whoever looks through the whole line at every sign needs minutes for these.
-        for part in ["It is split. ", "](", "[a](", "[a](b) ", "2*3 ` "] {
+        for part in [
+            "It is split. ",
+            "](",
+            "[a](",
+            "*a a*b ",
+            "[a](b) ",
+            "2*3 ` ",
+        ] {
             let text = part.repeat(200_000 / part.len());
             assert!(!split_into_sentences(&text).is_empty() || part == "](");
         }
