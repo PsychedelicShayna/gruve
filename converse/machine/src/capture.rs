@@ -4,6 +4,7 @@
 //! looks like a pause, and a humming fan never looks like speech.
 
 use std::cmp::Reverse;
+use std::ops::Range;
 use std::slice;
 use std::time::Duration;
 
@@ -873,24 +874,32 @@ fn list_own_words(segments: &[Segment]) -> Vec<String> {
         .collect()
 }
 
-/// An answer about these pieces without what this PC said in some of them, as far as the answer has
-/// the same words for that.
+/// An answer about these pieces without what this PC said in some of them. If the answer has other
+/// words for that, as many are left out at its end.
 fn leave_out_echo(words: &[String], segments: &[Segment]) -> Vec<String> {
-    let mut theirs = Vec::new();
-    let mut rest = words;
+    let mut theirs = words.to_vec();
     for echo in segments.iter().filter(|it| it.is_echo()) {
         let said = list_final_words(slice::from_ref(echo));
-        let place = match said.is_empty() {
-            true => None,
-            false => rest.windows(said.len()).position(|it| it == said),
-        };
-        if let Some(place) = place {
-            theirs.extend_from_slice(&rest[..place]);
-            rest = &rest[place + said.len()..];
+        match find_same_letters(&theirs, &said.concat()) {
+            Some(place) => drop(theirs.drain(place)),
+            None => theirs.truncate(theirs.len().saturating_sub(said.len())),
         }
     }
-    theirs.extend_from_slice(rest);
     theirs
+}
+
+/// "OK" can also be "O.K.", which is two words.
+fn find_same_letters(words: &[String], letters: &str) -> Option<Range<usize>> {
+    (0..words.len()).find_map(|begin| {
+        let mut rest = letters;
+        for (place, word) in words.iter().enumerate().skip(begin) {
+            rest = rest.strip_prefix(word.as_str())?;
+            if rest.is_empty() {
+                return Some(begin..place + 1);
+            }
+        }
+        None
+    })
 }
 
 fn is_stop(text: &str) -> bool {
