@@ -10,12 +10,16 @@ use sherpa_onnx::{
 
 use crate::SAMPLE_RATE;
 
+/// The spotter takes this many samples at a time, 32 ms. So it knows where it noticed something, no
+/// matter how much it is given at once.
+const PIECE: usize = 512;
+
 /// Something that sounded like a wake phrase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spotted<Label = Phrase> {
     pub phrase: Label,
-    /// The sample after the last one that was needed to notice it. The phrase ended shortly
-    /// before.
+    /// Where the spotter was in the sound when it noticed it, at most 512 samples late. The phrase
+    /// ended shortly before.
     pub noticed_at: u64,
 }
 
@@ -158,15 +162,23 @@ impl<Label: Copy> Spotter<Label> {
         if from != self.position {
             self.stream = self.spotter.create_stream();
         }
-        self.position = from + samples.len() as u64;
+        self.position = from;
 
-        let samples: Vec<f32> = samples
+        let mut spotted = Vec::new();
+        for piece in samples.chunks(PIECE) {
+            self.hear_piece(piece, &mut spotted);
+        }
+        spotted
+    }
+
+    fn hear_piece(&mut self, piece: &[i16], spotted: &mut Vec<Spotted<Label>>) {
+        self.position = self.position.saturating_add(piece.len() as u64);
+        let piece: Vec<f32> = piece
             .iter()
             .map(|sample| f32::from(*sample) / 32_768.0)
             .collect();
-        self.stream.accept_waveform(SAMPLE_RATE as i32, &samples);
+        self.stream.accept_waveform(SAMPLE_RATE as i32, &piece);
 
-        let mut spotted = Vec::new();
         while self.spotter.is_ready(&self.stream) {
             self.spotter.decode(&self.stream);
             let phrase = self
@@ -184,7 +196,6 @@ impl<Label: Copy> Spotter<Label> {
                 self.spotter.reset(&self.stream);
             }
         }
-        spotted
     }
 }
 

@@ -12,7 +12,7 @@ for spotted in spotter.hear(position, samples) {
 ```
 
 - Samples are 16-bit, 16 kHz, one channel. `position` counts them. If it jumps, listening starts afresh.
-- `noticed_at` lies shortly after the phrase.
+- `noticed_at` lies shortly after the phrase, also when you pass in a long recording at once.
 - It hears the words, not whether you meant them: "my computer is slow" counts. It is also tuned to notice too much rather than too little. So a hit is a reason to check, not a wake.
 
 ## The model
@@ -40,5 +40,3 @@ curl -LO https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/$archive
 echo "26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed  $archive" | sha256sum -c
 SHERPA_ONNX_ARCHIVE_DIR=$PWD cargo test --locked
 ```
-
-If the same program also uses the `ort` crate, both run on the ONNX Runtime from this archive. The measuring program does that with Parakeet.
