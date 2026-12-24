@@ -75,6 +75,14 @@ impl Piece {
             && self.requests.last().is_some_and(is_in_time)
     }
 
+    /// Whoever would have answered is gone, and so is the person's place in the sentence.
+    pub fn lose_answers(&mut self) {
+        self.is_going_on = false;
+        for request in &mut self.requests {
+            request.is_answered = true;
+        }
+    }
+
     fn is_surely_theirs(&self) -> bool {
         self.heard.is_some() && self.witness == Witness::Clear && !self.is_over_sound
     }
@@ -96,6 +104,8 @@ pub struct Order {
     pub passes: Vec<Pass>,
     /// The event with which it was kept.
     pub kept: u64,
+    /// The last event with an answer about it.
+    pub answered: u64,
 
     /// When it waited to be sent, and when it was kept: from one event until before another.
     pub waiting: Vec<(u64, u64)>,
@@ -130,6 +140,13 @@ impl Order {
     pub fn stop_all(&mut self, seq: u64) {
         end_last(&mut self.waiting, seq);
         end_last(&mut self.resting, seq);
+    }
+
+    /// Whoever would have answered is gone.
+    pub fn lose_answers(&mut self) {
+        for pass in self.passes.iter_mut().filter(|it| it.is_unanswered()) {
+            pass.has_failed = true;
+        }
     }
 
     /// It was a command or a noise.
@@ -755,6 +772,13 @@ impl Hearing<'_> {
     /// have said it once more, because an answer about several has it more often than the pieces.
     fn find_last_possible(&self, command: Command) -> u64 {
         let counts = self.count_in_pieces(command);
+        // If no piece has a whole "stop", nobody can tell where it was said, and in doubt it stops too
+        // much.
+        let is_whole = |words: &Vec<String>| !find_whole_commands(words, command).is_empty();
+        let mut heard = counts.iter().flat_map(|(_, it)| it.list_heard());
+        if command == Command::Stop && !heard.any(is_whole) {
+            return counts.last().map_or(0, |(_, it)| it.began);
+        }
         let known = counts.iter().map(|(count, _)| count).sum();
         let begun = counts.iter().rfind(|(count, _)| *count > 0);
         let begun = begun.map(|(_, it)| *it);

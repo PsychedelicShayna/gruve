@@ -28,6 +28,8 @@ use voice::Voice;
 const SAMPLES_PER_MS: u64 = 16;
 /// The end of speech is only noticed after a short silence.
 const SILENCE_MS: u64 = 400;
+/// A voice that says nothing for so long has stopped.
+const VOICE_STALL_MS: u64 = 3_000;
 /// A conversation that is still busy after so many steps never comes to rest.
 const PATIENCE: usize = 4_000;
 
@@ -51,6 +53,8 @@ struct Conversation {
     number: u64,
     /// Everything is recognised, judged and confirmed, and in good time.
     is_smooth: bool,
+    /// GRUVE is killed now and then.
+    has_restarts: bool,
     dice: Dice,
     player: Player,
     now_ms: u64,
@@ -60,6 +64,9 @@ struct Conversation {
     is_dictating: bool,
     is_pc_playing: bool,
     voice: Voice,
+    /// The journal does not say that the voice was stopped, so for a moment nobody can know it.
+    voice_stopped_ms: Option<u64>,
+    near_voice: BTreeSet<SegId>,
     is_media_paused: bool,
     pieces: BTreeMap<SegId, Piece>,
     revisions: BTreeMap<SegId, u32>,
@@ -106,6 +113,7 @@ impl Conversation {
         Conversation {
             number,
             is_smooth,
+            has_restarts: false,
             dice: Dice::new(number),
             player: Player::new(),
             now_ms: 0,
@@ -114,6 +122,8 @@ impl Conversation {
             is_dictating: false,
             is_pc_playing: false,
             voice: Voice::default(),
+            voice_stopped_ms: None,
+            near_voice: BTreeSet::new(),
             is_media_paused: false,
             pieces: BTreeMap::new(),
             revisions: BTreeMap::new(),
@@ -275,6 +285,10 @@ impl Conversation {
             to: (self.now_ms + length_ms - SILENCE_MS) * SAMPLES_PER_MS,
         };
         self.pieces.insert(seg, piece);
+        let stopped_ms = self.voice_stopped_ms;
+        if stopped_ms.is_some_and(|it| self.now_ms < it + VOICE_STALL_MS) {
+            self.near_voice.insert(seg);
+        }
         self.expect(length_ms, Source::Person, 0, end);
         Event::SpeechStart {
             seg,
@@ -836,6 +850,7 @@ impl Conversation {
             Effect::StartWorker { worker, .. } => self.worker_begins(cause, *worker),
             Effect::Speak { speech, from, .. } => self.read(*speech, *from),
             Effect::PauseSpeech { speech } | Effect::StopSpeech { speech } => {
+                self.voice_stopped_ms = Some(self.now_ms);
                 // What was on its way already still arrives.
                 let arrives_ms = self.now_ms + 200;
                 let is_told = |due: &Due| voice::is_told_of(&due.event, *speech);
@@ -1000,6 +1015,14 @@ impl Conversation {
 
     /// What GRUVE hears now. However late an answer is, it counts.
     fn note_heard(&mut self, event: &Event, cause: u64) {
+        let about = match event {
+            Event::TextSegment { seg, .. } => self.pieces.get(seg).and_then(|it| it.order),
+            Event::TextWhole { utt, .. } => Some(*utt),
+            _ => None,
+        };
+        if let Some(order) = about.and_then(|utt| self.orders.get_mut(&utt)) {
+            order.answered = self.player.count_events() + 1;
+        }
         match event {
             Event::TextSegment {
                 seg,
@@ -1250,6 +1273,98 @@ impl Conversation {
         );
     }
 
+    /// Whoever was still speaking to this order may have said more, and nobody knows.
+    fn miss_the_end(&mut self, utt: UttId) {
+        let seg = SegId(u64::MAX - utt.0);
+        let piece = Piece {
+            words: Vec::new(),
+            witness: Witness::Unknown,
+            asked: None,
+            began: self.orders[&utt].given,
+            is_over_sound: self.is_pc_playing || self.voice.is_playing(),
+            is_going_on: false,
+            order: Some(utt),
+            heard: None,
+            answers: Vec::new(),
+            requests: Vec::new(),
+            rev: None,
+            is_heard_as_echo: false,
+            is_draft_warned: false,
+        };
+        self.pieces.insert(seg, piece);
+        if let Some(order) = self.orders.get_mut(&utt) {
+            order.pieces.push(seg);
+        }
+    }
+
+    /// Everything around the machine dies with it. What was really said stays as it was, but no
+    /// answer about it comes any more.
+    fn restart(&mut self) {
+        let open = self.player.snapshot().utterances;
+        let recorded = open.iter().filter(|it| it.stage == Stage::Collecting);
+        for utt in recorded.map(|it| it.utt) {
+            self.miss_the_end(utt);
+        }
+        self.due.clear();
+        self.voice = Voice::default();
+        self.workers.clear();
+        self.capturing = None;
+        self.rest_of_phrase = None;
+        self.free_ms = self.now_ms;
+        // Whoever paused the music has to let it go on when GRUVE dies.
+        self.is_media_paused = false;
+        for piece in self.pieces.values_mut() {
+            piece.lose_answers();
+        }
+        for order in self.orders.values_mut() {
+            order.lose_answers();
+        }
+
+        let before = self.player.snapshot().kept;
+        let effects = self.player.restart(self.now_ms);
+        let after = self.player.snapshot().kept;
+        let keeps_words = before.iter().all(|order| {
+            let text = after.iter().find(|it| it.utt == order.utt);
+            let truth = &self.orders[&order.utt];
+            let is_near_voice = truth.pieces.iter().any(|it| self.near_voice.contains(it));
+            // What came after it was kept can show that its text was wrong.
+            is_near_voice
+                || truth.answered > truth.kept
+                || text.is_some_and(|it| has_as_many_words(&it.text, &order.text))
+        });
+        self.demand(keeps_words, "a restart changes the words of a kept order");
+        let now = self.player.count_events();
+        for effect in &effects {
+            let is_quiet = matches!(effect, Effect::Emit(_) | Effect::Cue { .. });
+            self.demand(is_quiet, "a restart does something by itself");
+            let Effect::Emit(Event::UttRest { utt, rest }) = effect else {
+                continue;
+            };
+            let is_open = self.orders[utt].rest.is_none();
+            let is_kept = *rest == Rest::Kept(KeptWhy::Restarted);
+            self.demand(is_open && is_kept, "a restart does not keep an order");
+            if let Some(order) = self.orders.get_mut(utt) {
+                order.rest = Some(*rest);
+                order.begin_to_rest(now);
+                (order.was_kept, order.kept) = (true, now);
+            }
+        }
+        let mut orders = self.orders.values();
+        let is_at_rest = orders.all(|order| order.rest.is_some());
+        self.demand(is_at_rest, "a restart forgets an order");
+        self.follow_questions();
+
+        // The listener tells how things are as soon as it is there again.
+        let source = "desk".to_owned();
+        self.feed(0, Event::MicUp { source });
+        if self.is_pc_playing {
+            self.feed(0, Event::PcAudio { playing: true });
+        }
+        if self.is_dictating {
+            self.feed(0, Event::Dictation { active: true });
+        }
+    }
+
     fn play(&mut self) {
         let source = "desk".to_owned();
         self.feed(0, Event::MicUp { source });
@@ -1262,6 +1377,9 @@ impl Conversation {
             };
             let length_ms = self.dice.below(longest_ms);
             self.wait(length_ms);
+            if self.has_restarts && self.dice.one_in(20) {
+                self.restart();
+            }
             if let Some(event) = self.person_acts() {
                 self.feed(0, event);
             }
@@ -1292,6 +1410,10 @@ fn note_answered(piece: &mut Piece, cause: u64) {
     }
 }
 
+fn has_as_many_words(text: &str, known: &str) -> bool {
+    list_words(text).len() >= list_words(known).len()
+}
+
 fn clean_up(raw: &str) -> String {
     format!("Clean: {raw}")
 }
@@ -1304,4 +1426,13 @@ fn no_spoken_conversation_breaks_a_rule() {
 #[test]
 fn no_smooth_spoken_conversation_breaks_a_rule() {
     play_all(|number| Conversation::new(number, true).play());
+}
+
+#[test]
+fn no_spoken_conversation_with_restarts_breaks_a_rule() {
+    play_all(|number| {
+        let mut conversation = Conversation::new(number, false);
+        conversation.has_restarts = true;
+        conversation.play();
+    });
 }
