@@ -910,14 +910,20 @@ impl Hearing<'_> {
         })
     }
 
-    /// The commands that this can be by now, each with the time since when. While a piece has no
-    /// text, nobody can tell that it no longer is what it was.
+    /// The commands that this can be by now, each with the time since when. A piece without a text may
+    /// be a noise, so a command stays as long as the known words, or an answer about several pieces,
+    /// have it.
     pub fn list_meanings(&self, now_ms: u64) -> Vec<(Command, u64)> {
         let texts = self.list_texts();
-        let is_known = self.pieces.iter().all(|it| it.heard.is_some());
-        let is_possible = |it: &&(Command, u64)| {
-            !is_known || texts.iter().any(|text| read_command(text) == Some(it.0))
-        };
+        let mut possible: Vec<_> = texts.iter().map(|it| read_command(it)).collect();
+        if self.pieces.iter().any(|it| it.heard.is_none()) {
+            let theirs = self.pieces.iter().filter(|it| it.has_own_words());
+            let known: Vec<_> = theirs.flat_map(|it| it.heard.clone()).flatten().collect();
+            let passes = self.passes.iter().filter_map(|it| self.leave_out_echo(it));
+            possible.extend(passes.chain([known]).map(|it| read_command(&it)));
+        }
+
+        let is_possible = |it: &&(Command, u64)| possible.contains(&Some(it.0));
         let mut meanings: Vec<_> = self.meanings.iter().filter(is_possible).copied().collect();
         for command in texts.iter().filter_map(|it| read_command(it)) {
             if !meanings.iter().any(|(known, _)| *known == command) {
