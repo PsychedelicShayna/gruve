@@ -96,6 +96,25 @@ impl Voice for Slow {
     }
 }
 
+/// Begins the first sentence only when somebody else is there too.
+struct Held {
+    gate: Option<Arc<Barrier>>,
+    tone: Tone,
+}
+
+impl Voice for Held {
+    fn rate(&self) -> u32 {
+        RATE
+    }
+
+    fn say(&mut self, sentence: &str, sink: &mut dyn FnMut(&[f32]) -> bool) -> Result<(), Problem> {
+        if let Some(gate) = self.gate.take() {
+            gate.wait();
+        }
+        self.tone.say(sentence, sink)
+    }
+}
+
 struct Room {
     sound: Arc<Sound>,
     mouth: Mouth,
@@ -465,4 +484,57 @@ fn the_local_voice_takes_over() {
     assert_eq!(told, [first(), sentence(2, 3), sentence(3, 3), ended()]);
     assert_eq!(usual.list_said(), ["One."]);
     assert_eq!(local.list_said(), ["Two.", "Three."]);
+}
+
+#[test]
+fn no_voice_begins_a_speech_that_was_silenced_while_it_waited() {
+    let replace = |mouth: &mut Mouth, _: &mut Room| {
+        mouth.speak(1, SpeechId(3), "Three.", false, 1);
+    };
+    assert_eq!(silence_while_it_waits(replace, &["Three."]), ["Three."]);
+    let nothing = [""; 0];
+    let stop = |mouth: &mut Mouth, _: &mut Room| mouth.stop();
+    assert_eq!(silence_while_it_waits(stop, &[]), nothing);
+    // The mouth knows nothing of these, and what it follows takes a while to tell.
+    let stop_all = |_: &mut Mouth, room: &mut Room| {
+        room.sound.stop(99);
+        room.hear(100);
+    };
+    assert_eq!(silence_while_it_waits(stop_all, &[]), nothing);
+    let lose = |_: &mut Mouth, room: &mut Room| room.tape = None;
+    assert_eq!(silence_while_it_waits(lose, &[]), nothing);
+}
+
+/// What the voice was asked for behind "One.", while nothing is heard. "Two." is silenced before the
+/// voice is free.
+fn silence_while_it_waits(
+    silence: impl FnOnce(&mut Mouth, &mut Room),
+    awaited: &[&str],
+) -> Vec<String> {
+    let mut room = open_quiet_room(&Tone::new(500));
+    let (gate, tone) = (Arc::new(Barrier::new(2)), Tone::new(100));
+    let held = Held {
+        gate: Some(gate.clone()),
+        tone: tone.clone(),
+    };
+    let usual = Some(Box::new(held) as Box<dyn Voice>);
+    let mut mouth = Mouth::new(
+        room.sound.clone(),
+        usual,
+        Box::new(Tone::new(100)),
+        |_, _| {},
+    );
+    for (number, text) in [(1, "One."), (2, "Two.")] {
+        mouth.speak(1, SpeechId(number), text, false, 1);
+        thread::sleep(LOOK);
+    }
+    silence(&mut mouth, &mut room);
+    gate.wait();
+    let list_later = || {
+        let said = tone.list_said().into_iter();
+        said.filter(|it| it != "One." && it != "interrupted")
+    };
+    wait_until(|| list_later().count() >= awaited.len());
+    thread::sleep(LOOK);
+    list_later().collect()
 }

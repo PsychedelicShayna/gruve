@@ -91,9 +91,11 @@ impl Mouth {
             played: self.sound.events(),
             synthesized: shared.clone(),
         };
+        let current = self.current.clone();
         thread::spawn(move || watch.run());
         thread::spawn(move || {
-            let end = synthesize(&voice, &sentences, from, feed, &shared);
+            let is_wanted = || *current.lock() == Some(number);
+            let end = synthesize(&voice, &sentences, from, feed, &shared, is_wanted);
             lock(&shared).end = Some(end);
         });
     }
@@ -179,6 +181,7 @@ fn synthesize(
     from: u16,
     mut feed: SpeechFeed,
     synthesized: &Mutex<Synthesized>,
+    is_wanted: impl Fn() -> bool,
 ) -> End {
     let fail = |problem, given| End::Failed { problem, given };
     // An earlier speech lets go of it as soon as it has faded out.
@@ -186,16 +189,21 @@ fn synthesize(
 
     let skipped = usize::from(from).saturating_sub(1);
     for (place, sentence) in sentences.iter().enumerate().skip(skipped) {
+        if !is_wanted() || !feed.push(&[]) {
+            // It was silenced while it waited, here or by another part of GRUVE, or the speaker is
+            // gone. So no voice needs to begin.
+            return End::Unheard;
+        }
         let before = feed.given();
         lock(synthesized).begins.push((count(place + 1), before));
-        let mut is_wanted = true;
+        let mut is_heard = true;
         let said = voice.say(sentence, &mut |samples| {
-            is_wanted = is_wanted && feed.push(samples);
-            is_wanted
+            is_heard = is_heard && feed.push(samples);
+            is_heard
         });
         // Also after a failure, so that all of what is there can be heard.
-        is_wanted = is_wanted && feed.end_sentence();
-        if !is_wanted {
+        is_heard = is_heard && feed.end_sentence();
+        if !is_heard {
             return End::Unheard;
         }
         if let Err(problem) = said {
