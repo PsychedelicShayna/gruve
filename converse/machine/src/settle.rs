@@ -12,6 +12,7 @@ use crate::Machine;
 use crate::capture::{Spoken, Whole};
 use crate::notices::{TRY_AGAIN, describe};
 use crate::phrases::{Meaning, list_words, understand, wants_words};
+use crate::utterance::Utterance;
 
 /// The person believes that an order went out, so its sound has to be noticed.
 const LOUDER_DB: i8 = 6;
@@ -104,10 +105,28 @@ impl Machine {
         }
     }
 
-    /// An answer that is not the text itself can still speak against a "yes" that waits for it.
+    /// An answer that is not the text itself can still speak against a "yes" that waits for it, or
+    /// against a text that seemed to be final.
     fn weigh_earlier_answer(&mut self, utt: UttId) {
-        if self.timers.is_running(Timer::Whole(utt)) {
+        if self.find_spoken(utt).is_some_and(|it| it.is_final) {
+            self.check_final_text(utt);
+        } else if self.timers.is_running(Timer::Whole(utt)) {
             self.text_changed(utt);
+        }
+    }
+
+    /// An order that has not gone out yet is not sent with a text that is known to be wrong. A kept
+    /// one is looked at when it is sent again.
+    pub(crate) fn check_final_text(&mut self, utt: UttId) {
+        let is_out = self.is_on_its_way(utt);
+        let checked = self.utterances.find_open(utt);
+        let is_waiting =
+            |it: &&mut Utterance| matches!(it.stage, Stage::Checking | Stage::Sending) && !is_out;
+        let spoken = checked.filter(is_waiting).and_then(|it| it.spoken.as_ref());
+        if spoken.is_some_and(|it| it.is_final && !it.does_text_hold()) {
+            self.forget_final_text(utt);
+            self.enter_stage(utt, Stage::Settling);
+            self.consider_settled(utt);
         }
     }
 
@@ -267,7 +286,7 @@ impl Machine {
             said_seq = Some(utterance.find_order_since(Spoken::find_beginning_of_fresh));
         }
         if let Some(spoken) = self.find_spoken(utt) {
-            spoken.is_final = true;
+            spoken.settle_on(text);
             spoken.opens_fresh = said_seq.filter(|_| opens_fresh);
             spoken.shaping = Some(seq);
         }
@@ -324,8 +343,8 @@ impl Machine {
         self.complain(Cue::Raw, problem, text.to_owned(), None);
     }
 
-    /// The utterance goes on, so everything that was concluded from its end is void.
-    pub(crate) fn reopen(&mut self, utt: UttId) {
+    /// Everything that was concluded from the text is void.
+    fn forget_final_text(&mut self, utt: UttId) {
         self.cancel_question(utt);
         for timer in [Timer::Settle(utt), Timer::Whole(utt), Timer::Check(utt)] {
             self.clear_timer(timer);
@@ -342,6 +361,11 @@ impl Machine {
             spoken.shaping = None;
             spoken.opens_fresh = None;
         }
+    }
+
+    /// The utterance goes on after all.
+    pub(crate) fn reopen(&mut self, utt: UttId) {
+        self.forget_final_text(utt);
         self.emit(Event::UttReopened { utt });
         self.wait_for_awaited_text(utt);
         self.enter_stage(utt, Stage::Collecting);

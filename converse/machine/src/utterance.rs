@@ -566,7 +566,7 @@ impl Machine {
         if let Some(spoken) = &mut utterance.spoken {
             spoken.is_too_long = false;
             // An answer that came meanwhile can show that words are missing.
-            is_unfinished = !spoken.is_final || !spoken.is_text_complete();
+            is_unfinished = !spoken.is_final || !spoken.does_text_hold();
             spoken.is_final = !is_unfinished;
         }
         if is_unfinished {

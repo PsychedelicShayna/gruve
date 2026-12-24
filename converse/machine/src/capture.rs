@@ -142,6 +142,10 @@ pub(crate) struct Spoken {
     pub(crate) is_last_try: bool,
     /// All words are known, and the utterance has its final text.
     pub(crate) is_final: bool,
+    /// The words of that text.
+    settled: Vec<String>,
+    /// It is the text of the whole recording, and not that of the pieces.
+    is_settled_on_whole: bool,
     /// The event for which cleaning up was asked, while that goes on.
     pub(crate) shaping: Option<u64>,
     /// It is the first order of a fresh conversation, which has not begun yet. Whatever was ordered
@@ -164,6 +168,8 @@ impl Spoken {
             problem: Problem::Recognition,
             is_last_try: false,
             is_final: false,
+            settled: Vec::new(),
+            is_settled_on_whole: false,
             shaping: None,
             opens_fresh: None,
         }
@@ -372,10 +378,21 @@ impl Spoken {
         whole.or_else(|| (!is_gap).then(|| self.join_text()))
     }
 
-    /// Whether nothing that was heard is missing from the text.
-    pub(crate) fn is_text_complete(&self) -> bool {
-        let is_gap = self.is_text_missing() || self.is_piece_incomplete();
-        !is_gap || self.find_usable_whole().is_some()
+    pub(crate) fn settle_on(&mut self, text: &str) {
+        self.is_final = true;
+        self.settled = list_words(text);
+        self.is_settled_on_whole = self.find_usable_whole() == Some(text);
+    }
+
+    /// Whether the final text is still right. An answer can come late and show that words are
+    /// missing, that this PC said them, or that it was a "stop".
+    pub(crate) fn does_text_hold(&self) -> bool {
+        let has_all_words = self.choose_text().is_some_and(|text| {
+            let words = list_words(&text);
+            !has_fewer_words(&words, &self.settled) && !has_fewer_words(&self.settled, &words)
+        });
+        let is_source_usable = !self.is_settled_on_whole || self.find_usable_whole().is_some();
+        has_all_words && is_source_usable && !self.is_exactly(Command::Stop)
     }
 
     /// The text of the whole recording, if nothing speaks against it. It must not bring back what
@@ -560,13 +577,13 @@ impl Machine {
         }
     }
 
+    /// The utterance with this piece, also if it is kept.
     fn find_speaker_of(&self, seg: SegId) -> Option<UttId> {
         let has_segment = |spoken: &Spoken| spoken.segments.iter().any(|it| it.seg == seg);
-        self.utterances
-            .open
-            .iter()
-            .find(|open| open.spoken.as_ref().is_some_and(has_segment))
-            .map(|open| open.utt)
+        let kept = self.utterances.kept.iter().map(|kept| &kept.utterance);
+        let mut all = self.utterances.open.iter().chain(kept);
+        all.find(|it| it.spoken.as_ref().is_some_and(has_segment))
+            .map(|it| it.utt)
     }
 
     /// `overheard` is speech that has already begun.
@@ -668,9 +685,11 @@ impl Machine {
         let Some(utt) = self.find_speaker_of(seg) else {
             return;
         };
-        let Some(spoken) = self.find_spoken(utt).filter(|spoken| !spoken.is_final) else {
+        let is_kept = self.utterances.find_open(utt).is_none();
+        let Some(spoken) = self.utterances.find_unsent_speech(utt) else {
             return;
         };
+        let is_final = spoken.is_final;
         let Some(segment) = spoken.find_segment(seg) else {
             return;
         };
@@ -711,6 +730,14 @@ impl Machine {
             true => Heard::Words,
             false => Heard::Nothing,
         };
+        if is_kept || is_final {
+            // It says nothing new to anybody, but it can show that the text is wrong, or when the
+            // fresh conversation was asked for.
+            if spoken.opens_fresh.is_some() {
+                spoken.opens_fresh = spoken.opens_fresh.max(spoken.find_beginning_of_fresh());
+            }
+            return self.check_final_text(utt);
+        }
         if has_words {
             spoken.is_ended_by_key = false;
         }
