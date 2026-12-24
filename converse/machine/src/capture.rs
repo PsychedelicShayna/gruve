@@ -175,6 +175,17 @@ impl Segment {
         counts.max().unwrap_or_default()
     }
 
+    /// Whether an answer had this command and no other word, and none heard more, as a "don't" before it.
+    fn was_once_only(&self, wanted: Command) -> bool {
+        let counting = self.list_counting();
+        let longest = counting.iter().map(|it| it.words.len()).max();
+        let mut longest = counting.iter().filter(|it| Some(it.words.len()) == longest);
+        longest.any(|it| {
+            let has_only = it.words.iter().all(|word| fits_into(word, wanted));
+            has_only && !find_sayings(&it.words, wanted).is_empty()
+        })
+    }
+
     /// The answer that has the text: the newest one that takes back no words that another one heard.
     fn find_best(&self) -> Option<&Final> {
         let counting = self.list_counting();
@@ -601,15 +612,20 @@ impl Spoken {
         let fits = |word: &String| !word.is_empty() && fits_into(word, command);
         let is_alone = |nth: usize| {
             let before = nth.checked_sub(1).map_or(0, |it| sayings[it]);
-            let begin = before.max(settled.min(sayings[nth]));
+            let begin = match settled <= sayings[nth] {
+                true => before.max(settled),
+                false => before,
+            };
             let end = sayings.get(nth + 1).map_or(words.len(), |it| *it);
             words[begin..end].iter().all(fits)
         };
         let in_text = self.find_last_saying_in_text(command, &text, &row);
         let is_in_text = |it: &Segment| in_text.is_some_and(|last| it.began_seq <= last.began_seq);
         let places = sayings.iter().map(|at| row[*at].1).enumerate();
-        let mut certain = places.filter(|(nth, it)| is_alone(*nth) || is_in_text(it));
-        if let Some((_, piece)) = certain.next_back() {
+        let certain = places.filter(|(nth, it)| is_alone(*nth) || is_in_text(it));
+        let certain = certain.map(|(_, piece)| piece);
+        let once_whole = in_text.filter(|it| it.was_once_only(command));
+        if let Some(piece) = certain.chain(once_whole).max_by_key(|it| it.began_seq) {
             return Some(piece);
         }
         let begun = pieces.into_iter().find(|it| it.count(command) > 0)?;
@@ -627,16 +643,26 @@ impl Spoken {
     }
 
     /// Until where nothing speaks against a command that was said later. An answer had only commands and
-    /// what stands around them up to there, and fewer than the final text. So the last one came
-    /// behind it, whatever other word a piece has for a "thank you".
+    /// what stands around them up to there, and nobody heard as many of them there as the final text
+    /// has. So the last one came behind it, whatever other word a piece has for a "thank you".
     fn find_what_is_settled(&self, command: Command, text: &[String]) -> u64 {
         let wanted = find_sayings(text, command).len();
-        let answers = self.list_answers_until().filter(|(_, words)| {
+        let answers = self.list_answers_until().filter(|(until, words)| {
             let sayings = find_sayings(words, command);
             let behind = &words[sayings.last().copied().unwrap_or(0)..];
-            sayings.len() < wanted && behind.iter().all(|it| fits_into(it, command))
+            behind.iter().all(|it| fits_into(it, command))
+                && self.count_until(command, *until) < wanted
         });
         answers.map(|(until, _)| until).max().unwrap_or(0)
+    }
+
+    /// How often this command can have begun up to there, by whatever has it most often.
+    fn count_until(&self, command: Command, until: u64) -> usize {
+        let pieces = self.list_theirs().filter(|it| it.began_seq <= until);
+        let in_pieces = pieces.map(|it| it.count(command)).sum();
+        let answers = self.list_answers_until().filter(|(it, _)| *it <= until);
+        let in_answers = answers.map(|(_, words)| count_beginnings(&words.join(" "), command));
+        in_answers.max().unwrap_or(0).max(in_pieces)
     }
 
     /// The piece where the last whole command of the final text began. If an earlier answer has as

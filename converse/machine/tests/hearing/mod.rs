@@ -645,14 +645,19 @@ impl Hearing<'_> {
         });
         let passes: Vec<_> = passes.collect();
 
-        // The person said the last command behind these pieces, for an answer has fewer of them there
-        // and no other word behind its last one.
-        let has_fewer = |words: &[String]| {
+        // The person said the last command behind these pieces, for an answer has no other word behind
+        // its last one, and nothing that was heard there has as many of them.
+        let in_pieces = self.count_in_pieces(command);
+        let has_fewer = |pieces: usize, words: &[String]| {
             let found = find_whole_commands(words, command);
             let rest = &words[found.last().copied().unwrap_or(0)..];
-            found.len() < wanted && !has_order_words(rest, command)
+            let known: usize = in_pieces[..pieces].iter().map(|(count, _)| count).sum();
+            let mut others = passes.iter().filter(|(count, _)| *count <= pieces);
+            known < wanted
+                && !others.any(|(_, it)| count_first_words(it, command) >= wanted)
+                && !has_order_words(rest, command)
         };
-        let cleared = passes.iter().filter(|(_, words)| has_fewer(words));
+        let cleared = passes.iter().filter(|(count, it)| has_fewer(*count, it));
         let cleared = cleared.map(|(count, _)| *count).max().unwrap_or(0);
 
         let as_many = |words: &[String]| find_whole_commands(words, command).len() >= wanted;
@@ -672,18 +677,33 @@ impl Hearing<'_> {
 
         let words: Vec<_> = said.iter().map(|(word, _)| word.clone()).collect();
         let found = find_whole_commands(&words, command);
+        // Another answer about the piece where the text has it can be right.
+        let had_it = |piece: &Piece| {
+            let answers = || piece.answers.iter().chain(&piece.heard);
+            let most = answers().map(Vec::len).max();
+            let mut longest = answers().filter(|it| Some(it.len()) == most);
+            longest.any(|it| {
+                !has_order_words(it, command) && !find_whole_commands(it, command).is_empty()
+            })
+        };
+        let had_it = place_in_text.filter(|it| had_it(theirs[*it]));
         for (nth, at) in found.iter().enumerate().rev() {
             let piece = said[*at].1;
+            if had_it.is_some_and(|it| it > piece) {
+                break;
+            }
             let begin = if nth == 0 { 0 } else { found[nth - 1] };
             let end = found.get(nth + 1).copied().unwrap_or(words.len());
             let near = said[begin..end].iter().enumerate();
-            let near = near.filter(|(place, (_, nth))| begin + place >= *at || *nth >= cleared);
+            let is_later = piece >= cleared;
+            let near = near.filter(|(_, (_, nth))| !is_later || *nth >= cleared);
             let near: Vec<_> = near.map(|(_, (word, _))| word.clone()).collect();
             if !has_order_words(&near, command) || place_in_text.is_some_and(|it| piece <= it) {
                 return (Some(theirs[piece]), place_in_text.map(|it| theirs[it]));
             }
         }
-        (None, place_in_text.and_then(|it| theirs.get(it).copied()))
+        let in_text = place_in_text.and_then(|it| theirs.get(it).copied());
+        (had_it.map(|it| theirs[it]), in_text)
     }
 
     /// The beginning of the last piece in which any answer has the command, or in which somebody can
