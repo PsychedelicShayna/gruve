@@ -1,0 +1,210 @@
+//! Whether GRUVE listens, and to which utterance new speech belongs.
+//!
+//! So far only the talk key starts one. Nothing else that is said is transcribed or kept.
+
+use gruve_events::{
+    AskId, Began, Cue, EarState, Event, Problem, SegId, Stage, State, Timer, UttId,
+};
+
+use crate::Machine;
+use crate::notices::{TRY_AGAIN, describe};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Mode {
+    /// There is no microphone.
+    #[default]
+    Off,
+    Asleep,
+    Capturing(UttId),
+    /// The utterance has just ended. Until it is sent, more words still belong to it.
+    Tail(UttId),
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Ear {
+    mode: Mode,
+    /// The dictation service listens. What is said now is meant for it.
+    is_dictating: bool,
+    /// Something other than GRUVE makes sound on this PC.
+    pub(crate) is_pc_playing: bool,
+    overheard: Option<Overheard>,
+}
+
+/// Speech that is going on and belongs to no utterance.
+#[derive(Debug)]
+pub(crate) struct Overheard {
+    pub(crate) seg: SegId,
+    /// Its first sample.
+    pub(crate) from: u64,
+    /// The question that was open when it began.
+    pub(crate) asked: Option<AskId>,
+    /// This PC made sound meanwhile.
+    pub(crate) is_over_sound: bool,
+}
+
+impl Machine {
+    pub(crate) fn ear_state(&self) -> EarState {
+        match self.ear.mode {
+            Mode::Off => EarState::Off,
+            Mode::Asleep => EarState::Asleep,
+            Mode::Capturing(_) => EarState::Capturing,
+            Mode::Tail(_) => EarState::Tail,
+        }
+    }
+
+    fn turn_ear(&mut self, mode: Mode) {
+        self.clear_timer(Timer::Tail);
+        let before = self.ear_state();
+        self.ear.mode = mode;
+        let state = self.ear_state();
+        if state != before {
+            self.emit(Event::Ear {
+                state,
+                until_ms: None,
+            });
+        }
+    }
+
+    /// The utterance that is being spoken.
+    pub(crate) fn find_captured(&self) -> Option<UttId> {
+        match self.ear.mode {
+            Mode::Capturing(utt) => Some(utt),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn microphone_is_up(&mut self) {
+        if self.ear.mode == Mode::Off {
+            self.row("E1");
+            self.turn_ear(Mode::Asleep);
+            self.play(Cue::Closed);
+        }
+    }
+
+    pub(crate) fn microphone_is_down(&mut self, problem: Problem) {
+        if self.ear.mode == Mode::Off {
+            return;
+        }
+
+        self.row("E2");
+        self.ear.overheard = None;
+        self.turn_ear(Mode::Off);
+
+        let what_happened = describe(problem);
+        let (text, hint) = match self.lose_unfinished_speech() {
+            true => (
+                format!("{what_happened} What was said so far is kept."),
+                Some(TRY_AGAIN),
+            ),
+            false => (what_happened.to_owned(), None),
+        };
+        self.complain(Cue::ErrorEngine, problem, text, hint);
+    }
+
+    pub(crate) fn dictation_changed(&mut self, active: bool) {
+        self.ear.is_dictating = active;
+    }
+
+    pub(crate) fn pc_audio_changed(&mut self, is_playing: bool) {
+        self.ear.is_pc_playing = is_playing;
+        if is_playing {
+            if let Some(overheard) = &mut self.ear.overheard {
+                overheard.is_over_sound = true;
+            }
+            self.note_sound_over_speech();
+        }
+    }
+
+    /// The talk key begins an utterance, and pressed again it ends it.
+    pub(crate) fn talk_key_pressed(&mut self) {
+        self.row("E25");
+        match self.ear.mode {
+            Mode::Capturing(utt) => self.end_by_key(utt),
+            Mode::Off => {
+                let text = "Nothing can be heard, because the microphone is off.".to_owned();
+                self.complain(Cue::ErrorEngine, Problem::NoMicrophone, text, None);
+            }
+            _ if self.ear.is_dictating => {
+                self.play(Cue::Say(State::No));
+                self.notify("Dictation is listening. End it first.");
+            }
+            _ => self.begin_by_key(),
+        }
+    }
+
+    /// Whoever presses the key a moment after the first word still means the whole sentence.
+    fn begin_by_key(&mut self) {
+        let overheard = self.ear.overheard.take();
+        let utt = self.numbers.next_utterance();
+
+        self.turn_ear(Mode::Capturing(utt));
+        self.play(Cue::Listening);
+        self.pause_media();
+        self.begin_speech(utt, Began::Key, overheard);
+    }
+
+    pub(crate) fn speech_started(&mut self, seg: SegId, sample: u64) {
+        match self.ear.mode {
+            Mode::Capturing(utt) => self.speech_goes_on(utt, seg),
+            Mode::Tail(utt) if self.can_reopen(utt) => {
+                self.row("E9");
+                self.turn_ear(Mode::Capturing(utt));
+                self.reopen(utt);
+                self.speech_goes_on(utt, seg);
+            }
+            _ => {
+                self.ear.overheard = Some(Overheard {
+                    seg,
+                    from: sample,
+                    asked: self.find_newest_ask(),
+                    is_over_sound: self.ear.is_pc_playing,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn speech_ended(&mut self, seg: SegId, to: u64) {
+        if self.ear.overheard.as_ref().is_some_and(|it| it.seg == seg) {
+            self.ear.overheard = None;
+        } else {
+            self.segment_ended(seg, to);
+        }
+    }
+
+    /// The utterance has ended.
+    pub(crate) fn listen_for_more(&mut self, utt: UttId) {
+        self.row("E11");
+        self.turn_ear(Mode::Tail(utt));
+        self.start_timer(Timer::Tail, self.limits.tail);
+    }
+
+    /// Nothing was said after all.
+    pub(crate) fn stop_listening_to_nothing(&mut self, utt: UttId) {
+        if matches!(self.ear.mode, Mode::Capturing(it) | Mode::Tail(it) if it == utt) {
+            self.row("E14");
+            self.turn_ear(Mode::Asleep);
+            self.play(Cue::Closed);
+        }
+    }
+
+    /// Stops listening once nothing more can belong to the utterance.
+    pub(crate) fn fall_asleep_when_done(&mut self) {
+        match self.ear.mode {
+            // It was dropped while it was being spoken.
+            Mode::Capturing(utt) if self.utterances.find_open(utt).is_none() => {
+                self.turn_ear(Mode::Asleep);
+            }
+            Mode::Tail(utt) if !self.timers.is_running(Timer::Tail) => {
+                let is_over = self
+                    .utterances
+                    .find_open(utt)
+                    .is_none_or(|open| open.stage == Stage::Sent);
+                if is_over {
+                    self.row("E15");
+                    self.turn_ear(Mode::Asleep);
+                }
+            }
+            _ => {}
+        }
+    }
+}

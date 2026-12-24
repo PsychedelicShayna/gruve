@@ -9,11 +9,13 @@ for effect in machine.step(&envelope) {
 }
 ```
 
-An answer carries the number of the event whose step asked for it as its `cause`. `new_session.done` counts only with it, because a late answer to an earlier request looks the same otherwise.
+An answer carries the number of the event whose step asked for it as its `cause`. `worker.done`, `new_session.done`, `text.whole`, `shaped` and their failures count only with it, because a late answer to an earlier request looks the same otherwise.
 
 It has no clock, microphone, network or speaker. The same events always give the same effects, so every situation can be tested, ten minutes of silence included.
 
 ## What works so far
+
+Orders that begin with the talk key: pressed once, GRUVE listens. The order ends when the judge finds it complete, with an end phrase such as "thank you", after ten seconds without words, or when the key is pressed again. Whoever goes on talking right away opens it again. The words are recognised piece by piece and once more as a whole, and cleaned up before they go out. Half an order is never sent: if the microphone goes away or nobody knows the words, the recording is kept for "try again".
 
 Typed orders: they reach the assistant one after the other, and its reports become sounds. Lost, late and repeated answers, a program that dies or falls silent, a provider out of usage, "stop", "never mind", "try again" and "fresh conversation" are covered. "Explain" goes to the assistant.
 
@@ -21,13 +23,15 @@ Workers: the assistant sends helpers, gives them more to do and stops them. Thei
 
 Questions about the desktop: a step that needs the person's word is heard, and "yes" or "no" answers the newest one. A serious step needs GRUVE's name with it, so a key or a command from outside cannot allow it. The assistant can ask for itself too. Then the question ends with its turn.
 
-Still to come, each in its own part: speech and music, orders that are spoken, restoring everything after a restart. Until then, what the assistant wants to say aloud is shown on the screen. GRUVE cannot explain its own failures aloud either; the notice on the screen says why.
+Still to come, each in its own part: speech and music, waking up by voice, listening for an answer without the key, being talked over, restoring everything after a restart. Until then, what the assistant wants to say aloud is shown on the screen. GRUVE cannot explain its own failures aloud either; the notice on the screen says why.
 
 ## Where things are
 
 | File | What it decides |
 |---|---|
-| `utterance.rs` | an order, from the first moment to a resting place |
+| `capture.rs` | an order while it is being spoken, and when it is over |
+| `settle.rs` | its final text, and what happens when words are missing |
+| `utterance.rs` | an order, from checking it to a resting place |
 | `turn.rs` | the assistant: starting it, and the beginning and end of its turn |
 | `prompts.rs` | what it is sent, and what becomes of what does not arrive |
 | `workers.rs` | who may be sent, and what becomes of a result |

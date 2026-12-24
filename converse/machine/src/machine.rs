@@ -3,13 +3,14 @@
 use std::time::Duration;
 
 use gruve_events::{
-    AskId, CallId, Clock, Command, Cue, EarState, Effect, Envelope, Event, KeptOrder, OpenAsk,
-    OpenUtterance, Problem, PromptId, Report, RunningWorker, Snapshot, Timer, Tool, UttId,
-    WorkerId,
+    AskId, CallId, Clock, Command, Cue, Effect, Envelope, Event, KeptOrder, OpenAsk, OpenUtterance,
+    Problem, PromptId, Report, RunningWorker, Snapshot, Timer, Tool, UttId, WorkerId,
 };
 
 use crate::asks::Asks;
 use crate::attempts::Attempts;
+use crate::capture::Spoken;
+use crate::ear::Ear;
 use crate::limits::Limits;
 use crate::run::Run;
 use crate::timers::Timers;
@@ -48,6 +49,20 @@ impl Numbers {
     }
 }
 
+/// What waits for speech or silence counts samples. A slow recogniser cannot make a pause longer.
+fn choose_clock(timer: Timer) -> Clock {
+    match timer {
+        Timer::EndPhrase
+        | Timer::JudgePause
+        | Timer::JudgeAgain
+        | Timer::NoWords
+        | Timer::UttLong
+        | Timer::UttMax
+        | Timer::Tail => Clock::Audio,
+        _ => Clock::Mono,
+    }
+}
+
 #[derive(Debug)]
 pub struct Machine {
     pub(crate) limits: Limits,
@@ -61,6 +76,7 @@ pub struct Machine {
     /// The event that it answers, if it answers one.
     pub(crate) cause: Option<u64>,
 
+    pub(crate) ear: Ear,
     pub(crate) utterances: Utterances,
     pub(crate) turn: Turn,
     pub(crate) run: Run,
@@ -88,6 +104,7 @@ impl Machine {
             now_ms: 0,
             sample: 0,
             cause: None,
+            ear: Ear::default(),
             utterances: Utterances::default(),
             turn: Turn::default(),
             run: Run::default(),
@@ -120,9 +137,13 @@ impl Machine {
         self.act(Effect::Emit(event));
     }
 
-    pub(crate) fn play(&mut self, cue: Cue) {
+    pub(crate) fn play_trimmed(&mut self, cue: Cue, trim_db: i8) {
         self.run.played_ms = self.now_ms;
-        self.act(Effect::Cue { cue, trim_db: 0 });
+        self.act(Effect::Cue { cue, trim_db });
+    }
+
+    pub(crate) fn play(&mut self, cue: Cue) {
+        self.play_trimmed(cue, 0);
     }
 
     pub(crate) fn notify(&mut self, text: impl Into<String>) {
@@ -164,7 +185,7 @@ impl Machine {
         self.act(Effect::Set {
             timer,
             generation,
-            clock: Clock::Mono,
+            clock: choose_clock(timer),
             after,
         });
     }
@@ -209,6 +230,14 @@ impl Machine {
         }
 
         match timer {
+            Timer::EndPhrase | Timer::JudgePause | Timer::JudgeAgain | Timer::NoWords => {
+                self.silence_lasted()
+            }
+            Timer::UttLong => self.speech_is_long(),
+            Timer::UttMax => self.speech_is_too_long(),
+            Timer::Segment(seg) => self.segment_failed(seg, Problem::Recognition),
+            Timer::Settle(utt) => self.settling_took_too_long(utt),
+            Timer::Whole(utt) => self.whole_took_too_long(utt),
             Timer::Check(utt) => self.checking_took_too_long(utt),
             Timer::Accept(prompt) => self.prompt_was_not_accepted_in_time(prompt),
             Timer::First(_) => self.turn_did_not_start(),
@@ -249,10 +278,34 @@ impl Machine {
             Event::KeptChosen { utt, send } => self.choose_kept(*utt, *send),
             Event::TimerFired { timer, generation } => self.timer_fired(*timer, *generation),
 
+            Event::MicUp { .. } => self.microphone_is_up(),
+            Event::MicDown { why } => self.microphone_is_down(*why),
+            Event::KeyTalk { down: true } => self.talk_key_pressed(),
+            Event::PcAudio { playing } => self.pc_audio_changed(*playing),
+            Event::Dictation { active } => self.dictation_changed(*active),
+            Event::SpeechStart { seg, sample } => self.speech_started(*seg, *sample),
+            Event::SpeechEnd { seg, to, .. } => self.speech_ended(*seg, *to),
+
+            Event::TextSegment {
+                seg,
+                rev,
+                text,
+                last,
+                witness,
+            } => self.segment_recognised(*seg, *rev, text, *last, *witness),
+            Event::TextFailed { seg, problem } => self.segment_failed(*seg, *problem),
+            Event::TextWhole { utt, text } => self.whole_recognised(*utt, text),
+            Event::TextWholeFailed { utt, problem } => self.whole_failed(*utt, *problem),
+            Event::Shaped { utt, text } => self.shaped(*utt, text),
+            Event::ShapeFailed { utt, problem } => self.shaping_failed(*utt, *problem),
+
             Event::JudgeAnswer {
-                ask, needs_speech, ..
-            } => self.judge_answered(*ask, Some(*needs_speech)),
-            Event::JudgeFailed { ask, .. } => self.judge_answered(*ask, None),
+                ask,
+                complete,
+                needs_speech,
+                ..
+            } => self.judge_answered(*ask, Some(*complete), Some(*needs_speech)),
+            Event::JudgeFailed { ask, .. } => self.judge_answered(*ask, None, None),
 
             Event::AgentUp => self.agent_is_up(),
             Event::AgentDown { problem } => self.agent_is_down(*problem),
@@ -290,7 +343,8 @@ impl Machine {
             Event::DeskAskGone { ask } => self.desk_ask_gone(*ask),
             Event::DeskDone { ask, ok, why } => self.desk_done(*ask, *ok, why),
 
-            // Hearing and speech come later. What the machine publishes itself changes nothing here.
+            // Wake phrases and speech come later. What the machine publishes itself changes nothing
+            // here.
             _ => {}
         }
     }
@@ -305,6 +359,8 @@ impl Machine {
 
         self.take(&envelope.event);
         self.send_what_is_ready();
+        self.fall_asleep_when_done();
+        self.resume_media_when_done();
         self.close_run_that_nobody_can_answer();
 
         std::mem::take(&mut self.effects)
@@ -316,12 +372,15 @@ impl Machine {
             utt: open.utt,
             began: open.began,
             stage: open.stage,
-            segments: Vec::new(),
+            segments: open
+                .spoken
+                .as_ref()
+                .map_or_else(Vec::new, Spoken::list_texts),
         });
         let kept = self.utterances.kept.iter().map(|kept| KeptOrder {
             utt: kept.utterance.utt,
             why: kept.why,
-            text: kept.utterance.raw.clone(),
+            text: kept.utterance.text(),
         });
         let asks = self.asks.open.iter().map(|ask| OpenAsk {
             ask: ask.ask,
@@ -340,7 +399,7 @@ impl Machine {
 
         Snapshot {
             seq: self.seq,
-            ear: EarState::Off,
+            ear: self.ear_state(),
             window_until_ms: None,
             utterances: utterances.collect(),
             parked: Vec::new(),

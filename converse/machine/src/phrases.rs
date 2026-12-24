@@ -116,6 +116,10 @@ fn starts_with(words: &[Word], phrase: &[&str]) -> bool {
             .all(|(expected, word)| word.plain == *expected)
 }
 
+fn starts_with_wake_phrase(words: &[Word]) -> bool {
+    WAKE_PHRASES.iter().any(|phrase| starts_with(words, phrase))
+}
+
 fn ends_with(words: &[Word], phrase: &[&str]) -> bool {
     words.len() >= phrase.len() && starts_with(&words[words.len() - phrase.len()..], phrase)
 }
@@ -193,17 +197,38 @@ pub(crate) fn wants_words(text: &str) -> bool {
     )
 }
 
+/// The words alone, for comparing two texts.
+pub(crate) fn list_words(text: &str) -> Vec<String> {
+    let words = split_into_words(text).into_iter();
+    words.map(|word| word.plain).collect()
+}
+
+/// Whether anything is said besides calling GRUVE. "Yes" can be an answer, with the name or not.
+pub(crate) fn has_content(text: &str) -> bool {
+    let words = split_into_words(text);
+    let calls = (0..words.len()).any(|at| starts_with_wake_phrase(&words[at..]));
+    let is_only_a_call = calls && find_beginnings(&words).contains(&words.len());
+
+    let is_command = matches!(understand(text), Meaning::Command { .. });
+    is_command || (!words.is_empty() && !is_only_a_call)
+}
+
+/// The phrase that ends an order, if the text ends with one and says something before it.
+pub(crate) fn find_end_phrase(text: &str) -> Option<String> {
+    let words = split_into_words(text);
+    let phrase = END_PHRASES
+        .iter()
+        .find(|phrase| ends_with(&words, phrase))?;
+    (words.len() > phrase.len()).then(|| phrase.join(" "))
+}
+
 /// Reads a complete utterance the way GRUVE itself understands it.
 pub(crate) fn understand(text: &str) -> Meaning<'_> {
     let words = split_into_words(text);
     let beginnings = find_beginnings(&words);
 
     if let Some(command) = find_command(&words, &beginnings) {
-        let by_name = (0..words.len()).any(|at| {
-            WAKE_PHRASES
-                .iter()
-                .any(|phrase| starts_with(&words[at..], phrase))
-        });
+        let by_name = (0..words.len()).any(|at| starts_with_wake_phrase(&words[at..]));
         return Meaning::Command { command, by_name };
     }
 
@@ -292,6 +317,39 @@ mod tests {
         ];
         for (text, order) in first_orders {
             assert_eq!(understand(text), Meaning::FreshThen(order), "{text}");
+        }
+    }
+
+    #[test]
+    fn calling_alone_says_nothing_yet() {
+        for text in ["", "Computer.", "Hey, computer!", "Right. Number one"] {
+            assert!(!has_content(text), "{text}");
+        }
+        for text in [
+            "Yes.",
+            "Computer. Yes.",
+            "Yes, No. 1",
+            "Yes, computer.",
+            "Okay",
+            "Computer, lights",
+            "number",
+        ] {
+            assert!(has_content(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_end_phrase_needs_something_to_end() {
+        let phrases = [
+            ("Open the door. Thank you.", Some("thank you")),
+            ("open the door, over", Some("over")),
+            ("Will you open the door, will you?", Some("will you")),
+            ("What is that, number. One.", Some("number one")),
+            ("Over.", None),
+            ("hand it over to me", None),
+        ];
+        for (text, phrase) in phrases {
+            assert_eq!(find_end_phrase(text).as_deref(), phrase, "{text}");
         }
     }
 }

@@ -1,12 +1,13 @@
 //! A run lasts from an accepted order until nothing is pending. It ends with one closing sound.
 
-use gruve_events::{Cue, Event, Timer};
+use gruve_events::{Cue, Effect, Event, Stage, Timer};
 
 use crate::Machine;
 use crate::turn::AgentState;
 
 #[derive(Debug, Default)]
 pub(crate) struct Run {
+    players_are_paused: bool,
     pub(crate) open: bool,
     /// When a sound was last played.
     pub(crate) played_ms: u64,
@@ -16,6 +17,24 @@ pub(crate) struct Run {
 }
 
 impl Machine {
+    pub(crate) fn pause_media(&mut self) {
+        if !self.run.players_are_paused {
+            self.run.players_are_paused = true;
+            self.act(Effect::PauseMedia);
+        }
+    }
+
+    /// Players go on once nobody is speaking and the assistant has nothing in hand.
+    pub(crate) fn resume_media_when_done(&mut self) {
+        let mut open = self.utterances.open.iter();
+        let is_listening = open.any(|it| it.spoken.is_some() && it.stage != Stage::Sent);
+        let is_busy = self.turn.is_open() || self.turn.is_awaiting_a_prompt();
+        if self.run.players_are_paused && !is_listening && !is_busy {
+            self.run.players_are_paused = false;
+            self.act(Effect::ResumeMedia);
+        }
+    }
+
     pub(crate) fn start_ticking(&mut self) {
         self.run.ticking_since_ms = self.now_ms;
         self.start_timer(Timer::Tick, self.limits.tick);

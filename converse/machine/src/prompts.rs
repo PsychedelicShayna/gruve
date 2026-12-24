@@ -131,7 +131,7 @@ impl Machine {
             utt,
             began: utterance.began,
             words: utterance.words,
-            cleaned: None,
+            cleaned: utterance.cleaned.clone(),
             raw: utterance.raw.clone(),
             held,
             workers,

@@ -97,6 +97,10 @@ impl Machine {
         });
     }
 
+    pub(crate) fn find_newest_ask(&self) -> Option<AskId> {
+        self.asks.open.last().map(|newest| newest.ask)
+    }
+
     fn tell_refused(&mut self, ask: Ask, why: &str) {
         if ask.worker.is_none() {
             return;

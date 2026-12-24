@@ -1,7 +1,8 @@
 //! What the person asked for, from the first moment to a resting place.
 //!
-//! Every utterance reaches exactly one resting place: done, kept, parked, dropped or empty. So
-//! far they are typed, so they begin complete and only wait for the judge and the assistant.
+//! Every utterance reaches exactly one resting place: done, kept, parked, dropped or empty. What
+//! is typed begins complete and only waits for the judge and the assistant. What is spoken comes
+//! here from `capture.rs` and `settle.rs`.
 
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use gruve_events::{
 };
 
 use crate::Machine;
+use crate::capture::Spoken;
 use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
 
@@ -20,29 +22,42 @@ pub(crate) struct Utterance {
     pub(crate) began: Began,
     pub(crate) stage: Stage,
     pub(crate) raw: String,
+    pub(crate) cleaned: Option<String>,
     pub(crate) words: Words,
     /// The question to the judge that is still open.
-    question: Option<AskId>,
+    pub(crate) question: Option<AskId>,
     /// Checked, and only waiting for its turn to be sent.
-    is_ready: bool,
+    pub(crate) is_ready: bool,
     /// The last attempt to send it, while "never mind" can still mean it.
     pub(crate) attempt: Option<PromptId>,
     /// An earlier attempt may have run.
     pub(crate) resend: bool,
+    /// How it was heard, unless it was typed.
+    pub(crate) spoken: Option<Spoken>,
 }
 
 impl Utterance {
-    fn new(utt: UttId, began: Began) -> Utterance {
+    pub(crate) fn new(utt: UttId, began: Began) -> Utterance {
         Utterance {
             utt,
             began,
             stage: Stage::Checking,
             raw: String::new(),
+            cleaned: None,
             words: Words::Undecided,
             question: None,
             is_ready: false,
             attempt: None,
             resend: false,
+            spoken: None,
+        }
+    }
+
+    /// The final text, or as much of it as is known.
+    pub(crate) fn text(&self) -> String {
+        match &self.spoken {
+            Some(spoken) if !spoken.is_final => spoken.join_text(),
+            _ => self.raw.clone(),
         }
     }
 }
@@ -84,6 +99,13 @@ impl Utterances {
         self.open.iter_mut().find(|open| open.utt == utt)
     }
 
+    /// Whether it is still being recorded. Afterwards somebody has already said how it ended.
+    pub(crate) fn is_collecting(&self, utt: UttId) -> bool {
+        self.open
+            .iter()
+            .any(|open| open.utt == utt && open.stage == Stage::Collecting)
+    }
+
     pub(crate) fn take_open(&mut self, utt: UttId) -> Option<Utterance> {
         let place = self.open.iter().position(|open| open.utt == utt)?;
         Some(self.open.remove(place))
@@ -112,7 +134,7 @@ impl Machine {
         }
     }
 
-    fn cancel_question(&mut self, utt: UttId) {
+    pub(crate) fn cancel_question(&mut self, utt: UttId) {
         let question = self
             .utterances
             .find_open(utt)
@@ -122,10 +144,13 @@ impl Machine {
         }
     }
 
-    fn take_to_rest(&mut self, utt: UttId, rest: Rest) -> Option<Utterance> {
+    pub(crate) fn take_to_rest(&mut self, utt: UttId, rest: Rest) -> Option<Utterance> {
         self.cancel_question(utt);
         let utterance = self.utterances.take_open(utt)?;
         self.clear_timer(Timer::Check(utt));
+        if let Some(spoken) = &utterance.spoken {
+            self.forget_timers_of(utt, utterance.stage, spoken);
+        }
         self.emit(Event::UttRest { utt, rest });
         Some(utterance)
     }
@@ -176,7 +201,7 @@ impl Machine {
     }
 
     /// A new question replaces the one before it, because the text has changed since.
-    fn ask_judge(&mut self, utt: UttId, text: &str, silence: Duration) {
+    pub(crate) fn ask_judge(&mut self, utt: UttId, text: &str, silence: Duration) {
         self.cancel_question(utt);
         let ask = self.numbers.next_ask();
         if let Some(utterance) = self.utterances.find_open(utt) {
@@ -212,7 +237,7 @@ impl Machine {
     }
 
     /// Nobody has to judge it. A sound alone would explain nothing.
-    fn require_words(&mut self, utt: UttId) {
+    pub(crate) fn require_words(&mut self, utt: UttId) {
         self.cancel_question(utt);
         if let Some(utterance) = self.utterances.find_open(utt) {
             utterance.words = Words::Required;
@@ -304,8 +329,12 @@ impl Machine {
 
     /// Says why a "yes" did not count. The question stays open.
     pub(crate) fn explain_missing_name(&mut self) {
-        if self.asks.open.last().is_some_and(|newest| newest.serious) {
-            self.notify_with_hint("This cannot be undone.", "number one, do it");
+        if let Some(newest) = self.asks.open.last() {
+            let text = match newest.serious {
+                true => "This cannot be undone.",
+                false => "It may have been this PC that said that.",
+            };
+            self.notify_with_hint(text, "number one, do it");
         }
     }
 
@@ -345,7 +374,13 @@ impl Machine {
         }
     }
 
-    pub(crate) fn judge_answered(&mut self, ask: AskId, needs_speech: Option<f32>) {
+    /// Without an answer, both are absent.
+    pub(crate) fn judge_answered(
+        &mut self,
+        ask: AskId,
+        complete: Option<f32>,
+        needs_speech: Option<f32>,
+    ) {
         let words = match needs_speech {
             Some(sure) if sure >= self.limits.words_required => Words::Required,
             Some(sure) if sure <= self.limits.words_not_needed => Words::NotNeeded,
@@ -361,16 +396,21 @@ impl Machine {
             utterance.words = words;
             utterance.question = None;
             let utt = utterance.utt;
+            self.note_completeness(utt, complete);
             self.consider_ready(utt);
         }
     }
 
-    /// Nothing is left to wait for once it is judged.
-    fn consider_ready(&mut self, utt: UttId) {
+    /// Nothing is left to wait for once the text is final, cleaned up and judged.
+    pub(crate) fn consider_ready(&mut self, utt: UttId) {
         let Some(utterance) = self.utterances.find_open(utt) else {
             return;
         };
-        if utterance.stage == Stage::Checking && utterance.question.is_none() {
+        let is_shaping = |spoken: &Spoken| spoken.shaping.is_some();
+        if utterance.stage == Stage::Checking
+            && utterance.question.is_none()
+            && !utterance.spoken.as_ref().is_some_and(is_shaping)
+        {
             utterance.is_ready = true;
             self.clear_timer(Timer::Check(utt));
         }
@@ -381,24 +421,52 @@ impl Machine {
     pub(crate) fn checking_took_too_long(&mut self, utt: UttId) {
         self.row("U21");
         self.cancel_question(utt);
+        let shaping = self.find_spoken(utt).and_then(|it| it.shaping.take());
+        if shaping.is_some() {
+            self.go_on_with_raw_text(Problem::Timeout);
+        }
         self.consider_ready(utt);
+    }
+
+    /// A fresh conversation begins with this order. Those that came after it go there too.
+    fn open_fresh_conversation_for(&mut self, utt: UttId) {
+        let place = self.utterances.open.iter().position(|it| it.utt == utt);
+        let later = self.utterances.open.split_off(place.unwrap_or_default());
+        self.start_fresh_conversation();
+        self.utterances.open.extend(later);
+    }
+
+    /// Takes the last step before the assistant. Whether the order goes there.
+    fn begin_sending(&mut self, utt: UttId) -> bool {
+        if let Some(spoken) = self.find_spoken(utt) {
+            if spoken.is_too_long {
+                self.keep_long_order(utt);
+                return false;
+            }
+            if std::mem::take(&mut spoken.opens_fresh) {
+                self.open_fresh_conversation_for(utt);
+            }
+        }
+
+        self.row("U20");
+        self.enter_stage(utt, Stage::Sending);
+        true
     }
 
     /// Lets the next order go once the one before it is sent or rests, and then sends
     /// whatever waits for the assistant.
     pub(crate) fn send_what_is_ready(&mut self) {
-        let next = self
-            .utterances
-            .open
-            .iter()
-            .find(|open| open.stage != Stage::Sent);
-        if let Some(next) = next
-            && next.stage == Stage::Checking
-            && next.is_ready
-        {
-            let utt = next.utt;
-            self.row("U20");
-            self.enter_stage(utt, Stage::Sending);
+        loop {
+            let next = self
+                .utterances
+                .open
+                .iter()
+                .find(|open| open.stage != Stage::Sent)
+                .filter(|next| next.stage == Stage::Checking && next.is_ready)
+                .map(|next| next.utt);
+            if next.is_none_or(|utt| self.begin_sending(utt)) {
+                break;
+            }
         }
 
         self.deliver();
@@ -411,7 +479,8 @@ impl Machine {
             false => "U22",
         });
         if let Some(utterance) = self.utterances.take_maybe_sent(utt) {
-            self.utterances.open.push(utterance);
+            // It is already with the assistant, so it comes before everything that still waits.
+            self.utterances.open.insert(0, utterance);
         }
 
         self.enter_stage(utt, Stage::Sent);
@@ -450,13 +519,26 @@ impl Machine {
         self.row("U28");
         let kept = self.utterances.kept.remove(place);
 
-        let resend = !kept.did_not_arrive();
-        self.utterances.open.push(Utterance {
+        // One that never went out has not run, whatever it is kept for.
+        let may_have_run = matches!(kept.why, KeptWhy::MaybeSent | KeptWhy::MayHaveRun(_));
+        let mut utterance = Utterance {
             stage: Stage::Checking,
-            is_ready: true,
-            resend,
+            resend: kept.utterance.resend || may_have_run,
             ..kept.utterance
-        });
+        };
+        let utt = utterance.utt;
+        let mut is_unfinished = false;
+        if let Some(spoken) = &mut utterance.spoken {
+            spoken.is_too_long = false;
+            is_unfinished = !spoken.is_final;
+        }
+        utterance.is_ready = !is_unfinished;
+        self.utterances.open.push(utterance);
+
+        if is_unfinished {
+            self.enter_stage(utt, Stage::Settling);
+            self.recognise_again(utt, false);
+        }
     }
 
     /// The person picked one kept order from the list.
