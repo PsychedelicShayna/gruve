@@ -153,6 +153,8 @@ pub struct Order {
     /// When it waited to be sent, and when it was kept: from one event until before another.
     pub waiting: Vec<(u64, u64)>,
     pub resting: Vec<(u64, u64)>,
+    /// What the recording can mean by now, and since when.
+    pub meanings: Vec<(Command, u64)>,
 }
 
 /// The last time that it began and was still so with one of these events or in between.
@@ -253,6 +255,7 @@ pub struct Said {
 pub struct Hearing<'a> {
     pub pieces: Vec<&'a Piece>,
     pub passes: &'a [Pass],
+    pub meanings: &'a [(Command, u64)],
     /// The event with which the key was pressed.
     pub given: u64,
 }
@@ -914,6 +917,23 @@ impl Hearing<'_> {
         })
     }
 
+    /// The commands that this can be by now, each with the time since when. While a piece has no
+    /// text, nobody can tell that it no longer is what it was.
+    pub fn list_meanings(&self, now_ms: u64) -> Vec<(Command, u64)> {
+        let texts = self.list_texts();
+        let is_known = self.pieces.iter().all(|it| it.heard.is_some());
+        let is_possible = |it: &&(Command, u64)| {
+            !is_known || texts.iter().any(|text| read_command(text) == Some(it.0))
+        };
+        let mut meanings: Vec<_> = self.meanings.iter().filter(is_possible).copied().collect();
+        for command in texts.iter().filter_map(|it| read_command(it)) {
+            if !meanings.iter().any(|(known, _)| *known == command) {
+                meanings.push((command, now_ms));
+            }
+        }
+        meanings
+    }
+
     /// Whether the command was said while this question was the open one.
     pub fn is_about(&self, command: Command, ask: AskId) -> bool {
         is_said_to(&self.list_places_of(command), ask)
@@ -933,13 +953,13 @@ impl Hearing<'_> {
         };
         let mut in_pieces = self.pieces.iter().flat_map(|it| &it.answers);
         let mut passes = self.passes.iter();
-        !self.is_answer_awaited(now_ms)
+        !self.is_answer_awaited(Command::Approve, now_ms)
             && in_pieces.all(|it| agrees(it))
             && passes.all(|it| agrees(&self.leave_out_echo(it).unwrap_or_default()))
     }
 
-    /// Whether any answer is missing that could still come in time.
-    pub fn is_answer_awaited(&self, now_ms: u64) -> bool {
+    /// Whether any answer is missing that could still come in time for this command.
+    pub fn is_answer_awaited(&self, command: Command, now_ms: u64) -> bool {
         // A later request gives the earlier ones more time too, unless it was for a noise.
         let is_for_words = |(nth, pass): &(usize, &Pass)| {
             let is_retry = *nth > 0 && self.passes[nth - 1].pieces == pass.pieces;
@@ -950,7 +970,11 @@ impl Hearing<'_> {
         let is_any_in_time = last.is_some_and(|(_, it)| now_ms < it.asked_ms + IN_TIME_MS);
         // Whoever says more gives every missing answer its time anew.
         let first_words = self.pieces.iter().filter_map(|it| it.first_words_ms);
-        let is_renewed = first_words.max().is_some_and(|it| now_ms < it + IN_TIME_MS);
+        // The time of a command begins when the words can first mean it.
+        let mut meanings = self.meanings.iter();
+        let since_ms = meanings.find(|(known, _)| *known == command);
+        let renewed_ms = first_words.chain(since_ms.map(|(_, it)| *it)).max();
+        let is_renewed = renewed_ms.is_some_and(|it| now_ms < it + IN_TIME_MS);
         let mut requests = self.pieces.iter().flat_map(|it| &it.requests);
         let is_any_missing =
             requests.any(|it| !it.is_answered) || self.passes.iter().any(Pass::is_unanswered);
