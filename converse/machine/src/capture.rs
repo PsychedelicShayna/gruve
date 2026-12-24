@@ -330,7 +330,7 @@ impl Spoken {
             has_more_words(&pass.words, before)
                 && words.len() < pass.words.len() + list_final_words(after).len()
         };
-        let is_shorter = words.len() < list_final_words(&self.segments).len()
+        let is_shorter = has_fewer_words(&words, &list_final_words(&self.segments))
             || self.passes.iter().any(leaves_out);
         (!is_echoed && !is_doubtful && !is_shorter).then_some(text)
     }
@@ -440,12 +440,17 @@ fn list_final_words(segments: &[Segment]) -> Vec<String> {
     known.flat_map(|it| list_words(&it.text)).collect()
 }
 
-/// Whether this answer about these pieces has more words than they have by themselves. "Cannot"
-/// has no more than "can not", and GRUVE's name alone is as good as nothing.
+/// "Cannot" has no fewer words than "can not".
+fn has_fewer_words(words: &[String], others: &[String]) -> bool {
+    words.len() < others.len() && words.concat() != others.concat()
+}
+
+/// Whether this answer about these pieces has more words than they have by themselves. GRUVE's name
+/// alone is as good as nothing.
 fn has_more_words(words: &[String], segments: &[Segment]) -> bool {
     let known = list_final_words(segments);
     let is_all_echo = segments.iter().all(Segment::is_echo);
-    let is_longer = words.len() > known.len() && words.concat() != known.concat();
+    let is_longer = has_fewer_words(&known, words);
     let has_first_content = has_content(&words.join(" ")) && !has_content(&known.join(" "));
     !is_all_echo && (is_longer || has_first_content)
 }
@@ -614,9 +619,10 @@ impl Machine {
             return;
         }
 
-        let is_empty = witness != Witness::Echo && list_words(text).is_empty();
-        if is_last && segment.heard == Heard::Words && is_empty {
-            // A second try that hears nothing does not take back what the first one heard.
+        let words = list_words(text);
+        let is_shorter = has_fewer_words(&words, &list_words(&segment.text));
+        if is_last && segment.heard == Heard::Words && witness != Witness::Echo && is_shorter {
+            // A second try that hears less does not take back what the first one heard.
             segment.rev = Some(rev);
             return;
         }
@@ -633,7 +639,7 @@ impl Machine {
         }
 
         segment.witness = Some(witness);
-        let has_words = !segment.is_echo() && !list_words(text).is_empty();
+        let has_words = !segment.is_echo() && !words.is_empty();
         segment.heard = match has_words {
             true => Heard::Words,
             false => Heard::Nothing,
