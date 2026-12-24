@@ -251,6 +251,9 @@ class MainActivity : Activity() {
         }
         findViewById<LinearLayout>(R.id.pad_container).addView(keyboardPanel,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        keyboardPanel.refreshPanel()
+        findViewById<Button>(R.id.open_panel).setOnClickListener { keyboardPanel.togglePanel() }
+        findViewById<Button>(R.id.phone_keyboard).setOnClickListener { keyboardPanel.toggleKeyboard() }
         screens = mapOf(
             Screen.PAIR to findViewById(R.id.screen_pair),
             Screen.INPUT to findViewById(R.id.screen_input), Screen.AUDIO to findViewById(R.id.screen_audio),
@@ -408,6 +411,9 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        findViewById<View>(R.id.legacy_warning).visibility = if (runCatching {
+            packageManager.getApplicationInfo("dev.shayna.voiceportal", 0).enabled
+        }.getOrDefault(false)) View.VISIBLE else View.GONE
         pairingOpen = false
         visible = true
         getSystemService(ClipboardManager::class.java).addPrimaryClipChangedListener(clipboardListener)
@@ -493,25 +499,18 @@ class MainActivity : Activity() {
     }
 
     private fun showMenu() {
-        PopupMenu(this, menuButton).apply {
-            menu.add(0, 1, 0, R.string.menu_audio)
-            menu.add(0, 2, 1, R.string.menu_clipboard)
-            menu.add(0, 3, 2, R.string.menu_setup)
-            menu.add(0, 4, 3, R.string.menu_edit_keys)
-            menu.add(0, 5, 4, "Keyboard")
-            menu.add(0, 6, 5, "Keyboard shortcuts…")
-            setOnMenuItemClickListener {
-                when (it.itemId) {
-                    1 -> showScreen(Screen.AUDIO)
-                    2 -> showScreen(Screen.CLIPBOARD)
-                    3 -> showScreen(Screen.SETUP)
-                    4 -> setEditing(true)
-                    5 -> keyboardPanel.toggleKeyboard()
-                    6 -> keyboardPanel.showPanelEditor()
+        val sheet = AlertDialog.Builder(this)
+            .setTitle("GRUVE")
+            .setItems(arrayOf("Audio", "Clipboard", "Computers", "Edit keys", "Panel layout")) { _, item ->
+                when (item) {
+                    0 -> showScreen(Screen.AUDIO)
+                    1 -> showScreen(Screen.CLIPBOARD)
+                    2 -> showScreen(Screen.SETUP)
+                    3 -> setEditing(true)
+                    4 -> keyboardPanel.showPanelEditor()
                 }
-                true
-            }
-        }.show()
+            }.setNegativeButton("Close", null).show()
+        sheet.window?.setGravity(android.view.Gravity.BOTTOM)
     }
 
     /** Landscape INPUT is a full-screen trackpad; every other screen keeps the system bars. */
