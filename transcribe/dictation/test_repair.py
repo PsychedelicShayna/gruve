@@ -148,3 +148,38 @@ class SpokenCorrections(unittest.TestCase):
                     self.assertEqual(record(pieces, order, enabled=True)[0], " ".join(pieces))
         self.assertEqual(record(["Meet Tuesday, no, Wednesday morning at ten."], enabled=True)[0],
                          "Meet Wednesday morning at ten.")
+
+    def test_exclusions_are_not_replacements(self):
+        for pieces in [
+            ["We have class Monday,", "no Tuesday,", "and no Wednesday."],
+            ["No Monday,", "no Tuesday,", "no Wednesday."],
+            ["We have shifts Tuesday,", "no Wednesday, and two on Friday."],
+            ["No Monday, no Tuesday."],
+            ["We work Tuesday, no, Wednesday", "the office is closed."],
+            ["Let's do Tuesday, no, Wednesday at three", "works better."],
+            ["We work Tuesday.", "No, Wednesday and Thursday are off."],
+        ]:
+            for segments in (pieces, [" ".join(pieces)]):
+                for order in permutations(range(len(segments))):
+                    with self.subTest(segments=segments, order=order):
+                        self.assertEqual(record(segments, order, enabled=True)[0], " ".join(pieces))
+
+    def test_follow_up_cue_needs_a_matching_replacement(self):
+        for cue in ("no,", "no, make that", "I mean", "make that"):
+            for pieces in [["Book for Tuesday, no, Wednesday", cue, "Thursday."],
+                           [f"Book for Tuesday, no, Wednesday {cue} Thursday."]]:
+                # Without any pause, "I mean" or "make that" could start a clause.
+                if len(pieces) == 1 and not cue.startswith("no"):
+                    continue
+                for order in permutations(range(len(pieces))):
+                    with self.subTest(pieces=pieces, order=order):
+                        self.assertEqual(record(pieces, order, enabled=True)[0], "Book for Thursday.")
+        for tail in ["no, April.", "I mean Wednesday.", "no, Thursday is my day off.", "no,"]:
+            pieces = ["Book for Tuesday, no, Wednesday", tail]
+            self.assertEqual(record(pieces, enabled=True)[0], " ".join(pieces))
+
+    def test_both_cues_see_late_context_at_the_window_edge(self):
+        pieces = ["Meet Tuesday,", "no,", "I", "mean", "Wednesday", "no,", "make",
+                  "that", "Thursday", "at", "three", "works", "better."]
+        for order in [range(len(pieces)), reversed(range(len(pieces)))]:
+            self.assertEqual(record(pieces, order, enabled=True)[0], " ".join(pieces))
