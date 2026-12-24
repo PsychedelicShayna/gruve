@@ -1,5 +1,7 @@
 //! From the text of an assistant to the sentences that a voice speaks one by one.
 
+use std::ops::Range;
+
 /// Longer ones are cut, because the first sound of a sentence would be late.
 const LONGEST: usize = 300;
 /// A cut leaves at least so many characters before it, if it can.
@@ -50,7 +52,7 @@ fn clean_line(line: &str) -> String {
         .find_map(|sign| content.strip_prefix(sign))
         .unwrap_or(content);
 
-    let signs = leave_out_emphasis(&mark_code(&keep_link_texts(content)));
+    let signs = leave_out_emphasis(&keep_link_texts(&mark_code(content)));
     let is_space = |it: &Sign| it.sign.is_whitespace() || it.sign.is_control();
     let words: Vec<_> = signs.split(is_space).filter(|it| !it.is_empty()).collect();
     let is_number_at = |place: Option<usize>| {
@@ -84,49 +86,135 @@ fn clean_line(line: &str) -> String {
 #[derive(Clone, Copy)]
 struct Sign {
     sign: char,
-    /// It stands between backticks, so it means itself.
+    /// It stands between backticks or behind a backslash, so it means itself.
     is_code: bool,
 }
 
-/// Leaves out the backticks.
+impl Sign {
+    fn is(&self, sign: char) -> bool {
+        self.sign == sign && !self.is_code
+    }
+}
+
+/// Leaves out the backticks, and the backslashes that take the meaning from the next sign.
 fn mark_code(line: &str) -> Vec<Sign> {
     let mut signs = Vec::new();
-    let mut parts = line.split('`').peekable();
-    let mut is_code = false;
-    while let Some(part) = parts.next() {
-        // The last part has no backtick behind it.
-        let is_closed = parts.peek().is_some();
-        let is_code_here = is_code && is_closed;
-        signs.extend(part.chars().map(|sign| Sign {
+    let mut rest = line;
+    while let Some(first) = rest.chars().next() {
+        let behind = &rest[first.len_utf8()..];
+        if first == '`' {
+            let after = rest.trim_start_matches('`');
+            let ticks = &rest[..rest.len() - after.len()];
+            // Without the same number of them behind it, it is no code.
+            let (code, after) = split_at_ticks(after, ticks).unwrap_or(("", after));
+            let is_code = true;
+            signs.extend(code.chars().map(|sign| Sign { sign, is_code }));
+            rest = after;
+            continue;
+        }
+        let escaped = behind.chars().next().filter(char::is_ascii_punctuation);
+        let escaped = escaped.filter(|_| first == '\\');
+        let sign = escaped.unwrap_or(first);
+        signs.push(Sign {
             sign,
-            is_code: is_code_here,
-        }));
-        is_code = !is_code;
+            is_code: escaped.is_some(),
+        });
+        rest = &behind[escaped.map_or(0, char::len_utf8)..];
     }
     signs
 }
 
+/// What stands before exactly these backticks, and behind them.
+fn split_at_ticks<'a>(text: &'a str, ticks: &str) -> Option<(&'a str, &'a str)> {
+    let mut begin = 0;
+    loop {
+        let place = begin + text[begin..].find('`')?;
+        let after = text[place..].trim_start_matches('`');
+        begin = text.len() - after.len();
+        if begin - place == ticks.len() {
+            return Some((&text[..place], after));
+        }
+    }
+}
+
+/// Stars next to each other.
+struct Stars {
+    places: Range<usize>,
+    /// So many spaces stand before them.
+    word: usize,
+    is_behind_word: bool,
+    is_before_word: bool,
+    /// They stand between two things like the sign of a calculation, as in "2*3" or "a*(b + c)".
+    is_between: bool,
+    is_between_numbers: bool,
+}
+
+fn list_stars(signs: &[Sign]) -> Vec<Stars> {
+    let mut all = Vec::new();
+    let mut word = 0;
+    let mut at = 0;
+    while at < signs.len() {
+        word += usize::from(signs[at].sign.is_whitespace());
+        let count = signs[at..].iter().take_while(|it| it.is('*')).count();
+        if count == 0 {
+            at += 1;
+            continue;
+        }
+        // At either end of the line there might as well be a space.
+        let before = at.checked_sub(1).map_or(' ', |it| signs[it].sign);
+        let after = signs.get(at + count).map_or(' ', |it| it.sign);
+        let ends_something = before.is_alphanumeric() || matches!(before, ')' | ']');
+        let begins_something = after.is_alphanumeric() || matches!(after, '(' | '[');
+        all.push(Stars {
+            places: at..at + count,
+            word,
+            is_behind_word: !before.is_whitespace(),
+            is_before_word: !after.is_whitespace(),
+            is_between: ends_something && begins_something,
+            is_between_numbers: before.is_ascii_digit() && after.is_ascii_digit(),
+        });
+        at += count;
+    }
+    all
+}
+
 /// Leaves out the stars around words. All others stay, as in "2*3".
 fn leave_out_emphasis(signs: &[Sign]) -> Vec<Sign> {
-    let is_star = |it: &Sign| it.sign == '*' && !it.is_code;
+    let all = list_stars(signs);
     let mut is_left_out = vec![false; signs.len()];
-    // Where stars begin that can still be closed.
-    let mut open: Vec<usize> = Vec::new();
+    // Those that can still be closed.
+    let mut open: Vec<Range<usize>> = Vec::new();
 
-    for at in (0..signs.len()).filter(|at| is_star(&signs[*at])) {
-        let mut before = signs[..at].iter().rev().skip_while(|it| is_star(it));
-        let mut after = signs[at..].iter().skip_while(|it| is_star(it));
-        let is_behind_word = before.next().is_some_and(|it| !it.sign.is_whitespace());
-        let is_before_word = after.next().is_some_and(|it| !it.sign.is_whitespace());
-        let is_inside_word = is_behind_word && is_before_word && {
-            let before = signs[..at].iter().rev().find(|it| !is_star(it));
-            before.is_some_and(|it| it.sign.is_alphanumeric())
+    for (index, stars) in all.iter().enumerate() {
+        let mut places = stars.places.clone();
+        let closes = if stars.is_between {
+            // As in "**un**believable". It is a calculation if others close them behind it, or if
+            // they are not as many.
+            let mut later = all[index + 1..]
+                .iter()
+                .take_while(|it| it.word == stars.word);
+            !stars.is_between_numbers
+                && !later.any(|it| it.is_behind_word && !it.is_between)
+                && open.last().is_some_and(|it| it.len() == places.len())
+        } else {
+            stars.is_behind_word
         };
-        if let Some(begin) = open.pop_if(|_| is_behind_word) {
-            is_left_out[begin] = true;
-            is_left_out[at] = true;
-        } else if is_before_word && !is_inside_word {
-            open.push(at);
+
+        while closes && !places.is_empty() {
+            let Some(mut opened) = open.pop() else {
+                break;
+            };
+            let count = opened.len().min(places.len());
+            is_left_out[opened.end - count..opened.end].fill(true);
+            is_left_out[places.start..places.start + count].fill(true);
+            opened.end -= count;
+            places.start += count;
+            if !opened.is_empty() {
+                open.push(opened);
+            }
+        }
+        if stars.is_before_word && !stars.is_between && !places.is_empty() {
+            open.push(places);
         }
     }
 
@@ -137,29 +225,30 @@ fn leave_out_emphasis(signs: &[Sign]) -> Vec<Sign> {
 }
 
 /// Of `[text](address)`, only the text is read. The address can have brackets in pairs.
-fn keep_link_texts(line: &str) -> String {
-    let mut kept = String::new();
-    let mut rest = line;
-    while let Some(middle) = rest.find("](") {
-        let (before, after) = rest.split_at(middle);
-        let (Some(begin), Some(end)) = (before.rfind('['), find_closing(&after[1..])) else {
-            break;
-        };
-        kept.push_str(&before[..begin]);
-        kept.push_str(&before[begin + 1..]);
-        rest = &after[1 + end + 1..];
+fn keep_link_texts(signs: &[Sign]) -> Vec<Sign> {
+    let mut kept: Vec<Sign> = Vec::new();
+    let mut at = 0;
+    while at < signs.len() {
+        let is_middle = signs[at].is(']') && signs.get(at + 1).is_some_and(|it| it.is('('));
+        let begin = kept.iter().rposition(|it| it.is('['));
+        let end = find_closing(&signs[at + 1..]);
+        if let (true, Some(begin), Some(end)) = (is_middle, begin, end) {
+            kept.remove(begin);
+            at += 1 + end + 1;
+        } else {
+            kept.push(signs[at]);
+            at += 1;
+        }
     }
-    kept.push_str(rest);
     kept
 }
 
 /// The bracket that closes the first one.
-fn find_closing(text: &str) -> Option<usize> {
+fn find_closing(signs: &[Sign]) -> Option<usize> {
     let mut depth = 0;
-    let mut places = text.char_indices().filter(|(_, it)| "()".contains(*it));
-    places.find_map(|(place, sign)| {
-        depth += if sign == '(' { 1 } else { -1 };
-        (depth == 0).then_some(place)
+    signs.iter().position(|it| {
+        depth += i32::from(it.is('(')) - i32::from(it.is(')'));
+        depth == 0
     })
 }
 
@@ -280,6 +369,20 @@ mod tests {
             ("Pass *args and `**kwargs`", "Pass *args and **kwargs"),
             ("It costs $5 — or `x - y`", "It costs $5, or x - y"),
             ("One ` alone", "One alone"),
+            ("Use ``a ` b`` or `c`", "Use a ` b or c"),
+            ("Compute **12*15** first.", "Compute 12*15 first."),
+            ("So *a*b* and **a*(b + c)*d**!", "So a*b and a*(b + c)*d!"),
+            (
+                "It is *un*believable, **so**me say",
+                "It is unbelievable, some say",
+            ),
+            ("Is 2**3 or *2*3* 5 \\* 3?", "Is 2**3 or 2*3 5 * 3?"),
+            ("In C:\\temp *and* here", "In C:\\temp and here"),
+            ("Call `callbacks[0](value)`.", "Call callbacks[0](value)."),
+            (
+                "[The `a[0](b)` call](x.md), and [so](y)",
+                "The a[0](b) call, and so",
+            ),
             (
                 "See [guide](https://example.org/a_(b)/extra?x=1) now",
                 "See guide now",
