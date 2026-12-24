@@ -4,7 +4,8 @@
 //! only two tools. GRUVE decides every call. And it lives in a network of its own, whose only door
 //! is a gate that lets nothing back to this PC or into the network at home.
 
-use std::path::PathBuf;
+use std::env;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -28,13 +29,15 @@ const TO_START: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// NeoPi asks before every call, although it is told to ask for nothing. Files are closed a second
-/// time.
+/// time. NeoPi turns pages into text itself, and not with other programs or services.
 const SETTINGS: &str = "\
 tools:
   approval:
     read: prompt
     web_search: prompt
   restrictedFolders: ['/']
+providers:
+  fetch: native
 ";
 
 /// How scouts are started.
@@ -103,8 +106,16 @@ impl Running {
     }
 }
 
+/// Where a program without a folder in its name is.
+fn find_program(program: &Path) -> PathBuf {
+    let folders = env::var_os("PATH").unwrap_or_default();
+    let mut places = env::split_paths(&folders).map(|it| it.join(program));
+    let found = places.find(|it| it.is_file());
+    found.unwrap_or_else(|| program.to_owned())
+}
+
 fn command(setup: &Setup, folder: &TempDir) -> Command {
-    let mut command = Command::new(&setup.program);
+    let mut command = Command::new(find_program(&setup.program));
     command.arg(format!("--tools={}", TOOLS.join(",")));
     command.args(["--approval-mode", "yolo", "--no-session"]);
     if let Some(model) = &setup.model {
@@ -114,8 +125,11 @@ fn command(setup: &Setup, folder: &TempDir) -> Command {
     command.args(["--system-prompt", INSTRUCTIONS]);
     command.current_dir(folder.path());
 
-    // With one of these, NeoPi would sign in as the person to read pages of GitHub.
-    command.env_remove("GITHUB_TOKEN").env_remove("GH_TOKEN");
+    // It finds no other program, so a page cannot make it start or install one.
+    command.env("PATH", folder.path());
+    // NeoPi fills what is empty from the person's files. With a real token it would sign in as the
+    // person to read pages of GitHub.
+    command.env("GITHUB_TOKEN", "none").env("GH_TOKEN", "none");
     command
 }
 

@@ -7,6 +7,10 @@ pub const TOOLS: [&str; 2] = ["read", "web_search"];
 
 const ONLY_PAGES: &str = "You can only read one address per call, and it has to begin with http:// \
      or https://. Files are closed to you.";
+const NO_VIDEOS: &str = "Videos are closed to you, because reading one needs other programs. A \
+     search can still tell you about it.";
+/// NeoPi downloads and starts a program for their pages.
+const VIDEOS: [&str; 3] = ["youtube.com", "youtu.be", "youtube-nocookie.com"];
 const ONLY_PLAIN: &str = "This address has a sign in it that is not allowed. Write a comma as %2C, \
      a semicolon as %3B, a space as %20 and other signs in percent form as well, and read only one \
      address per call.";
@@ -28,9 +32,17 @@ fn read_address(path: &str) -> Result<&str, &'static str> {
     let end = address.find(['/', '?', '#']).unwrap_or(address.len());
     let host = &address[..end];
     // Before an "@" stands a name to sign in with. It can also hide where an address leads.
-    match host.starts_with(|it: char| it.is_ascii_alphanumeric()) && !host.contains('@') {
-        true => Ok(host),
-        false => Err(ONLY_PAGES),
+    if !host.starts_with(|it: char| it.is_ascii_alphanumeric()) || host.contains('@') {
+        return Err(ONLY_PAGES);
+    }
+
+    let name = host.split(':').next().unwrap_or_default();
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let mut parents = name.match_indices('.').map(|(dot, _)| &name[dot + 1..]);
+    let is_video = |it: &str| VIDEOS.contains(&it);
+    match is_video(&name) || parents.any(is_video) {
+        true => Err(NO_VIDEOS),
+        false => Ok(host),
     }
 }
 
@@ -144,5 +156,23 @@ mod tests {
         let decided = decide("web_search", &json!({"query": "é".repeat(81)}));
         let shown = format!("Searching for {}…", "é".repeat(80));
         assert_eq!(decided, Ok(shown));
+    }
+
+    #[test]
+    fn videos_are_closed() {
+        for host in [
+            "youtube.com",
+            "www.YouTube.com:443",
+            "m.youtube.com.",
+            "youtu.be",
+        ] {
+            let decided = decide(
+                "read",
+                &json!({"path": format!("https://{host}/watch?v=1")}),
+            );
+            assert_eq!(decided, Err(NO_VIDEOS), "{host}");
+        }
+        let other = json!({"path": "https://notyoutube.com/"});
+        assert!(decide("read", &other).is_ok());
     }
 }
