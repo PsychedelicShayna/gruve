@@ -424,7 +424,12 @@ impl Conversation {
 
     fn check_effect(&mut self, cause: u64, effect: &Effect) {
         match effect {
-            Effect::StartAgent => self.asked.expect(0, [Event::AgentUp]),
+            Effect::StartAgent => {
+                // The new program can number its calls like the one before.
+                self.calls = 0;
+                self.last_call = None;
+                self.asked.expect(0, [Event::AgentUp]);
+            }
             Effect::NewSession => {
                 self.asked.session_cause = cause;
                 self.asked
@@ -672,6 +677,9 @@ impl Conversation {
         }
 
         let effects = self.player.play_event(self.now_ms, cause, event.clone());
+        if is_report(&event) && effects.iter().any(is_taken) {
+            self.truth.note_report();
+        }
         self.check_effects(&effects);
         if is_fresh_wish(&event) {
             self.truth.leave_workers_behind();
@@ -800,6 +808,22 @@ fn finish_job(worker: WorkerId, job: u64, outcome: Outcome) -> Event {
 /// The call came after its turn had ended.
 fn is_turned_away(effect: &Effect) -> bool {
     matches!(effect, Effect::AnswerTool { text, .. } if text.starts_with("This turn was stopped"))
+}
+
+/// A report that says how something stands.
+fn is_report(event: &Event) -> bool {
+    let Event::ToolCall {
+        tool: Tool::Report(report),
+        ..
+    } = event
+    else {
+        return false;
+    };
+    !matches!(report.state, State::Received | State::Progress)
+}
+
+fn is_taken(effect: &Effect) -> bool {
+    matches!(effect, Effect::AnswerTool { error: false, .. })
 }
 
 fn is_fresh_wish(event: &Event) -> bool {

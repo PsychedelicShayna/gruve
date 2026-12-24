@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gruve_events::{
-    AskId, Effect, Event, News, Problem, PromptId, Prompting, Rest, State, Tool, UttId, WorkerId,
+    AskId, Effect, Event, News, Problem, PromptId, Prompting, Rest, UttId, WorkerId,
 };
 
 /// Exact steps need an order that is not older than this.
@@ -23,7 +23,10 @@ struct Sent {
     /// The attempts to send an order that somebody who reads it can have in mind.
     about: Vec<PromptId>,
     /// It is also about something that the assistant did for no order.
-    is_unclear: bool,
+    is_for_nobody: bool,
+    /// Prompts of which nobody could tell whether the assistant had them, when it did something
+    /// that this is about.
+    doubts: BTreeSet<PromptId>,
     /// It says that somebody ended without a report, but not who.
     is_reminder: bool,
     /// A turn has begun with it.
@@ -70,8 +73,8 @@ struct Job {
     /// Everything that the assistant had in mind when it gave the job. The result reminds the
     /// assistant of all of it.
     given_with: Vec<PromptId>,
-    /// There was also something that the assistant did for no order.
-    is_unclear: bool,
+    is_for_nobody: bool,
+    doubts: BTreeSet<PromptId>,
 }
 
 #[derive(Debug, Default)]
@@ -82,10 +85,11 @@ struct KnownWorker {
 }
 
 /// What a result was about. It covers the jobs that were given until then.
-#[derive(Debug)]
+#[derive(Clone, Debug, Default)]
 struct Found {
     may_be_for: Vec<PromptId>,
-    is_unclear: bool,
+    is_for_nobody: bool,
+    doubts: BTreeSet<PromptId>,
 }
 
 #[derive(Debug)]
@@ -94,8 +98,7 @@ struct Asked {
     /// Whom the step is really for.
     owner: Option<PromptId>,
     /// Whom somebody who only knows the worker can take it to be for.
-    may_be_for: Vec<PromptId>,
-    is_unclear: bool,
+    found: Found,
 }
 
 #[derive(Default)]
@@ -111,6 +114,8 @@ pub struct Truth {
     /// Their turn followed one that began before its confirmation, and whose result had not come.
     /// So their own turn can be taken for that one.
     shifted: BTreeSet<PromptId>,
+    /// Those of them that are over, and whose own result has not come.
+    silent: BTreeSet<PromptId>,
     worked: BTreeSet<PromptId>,
     /// Read in the middle of a turn, and the next turn began before their result came. The machine
     /// relies on the opposite order, so it takes that turn for theirs.
@@ -118,6 +123,10 @@ pub struct Truth {
     sent: BTreeMap<PromptId, Sent>,
     accepted: Vec<PromptId>,
     is_turn_running: bool,
+    /// A turn was announced that nobody had asked for. It can be taken for that of the next one.
+    is_adrift: bool,
+    /// Stopped while the running turn had them in mind.
+    stopped_in_turn: Vec<PromptId>,
     /// What has ended since the assistant last reported how something stands.
     just_ended: Vec<PromptId>,
     jobs: Vec<Job>,
@@ -125,8 +134,6 @@ pub struct Truth {
     /// By what the report says.
     found: BTreeMap<String, Found>,
     asks: BTreeMap<AskId, Asked>,
-    /// Reports that have come. A repeated one says nothing new.
-    reports: BTreeSet<String>,
     /// Whom the tool call of this moment is for.
     intent: Option<PromptId>,
 }
@@ -202,19 +209,52 @@ impl Truth {
         }
     }
 
+    /// A doubt only lasts until the answer to that prompt is there.
     fn is_anything_unclear(&self) -> bool {
-        let mut sent = self.sent.values();
-        sent.any(|sent| sent.is_in_mind() && sent.is_unclear)
+        let mut sent = self.sent.values().filter(|sent| sent.is_in_mind());
+        sent.any(|sent| {
+            sent.is_for_nobody || sent.doubts.iter().any(|prompt| self.is_doubt_left(prompt))
+        })
     }
 
-    /// Nobody can know whether something arrived before it is confirmed or refused.
+    /// Nobody can know whether something arrived before it is confirmed or refused, and whether it
+    /// is over before its result comes if another turn can be taken for its own.
+    fn is_in_doubt(&self, prompt: &PromptId) -> bool {
+        let sent = &self.sent[prompt];
+        let is_unknown = !sent.is_accepted && !sent.is_refused && !sent.is_settled;
+        let is_open = is_unknown || sent.is_lost || self.silent.contains(prompt);
+        let mut about = sent.about.iter();
+        is_open && about.any(|prompt| !self.taken_back.contains(prompt))
+    }
+
+    /// Stopping the assistant answers no question about the time before.
+    fn is_doubt_left(&self, prompt: &PromptId) -> bool {
+        let sent = &self.sent[prompt];
+        let is_placed = !self.unplaced.contains(prompt) && !self.shifted.contains(prompt);
+        let is_clear = sent.is_refused || sent.is_reported || (sent.is_accepted && is_placed);
+        let mut about = sent.about.iter();
+        !is_clear && about.any(|prompt| !self.taken_back.contains(prompt))
+    }
+
     fn may_anything_have_arrived(&self) -> bool {
-        self.sent.values().any(|sent| {
-            let is_unknown = !sent.is_accepted && !sent.is_refused && !sent.is_settled;
-            let is_open = is_unknown || sent.is_lost;
-            let mut about = sent.about.iter();
-            is_open && about.any(|prompt| !self.taken_back.contains(prompt))
-        })
+        self.sent.keys().any(|prompt| self.is_in_doubt(prompt))
+    }
+
+    /// What somebody can take a step of this moment to be about.
+    fn find_what_is_in_mind(&self) -> Found {
+        let in_mind = self.sent.values().filter(|sent| sent.is_in_mind());
+        let unknown = self.sent.keys().filter(|prompt| self.is_in_doubt(prompt));
+        let inherited = in_mind.clone().flat_map(|sent| &sent.doubts);
+        let mut may_be_for = self.list_intents();
+        // Then whatever the turn still does is for what was stopped.
+        if may_be_for.is_empty() {
+            may_be_for.clone_from(&self.stopped_in_turn);
+        }
+        Found {
+            may_be_for,
+            is_for_nobody: in_mind.clone().any(|sent| sent.is_for_nobody),
+            doubts: unknown.chain(inherited).copied().collect(),
+        }
     }
 
     /// Whom a step of the worker can be for.
@@ -245,7 +285,8 @@ impl Truth {
                 .clone()
                 .flat_map(|job| job.given_with.clone())
                 .collect(),
-            is_unclear: jobs.clone().any(|job| job.is_unclear),
+            is_for_nobody: jobs.clone().any(|job| job.is_for_nobody),
+            doubts: jobs.flat_map(|job| job.doubts.clone()).collect(),
         }
     }
 
@@ -253,21 +294,14 @@ impl Truth {
         if self.asks.contains_key(&ask) {
             return;
         }
-        let Found {
-            may_be_for,
-            is_unclear,
-        } = match worker {
+        let found = match worker {
             Some(worker) => self.find_jobs(worker, u64::MAX),
-            None => Found {
-                may_be_for: self.list_intents(),
-                is_unclear: self.is_anything_unclear() || self.may_anything_have_arrived(),
-            },
+            None => self.find_what_is_in_mind(),
         };
         let asked = Asked {
             worker,
             owner,
-            may_be_for,
-            is_unclear,
+            found,
         };
         self.asks.insert(ask, asked);
         // Who asks for a step has begun with the order.
@@ -304,7 +338,10 @@ impl Truth {
         let first = waiting
             .min_by_key(|(prompt, _)| place(prompt).unwrap_or(usize::MAX))
             .map(|(prompt, _)| *prompt);
-        if self.sent.values().any(|sent| sent.is_lost) {
+        let is_shifted = std::mem::take(&mut self.is_adrift)
+            || !self.silent.is_empty()
+            || self.sent.values().any(|sent| sent.is_lost);
+        if is_shifted {
             self.shifted.extend(first);
         }
         // Who reads a reminder thinks of everything that has ended until then.
@@ -325,11 +362,15 @@ impl Truth {
             return;
         }
         self.is_turn_running = false;
+        self.stopped_in_turn.clear();
         for (prompt, sent) in &mut self.sent {
             sent.is_remembered = false;
             if sent.is_taken_in && !sent.is_over {
                 sent.end(false);
                 sent.is_settled = has_failed;
+                if self.shifted.contains(prompt) {
+                    self.silent.insert(*prompt);
+                }
                 // What failed asks for nothing until it is sent again.
                 if !has_failed && !sent.is_told {
                     self.just_ended.push(*prompt);
@@ -345,6 +386,9 @@ impl Truth {
     /// The assistant is stopped, or its program died. Nothing that was sent goes on.
     fn end_everything(&mut self) {
         self.is_turn_running = false;
+        self.silent.clear();
+        self.is_adrift = false;
+        self.stopped_in_turn.clear();
         for sent in self.sent.values_mut() {
             sent.end(false);
             sent.is_lost = false;
@@ -384,7 +428,14 @@ impl Truth {
             } => {
                 if *aborted {
                     self.aborted.insert(*prompt);
+                    // Whoever stopped it needs no reminder.
+                    self.just_ended.retain(|ended| ended != prompt);
+                    let sent = self.sent.get(prompt).filter(|_| self.is_turn_running);
+                    if sent.is_some_and(Sent::is_in_mind) && self.orders.contains_key(prompt) {
+                        self.stopped_in_turn.push(*prompt);
+                    }
                 }
+                self.silent.remove(prompt);
                 let is_newest = self.is_newest_attempt(*prompt);
                 let is_running = self.is_turn_running;
                 let Some(sent) = self.sent.get_mut(prompt).filter(|sent| !sent.is_reported) else {
@@ -395,7 +446,6 @@ impl Truth {
                 let is_stopped = *aborted && is_newest && !sent.is_settled;
                 if !sent.is_over {
                     sent.end(is_running && !aborted);
-                    // Whoever stopped it needs no reminder.
                     if !sent.is_told && !aborted {
                         self.just_ended.push(*prompt);
                     }
@@ -407,22 +457,9 @@ impl Truth {
             Event::TurnStarted => {
                 self.note_overtaken();
                 self.begin_turn();
+                self.is_adrift |= !self.is_turn_running;
             }
-            Event::ToolCall { call, tool } => {
-                self.begin_turn();
-                // GRUVE turns a report away without a turn, and "complete" while a worker is busy.
-                if self.is_turn_running
-                    && let Tool::Report(report) = tool
-                    && (report.state != State::Complete || self.check_complete().is_ok())
-                    && !matches!(report.state, State::Received | State::Progress)
-                    && self.reports.insert(call.0.clone())
-                {
-                    self.just_ended.clear();
-                    for sent in self.sent.values_mut().filter(|sent| sent.is_in_mind()) {
-                        sent.is_told = true;
-                    }
-                }
-            }
+            Event::ToolCall { .. } => self.begin_turn(),
             Event::TurnEnded { error, .. } => self.end_turn(error.is_some()),
             Event::AgentDown { .. } => self.end_everything(),
             Event::WorkerDone { worker, report, .. } => {
@@ -438,23 +475,26 @@ impl Truth {
         }
     }
 
-    fn find_owners(&self, news: &News) -> Vec<PromptId> {
+    /// What the news is about.
+    fn find_owners(&self, news: &News) -> Found {
         let ask = match news {
             News::Worker {
                 report,
                 from_before: false,
                 ..
-            } => {
-                let found = self.found.get(report);
-                return found.map_or(Vec::new(), |found| found.may_be_for.clone());
-            }
+            } => return self.found.get(report).cloned().unwrap_or_default(),
             News::Asked { ask, .. } => Some(*ask),
             News::Refused { what, .. } => read_ask(what),
-            News::Unreported => return self.list_unreported(),
+            News::Unreported => {
+                return Found {
+                    may_be_for: self.list_unreported(),
+                    ..Found::default()
+                };
+            }
             _ => None,
         };
         let asked = ask.and_then(|ask| self.asks.get(&ask));
-        asked.map_or(Vec::new(), |asked| asked.may_be_for.clone())
+        asked.map(|asked| asked.found.clone()).unwrap_or_default()
     }
 
     pub fn send(&mut self, now_ms: u64, prompt: PromptId, body: &Prompting, arrives: bool) {
@@ -470,25 +510,15 @@ impl Truth {
         let is_order = self.orders.contains_key(&prompt);
         let mut about: Vec<_> = is_order.then_some(prompt).into_iter().collect();
         let owners: Vec<_> = news.iter().map(|item| self.find_owners(item)).collect();
-        let is_of_unclear_worker = |item: &News| match item {
-            News::Worker { report, .. } => {
-                let found = self.found.get(report);
-                found.is_some_and(|found| found.is_unclear)
-            }
-            News::Asked { ask, .. } => self.asks.get(ask).is_some_and(|asked| asked.is_unclear),
-            News::Refused { what, .. } => {
-                let asked = read_ask(what).and_then(|ask| self.asks.get(&ask));
-                asked.is_some_and(|asked| asked.is_unclear)
-            }
-            _ => false,
-        };
-        let is_unclear = owners.iter().any(Vec::is_empty) || news.iter().any(is_of_unclear_worker);
-        about.extend(owners.into_iter().flatten());
+        let is_nobodys = |it: &Found| it.is_for_nobody || it.may_be_for.is_empty();
+        let is_for_nobody = owners.iter().any(is_nobodys);
+        let doubts = owners.iter().flat_map(|it| it.doubts.clone()).collect();
+        about.extend(owners.into_iter().flat_map(|it| it.may_be_for));
         let is_reminder = news.contains(&News::Unreported);
         if is_reminder {
             // One that was never read is told again, but not the order that it came with.
             let unread = self.sent.iter();
-            let unread = unread.filter(|(_, it)| it.is_reminder && !it.is_begun);
+            let unread = unread.filter(|(_, it)| it.is_reminder && !it.is_begun && !it.is_told);
             about.extend(unread.flat_map(|(own, it)| {
                 let others = it.about.iter().filter(move |about| *about != own);
                 others.copied()
@@ -499,7 +529,8 @@ impl Truth {
             Sent {
                 arrives,
                 about,
-                is_unclear,
+                is_for_nobody,
+                doubts,
                 is_reminder,
                 is_begun: false,
                 is_accepted: false,
@@ -520,6 +551,14 @@ impl Truth {
     fn take_back(&mut self, order: UttId) {
         let attempts = self.orders.iter().filter(|(_, utt)| **utt == order);
         self.taken_back.extend(attempts.map(|(prompt, _)| *prompt));
+    }
+
+    /// GRUVE took a report, so the person knows how it stands.
+    pub fn note_report(&mut self) {
+        self.just_ended.clear();
+        for sent in self.sent.values_mut() {
+            sent.is_told |= sent.is_in_mind() || sent.is_reminder;
+        }
     }
 
     pub fn note_work(&mut self) {
@@ -553,7 +592,7 @@ impl Truth {
 
         // The machine may send a reminder of an order that the assistant did report on, if that was
         // before its confirmation or its own turn. It does not say of which.
-        let mut intents = self.list_intents();
+        let mut intents = self.find_what_is_in_mind().may_be_for;
         let mut sent = self.sent.values();
         if sent.any(|sent| sent.is_in_mind() && sent.is_reminder) {
             let ended = self.sent.iter();
@@ -582,16 +621,19 @@ impl Truth {
             .intent
             .filter(is_live)
             .or_else(|| self.list_intents().into_iter().rfind(is_live));
-        let given_with = self.list_intents();
-        let is_unclear =
-            given_with.is_empty() || self.is_anything_unclear() || self.may_anything_have_arrived();
+        let Found {
+            may_be_for: given_with,
+            is_for_nobody,
+            doubts,
+        } = self.find_what_is_in_mind();
         self.workers.entry(worker).or_default().last_owner = owner;
         self.jobs.push(Job {
             worker,
             seq,
             owner,
+            is_for_nobody: is_for_nobody || given_with.is_empty(),
             given_with,
-            is_unclear,
+            doubts,
         });
         self.note_work();
     }
@@ -770,8 +812,12 @@ impl Truth {
     pub fn check_refused_work(&self, answer: &str) -> Result<(), Broken> {
         let own = |(prompt, sent): (&PromptId, &Sent)| {
             let is_running = sent.is_in_mind() && sent.is_accepted && !sent.is_over;
+            // Once something is stopped, an order whose turn is in doubt has to wait.
+            let is_placed = !sent.is_begun_early && !self.shifted.contains(prompt);
+            let is_clear = is_placed || (self.aborted.is_empty() && self.taken_back.is_empty());
             let order = self.orders.get(prompt);
             is_running
+                && is_clear
                 && order.is_some_and(|order| !self.has_come_twice(*order))
                 && !self.taken_back.contains(prompt)
         };
