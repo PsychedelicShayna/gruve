@@ -1,0 +1,40 @@
+# Exact steps
+
+Carries out steps such as "press left three times, wait a quarter of a second, take a picture" in the window that was in front when the order began. No model waits between them, so the timing is exact.
+
+**Nothing uses it yet.** The conversation service will.
+
+```rust
+let mut hands = Hands::new(open, |ended| println!("{}", ended.report));
+hands.note_window(order);              // an order begins
+hands.begin(worker, order, steps);     // "3 key presses, 1 picture done."
+hands.stop(worker);                    // or stop_all()
+```
+
+**Nothing is done if**
+
+- another window is in front than when the order began, or another program has that window now,
+- the display took longer than 0.2 s to say which window was in front when the order began, because it can be another one by then,
+- the whole series is too long, or has a key that the keyboard lacks,
+- one of the steps needs permission: `Return`, typing, clicks, or anything in a terminal. GRUVE cannot ask for that yet, so the whole series is declined, also its harmless steps,
+- somebody stopped it while it waited for another series.
+
+It ends in the middle if another window comes to the front, if you press a key or move the mouse, or if somebody stops it. The report then says how many presses were done.
+
+[`gruve-permit`](../permit) decides what is allowed, and [`gruve-desk`](../../deliver/desk) presses the keys. The window is judged right before the first press and after a wait at the beginning, not again before each press: a password field that appears in the same window during a series is not noticed.
+
+**What counts as the same window:** the same number, process, program and class. A program that closes its window and opens another one with the same number is not noticed. If you change windows while the display is busy, within 0.2 s after the order began, the new one can count as the one in front.
+
+Every job ends with `Ended`, also if the thread that does the work breaks. Only while the display does not answer at all, nothing ends.
+
+`Ended` names the pictures. Whoever gets it has to delete the files, because they can show anything that was on the screen.
+
+## Try it
+
+Never on the display you work on. On a private one with a window in front:
+
+```sh
+cargo run --example steps -- :97 /tmp/pictures 1000 '[{"do":"key","key":"Left","times":3}]'
+```
+
+The tests play the desktop: `cargo test`.
