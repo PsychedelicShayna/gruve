@@ -34,10 +34,13 @@ pub fn find_objection(steps: &[Step], aim: &Aim) -> Option<String> {
             false => Focus::Unknown,
         },
     };
+    // The space bar pauses a video, but it also presses the button that has the focus, such as "Send".
+    // Nobody can tell here which one it is.
+    let can_press_a_button = |step: &Step| matches!(step, Step::Key { key, .. } if key == "space");
     let object = |(place, step): (usize, &Step)| {
         let why = match classify(step, &window) {
-            Class::Free => return None,
-            Class::Named | Class::Confirm => {
+            Class::Free if !can_press_a_button(step) => return None,
+            Class::Free | Class::Named | Class::Confirm => {
                 "needs the person's permission in this window, and GRUVE cannot ask for that yet"
             }
             Class::Never => "is never allowed in this window",
@@ -78,9 +81,9 @@ fn name(number: usize, one: &str, several: &str) -> Option<String> {
 /// there is no typing and no click.
 pub fn describe_end<T>(steps: &[Step], end: &Result<T, DeskStop>) -> (Outcome, String) {
     let (keys, turns) = (count_keys(steps), count_turns(steps));
+    let pictures = count(steps, |step| usize::from(*step == Step::Picture));
     let stop = match end {
         Ok(_) => {
-            let pictures = count(steps, |step| usize::from(*step == Step::Picture));
             let parts = [
                 name(keys, "key press", "key presses"),
                 name(turns, "turn of the wheel", "turns of the wheel"),
@@ -100,6 +103,11 @@ pub fn describe_end<T>(steps: &[Step], end: &Result<T, DeskStop>) -> (Outcome, S
         Err(stop) => stop,
     };
 
+    // Some can have been taken before the end, and nobody gets them.
+    let about_pictures = match pictures {
+        0 => "",
+        _ => " No picture was kept.",
+    };
     let (why, done) = match stop {
         DeskStop::FocusChanged { done } => ("Another window took the keyboard", *done),
         DeskStop::PersonActed { done } => ("The person used the keyboard or the mouse", *done),
@@ -110,9 +118,13 @@ pub fn describe_end<T>(steps: &[Step], end: &Result<T, DeskStop>) -> (Outcome, S
         // Pictures are saved last, so this can come after every press.
         DeskStop::Failed(why) if keys + turns > 0 => {
             let doubt = "Some or all of the keys may have been pressed already.";
-            return (Outcome::Failed, format!("It failed: {why}. {doubt}"));
+            let report = format!("It failed: {why}. {doubt}{about_pictures}");
+            return (Outcome::Failed, report);
         }
-        DeskStop::Failed(why) => return (Outcome::Failed, format!("It failed: {why}.")),
+        DeskStop::Failed(why) => {
+            let report = format!("It failed: {why}.{about_pictures}");
+            return (Outcome::Failed, report);
+        }
     };
     let outcome = match stop {
         DeskStop::Stopped { .. } => Outcome::Stopped,
@@ -123,8 +135,11 @@ pub fn describe_end<T>(steps: &[Step], end: &Result<T, DeskStop>) -> (Outcome, S
         0 => "key presses",
         _ => "key presses and turns of the wheel",
     };
-    let total = keys + turns;
-    (outcome, format!("{why} after {done} of {total} {presses}."))
+    let report = match keys + turns {
+        0 => format!("{why} before it was over.{about_pictures}"),
+        total => format!("{why} after {done} of {total} {presses}.{about_pictures}"),
+    };
+    (outcome, report)
 }
 
 #[cfg(test)]
@@ -173,6 +188,8 @@ mod tests {
             "Step 2, the key \"Return\", needs the person's permission in this window, and GRUVE \
              cannot ask for that yet. Nothing was done."
         );
+        let answer = object(r#"[{"do":"key","key":"space"}]"#).unwrap();
+        assert!(answer.contains("needs the person's permission"), "{answer}");
         assert!(object(r#"[{"do":"text","text":"hello"}]"#).is_some());
         assert!(object(r#"[{"do":"click","x":1,"y":2}]"#).is_some());
     }
@@ -225,14 +242,22 @@ mod tests {
             end(DeskStop::FocusChanged { done: 1 }),
             (
                 Outcome::Partly,
-                "Another window took the keyboard after 1 of 3 key presses.".to_owned()
+                "Another window took the keyboard after 1 of 3 key presses. No picture was kept."
+                    .to_owned()
             )
         );
+        let only_pictures = read(r#"[{"do":"picture"},{"do":"wait","ms":9},{"do":"picture"}]"#);
+        let stopped = Err::<(), _>(DeskStop::Stopped { done: 0 });
+        let report = "It was stopped before it was over. No picture was kept.";
+        assert_eq!(describe_end(&only_pictures, &stopped).1, report);
+        let presses = read(r#"[{"do":"key","key":"Left","times":2}]"#);
+        let report = "It was stopped after 0 of 2 key presses.";
+        assert_eq!(describe_end(&presses, &stopped).1, report);
         assert_eq!(end(DeskStop::PersonActed { done: 0 }).0, Outcome::Failed);
         assert_eq!(end(DeskStop::Stopped { done: 2 }).0, Outcome::Stopped);
         let failed = end(DeskStop::Failed("the disk is full".to_owned()));
         let report = "It failed: the disk is full. Some or all of the keys may have been pressed \
-                      already.";
+                      already. No picture was kept.";
         assert_eq!(failed, (Outcome::Failed, report.to_owned()));
         assert_eq!(
             end(DeskStop::Refused("no such key".to_owned())),
