@@ -60,6 +60,14 @@ async fn a_text_that_cannot_be_trusted_is_refused() {
             "content_filter",
         ),
         answer(" \n", "stop"),
+        // It says no beside a text.
+        Reply::Json(json!({"choices": [{"finish_reason": "stop", "message": {
+            "role": "assistant", "content": RAW, "refusal": "I cannot help with that.",
+        }}]})),
+        Reply::Json(json!({
+            "error": {"message": "no"},
+            "choices": [{"finish_reason": "stop", "message": {"content": RAW}}],
+        })),
         Reply::Json(json!({"choices": []})),
         Reply::Json(json!({"error": {"message": "no"}})),
     ];

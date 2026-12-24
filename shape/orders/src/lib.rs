@@ -39,11 +39,16 @@ impl Service {
     }
 }
 
-/// The text of an answer that is complete.
+/// The text of an answer that is complete and that nobody refused.
 fn find_text(reply: &Value) -> Option<&str> {
     let choice = reply.get("choices")?.get(0)?;
-    let is_complete = choice.get("finish_reason")? == "stop";
-    let text = choice.get("message")?.get("content")?.as_str()?.trim();
+    let message = choice.get("message")?;
+    let is_empty = |it: Option<&Value>| it.is_none_or(|it| it.is_null() || it == "");
+    let is_complete = choice.get("finish_reason")? == "stop"
+        && is_empty(reply.get("error"))
+        && is_empty(choice.get("error"))
+        && is_empty(message.get("refusal"));
+    let text = message.get("content")?.as_str()?.trim();
     (is_complete && !text.is_empty()).then_some(text)
 }
 
