@@ -212,27 +212,34 @@ fn find_command(words: &[Word], beginnings: &[usize]) -> Option<Command> {
 /// once, as in "Stop! Computer, stop!", and a "no" can lead in to a stop.
 fn is_only(words: &[Word], beginnings: &[usize], endings: &[usize], wanted: Command) -> bool {
     let phrases = COMMANDS.iter().filter(|(_, command)| *command == wanted);
-    // Where the command can begin. A recogniser can repeat a word without end, so every place is
-    // looked at once.
+    // Where the command can begin, and where it was said. A recogniser can repeat a word without end,
+    // so every place is looked at once.
     let mut can_begin = vec![false; words.len() + 1];
+    let mut is_said = can_begin.clone();
     beginnings.iter().for_each(|at| can_begin[*at] = true);
 
     for at in 0..words.len() {
+        let rest = &words[at..];
+        if is_said[at] {
+            // "Stop, will you? Stop!"
+            let ends = END_PHRASES.iter().filter(|it| starts_with(rest, it));
+            ends.for_each(|it| is_said[at + it.len()] = true);
+            let again = find_beginnings(rest).into_iter();
+            again.for_each(|it| can_begin[at + it] = true);
+        }
         if !can_begin[at] {
             continue;
         }
-        let rest = &words[at..];
         let said = phrases.clone().filter(|(it, _)| starts_with(rest, it));
-        let mut ends: Vec<_> = said.map(|(phrase, _)| at + phrase.len()).collect();
-        if ends.iter().any(|end| endings.contains(end)) {
-            return true;
+        for end in said.map(|(phrase, _)| at + phrase.len()) {
+            if endings.contains(&end) {
+                return true;
+            }
+            is_said[end] = true;
         }
-        if wanted == Command::Stop && starts_with(rest, &["no"]) {
-            ends.push(at + 1);
-        }
-        for end in ends {
-            let again = find_beginnings(&words[end..]).into_iter();
-            again.for_each(|it| can_begin[end + it] = true);
+        let is_no = wanted == Command::Stop && starts_with(rest, &["no"]);
+        if is_no || starts_with(rest, &["yes"]) {
+            is_said[at + 1] = true;
         }
     }
     false
@@ -416,6 +423,9 @@ mod tests {
             ("Stop! Computer, stop. Cancel that!", Command::Stop, true),
             ("No, no, stop!", Command::Stop, false),
             ("No! Computer, stop!", Command::Stop, true),
+            ("Stop, will you? Stop!", Command::Stop, false),
+            ("Stop, thank you, thanks. Stop!", Command::Stop, false),
+            ("Yes, thank you. Stop!", Command::Stop, false),
             ("No, no, no.", Command::Refuse, false),
             ("Yes, do it, do it. Thanks.", Command::Approve, false),
             ("Computer,stop", Command::Stop, true),

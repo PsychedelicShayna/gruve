@@ -172,7 +172,8 @@ fn is_nothing(words: &[String]) -> bool {
 }
 
 /// What the words mean if they are exactly one command, said once or more often. GRUVE's name or a
-/// "yes" can lead in every time, a "no" can lead in to a stop, and the name or "thank you" can follow.
+/// "yes" can lead in every time, a "no" can lead in to a stop, and the name or "thank you" can follow
+/// each of them.
 pub fn read_command(words: &[String]) -> Option<Command> {
     let words = words.iter().map(String::as_str);
     let mut rest: Vec<_> = words.filter(|word| *word != "computer").collect();
@@ -191,6 +192,10 @@ pub fn read_command(words: &[String]) -> Option<Command> {
             ["try", "again", ..] => (Command::TryAgain, 2),
             ["fresh", "conversation", ..] => (Command::Fresh, 2),
             ["go", "ahead", ..] => (Command::Approve, 2),
+            ["thank", "you", ..] if !said.is_empty() => {
+                rest = &rest[2..];
+                continue;
+            }
             _ => return None,
         };
         said.push((command, rest[0]));
