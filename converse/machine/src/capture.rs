@@ -111,8 +111,9 @@ pub(crate) struct Spoken {
     pub(crate) is_final: bool,
     /// The event for which cleaning up was asked, while that goes on.
     pub(crate) shaping: Option<u64>,
-    /// It is the first order of a fresh conversation, which has not begun yet.
-    pub(crate) opens_fresh: bool,
+    /// It is the first order of a fresh conversation, which has not begun yet. Whatever was ordered
+    /// after this event belongs there too.
+    pub(crate) opens_fresh: Option<u64>,
 }
 
 impl Spoken {
@@ -130,7 +131,7 @@ impl Spoken {
             is_last_try: false,
             is_final: false,
             shaping: None,
-            opens_fresh: false,
+            opens_fresh: None,
         }
     }
 
@@ -217,6 +218,22 @@ impl Spoken {
     pub(crate) fn find_beginning_of(&self, command: Command) -> Option<u64> {
         let places = self.list_places_of(command);
         places.last().map(|it| it.began_seq)
+    }
+
+    /// The same for a fresh conversation whose first order follows at once. If no piece has the
+    /// call, it was at the beginning.
+    pub(crate) fn find_beginning_of_fresh(&self) -> Option<u64> {
+        let fresh = Command::Fresh;
+        let places = self.find_places(|meaning| match meaning {
+            Meaning::Command { command, .. } => command == fresh,
+            Meaning::FreshThen(_) => true,
+            Meaning::Order => false,
+        });
+        let place = match &places {
+            Some(places) => places.last().copied(),
+            None => self.segments.first(),
+        };
+        place.map(|it| it.began_seq)
     }
 
     pub(crate) fn is_text_awaited(&self) -> bool {

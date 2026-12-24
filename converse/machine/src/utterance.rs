@@ -455,12 +455,12 @@ impl Machine {
         self.consider_ready(utt);
     }
 
-    /// A fresh conversation begins with this order. Those that came after it go there too.
-    fn open_fresh_conversation_for(&mut self, utt: UttId) {
-        let place = self.utterances.open.iter().position(|it| it.utt == utt);
-        let later = self.utterances.open.split_off(place.unwrap_or_default());
+    /// A fresh conversation begins with this order. Those that came after `said_seq` go there too.
+    fn open_fresh_conversation_for(&mut self, utt: UttId, said_seq: u64) {
+        let first = self.utterances.take_open(utt);
+        let later = self.utterances.take_ordered_since(said_seq);
         self.start_fresh_conversation();
-        self.utterances.open.extend(later);
+        self.utterances.open.extend(first.into_iter().chain(later));
     }
 
     /// Takes the last step before the assistant. Whether the order goes there.
@@ -470,8 +470,8 @@ impl Machine {
                 self.keep_long_order(utt);
                 return false;
             }
-            if std::mem::take(&mut spoken.opens_fresh) {
-                self.open_fresh_conversation_for(utt);
+            if let Some(said_seq) = spoken.opens_fresh.take() {
+                self.open_fresh_conversation_for(utt, said_seq);
             }
         }
 

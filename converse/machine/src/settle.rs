@@ -239,12 +239,14 @@ impl Machine {
         };
 
         let seq = self.seq;
+        let mut said_seq = None;
         if let Some(utterance) = self.utterances.find_open(utt) {
             utterance.raw = raw.to_owned();
+            said_seq = Some(utterance.find_order_since(Spoken::find_beginning_of_fresh));
         }
         if let Some(spoken) = self.find_spoken(utt) {
             spoken.is_final = true;
-            spoken.opens_fresh = opens_fresh;
+            spoken.opens_fresh = said_seq.filter(|_| opens_fresh);
             spoken.shaping = Some(seq);
         }
 
@@ -316,7 +318,7 @@ impl Machine {
             spoken.is_final = false;
             spoken.is_last_try = false;
             spoken.shaping = None;
-            spoken.opens_fresh = false;
+            spoken.opens_fresh = None;
         }
         self.emit(Event::UttReopened { utt });
         self.wait_for_awaited_text(utt);
