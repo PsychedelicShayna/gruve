@@ -142,7 +142,6 @@ macro_rules! counts_as_failed {
 
 counts_as_failed!(
     std::io::Error,
-    image::ImageError,
     x11rb::errors::ConnectError,
     x11rb::errors::ConnectionError,
     x11rb::errors::ReplyError,

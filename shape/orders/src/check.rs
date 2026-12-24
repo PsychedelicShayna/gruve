@@ -13,17 +13,153 @@ use crate::words::{Kind, Mark, Word, read};
 
 /// Each of these can turn an order into another one, or does something that cannot be taken back. So
 /// it counts only if it was heard as it is, even if something else sounds like it.
-const DECISIVE: [&str; 92] = [
-    "all", "any", "after", "before", "both", "but", "each", "every", "everyone", "except", "how",
-    "if", "last", "least", "less", "more", "most", "must", "never", "next", "no", "nobody", "none",
-    "not", "nothing", "nowhere", "only", "or", "previous", "unless", "until", "what", "when",
-    "where", "which", "who", "why", "with", "without", // Directions.
-    "backward", "bottom", "down", "forward", "in", "left", "off", "on", "out", "right", "top",
+const DECISIVE: [&str; 145] = [
+    "all",
+    "and",
+    "any",
+    "after",
+    "before",
+    "both",
+    "either",
+    "but",
+    "each",
+    "end",
+    "every",
+    "everyone",
+    "except",
+    "how",
+    "if",
+    "last",
+    "least",
+    "less",
+    "more",
+    "most",
+    "must",
+    "never",
+    "next",
+    "no",
+    "nobody",
+    "none",
+    "not",
+    "nothing",
+    "nowhere",
+    "other",
+    "over",
+    "only",
+    "or",
+    "previous",
+    "unless",
+    "same",
+    "some",
+    "until",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "with",
+    "without", // Directions.
+    "backward",
+    "bottom",
+    "down",
+    "forward",
+    "in",
+    "left",
+    "off",
+    "on",
+    "out",
+    "right",
+    "top",
     "up", // Actions.
-    "archive", "buy", "call", "cancel", "clear", "close", "copy", "cut", "delete", "disable",
-    "drop", "enable", "erase", "format", "hide", "install", "kill", "load", "lock", "merge",
-    "mute", "move", "open", "pay", "post", "publish", "push", "quit", "read", "remove", "reset",
-    "save", "sell", "send", "share", "start", "stop", "submit", "transfer", "unlock", "write",
+    "accept",
+    "approve",
+    "archive",
+    "block",
+    "buy",
+    "call",
+    "cancel",
+    "clear",
+    "close",
+    "copy",
+    "cut",
+    "decline",
+    "delete",
+    "disable",
+    "drop",
+    "empty",
+    "enable",
+    "erase",
+    "format",
+    "hide",
+    "install",
+    "kill",
+    "leave",
+    "load",
+    "lock",
+    "merge",
+    "mute",
+    "move",
+    "open",
+    "pay",
+    "post",
+    "print",
+    "publish",
+    "push",
+    "quit",
+    "read",
+    "redo",
+    "reject",
+    "remove",
+    "replace",
+    "replay",
+    "reply",
+    "rescind",
+    "resend",
+    "reset",
+    "restart",
+    "restore",
+    "save",
+    "sell",
+    "send",
+    "share",
+    "shut",
+    "start",
+    "stop",
+    "submit",
+    "swap",
+    "swipe",
+    "transfer",
+    "trash",
+    "undo",
+    "unlock",
+    "wipe",
+    "write",
+    // Days and months. "May" is also another word.
+    "today",
+    "tomorrow",
+    "tonight",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "january",
+    "february",
+    "march",
+    "april",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "jan",
+    "jun",
+    "jul",
 ];
 
 /// "Don't" and its like. Recognisers often leave the apostrophe out.
@@ -132,8 +268,9 @@ const TAKES_TEXT: [&str; 27] = [
 ];
 
 /// These have names in which every letter counts, in front of them or behind them: "report" and
-/// "REPORT" can be two files. In such an order, no word changes.
-const NAMED: [&str; 36] = [
+/// "REPORT" can be two files. "Replace colour with color" is about one letter too. In such an order,
+/// no word changes.
+const NAMED: [&str; 39] = [
     "account",
     "accounts",
     "address",
@@ -144,6 +281,7 @@ const NAMED: [&str; 36] = [
     "cell",
     "cells",
     "class",
+    "change",
     "code",
     "column",
     "columns",
@@ -161,16 +299,29 @@ const NAMED: [&str; 36] = [
     "password",
     "path",
     "rename",
+    "replace",
     "repo",
     "repository",
     "row",
     "rows",
     "sheet",
+    "swap",
     "tag",
     "title",
     "username",
     "variable",
 ];
+
+/// What gets an apostrophe back that the recogniser left out, besides `NEGATED`. "Clients" is not
+/// here, because "client's" is about one of them, and neither is "well", which is also a word.
+const CONTRACTED: [&str; 24] = [
+    "he's", "here's", "how's", "i'm", "i've", "it'll", "it's", "let's", "she's", "that'll",
+    "that's", "there's", "they'd", "they'll", "they're", "they've", "we've", "what's", "where's",
+    "who's", "you'd", "you'll", "you're", "you've",
+];
+
+/// "An official" and "unofficial" sound alike, and so do "a typical" and "atypical".
+const ARTICLES: [&str; 2] = ["a", "an"];
 
 const FILLERS: [&str; 7] = ["uh", "um", "uhm", "er", "erm", "hm", "hmm"];
 
@@ -181,20 +332,45 @@ fn is_one_of(word: &Word, list: &[&str]) -> bool {
     word.kind == Kind::Plain && list.contains(&word.text.as_str())
 }
 
+fn is_contraction(word: &Word) -> bool {
+    let written = word.written.to_lowercase().replace('’', "'");
+    is_one_of(word, &NEGATED) && written.ends_with("n't") || CONTRACTED.contains(&written.as_str())
+}
+
 /// Whether a comma beside it can change what it means.
 fn is_number(word: &Word) -> bool {
     word.kind == Kind::Literal || is_one_of(word, &NUMBERS)
 }
 
+/// "Called" and "killing", because they sound alike too.
+fn is_form_of_decisive(text: &str) -> bool {
+    let is_decisive = |stem: &str| stem.len() > 2 && DECISIVE.contains(&stem);
+    ["s", "es", "d", "ed", "ing"].iter().any(|ending| {
+        text.strip_suffix(ending).is_some_and(|stem| {
+            // "Moving" lacks an "e", and "stopped" has a second "p".
+            let shorter = stem.get(..stem.len().saturating_sub(1)).unwrap_or("");
+            is_decisive(stem)
+                || is_decisive(&format!("{stem}e"))
+                || shorter.chars().last() == stem.chars().last() && is_decisive(shorter)
+        })
+    })
+}
+
 fn is_decisive(word: &Word) -> bool {
-    is_number(word) || is_one_of(word, &DECISIVE) || is_one_of(word, &NEGATED)
+    is_number(word)
+        || is_one_of(word, &DECISIVE)
+        || is_one_of(word, &NEGATED)
+        || word.kind == Kind::Plain && is_form_of_decisive(&word.text)
 }
 
 /// Whether a word sounds like another one, or like two or three. "New vim" can be "Neovim".
 fn are_alike(heard: &[Word], repaired: &[Word]) -> bool {
     let is_open = |words: &[Word]| {
         let (_, before) = words.split_last().unwrap();
-        before.iter().all(|it| it.mark == Mark::None) && !words.iter().any(is_decisive)
+        before.iter().all(|it| it.mark == Mark::None)
+            && !words
+                .iter()
+                .any(|it| is_decisive(it) || is_one_of(it, &ARTICLES))
     };
     let list = |words: &[Word]| -> Vec<String> { words.iter().map(|it| it.text.clone()).collect() };
     let (heard_words, repaired_words) = (list(heard), list(repaired));
@@ -265,7 +441,7 @@ impl Comparison {
     fn is_behind_a_number(&self, heard: usize) -> bool {
         let mut before = &self.heard[..heard];
         while let [rest @ .., filler] = before
-            && is_one_of(filler, &FILLERS)
+            && (is_one_of(filler, &FILLERS) || is_one_of(filler, &["the"]))
         {
             before = rest;
         }
@@ -292,6 +468,8 @@ impl Comparison {
             begins(&self.heard, heard)
                 && begins(&self.repaired, repaired)
                 && skip_first(&this.written) == skip_first(&that.written)
+        } else if that.has_apostrophe() && !this.has_apostrophe() && !is_contraction(that) {
+            false
         } else {
             let is_special = |it: &Word| it.has_inner_capitals() || it.has_apostrophe();
             let is_text = heard >= self.text_from;
@@ -473,15 +651,25 @@ mod tests {
             ("you mustnt send it", "You mustn't send it."),
             // Several sentences, and a change of mind.
             ("go left, no, right", "Go left, no, right."),
-            (
-                "change o’connor to O’CONNOR",
-                "Change o'connor to O'CONNOR.",
-            ),
+            ("thats the one", "That’s the one."),
+            ("take what theyre sending", "Take what they're sending."),
             ("paws it. close it", "Pause it. Close it."),
             (
                 "do not delete the copy save it",
                 "Do not delete the copy, save it.",
             ),
+        ] {
+            assert!(says_the_same(heard, repaired), "{heard:?} -> {repaired:?}");
+        }
+    }
+
+    /// The README names these, so that nobody relies on more than there is.
+    #[test]
+    fn some_other_words_get_through() {
+        for (heard, repaired) in [
+            ("delete the ball", "Delete the bill."),
+            ("close those tabs", "Close these tabs."),
+            ("write to dan", "Write to Don."),
         ] {
             assert!(says_the_same(heard, repaired), "{heard:?} -> {repaired:?}");
         }
@@ -566,6 +754,7 @@ mod tests {
             ("pay one hundred and uh, five", "Pay one hundred and five."),
             ("delete cells A1, Z99", "Delete cells A1: Z99."),
             ("delete rows 1, 100", "Delete rows 1: 100."),
+            ("move 5 the mm", "Move 5 Mm."),
         ]);
     }
 
@@ -623,6 +812,10 @@ mod tests {
             ("print file a", "Print file."),
             ("print file", "Print file a."),
             ("dim the light", "Dim the lights."),
+            ("email the clients invoices", "Email the client's invoices."),
+            ("send the users data", "Send the user's data."),
+            ("send the users data", "Send the users' data."),
+            ("he hasnt paid", "He ha'snt paid."),
             ("go left left", "Go left."),
             ("find that thread", ""),
             (
@@ -650,6 +843,44 @@ mod tests {
             ("lock it", "Look it."),
             ("press b", "Press p."),
         ]);
+    }
+
+    #[test]
+    fn the_opposite_is_refused_both_ways() {
+        for (heard, repaired) in [
+            ("delete the unencrypted copy", "delete the encrypted copy"),
+            ("archive the answered mails", "archive the unanswered mails"),
+            ("update the installed apps", "update the uninstalled apps"),
+            ("remove the uninvited guests", "remove the invited guests"),
+            ("send an official reply", "send unofficial reply"),
+            ("send an edited copy", "send unedited copy"),
+            ("find a typical mail", "find atypical mail"),
+            (
+                "list the paid and delivered orders",
+                "list the paid undelivered orders",
+            ),
+            (
+                "save the draft and do the rest",
+                "save the draft, undo the rest",
+            ),
+            ("undo the rest", "and do the rest"),
+            (
+                "start streaming and recording",
+                "start streaming, end recording",
+            ),
+            ("resend the invitation", "rescind the invitation"),
+            ("list the called jobs", "list the killed jobs"),
+            ("show who calls it", "show who kills it"),
+            ("tell me who sends it", "tell me who sounds it"),
+            ("find the stopped jobs", "find the stupid jobs"),
+            ("do it today", "do it tidy"),
+            ("replay the last message", "reply the last message"),
+            ("swipe left", "swap left"),
+            ("block the caller", "black the caller"),
+            ("book it in jan", "book it in jun"),
+        ] {
+            assert_refused([(heard, repaired), (repaired, heard)]);
+        }
     }
 
     #[test]
@@ -716,6 +947,18 @@ mod tests {
             ("open she'll", "Open shell."),
             ("delete \"Backup1\"", "Delete \"Backup 1\"."),
             ("type github", "Type GitHub."),
+            ("replace colour with Color", "Replace Color with Color."),
+            ("swap Jon and John", "Swap John and John."),
+            (
+                "replace new line with newline",
+                "Replace newline with newline.",
+            ),
+            ("replace dog with Dog", "Replace Dog with Dog."),
+            ("replace dog with Dog", "Replace dog with dog."),
+            (
+                "change o'connor to O'connor",
+                "Change O'connor to O'connor.",
+            ),
             ("type of the of the", "Type of the."),
             ("rename red to red to blue", "Rename red to blue."),
             (

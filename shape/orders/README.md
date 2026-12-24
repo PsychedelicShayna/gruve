@@ -9,14 +9,16 @@ A model at OpenRouter repairs the text, and plain code then reads both texts sid
 - a word is gone, new or somewhere else, as when the model answers the order instead of repairing it,
 - anything but a plain word is not the same letter for letter: digits, signs, colons, "A1", "Taxes.txt", or everything from the first quotation mark to the last,
 - a number is written in another way, because "seven fifty" can be a time or a price, and "one hundred and five" one number or two,
-- it mentions a file, a folder, a branch or anything else with an exact name, and a word or a capital changed,
-- a word such as "not", "only", "left", "delete" or "send" was made from another one that sounds like it, or into one,
+- it mentions a file, a folder, a branch or anything else with an exact name, or asks to change, replace or swap something, and a word or a capital changed,
+- a word got an apostrophe that is no contraction such as "don't": "the client's invoices" are those of one client,
+- a word such as "not", "only", "left", "delete", "send" or "June" was made from another one that sounds like it, or into one,
+- a word got or lost a beginning that turns it into its opposite, as in "answered" and "unanswered",
 - a sentence ends where none ended before, because "Type the sentence. Close this document." is another order,
 - a word is left out of a text that is to be typed, read aloud or searched for,
 - more than about one place in four words is changed,
 - the answer is cut off or refused, or takes longer than 3.5 seconds.
 
-What still gets through is another word that sounds alike and is not on a list in [`check.rs`](src/check.rs): "Jon" can become "Jan", and "test" can become "toast". New commas, question marks and capitals do too. So the assistant also has to get the text as it was heard. On the other hand, many good repairs are refused: "press the write arrow" stays as it is, and so does an order with "3 times" for "three times".
+What still gets through is another word that sounds alike and is not on a list in [`check.rs`](src/check.rs): "delete the ball" can become "Delete the bill.", "those tabs" can become "These tabs.", and "Dan" can become "Don". New commas, question marks and capitals do too. So the assistant also has to get the text as it was heard. On the other hand, many good repairs are refused: "press the write arrow" stays as it is, and so does an order with "3 times" for "three times".
 
 The words go to OpenRouter and from there to whoever runs the model. Providers that keep them for training are excluded with every request.
 
