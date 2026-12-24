@@ -240,6 +240,36 @@ fn find_whole_commands(words: &[String], command: Command) -> Vec<usize> {
     (0..words.len()).filter(is_whole).collect()
 }
 
+/// The first of the words that this word of the text can stand for, if as few as possible differ.
+fn find_counterpart(text: &[String], at: usize, words: &[String]) -> Option<usize> {
+    let count = |place: &usize| {
+        let differs = usize::from(text[at] != words[*place]);
+        let before = count_differences(&text[..at], &words[..*place]);
+        differs + before + count_differences(&text[at + 1..], &words[place + 1..])
+    };
+    (0..words.len()).min_by_key(count)
+}
+
+/// How many words have to be put in, left out or replaced to turn one text into the other.
+fn count_differences(one: &[String], other: &[String]) -> usize {
+    let mut table = vec![vec![0; other.len() + 1]; one.len() + 1];
+    for left in 0..=one.len() {
+        for right in 0..=other.len() {
+            table[left][right] = match (left, right) {
+                (0, _) => right,
+                (_, 0) => left,
+                _ => {
+                    let differs = usize::from(one[left - 1] != other[right - 1]);
+                    let kept = table[left - 1][right - 1] + differs;
+                    let shorter = table[left - 1][right].min(table[left][right - 1]);
+                    kept.min(shorter + 1)
+                }
+            };
+        }
+    }
+    table[one.len()][other.len()]
+}
+
 /// Whether any word can be no part of this command and nothing around it.
 fn has_order_words(words: &[String], command: Command) -> bool {
     let around = ["computer", "thank", "you", "yes", "no"];
@@ -574,24 +604,7 @@ impl Hearing<'_> {
             let heard = piece.heard.as_deref().unwrap_or_default();
             count_first_words(heard, command) > 0
         };
-        // Where the last whole command begins. What nobody recognised can be any word. If the text has
-        // fewer of them, one can be a part of an order, so only pieces that say nothing else count.
-        let find_last = |counts: &dyn Fn(&[String]) -> bool| {
-            let mut said: Vec<(String, &Piece)> = Vec::new();
-            for piece in &theirs {
-                let words = piece.heard.clone().filter(|it| counts(it));
-                let words = words.unwrap_or(vec!["?".to_owned()]);
-                said.extend(words.into_iter().map(|word| (word, *piece)));
-            }
-            let words: Vec<_> = said.iter().map(|(word, _)| word.clone()).collect();
-            let places = find_whole_commands(&words, command);
-            (places.len(), places.last().map(|at| said[*at].1))
-        };
-        let (count, last_of_all) = find_last(&|_| true);
-        let certain = match count > find_whole_commands(text, command).len() {
-            true => find_last(&|words| !has_order_words(words, command)).1,
-            false => last_of_all,
-        };
+        let (certain, in_text) = self.find_certain(command, text, &theirs);
         let last = theirs.iter().rfind(has_it).copied();
         if let (Some(certain), Some(last)) = (certain, last) {
             return Some((certain, last));
@@ -600,9 +613,75 @@ impl Hearing<'_> {
         let counts = self.count_in_pieces(command);
         let mut begun = counts.iter().filter(|(count, _)| *count > 0);
         let first = begun.next().map(|(_, it)| *it);
+        let first = first.map(|it| match in_text {
+            Some(in_text) if in_text.began < it.began => in_text,
+            _ => it,
+        });
         let first = first.or(theirs.first().copied())?;
         let last = last.or_else(|| self.find_in_passes(command, 0));
         Some((first, last.or(theirs.last().copied())?))
+    }
+
+    /// The piece where the last whole command begins that is certain. It is if no other word is next to
+    /// it, or if the text has a command there too. What nobody recognised can be any word. Then the
+    /// piece where the text has its last one.
+    fn find_certain<'a>(
+        &self,
+        command: Command,
+        text: &[String],
+        theirs: &[&'a Piece],
+    ) -> (Option<&'a Piece>, Option<&'a Piece>) {
+        let list_said = |pieces: &[&'a Piece]| {
+            let mut said: Vec<(String, &'a Piece)> = Vec::new();
+            for piece in pieces {
+                let words = piece.heard.clone().unwrap_or(vec!["?".to_owned()]);
+                said.extend(words.into_iter().map(|word| (word, *piece)));
+            }
+            said
+        };
+        let said = list_said(theirs);
+        let (words, places): (Vec<_>, Vec<_>) = said.into_iter().unzip();
+        let found = find_whole_commands(&words, command);
+        let limit = self.find_limit(command, text, theirs.len(), |pieces| {
+            list_said(&theirs[..pieces]).len()
+        });
+
+        let in_text =
+            limit.and_then(|(text, last, size)| find_counterpart(&text, last, &words[..size]));
+
+        let place_in_text = in_text.map(|at| places[at]);
+        for (nth, at) in found.iter().enumerate().rev() {
+            let begin = if nth == 0 { 0 } else { found[nth - 1] };
+            let end = found.get(nth + 1).copied().unwrap_or(words.len());
+            let is_alone = !has_order_words(&words[begin..end], command);
+            if is_alone || in_text.is_some_and(|it| *at <= it) {
+                return (Some(places[*at]), place_in_text);
+            }
+        }
+        (None, place_in_text)
+    }
+
+    /// The first text with as many whole commands as this one has, the place of its last one, and how
+    /// many words the pieces have that it is about.
+    fn find_limit(
+        &self,
+        command: Command,
+        text: &[String],
+        count: usize,
+        size_of: impl Fn(usize) -> usize,
+    ) -> Option<(Vec<String>, usize, usize)> {
+        let wanted = find_whole_commands(text, command).len();
+        let mut texts = vec![(count, text.to_vec())];
+        for pass in self.passes {
+            let before = self.pieces[..pass.pieces].iter();
+            let theirs = before.filter(|it| !it.is_known_echo()).count();
+            texts.extend(self.use_theirs(pass).map(|words| (theirs, words)));
+        }
+        texts.retain(|(_, it)| find_whole_commands(it, command).len() >= wanted);
+        // The text itself comes first, so that it wins against another answer about everything.
+        let (pieces, text) = texts.into_iter().min_by_key(|(pieces, _)| *pieces)?;
+        let last = find_whole_commands(&text, command).pop()?;
+        Some((text, last, size_of(pieces)))
     }
 
     /// The beginning of the last piece in which any answer has the command, or in which somebody can
