@@ -91,6 +91,8 @@ struct Segment {
     began_seq: u64,
     /// Every final answer it was given.
     finals: Vec<Final>,
+    /// The words that it had when the text of everything was chosen.
+    settled: Vec<String>,
     /// The newest draft that had a doubt that the person said it.
     doubt: Option<(u32, Witness)>,
 }
@@ -139,6 +141,12 @@ impl Segment {
 
     fn has_final_text(&self) -> bool {
         matches!(self.heard, Heard::Words | Heard::Nothing)
+    }
+
+    /// Whether the text that was chosen can still be what the person said.
+    fn does_settled_text_count(&self) -> bool {
+        let mut counting = self.list_counting().into_iter();
+        self.heard != Heard::Words || counting.any(|it| it.words == self.settled)
     }
 
     fn note_final(&mut self, answer: Final) {
@@ -287,6 +295,7 @@ impl Spoken {
             question: speech.asked,
             began_seq: speech.seq,
             finals: Vec::new(),
+            settled: Vec::new(),
             doubt: None,
         });
     }
@@ -579,6 +588,9 @@ impl Spoken {
         self.is_final = true;
         self.settled = list_words(text);
         self.is_settled_on_whole = self.find_usable_whole() == Some(text);
+        for segment in &mut self.segments {
+            segment.settled = list_words(&segment.text);
+        }
     }
 
     /// Whether the final text is still right. An answer can come late and show that words are
@@ -588,7 +600,10 @@ impl Spoken {
             let words = list_words(&text);
             !has_fewer_words(&words, &self.settled) && !has_fewer_words(&self.settled, &words)
         });
-        let is_source_usable = !self.is_settled_on_whole || self.find_usable_whole().is_some();
+        let is_source_usable = match self.is_settled_on_whole {
+            true => self.find_usable_whole().is_some(),
+            false => self.segments.iter().all(Segment::does_settled_text_count),
+        };
         let is_stop = self.is_exactly(Command::Stop) || self.is_stop_in_whole();
         has_all_words && is_source_usable && !is_stop
     }
