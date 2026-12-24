@@ -20,7 +20,7 @@ for spotted in spotter.hear(position, samples) {
 The spotter alone notices something about once in 90 seconds of talk. `listen_again` asks a better recogniser, which you pass in, whether the phrase is among the words:
 
 ```rust
-match listen_again(spotted.phrase, sentence, |samples| recogniser.recognise(samples)) {
+match listen_again(spotted.phrase, sentence, waited, |samples| recogniser.recognise(samples)) {
     Ok(around) => {}                 // the words before and after the phrase
     Err(Dropped::NotSaid) => {}      // ask once more 0.3 s later, with what was heard since
     Err(_) => {}                     // too late, or the recogniser is broken
@@ -28,8 +28,9 @@ match listen_again(spotted.phrase, sentence, |samples| recogniser.recognise(samp
 ```
 
 - `sentence` is what was heard from 0.3 s before the sentence began until the hit.
+- `waited` is the time since the hit: nothing for the first question. After 1.5 s in all, an answer is too late.
 - Once the sentence has ended and its text is known, `complete` gives all the words after the phrase.
-- Asking twice left 4 wakes in 23.6 hours of recorded speech that its transcripts do not explain. The goal was 1 in 8 hours, so it is missed. Whoever talks about a computer still wakes it: the words are there, and only you can decide what counts as a call.
+- Asking twice left 3 wakes in 23.6 hours of recorded speech that its transcripts do not explain. That is about the goal of 1 in 8 hours, but too few to be sure. Whoever talks about a computer still wakes it: the words are there, and only you can decide what counts as a call.
 
 ## Did the PC say it?
 

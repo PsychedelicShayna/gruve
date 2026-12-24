@@ -16,13 +16,13 @@ Measured on 23 and 24 December 2026 with `sherpa-onnx` 2.0.4. All figures: [the 
 |---|---|---|
 | Calls noticed, nothing around them | 99.4% | **96.5%** |
 | with echo of 0.4 s | 95.9% | 93.1% |
-| with music 15 dB below | 97.6% | 95.0% |
-| with other speech 15 dB below | 97.6% | 89.8% |
+| with music 15 dB below | 97.6% | 94.7% |
+| with other speech 15 dB below | 97.6% | 78.0% |
 | with noise 5 dB below | 75.6% | 72.6% |
-| Median delay after the phrase | 0.26 s | 0.44 s |
-| Although no transcript has it, in 8 hours of speech | 316 | **1.4** |
+| Median delay after the phrase | 0.26 s | 0.48 s |
+| Although no transcript has it, in 8 hours of speech | 316 | **1.0** |
 
-The goals are 95% of the calls and at most 1 false wake in 8 hours. The first is reached without noise or echo. **The second is missed**: 4 in 23.6 hours, although three of them may be gaps in the transcripts. These are only the false ones: whoever talks about computers wakes GRUVE by saying the word. The spotter needs 1.1 to 1.3% of one thread; the recogniser only runs when it has noticed something, in meetings about 50 times an hour.
+The goals are 95% of the calls and at most 1 false wake in 8 hours. The first is reached only without noise, music or echo. **Whether the second is reached is open**: it is 3 in 23.6 hours, two of which may be gaps in the transcripts, and that is too few to be sure. These are only the false ones: whoever talks about computers wakes GRUVE by saying the word. The spotter needs 1.1 to 1.3% of one thread; the recogniser only runs when it has noticed something, in meetings about 185 times an hour.
 
 **Be careful with these numbers.**
 
@@ -35,7 +35,7 @@ The goals are 95% of the calls and at most 1 false wake in 8 hours. The first is
 
 ## The material
 
-Everything exists twice. Settings were chosen on the part `choose`. The figures above come from the part `final`, which was used once, after the settings were fixed. **Do not choose settings on `final`**, or its figures mean nothing.
+Everything exists twice. Settings were chosen on the part `choose`. The figures above come from the part `final`, after the settings were fixed. For the spotter it was used once. For the checks it was used twice, because two rules were wrong the first time. **Do not choose settings on `final`**, or its figures mean nothing.
 
 | | What | Where from |
 |---|---|---|
