@@ -256,8 +256,9 @@ const TAKES_TEXT: [&str; 27] = [
 ];
 
 /// These have names in which every letter counts, in front of them or behind them: "report" and
-/// "REPORT" can be two files. In such an order, no word changes.
-const NAMED: [&str; 36] = [
+/// "REPORT" can be two files. "Replace colour with color" is about one letter too. In such an order,
+/// no word changes.
+const NAMED: [&str; 39] = [
     "account",
     "accounts",
     "address",
@@ -268,6 +269,7 @@ const NAMED: [&str; 36] = [
     "cell",
     "cells",
     "class",
+    "change",
     "code",
     "column",
     "columns",
@@ -285,19 +287,26 @@ const NAMED: [&str; 36] = [
     "password",
     "path",
     "rename",
+    "replace",
     "repo",
     "repository",
     "row",
     "rows",
     "sheet",
+    "swap",
     "tag",
     "title",
     "username",
     "variable",
 ];
 
-/// Orders to change a text can be about one capital: "Replace dog with Dog."
-const CHANGES_TEXT: [&str; 3] = ["change", "replace", "swap"];
+/// What gets an apostrophe back that the recogniser left out, besides `NEGATED`. "Clients" is not
+/// here, because "client's" is about one of them, and neither is "well", which is also a word.
+const CONTRACTED: [&str; 24] = [
+    "he's", "here's", "how's", "i'm", "i've", "it'll", "it's", "let's", "she's", "that'll",
+    "that's", "there's", "they'd", "they'll", "they're", "they've", "we've", "what's", "where's",
+    "who's", "you'd", "you'll", "you're", "you've",
+];
 
 /// "An official" and "unofficial" sound alike, and so do "a typical" and "atypical".
 const ARTICLES: [&str; 2] = ["a", "an"];
@@ -309,6 +318,11 @@ const UNFINISHED: [&str; 4] = ["my", "of", "the", "your"];
 
 fn is_one_of(word: &Word, list: &[&str]) -> bool {
     word.kind == Kind::Plain && list.contains(&word.text.as_str())
+}
+
+fn is_contraction(word: &Word) -> bool {
+    let written = word.written.to_lowercase().replace('’', "'");
+    is_one_of(word, &NEGATED) && written.ends_with("n't") || CONTRACTED.contains(&written.as_str())
 }
 
 /// Whether a comma beside it can change what it means.
@@ -376,7 +390,6 @@ struct Comparison {
     /// From here on, no word may be left out or added.
     text_from: usize,
     has_name: bool,
-    changes_text: bool,
 }
 
 impl Comparison {
@@ -389,7 +402,6 @@ impl Comparison {
                 false => text_from.unwrap_or(heard.len()),
             },
             has_name,
-            changes_text: heard.iter().any(|it| is_one_of(it, &CHANGES_TEXT)),
             heard,
             repaired,
         }
@@ -427,10 +439,7 @@ impl Comparison {
             begins(&self.heard, heard)
                 && begins(&self.repaired, repaired)
                 && skip_first(&this.written) == skip_first(&that.written)
-        } else if self.changes_text
-            && !begins(&self.heard, heard)
-            && this.written.replace('’', "'") != that.written.replace('’', "'")
-        {
+        } else if that.has_apostrophe() && !this.has_apostrophe() && !is_contraction(that) {
             false
         } else {
             let is_special = |it: &Word| it.has_inner_capitals() || it.has_apostrophe();
@@ -613,10 +622,8 @@ mod tests {
             ("you mustnt send it", "You mustn't send it."),
             // Several sentences, and a change of mind.
             ("go left, no, right", "Go left, no, right."),
-            (
-                "change o’connor to O’CONNOR",
-                "Change o'connor to O'CONNOR.",
-            ),
+            ("thats the one", "That’s the one."),
+            ("take what theyre sending", "Take what they're sending."),
             ("paws it. close it", "Pause it. Close it."),
             (
                 "do not delete the copy save it",
@@ -776,6 +783,10 @@ mod tests {
             ("print file a", "Print file."),
             ("print file", "Print file a."),
             ("dim the light", "Dim the lights."),
+            ("email the clients invoices", "Email the client's invoices."),
+            ("send the users data", "Send the user's data."),
+            ("send the users data", "Send the users' data."),
+            ("he hasnt paid", "He ha'snt paid."),
             ("go left left", "Go left."),
             ("find that thread", ""),
             (
@@ -897,6 +908,12 @@ mod tests {
             ("open she'll", "Open shell."),
             ("delete \"Backup1\"", "Delete \"Backup 1\"."),
             ("type github", "Type GitHub."),
+            ("replace colour with Color", "Replace Color with Color."),
+            ("swap Jon and John", "Swap John and John."),
+            (
+                "replace new line with newline",
+                "Replace newline with newline.",
+            ),
             ("replace dog with Dog", "Replace Dog with Dog."),
             ("replace dog with Dog", "Replace dog with dog."),
             (
