@@ -251,15 +251,14 @@ fn skip_separators(text: &str) -> &str {
     text.trim_start_matches(SEPARATORS).trim()
 }
 
+/// Whether the text is this command and says nothing else.
+pub(crate) fn is_command(text: &str, wanted: Command) -> bool {
+    matches!(understand(text), Meaning::Command { command, .. } if command == wanted)
+}
+
 /// Whether the text asks for an explanation and says nothing else.
 pub(crate) fn wants_words(text: &str) -> bool {
-    matches!(
-        understand(text),
-        Meaning::Command {
-            command: Command::Explain,
-            ..
-        }
-    )
+    is_command(text, Command::Explain)
 }
 
 /// The words alone, for comparing two texts.

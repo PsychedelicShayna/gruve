@@ -18,7 +18,7 @@ use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
     Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, fits_into, has_content,
-    has_other_number, has_word_of, is_lead_in, is_unnamed, list_words, understand,
+    has_other_number, has_word_of, is_command, is_lead_in, is_unnamed, list_words, understand,
 };
 use crate::utterance::Utterance;
 
@@ -321,10 +321,7 @@ impl Spoken {
 
     /// Whether the pieces are all known and are exactly this command.
     pub(crate) fn is_exactly(&self, wanted: Command) -> bool {
-        let text = self.join_text();
-        let meaning = understand(&text);
-        !self.is_text_missing()
-            && matches!(meaning, Meaning::Command { command, .. } if command == wanted)
+        !self.is_text_missing() && is_command(&self.join_text(), wanted)
     }
 
     /// The piece in which the words began that mean this. They can be spread over several, like
@@ -580,7 +577,6 @@ impl Spoken {
     fn find_pass_with_more(&self, wanted: Command, known: usize) -> Option<&Pass> {
         let passes = self.passes.iter().filter(|it| self.is_from_person(it));
         let passes = passes.map(|it| (self.list_own_parts(it).join(" "), it));
-        let passes = passes.filter(|(text, _)| fits_into(text, wanted));
         let passes = passes.map(|(text, it)| (count_beginnings(&text, wanted), it));
         let with_more = passes.filter(|(count, _)| *count > known);
         let best = with_more.max_by_key(|(count, it)| (*count, Reverse(it.segments)));
@@ -600,10 +596,12 @@ impl Spoken {
             pieces.rfind(|it| !it.is_echo())
         });
 
-        // Only if the chosen text says nothing else, nobody can doubt what it has in a piece.
+        // Nobody can doubt a command that a piece has alone. Half a command, or one with other words
+        // around it, is only certain if all pieces together are that command.
         let has_it = |it: &&Segment| count_beginnings(&it.text, command) > 0;
         let chosen = self.list_theirs().rfind(has_it);
-        let first = chosen.filter(|_| self.is_exactly(command));
+        let is_certain = |it: &&Segment| is_command(&it.text, command) || self.is_exactly(command);
+        let first = chosen.filter(is_certain);
         let first = first.or(begun.first().map(|(_, it)| *it));
         let first = first.or(self.list_theirs().next())?;
         // A piece can still have it later than such an answer.

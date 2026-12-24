@@ -545,7 +545,9 @@ impl Hearing<'_> {
         };
         let last = theirs.iter().rfind(has_it).copied();
         let is_in_pieces = self.find_in_pieces().map(|(it, _)| it) == Some(command);
-        if let (Some(last), true) = (last, is_in_pieces) {
+        let has_it_alone =
+            |piece: &&Piece| piece.heard.as_deref().and_then(read_command) == Some(command);
+        if let Some(last) = last.filter(|it| is_in_pieces || has_it_alone(it)) {
             return Some((last, last));
         }
 
@@ -571,16 +573,12 @@ impl Hearing<'_> {
     /// The person's last piece when an answer about several had for the first time every beginning of
     /// this command that any of them has. None if they do not have more than these.
     fn find_in_passes(&self, command: Command, known: usize) -> Option<&Piece> {
-        let can_go_on = |words: &[String]| {
-            let mut ends = ["", "that", "mind", "again", "conversation"].iter();
-            ends.any(|end| read_command(&[words, &list_words(end)].concat()) == Some(command))
-        };
         let mut most = known;
         let mut found = None;
         let mut passes: Vec<_> = self.passes.iter().collect();
         passes.sort_by_key(|it| it.pieces);
         for pass in passes {
-            let words = self.use_theirs(pass).filter(|it| can_go_on(it));
+            let words = self.use_theirs(pass);
             let count = words.map_or(0, |it| count_first_words(&it, command));
             if count > most {
                 most = count;
