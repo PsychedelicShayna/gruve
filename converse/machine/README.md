@@ -29,7 +29,9 @@ Questions about the desktop: a step that needs the person's word is heard, and "
 
 Reading aloud: the assistant's answers, its questions and texts that a worker left are read one after the other. Players pause for it. While somebody talks to GRUVE or dictates, the voice is silent. Afterwards it goes on from the beginning of the sentence, or ends if they gave an order, and the assistant learns where it stopped. What nobody has heard yet is read later instead. "Never mind" means the speech, unless something was ordered since it began. If the voice fails, the one of the computer goes on with the same sentence, and if that fails too, the words are shown. Whoever asked for words does not get only a sound: the assistant is told once, and then its note is read.
 
-Still to come, each in its own part: waking up by voice, listening for an answer without the key, being talked over, restoring everything after a restart. GRUVE cannot explain its own failures aloud yet; the notice on the screen says why.
+Restarts: if GRUVE dies, the journal has everything that is needed to go on. Nothing is sent by itself. Whatever was under way is kept, and "try again" sends it.
+
+Still to come, each in its own part: waking up by voice, listening for an answer without the key, being talked over. GRUVE cannot explain its own failures aloud yet; the notice on the screen says why.
 
 ## Where things are
 
@@ -46,12 +48,29 @@ Still to come, each in its own part: waking up by voice, listening for an answer
 | `asks.rs` | questions about a desktop step, and who may still ask |
 | `attempts.rs` | for which order something is done, and whether that is still allowed |
 | `restart.rs` | "stop" and "fresh conversation" |
+| `restore.rs` | what is left after GRUVE itself was restarted |
 | `reports.rs` | what each report sounds like and leads to |
 | `mouth.rs` | what is read aloud, when it is silent, and what happens when a voice fails |
 | `run.rs` | when a matter is over, and the soft sign that work goes on |
 | `phrases.rs`, `limits.rs` | what GRUVE understands by itself, and how long it waits for what |
 
 The rules are tables with numbered rows. `self.row("U22")` stands where row U22 is carried out, and `Machine::rows()` tells which rows a step used.
+
+## After a restart
+
+```rust
+let (mut machine, effects) = Machine::restore(&journal, &orders, Limits::default());
+```
+
+The journal is every event that went in, and every one that the machine published, in one order and each with its cause. `orders` are those whose recording or text is still on the disk. The effects are to be carried out before the first step.
+
+- What was decided is taken from what the machine had published. What was said is taken from the answers of the recogniser, with the functions that the running machine uses. So an order that had its final text goes out with exactly that, and without being recognised again.
+- Whoever was still speaking may have said more. Then "try again" recognises the whole recording.
+- An order that may have reached the assistant is sent again with a note that says so.
+- Every worker died too. The assistant learns which ones with the next order.
+- A question that the assistant asked at the end of its turn is still open. Questions about the desktop, and what waited to be read aloud, are gone with the turn that they belonged to.
+
+The numbers of orders and workers go on where they were. Those of prompts, speeches and questions go on behind the highest one that the journal has, so one that nobody had answered can come again. Whatever still answers to a request from before the restart must therefore not be given to the new machine. If GRUVE had paused a player, the service has to let it go on, because the journal does not know about it.
 
 ## Traces
 
@@ -64,6 +83,8 @@ To add one, write only what happens, with the time in milliseconds:
 {"at":0,"event":{"type":"typed","text":"Is the library open on Sundays?"}}
 {"until":30000}
 ```
+
+`{"at":5000,"restarts":true}` kills GRUVE at that moment and goes on with what the journal has. It counts as an event for the causes behind it.
 
 Then let the machine fill in the rest, and read whether it is what should happen:
 
@@ -100,7 +121,9 @@ The machine relies on two things that the assistant's program has to keep, and t
 - An order that is read in the middle of a turn is reported as done before the next turn begins.
 - "Aborted" means that somebody stopped the order. It is not said about a turn that failed by itself.
 
-There are two such tests. In one, every order is confirmed or refused within a moment, as it usually is, while results are still doubled or late. No rule may be broken there, and in 2.5 million conversations none is.
+`tests/restart.rs` kills GRUVE after every single entry of every trace. The random conversations, spoken ones too, also come in a kind where it dies now and then.
+
+There are two such tests without restarts. In one, every order is confirmed or refused within a moment, as it usually is, while results are still doubled or late. No rule may be broken there, and in 2.5 million conversations none is.
 
 In the other, confirmations also get lost or come late. Then nobody can always tell whose turn is running, and 48 of a million conversations still break a rule. Work is given for something that was stopped (24), work is refused for a valid order (11), an order is called missing or new although work for it has begun (4), a worker is called busy although it is not (4), a question stays open although its order was stopped (2), an order is called cancelled too early (2), or a step is refused for no reason (1).
 
