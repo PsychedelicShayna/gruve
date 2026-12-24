@@ -591,7 +591,8 @@ impl Spoken {
     /// more than what the others say, unless they have more words.
     pub(crate) fn is_stop_in_any_answer(&self) -> bool {
         let is_in_pieces = || {
-            let texts = self.list_combinations().unwrap_or_default();
+            let texts = self.list_combinations();
+            let texts = texts.unwrap_or_else(|| self.list_readings());
             let mut stops = texts.iter().filter(|it| is_stop(it));
             !self.is_text_missing() && stops.any(|it| !self.lacks_words(it))
         };
@@ -1093,7 +1094,7 @@ impl Machine {
 
         if !is_text_missing
             && let Meaning::Command { command, by_name } = understand(&text)
-            && (command == Command::Stop || !is_incomplete)
+            && !is_incomplete
             && (self.is_spoken_command_now(utt, &text, command, by_name)
                 || command == Command::Explain)
         {
