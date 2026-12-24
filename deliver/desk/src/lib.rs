@@ -30,6 +30,9 @@ pub trait Desk {
     /// The window in front, or `None` if there is none.
     fn aim(&self) -> Option<Aim>;
 
+    /// Whether `steps` can be performed at all, as far as that is known before the first press.
+    fn check(&self, steps: &[Step]) -> Result<(), DeskStop>;
+
     /// Performs `steps` in the aimed window. It never brings that window to the front.
     fn run(
         &mut self,
