@@ -226,15 +226,28 @@ impl Spoken {
         ask.is_some() && places.iter().all(|it| it.question == ask)
     }
 
-    /// Whether a "yes" counts without GRUVE's name: the person surely said it, and the pieces do
-    /// not say anything else than the whole text.
-    fn is_sure_yes(&self) -> bool {
-        let yes = Command::Approve;
-        let is_contradicted = !self.is_text_missing()
-            && !self.is_exactly(yes)
-            && !list_words(&self.join_text()).is_empty();
-        let places = self.list_places_of(yes);
-        !is_contradicted && places.iter().all(|it| it.is_surely_theirs())
+    /// Whether some answer of the recogniser says something else than "yes".
+    fn is_yes_disputed(&self) -> bool {
+        let is_other = |words: &[String]| {
+            let text = words.join(" ");
+            let yes = Command::Approve;
+            let is_yes =
+                matches!(understand(&text), Meaning::Command { command, .. } if command == yes);
+            has_content(&text) && !is_yes
+        };
+        let differs = |pass: &Pass| {
+            let pieces = &self.segments[..pass.segments];
+            is_other(&pass.words) && pass.words != list_final_words(pieces)
+        };
+        let is_other_in_pieces =
+            !self.is_text_missing() && is_other(&list_words(&self.join_text()));
+        is_other_in_pieces || self.passes.iter().any(differs)
+    }
+
+    /// Whether the person said "yes", and surely not this PC.
+    fn is_their_yes(&self) -> bool {
+        let places = self.list_places_of(Command::Approve);
+        places.iter().all(|it| it.is_surely_theirs())
     }
 
     /// The event with which the command began. Whatever was ordered later is not meant by it.
@@ -757,7 +770,9 @@ impl Machine {
         };
         let is_for_newest = spoken.is_about(command, newest);
         let is_meant = match command {
-            Command::Approve => is_for_newest && (by_name || spoken.is_sure_yes()),
+            Command::Approve => {
+                is_for_newest && !spoken.is_yes_disputed() && (by_name || spoken.is_their_yes())
+            }
             Command::Refuse => is_for_newest,
             _ => true,
         };
@@ -782,6 +797,11 @@ impl Machine {
         if silence < pause {
             self.wait_for_silence(Timer::JudgePause, pause, silence);
             return;
+        }
+        let is_whole_asked = |it: &mut Spoken| matches!(it.whole, Whole::Asked(_));
+        if command == Command::Approve && self.find_spoken(utt).is_some_and(is_whole_asked) {
+            // It allows something, so nothing that is still to come may say otherwise.
+            return self.wait_for_whole(utt);
         }
 
         self.row("U7");
