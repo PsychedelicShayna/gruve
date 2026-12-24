@@ -4,13 +4,16 @@ use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Write, stdout};
 use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail};
+use gruve_desk::{Desk, X11Desk};
 use gruve_journal::Journal;
 use gruve_neopi::{Assistant, Conversation as Session, Launch};
 use gruve_openrouter::Key;
 use gruve_sound::Pack;
 use gruve_spoken_order::{Service, Shaper};
+use gruve_steps::OpenDesk;
 use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -90,6 +93,17 @@ fn prepare_repairs(model: String) -> anyhow::Result<Repairer> {
     Ok(repair_with(shaper))
 }
 
+/// The desktop on which the service was started, if there is one.
+fn find_desktop(folders: &Folders) -> Option<OpenDesk> {
+    let display = std::env::var("DISPLAY").ok().filter(|it| !it.is_empty())?;
+    let pictures = folders.pictures();
+    let open = move || {
+        let desk = X11Desk::open(&display, pictures.clone())?;
+        Ok(Box::new(desk) as Box<dyn Desk>)
+    };
+    Some(Arc::new(open))
+}
+
 /// Ctrl+C and the end of a systemd unit are the same as switching it off.
 async fn end_on_signal(handle: Handle) -> anyhow::Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -107,6 +121,7 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     let repairer = choices.repair_model.map(prepare_repairs).transpose()?;
     folders.create()?;
     let _lock = take_lock(folders)?;
+    folders.clear_pictures()?;
 
     let earlier = read_earlier_orders(folders).context("reading earlier orders")?;
     let start = folders.begin_start()?;
@@ -115,8 +130,9 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     let launcher = launch_neopi(describe_launch(choices.model, session, folders));
     let microphone = launch_listener(folders.listener(), Vec::new());
     let speaker = Speaker::aloud(Pack::built_in());
+    let desktop = find_desktop(folders);
     let (conversation, handle) = Conversation::new(
-        journal, launcher, microphone, repairer, None, speaker, earlier,
+        journal, launcher, microphone, repairer, desktop, speaker, earlier,
     );
 
     let listener = listen(folders.socket())?;

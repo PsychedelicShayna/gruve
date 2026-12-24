@@ -83,6 +83,20 @@ impl Folders {
         self.runtime.join("converse-empty")
     }
 
+    /// What was on the screen for a moment. It is deleted as soon as nobody needs it.
+    pub fn pictures(&self) -> PathBuf {
+        self.runtime.join("converse-pictures")
+    }
+
+    /// Makes the folder for pictures anew. After a crash, some may still lie in it.
+    pub fn clear_pictures(&self) -> anyhow::Result<()> {
+        let pictures = self.pictures();
+        if pictures.exists() {
+            fs::remove_dir_all(&pictures).context("deleting old pictures")?;
+        }
+        make_private_folder(&pictures)
+    }
+
     fn starts(&self) -> PathBuf {
         self.state.join("starts")
     }
