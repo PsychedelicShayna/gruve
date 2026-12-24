@@ -52,9 +52,12 @@ pub fn listen_again(
     // Recognisers tend to stop at the end of a sentence, and then leave out a name after it.
     if around.is_none() && heard.len() > CLOSE {
         let ending = recognise(&heard[heard.len() - CLOSE..]).ok_or(Dropped::NoAnswer)?;
-        around = find_phrase(&ending, phrase).pop().map(|_| Around {
-            before: split_into_words(&sentence),
-            after: Vec::new(),
+        around = find_phrase(&ending, phrase).pop().map(|found| {
+            let mut before = split_into_words(&sentence);
+            if before.ends_with(&found.after) {
+                before.truncate(before.len() - found.after.len());
+            }
+            Around { before, ..found }
         });
     }
 
@@ -110,6 +113,11 @@ mod tests {
     fn a_name_after_the_end_of_a_sentence_is_heard_too() {
         let around = hear("That is enough.", "computer").unwrap();
         assert_eq!(around.before, ["that", "is", "enough"]);
+
+        // The text of the sentence can also have only what follows the name.
+        let around = hear("Turn off.", "Computer, turn off").unwrap();
+        assert!(around.before.is_empty());
+        assert_eq!(around.after, ["turn", "off"]);
     }
 
     #[test]
