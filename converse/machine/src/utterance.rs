@@ -88,10 +88,42 @@ impl Utterance {
         spoken.any(|it| it.is_denied(command))
     }
 
+    /// All words are known. For this event they also go to be cleaned up.
+    pub(crate) fn settle_on(&mut self, text: &str, seq: u64) {
+        let (raw, opens_fresh) = match understand(text) {
+            Meaning::FreshThen(first_order) => (first_order, true),
+            _ => (text, false),
+        };
+        self.raw = raw.to_owned();
+        let said_seq = self.find_order_since(Spoken::find_beginning_of_fresh);
+        if let Some(spoken) = &mut self.spoken {
+            spoken.settle_on(text);
+            spoken.opens_fresh = opens_fresh.then_some(said_seq);
+            spoken.shaping = Some(seq);
+        }
+    }
+
+    /// Everything that was concluded from the words is void.
+    pub(crate) fn forget_text(&mut self) {
+        let Some(spoken) = &mut self.spoken else {
+            return;
+        };
+        spoken.is_final = false;
+        spoken.is_last_try = false;
+        spoken.shaping = None;
+        spoken.opens_fresh = None;
+        self.raw.clear();
+        self.cleaned = None;
+        self.is_ready = false;
+    }
+
     /// The final text, or as much of it as is known.
     pub(crate) fn text(&self) -> String {
         match &self.spoken {
-            Some(spoken) if !spoken.is_final => spoken.join_text(),
+            Some(spoken) if !spoken.is_final => {
+                let best = spoken.choose_text();
+                best.unwrap_or_else(|| spoken.join_text())
+            }
             _ => self.raw.clone(),
         }
     }
