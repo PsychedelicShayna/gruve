@@ -242,6 +242,8 @@ impl Machine {
             Event::User { command } => {
                 if self.is_command_now(*command, false) {
                     self.obey(*command);
+                } else if *command == Command::Approve {
+                    self.explain_missing_name();
                 }
             }
             Event::KeptChosen { utt, send } => self.choose_kept(*utt, *send),

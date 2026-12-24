@@ -270,15 +270,19 @@ impl Machine {
     /// be undone also needs GRUVE's name, so that no stray word allows it. A command from a key or
     /// the command line has no name, and cannot say which question it means. So far only the
     /// assistant explains anything.
-    pub(crate) fn is_command_now(&mut self, command: Command, by_name: bool) -> bool {
+    pub(crate) fn is_command_now(&self, command: Command, by_name: bool) -> bool {
         let is_serious = self.asks.open.last().map(|newest| newest.serious);
         match (command, is_serious) {
             (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
-            (Command::Approve, Some(true)) if !by_name => {
-                self.notify_with_hint("This cannot be undone.", "number one, do it");
-                false
-            }
+            (Command::Approve, Some(true)) => by_name,
             _ => true,
+        }
+    }
+
+    /// Says why a "yes" did not count. The question stays open.
+    pub(crate) fn explain_missing_name(&mut self) {
+        if self.asks.open.last().is_some_and(|newest| newest.serious) {
+            self.notify_with_hint("This cannot be undone.", "number one, do it");
         }
     }
 
@@ -309,7 +313,12 @@ impl Machine {
                 self.start_fresh_conversation();
                 self.check_typed(utt, first_order);
             }
-            _ => self.check_typed(utt, text.trim()),
+            meaning => {
+                if meaning.is_unnamed_yes() {
+                    self.explain_missing_name();
+                }
+                self.check_typed(utt, text.trim());
+            }
         }
     }
 

@@ -59,6 +59,17 @@ pub(crate) enum Meaning<'a> {
     Order,
 }
 
+impl Meaning<'_> {
+    pub(crate) fn is_unnamed_yes(&self) -> bool {
+        let command = Command::Approve;
+        *self
+            == Meaning::Command {
+                command,
+                by_name: false,
+            }
+    }
+}
+
 struct Word {
     /// Lower case, without punctuation.
     plain: String,
