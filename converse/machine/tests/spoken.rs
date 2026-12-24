@@ -398,7 +398,8 @@ impl Conversation {
     fn add_a_denial(&mut self, words: &mut Vec<String>) {
         if !self.is_smooth && !words.is_empty() && self.dice.one_in(20) {
             let place = self.dice.below(words.len() as u64) as usize;
-            words.insert(place, "don't".to_owned());
+            let denial = self.dice.pick(&["don't", "'Don't'", "donʼt", "didn't"]);
+            words.insert(place, denial.to_owned());
         }
     }
 
@@ -683,7 +684,9 @@ impl Conversation {
         }
         if let Some(order) = self.orders.get_mut(&utt) {
             order.rest = Some(rest);
+            order.stop_all(self.player.count_events());
             if matches!(rest, Rest::Kept(_)) {
+                order.begin_to_rest(self.player.count_events());
                 order.was_kept = true;
                 order.kept = self.player.count_events();
             }
@@ -693,9 +696,10 @@ impl Conversation {
     /// Whether the command can end this order. It cannot mean one that was given later, and "never
     /// mind" means the last one.
     fn is_meant(&self, order: &Order, said: &Said) -> bool {
+        // Also one that went out or was dropped since then, because it was the one that was meant.
         let is_newer = |other: &Order| {
-            let is_waiting = other.rest.is_none() && !other.is_sent;
-            is_waiting && other.given > order.given && other.given <= said.began
+            let mut times = [said.began_first, said.began].into_iter();
+            times.any(|it| other.find_waiting_since(it) > Some(order.given))
         };
         order.given <= said.said_last
             && match said.command {
@@ -712,8 +716,8 @@ impl Conversation {
     /// "Try again" means the last order that had failed by then, whichever possible time counts.
     fn is_retry_of(&self, order: &Order, said: &Said) -> bool {
         let is_newer = |other: &Order| {
-            let is_kept = matches!(other.rest, Some(Rest::Kept(_)));
-            is_kept && other.kept > order.kept && other.kept <= said.began
+            let mut times = [said.began_first, said.began].into_iter();
+            times.any(|it| other.find_kept_since(it) > Some(order.kept))
         };
         !said.is_denied && order.kept <= said.began_first && !self.orders.values().any(is_newer)
     }
@@ -851,6 +855,7 @@ impl Conversation {
             Effect::Emit(Event::UttBegan { utt, began, .. }) => {
                 let order = self.orders.entry(*utt).or_default();
                 order.given = cause;
+                order.begin_to_wait(cause);
                 if let Event::Typed { text } = event {
                     order.typed = Some(list_words(text));
                 }
@@ -874,6 +879,10 @@ impl Conversation {
                     order.is_sent = *stage == Stage::Sent;
                     if order.rest.take().is_some() && !order.is_sent {
                         order.given = cause;
+                        order.begin_to_wait(cause);
+                    }
+                    if order.is_sent {
+                        order.stop_all(cause);
                     }
                 }
             }
@@ -1094,6 +1103,11 @@ impl Conversation {
         self.demand(result.is_ok(), result.err().unwrap_or_default());
         let by = self.find_obeyed(effects);
         let mut said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
+        let is_early = |utt: UttId| self.find_hearing(utt).is_answer_awaited(self.now_ms);
+        if by.is_some_and(is_early) {
+            // A "don't" can still come, so nothing may have been taken back or sent for these.
+            said.retain(|it| !matches!(it.command, Command::NeverMind | Command::TryAgain));
+        }
         said.extend(self.find_fresh_call(effects));
         for effect in effects {
             if matches!(effect, Effect::StopAgent) {

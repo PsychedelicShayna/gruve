@@ -3,7 +3,7 @@
 
 use gruve_events::{AskId, Command, Rest, SegId, UttId, Witness};
 
-/// A "yes" waits so long for every answer that is still to come.
+/// "Yes", "never mind" and "try again" wait so long for every answer that is still to come.
 const IN_TIME_MS: u64 = 2_000;
 
 /// The question that was the newest open one, and how many times another one had become that before.
@@ -96,6 +96,59 @@ pub struct Order {
     pub passes: Vec<Pass>,
     /// The event with which it was kept.
     pub kept: u64,
+
+    /// When it waited to be sent, and when it was kept: from one event until before another.
+    pub waiting: Vec<(u64, u64)>,
+    pub resting: Vec<(u64, u64)>,
+}
+
+/// Since when it was so at the time of this event.
+fn find_since(times: &[(u64, u64)], seq: u64) -> Option<u64> {
+    let mut times = times.iter();
+    let time = times.rfind(|(from, until)| *from <= seq && seq < *until)?;
+    Some(time.0)
+}
+
+fn end_last(times: &mut [(u64, u64)], seq: u64) {
+    if let Some((_, until)) = times.last_mut() {
+        *until = seq.min(*until);
+    }
+}
+
+impl Order {
+    pub fn begin_to_wait(&mut self, seq: u64) {
+        self.stop_all(seq);
+        self.waiting.push((seq, u64::MAX));
+    }
+
+    pub fn begin_to_rest(&mut self, seq: u64) {
+        self.stop_all(seq);
+        self.resting.push((seq, u64::MAX));
+    }
+
+    /// It is sent, dropped or done.
+    pub fn stop_all(&mut self, seq: u64) {
+        end_last(&mut self.waiting, seq);
+        end_last(&mut self.resting, seq);
+    }
+
+    /// It was a command or a noise.
+    fn is_no_order(&self) -> bool {
+        match self.rest {
+            Some(Rest::Empty) => true,
+            Some(Rest::Done) => self.times_sent == 0,
+            _ => false,
+        }
+    }
+
+    pub fn find_waiting_since(&self, seq: u64) -> Option<u64> {
+        let since = find_since(&self.waiting, seq);
+        since.filter(|_| !self.is_no_order())
+    }
+
+    pub fn find_kept_since(&self, seq: u64) -> Option<u64> {
+        find_since(&self.resting, seq)
+    }
 }
 
 /// The recording so far, recognised in one go. If a request is answered twice with different words,
@@ -151,7 +204,10 @@ pub struct Hearing<'a> {
 
 /// The words alone, as somebody would compare two texts by ear.
 pub fn list_words(text: &str) -> Vec<String> {
+    let text = text.replace(['’', '‘', 'ʼ', 'ʻ', '′', '´', '`', '＇'], "'");
+    let text = text.replace("''", "'");
     let words = text.split(|it: char| !it.is_alphanumeric() && it != '\'');
+    let words = words.map(|word| word.trim_matches('\''));
     let words = words.filter(|word| !word.is_empty());
     words.map(str::to_lowercase).collect()
 }
@@ -296,7 +352,7 @@ fn is_part(word: &str, command: Command) -> bool {
 }
 
 fn is_denial(word: &str) -> bool {
-    ["don't", "not", "never"].contains(&word)
+    word.ends_with("n't") || ["dont", "not", "never", "cannot", "without"].contains(&word)
 }
 
 /// The first order of a fresh conversation, if the words ask for one.
@@ -688,8 +744,7 @@ impl Hearing<'_> {
 
     /// Whether anybody heard a "don't" from the person.
     fn is_denied(&self, command: Command) -> bool {
-        let theirs = self.pieces.iter().filter(|it| !it.is_known_echo());
-        let in_pieces = theirs.flat_map(|it| it.list_heard()).cloned();
+        let in_pieces = self.pieces.iter().flat_map(|it| it.answers.clone());
         let common = self.list_common_answers().into_iter();
         let mut words = in_pieces.chain(common.map(|(_, words)| words)).flatten();
         words.any(|it| is_denial(&it) && !is_part(&it, command))
@@ -804,14 +859,24 @@ impl Hearing<'_> {
         };
         let mut in_pieces = self.pieces.iter().flat_map(|it| &it.answers);
         let mut passes = self.passes.iter();
-        let is_in_time = |it: &Pass| now_ms < it.asked_ms + IN_TIME_MS;
-        let is_any_in_time = self.passes.last().is_some_and(is_in_time);
-        !self.pieces.iter().any(|it| it.is_awaited(now_ms))
+        !self.is_answer_awaited(now_ms)
             && in_pieces.all(|it| agrees(it))
-            && passes.all(|it| {
-                !(is_any_in_time && it.is_unanswered())
-                    && agrees(&self.leave_out_echo(it).unwrap_or_default())
-            })
+            && passes.all(|it| agrees(&self.leave_out_echo(it).unwrap_or_default()))
+    }
+
+    /// Whether any answer is missing that could still come in time.
+    pub fn is_answer_awaited(&self, now_ms: u64) -> bool {
+        // A later request gives the earlier ones more time too, unless it was for a noise.
+        let is_for_words = |(nth, pass): &(usize, &Pass)| {
+            let is_retry = *nth > 0 && self.passes[nth - 1].pieces == pass.pieces;
+            let last = pass.pieces.checked_sub(1).map(|it| self.pieces[it]);
+            is_retry || last.is_none_or(|it| it.heard.is_none() || it.has_own_words())
+        };
+        let last = self.passes.iter().enumerate().rfind(is_for_words);
+        let is_any_in_time = last.is_some_and(|(_, it)| now_ms < it.asked_ms + IN_TIME_MS);
+        self.pieces.iter().any(|it| it.is_awaited(now_ms))
+            || self.passes.iter().any(|it| it.is_awaited(now_ms))
+            || is_any_in_time && self.passes.iter().any(Pass::is_unanswered)
     }
 
     /// Whether GRUVE's name is in the yes in every way in which the recording was ever understood.
