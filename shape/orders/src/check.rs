@@ -2,7 +2,7 @@
 //!
 //! Both texts are read side by side. Every word has to be the same or to sound alike, in the same
 //! place. Nothing may be new, and nothing may be gone, apart from "uh", "the" and a false start such
-//! as "press the press the button".
+//! as "press the press the button". What is not a plain word stays letter for letter.
 //!
 //! It cannot know what somebody meant. See the README for what gets through.
 
@@ -13,98 +13,181 @@ use crate::words::{Kind, Mark, Word, read};
 
 /// Each of these can turn an order into another one, or does something that cannot be taken back. So
 /// it counts only if it was heard as it is, even if something else sounds like it.
-const DECISIVE: [&str; 79] = [
+const DECISIVE: [&str; 92] = [
     "all", "any", "after", "before", "both", "but", "each", "every", "everyone", "except", "how",
-    "if", "never", "no", "nobody", "none", "not", "nothing", "nowhere", "only", "or", "unless",
-    "until", "what", "when", "where", "which", "who", "why", "without", // Directions.
-    "bottom", "down", "in", "left", "off", "on", "out", "right", "top", "up", // Actions.
-    "archive", "buy", "call", "cancel", "close", "copy", "cut", "delete", "disable", "enable",
-    "erase", "format", "hide", "install", "kill", "load", "lock", "merge", "mute", "move", "open",
-    "pay", "post", "publish", "push", "quit", "read", "remove", "reset", "save", "sell", "send",
-    "share", "start", "stop", "submit", "transfer", "unlock", "write",
+    "if", "last", "least", "less", "more", "most", "must", "never", "next", "no", "nobody", "none",
+    "not", "nothing", "nowhere", "only", "or", "previous", "unless", "until", "what", "when",
+    "where", "which", "who", "why", "with", "without", // Directions.
+    "backward", "bottom", "down", "forward", "in", "left", "off", "on", "out", "right", "top",
+    "up", // Actions.
+    "archive", "buy", "call", "cancel", "clear", "close", "copy", "cut", "delete", "disable",
+    "drop", "enable", "erase", "format", "hide", "install", "kill", "load", "lock", "merge",
+    "mute", "move", "open", "pay", "post", "publish", "push", "quit", "read", "remove", "reset",
+    "save", "sell", "send", "share", "start", "stop", "submit", "transfer", "unlock", "write",
 ];
 
-/// A sentence cannot end behind these: "Do not. Delete it."
-const LEADS_ON: [&str; 13] = [
-    "after", "before", "except", "if", "never", "not", "only", "or", "that", "to", "unless",
-    "until", "without",
+/// "Don't" and its like. Recognisers often leave the apostrophe out.
+const NEGATED: [&str; 23] = [
+    "aint", "arent", "cannot", "cant", "couldnt", "darent", "didnt", "doesnt", "dont", "hadnt",
+    "hasnt", "havent", "isnt", "mightnt", "mustnt", "neednt", "oughtnt", "shant", "shouldnt",
+    "wasnt", "werent", "wont", "wouldnt",
 ];
 
-/// What follows can be a text instead of an order. A full stop would make it one: "Type the
-/// sentence. Close this document."
-const DICTATES: [&str; 23] = [
+/// Words that numbers are made of. They stay as they were said: "one hundred and five" can be one
+/// number or two, and "seven fifty" a time or a price.
+const NUMBERS: [&str; 56] = [
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+    "hundred",
+    "thousand",
+    "million",
+    "billion",
+    "trillion",
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
+    "sixth",
+    "seventh",
+    "eighth",
+    "ninth",
+    "tenth",
+    "once",
+    "twice",
+    "dozen",
+    "double",
+    "triple",
+    "half",
+    "quarter",
+    "point",
+    "minus",
+    "plus",
+    "negative",
+    "percent",
+    "oh",
+];
+
+/// What they say begins behind them: "Do not, delete it."
+const LEADS_ON: [&str; 14] = [
+    "after", "before", "ever", "except", "if", "never", "not", "only", "or", "that", "to",
+    "unless", "until", "without",
+];
+
+/// What follows can be a text or a name, in which every word counts, also one that is there twice.
+const TAKES_TEXT: [&str; 27] = [
     "answer",
     "ask",
-    "call",
-    "called",
+    "change",
     "dictate",
+    "display",
     "enter",
     "message",
-    "name",
     "note",
     "post",
+    "print",
     "read",
+    "replace",
     "reply",
     "respond",
     "say",
     "says",
     "search",
     "sentence",
+    "swap",
     "tell",
     "text",
     "translate",
     "type",
     "word",
+    "words",
     "write",
+    "warning",
 ];
 
+/// These have names in which every letter counts, in front of them or behind them: "report" and
+/// "REPORT" can be two files. In such an order, no word changes.
+const NAMED: [&str; 36] = [
+    "account",
+    "accounts",
+    "address",
+    "branch",
+    "branches",
+    "call",
+    "called",
+    "cell",
+    "cells",
+    "class",
+    "code",
+    "column",
+    "columns",
+    "command",
+    "directory",
+    "file",
+    "files",
+    "folder",
+    "folders",
+    "function",
+    "label",
+    "name",
+    "named",
+    "package",
+    "password",
+    "path",
+    "rename",
+    "repo",
+    "repository",
+    "row",
+    "rows",
+    "sheet",
+    "tag",
+    "title",
+    "username",
+    "variable",
+];
+
+const FILLERS: [&str; 7] = ["uh", "um", "uhm", "er", "erm", "hm", "hmm"];
+
 /// Somebody who says it goes on, so if it comes twice, the first was a false start.
-const UNFINISHED: [&str; 8] = ["at", "from", "my", "of", "the", "to", "with", "your"];
+const UNFINISHED: [&str; 4] = ["my", "of", "the", "your"];
+
+fn is_one_of(word: &Word, list: &[&str]) -> bool {
+    word.kind == Kind::Plain && list.contains(&word.text.as_str())
+}
+
+/// Whether a comma beside it can change what it means.
+fn is_number(word: &Word) -> bool {
+    word.kind == Kind::Literal || is_one_of(word, &NUMBERS)
+}
 
 fn is_decisive(word: &Word) -> bool {
-    word.kind != Kind::Word || DECISIVE.contains(&word.text.as_str())
-}
-
-fn is_same(heard: &Word, repaired: &Word) -> bool {
-    match (heard.kind, repaired.kind) {
-        // "1500" can become "1,500", but "files 100,200" are perhaps two.
-        (Kind::Number { .. }, Kind::Number { .. }) => {
-            heard.text == repaired.text || heard.text == repaired.text.replace(',', "")
-        }
-        (Kind::Number { .. }, _) | (_, Kind::Number { .. }) => false,
-        _ => {
-            let (heard, repaired) = (heard.text.as_str(), repaired.text.as_str());
-            let is_either = |word| matches!(word, "write" | "right");
-            heard == repaired
-                || is_either(heard) && is_either(repaired)
-                || matches!((heard, repaired), ("a", "an") | ("an", "a"))
-        }
-    }
-}
-
-/// Whether "at seven thirty" became "7:30", or "in twenty twenty six" became "2026".
-fn is_time_or_year(heard: &[Word], place: usize, repaired: &Word) -> bool {
-    let (Some(before), Some([first, second])) = (
-        place.checked_sub(1).map(|it| heard[it].text.as_str()),
-        heard.get(place..place + 2),
-    ) else {
-        return false;
-    };
-    let spelled = Kind::Number { is_spelled: true };
-    if first.kind != spelled || second.kind != spelled || first.mark != Mark::None {
-        return false;
-    }
-    let read = |word: &Word| word.text.parse::<u64>().unwrap_or(0);
-    let (hour, minute) = (read(first), read(second));
-    let is_time = matches!(before, "at" | "until" | "before" | "after" | "since")
-        && (1..=24).contains(&hour)
-        && (10..=59).contains(&minute)
-        && repaired.text == format!("{hour}:{minute}");
-    let is_year = matches!(before, "in" | "year" | "since" | "until")
-        && (19..=20).contains(&hour)
-        && (10..=99).contains(&minute)
-        && repaired.text == format!("{hour}{minute}");
-    is_time || is_year
+    is_number(word) || is_one_of(word, &DECISIVE) || is_one_of(word, &NEGATED)
 }
 
 /// Whether a word sounds like another one, or like two or three. "New vim" can be "Neovim".
@@ -127,7 +210,10 @@ fn are_alike(heard: &[Word], repaired: &[Word]) -> bool {
         others.remove(place);
         sounds_like(&others.concat(), one)
     };
-    is_open(heard)
+    !heard
+        .iter()
+        .any(|it| it.has_inner_capitals() || it.has_apostrophe())
+        && is_open(heard)
         && is_open(repaired)
         && sounds_like(&joined, one)
         && (several.len() == 1 || joined == *one || !(0..several.len()).any(is_missing))
@@ -143,7 +229,7 @@ fn measure_false_start(rest: &[Word]) -> Option<usize> {
             && UNFINISHED.contains(&first[length - 1].text.as_str())
             && !first.iter().any(|it| it.mark == Mark::End)
             // "Rename a to a to b" means two of them.
-            && !first.iter().any(|it| it.text.len() == 1 || it.kind != Kind::Word)
+            && !first.iter().any(|it| it.text.len() == 1 || is_number(it))
             && first
                 .iter()
                 .zip(others)
@@ -154,55 +240,167 @@ fn measure_false_start(rest: &[Word]) -> Option<usize> {
 struct Comparison {
     heard: Vec<Word>,
     repaired: Vec<Word>,
-    /// Where a text may begin.
-    dictates_from: usize,
+    /// From here on, no word may be left out or added.
+    text_from: usize,
+    has_name: bool,
 }
 
 impl Comparison {
-    /// Whether the sentences may go on or end behind these two words as they do.
+    fn new(heard: Vec<Word>, repaired: Vec<Word>) -> Self {
+        let has_name = heard.iter().any(|it| is_one_of(it, &NAMED));
+        let text_from = heard.iter().position(|it| is_one_of(it, &TAKES_TEXT));
+        Self {
+            text_from: match has_name {
+                true => 0,
+                false => text_from.unwrap_or(heard.len()),
+            },
+            has_name,
+            heard,
+            repaired,
+        }
+    }
+
+    /// Whether the word can be a unit. "Mm" is a billion times "mm", and "mils" are not "miles".
+    fn is_behind_a_number(&self, heard: usize) -> bool {
+        let mut before = &self.heard[..heard];
+        while let [rest @ .., filler] = before
+            && is_one_of(filler, &FILLERS)
+        {
+            before = rest;
+        }
+        let is_called =
+            matches!(before, [.., number, one] if number.text == "number" && one.text == "one");
+        let last = before.last();
+        !is_called && last.is_some_and(|it| it.mark == Mark::None && is_number(it))
+    }
+
+    fn is_same(&self, heard: usize, repaired: usize) -> bool {
+        let (this, that) = (&self.heard[heard], &self.repaired[repaired]);
+        if this.kind != that.kind || this.text != that.text {
+            return false;
+        }
+        let begins =
+            |words: &[Word], place: usize| place == 0 || words[place - 1].mark == Mark::End;
+        let skip_first = |written: &str| written.chars().skip(1).collect::<String>();
+        if this.written == that.written {
+            true
+        } else if self.is_behind_a_number(heard) {
+            false
+        } else if self.has_name || this.text.chars().count() == 1 {
+            // "I" can be another key than "i", but a sentence begins with a capital.
+            begins(&self.heard, heard)
+                && begins(&self.repaired, repaired)
+                && skip_first(&this.written) == skip_first(&that.written)
+        } else {
+            let is_special = |it: &Word| it.has_inner_capitals() || it.has_apostrophe();
+            let is_text = heard >= self.text_from;
+            // The person can also have said "DON'T" with an apostrophe that looks different.
+            let is_kept = this.has_apostrophe()
+                && that.has_apostrophe()
+                && this.has_inner_capitals() == that.has_inner_capitals();
+            is_kept || !is_special(this) && !(is_text && is_special(that))
+        }
+    }
+
+    /// Whether what was heard could be one number up to the next word and behind it, such as "one
+    /// hundred" and "and five".
+    fn is_inside_a_number(&self, place: usize) -> bool {
+        let is_filler = |word: &&Word| is_one_of(word, &FILLERS);
+        let behind = self.heard[place + 1..].iter().filter(|it| !is_filler(it));
+        let before = self.heard[..=place]
+            .iter()
+            .rev()
+            .filter(|it| !is_filler(it));
+        let is_and = |word: &&Word| word.text == "and";
+        let is_side = |mut words: Vec<&Word>| {
+            if words.first().is_some_and(is_and) {
+                words.remove(0);
+            }
+            words.first().is_some_and(|it| is_number(it))
+        };
+        is_side(before.take(2).collect()) && is_side(behind.take(2).collect())
+    }
+
+    /// "~/draft!" can be a file with that name, so only a comma or a full stop can come or go there.
+    fn keeps_the_sign(&self, heard: usize, repaired: usize) -> bool {
+        let word = &self.heard[heard];
+        let (before, now) = (word.sign, self.repaired[repaired].sign);
+        let is_harmless = |it: Option<char>| it.is_none_or(|it| matches!(it, ',' | '.'));
+        let is_exact = self.has_name || word.kind == Kind::Literal;
+        !is_exact || before == now || is_harmless(before) && is_harmless(now)
+    }
+
+    /// Whether this only fills a pause. "5 um" is a length, and "ER" can be a name.
+    fn is_filler(&self, heard: usize) -> bool {
+        let word = &self.heard[heard];
+        // A comma behind it is only gone if there was one before it too.
+        let is_paused = word.mark == Mark::None
+            || heard + 1 == self.heard.len()
+            || word.mark == Mark::Pause && (heard == 0 || self.heard[heard - 1].mark != Mark::None);
+        FILLERS.contains(&word.text.as_str())
+            && !word.written.chars().any(char::is_uppercase)
+            && is_paused
+            && !self.is_behind_a_number(heard)
+    }
+
+    /// Sentences end where they ended. Another full stop could make an order out of a text or a
+    /// condition: "Type the sentence. Close this document." or "Delete it. Only if it is saved."
     fn keeps_the_sentence(&self, heard: usize, repaired: usize) -> bool {
         if repaired + 1 == self.repaired.len() {
-            return true;
+            return self.keeps_the_sign(heard, repaired);
         }
         let word = &self.heard[heard];
         let (before, now) = (word.mark, self.repaired[repaired].mark);
-        let is_torn = now > before && LEADS_ON.contains(&word.text.as_str());
-        let is_text = heard >= self.dictates_from;
-        !is_torn && (!is_text || (now == Mark::End) == (before == Mark::End))
+        let leads_on = is_one_of(word, &LEADS_ON) || is_one_of(word, &NEGATED);
+        let is_torn = now != before && leads_on;
+        !is_torn
+            && self.keeps_the_sign(heard, repaired)
+            && (now == Mark::End) == (before == Mark::End)
+            && (now == before || !self.is_inside_a_number(heard))
     }
 
     /// How many words can be read next in both, and whether that is a change.
     fn list_steps(&self, heard: usize, repaired: usize) -> Vec<(usize, usize, usize)> {
         let (these, those) = (&self.heard[heard..], &self.repaired[repaired..]);
         let mut steps = Vec::new();
-        if let Some(length) = measure_false_start(these) {
-            steps.push((length, 0, 0));
+        let is_text = heard >= self.text_from;
+        if !is_text {
+            if let Some(length) = measure_false_start(these) {
+                steps.push((length, 0, 0));
+            }
+            if !these.is_empty() && self.is_filler(heard) {
+                steps.push((1, 0, 0));
+            }
+            let is_the = |words: &[Word]| {
+                words.len() > 1
+                    && is_one_of(&words[0], &["the"])
+                    && words[0].mark == Mark::None
+                    && !is_number(&words[1])
+            };
+            if is_the(these) {
+                steps.push((1, 0, 1));
+            }
+            if is_the(those) {
+                steps.push((0, 1, 1));
+            }
         }
-        let is_the = |words: &[Word]| {
-            words.len() > 1 && words[0].text == "the" && words[0].mark == Mark::None
-        };
-        if is_the(these) {
-            steps.push((1, 0, 1));
-        }
-        if is_the(those) {
-            steps.push((0, 1, 1));
-        }
-        let (Some(this), Some(that)) = (these.first(), those.first()) else {
+        if these.is_empty() || those.is_empty() {
             return steps;
-        };
-        if is_same(this, that) {
+        }
+        if self.is_same(heard, repaired) {
             steps.push((1, 1, 0));
-        } else {
+        } else if these[0].text != those[0].text
+            && !self.has_name
+            && !self.is_behind_a_number(heard)
+        {
             for this in 1..=these.len().min(3) {
                 for that in 1..=those.len().min(3) {
-                    if are_alike(&these[..this], &those[..that]) {
+                    let is_new = is_text && those[..that].iter().any(Word::has_inner_capitals);
+                    if !is_new && are_alike(&these[..this], &those[..that]) {
                         steps.push((this, that, 1));
                     }
                 }
             }
-        }
-        if is_time_or_year(&self.heard, heard, that) {
-            steps.push((2, 1, 0));
         }
         steps.retain(|&(this, that, _)| {
             this == 0 || that == 0 || self.keeps_the_sentence(heard + this - 1, repaired + that - 1)
@@ -240,13 +438,7 @@ pub fn says_the_same(heard: &str, repaired: &str) -> bool {
     }
     // One change in a short order, and one more for every four words.
     let allowed = 1 + heard.len() / 4;
-    let dictates = |word: &Word| DICTATES.contains(&word.text.as_str());
-    let comparison = Comparison {
-        dictates_from: heard.iter().position(dictates).unwrap_or(heard.len()),
-        heard,
-        repaired,
-    };
-    comparison.can_match(allowed)
+    Comparison::new(heard, repaired).can_match(allowed)
 }
 
 #[cfg(test)]
@@ -259,42 +451,32 @@ mod tests {
             ("paws the video", "Pause the video."),
             (
                 "uh press the press the left arrow three times wait 250 ms and um take a picture",
-                "Press the left arrow 3 times, wait 250ms, and take a picture.",
+                "Press the left arrow three times, wait 250 ms, and take a picture.",
             ),
-            ("Number one, dont close it", "Number one, don't close it."),
-            (
-                "wait two hundred fifty milliseconds",
-                "Wait 250 milliseconds.",
-            ),
-            ("press the write arrow", "Press the right arrow."),
+            ("Number one dont close it", "Number one, don't close it."),
+            ("number one paws it", "Number one, pause it."),
             ("open new vim", "Open Neovim."),
             ("find it on get hub", "Find it on GitHub."),
             ("close window", "Close the window."),
-            ("send a email", "Send an email."),
-            // Numbers.
-            ("meet at seven thirty", "Meet at 7:30."),
-            ("the year twenty twenty six", "The year 2026."),
-            ("it costs fifteen hundred", "It costs 1,500."),
-            ("it costs five dollars", "It costs $5."),
-            ("a hundred and five pages", "105 pages."),
-            ("one hundred and five", "105"),
-            ("open file number one", "Open file #1."),
-            ("open the first one", "Open the 1st one."),
-            ("press left twice", "Press left 2 times."),
-            ("wait two point five seconds", "Wait 2.5 s."),
+            ("press five and weight", "Press five, and wait."),
+            ("set it to -$5 now uh", "Set it to -$5 now."),
+            ("go left, uh, wait", "Go left, wait."),
+            ("delete the file report", "Delete the file report."),
+            ("tell sarah to paws it", "Tell Sarah to pause it."),
+            (
+                "type \"he'll um\" and paws",
+                "Type \"he'll um\", and pause.",
+            ),
             // Contractions.
-            ("you cannot miss it", "You can't miss it."),
             ("he hasnt paid yet", "He hasn't paid yet."),
-            ("they werent there", "They weren't there."),
             ("you mustnt send it", "You mustn't send it."),
-            ("he hadnt paid", "He hadn't paid."),
             // Several sentences, and a change of mind.
             ("go left no right", "Go left, no, right."),
+            ("paws it. close it", "Pause it. Close it."),
             (
                 "do not delete the copy save it",
-                "Do not delete the copy. Save it.",
+                "Do not delete the copy, save it.",
             ),
-            ("type hello. close it", "Type hello. Close it."),
         ] {
             assert!(says_the_same(heard, repaired), "{heard:?} -> {repaired:?}");
         }
@@ -328,6 +510,53 @@ mod tests {
             ("send one billion", "Send 1."),
             ("press seven thirty times", "Press 7:30 times."),
             ("press five five times", "Press five times."),
+            (
+                "pay one hundred and twenty thousand dollars",
+                "Pay 100 and $20,000.",
+            ),
+            (
+                "pay one hundred and twenty thousand dollars",
+                "Pay $120,000.",
+            ),
+            ("select rows one hundred and five", "Select rows 105."),
+            ("use 2 point 5 six", "Use 2.56 6."),
+            ("use 2 point 5 six", "Use 2.56."),
+            ("set gain to - 3 dB", "Set gain to 3 dB."),
+            ("turn it down to 1 mW", "Turn it down to 1 MW."),
+            ("use 5 MB", "Use 5 Mb."),
+            ("wait until twenty thirty", "Wait until 20:30."),
+            ("wait until twenty thirty", "Wait until 2030."),
+            ("wake me at seven thirty", "Wake me at 7:30."),
+            ("sell at seven fifty", "Sell at 7:50."),
+            ("press it three times", "Press it 3 times."),
+            ("wait 250 ms", "Wait 250ms."),
+            ("transfer 100, 200", "Transfer 100 200."),
+            ("press five five times", "Press five, five times."),
+            ("pay one hundred and five", "Pay one hundred, and five."),
+            ("pay one hundred uh and five", "Pay one hundred, and five."),
+            ("pay five hundred and 75 dollars", "Pay 500 and $75."),
+            ("press for", "Press four."),
+            ("set the rate to -$5", "Set the rate to $5."),
+            ("set the speed to - one point five", "Set the speed to 1.5."),
+            (
+                "set the speed to - one point five",
+                "Set the speed to one point five.",
+            ),
+            ("move by -\u{a0}5 pixels", "Move by 5 pixels."),
+            ("set the length to five mm", "Set the length to five Mm."),
+            ("set the pressure to 5 mbar", "Set the pressure to 5 Mbar."),
+            ("go five miles", "Go five mils."),
+            ("move 5 uh mm", "Move 5 Mm."),
+            ("move five uh miles", "Move five mils."),
+            ("set the width to 5 um", "Set the width to 5."),
+            ("set the inductance to 10 uH", "Set the inductance to 10."),
+            (
+                "pay one hundred uh, and twenty thousand dollars",
+                "Pay one hundred and twenty thousand dollars.",
+            ),
+            ("pay one hundred and uh, five", "Pay one hundred and five."),
+            ("delete cells A1, Z99", "Delete cells A1: Z99."),
+            ("delete rows 1, 100", "Delete rows 1: 100."),
         ]);
     }
 
@@ -369,6 +598,11 @@ mod tests {
             ("go left no right", "Go right."),
             ("tell no one the password", "Tell everyone the password."),
             ("tell no one the password", "Tell No. 1 the password."),
+            ("tell him no. 1 is enough", "Tell him number 1 is enough."),
+            ("wait uh. stop", "Wait stop."),
+            ("email ER the invoice", "Email the invoice."),
+            ("do not, delete it", "Do not delete it."),
+            ("do not uh, delete it", "Do not delete it."),
             ("number one open file number one", "Number one, open file."),
             ("he hasnt paid", "He has paid."),
             ("save it then wait", "Save it."),
@@ -397,7 +631,6 @@ mod tests {
             ("stop", "..."),
             ("stop", ""),
             ("uh", "Publish."),
-            ("uh", "Uh."),
             ("", "Send."),
             ("", ""),
             ("turn off the lights", "Turn on the lights."),
@@ -453,6 +686,44 @@ mod tests {
                 "type the sentence close this document",
                 "Type \"the sentence\" close this document.",
             ),
+            ("type \"go to go to settings\"", "Type \"go to settings\"."),
+            ("open \"the the file\"", "Open \"the file\"."),
+            ("open \"the file\"", "Open \"file\"."),
+            ("open \"paws\"", "Open \"pause\"."),
+            (
+                "change \"right\" to \"write\"",
+                "Change \"write\" to \"write\".",
+            ),
+            ("find the word \"um\"", "Find the word \"\"."),
+            ("type um", "Type."),
+            ("type \"he'll\"", "Type \"hell\"."),
+            ("type 'he'll'", "Type 'hell'."),
+            ("replace she'll with shell", "Replace shell with shell."),
+            ("replace well with well", "Replace we'll with well."),
+            ("open she'll", "Open shell."),
+            ("delete \"Backup1\"", "Delete \"Backup 1\"."),
+            ("type github", "Type GitHub."),
+            ("type of the of the", "Type of the."),
+            ("rename red to red to blue", "Rename red to blue."),
+            (
+                "change the text from from to to",
+                "Change the text from to to.",
+            ),
+            (
+                "delete it only if the backup succeeded",
+                "Delete it. Only if the backup succeeded.",
+            ),
+            (
+                "if the payment fails cancel it",
+                "If the payment fails. Cancel it.",
+            ),
+            ("do not ever delete this", "Do not ever. Delete this."),
+            ("do not ever delete this", "Do not ever, delete this."),
+            (
+                "print the words delete this",
+                "Print the words. Delete this.",
+            ),
+            ("close it. do not", "Close it, do not."),
             ("do not delete it", "Do not. Delete it."),
             ("do not delete it", "Do not, delete it."),
         ]);
@@ -464,6 +735,23 @@ mod tests {
             ("open Documents/Taxes.txt", "Open Documents/../Taxes.txt."),
             ("delete draft.md", "Delete draft.md.bak."),
             ("delete draft.md", "Delete draft. Md."),
+            ("delete draft-old", "Delete draft old."),
+            ("delete the file BACKUP-OLD", "Delete the file backup-old."),
+            ("delete the file report", "Delete the file REPORT."),
+            ("delete the report file", "Delete the REPORT file."),
+            ("delete the file report", "Delete the file Report."),
+            ("delete the paws file", "Delete the pause file."),
+            ("delete folder report2", "Delete folder report 2."),
+            ("delete cell A1", "Delete cell AN1."),
+            ("delete column A", "Delete column AN."),
+            ("press A1", "Press a1."),
+            ("press x", "Press X."),
+            ("press i in vim", "Press I in vim."),
+            ("copy it to D: now", "Copy it to D now."),
+            ("delete file ~/draft!", "Delete file ~/draft."),
+            ("delete file draft!", "Delete file draft."),
+            ("delete the file REPORT", "Delete the file report."),
+            ("re-sign the contract", "Resign the contract."),
             ("open notes_old.txt", "Open notes-old.txt."),
             ("write to a@example.org", "Write to b@example.org."),
         ]);
@@ -486,8 +774,8 @@ mod tests {
         for _ in 0..20_000 {
             let length = 1 + choose(8);
             let text: String = (0..length).map(|_| parts[choose(parts.len())]).collect();
-            let has_words = text.contains(char::is_alphanumeric);
-            assert!(!has_words || says_the_same(&text, &text), "{text:?}");
+            let is_empty = text.trim().is_empty();
+            assert!(is_empty || says_the_same(&text, &text), "{text:?}");
         }
     }
 
