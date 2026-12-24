@@ -172,6 +172,9 @@ const NAMED: [&str; 36] = [
     "variable",
 ];
 
+/// Orders to change a text can be about one capital: "Replace dog with Dog."
+const CHANGES_TEXT: [&str; 3] = ["change", "replace", "swap"];
+
 const FILLERS: [&str; 7] = ["uh", "um", "uhm", "er", "erm", "hm", "hmm"];
 
 /// Somebody who says it goes on, so if it comes twice, the first was a false start.
@@ -243,6 +246,7 @@ struct Comparison {
     /// From here on, no word may be left out or added.
     text_from: usize,
     has_name: bool,
+    changes_text: bool,
 }
 
 impl Comparison {
@@ -255,6 +259,7 @@ impl Comparison {
                 false => text_from.unwrap_or(heard.len()),
             },
             has_name,
+            changes_text: heard.iter().any(|it| is_one_of(it, &CHANGES_TEXT)),
             heard,
             repaired,
         }
@@ -265,7 +270,7 @@ impl Comparison {
     fn is_behind_a_number(&self, heard: usize) -> bool {
         let mut before = &self.heard[..heard];
         while let [rest @ .., filler] = before
-            && is_one_of(filler, &FILLERS)
+            && (is_one_of(filler, &FILLERS) || is_one_of(filler, &["the"]))
         {
             before = rest;
         }
@@ -292,6 +297,11 @@ impl Comparison {
             begins(&self.heard, heard)
                 && begins(&self.repaired, repaired)
                 && skip_first(&this.written) == skip_first(&that.written)
+        } else if self.changes_text
+            && !begins(&self.heard, heard)
+            && this.written.replace('’', "'") != that.written.replace('’', "'")
+        {
+            false
         } else {
             let is_special = |it: &Word| it.has_inner_capitals() || it.has_apostrophe();
             let is_text = heard >= self.text_from;
@@ -566,6 +576,7 @@ mod tests {
             ("pay one hundred and uh, five", "Pay one hundred and five."),
             ("delete cells A1, Z99", "Delete cells A1: Z99."),
             ("delete rows 1, 100", "Delete rows 1: 100."),
+            ("move 5 the mm", "Move 5 Mm."),
         ]);
     }
 
@@ -716,6 +727,12 @@ mod tests {
             ("open she'll", "Open shell."),
             ("delete \"Backup1\"", "Delete \"Backup 1\"."),
             ("type github", "Type GitHub."),
+            ("replace dog with Dog", "Replace Dog with Dog."),
+            ("replace dog with Dog", "Replace dog with dog."),
+            (
+                "change o'connor to O'connor",
+                "Change O'connor to O'connor.",
+            ),
             ("type of the of the", "Type of the."),
             ("rename red to red to blue", "Rename red to blue."),
             (

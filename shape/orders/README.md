@@ -11,6 +11,7 @@ A model at OpenRouter repairs the text, and plain code then reads both texts sid
 - a number is written in another way, because "seven fifty" can be a time or a price, and "one hundred and five" one number or two,
 - it mentions a file, a folder, a branch or anything else with an exact name, and a word or a capital changed,
 - a word such as "not", "only", "left", "delete" or "send" was made from another one that sounds like it, or into one,
+- it asks to change or replace something, and a capital changed,
 - a sentence ends where none ended before, because "Type the sentence. Close this document." is another order,
 - a word is left out of a text that is to be typed, read aloud or searched for,
 - more than about one place in four words is changed,
