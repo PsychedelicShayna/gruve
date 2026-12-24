@@ -56,6 +56,10 @@ impl Desk for Desktop {
         })
     }
 
+    fn check(&self, _: &[Step]) -> Result<(), DeskStop> {
+        Ok(())
+    }
+
     fn run(
         &mut self,
         aim: &Aim,
