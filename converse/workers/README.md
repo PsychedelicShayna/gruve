@@ -29,7 +29,7 @@ What stays open:
 - Your own NeoPi settings count where GRUVE's say nothing, for example which search engine is used.
 - A model that runs on this PC or at home has to be named in the setup. Pages can then lead the scout to that one address.
 
-It needs a system that allows unprivileged user namespaces, as most do. Elsewhere a job fails and says so. A proxy of your own, as in `PI_PROXY`, is not used. Whether every provider of models can be reached through the gate has not been tried.
+It needs a system that allows unprivileged user namespaces, which some do not. There, a job fails and names that as a possible cause. A proxy of your own, as in `PI_PROXY`, is not used. Whether every provider of models can be reached through the gate has not been tried.
 
 ## Limits
 

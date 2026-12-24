@@ -31,7 +31,7 @@ pub const DOOR: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOS
 const WAITING: i32 = 128;
 
 /// Where the listening socket arrives.
-pub struct Door(tokio::net::UnixStream);
+pub struct Handover(tokio::net::UnixStream);
 
 /// The kernel's `struct ifreq`, as far as it is about flags.
 #[repr(C)]
@@ -86,7 +86,7 @@ fn open_door(user: &[u8], group: &[u8], ours: BorrowedFd) -> io::Result<()> {
     Ok(())
 }
 
-pub fn put_apart(command: &mut Command) -> io::Result<Door> {
+pub fn put_apart(command: &mut Command) -> io::Result<Handover> {
     let (ours, theirs) = UnixStream::pair()?;
     ours.set_nonblocking(true)?;
     let user = format!("{0} {0} 1", getuid().as_raw()).into_bytes();
@@ -94,10 +94,10 @@ pub fn put_apart(command: &mut Command) -> io::Result<Door> {
     let theirs = OwnedFd::from(theirs);
     // SAFETY: It only makes system calls, with memory that is there already.
     unsafe { command.pre_exec(move || open_door(&user, &group, theirs.as_fd())) };
-    Ok(Door(tokio::net::UnixStream::from_std(ours)?))
+    Ok(Handover(tokio::net::UnixStream::from_std(ours)?))
 }
 
-impl Door {
+impl Handover {
     pub async fn receive(self) -> io::Result<TcpListener> {
         let receive = || -> io::Result<OwnedFd> {
             let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];

@@ -1,6 +1,6 @@
 //! Programs that go through the gate, to servers on this PC. The tests never leave it.
 
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use gruve_gate::{Gate, Target};
@@ -189,11 +189,25 @@ async fn run_enclosed(script: &str, admitted: Option<Target>) -> String {
     program.args(["-c", script]);
     program.env("NO_PROXY", "localhost").env("no_proxy", "*");
     program.env("http_proxy", "http://elsewhere:1");
-    let _gate = Gate::enclose(&mut program, admitted).unwrap();
-    let output = tokio::task::spawn_blocking(move || program.output().unwrap()).await;
+    program.stdout(Stdio::piped());
+    let door = Gate::enclose(&mut program, admitted).unwrap();
+    let running = program.spawn().unwrap();
+    let _gate = door.open().await.unwrap();
+    let output = tokio::task::spawn_blocking(move || running.wait_with_output().unwrap()).await;
     let output = output.unwrap();
     assert!(output.status.success(), "{output:?}");
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn a_program_that_does_not_start_keeps_nobody_waiting() {
+    let mut program = Command::new("/there/is/no/such/program");
+    let door = Gate::enclose(&mut program, None).unwrap();
+    assert!(program.spawn().is_err());
+    drop(program);
+    // The network was there before the program was missed, so its door may have come out.
+    let opened = timeout(Duration::from_secs(5), door.open()).await;
+    assert!(opened.is_ok(), "it waits for ever");
 }
 
 #[tokio::test]

@@ -9,8 +9,9 @@ A page can send such a worker to this PC or to your router: with a link, with a 
 A program can ignore a proxy, and so can every helper that it starts. So the program gets a network of its own, which is empty except for the gate. There is no way around it, because there is nothing else.
 
 ```rust
-let gate = Gate::enclose(&mut command, None)?;   // before the program starts
+let door = Gate::enclose(&mut command, None)?;   // before the program starts
 let program = command.spawn()?;
+let gate = door.open().await?;
 drop(gate);                                      // ends every connection
 ```
 

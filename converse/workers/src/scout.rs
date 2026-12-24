@@ -93,10 +93,12 @@ impl Running {
     async fn start(setup: &Setup) -> anyhow::Result<Running> {
         let folder = tempfile::tempdir().context("making an empty folder")?;
         let mut command = command(setup, &folder);
-        let gate = Gate::enclose(command.as_std_mut(), setup.model_at_home.clone())?;
+        let door = Gate::enclose(command.as_std_mut(), setup.model_at_home.clone())?;
         // NeoPi asks this one first, and would also fill it from the person's files.
-        command.env("PI_PROXY", format!("http://{}", gate.address()));
-        let mut neopi = NeoPi::run(command, SETTINGS)?;
+        command.env("PI_PROXY", format!("http://{}", door.address()));
+        let mut neopi = NeoPi::run(command, SETTINGS)
+            .context("it needs a network of its own, which this system may not allow")?;
+        let gate = door.open().await?;
         greet(&mut neopi).await?;
         Ok(Running {
             neopi,

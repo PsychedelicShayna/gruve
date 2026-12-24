@@ -21,7 +21,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket, lookup_host};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
-use apart::DOOR;
+use apart::{DOOR, Handover};
 use public::{is_at_home, is_public};
 use relay::{read_head, relay};
 use request::{Request, encode, read_request};
@@ -59,9 +59,9 @@ impl Gate {
 
     /// Puts a program into a network of its own, in which there is nothing but this gate. That also
     /// holds for every program that it starts. The command must be started once, and fails to start
-    /// where the system allows no such network.
-    pub fn enclose(command: &mut Command, admitted: Option<Target>) -> anyhow::Result<Gate> {
-        let door = apart::put_apart(command).context("making a network of its own")?;
+    /// where the system allows no such network. After that, the door has to be opened.
+    pub fn enclose(command: &mut Command, admitted: Option<Target>) -> anyhow::Result<Door> {
+        let listener = apart::put_apart(command).context("making a network of its own")?;
         let proxy = format!("http://{DOOR}");
         // Some programs only read them in capitals, and others only in small letters.
         for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
@@ -72,22 +72,36 @@ impl Gate {
         for name in ["NO_PROXY", "no_proxy"] {
             command.env(name, "nobody.invalid");
         }
-
-        let serving = tokio::spawn(async move {
-            // Without a listener, the program has not started, and says so itself.
-            if let Ok(listener) = door.receive().await {
-                serve_all(listener, admitted).await;
-            }
-        });
-        Ok(Gate {
-            address: DOOR,
-            serving,
-        })
+        Ok(Door { listener, admitted })
     }
 
     /// Where the program finds it.
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+}
+
+/// The way out of a network that begins with its program.
+pub struct Door {
+    listener: Handover,
+    admitted: Option<Target>,
+}
+
+impl Door {
+    /// Where the program will find it.
+    pub fn address(&self) -> SocketAddr {
+        DOOR
+    }
+
+    /// To be called once the program has started. What it asks for before that waits. If it did not
+    /// start, this fails as soon as the command is dropped.
+    pub async fn open(self) -> anyhow::Result<Gate> {
+        let listener = self.listener.receive().await;
+        let listener = listener.context("opening the only way out of a network")?;
+        Ok(Gate {
+            address: DOOR,
+            serving: tokio::spawn(serve_all(listener, self.admitted)),
+        })
     }
 }
 
