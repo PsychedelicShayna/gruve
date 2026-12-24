@@ -6,11 +6,12 @@
 use std::time::Duration;
 
 use gruve_events::{
-    AskId, Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, Rest, SegId, SegmentText,
-    Stage, Timer, UttId, Witness,
+    Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, Rest, SegId, SegmentText, Stage,
+    Timer, UttId, Witness,
 };
 
 use crate::Machine;
+use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
     Meaning, begins_fresh_call, find_end_phrase, has_content, list_words, understand,
@@ -60,8 +61,8 @@ struct Segment {
     witness: Option<Witness>,
     /// This PC made sound meanwhile.
     is_over_sound: bool,
-    /// The question that was the open one all the while.
-    question: Option<AskId>,
+    /// The question that was the newest one when it began.
+    question: Option<NewestAsk>,
     /// The event with which it began.
     began_seq: u64,
     /// Every final text it was given, except for what this PC said.
@@ -243,7 +244,7 @@ impl Spoken {
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
     /// has to be said while that question was the open one, GRUVE's name too. What follows does not
     /// matter.
-    fn list_replies(&self, wanted: Command, text: &str, newest: Option<AskId>) -> Vec<Reply> {
+    fn list_replies(&self, wanted: Command, text: &str, newest: Option<NewestAsk>) -> Vec<Reply> {
         let Some(ask) = newest else {
             return Vec::new();
         };
@@ -337,13 +338,6 @@ impl Spoken {
             }
         };
         place.map(|it| it.began_seq)
-    }
-
-    /// Another question is the newest one now. Whoever is speaking may mean either.
-    fn follow_question(&mut self, newest: Option<AskId>) {
-        for segment in self.segments.iter_mut().filter(|it| it.to.is_none()) {
-            segment.question = segment.question.filter(|it| Some(*it) == newest);
-        }
     }
 
     /// The whole recording is being recognised. Of the answers so far only those stay that say
@@ -570,16 +564,6 @@ impl Machine {
         let spoken = spoken.filter_map(|open| open.spoken.as_mut());
         for segment in spoken.flat_map(|it| &mut it.segments) {
             segment.is_over_sound |= segment.to.is_none();
-        }
-    }
-
-    /// Notices when another question becomes the newest one while somebody speaks.
-    pub(crate) fn follow_newest_question(&mut self) {
-        let newest = self.find_newest_ask();
-        self.ear.follow_question(newest);
-        let spoken = self.utterances.open.iter_mut();
-        for spoken in spoken.filter_map(|open| open.spoken.as_mut()) {
-            spoken.follow_question(newest);
         }
     }
 
