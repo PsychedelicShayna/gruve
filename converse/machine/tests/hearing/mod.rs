@@ -631,57 +631,59 @@ impl Hearing<'_> {
         text: &[String],
         theirs: &[&'a Piece],
     ) -> (Option<&'a Piece>, Option<&'a Piece>) {
-        let list_said = |pieces: &[&'a Piece]| {
-            let mut said: Vec<(String, &'a Piece)> = Vec::new();
-            for piece in pieces {
-                let words = piece.heard.clone().unwrap_or(vec!["?".to_owned()]);
-                said.extend(words.into_iter().map(|word| (word, *piece)));
-            }
-            said
-        };
-        let said = list_said(theirs);
-        let (words, places): (Vec<_>, Vec<_>) = said.into_iter().unzip();
-        let found = find_whole_commands(&words, command);
-        let limit = self.find_limit(command, text, theirs.len(), |pieces| {
-            list_said(&theirs[..pieces]).len()
+        let wanted = find_whole_commands(text, command).len();
+        let mut said: Vec<(String, usize)> = Vec::new();
+        for (nth, piece) in theirs.iter().enumerate() {
+            let words = piece.heard.clone().unwrap_or(vec!["?".to_owned()]);
+            said.extend(words.into_iter().map(|word| (word, nth)));
+        }
+        // Every answer, and how many of these pieces it is about.
+        let passes = self.passes.iter().filter_map(|pass| {
+            let before = self.pieces[..pass.pieces].iter();
+            let count = before.filter(|it| !it.is_known_echo()).count();
+            Some((count, self.use_theirs(pass)?))
         });
+        let passes: Vec<_> = passes.collect();
 
-        let in_text =
-            limit.and_then(|(text, last, size)| find_counterpart(&text, last, &words[..size]));
+        // The person said the last command behind these pieces, for an answer has fewer of them there
+        // and no other word behind its last one.
+        let has_fewer = |words: &[String]| {
+            let found = find_whole_commands(words, command);
+            let rest = &words[found.last().copied().unwrap_or(0)..];
+            found.len() < wanted && !has_order_words(rest, command)
+        };
+        let cleared = passes.iter().filter(|(_, words)| has_fewer(words));
+        let cleared = cleared.map(|(count, _)| *count).max().unwrap_or(0);
 
-        let place_in_text = in_text.map(|at| places[at]);
+        let as_many = |words: &[String]| find_whole_commands(words, command).len() >= wanted;
+        let mut enough: Vec<_> = passes.iter().filter(|(_, it)| as_many(it)).collect();
+        let whole = (theirs.len(), text.to_vec());
+        enough.push(&whole);
+        let shortest = enough.iter().map(|(count, _)| *count).min().unwrap_or(0);
+        let before: Vec<_> = said.iter().filter(|(_, nth)| *nth < shortest).collect();
+        let words: Vec<_> = before.iter().map(|(word, _)| word.clone()).collect();
+        let mut place_in_text = None;
+        for (_, answer) in enough.iter().filter(|(count, _)| *count == shortest) {
+            let last = find_whole_commands(answer, command).pop();
+            let at = last
+                .map(|last| find_counterpart(answer, last, &words).map_or(0, |it| before[it].1));
+            place_in_text = place_in_text.into_iter().chain(at).min();
+        }
+
+        let words: Vec<_> = said.iter().map(|(word, _)| word.clone()).collect();
+        let found = find_whole_commands(&words, command);
         for (nth, at) in found.iter().enumerate().rev() {
+            let piece = said[*at].1;
             let begin = if nth == 0 { 0 } else { found[nth - 1] };
             let end = found.get(nth + 1).copied().unwrap_or(words.len());
-            let is_alone = !has_order_words(&words[begin..end], command);
-            if is_alone || in_text.is_some_and(|it| *at <= it) {
-                return (Some(places[*at]), place_in_text);
+            let near = said[begin..end].iter().enumerate();
+            let near = near.filter(|(place, (_, nth))| begin + place >= *at || *nth >= cleared);
+            let near: Vec<_> = near.map(|(_, (word, _))| word.clone()).collect();
+            if !has_order_words(&near, command) || place_in_text.is_some_and(|it| piece <= it) {
+                return (Some(theirs[piece]), place_in_text.map(|it| theirs[it]));
             }
         }
-        (None, place_in_text)
-    }
-
-    /// The first text with as many whole commands as this one has, the place of its last one, and how
-    /// many words the pieces have that it is about.
-    fn find_limit(
-        &self,
-        command: Command,
-        text: &[String],
-        count: usize,
-        size_of: impl Fn(usize) -> usize,
-    ) -> Option<(Vec<String>, usize, usize)> {
-        let wanted = find_whole_commands(text, command).len();
-        let mut texts = vec![(count, text.to_vec())];
-        for pass in self.passes {
-            let before = self.pieces[..pass.pieces].iter();
-            let theirs = before.filter(|it| !it.is_known_echo()).count();
-            texts.extend(self.use_theirs(pass).map(|words| (theirs, words)));
-        }
-        texts.retain(|(_, it)| find_whole_commands(it, command).len() >= wanted);
-        // The text itself comes first, so that it wins against another answer about everything.
-        let (pieces, text) = texts.into_iter().min_by_key(|(pieces, _)| *pieces)?;
-        let last = find_whole_commands(&text, command).pop()?;
-        Some((text, last, size_of(pieces)))
+        (None, place_in_text.and_then(|it| theirs.get(it).copied()))
     }
 
     /// The beginning of the last piece in which any answer has the command, or in which somebody can
