@@ -97,8 +97,6 @@ struct Segment {
     began_seq: u64,
     /// Every final answer it was given.
     finals: Vec<Final>,
-    /// The words that it had when the text of everything was chosen.
-    settled: Vec<String>,
     /// The newest draft that had a doubt that the person said it.
     doubt: Option<(u32, Witness)>,
 }
@@ -149,11 +147,6 @@ impl Segment {
         matches!(self.heard, Heard::Words | Heard::Nothing)
     }
 
-    /// Whether it still has the words that were chosen.
-    fn has_settled_text(&self) -> bool {
-        self.heard != Heard::Words || list_words(&self.text) == self.settled
-    }
-
     fn note_final(&mut self, answer: Final) {
         if !self.finals.contains(&answer) {
             self.finals.push(answer);
@@ -192,7 +185,8 @@ pub(crate) enum Whole {
     Missing,
     /// The event for which it was asked. Every other answer is about a shorter utterance.
     Asked(u64),
-    Text(String),
+    /// The event for which it was asked. All answers to that are among the passes.
+    Text(u64),
 }
 
 /// One time that the whole recording was to be recognised.
@@ -251,10 +245,8 @@ pub(crate) struct Spoken {
     pub(crate) is_last_try: bool,
     /// All words are known, and the utterance has its final text.
     pub(crate) is_final: bool,
-    /// The words of that text.
-    settled: Vec<String>,
-    /// It is the text of the whole recording, and not that of the pieces.
-    is_settled_on_whole: bool,
+    /// That text.
+    settled: String,
     /// The event for which cleaning up was asked, while that goes on.
     pub(crate) shaping: Option<u64>,
     /// It is the first order of a fresh conversation, which has not begun yet. Whatever was ordered
@@ -279,8 +271,7 @@ impl Spoken {
             has_given_up: false,
             is_last_try: false,
             is_final: false,
-            settled: Vec::new(),
-            is_settled_on_whole: false,
+            settled: String::new(),
             shaping: None,
             opens_fresh: None,
         }
@@ -300,7 +291,6 @@ impl Spoken {
             question: speech.asked,
             began_seq: speech.seq,
             finals: Vec::new(),
-            settled: Vec::new(),
             doubt: None,
         });
     }
@@ -624,25 +614,12 @@ impl Spoken {
 
     pub(crate) fn settle_on(&mut self, text: &str) {
         self.is_final = true;
-        self.settled = list_words(text);
-        self.is_settled_on_whole = self.find_usable_whole() == Some(text);
-        for segment in &mut self.segments {
-            segment.settled = list_words(&segment.text);
-        }
+        self.settled = text.to_owned();
     }
 
-    /// Whether the final text is still right. An answer can come late and show that words are
-    /// missing, that this PC said them, or that it was a "stop".
+    /// Whether the final text would be chosen again, with everything that is known by now.
     pub(crate) fn does_text_hold(&self) -> bool {
-        let has_all_words = self.choose_text().is_some_and(|text| {
-            let words = list_words(&text);
-            !has_fewer_words(&words, &self.settled) && !has_fewer_words(&self.settled, &words)
-        });
-        let is_source_usable = match self.is_settled_on_whole {
-            true => self.find_usable_whole().is_some(),
-            false => self.segments.iter().all(Segment::has_settled_text),
-        };
-        has_all_words && is_source_usable && !self.is_stop_in_any_answer()
+        self.choose_text().as_ref() == Some(&self.settled) && !self.is_stop_in_any_answer()
     }
 
     /// The text of the whole recording, if nothing speaks against it. A "stop" in any usable answer
@@ -650,13 +627,11 @@ impl Spoken {
     pub(crate) fn find_usable_whole(&self) -> Option<&str> {
         let is_about_everything = |it: &&Pass| it.segments == self.segments.len();
         let passes = self.passes.iter().filter(is_about_everything);
-        let stops = passes.map(|it| it.text.as_str()).filter(|it| is_stop(it));
-        let whole = match &self.whole {
-            Whole::Text(text) => Some(text.as_str()),
-            _ => None,
-        };
-        let mut texts = stops.chain(whole);
-        texts.find(|text| self.is_usable(text))
+        let is_newest = |it: &&Pass| self.whole == Whole::Text(it.asked) || is_stop(&it.text);
+        let texts = passes.filter(is_newest).map(|it| it.text.as_str());
+        let usable = texts.filter(|text| self.is_usable(text));
+        // If two answers to one request differ, it is always the same one, whichever came first.
+        usable.max_by_key(|text| (is_stop(text), *text))
     }
 
     /// Whether this can be the text of everything. It must not bring back what this PC may have said,

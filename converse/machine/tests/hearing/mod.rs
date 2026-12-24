@@ -288,10 +288,13 @@ impl Hearing<'_> {
         (!self.pieces.iter().any(is_doubtful)).then_some(whole)
     }
 
-    /// Every text that the order may go out with.
+    /// Every text that the order may go out with. If the last request was answered twice, that can be
+    /// either answer.
     pub fn list_texts(&self) -> Vec<Vec<String>> {
-        let texts = self.join_pieces().into_iter();
-        texts.chain(self.find_usable_whole()).collect()
+        let last = self.find_whole().map(|it| it.asked);
+        let passes = self.passes.iter().filter(|it| Some(it.asked) == last);
+        let wholes = passes.filter_map(|it| self.use_whole(it));
+        self.join_pieces().into_iter().chain(wholes).collect()
     }
 
     /// Whether an order can go out with these words instead of the pieces' own ones. Where two
@@ -350,9 +353,9 @@ impl Hearing<'_> {
     /// nobody could tell. Nor could anybody if it has different words, but as many of them as
     /// any answer.
     pub fn loses_words(&self, text: &[String]) -> bool {
-        let is_made_up = self
-            .find_whole()
-            .is_some_and(|whole| whole.is_made_up && whole.heard.as_deref() == Some(text));
+        let passes = self.passes.iter();
+        let mut wholes = passes.filter(|it| it.pieces == self.pieces.len());
+        let is_made_up = wholes.any(|it| it.is_made_up && it.heard.as_deref() == Some(text));
         let count = |pieces: &[&Piece]| {
             let heard = pieces.iter().filter_map(|it| it.heard.as_ref());
             heard.flatten().count()
