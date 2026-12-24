@@ -14,7 +14,7 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_fresh_call, find_end_phrase, has_content, is_lead_in, list_words, understand,
+    Meaning, begins_command, find_end_phrase, has_content, is_lead_in, list_words, understand,
 };
 use crate::utterance::Utterance;
 
@@ -283,15 +283,15 @@ impl Spoken {
         pieces.collect()
     }
 
-    /// The piece in which this command began. The first pieces can have been misheard. If none has
-    /// it, it can have been any of them, also one that seemed to have no words. Then the last one
-    /// counts.
+    /// The piece in which this command began. The first pieces can have been misheard, and the last
+    /// ones too if the first word of the command is there.
     fn find_place_of(&self, wanted: Command) -> Option<&Segment> {
         let is_meant = |meaning: Meaning| matches!(meaning, Meaning::Command { command, .. } if command == wanted);
         let pieces = self.list_pieces_with_words();
         let mut endings = (0..pieces.len()).map(|begin| &pieces[begin..]);
         let place = endings.find_map(|ending| Self::find_beginning(ending, is_meant));
-        place.or(self.segments.last())
+        let begins_it = |it: &&&Segment| begins_command(&it.text, wanted);
+        place.or_else(|| pieces.iter().rfind(begins_it).copied())
     }
 
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
@@ -376,9 +376,13 @@ impl Spoken {
         }
     }
 
-    /// The event with which the command began. Whatever was ordered later is not meant by it.
-    pub(crate) fn find_beginning_of(&self, command: Command) -> Option<u64> {
-        self.find_place_of(command).map(|it| it.began_seq)
+    /// The event with which the command began. Whatever was ordered later is not meant by it. If no
+    /// piece tells, it can have been any of them, so this is the first and the last possible one.
+    pub(crate) fn find_beginning_of(&self, command: Command) -> Option<(u64, u64)> {
+        let place = self.find_place_of(command);
+        let first = place.or(self.segments.first())?;
+        let last = place.or(self.segments.last())?;
+        Some((first.began_seq, last.began_seq))
     }
 
     /// The same for a fresh conversation whose first order follows at once. If no piece has the
@@ -394,7 +398,7 @@ impl Spoken {
         let place = place.or_else(|| {
             let mut pieces = self.segments.iter();
             let says_something = |it: &&Segment| it.heard == Heard::Words && !is_lead_in(&it.text);
-            let begins_it = |it: &&Segment| begins_fresh_call(&it.text);
+            let begins_it = |it: &&Segment| begins_command(&it.text, fresh);
             let first = pieces.find(says_something);
             first.filter(begins_it).or(self.segments.first())
         });

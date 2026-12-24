@@ -246,10 +246,15 @@ impl Machine {
         let Some(utterance) = self.take_to_rest(utt, Rest::Done) else {
             return;
         };
-        let said_seq = utterance.find_order_since(|it| it.find_beginning_of(command));
+        let (first, last) = utterance.find_possible_beginnings_of(command);
+        let said_seq = match command {
+            // In doubt it stops too much.
+            Command::Stop | Command::Fresh => last,
+            _ => first,
+        };
 
         match command {
-            Command::NeverMind => self.never_mind(said_seq),
+            Command::NeverMind => self.never_mind_between(first, last),
             Command::TryAgain => self.try_again(said_seq),
             Command::Stop | Command::Fresh => {
                 let later = self.utterances.take_ordered_since(said_seq);

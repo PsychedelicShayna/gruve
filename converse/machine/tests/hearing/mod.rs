@@ -392,8 +392,24 @@ impl Hearing<'_> {
         Some((command, places))
     }
 
-    /// Where the words of the command began, without what led in to them.
+    /// Where the words of the command began, without what led in to them. If only the whole recording
+    /// has all of them, the first one can still be the end of a piece.
     fn find_beginning_of(&self, command: Command) -> Option<&Piece> {
+        let first_word = match command {
+            Command::NeverMind => Some("never"),
+            Command::TryAgain => Some("try"),
+            Command::Fresh => Some("fresh"),
+            _ => None,
+        };
+        let ends_with_it = |piece: &&&Piece| {
+            let last = piece.heard.as_ref().and_then(|it| it.last());
+            first_word.is_some() && last.map(String::as_str) == first_word
+        };
+        if self.find_in_pieces().map(|(it, _)| it) != Some(command)
+            && let Some(piece) = self.pieces.iter().rfind(ends_with_it)
+        {
+            return Some(piece);
+        }
         let places = self.list_places_of(command);
         let says_it = |begin: &usize| {
             let heard = places[*begin..].iter().filter_map(|it| it.heard.clone());
