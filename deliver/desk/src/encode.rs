@@ -59,13 +59,26 @@ fn make_small_jpeg(pixels: &RgbImage) -> Result<(Vec<u8>, u32), ImageError> {
     }
 }
 
-pub(crate) fn save(shot: &Shot, folder: &Path) -> Result<Picture, ImageError> {
+/// Nobody learns of a file if saving fails, and it can show anything that was on the screen.
+fn delete(png: &Path) {
+    // It failed already, and that is what the caller hears.
+    let _ = std::fs::remove_file(png);
+}
+
+/// The file is gone if it could not be written as a whole.
+fn write_png(pixels: &RgbImage, png: &Path, file: File) -> Result<(), ImageError> {
+    let mut writer = BufWriter::new(file);
+    let encoder = PngEncoder::new(&mut writer);
+    let written = pixels.write_with_encoder(encoder);
+    let written = written.and_then(|()| Ok(writer.flush()?));
+    written.inspect_err(|_| delete(png))
+}
+
+fn save(shot: &Shot, folder: &Path) -> Result<Picture, ImageError> {
     let pixels = shot.develop();
     let (jpeg, jpeg_shrunk) = make_small_jpeg(&pixels)?;
     let (png, file) = create_next_file(folder)?;
-    let mut writer = BufWriter::new(file);
-    pixels.write_with_encoder(PngEncoder::new(&mut writer))?;
-    writer.flush()?;
+    write_png(&pixels, &png, file)?;
 
     let (width, height) = pixels.dimensions();
     Ok(Picture {
@@ -78,9 +91,70 @@ pub(crate) fn save(shot: &Shot, folder: &Path) -> Result<Picture, ImageError> {
     })
 }
 
+/// Saves all of them or none.
+pub(crate) fn save_all(shots: &[Shot], folder: &Path) -> Result<Vec<Picture>, ImageError> {
+    let mut pictures: Vec<Picture> = Vec::new();
+    for shot in shots {
+        match save(shot, folder) {
+            Ok(picture) => pictures.push(picture),
+            Err(why) => {
+                pictures.iter().for_each(|it| delete(&it.png));
+                return Err(why);
+            }
+        }
+    }
+    Ok(pictures)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new empty folder that is gone at the end.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn create(name: &str) -> Folder {
+            let name = format!("gruve-desk-{name}-{}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::create_dir(&path).unwrap();
+            Folder(path)
+        }
+
+        fn count(&self) -> usize {
+            std::fs::read_dir(&self.0).unwrap().count()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn no_file_stays_if_a_later_picture_cannot_be_saved() {
+        let folder = Folder::create("later");
+        let good = || Shot::blank(4, 3);
+
+        let pictures = save_all(&[good(), good()], &folder.0).unwrap();
+        assert_eq!((pictures.len(), folder.count()), (2, 2));
+
+        // No format can hold a picture without pixels.
+        assert!(save_all(&[good(), good(), Shot::blank(0, 0)], &folder.0).is_err());
+        assert_eq!(folder.count(), 2);
+    }
+
+    #[test]
+    fn half_a_file_does_not_stay() {
+        let folder = Folder::create("half");
+        let png = folder.0.join("picture-1.png");
+        std::fs::write(&png, "").unwrap();
+        let only_to_read = File::open(&png).unwrap();
+
+        assert!(write_png(&RgbImage::new(4, 3), &png, only_to_read).is_err());
+        assert_eq!(folder.count(), 0);
+    }
 
     /// Noise is the worst case: it compresses worse than anything on a real screen.
     #[test]
