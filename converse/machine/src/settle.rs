@@ -53,8 +53,7 @@ impl Machine {
             return self.obey_spoken(utt, Command::Stop);
         }
         if !spoken.has_words() {
-            self.row("U17");
-            return self.rest_empty(utt);
+            return self.consider_only_whole(utt);
         }
 
         // The whole text would bring back what this PC said itself.
@@ -75,11 +74,38 @@ impl Machine {
             }
             // A gap can wait for the whole text as long as anything can.
             Whole::Asked(_) if is_text_missing => {}
-            Whole::Asked(_) => {
-                if !self.timers.is_running(Timer::Whole(utt)) {
-                    self.row("U15");
-                    self.start_timer(Timer::Whole(utt), self.limits.whole);
-                }
+            Whole::Asked(_) => self.wait_for_whole(utt),
+        }
+    }
+
+    fn wait_for_whole(&mut self, utt: UttId) {
+        if !self.timers.is_running(Timer::Whole(utt)) {
+            self.row("U15");
+            self.start_timer(Timer::Whole(utt), self.limits.whole);
+        }
+    }
+
+    /// No piece has words. The whole recording is the last to say whether there were any.
+    fn consider_only_whole(&mut self, utt: UttId) {
+        let Some(spoken) = self.find_spoken(utt) else {
+            return;
+        };
+        if spoken.is_whole_awaited() {
+            return self.wait_for_whole(utt);
+        }
+        if !spoken.has_words_only_in_whole() {
+            self.row("U17");
+            return self.rest_empty(utt);
+        }
+
+        match &spoken.whole {
+            Whole::Text(text) if spoken.is_surely_theirs() => {
+                let text = text.clone();
+                self.finish_text(utt, &text);
+            }
+            _ => {
+                self.row("U18");
+                self.keep_unrecognised(utt, Problem::Recognition);
             }
         }
     }
@@ -163,6 +189,10 @@ impl Machine {
             return self.recognise_again(utt, true);
         }
 
+        self.keep_unrecognised(utt, problem);
+    }
+
+    fn keep_unrecognised(&mut self, utt: UttId, problem: Problem) {
         self.keep(utt, KeptWhy::Transcribe(problem));
         let text = format!("{} The recording is kept.", describe(problem));
         self.complain(Cue::ErrorTranscribe, problem, text, Some(TRY_AGAIN));

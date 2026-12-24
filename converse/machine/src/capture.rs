@@ -226,6 +226,22 @@ impl Spoken {
         self.is_text_missing() || has_content(&self.join_text())
     }
 
+    /// Whether the whole text has words although the pieces have none.
+    pub(crate) fn has_words_only_in_whole(&self) -> bool {
+        let has_content = matches!(&self.whole, Whole::Text(text) if has_content(text));
+        has_content && !self.has_words() && !self.may_have_echo()
+    }
+
+    /// Whether the whole text can still turn out to have words although the pieces have none.
+    pub(crate) fn is_whole_awaited(&self) -> bool {
+        matches!(self.whole, Whole::Asked(_)) && !self.has_words() && !self.may_have_echo()
+    }
+
+    /// Whether the person said everything in the recording, and surely nobody else.
+    pub(crate) fn is_surely_theirs(&self) -> bool {
+        self.segments.iter().all(Segment::is_surely_theirs)
+    }
+
     fn is_end_unknown(&self) -> bool {
         self.segments
             .iter()
@@ -556,8 +572,12 @@ impl Machine {
         }
 
         if !has_words {
+            let may_have_words = spoken.is_whole_awaited() || spoken.has_words_only_in_whole();
             if silence < self.limits.no_words {
                 self.wait_for_silence(Timer::NoWords, self.limits.no_words, silence);
+            } else if may_have_words {
+                self.row("U11");
+                self.end_speech(utt, Ending::NoWords);
             } else {
                 self.row("U12");
                 self.rest_empty(utt);
@@ -796,7 +816,8 @@ impl Machine {
                 segment.is_cut |= segment.to.is_none();
             }
         }
-        let has_words = self.find_spoken(utt).is_some_and(|it| it.has_words());
+        let spoken = self.find_spoken(utt);
+        let has_words = spoken.is_some_and(|it| it.has_words() || it.has_words_only_in_whole());
 
         if self.utterances.is_collecting(utt) {
             let ending = Ending::MicLost;
