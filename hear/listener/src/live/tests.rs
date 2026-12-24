@@ -50,12 +50,11 @@ fn listen(
     let stop = signals.clone();
     let (parts, started) = mpsc::channel();
     let listener = thread::spawn(move || {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/firered-vad/models");
         let mut listener = Listener::new(
             "stand-in".into(),
             Box::new(open_source),
             stop,
-            SpeechDetector::load_from(&models).unwrap(),
+            SpeechDetector::load_from(&detector_folder()).unwrap(),
             recogniser,
             publisher,
         );
@@ -78,6 +77,10 @@ fn listen(
         current,
         listener,
     }
+}
+
+fn detector_folder() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/firered-vad/models")
 }
 
 fn known_recording() -> Vec<i16> {
@@ -417,6 +420,7 @@ fn another_program_controls_the_microphone_and_reads_what_it_hears() {
         &socket,
         running.sender.clone(),
         Arc::clone(&running.current),
+        detector_folder(),
     )
     .unwrap();
 
@@ -495,7 +499,13 @@ fn a_reader_that_stops_reading_lets_go_of_the_recording() {
     recording.push(&vec![0; 15 * 16_000]);
     let held = Arc::downgrade(&recording);
     let current: CurrentRecording = Arc::new(Mutex::new(Some(recording)));
-    control::serve(&socket, mpsc::channel().0, Arc::clone(&current)).unwrap();
+    control::serve(
+        &socket,
+        mpsc::channel().0,
+        Arc::clone(&current),
+        PathBuf::new(),
+    )
+    .unwrap();
     let (_, _reader) = ask(&socket, r#"{"samples":{"from":0}}"#);
     let closed = current.lock().unwrap().take().unwrap();
     closed.end();
@@ -513,7 +523,7 @@ fn a_reader_that_leaves_lets_go_of_a_stalled_recording() {
     let recording = Arc::new(Recording::starting_at(0));
     recording.push(&[7; PIECE]);
     let current: CurrentRecording = Arc::new(Mutex::new(Some(Arc::clone(&recording))));
-    control::serve(&socket, mpsc::channel().0, current).unwrap();
+    control::serve(&socket, mpsc::channel().0, current, PathBuf::new()).unwrap();
     let (_, mut reader) = ask(&socket, r#"{"samples":{"from":0}}"#);
     reader.read_exact(&mut [0; 2 * PIECE]).unwrap();
     // It waits through a silence of the recorder.
@@ -526,4 +536,257 @@ fn a_reader_that_leaves_lets_go_of_a_stalled_recording() {
     wait_until(|| Arc::strong_count(&recording) == 2);
     std::fs::remove_file(&socket).unwrap();
     std::fs::remove_dir(&folder).unwrap();
+}
+
+/// Sends the recording over a connection that is used again and again.
+fn have_recognised(connection: &mut BufReader<UnixStream>, pcm: &[i16]) -> String {
+    let request = format!(r#"{{"recognise":{{"samples":{}}}}}"#, pcm.len());
+    let bytes: Vec<u8> = pcm.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+    writeln!(connection.get_mut(), "{request}").unwrap();
+    connection.get_mut().write_all(&bytes).unwrap();
+    let mut answer = String::new();
+    connection.read_line(&mut answer).unwrap();
+    answer.trim().to_owned()
+}
+
+#[test]
+fn another_program_has_recordings_recognised() {
+    let folder = std::env::temp_dir().join(format!("gruve-listen-text-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let socket = folder.join("control.sock");
+    let (recognised, heard) = mpsc::channel::<Vec<i16>>();
+    let running = listen(true, stalling_recorder, move |pcm| {
+        recognised.send(pcm.to_vec())?;
+        match pcm {
+            [i16::MIN, ..] => Err(anyhow!("broken")),
+            pcm if pcm.iter().all(|sample| *sample == 0) => Ok(String::new()),
+            _ => Ok("words".into()),
+        }
+    });
+    control::serve(
+        &socket,
+        running.sender.clone(),
+        Arc::clone(&running.current),
+        detector_folder(),
+    )
+    .unwrap();
+    let mut connection = BufReader::new(UnixStream::connect(&socket).unwrap());
+
+    // The microphone is closed all the while.
+    let sentence = known_recording();
+    assert_eq!(
+        have_recognised(&mut connection, &sentence),
+        r#"{"text":"words"}"#
+    );
+    assert_eq!(heard.try_iter().collect::<Vec<_>>().concat(), sentence);
+    assert_eq!(
+        have_recognised(&mut connection, &[0; 16_000]),
+        r#"{"text":""}"#
+    );
+    assert_eq!(
+        have_recognised(&mut connection, &[i16::MIN; 16_000]),
+        r#"{"error":"broken"}"#
+    );
+    heard.try_iter().for_each(drop);
+
+    // A second is the least that the recogniser gets.
+    have_recognised(&mut connection, &[5; 800]);
+    assert_eq!(
+        heard.recv().unwrap(),
+        [vec![5; 800], vec![0; 15_200]].concat()
+    );
+
+    // Longer than speech can get, so it is cut where nobody speaks, as seldom as possible.
+    let long = [sentence.as_slice(), &[0; 5 * 16_000], &sentence].concat();
+    assert_eq!(
+        have_recognised(&mut connection, &long),
+        r#"{"text":"words words"}"#
+    );
+    let pieces: Vec<Vec<i16>> = heard.try_iter().collect();
+    assert_eq!(pieces.len(), 2);
+    let samples: usize = pieces.iter().map(Vec::len).sum();
+    assert!(samples > long.len() * 9 / 10, "{samples}");
+    assert!(pieces.iter().all(|piece| piece.len() <= 21 * 16_000));
+
+    // The rest of a recording that is too long is not taken for the next request.
+    let too_long = ask(&socket, r#"{"recognise":{"samples":57600001}}"#);
+    assert!(too_long.0.contains("more than"));
+    assert!(read_samples(too_long.1).is_empty());
+
+    running.signals.stop();
+    running.listener.join().unwrap().unwrap();
+    std::fs::remove_file(&socket).unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+}
+
+/// A listener with a control connection, whose recogniser waits before each answer until it is let
+/// go on. It tells how many samples it was given.
+struct Held {
+    running: Running,
+    folder: PathBuf,
+    given: Receiver<usize>,
+    go_on: Sender<()>,
+}
+
+impl Held {
+    fn start(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let (giving, given) = mpsc::channel();
+        let (go_on, waiting) = mpsc::channel();
+        let running = listen(true, stalling_recorder, move |pcm| {
+            giving.send(pcm.len())?;
+            waiting.recv()?;
+            Ok("words".into())
+        });
+        control::serve(
+            &folder.join("control.sock"),
+            running.sender.clone(),
+            Arc::clone(&running.current),
+            detector_folder(),
+        )
+        .unwrap();
+        Self {
+            running,
+            folder,
+            given,
+            go_on,
+        }
+    }
+
+    fn send(&self, samples: usize, sent: &[u8]) -> UnixStream {
+        let mut connection = UnixStream::connect(self.folder.join("control.sock")).unwrap();
+        writeln!(connection, r#"{{"recognise":{{"samples":{samples}}}}}"#).unwrap();
+        connection.write_all(sent).unwrap();
+        connection
+    }
+
+    fn next_given(&self) -> usize {
+        self.given.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    fn finish(self) {
+        drop(self.go_on);
+        self.running.signals.stop();
+        self.running.listener.join().unwrap().unwrap();
+        std::fs::remove_file(self.folder.join("control.sock")).unwrap();
+        std::fs::remove_dir(&self.folder).unwrap();
+    }
+}
+
+#[test]
+fn live_speech_goes_before_waiting_recordings() {
+    let (publisher, writing) = Publisher::start(io::sink(), || false).unwrap();
+    let (giving, given) = mpsc::channel();
+    let (go_on, waiting) = mpsc::channel::<()>();
+    let (recogniser, recognising) = recogniser::start(Arc::clone(&publisher), move |pcm| {
+        giving.send(pcm.len())?;
+        waiting.recv()?;
+        Ok(String::new())
+    })
+    .unwrap();
+    let leave_piece = || {
+        recogniser.leave_piece(Piece {
+            pcm: vec![0; 1],
+            answer: mpsc::channel().0,
+            is_wanted: Box::new(|| true),
+        })
+    };
+    leave_piece().unwrap();
+    assert_eq!(given.recv().unwrap(), 1);
+    // One is being recognised, and as many wait as can.
+    let waiting_pieces = std::iter::repeat_with(leave_piece).take_while(Result::is_ok);
+    assert_eq!(waiting_pieces.count(), 16);
+    for number in 1..=3 {
+        let speech = Speech {
+            seg: SegId(number),
+            pcm: vec![0; 2],
+            ended_by: 0,
+        };
+        assert!(recogniser.leave_speech(speech).is_ok());
+    }
+    drop(recogniser);
+    drop(go_on);
+    let order: Vec<usize> = given.iter().collect();
+    assert_eq!(order[..3], [2; 3]);
+    assert_eq!(order[3..], [1; 16]);
+    recognising.join().unwrap();
+    drop(publisher);
+    writing.finish().unwrap();
+}
+
+#[test]
+fn nothing_is_recognised_for_a_program_that_left() {
+    let held = Held::start("gruve-listen-gone");
+    let sentence = known_recording();
+    let long = [sentence.as_slice(), &[0; 10 * 16_000], &sentence].concat();
+    let bytes: Vec<u8> = long
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
+    let leaving = held.send(long.len(), &bytes);
+    let first = held.next_given();
+    assert!(first > 0 && first < long.len());
+
+    // This one waits, and leaves before its turn.
+    let waiting = held.send(16_003, &[0; 32_006]);
+    drop((leaving, waiting));
+    // This one has only said that nothing more will come.
+    let staying = held.send(16_005, &[0; 32_010]);
+    staying.shutdown(std::net::Shutdown::Write).unwrap();
+    held.go_on.send(()).unwrap();
+    assert_eq!(held.next_given(), 16_005);
+    held.go_on.send(()).unwrap();
+    let mut answer = String::new();
+    BufReader::new(staying).read_line(&mut answer).unwrap();
+    assert_eq!(answer.trim(), r#"{"text":"words"}"#);
+    held.finish();
+}
+
+#[test]
+fn nobody_searches_a_recording_for_a_program_that_left() {
+    let asked = std::cell::Cell::new(0);
+    let is_wanted = || {
+        asked.set(asked.get() + 1);
+        asked.get() < 3
+    };
+    let found = speech_detector::find_speech(&detector_folder(), &known_recording(), is_wanted);
+    assert!(found.is_err());
+    assert_eq!(asked.get(), 3);
+}
+
+#[test]
+fn a_recording_that_does_not_arrive_is_an_error() {
+    let held = Held::start("gruve-listen-part");
+    let stalled = held.send(2, &[0; 2]);
+    let ended = held.send(2, &[0; 2]);
+    ended.shutdown(std::net::Shutdown::Write).unwrap();
+    for (connection, problem) in [(ended, "ended early"), (stalled, "stopped arriving")] {
+        let mut answer = String::new();
+        // To the end: the connection closes.
+        BufReader::new(connection)
+            .read_to_string(&mut answer)
+            .unwrap();
+        assert!(answer.starts_with(r#"{"error":"#), "{answer}");
+        assert!(answer.contains(problem), "{answer}");
+    }
+    held.finish();
+}
+
+#[test]
+fn speech_without_a_pause_is_cut_as_live_speech_is() {
+    let held = Held::start("gruve-listen-unbroken");
+    let speech = &known_recording()[16_000..37_000];
+    let unbroken: Vec<i16> = speech.iter().copied().cycle().take(360_000).collect();
+    let pcm = [&[0; 8_000], unbroken.as_slice()].concat();
+    let bytes: Vec<u8> = pcm.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+    let _connection = held.send(pcm.len(), &bytes);
+    let mut given = Vec::new();
+    while given.iter().sum::<usize>() < 355_000 {
+        given.push(held.next_given());
+        held.go_on.send(()).unwrap();
+    }
+    assert!(given.len() > 1);
+    assert!(given.iter().all(|piece| *piece <= 21 * 16_000), "{given:?}");
+    held.finish();
 }

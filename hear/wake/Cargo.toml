@@ -1,0 +1,14 @@
+[package]
+name = "gruve-wake"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Hears the wake phrases"
+publish = false
+
+[dependencies]
+gruve-events = { path = "../../core/events" }
+sherpa-onnx = "=2.0.4"
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]
