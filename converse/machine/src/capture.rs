@@ -11,7 +11,7 @@ use gruve_events::{
 };
 
 use crate::Machine;
-use crate::ear::Overheard;
+use crate::ear::NewSpeech;
 use crate::phrases::{Meaning, find_end_phrase, has_content, list_words, understand};
 use crate::utterance::Utterance;
 
@@ -60,6 +60,8 @@ struct Segment {
     is_over_sound: bool,
     /// The question that was open when it began.
     question: Option<AskId>,
+    /// The event with which it began.
+    began_seq: u64,
 }
 
 impl Segment {
@@ -132,9 +134,9 @@ impl Spoken {
         }
     }
 
-    fn add_segment(&mut self, seg: SegId, is_over_sound: bool, question: Option<AskId>) {
+    fn add_segment(&mut self, speech: NewSpeech) {
         self.segments.push(Segment {
-            seg,
+            seg: speech.seg,
             to: None,
             rev: None,
             text: String::new(),
@@ -142,8 +144,9 @@ impl Spoken {
             asked: None,
             is_cut: false,
             witness: None,
-            is_over_sound,
-            question,
+            is_over_sound: speech.is_over_sound,
+            question: speech.asked,
+            began_seq: speech.seq,
         });
     }
 
@@ -192,6 +195,12 @@ impl Spoken {
             && !list_words(&self.join_text()).is_empty();
         let places = self.list_places_of(yes);
         !is_contradicted && places.iter().all(|it| it.is_surely_theirs())
+    }
+
+    /// The event with which the command began. Whatever was ordered later is not meant by it.
+    pub(crate) fn find_beginning_of(&self, command: Command) -> Option<u64> {
+        let places = self.list_places_of(command);
+        places.last().map(|it| it.began_seq)
     }
 
     pub(crate) fn is_text_awaited(&self) -> bool {
@@ -353,23 +362,17 @@ impl Machine {
     }
 
     /// `overheard` is speech that has already begun.
-    pub(crate) fn begin_speech(&mut self, utt: UttId, began: Began, overheard: Option<Overheard>) {
+    pub(crate) fn begin_speech(&mut self, utt: UttId, began: Began, overheard: Option<NewSpeech>) {
         self.row("U1");
         let from = overheard.as_ref().map_or(self.sample, |it| it.from);
         let mut spoken = Spoken::new(from);
-        if let Some(Overheard {
-            seg,
-            asked,
-            is_over_sound,
-            ..
-        }) = overheard
-        {
-            spoken.add_segment(seg, is_over_sound, asked);
+        if let Some(speech) = overheard {
+            spoken.add_segment(speech);
         }
         self.utterances.open.push(Utterance {
             stage: Stage::Collecting,
             spoken: Some(spoken),
-            ..Utterance::new(utt, began)
+            ..Utterance::new(utt, began, self.seq)
         });
 
         self.emit(Event::UttBegan { utt, began, from });
@@ -403,18 +406,16 @@ impl Machine {
     }
 
     /// More is being said, so nothing that waits for silence counts.
-    pub(crate) fn speech_goes_on(&mut self, utt: UttId, seg: SegId) {
+    pub(crate) fn speech_goes_on(&mut self, utt: UttId, speech: NewSpeech) {
         self.row("U2");
         for timer in SILENCES {
             self.clear_timer(timer);
         }
         self.cancel_question(utt);
 
-        let asked = self.find_newest_ask();
-        let is_over_sound = self.ear.is_pc_playing;
         if let Some(spoken) = self.find_spoken(utt) {
             spoken.whole = Whole::Missing;
-            spoken.add_segment(seg, is_over_sound, asked);
+            spoken.add_segment(speech);
             if spoken.complete.is_none() {
                 spoken.asked_about = None;
             }

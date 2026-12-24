@@ -27,13 +27,16 @@ pub(crate) struct Ear {
     is_dictating: bool,
     /// Something other than GRUVE makes sound on this PC.
     pub(crate) is_pc_playing: bool,
-    overheard: Option<Overheard>,
+    /// Speech that is going on and belongs to no utterance.
+    overheard: Option<NewSpeech>,
 }
 
-/// Speech that is going on and belongs to no utterance.
+/// Speech that has just begun, and how things stood then.
 #[derive(Debug)]
-pub(crate) struct Overheard {
+pub(crate) struct NewSpeech {
     pub(crate) seg: SegId,
+    /// The event with which it began.
+    pub(crate) seq: u64,
     /// Its first sample.
     pub(crate) from: u64,
     /// The question that was open when it began.
@@ -144,22 +147,22 @@ impl Machine {
     }
 
     pub(crate) fn speech_started(&mut self, seg: SegId, sample: u64) {
+        let speech = NewSpeech {
+            seg,
+            seq: self.seq,
+            from: sample,
+            asked: self.find_newest_ask(),
+            is_over_sound: self.ear.is_pc_playing,
+        };
         match self.ear.mode {
-            Mode::Capturing(utt) => self.speech_goes_on(utt, seg),
+            Mode::Capturing(utt) => self.speech_goes_on(utt, speech),
             Mode::Tail(utt) if self.can_reopen(utt) => {
                 self.row("E9");
                 self.turn_ear(Mode::Capturing(utt));
                 self.reopen(utt);
-                self.speech_goes_on(utt, seg);
+                self.speech_goes_on(utt, speech);
             }
-            _ => {
-                self.ear.overheard = Some(Overheard {
-                    seg,
-                    from: sample,
-                    asked: self.find_newest_ask(),
-                    is_over_sound: self.ear.is_pc_playing,
-                });
-            }
+            _ => self.ear.overheard = Some(speech),
         }
     }
 

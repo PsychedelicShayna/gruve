@@ -20,6 +20,8 @@ use crate::workers::IsCertain;
 pub(crate) struct Utterance {
     pub(crate) utt: UttId,
     pub(crate) began: Began,
+    /// The event with which it was ordered, or ordered again.
+    pub(crate) ordered_seq: u64,
     pub(crate) stage: Stage,
     pub(crate) raw: String,
     pub(crate) cleaned: Option<String>,
@@ -37,10 +39,11 @@ pub(crate) struct Utterance {
 }
 
 impl Utterance {
-    pub(crate) fn new(utt: UttId, began: Began) -> Utterance {
+    pub(crate) fn new(utt: UttId, began: Began, ordered_seq: u64) -> Utterance {
         Utterance {
             utt,
             began,
+            ordered_seq,
             stage: Stage::Checking,
             raw: String::new(),
             cleaned: None,
@@ -115,6 +118,12 @@ impl Utterances {
     pub(crate) fn take_open(&mut self, utt: UttId) -> Option<Utterance> {
         let place = self.open.iter().position(|open| open.utt == utt)?;
         Some(self.open.remove(place))
+    }
+
+    /// Takes out what was ordered since then and has not been accepted.
+    pub(crate) fn take_ordered_since(&mut self, seq: u64) -> Vec<Utterance> {
+        let is_later = |open: &mut Utterance| open.ordered_seq > seq && open.stage != Stage::Sent;
+        self.open.extract_if(.., is_later).collect()
     }
 
     /// The kept order whose acceptance is still possible.
@@ -230,7 +239,7 @@ impl Machine {
         let asks_for_words = wants_words(text);
         self.utterances.open.push(Utterance {
             raw: text.to_owned(),
-            ..Utterance::new(utt, Began::Typed)
+            ..Utterance::new(utt, Began::Typed, self.seq)
         });
 
         // Nobody types by accident, so it has to survive from the first moment.
@@ -254,8 +263,9 @@ impl Machine {
     }
 
     /// The newest order that the assistant has not confirmed. One that was given up counts too,
-    /// because it can still be accepted, but not if a later order has replaced it.
-    fn find_unconfirmed_order(&self) -> Option<UttId> {
+    /// because it can still be accepted, but not if a later order has replaced it. Nothing counts
+    /// that was ordered after `seq`.
+    fn find_unconfirmed_order(&self, seq: u64) -> Option<UttId> {
         let current = self.turn.order.as_ref().map(|order| order.prompt);
         let given_up = self
             .utterances
@@ -267,18 +277,20 @@ impl Machine {
         self.utterances
             .open
             .iter()
-            .rfind(|open| open.stage != Stage::Sent)
+            .rfind(|open| open.stage != Stage::Sent && open.ordered_seq <= seq)
             .map_or(given_up, |open| Some(open.utt))
     }
 
-    pub(crate) fn never_mind(&mut self) {
-        match self.find_unconfirmed_order() {
+    /// `said_seq` is the event with which it was said.
+    pub(crate) fn never_mind(&mut self, said_seq: u64) {
+        match self.find_unconfirmed_order(said_seq) {
             Some(utt) => {
                 self.cancel_order(utt);
             }
             None => {
                 self.play(Cue::Say(State::No));
-                if self.utterances.any_open() {
+                let mut open = self.utterances.open.iter();
+                if open.any(|open| open.ordered_seq <= said_seq) {
                     self.notify_with_hint("The assistant already has it.", "stop");
                 }
             }
@@ -531,6 +543,7 @@ impl Machine {
         let may_have_run = matches!(kept.why, KeptWhy::MaybeSent | KeptWhy::MayHaveRun(_));
         let mut utterance = Utterance {
             stage: Stage::Checking,
+            ordered_seq: self.seq,
             resend: kept.utterance.resend || may_have_run,
             ..kept.utterance
         };

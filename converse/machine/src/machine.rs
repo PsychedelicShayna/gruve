@@ -212,7 +212,7 @@ impl Machine {
     pub(crate) fn obey(&mut self, command: Command) {
         match command {
             Command::Stop => self.stop_everything(),
-            Command::NeverMind => self.never_mind(),
+            Command::NeverMind => self.never_mind(self.seq),
             Command::TryAgain => self.try_again(),
             Command::Fresh => {
                 self.start_fresh_conversation();

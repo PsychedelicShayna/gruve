@@ -198,9 +198,26 @@ impl Machine {
         self.complain(Cue::ErrorTranscribe, problem, text, Some(TRY_AGAIN));
     }
 
+    /// Its text can come late, and meanwhile the person may have ordered something else. Only what
+    /// was ordered before the command is meant by it. The key can also be pressed after the words
+    /// have begun. Then everything before the key counts.
     pub(crate) fn obey_spoken(&mut self, utt: UttId, command: Command) {
-        self.take_to_rest(utt, Rest::Done);
-        self.obey(command);
+        let Some(utterance) = self.take_to_rest(utt, Rest::Done) else {
+            return;
+        };
+        let spoken = utterance.spoken.as_ref();
+        let began_seq = spoken.and_then(|it| it.find_beginning_of(command));
+        let said_seq = utterance.ordered_seq.max(began_seq.unwrap_or_default());
+
+        match command {
+            Command::NeverMind => self.never_mind(said_seq),
+            Command::Stop | Command::Fresh => {
+                let later = self.utterances.take_ordered_since(said_seq);
+                self.obey(command);
+                self.utterances.open.extend(later);
+            }
+            _ => self.obey(command),
+        }
     }
 
     fn finish_text(&mut self, utt: UttId, text: &str) {
