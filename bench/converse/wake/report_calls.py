@@ -7,6 +7,7 @@ CALLS is a folder with <condition>.tsv from `mix.py`, HITS one with <condition>.
 """
 
 import collections
+import math
 import pathlib
 import statistics
 import sys
@@ -24,6 +25,11 @@ def find_delay(hits, begin, end, phrase):
     """How long after the end of the call its phrase was noticed, in ms. None if it was not."""
     times = [at for name, at in hits if name == phrase and begin <= at <= end + LATEST]
     return (times[0] - end) * 1000 / RATE if times else None
+
+
+def find_middle_and_late(delays):
+    """The median, and the delay that 95% stay within."""
+    return statistics.median(delays), sorted(delays)[math.ceil(0.95 * len(delays)) - 1]
 
 
 def report(calls_folder, hits_folder):
@@ -44,8 +50,7 @@ def report(calls_folder, hits_folder):
                 delays.append(delay)
         shares = [f"{100 * statistics.mean(found[group]):.1f}%"
                   for group in ["all", "Computer", "NumberOne", "alone", "in a sentence"]]
-        delays.sort()
-        times = [f"{delays[int(share * len(delays))]:.0f}" for share in (0.5, 0.95)] if delays else ["-", "-"]
+        times = [f"{delay:.0f}" for delay in find_middle_and_late(delays)] if delays else ["-", "-"]
         print(table.stem, len(found["all"]), *shares, *times, sep="\t")
 
 
