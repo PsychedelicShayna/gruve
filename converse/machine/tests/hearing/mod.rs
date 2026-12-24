@@ -260,7 +260,7 @@ impl Hearing<'_> {
         };
         let passes = self.passes.iter().filter(|it| it.pieces == count);
         let passes = passes.filter(|it| counts(it));
-        let mut texts: Vec<_> = passes.filter_map(|it| it.heard.clone()).collect();
+        let mut texts: Vec<_> = passes.filter_map(|it| self.leave_out_echo(it)).collect();
 
         let piece = self.pieces[last];
         if piece.heard.is_none() {
@@ -275,6 +275,19 @@ impl Hearing<'_> {
             texts.extend(answers.map(|it| [&before[..], it].concat()));
         }
         texts
+    }
+
+    /// The words of an answer without what this PC said, if it has the same words as the pieces.
+    fn leave_out_echo(&self, pass: &Pass) -> Option<Vec<String>> {
+        let whole = pass.heard.as_ref()?;
+        let pieces = self.pieces[..pass.pieces].iter();
+        let known: Vec<_> = pieces.clone().filter_map(|it| it.heard.clone()).collect();
+        let theirs = pieces.filter(|it| !it.is_known_echo());
+        let theirs = theirs.filter_map(|it| it.heard.clone()).flatten();
+        match known.concat() == *whole {
+            true => Some(theirs.collect()),
+            false => Some(whole.clone()),
+        }
     }
 
     /// Everybody who said "stop" wants it to count, also if another answer about the same recording

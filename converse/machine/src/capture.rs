@@ -440,7 +440,8 @@ impl Spoken {
 
             let passes = self.passes.iter().filter(|it| it.segments == place + 1);
             let passes = passes.filter(|it| wants(&it.text));
-            texts.extend(passes.filter(|it| wants_pass(it)).map(|it| it.text.clone()));
+            let passes = passes.filter(|it| wants_pass(it));
+            texts.extend(passes.map(|it| self.list_own_parts(it).join(" ")));
             texts.sort();
             texts.dedup();
         }
