@@ -374,6 +374,34 @@ fn whoever_follows_a_speech_learns_that_it_is_over() {
 }
 
 #[test]
+fn whoever_follows_a_speech_learns_that_its_end_will_be_reported() {
+    let room = open_room();
+    let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);
+    let progress = feed.progress();
+    assert!(feed.push(&tone(100)));
+    feed.end();
+    assert!(!progress.will_be_reported());
+    room.tape.advance(Duration::from_micros(100_500));
+    assert!(progress.is_over() && progress.will_be_reported());
+    assert_eq!(room.heard(), []);
+    room.wait(ms(5));
+    assert_eq!(room.heard(), [(Heard::Speech(SPEECH), 0, 100)]);
+    drop(room.tape);
+    assert!(!progress.will_be_reported());
+
+    let room = open_room();
+    let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);
+    let progress = feed.progress();
+    assert!(feed.push(&tone(100)));
+    feed.end();
+    // The speech ends before the fade does.
+    room.wait(ms(90));
+    room.sound.fade_speech(SPEECH, 30);
+    room.wait(ms(100));
+    assert!(progress.is_over() && !progress.will_be_reported());
+}
+
+#[test]
 fn a_cancelled_voice_learns_it_from_its_first_short_push() {
     let room = open_room();
     let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);

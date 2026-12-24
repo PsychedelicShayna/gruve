@@ -1,6 +1,6 @@
 //! Speech on its way to the speaker: one end is filled by a voice, the other read by the mixer.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
@@ -46,9 +46,11 @@ impl SpeechFeed {
     ) -> (SpeechFeed, Speaking) {
         let (pieces, reader) = RingBuffer::new(SECONDS_AHEAD * SAMPLE_RATE as usize);
         let sent = Arc::new(AtomicU64::new(0));
+        let is_complete = Arc::new(AtomicBool::new(false));
         let wanted_fade = Arc::new(AtomicU64::new(NO_FADE));
         let progress = Progress {
             sent: sent.clone(),
+            is_complete: is_complete.clone(),
             speech: Arc::downgrade(&wanted_fade),
             mixer,
         };
@@ -62,7 +64,7 @@ impl SpeechFeed {
             end: Duration::ZERO,
             fade: None,
             is_between_sentences: false,
-            is_complete: false,
+            is_complete,
             is_over: false,
         };
         let feed = SpeechFeed {
@@ -146,7 +148,7 @@ pub struct Speaking {
     end: Duration,
     fade: Option<Fade>,
     is_between_sentences: bool,
-    is_complete: bool,
+    is_complete: Arc<AtomicBool>,
     is_over: bool,
 }
 
@@ -180,7 +182,9 @@ impl Speaking {
 
     /// The time of its first and last sample, if there were any and all were heard.
     pub fn times_if_complete(&self) -> Option<(Duration, Duration)> {
-        let start = self.start.filter(|_| self.is_complete)?;
+        let start = self
+            .start
+            .filter(|_| self.is_complete.load(Ordering::Relaxed))?;
         Some((start, self.end))
     }
 
@@ -220,7 +224,7 @@ impl Speaking {
                 0.0
             }
             Ok(Piece::SpeechEnd) => {
-                self.is_complete = !self.is_fading();
+                self.is_complete.store(!self.is_fading(), Ordering::Relaxed);
                 self.is_over = true;
                 0.0
             }
@@ -259,6 +263,7 @@ impl FadeRequest {
 #[derive(Clone)]
 pub struct Progress {
     sent: Arc<AtomicU64>,
+    is_complete: Arc<AtomicBool>,
     /// Goes with the [`Speaking`].
     speech: Weak<AtomicU64>,
     /// Goes when the mixer goes, even if that never took the speech.
@@ -273,9 +278,15 @@ impl Progress {
     }
 
     /// Whether nothing more of the speech will be heard: it has ended or was stopped, the speaker is
-    /// lost, or the speech was not admitted. If it was heard to its end, that is reported by
-    /// [`Sound::events`](crate::Sound::events) at about the same time, and maybe a little later.
+    /// lost, or the speech was not admitted.
     pub fn is_over(&self) -> bool {
         self.speech.strong_count() == 0 || self.mixer.strong_count() == 0
+    }
+
+    /// Whether the speech has gone to the speaker up to its end. Then
+    /// [`Sound::events`](crate::Sound::events) reports it as soon as the end is heard, however long
+    /// that takes. Never true once the speaker is lost.
+    pub fn will_be_reported(&self) -> bool {
+        self.is_complete.load(Ordering::Relaxed) && self.mixer.strong_count() > 0
     }
 }

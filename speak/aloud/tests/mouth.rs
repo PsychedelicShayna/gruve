@@ -274,6 +274,20 @@ fn hear_almost_to_the_end(room: &Room) {
 }
 
 #[test]
+fn the_end_can_be_heard_much_later() {
+    let voice = Tone::new(500);
+    let mut room = open_quiet_room(&voice);
+    room.speak("One.");
+    room.wait_for(&voice, 499);
+    hear_almost_to_the_end(&room);
+    room.expect(&[first(), sentence(1, 1)]);
+    thread::sleep(Duration::from_millis(1_200));
+    room.expect(&[]);
+    room.hear(2);
+    room.expect(&[ended()]);
+}
+
+#[test]
 fn a_mouth_does_not_mistake_the_end_of_another_for_its_own() {
     let old = Tone::new(500);
     let mut room = open_quiet_room(&old);

@@ -16,9 +16,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(20);
 /// A long sentence is told again after this time, as long as it goes on.
 const TELL_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
-/// The report of its end can come a little later than the end of a speech. After this time, it is not
-/// coming.
-const LONGEST_WAIT_FOR_REPORT: Duration = Duration::from_secs(1);
+/// Why a speech has ended too early can be known a little later than that it has.
+const LONGEST_WAIT_FOR_REASON: Duration = Duration::from_secs(1);
 
 /// How many speeches there were, in all mouths. The end of one can be reported when another mouth
 /// already speaks through the same speaker, so no two may have the same number there.
@@ -281,10 +280,10 @@ impl Watch {
                     });
                     return;
                 }
-                _ if is_over => {
+                _ if is_over && !self.progress.will_be_reported() => {
                     // The speaker was lost, or another part of GRUVE has silenced it.
                     let since = over_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() >= LONGEST_WAIT_FOR_REPORT {
+                    if since.elapsed() >= LONGEST_WAIT_FOR_REASON {
                         return self.tell_failed(Problem::Voice, told.map(|it| it.0), sent);
                     }
                 }
