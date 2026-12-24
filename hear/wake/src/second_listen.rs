@@ -39,7 +39,8 @@ pub enum Dropped {
 /// answer also has only the words in them, and the first of those can be cut in half.
 ///
 /// The spotter can notice one call twice, half a second apart, and both would be confirmed. So once
-/// a call counts, `heard` must begin behind that hit.
+/// a call counts, `heard` must begin behind the sound that confirmed it: at the hit, or
+/// [`AGAIN_AFTER`] later if that took the second question.
 ///
 /// The spotter often notices a phrase before its last sound has ended. If the answer is
 /// [`Dropped::NotSaid`], ask once more [`AGAIN_AFTER`] later, with what was heard since. `waited`
