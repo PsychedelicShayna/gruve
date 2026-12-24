@@ -76,6 +76,8 @@ impl Asked {
 
 struct Conversation {
     number: u64,
+    /// Every prompt is confirmed or refused at once, as it usually is.
+    is_punctual: bool,
     dice: Dice,
     player: Player,
     truth: Truth,
@@ -97,9 +99,10 @@ struct Conversation {
 }
 
 impl Conversation {
-    fn new(number: u64) -> Conversation {
+    fn new(number: u64, is_punctual: bool) -> Conversation {
         Conversation {
             number,
+            is_punctual,
             dice: Dice::new(number),
             player: Player::new(),
             truth: Truth::default(),
@@ -703,6 +706,55 @@ impl Conversation {
         true
     }
 
+    /// Lets time pass. What a timer sends is confirmed before the next one can run out.
+    fn wait_until(&mut self, until_ms: u64) {
+        while self.fire_until(until_ms) {
+            self.confirm_what_was_sent();
+        }
+        self.now_ms = self.now_ms.max(until_ms);
+    }
+
+    /// The next confirmation, while there is any to wait for.
+    fn find_due_answer(&mut self) -> Option<Event> {
+        let prompt = self.truth.find_unanswered().filter(|_| self.is_punctual)?;
+        Some(match self.truth.arrives(prompt) {
+            true => Event::PromptAccepted { prompt },
+            false => Event::PromptRefused {
+                prompt,
+                problem: Problem::Network,
+            },
+        })
+    }
+
+    /// Something else can happen before the confirmation, but not for long.
+    fn confirm_what_was_sent(&mut self) {
+        while let Some(answer) = self.find_due_answer() {
+            let until_ms = self.now_ms + self.dice.below(300);
+            while self.fire_until(until_ms) {}
+            self.now_ms = until_ms;
+            if self.dice.one_in(3) {
+                self.go_on();
+            }
+            if self.find_due_answer().as_ref() == Some(&answer) {
+                self.feed(0, answer);
+            }
+        }
+    }
+
+    fn go_on(&mut self) {
+        let (cause, mut event) = self.choose_event();
+        if let Event::PromptDone {
+            prompt,
+            aborted: false,
+            ..
+        } = event
+            && !self.truth.can_be_done(prompt)
+        {
+            event = Event::TurnStarted;
+        }
+        self.feed(cause, event);
+    }
+
     fn play(&mut self) {
         let text = "do a thing".to_owned();
         self.feed(0, Event::Typed { text });
@@ -712,6 +764,7 @@ impl Conversation {
         for _ in 0..length {
             if self.dice.one_in(6) {
                 self.fire_until(u64::MAX);
+                self.confirm_what_was_sent();
                 continue;
             }
             let longest_ms = match self.dice.one_in(30) {
@@ -719,25 +772,16 @@ impl Conversation {
                 false => 2_000,
             };
             let until_ms = self.now_ms + self.dice.below(longest_ms);
-            while self.fire_until(until_ms) {}
-            self.now_ms = until_ms;
-            let (cause, mut event) = self.choose_event();
-            if let Event::PromptDone {
-                prompt,
-                aborted: false,
-                ..
-            } = event
-                && !self.truth.can_be_done(prompt)
-            {
-                event = Event::TurnStarted;
-            }
-            self.feed(cause, event);
+            self.wait_until(until_ms);
+            self.go_on();
+            self.confirm_what_was_sent();
         }
 
         for _ in 0..PATIENCE {
             if !self.fire_until(u64::MAX) {
                 break;
             }
+            self.confirm_what_was_sent();
         }
         self.check_end();
     }
@@ -770,10 +814,9 @@ fn read_number(name: &str) -> Option<u64> {
     env::var(name).ok()?.parse().ok()
 }
 
-#[test]
-fn no_conversation_breaks_a_rule() {
+fn play_all(is_punctual: bool) {
     if let Some(number) = read_number("CONVERSATION") {
-        return Conversation::new(number).play();
+        return Conversation::new(number, is_punctual).play();
     }
 
     let count = read_number("CONVERSATIONS").unwrap_or(CONVERSATIONS);
@@ -784,7 +827,7 @@ fn no_conversation_breaks_a_rule() {
             let broken = &broken;
             scope.spawn(move || {
                 for number in (part..count).step_by(THREADS as usize) {
-                    if catch_unwind(|| Conversation::new(number).play()).is_err() {
+                    if catch_unwind(|| Conversation::new(number, is_punctual).play()).is_err() {
                         broken.fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -793,4 +836,14 @@ fn no_conversation_breaks_a_rule() {
     });
     let broken = broken.into_inner();
     assert_eq!(broken, 0, "{broken} of {count} conversations break a rule");
+}
+
+#[test]
+fn no_conversation_breaks_a_rule() {
+    play_all(false);
+}
+
+#[test]
+fn no_conversation_with_prompt_answers_breaks_a_rule() {
+    play_all(true);
 }

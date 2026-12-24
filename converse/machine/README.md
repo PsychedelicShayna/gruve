@@ -84,4 +84,6 @@ The machine relies on two things that the assistant's program has to keep, and t
 - An order that is read in the middle of a turn is reported as done before the next turn begins.
 - "Aborted" means that somebody stopped the order. It is not said about a turn that failed by itself.
 
-When confirmations are lost or come late, nobody can always tell whose turn is running. 24 of a million such conversations still break a rule. In each of them a confirmation never came or took more than 17 seconds, or the assistant's program was silent for over a minute and a half. Mostly an order is called missing although work for it has begun (8), a step is refused for no reason (5), or a worker is called busy (4) or sent for something that was stopped (4).
+There are two such tests. In one, every order is confirmed or refused within a moment, as it usually is, while results are still doubled or late. No rule may be broken there, and in a million conversations none is.
+
+In the other, confirmations also get lost or come late. Then nobody can always tell whose turn is running, and 13 of a million conversations still break a rule. In each of them a confirmation never came or took almost a minute. A worker is called busy although it is not (4), an order is called missing or unsent although work for it has begun (3), a step is refused for no reason (2), work is given for something that was stopped (2), an order is called cancelled while a worker is busy with it (1), or work is refused for a valid order (1).

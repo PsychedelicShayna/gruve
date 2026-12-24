@@ -108,6 +108,9 @@ pub struct Truth {
     /// The assistant had these before anybody confirmed it, so nobody can tell which turn was
     /// theirs.
     unplaced: BTreeSet<PromptId>,
+    /// Their turn followed one that began before its confirmation, and whose result had not come.
+    /// So their own turn can be taken for that one.
+    shifted: BTreeSet<PromptId>,
     worked: BTreeSet<PromptId>,
     /// Read in the middle of a turn, and the next turn began before their result came. The machine
     /// relies on the opposite order, so it takes that turn for theirs.
@@ -145,6 +148,13 @@ impl Truth {
 
     pub fn arrives(&self, prompt: PromptId) -> bool {
         self.sent.get(&prompt).is_some_and(|sent| sent.arrives)
+    }
+
+    /// The oldest prompt that is neither confirmed nor refused yet.
+    pub fn find_unanswered(&self) -> Option<PromptId> {
+        let mut sent = self.sent.iter();
+        let unanswered = sent.find(|(_, sent)| !sent.is_accepted && !sent.is_refused);
+        unanswered.map(|(prompt, _)| *prompt)
     }
 
     pub fn is_accepted(&self, prompt: PromptId) -> bool {
@@ -294,6 +304,9 @@ impl Truth {
         let first = waiting
             .min_by_key(|(prompt, _)| place(prompt).unwrap_or(usize::MAX))
             .map(|(prompt, _)| *prompt);
+        if self.sent.values().any(|sent| sent.is_lost) {
+            self.shifted.extend(first);
+        }
         // Who reads a reminder thinks of everything that has ended until then.
         let ended = self.list_unreported();
         for (prompt, sent) in &mut self.sent {
@@ -382,7 +395,8 @@ impl Truth {
                 let is_stopped = *aborted && is_newest && !sent.is_settled;
                 if !sent.is_over {
                     sent.end(is_running && !aborted);
-                    if !sent.is_told {
+                    // Whoever stopped it needs no reminder.
+                    if !sent.is_told && !aborted {
                         self.just_ended.push(*prompt);
                     }
                 }
@@ -396,7 +410,10 @@ impl Truth {
             }
             Event::ToolCall { call, tool } => {
                 self.begin_turn();
-                if let Tool::Report(report) = tool
+                // GRUVE turns a report away without a turn, and "complete" while a worker is busy.
+                if self.is_turn_running
+                    && let Tool::Report(report) = tool
+                    && (report.state != State::Complete || self.check_complete().is_ok())
                     && !matches!(report.state, State::Received | State::Progress)
                     && self.reports.insert(call.0.clone())
                 {
@@ -609,7 +626,10 @@ impl Truth {
                 problem: Some(Problem::Agent),
                 ..
             }) => self.end_everything(),
-            Effect::ReleaseDesk => self.taken_back.extend(self.orders.keys()),
+            Effect::ReleaseDesk => {
+                self.taken_back.extend(self.orders.keys());
+                self.just_ended.clear();
+            }
             Effect::StartWorker {
                 worker,
                 order,
@@ -729,12 +749,13 @@ impl Truth {
     /// Being careful must not mean refusing everything.
     pub fn check_refused_ask(&self, ask: AskId) -> Result<(), Broken> {
         // Whether these were stopped in time is not known.
-        let mut unclear = self.aborted.intersection(&self.unplaced);
+        let mut aborted = self.aborted.iter();
+        let is_unclear = |prompt| self.unplaced.contains(prompt) || self.shifted.contains(prompt);
         let asked = &self.asks[&ask];
         let is_clear = asked.owner.is_some()
             && asked.worker.is_some()
             && self.taken_back.is_empty()
-            && unclear.next().is_none();
+            && !aborted.any(is_unclear);
         demand(!is_clear, "a question is refused for no reason")
     }
 
