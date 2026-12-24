@@ -539,10 +539,26 @@ impl Spoken {
         }
     }
 
+    /// The answer about the fewest pieces that has all of this command, so it did not begin behind
+    /// them. If a later answer has it once more, that one.
+    fn find_last_pass_with(&self, wanted: Command) -> Option<&Pass> {
+        let says_it = |text: &str| matches!(understand(text), Meaning::Command { command, .. } if command == wanted);
+        let mut passes: Vec<_> = self.passes.iter().filter(|it| says_it(&it.text)).collect();
+        passes.sort_by_key(|it| it.segments);
+        passes.into_iter().reduce(|before, pass| {
+            let (known, all) = (before.words.len(), pass.words.len());
+            let is_again = known < all && says_it(cut_words(&pass.text, known..all));
+            if is_again { pass } else { before }
+        })
+    }
+
     /// The event with which the command began. Whatever was ordered later is not meant by it. If no
     /// piece tells, it can have been any of them, so this is the first and the last possible one.
     pub(crate) fn find_beginning_of(&self, command: Command) -> Option<(u64, u64)> {
-        let anywhere = self.segments.first().zip(self.segments.last());
+        let last = self.find_last_pass_with(command);
+        let last = last.and_then(|it| self.segments[..it.segments].last());
+        let last = last.or(self.segments.last());
+        let anywhere = self.segments.first().zip(last);
         let (first, last) = self.find_places_of(command).or(anywhere)?;
         Some((first.began_seq, last.began_seq))
     }

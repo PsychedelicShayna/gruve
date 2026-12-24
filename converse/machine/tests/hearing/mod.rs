@@ -463,7 +463,27 @@ impl Hearing<'_> {
         };
         let begin = (0..places.len()).rfind(says_it);
         let place = begin.map(|it| (places[it], places[it]));
-        place.or(places.first().copied().zip(places.last().copied()))
+        let last = self.find_last_answer_with(command);
+        let last = last.map(|it| &self.pieces[it - 1]).or(places.last());
+        place.or(places.first().copied().zip(last.copied()))
+    }
+
+    /// So many pieces had been said when an answer first had all of the command, or when it had it
+    /// once more than any before.
+    fn find_last_answer_with(&self, command: Command) -> Option<usize> {
+        let answers = self.passes.iter();
+        let answers = answers.filter_map(|it| Some((it.pieces, it.heard.as_ref()?)));
+        let mut answers: Vec<_> = answers
+            .filter(|(_, words)| read_command(words) == Some(command))
+            .collect();
+        answers.sort_by_key(|(pieces, _)| *pieces);
+        let (mut pieces, mut words) = *answers.first()?;
+        for (later, longer) in answers {
+            if longer.len() > words.len() && read_command(&longer[words.len()..]) == Some(command) {
+                (pieces, words) = (later, longer);
+            }
+        }
+        Some(pieces)
     }
 
     /// Nobody can tell in which piece a command was said that only the whole recording has.
