@@ -153,6 +153,17 @@ fn an_order_that_fails_is_kept_even_after_a_restart() {
 }
 
 #[test]
+fn without_a_listener_the_talk_key_changes_nothing() {
+    let home = Home::with_settings();
+    let service = home.switch_on();
+    assert_eq!(home.read(&["talk"]), "");
+    let status = home.read(&["status"]);
+    assert!(status.contains("GRUVE cannot hear you."), "{status}");
+    home.read(&["off"]);
+    service.wait();
+}
+
+#[test]
 fn a_kept_order_can_be_given_up() {
     let home = Home::with_settings();
     let service = home.switch_on();

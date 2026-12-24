@@ -136,7 +136,7 @@ async fn the_socket_takes_orders_and_shows_events() {
     assert_eq!(client.ask(sent).await, json!({"v": 1, "seq": 1}));
 
     let forged = json!({"event": {"type": "agent.up"}});
-    let refused = "only typed, user and kept.chosen can be sent here";
+    let refused = "only typed, user, kept.chosen and key.talk can be sent here";
     assert_eq!(client.ask(forged).await, json!({"v": 1, "error": refused}));
     let nonsense = client.ask(json!({"please": true})).await;
     assert!(nonsense["error"].is_string(), "{nonsense}");

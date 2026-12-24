@@ -37,7 +37,10 @@ enum Request {
 
 /// `kept.chosen` does as well, and is looked at before it is taken.
 fn comes_from_a_person(event: &Event) -> bool {
-    matches!(event, Event::Typed { .. } | Event::User { .. })
+    matches!(
+        event,
+        Event::Typed { .. } | Event::User { .. } | Event::KeyTalk { .. }
+    )
 }
 
 async fn write_line(output: &mut OwnedWriteHalf, line: &impl Serialize) -> io::Result<()> {
@@ -92,7 +95,7 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
                 continue;
             }
             Ok(Request::Tell { .. }) => {
-                "only typed, user and kept.chosen can be sent here".to_owned()
+                "only typed, user, kept.chosen and key.talk can be sent here".to_owned()
             }
             Ok(Request::Status { status: true }) => {
                 let Some(status) = handle.ask_status().await else {
