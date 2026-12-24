@@ -33,7 +33,7 @@ fn failed(problem: Problem) -> Event {
 
 #[tokio::test]
 async fn an_order_is_repaired() {
-    let repaired = "Press left 3 times and pause the video.";
+    let repaired = "Press left three times and pause the video.";
     let (shaper, stand_in) = start([answer(&format!("{repaired}\n"), "stop")]).await;
     let text = repaired.to_owned();
     assert_eq!(
