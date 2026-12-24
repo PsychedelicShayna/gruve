@@ -25,6 +25,8 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Word {
     pub text: String,
+    /// With capitals, if some stand behind the first letter. "REPORT" can be the name of a file.
+    pub capitals: Option<String>,
     pub kind: Kind,
     pub mark: Mark,
 }
@@ -32,7 +34,7 @@ pub struct Word {
 const FILLERS: [&str; 7] = ["uh", "um", "uhm", "er", "erm", "hm", "hmm"];
 
 /// The verbs of "don't" and its like. Recognisers often leave the apostrophe out.
-const NEGATED: [(&str, &str); 22] = [
+const NEGATED: [(&str, &str); 23] = [
     ("aint", "ain"),
     ("arent", "are"),
     ("cannot", "can"),
@@ -55,6 +57,7 @@ const NEGATED: [(&str, &str); 22] = [
     ("wasnt", "was"),
     ("werent", "were"),
     ("wont", "will"),
+    ("wouldnt", "would"),
 ];
 
 const SMALL: [&str; 20] = [
@@ -96,8 +99,8 @@ const UNITS: [&[&str]; 9] = [
     &["min", "mins", "minute", "minutes"],
     &["h", "hour", "hours"],
     &["px", "pixel", "pixels"],
-    &["mb", "megabyte", "megabytes"],
-    &["gb", "gigabyte", "gigabytes"],
+    &["MB", "megabyte", "megabytes"],
+    &["GB", "gigabyte", "gigabytes"],
     &["dollar", "dollars"],
     &["times", "time"],
 ];
@@ -168,6 +171,7 @@ impl Reader {
     fn add(&mut self, text: impl Into<String>, kind: Kind) {
         self.words.push(Word {
             text: text.into(),
+            capitals: None,
             kind,
             mark: Mark::None,
         });
@@ -180,9 +184,21 @@ impl Reader {
         }
     }
 
+    /// "MW" is a billion times "mW". Without capitals there is nothing to confuse.
+    fn is_abbreviated_unit(&self, written: &str) -> bool {
+        let is_behind_a_number = self
+            .words
+            .last()
+            .is_some_and(|it| it.mark == Mark::None && matches!(it.kind, Kind::Number { .. }));
+        is_behind_a_number
+            && written.chars().count() <= 3
+            && written.contains(char::is_uppercase)
+            && !matches!(written, "I" | "A" | "AM" | "PM")
+    }
+
     fn add_letters(&mut self, letters: &str) {
-        let word: String = letters.chars().filter(|it| !is_apostrophe(*it)).collect();
-        let word = word.to_lowercase();
+        let written: String = letters.chars().filter(|it| !is_apostrophe(*it)).collect();
+        let word = written.to_lowercase();
         if word.is_empty() || FILLERS.contains(&word.as_str()) {
             return;
         }
@@ -191,7 +207,12 @@ impl Reader {
                 self.add(*verb, Kind::Word);
                 self.add("not", Kind::Word);
             }
-            None => self.add(word, Kind::Word),
+            None if self.is_abbreviated_unit(&written) => self.add(written, Kind::Exact),
+            None => {
+                self.add(word, Kind::Word);
+                let has_capitals = written.chars().skip(1).any(char::is_uppercase);
+                self.words.last_mut().unwrap().capitals = has_capitals.then_some(written);
+            }
         }
     }
 
@@ -245,13 +266,14 @@ impl Reader {
             self.add(number, Kind::Exact);
             return self.add_piece_behind(letters);
         }
-        // "Twenty-five", but not "10-20".
-        let has_letters = piece.contains(char::is_alphabetic);
-        if has_letters && !piece.contains(|it| (is_joint(it) || it == ',') && it != '-') {
-            for part in piece.split('-') {
-                self.add_plain(part);
+        let has_only_hyphens = !piece.contains(|it| is_joint(it) && it != '-');
+        if has_only_hyphens && piece.contains(char::is_alphabetic) {
+            let is_number = |part: &str| read_small_number(&part.to_lowercase()).is_some();
+            if piece.split('-').all(is_number) {
+                return piece.split('-').for_each(|part| self.add_plain(part));
             }
-            return;
+            // "Re-sign" is not "resign", but a sentence can begin with it.
+            return self.add(piece.to_lowercase(), Kind::Exact);
         }
         self.add(piece, Kind::Exact);
     }
@@ -261,6 +283,11 @@ impl Reader {
             self.add_piece(letters);
         }
     }
+}
+
+fn begins_with_a_digit(rest: &[char]) -> bool {
+    let first = rest.iter().find(|it| **it != ' ');
+    first.is_some_and(char::is_ascii_digit)
 }
 
 /// Everything in its order. Signs that mean something are words too.
@@ -286,10 +313,7 @@ fn split(text: &str) -> Vec<Word> {
                 let behind = &characters[place..];
                 let is_number = piece.eq_ignore_ascii_case("no")
                     && behind.first() == Some(&'.')
-                    && behind[1..]
-                        .iter()
-                        .find(|it| **it != ' ')
-                        .is_some_and(char::is_ascii_digit);
+                    && begins_with_a_digit(&behind[1..]);
                 if is_number {
                     reader.words.pop();
                     reader.add("number", Kind::Word);
@@ -300,6 +324,10 @@ fn split(text: &str) -> Vec<Word> {
         }
         place += 1;
         match character {
+            // Also "- 3".
+            '-' | '–' | '—' if begins_with_a_digit(&rest[1..]) => {
+                reader.add("minus", Kind::Exact);
+            }
             '\n' | '.' | '!' | '?' | ';' | '…' => reader.mark(Mark::End),
             ',' | ':' | '—' | '–' => reader.mark(Mark::Pause),
             '-' if !next.is_alphanumeric() && next != '-' && next != '.' => {
@@ -344,7 +372,7 @@ fn read_scale(word: &str) -> Option<u64> {
     }
 }
 
-/// A number from words such as "two hundred and fifty", and how many words it takes.
+/// A number from words such as "two hundred fifty", and how many words it takes.
 fn read_whole_number(words: &[Word]) -> Option<(u64, usize)> {
     // A number ends at a comma.
     let end = words.iter().position(|it| it.mark != Mark::None);
@@ -391,14 +419,10 @@ fn read_whole_number(words: &[Word]) -> Option<(u64, usize)> {
             length += 1;
             continue;
         }
-        // "One hundred and five", but not "one hundred and five hundred".
-        let is_and = last == 0 && words.get(length).is_some_and(|it| it.text == "and");
-        let place = length + usize::from(is_and);
-        let Some(small) = small_at(place) else { break };
-        let scale_behind = scale_at(place + 1).or_else(|| scale_at(place + 2));
+        let Some(small) = small_at(length) else { break };
+        let scale_behind = scale_at(length + 1).or_else(|| scale_at(length + 2));
         // The "one" in "one thousand one thousand" begins another number.
-        let is_another = is_and && (small == 0 || scale_behind.is_some())
-            || scale_behind.is_some_and(|scale| scale > 100 && scale >= largest);
+        let is_another = scale_behind.is_some_and(|scale| scale > 100 && scale >= largest);
         // "Twenty five" is one number, "five five" and "twenty twenty" are two.
         let goes_on = match last {
             0 => length > 1 && small > 0,
@@ -409,7 +433,7 @@ fn read_whole_number(words: &[Word]) -> Option<(u64, usize)> {
         }
         current += small;
         last = small;
-        length = place + 1;
+        length += 1;
     }
     Some((done.checked_add(current)?, length))
 }
@@ -427,31 +451,47 @@ fn read_number(words: &[Word]) -> Option<(String, usize)> {
     let goes_on = |length: usize| words[length - 1].mark == Mark::None;
     let is_point = |word: &Word| word.text == "point" && word.mark == Mark::None;
     if goes_on(length) && words.get(length).is_some_and(is_point) {
-        let mut decimals = String::new();
-        for word in &words[length + 1..] {
-            match (read_small_number(&word.text), word.kind) {
-                (Some(digit @ 0..10), _) => decimals += &digit.to_string(),
-                (None, Kind::Number { .. }) if decimals.is_empty() => {
-                    decimals.clone_from(&word.text);
-                }
-                _ => break,
-            }
-            if word.mark != Mark::None {
-                break;
-            }
-        }
-        // "2 point 25" is one word behind the point.
-        let is_written = matches!(
-            words.get(length + 1).map(|it| it.kind),
-            Some(Kind::Number { .. })
-        );
-        let count = if is_written { 1 } else { decimals.len() };
+        let behind = &words[length + 1..];
+        let end = behind.iter().position(|it| it.mark != Mark::None);
+        let behind = &behind[..end.map_or(behind.len(), |place| place + 1)];
+        // "2 point 25" has all of them in one word.
+        let written = behind
+            .first()
+            .filter(|it| matches!(it.kind, Kind::Number { .. }) && !it.text.contains(['.', ',']));
+        let digits = behind.iter().map_while(|it| match it.kind {
+            Kind::Word => read_small_number(&it.text).filter(|digit| *digit < 10),
+            _ => None,
+        });
+        let digits: Vec<String> = digits.map(|digit| digit.to_string()).collect();
+        let (decimals, count) = match written {
+            Some(word) => (word.text.clone(), 1),
+            None => (digits.concat(), digits.len()),
+        };
         if count > 0 {
             number = format!("{number}.{decimals}");
             length += 1 + count;
         }
     }
     Some((number, length))
+}
+
+/// "One hundred and five" can be one number or two, and "one hundred and twenty thousand" even more.
+/// Nobody can tell, so all of it stays as it was said. Returns how many words that takes.
+fn measure_joined_numbers(words: &[Word], first_length: usize) -> Option<usize> {
+    let mut length = first_length;
+    loop {
+        let is_joined = read_scale(&words[length - 1].text).is_some()
+            && words[length - 1].mark == Mark::None
+            && words
+                .get(length)
+                .is_some_and(|it| it.text == "and" && it.mark == Mark::None);
+        let next = is_joined.then(|| read_whole_number(&words[length + 1..]));
+        let Some((_, more)) = next.flatten() else {
+            break;
+        };
+        length += 1 + more;
+    }
+    (length > first_length).then_some(length)
 }
 
 /// One way to write a word that has several.
@@ -481,6 +521,7 @@ fn unify(words: &mut Vec<Word>, mut word: Word) {
     } {
         words.push(Word {
             text: count.to_owned(),
+            capitals: None,
             kind: Kind::Number { is_spelled: false },
             mark: Mark::None,
         });
@@ -505,22 +546,27 @@ pub fn read(text: &str) -> Vec<Word> {
             (
                 Word {
                     text,
+                    capitals: None,
                     kind: Kind::Exact,
                     mark,
                 },
                 2,
             )
         } else if let Some((text, length)) = read_number(rest) {
+            let joined = measure_joined_numbers(rest, length);
+            let length = joined.unwrap_or(length);
+            let said = || rest[..length].iter().map(|it| it.text.as_str());
             let is_spelled = first.kind == Kind::Word;
-            let mark = rest[length - 1].mark;
-            (
-                Word {
-                    text,
-                    kind: Kind::Number { is_spelled },
-                    mark,
+            let word = Word {
+                text: joined.map_or(text, |_| said().collect::<Vec<_>>().join(" ")),
+                capitals: None,
+                kind: match joined {
+                    Some(_) => Kind::Exact,
+                    None => Kind::Number { is_spelled },
                 },
-                length,
-            )
+                mark: rest[length - 1].mark,
+            };
+            (word, length)
         } else {
             (first.clone(), 1)
         };
@@ -544,10 +590,15 @@ mod tests {
     fn numbers_are_read_from_words() {
         for (text, words) in [
             ("two hundred fifty", "250"),
-            ("one hundred and five", "105"),
+            ("one hundred and five", "one hundred and five"),
             ("one thousand two hundred", "1200"),
-            ("one hundred and five hundred", "100|and|500"),
-            ("one hundred and twenty thousand", "100|and|20000"),
+            ("a hundred and five hundred", "a hundred and five hundred"),
+            (
+                "one hundred and twenty thousand dollars",
+                "one hundred and twenty thousand|dollars",
+            ),
+            ("one hundred and five and six", "one hundred and five|and|6"),
+            ("five and six", "5|and|6"),
             ("three million", "3000000"),
             ("2 million", "2000000"),
             ("one billion", "1000000000"),
@@ -558,6 +609,7 @@ mod tests {
             ("2.5 or two point five", "2.5|or|2.5"),
             ("two point zero five", "2.05"),
             ("2 point 25", "2.25"),
+            ("2 point 5 six", "2.5|6"),
             ("ninety-nine red ones", "99|red|ones"),
             ("a hundred", "100"),
             ("a point", "a|point"),
@@ -583,6 +635,11 @@ mod tests {
         for (text, words) in [
             ("$1.50", "1.50|dollar"),
             ("-2 and +2", "minus|2|and|plus|2"),
+            ("to - 3 dB", "to|minus|3|dB"),
+            ("1 mW, 1 MW, 5 megabytes", "1|mW|1|MW|5|MB"),
+            ("5 PM I leave", "5|pm|i|leave"),
+            ("Re-sign draft-old", "re-sign|draft-old"),
+            ("ninety-nine", "99"),
             ("00123", "00123"),
             ("files 1,2 and 3", "files|1|2|and|3"),
             ("250ms or 10 s", "250|ms|or|10|s"),

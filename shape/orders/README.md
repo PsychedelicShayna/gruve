@@ -9,11 +9,12 @@ A model at OpenRouter repairs the text, and plain code then reads both texts sid
 - a word is gone, new or somewhere else, as when the model answers the order instead of repairing it,
 - a number, a sign, a unit or the name of a file is not the same ("two times", "twice" and "2 times" are),
 - a word such as "not", "only", "left", "delete" or "send" was made from another one that sounds like it, or into one,
-- a sentence now ends behind "not" or "if", or inside a text to be typed or read aloud, or quotation marks are new,
+- a sentence ends where none ended before, because "Type the sentence. Close this document." is another order, or quotation marks are new,
+- a word is left out of a text that is to be typed, read aloud or searched for,
 - more than about one place in four words is changed,
 - the answer is cut off or refused, or takes longer than 3.5 seconds.
 
-What still gets through is another word that sounds alike and is not on the list in [`check.rs`](src/check.rs): "Jon" can become "Jan", and "test" can become "toast". New commas and question marks do too. So the assistant also has to get the text as it was heard. On the other hand, a good repair is refused if the words sound different ("arc" for "Arch"), or if it writes "dot md" as ".md".
+What still gets through is another word that sounds alike and is not on the list in [`check.rs`](src/check.rs): "Jon" can become "Jan", and "test" can become "toast". New commas and question marks do too. So the assistant also has to get the text as it was heard. On the other hand, a good repair is refused if the words sound different ("arc" for "Arch"), if it writes "dot md" as ".md", or if it writes "one hundred and five" as 105, because that could also be 100 and 5.
 
 The words go to OpenRouter and from there to whoever runs the model. Providers that keep them for training are excluded with every request.
 

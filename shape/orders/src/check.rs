@@ -24,42 +24,51 @@ const DECISIVE: [&str; 79] = [
     "share", "start", "stop", "submit", "transfer", "unlock", "write",
 ];
 
-/// A sentence cannot end behind these: "Do not. Delete it."
-const LEADS_ON: [&str; 13] = [
-    "after", "before", "except", "if", "never", "not", "only", "or", "that", "to", "unless",
-    "until", "without",
+/// What they say begins behind them: "Do not, delete it."
+const LEADS_ON: [&str; 14] = [
+    "after", "before", "ever", "except", "if", "never", "not", "only", "or", "that", "to",
+    "unless", "until", "without",
 ];
 
-/// What follows can be a text instead of an order. A full stop would make it one: "Type the
-/// sentence. Close this document."
-const DICTATES: [&str; 23] = [
+/// What follows can be a text or a name, in which every word counts, also one that is there twice.
+const TAKES_TEXT: [&str; 33] = [
     "answer",
     "ask",
     "call",
     "called",
+    "change",
     "dictate",
+    "display",
     "enter",
     "message",
     "name",
+    "named",
     "note",
     "post",
+    "print",
     "read",
+    "rename",
+    "replace",
     "reply",
     "respond",
     "say",
     "says",
     "search",
     "sentence",
+    "swap",
     "tell",
     "text",
+    "title",
     "translate",
     "type",
     "word",
+    "words",
     "write",
+    "warning",
 ];
 
 /// Somebody who says it goes on, so if it comes twice, the first was a false start.
-const UNFINISHED: [&str; 8] = ["at", "from", "my", "of", "the", "to", "with", "your"];
+const UNFINISHED: [&str; 4] = ["my", "of", "the", "your"];
 
 fn is_decisive(word: &Word) -> bool {
     word.kind != Kind::Word || DECISIVE.contains(&word.text.as_str())
@@ -72,6 +81,7 @@ fn is_same(heard: &Word, repaired: &Word) -> bool {
             heard.text == repaired.text || heard.text == repaired.text.replace(',', "")
         }
         (Kind::Number { .. }, _) | (_, Kind::Number { .. }) => false,
+        _ if heard.capitals.is_some() => heard.capitals == repaired.capitals,
         _ => {
             let (heard, repaired) = (heard.text.as_str(), repaired.text.as_str());
             let is_either = |word| matches!(word, "write" | "right");
@@ -96,11 +106,11 @@ fn is_time_or_year(heard: &[Word], place: usize, repaired: &Word) -> bool {
     }
     let read = |word: &Word| word.text.parse::<u64>().unwrap_or(0);
     let (hour, minute) = (read(first), read(second));
-    let is_time = matches!(before, "at" | "until" | "before" | "after" | "since")
-        && (1..=24).contains(&hour)
+    let is_time = before == "at"
+        && (1..=23).contains(&hour)
         && (10..=59).contains(&minute)
-        && repaired.text == format!("{hour}:{minute}");
-    let is_year = matches!(before, "in" | "year" | "since" | "until")
+        && [format!("{hour}:{minute}"), format!("{hour:02}:{minute}")].contains(&repaired.text);
+    let is_year = matches!(before, "in" | "year")
         && (19..=20).contains(&hour)
         && (10..=99).contains(&minute)
         && repaired.text == format!("{hour}{minute}");
@@ -127,7 +137,8 @@ fn are_alike(heard: &[Word], repaired: &[Word]) -> bool {
         others.remove(place);
         sounds_like(&others.concat(), one)
     };
-    is_open(heard)
+    heard.iter().all(|it| it.capitals.is_none())
+        && is_open(heard)
         && is_open(repaired)
         && sounds_like(&joined, one)
         && (several.len() == 1 || joined == *one || !(0..several.len()).any(is_missing))
@@ -154,12 +165,13 @@ fn measure_false_start(rest: &[Word]) -> Option<usize> {
 struct Comparison {
     heard: Vec<Word>,
     repaired: Vec<Word>,
-    /// Where a text may begin.
-    dictates_from: usize,
+    /// From here on, no word may be left out or added.
+    text_from: usize,
 }
 
 impl Comparison {
-    /// Whether the sentences may go on or end behind these two words as they do.
+    /// Sentences end where they ended. Another full stop could make an order out of a text or a
+    /// condition: "Type the sentence. Close this document." or "Delete it. Only if it is saved."
     fn keeps_the_sentence(&self, heard: usize, repaired: usize) -> bool {
         if repaired + 1 == self.repaired.len() {
             return true;
@@ -167,19 +179,26 @@ impl Comparison {
         let word = &self.heard[heard];
         let (before, now) = (word.mark, self.repaired[repaired].mark);
         let is_torn = now > before && LEADS_ON.contains(&word.text.as_str());
-        let is_text = heard >= self.dictates_from;
-        !is_torn && (!is_text || (now == Mark::End) == (before == Mark::End))
+        !is_torn && (now == Mark::End) == (before == Mark::End)
+    }
+
+    /// Whether the word stands between quotation marks. There, every letter counts.
+    fn is_quoted(&self, heard: usize) -> bool {
+        let quotes = self.heard[..heard].iter().filter(|it| it.text == "\"");
+        quotes.count() % 2 == 1
     }
 
     /// How many words can be read next in both, and whether that is a change.
     fn list_steps(&self, heard: usize, repaired: usize) -> Vec<(usize, usize, usize)> {
         let (these, those) = (&self.heard[heard..], &self.repaired[repaired..]);
         let mut steps = Vec::new();
-        if let Some(length) = measure_false_start(these) {
+        let is_quoted = self.is_quoted(heard);
+        let is_text = is_quoted || heard >= self.text_from;
+        if let Some(length) = measure_false_start(these).filter(|_| !is_text) {
             steps.push((length, 0, 0));
         }
         let is_the = |words: &[Word]| {
-            words.len() > 1 && words[0].text == "the" && words[0].mark == Mark::None
+            !is_text && words.len() > 1 && words[0].text == "the" && words[0].mark == Mark::None
         };
         if is_the(these) {
             steps.push((1, 0, 1));
@@ -192,7 +211,7 @@ impl Comparison {
         };
         if is_same(this, that) {
             steps.push((1, 1, 0));
-        } else {
+        } else if !is_quoted {
             for this in 1..=these.len().min(3) {
                 for that in 1..=those.len().min(3) {
                     if are_alike(&these[..this], &those[..that]) {
@@ -240,9 +259,9 @@ pub fn says_the_same(heard: &str, repaired: &str) -> bool {
     }
     // One change in a short order, and one more for every four words.
     let allowed = 1 + heard.len() / 4;
-    let dictates = |word: &Word| DICTATES.contains(&word.text.as_str());
+    let takes_text = |word: &Word| TAKES_TEXT.contains(&word.text.as_str());
     let comparison = Comparison {
-        dictates_from: heard.iter().position(dictates).unwrap_or(heard.len()),
+        text_from: heard.iter().position(takes_text).unwrap_or(heard.len()),
         heard,
         repaired,
     };
@@ -276,8 +295,8 @@ mod tests {
             ("the year twenty twenty six", "The year 2026."),
             ("it costs fifteen hundred", "It costs 1,500."),
             ("it costs five dollars", "It costs $5."),
-            ("a hundred and five pages", "105 pages."),
-            ("one hundred and five", "105"),
+            ("a hundred and five pages", "A hundred and five pages."),
+            ("wake me at seven thirty", "Wake me at 07:30."),
             ("open file number one", "Open file #1."),
             ("open the first one", "Open the 1st one."),
             ("press left twice", "Press left 2 times."),
@@ -290,11 +309,11 @@ mod tests {
             ("he hadnt paid", "He hadn't paid."),
             // Several sentences, and a change of mind.
             ("go left no right", "Go left, no, right."),
+            ("paws it. close it", "Pause it. Close it."),
             (
                 "do not delete the copy save it",
-                "Do not delete the copy. Save it.",
+                "Do not delete the copy, save it.",
             ),
-            ("type hello. close it", "Type hello. Close it."),
         ] {
             assert!(says_the_same(heard, repaired), "{heard:?} -> {repaired:?}");
         }
@@ -328,6 +347,23 @@ mod tests {
             ("send one billion", "Send 1."),
             ("press seven thirty times", "Press 7:30 times."),
             ("press five five times", "Press five times."),
+            (
+                "pay one hundred and twenty thousand dollars",
+                "Pay 100 and $20,000.",
+            ),
+            (
+                "pay one hundred and twenty thousand dollars",
+                "Pay $120,000.",
+            ),
+            ("select rows one hundred and five", "Select rows 105."),
+            ("use 2 point 5 six", "Use 2.56 6."),
+            ("use 2 point 5 six", "Use 2.56."),
+            ("set gain to - 3 dB", "Set gain to 3 dB."),
+            ("turn it down to 1 mW", "Turn it down to 1 MW."),
+            ("use 5 MB", "Use 5 Mb."),
+            ("wait until twenty thirty", "Wait until 20:30."),
+            ("wait until twenty thirty", "Wait until 2030."),
+            ("wake me at twenty four thirty", "Wake me at 24:30."),
         ]);
     }
 
@@ -453,6 +489,31 @@ mod tests {
                 "type the sentence close this document",
                 "Type \"the sentence\" close this document.",
             ),
+            ("type \"go to go to settings\"", "Type \"go to settings\"."),
+            ("open \"the the file\"", "Open \"the file\"."),
+            ("open \"the file\"", "Open \"file\"."),
+            ("open \"paws\"", "Open \"pause\"."),
+            ("type of the of the", "Type of the."),
+            ("rename red to red to blue", "Rename red to blue."),
+            (
+                "change the text from from to to",
+                "Change the text from to to.",
+            ),
+            (
+                "delete it only if the backup succeeded",
+                "Delete it. Only if the backup succeeded.",
+            ),
+            (
+                "if the payment fails cancel it",
+                "If the payment fails. Cancel it.",
+            ),
+            ("do not ever delete this", "Do not ever. Delete this."),
+            ("do not ever delete this", "Do not ever, delete this."),
+            (
+                "print the words delete this",
+                "Print the words. Delete this.",
+            ),
+            ("close it. do not", "Close it, do not."),
             ("do not delete it", "Do not. Delete it."),
             ("do not delete it", "Do not, delete it."),
         ]);
@@ -464,6 +525,9 @@ mod tests {
             ("open Documents/Taxes.txt", "Open Documents/../Taxes.txt."),
             ("delete draft.md", "Delete draft.md.bak."),
             ("delete draft.md", "Delete draft. Md."),
+            ("delete draft-old", "Delete draft old."),
+            ("delete the file REPORT", "Delete the file report."),
+            ("re-sign the contract", "Resign the contract."),
             ("open notes_old.txt", "Open notes-old.txt."),
             ("write to a@example.org", "Write to b@example.org."),
         ]);
