@@ -3,6 +3,7 @@
 //! Silence is measured in samples from the end of the last words, so a slow recogniser never
 //! looks like a pause, and a humming fan never looks like speech.
 
+use std::cmp::Reverse;
 use std::slice;
 use std::time::Duration;
 
@@ -15,8 +16,9 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, cut_words, ends_with_beginning, find_end_phrase, fits_into,
-    has_content, has_other_number, has_word_of, is_lead_in, is_unnamed, list_words, understand,
+    Meaning, begins_command, count_command, cut_words, ends_with_beginning, find_end_phrase,
+    fits_into, has_content, has_other_number, has_word_of, is_lead_in, is_unnamed, list_words,
+    understand,
 };
 use crate::utterance::Utterance;
 
@@ -351,7 +353,11 @@ impl Spoken {
         let mut begun = pieces.iter().filter(begins_it).copied();
         let first_begun = begun.next();
         let last_begun = begun.next_back().or(first_begun);
-        place.map(|it| (it, it)).or(first_begun.zip(last_begun))
+        let Some(place) = place else {
+            return first_begun.zip(last_begun);
+        };
+        let begun_again = last_begun.filter(|it| it.began_seq > place.began_seq);
+        Some((place, begun_again.unwrap_or(place)))
     }
 
     /// The text of all pieces, and every other one that comes out if one piece is taken from another
@@ -546,27 +552,37 @@ impl Spoken {
         }
     }
 
-    /// The answer about the fewest pieces that has all of this command, so it did not begin behind
-    /// them. If a later answer has it once more, that one.
-    fn find_last_pass_with(&self, wanted: Command) -> Option<&Pass> {
+    /// The answer that has this command more often than this, if this PC said nothing of it. It did
+    /// not begin behind the pieces that the answer is about, so the one about the fewest counts.
+    fn find_pass_with_more(&self, wanted: Command, known: usize) -> Option<&Pass> {
         let says_it = |text: &str| matches!(understand(text), Meaning::Command { command, .. } if command == wanted);
-        let mut passes: Vec<_> = self.passes.iter().filter(|it| says_it(&it.text)).collect();
-        passes.sort_by_key(|it| it.segments);
-        passes.into_iter().reduce(|before, pass| {
-            let (known, all) = (before.words.len(), pass.words.len());
-            let is_again = known < all && says_it(cut_words(&pass.text, known..all));
-            if is_again { pass } else { before }
-        })
+        let is_from_person = |it: &&Pass| self.is_from_person(&it.words, it.segments);
+        let passes = self.passes.iter().filter(is_from_person);
+        let passes = passes.filter(|it| says_it(&it.text));
+        let passes = passes.map(|it| (count_command(&it.text, wanted), it));
+        let with_more = passes.filter(|(count, _)| *count > known);
+        let best = with_more.max_by_key(|(count, it)| (*count, Reverse(it.segments)));
+        best.map(|(_, it)| it)
     }
 
     /// The event with which the command began. Whatever was ordered later is not meant by it. If no
     /// piece tells, it can have been any of them, so this is the first and the last possible one.
     pub(crate) fn find_beginning_of(&self, command: Command) -> Option<(u64, u64)> {
-        let last = self.find_last_pass_with(command);
-        let last = last.and_then(|it| self.segments[..it.segments].last());
-        let last = last.or(self.segments.last());
-        let anywhere = self.segments.first().zip(last);
-        let (first, last) = self.find_places_of(command).or(anywhere)?;
+        let places = self.find_places_of(command);
+        let known = places.map_or(0, |(first, last)| {
+            let begun = if first.began_seq < last.began_seq {
+                2
+            } else {
+                1
+            };
+            begun.max(count_command(&self.join_text(), command))
+        });
+        let said_more = self.find_pass_with_more(command, known);
+        let said_more = said_more.and_then(|it| self.segments[..it.segments].last());
+        let first = places.map(|it| it.0).or(self.segments.first())?;
+        let last = said_more
+            .or(places.map(|it| it.1))
+            .or(self.segments.last())?;
         Some((first.began_seq, last.began_seq))
     }
 

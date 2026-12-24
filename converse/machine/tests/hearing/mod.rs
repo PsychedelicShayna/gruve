@@ -458,7 +458,8 @@ impl Hearing<'_> {
         }
         let places = self.list_places_of(command);
         let says_it = |begin: &usize| {
-            let heard = places[*begin..].iter().filter_map(|it| it.heard.clone());
+            let theirs = places[*begin..].iter().filter(|it| !it.is_known_echo());
+            let heard = theirs.filter_map(|it| it.heard.clone());
             read_command(&heard.flatten().collect::<Vec<_>>()) == Some(command)
         };
         let begin = (0..places.len()).rfind(says_it);
@@ -466,6 +467,29 @@ impl Hearing<'_> {
         let last = self.find_last_answer_with(command);
         let last = last.map(|it| &self.pieces[it - 1]).or(places.last());
         place.or(places.first().copied().zip(last.copied()))
+    }
+
+    /// The beginning of the last piece in which somebody can have said the command once more, because
+    /// an answer has its last word more often than the pieces have it.
+    fn find_last_repetition(&self, command: Command) -> u64 {
+        let last_word = match command {
+            Command::Stop => "stop",
+            Command::NeverMind => "mind",
+            Command::Fresh => "conversation",
+            _ => return 0,
+        };
+        let count = |words: &[String]| {
+            let words = words.iter();
+            words.filter(|word| *word == last_word).count()
+        };
+        let theirs = self.pieces.iter().filter(|it| !it.is_known_echo());
+        let known: usize = theirs.filter_map(|it| it.heard.as_deref()).map(count).sum();
+        let passes = self.passes.iter().filter(|it| {
+            let words = self.use_whole(it);
+            words.is_some_and(|it| read_command(&it) == Some(command) && count(&it) > known.max(1))
+        });
+        let last = passes.map(|it| self.pieces[it.pieces - 1].began).max();
+        last.unwrap_or(0)
     }
 
     /// So many pieces had been said when an answer first had all of the command, or when it had it
@@ -505,7 +529,9 @@ impl Hearing<'_> {
                 command,
                 began: last.began.max(self.given),
                 began_first: first.began.max(self.given),
-                said_last: last.began.max(self.given),
+                said_last: self
+                    .find_last_repetition(command)
+                    .max(last.began.max(self.given)),
                 is_certain: others.all(|it| it == Some(command)),
             })
         });
