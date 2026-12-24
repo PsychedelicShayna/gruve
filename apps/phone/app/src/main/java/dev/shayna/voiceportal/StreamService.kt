@@ -178,7 +178,7 @@ class StreamService : Service() {
             Icon.createWithResource(this, android.R.drawable.ic_menu_edit), getString(R.string.paste_to_pc), paste,
         ).build()
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Voice Portal")
+            .setContentTitle("GRUVE")
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)

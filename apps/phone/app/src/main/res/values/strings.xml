@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Voice Portal</string>
+    <string name="app_name">GRUVE</string>
 
     <string name="section_audio">Audio · phone mic → PC</string>
     <string name="section_clipboard">Clipboard · phone → PC</string>
@@ -32,7 +32,7 @@
     <string name="send_clipboard">Send clipboard to PC</string>
     <string name="paste_to_pc">Paste to PC</string>
     <string name="clipboard_empty">Clipboard is empty.</string>
-    <string name="clipboard_no_host">Open Voice Portal and enter the PC host first.</string>
+    <string name="clipboard_no_host">Open GRUVE and enter the PC host first.</string>
 
     <string name="input_unknown">Connecting to the PC…</string>
     <string name="speed_label">Speed ×%1$.2f</string>
