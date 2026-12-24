@@ -7,7 +7,7 @@ use base64::prelude::BASE64_STANDARD;
 use gruve_events::Outcome;
 use gruve_neopi::NeoPi;
 use serde_json::{Value, json};
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, timeout_at};
 
 use crate::rules::{TOOLS, decide};
 
@@ -33,7 +33,8 @@ pub struct Job {
 pub enum News {
     /// What it does right now, in one line.
     Progress(String),
-    /// Comes once for every job, in their order.
+    /// Comes once for every job, in their order. When the scout is dropped, it does not come any
+    /// more for the jobs that are left.
     Ended { outcome: Outcome, report: String },
 }
 
@@ -72,8 +73,8 @@ fn give_up(why: &str) -> Failure {
     }
 }
 
-async fn send(neopi: &mut NeoPi, command: &Value) -> Result<(), Failure> {
-    match timeout(TO_SEND, neopi.send(command)).await {
+async fn send(neopi: &mut NeoPi, command: &Value, until: Instant) -> Result<(), Failure> {
+    match timeout_at(until, neopi.send(command)).await {
         Ok(sent) => Ok(sent?),
         Err(_) => Err(give_up("The scout does not listen any more.")),
     }
@@ -95,7 +96,7 @@ pub async fn work(
         "id": id, "type": "prompt",
         "message": job.task, "images": pictures.collect::<Vec<_>>(),
     });
-    send(neopi, &prompt).await?;
+    send(neopi, &prompt, Instant::now() + TO_SEND).await?;
 
     let mut calls = 0;
     let mut last_moment = None;
@@ -120,12 +121,12 @@ pub async fn work(
         match frame["type"].as_str().unwrap_or_default() {
             "tool_approval_request" => {
                 calls += 1;
+                if calls == MOST_CALLS {
+                    last_moment = Some(Instant::now() + TO_REPORT);
+                }
                 let tool = frame["toolName"].as_str().unwrap_or_default();
                 let decided = match calls > MOST_CALLS {
-                    true => {
-                        last_moment.get_or_insert_with(|| Instant::now() + TO_REPORT);
-                        Err(ENOUGH)
-                    }
+                    true => Err(ENOUGH),
                     false => decide(tool, &frame["args"]),
                 };
                 let mut answer = json!({"type": "tool_approval_response", "id": frame["id"]});
@@ -139,7 +140,9 @@ pub async fn work(
                         answer["reason"] = json!(why);
                     }
                 }
-                send(neopi, &answer).await?;
+                let in_time = Instant::now() + TO_SEND;
+                let until = last_moment.map_or(in_time, |it| in_time.min(it));
+                send(neopi, &answer, until).await?;
             }
             "message_end" if frame["message"]["role"] == "assistant" => {
                 report = read_text(&frame["message"]);
@@ -147,8 +150,10 @@ pub async fn work(
             "response" if is_ours && frame["success"] != true => {
                 return Err(name_failure(&frame["error"]));
             }
+            // Whatever was said before that belongs to an earlier job.
+            "response" if is_ours && frame["data"]["agentInvoked"] != false => report.clear(),
             // Then no result follows.
-            "response" if is_ours && frame["data"]["agentInvoked"] == false => {
+            "response" if is_ours => {
                 return Err(name_failure(&json!("it did not begin")));
             }
             "prompt_result" if is_ours => {

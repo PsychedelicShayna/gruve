@@ -33,7 +33,7 @@ It needs a system that allows unprivileged user namespaces, as most do. Elsewher
 
 ## Limits
 
-- 15 minutes without a sign of life end a job. So does the 100th call, but gently: the scout is told to write its report, and has five minutes for that.
+- 15 minutes without a sign of life end a job. After the 100th call the scout is told to write its report, and has five minutes for that.
 - After ten minutes without a job its NeoPi ends. With the next job a new one starts and is given the earlier jobs and reports to read. The pictures are not kept.
 
 ## Tests

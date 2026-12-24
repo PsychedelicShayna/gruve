@@ -239,9 +239,10 @@ async fn a_scout_that_never_listens_is_given_up() {
 
 #[tokio::test(start_paused = true)]
 async fn it_has_to_write_once_it_has_looked_at_enough() {
+    let began = Instant::now();
     let (ended, _) = play(|mut script| async {
         script.hear().await;
-        for _ in 0..=MOST_CALLS {
+        for _ in 0..MOST_CALLS {
             script.ask("web_search", json!({"query": "more"})).await;
         }
         // It goes on asking, and every question is a sign of life.
@@ -254,22 +255,31 @@ async fn it_has_to_write_once_it_has_looked_at_enough() {
     .await;
     let failure = ended.err().unwrap();
     assert_eq!(failure.outcome, Outcome::TimedOut);
+    assert_eq!(began.elapsed(), TO_REPORT);
     assert!(failure.why.contains("wrote no report"), "{}", failure.why);
 }
 
 #[tokio::test]
-async fn only_its_own_end_counts() {
-    let (ended, _) = play(|mut script| async {
-        script.hear().await;
-        script
-            .say(json!({"type": "prompt_result", "id": "job-0", "status": "error"}))
-            .await;
-        script.write("Here it is.").await;
-        script.end(json!({"status": "completed"})).await;
-        script
-    })
-    .await;
-    assert_eq!(ended.ok().unwrap(), "Here it is.");
+async fn only_its_own_words_and_end_count() {
+    for says_something in [true, false] {
+        let (ended, _) = play(|mut script| async move {
+            script.hear().await;
+            script
+                .say(json!({"type": "prompt_result", "id": "job-0", "status": "error"}))
+                .await;
+            script.write("An old report.").await;
+            let begun = json!({"type": "response", "id": "job-1", "success": true});
+            script.say(begun).await;
+            if says_something {
+                script.write("Here it is.").await;
+            }
+            script.end(json!({"status": "completed"})).await;
+            script
+        })
+        .await;
+        let expected = says_something.then_some("Here it is.");
+        assert_eq!(ended.ok().as_deref(), expected);
+    }
 }
 
 #[tokio::test]
