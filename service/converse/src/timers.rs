@@ -79,7 +79,10 @@ impl Timers {
         self.running.iter().any(|running| {
             matches!(
                 running.timer,
-                Timer::Check(_)
+                Timer::Segment(_)
+                    | Timer::Settle(_)
+                    | Timer::Whole(_)
+                    | Timer::Check(_)
                     | Timer::Accept(_)
                     | Timer::First(_)
                     | Timer::Start
