@@ -54,6 +54,19 @@ struct Final {
     witness: Witness,
 }
 
+impl Final {
+    /// For the order in which the answers count, whenever they came. If two claim to be equally old,
+    /// the one with the greater doubt counts as the newer one.
+    fn age(&self) -> (u32, u8, &str) {
+        let doubt = match self.witness {
+            Witness::Clear => 0,
+            Witness::Unknown => 1,
+            Witness::Echo => 2,
+        };
+        (self.rev, doubt, &self.text)
+    }
+}
+
 /// One stretch of speech between two pauses.
 #[derive(Debug)]
 struct Segment {
@@ -78,6 +91,8 @@ struct Segment {
     began_seq: u64,
     /// Every final answer it was given.
     finals: Vec<Final>,
+    /// The newest draft that had a doubt that the person said it.
+    doubt: Option<(u32, Witness)>,
 }
 
 impl Segment {
@@ -85,10 +100,21 @@ impl Segment {
         self.witness == Some(Witness::Echo)
     }
 
-    /// Whether the newest answer has a doubt that the person said it.
+    /// Who said it in the eyes of the newest answer, or of a draft that is newer and has a doubt.
+    fn find_newest_witness(&self) -> Option<Witness> {
+        let newest = self
+            .finals
+            .iter()
+            .max_by(|one, other| one.age().cmp(&other.age()));
+        let newest = newest.map(|it| (it.rev, it.witness));
+        let doubt = self
+            .doubt
+            .filter(|(rev, _)| newest.is_none_or(|it| it.0 < *rev));
+        doubt.or(newest).map(|(_, witness)| witness)
+    }
+
     fn is_newly_doubted(&self) -> bool {
-        let newest = self.finals.iter().max_by_key(|it| it.rev);
-        newest.is_some_and(|it| it.witness != Witness::Clear)
+        self.has_final_text() && self.find_newest_witness() != Some(Witness::Clear)
     }
 
     /// Whether the person said it, and surely not this PC.
@@ -121,19 +147,27 @@ impl Segment {
         }
     }
 
-    /// The answer that has the text. The answers can come in any order, so all of them decide: if one
-    /// says that this PC spoke, no older one counts, and of the others none takes back words that
-    /// another one heard.
-    fn find_best(&self) -> Option<&Final> {
+    /// The answers that can have the text, oldest first. The answers can come in any order, so all of
+    /// them decide: if one says that this PC spoke, no older one counts.
+    fn list_counting(&self) -> Vec<&Final> {
         let mut finals: Vec<_> = self.finals.iter().collect();
-        finals.sort_by_key(|it| it.rev);
+        finals.sort_by(|one, other| one.age().cmp(&other.age()));
         let last_echo = finals.iter().rposition(|it| it.witness == Witness::Echo);
-        let counting = finals.into_iter().skip(last_echo.unwrap_or(0));
-        counting.reduce(|best, newer| {
-            let is_better = best.witness == Witness::Echo
-                || has_fewer_words(&best.words, &newer.words)
-                || best.rev < newer.rev && !has_fewer_words(&newer.words, &best.words);
-            if is_better { newer } else { best }
+        finals.split_off(last_echo.map_or(0, |it| it + 1))
+    }
+
+    /// The answer that has the text: the newest one that takes back no words that another one heard.
+    fn find_best(&self) -> Option<&Final> {
+        let counting = self.list_counting();
+        let is_whole = |it: &&&Final| {
+            let mut others = counting.iter();
+            !others.any(|other| has_fewer_words(&it.words, &other.words))
+        };
+        let best = counting.iter().rfind(is_whole).copied();
+        best.or_else(|| {
+            self.finals
+                .iter()
+                .max_by(|one, other| one.age().cmp(&other.age()))
         })
     }
 }
@@ -253,6 +287,7 @@ impl Spoken {
             question: speech.asked,
             began_seq: speech.seq,
             finals: Vec::new(),
+            doubt: None,
         });
     }
 
@@ -310,6 +345,34 @@ impl Spoken {
         let first_begun = begun.next();
         let last_begun = begun.next_back().or(first_begun);
         place.map(|it| (it, it)).or(first_begun.zip(last_begun))
+    }
+
+    /// The text of all pieces, and every other one that comes out if one piece is taken from another
+    /// answer about it.
+    fn list_readings(&self) -> Vec<String> {
+        let read = |place: usize, instead: &str| {
+            let texts = self
+                .segments
+                .iter()
+                .enumerate()
+                .map(|(at, it)| match at == place {
+                    true => instead,
+                    false if it.heard == Heard::Words => &it.text,
+                    false => "",
+                });
+            let texts: Vec<_> = texts.filter(|it| !it.is_empty()).collect();
+            texts.join(" ")
+        };
+        let others = self
+            .segments
+            .iter()
+            .enumerate()
+            .flat_map(|(place, segment)| {
+                let answers = segment.list_counting().into_iter();
+                let answers = answers.filter(|it| !it.words.is_empty());
+                answers.map(move |it| read(place, &it.text))
+            });
+        [self.join_text()].into_iter().chain(others).collect()
     }
 
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
@@ -530,7 +593,8 @@ impl Spoken {
             has_more_words(&pass.words, before)
                 && words.len() < pass.words.len() + list_final_words(after).len()
         };
-        let is_shorter = has_fewer_words(&words, &list_final_words(&self.segments))
+        let mut readings = self.list_readings().into_iter();
+        let is_shorter = readings.any(|it| has_fewer_words(&words, &list_words(&it)))
             || self.passes.iter().any(leaves_out);
         !is_echoed && !is_doubtful && !is_shorter
     }
@@ -801,6 +865,10 @@ impl Machine {
             return;
         };
         if !is_last {
+            if witness != Witness::Clear {
+                let is_newer = segment.doubt.is_none_or(|(known, _)| known < rev);
+                segment.doubt = segment.doubt.filter(|_| !is_newer).or(Some((rev, witness)));
+            }
             // A draft of a second try is no better than what is known.
             let is_newer = segment.rev.is_none_or(|known| known < rev);
             if is_newer && !segment.has_final_text() {
@@ -1281,23 +1349,27 @@ mod tests {
         ];
         let witnesses = [Witness::Clear, Witness::Unknown, Witness::Echo];
         let kinds = texts.len() * witnesses.len();
-        for number in 0..kinds.pow(3) {
-            let say = |rev: usize| {
-                let kind = number / kinds.pow(rev as u32) % kinds;
+        // Each of the three is newer than the one before, or all are equally old.
+        for number in 0..2 * kinds.pow(3) {
+            let is_equal = number >= kinds.pow(3);
+            let say = |place: usize| {
+                let kind = number / kinds.pow(place as u32) % kinds;
                 let text = texts[kind % texts.len()];
                 Final {
-                    rev: rev as u32,
+                    rev: if is_equal { 1 } else { place as u32 },
                     text: text.to_owned(),
                     words: list_words(text),
                     witness: witnesses[kind / texts.len()],
                 }
             };
-            let mut results = shuffle(&[0, 1, 2]).into_iter().map(|revs| {
+            let mut results = shuffle(&[0, 1, 2]).into_iter().map(|places| {
                 let mut segment = segment();
-                for rev in revs {
-                    segment.note_final(say(rev));
+                for place in places {
+                    segment.note_final(say(place));
                 }
-                let best = segment.find_best().map(|it| (it.rev, it.witness));
+                let best = segment
+                    .find_best()
+                    .map(|it| (it.rev, it.witness, it.text.clone()));
                 (best, segment.is_newly_doubted())
             });
             let first = results.next();
