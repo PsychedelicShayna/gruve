@@ -803,7 +803,8 @@ impl Machine {
         let order = prompted.order;
 
         if let Some(problem) = error.filter(|_| !aborted) {
-            if order.is_some() {
+            // Between two turns nobody has it in mind any more.
+            if order.is_some() && self.turn.agent == AgentState::Running {
                 self.turn.failed.add(prompt, Bond::Plain);
             }
             let failed = self.take_prompt(prompt).into_iter().collect();
