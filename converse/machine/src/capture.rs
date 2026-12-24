@@ -340,11 +340,12 @@ impl Spoken {
     }
 
     /// The first and the last piece in which this command can have begun. The first pieces can have
-    /// been misheard, and the last ones too if the first word of the command is there.
+    /// been misheard, and the last ones too if the first word of the command is there. If somebody
+    /// says it again, the last time counts.
     fn find_places_of(&self, wanted: Command) -> Option<(&Segment, &Segment)> {
         let is_meant = |meaning: Meaning| matches!(meaning, Meaning::Command { command, .. } if command == wanted);
         let pieces = self.list_pieces_with_words();
-        let mut endings = (0..pieces.len()).map(|begin| &pieces[begin..]);
+        let mut endings = (0..pieces.len()).rev().map(|begin| &pieces[begin..]);
         let place = endings.find_map(|ending| Self::find_beginning(ending, is_meant));
         let begins_it = |it: &&&Segment| ends_with_beginning(&it.text, wanted);
         let mut begun = pieces.iter().filter(begins_it).copied();

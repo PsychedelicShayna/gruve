@@ -171,31 +171,37 @@ fn is_nothing(words: &[String]) -> bool {
     words.iter().all(|word| word == "computer")
 }
 
-/// What the words mean if they are exactly one command. GRUVE's name or a "yes" can lead in, and
-/// the name or "thank you" can follow.
+/// What the words mean if they are exactly one command, said once or more often. GRUVE's name or a
+/// "yes" can lead in every time, a "no" can lead in to a stop, and the name or "thank you" can follow.
 pub fn read_command(words: &[String]) -> Option<Command> {
-    let said: Vec<_> = words.iter().map(String::as_str).collect();
-    let mut begin = 0;
-    loop {
-        let mut end = said.len();
-        loop {
-            match said.get(begin..end)? {
-                ["stop"] => return Some(Command::Stop),
-                ["never", "mind"] => return Some(Command::NeverMind),
-                ["try", "again"] => return Some(Command::TryAgain),
-                ["fresh", "conversation"] => return Some(Command::Fresh),
-                ["yes"] | ["go", "ahead"] => return Some(Command::Approve),
-                ["no"] => return Some(Command::Refuse),
-                [.., "thank", "you"] => end -= 2,
-                [.., "computer"] => end -= 1,
-                _ => break,
-            }
-        }
-        match *said.get(begin)? {
-            "yes" | "computer" => begin += 1,
-            _ => return None,
-        }
+    let words = words.iter().map(String::as_str);
+    let mut rest: Vec<_> = words.filter(|word| *word != "computer").collect();
+    while let [.., "thank", "you"] = rest[..] {
+        rest.truncate(rest.len() - 2);
     }
+
+    let mut rest = &rest[..];
+    let mut said = Vec::new();
+    while !rest.is_empty() {
+        let (command, count) = match rest {
+            ["stop", ..] => (Command::Stop, 1),
+            ["yes", ..] => (Command::Approve, 1),
+            ["no", ..] => (Command::Refuse, 1),
+            ["never", "mind", ..] => (Command::NeverMind, 2),
+            ["try", "again", ..] => (Command::TryAgain, 2),
+            ["fresh", "conversation", ..] => (Command::Fresh, 2),
+            ["go", "ahead", ..] => (Command::Approve, 2),
+            _ => return None,
+        };
+        said.push((command, rest[0]));
+        rest = &rest[count..];
+    }
+
+    let (wanted, _) = *said.last()?;
+    let can_be_there = |(command, word): &(Command, &str)| {
+        *command == wanted || *word == "yes" || (*word == "no" && wanted == Command::Stop)
+    };
+    said.iter().all(can_be_there).then_some(wanted)
 }
 
 /// The first order of a fresh conversation, if the words ask for one.

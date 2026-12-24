@@ -200,16 +200,38 @@ fn find_endings(words: &[Word]) -> Vec<usize> {
 
 fn find_command(words: &[Word], beginnings: &[usize]) -> Option<Command> {
     let endings = find_endings(words);
+    let mut commands = COMMANDS.iter().map(|(_, command)| *command);
+    commands.find(|command| is_only(words, beginnings, &endings, *command))
+}
 
-    COMMANDS.iter().find_map(|(phrase, command)| {
-        let is_whole_content = beginnings.iter().any(|begin| {
-            endings
-                .iter()
-                .any(|end| end.checked_sub(*begin) == Some(phrase.len()))
-                && starts_with(&words[*begin..], phrase)
-        });
-        is_whole_content.then_some(*command)
-    })
+/// Whether the words are this command and nothing else. Whoever is in a hurry says it more than
+/// once, as in "Stop! Computer, stop!", and a "no" can lead in to a stop.
+fn is_only(words: &[Word], beginnings: &[usize], endings: &[usize], wanted: Command) -> bool {
+    let phrases = COMMANDS.iter().filter(|(_, command)| *command == wanted);
+    // Where the command can begin. A recogniser can repeat a word without end, so every place is
+    // looked at once.
+    let mut can_begin = vec![false; words.len() + 1];
+    beginnings.iter().for_each(|at| can_begin[*at] = true);
+
+    for at in 0..words.len() {
+        if !can_begin[at] {
+            continue;
+        }
+        let rest = &words[at..];
+        let said = phrases.clone().filter(|(it, _)| starts_with(rest, it));
+        let mut ends: Vec<_> = said.map(|(phrase, _)| at + phrase.len()).collect();
+        if ends.iter().any(|end| endings.contains(end)) {
+            return true;
+        }
+        if wanted == Command::Stop && starts_with(rest, &["no"]) {
+            ends.push(at + 1);
+        }
+        for end in ends {
+            let again = find_beginnings(&words[end..]).into_iter();
+            again.for_each(|it| can_begin[end + it] = true);
+        }
+    }
+    false
 }
 
 /// Leaves out what ends the sentence before, but no sign that belongs to the next word.
@@ -370,6 +392,12 @@ mod tests {
             ("yes, do it", Command::Approve, false),
             ("Number one, make it so.", Command::Approve, true),
             ("Don’t", Command::Refuse, false),
+            ("Stop, stop!", Command::Stop, false),
+            ("Stop! Computer, stop. Cancel that!", Command::Stop, true),
+            ("No, no, stop!", Command::Stop, false),
+            ("No! Computer, stop!", Command::Stop, true),
+            ("No, no, no.", Command::Refuse, false),
+            ("Yes, do it, do it. Thanks.", Command::Approve, false),
             ("Computer,stop", Command::Stop, true),
             ("Never mind.", Command::NeverMind, false),
             ("Computer, why?", Command::Explain, true),
