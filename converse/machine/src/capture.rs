@@ -651,8 +651,8 @@ impl Spoken {
         let words = list_words(text);
         let leaves_out = |pass: &Pass| {
             let (before, after) = self.segments.split_at(pass.segments);
-            has_more_words(&pass.words, before)
-                && words.len() < pass.words.len() + list_final_words(after).len()
+            let known = [&pass.words[..], &list_final_words(after)].concat();
+            has_more_words(&pass.words, before) && has_fewer_words(&words, &known)
         };
         let mut readings = self.list_readings().into_iter();
         readings.any(|it| has_fewer_words(&words, &list_words(&it)))
