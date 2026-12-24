@@ -55,6 +55,31 @@ impl Numbers {
         self.speech += 1;
         SpeechId(self.speech)
     }
+
+    // After a restart
+
+    pub(crate) fn continue_after_utterance(&mut self, utt: UttId) {
+        self.utterance = self.utterance.max(utt.0);
+    }
+
+    /// No number that this event names is used again.
+    pub(crate) fn continue_after(&mut self, event: &Event) {
+        match event {
+            Event::UttBegan { utt, .. } => self.continue_after_utterance(*utt),
+            Event::JudgeAnswer { ask, .. } | Event::JudgeFailed { ask, .. } => {
+                self.ask = self.ask.max(ask.0);
+            }
+            Event::PromptAccepted { prompt }
+            | Event::PromptRefused { prompt, .. }
+            | Event::PromptDone { prompt, .. } => self.prompt = self.prompt.max(prompt.0),
+            Event::WorkerBegan { worker, .. } => self.worker = self.worker.max(worker.0),
+            Event::VoiceFirst { speech }
+            | Event::VoiceSentence { speech, .. }
+            | Event::VoiceEnded { speech }
+            | Event::VoiceFailed { speech, .. } => self.speech = self.speech.max(speech.0),
+            _ => {}
+        }
+    }
 }
 
 /// What waits for speech or silence counts samples. A slow recogniser cannot make a pause longer.
@@ -139,6 +164,10 @@ impl Machine {
 
     pub(crate) fn row(&mut self, name: &'static str) {
         self.rows.push(name);
+    }
+
+    pub(crate) fn take_effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.effects)
     }
 
     pub(crate) fn act(&mut self, effect: Effect) {
@@ -391,7 +420,7 @@ impl Machine {
         self.close_run_that_nobody_can_answer();
         self.note_what_commands_mean();
 
-        std::mem::take(&mut self.effects)
+        self.take_effects()
     }
 
     /// What a new subscriber needs to draw everything at once.

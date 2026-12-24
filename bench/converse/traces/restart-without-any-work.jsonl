@@ -1,0 +1,6 @@
+{"about":"GRUVE is killed while nothing goes on. Nobody has to hear of it."}
+{"at":0,"event":{"type":"mic.up","source":"desk"},"rows":["E1"],"effects":[{"effect":"emit","type":"ear","state":"asleep","until_ms":null},{"effect":"cue","cue":"engine.closed","trim_db":0}]}
+{"at":1000,"restarts":true,"effects":[]}
+{"at":1100,"event":{"type":"mic.up","source":"desk"},"rows":["E1"],"effects":[{"effect":"emit","type":"ear","state":"asleep","until_ms":null},{"effect":"cue","cue":"engine.closed","trim_db":0}]}
+{"at":2000,"event":{"type":"user","command":"try_again"},"rows":[],"effects":[{"effect":"cue","cue":"say.no","trim_db":0}]}
+{"until":2500}

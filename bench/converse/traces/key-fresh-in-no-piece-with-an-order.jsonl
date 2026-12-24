@@ -19,6 +19,6 @@
 {"at":5800,"event":{"type":"agent.up"},"rows":["T2"],"effects":[]}
 {"at":7950,"fires":{"check":2},"rows":["U21"],"effects":[{"effect":"cancel_judge","ask":3}]}
 {"at":8400,"fires":"tail","rows":[],"effects":[]}
-{"at":9400,"fires":{"check":1},"rows":["U21","T25","U20"],"effects":[{"effect":"cancel_judge","ask":5},{"effect":"cue","cue":"engine.raw","trim_db":0},{"effect":"emit","type":"notice","text":"The words could not be cleaned up. They go out as they were heard.","hint":null,"problem":"timeout"},{"effect":"new_session"},{"effect":"set","timer":"new_session","clock":"mono","after_ms":5000},{"effect":"emit","type":"utt.stage","utt":1,"stage":"sending"}]}
+{"at":9400,"fires":{"check":1},"rows":["U21","T25","U20"],"effects":[{"effect":"cancel_judge","ask":5},{"effect":"cue","cue":"engine.raw","trim_db":0},{"effect":"emit","type":"notice","text":"The words could not be cleaned up. They go out as they were heard.","hint":null,"problem":"timeout"},{"effect":"emit","type":"new_session.wanted"},{"effect":"new_session"},{"effect":"set","timer":"new_session","clock":"mono","after_ms":5000},{"effect":"emit","type":"utt.stage","utt":1,"stage":"sending"}]}
 {"at":14400,"fires":"new_session","rows":["T26","T1"],"effects":[{"effect":"start_agent"},{"effect":"set","timer":"start","clock":"mono","after_ms":60000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000},{"effect":"emit","type":"notice","text":"Waking the assistant up.","hint":null,"problem":null}]}
 {"until":15000}

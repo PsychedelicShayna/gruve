@@ -27,6 +27,7 @@ mod prompts;
 mod repeated;
 mod reports;
 mod restart;
+mod restore;
 mod run;
 mod settle;
 mod timers;

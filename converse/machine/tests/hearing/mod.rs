@@ -121,6 +121,14 @@ impl Piece {
         !self.is_known_echo() && self.heard.as_ref().is_some_and(|heard| !heard.is_empty())
     }
 
+    /// Whoever would have answered is gone, and so is the person's place in the sentence.
+    pub fn lose_answers(&mut self) {
+        self.is_going_on = false;
+        for request in &mut self.requests {
+            request.is_answered = true;
+        }
+    }
+
     fn is_surely_theirs(&self) -> bool {
         self.heard.is_some() && !self.is_doubted && !self.is_over_sound
     }
@@ -142,6 +150,8 @@ pub struct Order {
     pub passes: Vec<Pass>,
     /// The event with which it was kept.
     pub kept: u64,
+    /// The last event with an answer about it.
+    pub answered: u64,
 
     /// When it waited to be sent, and when it was kept: from one event until before another.
     pub waiting: Vec<(u64, u64)>,
@@ -178,6 +188,13 @@ impl Order {
     pub fn stop_all(&mut self, seq: u64) {
         end_last(&mut self.waiting, seq);
         end_last(&mut self.resting, seq);
+    }
+
+    /// Whoever would have answered is gone.
+    pub fn lose_answers(&mut self) {
+        for pass in self.passes.iter_mut().filter(|it| it.is_unanswered()) {
+            pass.has_failed = true;
+        }
     }
 
     /// It was a command or a noise.

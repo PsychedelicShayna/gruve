@@ -329,21 +329,13 @@ impl Machine {
             return self.obey_spoken(utt, command);
         }
         self.explain_spoken_yes(utt, text);
-        let (raw, opens_fresh) = match meaning {
-            Meaning::FreshThen(first_order) => (first_order, true),
-            _ => (text, false),
+        let raw = match meaning {
+            Meaning::FreshThen(first_order) => first_order,
+            _ => text,
         };
-
         let seq = self.seq;
-        let mut said_seq = None;
         if let Some(utterance) = self.utterances.find_open(utt) {
-            utterance.raw = raw.to_owned();
-            said_seq = Some(utterance.find_order_since(Spoken::find_beginning_of_fresh));
-        }
-        if let Some(spoken) = self.find_spoken(utt) {
-            spoken.settle_on(text);
-            spoken.opens_fresh = said_seq.filter(|_| opens_fresh);
-            spoken.shaping = Some(seq);
+            utterance.settle_on(text, seq);
         }
 
         self.enter_stage(utt, Stage::Checking);
@@ -406,16 +398,7 @@ impl Machine {
         }
 
         if let Some(utterance) = self.utterances.find_open(utt) {
-            utterance.raw.clear();
-            utterance.cleaned = None;
-            utterance.is_ready = false;
-        }
-        if let Some(spoken) = self.find_spoken(utt) {
-            spoken.is_final = false;
-            spoken.is_last_try = false;
-            spoken.shaping = None;
-            spoken.opens_fresh = None;
-            spoken.begin_wait_anew();
+            utterance.forget_text();
         }
     }
 

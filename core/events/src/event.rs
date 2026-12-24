@@ -181,6 +181,12 @@ pub enum Event {
     #[serde(rename = "desk.done")]
     DeskDone { ask: AskId, ok: bool, why: String },
 
+    /// The machine publishes this when somebody asks for a fresh conversation, before anything is
+    /// done about it. Everything before it belongs to the earlier one. The next order may only go
+    /// out once `new_session.done` has answered an effect that came with it or later.
+    #[serde(rename = "new_session.wanted")]
+    NewSessionWanted,
+
     // Speech and sound
     #[serde(rename = "voice.first")]
     VoiceFirst { speech: SpeechId },
