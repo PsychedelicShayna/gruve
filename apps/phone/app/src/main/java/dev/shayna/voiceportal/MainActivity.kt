@@ -61,7 +61,6 @@ class MainActivity : Activity() {
     private lateinit var setupNote: TextView
     private lateinit var setupPrefix: Button
     // AUDIO
-    private lateinit var source: Spinner
     private lateinit var micAction: Button
     private lateinit var micTitle: TextView
     private lateinit var micDetail: TextView
@@ -210,7 +209,6 @@ class MainActivity : Activity() {
         inputToken = findViewById(R.id.input_token)
         setupNote = findViewById(R.id.setup_note)
         setupPrefix = findViewById(R.id.setup_prefix)
-        source = findViewById(R.id.source)
         micAction = findViewById(R.id.mic_action)
         micTitle = findViewById(R.id.mic_title)
         micDetail = findViewById(R.id.mic_detail)
@@ -274,17 +272,25 @@ class MainActivity : Activity() {
         visual = prefs.getBoolean("visualization", true)
         spectrogram.seconds = prefs.getInt("spectrum_seconds", 10)
 
-        source.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_dropdown_item,
-            listOf(getString(R.string.all_sources, Streamer.SOURCES.size)) + Streamer.SOURCES.map { it.first },
-        )
-        source.setSelection(prefs.getInt("source_choice", 0).coerceIn(0, Streamer.SOURCES.size))
-        source.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                prefs.edit().putInt("source_choice", position).apply(); renderSources()
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        findViewById<Button>(R.id.mute).setOnClickListener { toggleMute() }
+        val choices = findViewById<LinearLayout>(R.id.sources)
+        Streamer.SOURCES.indices.forEach { id ->
+            choices.addView(android.widget.CheckBox(this).apply {
+                text = Streamer.shortName(id)
+                minHeight = dp(48)
+                setOnClickListener {
+                    val selected = selectedSources(prefs)
+                    val next = if (id in selected) selected - id else selected + id
+                    if (next.isEmpty() || prefs.getInt("port", 47225) + routes(next).values.max() > 65535) {
+                        isChecked = !isChecked
+                        Toast.makeText(context, "Keep one source enabled and check the PC port range.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        prefs.edit().putString("sources_v2", next.joinToString(","))
+                            .putInt("source_choice", if (next.size == 1) next.first() + 1 else 0).apply()
+                        if (StreamService.streamers.isNotEmpty()) start() else renderSources()
+                    }
+                }
+            })
         }
 
         sensitivity.max = 15
@@ -555,7 +561,7 @@ class MainActivity : Activity() {
 
     private fun audioConfigured(): Boolean {
         val portNum = prefs.getInt("port", 47225)
-        val span = if (source.selectedItemPosition == 0) Streamer.SOURCES.size - 1 else 0
+        val span = routes(selectedSources(prefs)).values.max()
         return savedHost().isNotBlank() && portNum in 1..65535 - span && savedPin() != null &&
             prefs.getString("token", "").orEmpty().toByteArray(Charsets.UTF_8).size in 1..32
     }
@@ -580,7 +586,7 @@ class MainActivity : Activity() {
         val h = savedHost()
         val portNum = prefs.getInt("port", 47225)
         // "All sources" uses one port per source, base..base+SOURCES.size-1.
-        val span = if (source.selectedItemPosition == 0) Streamer.SOURCES.size - 1 else 0
+        val span = routes(selectedSources(prefs)).values.max()
         val pin = savedPin()
         if (h.isBlank() || portNum !in 1..65535 || portNum + span > 65535 || pin == null) {
             Toast.makeText(this, R.string.need_setup, Toast.LENGTH_SHORT).show()
@@ -593,7 +599,6 @@ class MainActivity : Activity() {
             showScreen(Screen.SETUP)
             return
         }
-        prefs.edit().putInt("source_choice", source.selectedItemPosition).apply()
 
         val intent = Intent(this, StreamService::class.java)
             .setAction(StreamService.ACTION_START)
@@ -602,7 +607,6 @@ class MainActivity : Activity() {
             .putExtra(StreamService.EXTRA_PORT, portNum)
             .putExtra(StreamService.EXTRA_TOKEN, t)
             .putExtra(StreamService.EXTRA_PIN, pin)
-            .putExtra(StreamService.EXTRA_SOURCE, source.selectedItemPosition - 1) // -1 = StreamService.SOURCE_ALL
         healthGeneration++
         results = emptyList(); checkedAt = 0; nextHealth = 0
         startForegroundService(intent)
@@ -776,7 +780,6 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQUEST_PAIR || resultCode != RESULT_OK) return
         disconnectInput()
-        source.setSelection(prefs.getInt("source_choice", 0).coerceIn(0, Streamer.SOURCES.size))
         healthGeneration++
         results = emptyList(); checkedAt = 0; nextHealth = 0
         showScreen(Screen.INPUT)
@@ -817,7 +820,7 @@ class MainActivity : Activity() {
             if (h.isBlank()) return setupError(host, R.string.setup_host_required)
             if (p !in 1..65535) return setupError(port, R.string.setup_bad_port)
             val maxBase = 65536 - Streamer.SOURCES.size
-            if (audio.isNotEmpty() && source.selectedItemPosition == 0 && p > maxBase)
+            if (audio.isNotEmpty() && selectedSources(prefs).size > 1 && p > maxBase)
                 return setupError(port, R.string.setup_port_range, maxBase)
             if (token.text.isNotEmpty() && audio.isEmpty()) return setupError(token, R.string.setup_blank_token)
             if (audio.toByteArray(Charsets.UTF_8).size > 32) return setupError(token, R.string.setup_long_token)
@@ -1342,7 +1345,7 @@ class MainActivity : Activity() {
         toggle.setText(if (streaming) R.string.stop else R.string.start)
         toggle.setBackgroundResource(if (streaming) R.drawable.border_button_danger else R.drawable.border_button_accent)
         toggle.setTextColor(getColor(if (streaming) R.color.danger else R.color.accent))
-        for (v in listOf(host, port, token, serverPin, source)) v.isEnabled = !streaming
+        for (v in listOf(host, port, token, serverPin)) v.isEnabled = !streaming
         setupNote.visibility = if (streaming) View.VISIBLE else View.GONE
         setupNote.setText(R.string.setup_note_streaming)
 
@@ -1351,6 +1354,13 @@ class MainActivity : Activity() {
         renderVisualizer()
         renderClipboard()
         renderInput()
+    }
+
+    private fun toggleMute() {
+        val muted = !prefs.getBoolean("muted", false)
+        prefs.edit().putBoolean("muted", muted).apply()
+        StreamService.streamers.forEach { it.muted = muted }
+        render()
     }
 
     private fun renderStatus() {
@@ -1376,6 +1386,7 @@ class MainActivity : Activity() {
         micTitle.setTextColor(getColor(color))
         micDetailsScreen = if (denied) Screen.SETUP else Screen.AUDIO
         micTitle.text = if (denied) "PC denied mic access" else state.title
+        if (capture.isNotEmpty() && prefs.getBoolean("muted", false)) micTitle.text = "Muted · sending silence"
         micDetail.text = if (denied) "Open Setup ›" else state.detail
         micDetails.contentDescription = if (denied) "Microphone off. PC denied access. Open Setup"
             else "${state.title}. ${state.detail}. Open audio settings"
@@ -1387,7 +1398,9 @@ class MainActivity : Activity() {
             state == MicStatus.OFF -> idleHealth(age, baseHealth()?.audioHealthy)
             else -> state.detail
         }
-        status.text = "${state.title} · $idle" + (age?.let { " · checked ${it / 1000}s ago" } ?: "")
+        val rate = if (capture.isEmpty()) "" else "%.1f kB/s · %d packets/s\n".format(
+            capture.sumOf { it.uploadKB }, capture.sumOf { it.packetsPerSecond })
+        status.text = rate + "${micTitle.text} · $idle" + (age?.let { " · checked ${it / 1000}s ago" } ?: "")
     }
 
     /** One line per capture source: phone source → port → PC source name → state. */
@@ -1401,19 +1414,22 @@ class MainActivity : Activity() {
         }
         val base = prefs.getInt("port", 47225)
         val streams = StreamService.streamers
-        if (streams.isEmpty()) {
-            val chosen = source.selectedItemPosition
-            if (chosen == 0) {
-                Streamer.SOURCES.forEachIndexed { i, _ ->
-                    line("○ ${Streamer.shortName(i)}  → :${base + i}  → ${Streamer.pcSourceName(i)}", Color.rgb(160, 160, 160))
-                }
-            } else {
-                line("○ ${Streamer.shortName(chosen - 1)}  → :$base  → voiceportal", Color.rgb(160, 160, 160))
-            }
-            return
+        val selected = selectedSources(prefs)
+        val mapping = routes(selected, streams.associate { it.sourceId to it.port - base })
+        val choices = findViewById<LinearLayout>(R.id.sources)
+        Streamer.SOURCES.indices.forEach { id ->
+            val check = choices.getChildAt(id) as android.widget.CheckBox
+            check.isChecked = id in selected
+            val offset = mapping[id]
+            val target = offset?.let { results.firstOrNull { r -> r.port == base + it }?.pc?.sourceName ?: Streamer.pcSourceName(it) }
+            check.text = Streamer.shortName(id) + if (offset == null) "" else "  →  $target · ${base + offset}"
         }
-        streams.forEachIndexed { i, s ->
-            val offset = if (streams.size == 1) 0 else i
+        findViewById<Button>(R.id.mute).apply {
+            isEnabled = streams.isNotEmpty()
+            text = if (prefs.getBoolean("muted", false)) "Unmute phone mic" else "Mute phone mic"
+        }
+        streams.forEach { s ->
+            val offset = s.port - base
             val pcName = results.firstOrNull { it.port == s.port }?.pc?.sourceName ?: Streamer.pcSourceName(offset)
             val result = results.firstOrNull { it.port == s.port }
             when {
@@ -1435,6 +1451,7 @@ class MainActivity : Activity() {
         val streams = StreamService.streamers
         vizToggle.text = if (visual) getString(R.string.viz_on) else getString(R.string.viz_off)
         vizScale.text = getString(R.string.viz_scale, spectrogram.seconds)
+        vizSource.isEnabled = streams.size > 1
         vizSource.text = if (streams.isEmpty()) getString(R.string.viz_none) else getString(R.string.viz_pick_source, currentVisualized(streams)?.name ?: streams[0].name)
         // Only draw while the Audio screen is actually showing.
         val watching = if (visual && visible && screen == Screen.AUDIO) currentVisualized(streams) else null
