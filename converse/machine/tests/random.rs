@@ -4,15 +4,13 @@
 //! A failure prints the conversation as a trace, shortest first. To play only that one again, or
 //! to play more: `CONVERSATION=<number>` and `CONVERSATIONS=<count>`.
 
+mod dice;
 mod player;
 mod truth;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
-use std::panic::catch_unwind;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
 
+use dice::{Dice, play_all};
 use gruve_events::{
     AskId, CallId, Command, Cue, Effect, Event, Kind, Outcome, Problem, PromptId, Prompting,
     Purpose, Report, Rest, State, Step, Tool, UttId, WorkerId,
@@ -20,38 +18,8 @@ use gruve_events::{
 use player::Player;
 use truth::{Broken, Truth};
 
-const CONVERSATIONS: u64 = 3_000;
-const THREADS: u64 = 3;
 /// A conversation that has not come to rest after so many timers never will.
 const PATIENCE: usize = 4_000;
-
-struct Dice(u64);
-
-impl Dice {
-    /// The same number always gives the same conversation.
-    fn new(number: u64) -> Dice {
-        Dice(number.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
-    }
-
-    fn below(&mut self, end: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 11) % end
-    }
-
-    fn one_in(&mut self, count: u64) -> bool {
-        self.below(count) == 0
-    }
-
-    fn pick<T: Clone>(&mut self, choices: &[T]) -> T {
-        choices[self.below(choices.len() as u64) as usize].clone()
-    }
-
-    fn maybe_pick<T: Clone>(&mut self, choices: &[T]) -> Option<T> {
-        (!choices.is_empty()).then(|| self.pick(choices))
-    }
-}
 
 /// What the parts around the machine were asked last, and so may still answer. A cause is the
 /// number of the event for which the machine asked.
@@ -834,40 +802,12 @@ fn is_fresh_wish(event: &Event) -> bool {
     }
 }
 
-fn read_number(name: &str) -> Option<u64> {
-    env::var(name).ok()?.parse().ok()
-}
-
-fn play_all(is_punctual: bool) {
-    if let Some(number) = read_number("CONVERSATION") {
-        return Conversation::new(number, is_punctual).play();
-    }
-
-    let count = read_number("CONVERSATIONS").unwrap_or(CONVERSATIONS);
-    // One that breaks a rule does not hide the others.
-    let broken = AtomicU64::new(0);
-    thread::scope(|scope| {
-        for part in 0..THREADS {
-            let broken = &broken;
-            scope.spawn(move || {
-                for number in (part..count).step_by(THREADS as usize) {
-                    if catch_unwind(|| Conversation::new(number, is_punctual).play()).is_err() {
-                        broken.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            });
-        }
-    });
-    let broken = broken.into_inner();
-    assert_eq!(broken, 0, "{broken} of {count} conversations break a rule");
-}
-
 #[test]
 fn no_conversation_breaks_a_rule() {
-    play_all(false);
+    play_all(|number| Conversation::new(number, false).play());
 }
 
 #[test]
 fn no_conversation_with_prompt_answers_breaks_a_rule() {
-    play_all(true);
+    play_all(|number| Conversation::new(number, true).play());
 }
