@@ -20,6 +20,7 @@ mod limits;
 mod machine;
 mod notices;
 mod phrases;
+mod places;
 mod prompts;
 mod reports;
 mod restart;

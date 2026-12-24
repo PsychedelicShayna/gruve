@@ -21,6 +21,7 @@ use crate::phrases::{
     has_content, has_other_number, has_word_of, is_command, is_lead_in, is_unnamed, list_words,
     understand,
 };
+use crate::places::count_changes;
 use crate::utterance::Utterance;
 
 /// The microphone's samples per millisecond.
@@ -943,19 +944,9 @@ fn is_more(words: &[String], known: &[String]) -> bool {
 
 /// How many words would have to be changed, as a share of the longer text.
 fn differ(one: &[String], other: &[String]) -> f32 {
-    let mut costs: Vec<usize> = (0..=other.len()).collect();
-    for (row, word) in one.iter().enumerate() {
-        let mut diagonal = costs[0];
-        costs[0] = row + 1;
-        for (column, candidate) in other.iter().enumerate() {
-            let replaced = diagonal + usize::from(word != candidate);
-            diagonal = costs[column + 1];
-            costs[column + 1] = replaced.min(diagonal + 1).min(costs[column] + 1);
-        }
-    }
-
+    let changes = count_changes(one.iter(), other.iter());
     let longer = one.len().max(other.len()).max(1);
-    costs[other.len()] as f32 / longer as f32
+    changes[other.len()] as f32 / longer as f32
 }
 
 impl Machine {
