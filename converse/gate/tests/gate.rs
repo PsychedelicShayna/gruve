@@ -3,23 +3,32 @@
 use gruve_gate::{Gate, Target};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::time::{Instant, pause};
 
-/// A server that repeats what it got, and tells its port.
-async fn serve() -> u16 {
+/// Returns the port of a server that repeats what it got, behind a head of its own if there is one,
+/// and never hangs up.
+async fn serve_with(head: &'static str) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         loop {
             let (mut program, _) = listener.accept().await.unwrap();
             tokio::spawn(async move {
+                program.write_all(head.as_bytes()).await.unwrap();
                 let mut got = [0; 4096];
                 while let Ok(length @ 1..) = program.read(&mut got).await {
                     program.write_all(&got[..length]).await.unwrap();
                 }
+                // It never hangs up.
+                std::future::pending::<()>().await;
             });
         }
     });
     port
+}
+
+async fn serve() -> u16 {
+    serve_with("").await
 }
 
 fn local(port: u16) -> Target {
@@ -95,8 +104,9 @@ async fn only_the_admitted_address_is_an_exception() {
 }
 
 #[tokio::test]
-async fn a_plain_request_arrives_with_its_body() {
-    let port = serve().await;
+async fn a_plain_request_arrives_with_its_body_and_is_answered_once() {
+    let head = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nConnection: keep-alive\r\n\r\n";
+    let port = serve_with(head).await;
     let gate = Gate::open(Some(local(port))).await.unwrap();
     let request = format!(
         "POST http://127.0.0.1:{port}/ask HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbody"
@@ -108,10 +118,37 @@ async fn a_plain_request_arrives_with_its_body() {
         got += &hear(&mut program).await;
     }
     let expected = format!(
-        "POST /ask HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 4\r\n\
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nConnection: close\r\n\r\n\
+         POST /ask HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 4\r\n\
          Connection: close\r\n\r\nbody"
     );
     assert_eq!(got, expected);
+}
+
+/// Reads until the gate hangs up, and tells how long that took.
+async fn wait_for_end(program: &mut TcpStream) -> u64 {
+    let began = Instant::now();
+    let mut rest = Vec::new();
+    let _ = program.read_to_end(&mut rest).await;
+    began.elapsed().as_secs()
+}
+
+#[tokio::test]
+async fn nothing_stays_open_that_nobody_uses() {
+    let port = serve().await;
+    let gate = Gate::open(Some(local(port))).await.unwrap();
+    let ask = format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n");
+    let (mut quiet, mut done) = (send(&gate, &ask).await, send(&gate, &ask).await);
+    hear(&mut quiet).await;
+    hear(&mut done).await;
+
+    // From here on the clock runs ahead whenever nothing happens.
+    pause();
+    done.shutdown().await.unwrap();
+    let seconds = wait_for_end(&mut done).await;
+    assert!((30..=60).contains(&seconds), "{seconds}");
+    let seconds = seconds + wait_for_end(&mut quiet).await;
+    assert!((15 * 60..=16 * 60).contains(&seconds), "{seconds}");
 }
 
 #[tokio::test]

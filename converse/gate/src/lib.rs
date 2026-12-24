@@ -5,30 +5,31 @@
 //! the gate finds out the address itself and connects to exactly that one.
 
 mod public;
+mod relay;
 mod request;
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::Context;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
-use tokio::net::{TcpListener, TcpStream, lookup_host};
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream, UdpSocket, lookup_host};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use public::{is_at_home, is_public};
-use request::{Request, read_request};
+use relay::{read_head, relay};
+use request::{Request, encode, read_request};
 
 pub use request::Target;
 
-/// Programs send far less.
-const LONGEST_HEAD: usize = 64 * 1024;
 /// A program that opens a connection says at once what it wants.
 const TO_ASK: Duration = Duration::from_secs(10);
+/// One address of a server. The other ones may still answer.
 const TO_CONNECT: Duration = Duration::from_secs(10);
-
-const END_OF_HEAD: &[u8] = b"\r\n\r\n";
+/// All of them, and finding out which there are.
+const TO_FIND: Duration = Duration::from_secs(30);
 
 /// Open until it is dropped. That also ends every connection that goes through it.
 pub struct Gate {
@@ -38,7 +39,8 @@ pub struct Gate {
 
 impl Gate {
     /// `admitted` can also be reached, although it is not public. It is for a model that runs on
-    /// this PC or at home, and has to be written just as the program writes it.
+    /// this PC or at home, and has to be written just as the program writes it. A name means every
+    /// address that it has.
     pub async fn open(admitted: Option<Target>) -> anyhow::Result<Gate> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await;
         let listener = listener.context("opening the gate for web pages")?;
@@ -74,44 +76,37 @@ impl Drop for Gate {
     }
 }
 
-/// Reads up to the empty line. Returns what came before it and what came behind it.
-async fn read_head(program: &mut TcpStream) -> Option<(String, Vec<u8>)> {
-    let mut read = Vec::new();
-    while read.len() < LONGEST_HEAD {
-        if program.read_buf(&mut read).await.ok()? == 0 {
-            return None;
-        }
-        let end = read
-            .windows(END_OF_HEAD.len())
-            .position(|it| it == END_OF_HEAD);
-        if let Some(end) = end {
-            let rest = read.split_off(end + END_OF_HEAD.len());
-            read.truncate(end);
-            return Some((String::from_utf8(read).ok()?, rest));
-        }
-    }
-    None
+/// The address from which this PC would reach that one. Nothing is sent for this.
+async fn find_own(address: IpAddr) -> io::Result<IpAddr> {
+    let any: IpAddr = match address {
+        IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    let socket = UdpSocket::bind((any, 0)).await?;
+    // Any port will do.
+    socket.connect((address, 9)).await?;
+    Ok(socket.local_addr()?.ip())
+}
+
+async fn is_outside(address: IpAddr) -> bool {
+    let own = find_own(address).await;
+    is_public(address) && own.is_ok_and(|own| !is_at_home(own, address))
 }
 
 async fn connect(target: &Target, is_admitted: bool) -> Result<TcpStream, String> {
     let host = &target.host;
     let found = lookup_host((host.as_str(), target.port)).await;
     let found = found.map_err(|why| format!("{host} was not found: {why}"))?;
-    let allowed = found.filter(|it| is_admitted || is_public(it.ip()));
 
     let mut why = format!("{host} is not on the public Internet");
-    for address in allowed {
-        let connected = timeout(TO_CONNECT, TcpStream::connect(address)).await;
-        let connected = connected.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
-        match connected {
-            Ok(server) => {
-                let own = server.local_addr();
-                let is_outside = own.is_ok_and(|own| !is_at_home(own.ip(), address.ip()));
-                if is_admitted || is_outside {
-                    return Ok(server);
-                }
-            }
-            Err(error) => why = format!("{host} does not answer: {error}"),
+    for address in found {
+        if !is_admitted && !is_outside(address.ip()).await {
+            continue;
+        }
+        match timeout(TO_CONNECT, TcpStream::connect(address)).await {
+            Ok(Ok(server)) => return Ok(server),
+            Ok(Err(error)) => why = format!("{host} does not answer: {error}"),
+            Err(_) => why = format!("{host} does not answer"),
         }
     }
     Err(why)
@@ -128,7 +123,7 @@ async fn refuse(program: &mut TcpStream, status: &str, why: &str) -> io::Result<
 }
 
 async fn serve(mut program: TcpStream, admitted: Option<Target>) -> io::Result<()> {
-    let head = timeout(TO_ASK, read_head(&mut program)).await;
+    let head = timeout(TO_ASK, read_head(&mut program, Vec::new())).await;
     let Some((head, rest)) = head.ok().flatten() else {
         return Ok(());
     };
@@ -138,15 +133,17 @@ async fn serve(mut program: TcpStream, admitted: Option<Target>) -> io::Result<(
 
     let target = request.target();
     let is_admitted = admitted.as_ref() == Some(target);
-    let mut server = match connect(target, is_admitted).await {
+    let connected = timeout(TO_FIND, connect(target, is_admitted)).await;
+    let connected = connected.unwrap_or_else(|_| Err(format!("{} takes too long", target.host)));
+    let mut server = match connected {
         Ok(server) => server,
         Err(why) => return refuse(&mut program, "403 Forbidden", &why).await,
     };
     match &request {
         Request::Tunnel(_) => program.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?,
-        Request::Plain { head, .. } => server.write_all(head.as_bytes()).await?,
+        Request::Plain { head, .. } => server.write_all(&encode(head)).await?,
     }
     server.write_all(&rest).await?;
-    copy_bidirectional(&mut program, &mut server).await?;
-    Ok(())
+    let is_tunnel = matches!(request, Request::Tunnel(_));
+    relay(&mut program, &mut server, is_tunnel).await
 }

@@ -42,11 +42,33 @@ fn read_target(authority: &str, usual_port: Option<u16>) -> Option<Target> {
     })
 }
 
-/// These are about the connection to the proxy, or say who the program is to it. The server gets a
-/// connection for this one request, because a second one could want to go somewhere else.
-fn is_for_proxy(name: &str) -> bool {
-    let name = name.trim().to_ascii_lowercase();
-    name.starts_with("proxy-") || matches!(&*name, "connection" | "keep-alive" | "host")
+fn name_of(line: &str) -> Option<String> {
+    let (name, _) = line.split_once(':')?;
+    Some(name.trim().to_ascii_lowercase())
+}
+
+/// Copies the lines that are for the other end, and ends the head. The others are about the
+/// connection to the gate, or say who the program is to it. A `Connection` line can name more of
+/// them.
+///
+/// Each connection is for one request, because a second one could want to go somewhere else.
+fn finish_head(mut head: String, lines: Vec<&str>) -> Option<String> {
+    let mut ours = vec!["connection".to_owned(), "keep-alive".to_owned()];
+    for line in &lines {
+        if name_of(line)? == "connection" {
+            let (_, names) = line.split_once(':')?;
+            ours.extend(names.split(',').map(|it| it.trim().to_ascii_lowercase()));
+        }
+    }
+    for line in lines {
+        let name = name_of(line)?;
+        if !name.starts_with("proxy-") && !ours.contains(&name) {
+            head.push_str(line);
+            head.push_str("\r\n");
+        }
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    Some(head)
 }
 
 /// Reads everything up to the empty line, without it.
@@ -70,16 +92,28 @@ pub fn read_request(head: &str) -> Option<Request> {
     let target = read_target(authority, Some(80))?;
 
     let slash = if path.starts_with('/') { "" } else { "/" };
-    let mut head = format!("{method} {slash}{path} {version}\r\nHost: {authority}\r\n");
-    for line in lines {
-        let (name, _) = line.split_once(':')?;
-        if !is_for_proxy(name) {
-            head.push_str(line);
-            head.push_str("\r\n");
-        }
-    }
-    head.push_str("Connection: close\r\n\r\n");
+    let head = format!("{method} {slash}{path} {version}\r\nHost: {authority}\r\n");
+    let lines = lines.filter(|line| name_of(line).is_none_or(|name| name != "host"));
+    let head = finish_head(head, lines.collect())?;
     Some(Request::Plain { target, head })
+}
+
+/// Reads the head of an answer. Returns what the program gets, and whether it is the last head. A
+/// server can say first that it will answer soon.
+pub fn read_answer(head: &str) -> Option<(String, bool)> {
+    let mut lines = head.split("\r\n");
+    let status = lines.next()?;
+    let code = status.strip_prefix("HTTP/1.")?.split(' ').nth(1)?;
+    if code.starts_with('1') {
+        return Some((format!("{head}\r\n\r\n"), false));
+    }
+    let head = finish_head(format!("{status}\r\n"), lines.collect())?;
+    Some((head, true))
+}
+
+/// The bytes of a head that was read byte by byte.
+pub fn encode(head: &str) -> Vec<u8> {
+    head.chars().map(|it| it as u8).collect()
 }
 
 #[cfg(test)]
@@ -113,7 +147,8 @@ mod tests {
     #[test]
     fn a_page_is_asked_for_once_and_by_its_own_name() {
         let head = "GET http://example.org:81?q=1 HTTP/1.1\r\nHost: other.example\r\n\
-                    Proxy-Authorization: Basic x\r\nAccept: */*\r\nconnection: keep-alive";
+                    Proxy-Authorization: Basic x\r\nX-Own: 1\r\nAccept: */*\r\n\
+                    connection: keep-alive, x-own";
         let Some(Request::Plain { target, head }) = read_request(head) else {
             panic!("this is a page");
         };
@@ -122,6 +157,18 @@ mod tests {
             head,
             "GET /?q=1 HTTP/1.1\r\nHost: example.org:81\r\nAccept: */*\r\nConnection: close\r\n\r\n"
         );
+    }
+
+    #[test]
+    fn an_answer_ends_the_connection() {
+        let answer = read_answer("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive");
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
+        assert_eq!(answer, Some((head.to_owned(), true)));
+
+        let answer = read_answer("HTTP/1.1 100 Continue");
+        let head = "HTTP/1.1 100 Continue\r\n\r\n";
+        assert_eq!(answer, Some((head.to_owned(), false)));
+        assert_eq!(read_answer("SSH-2.0-OpenSSH"), None);
     }
 
     #[test]
