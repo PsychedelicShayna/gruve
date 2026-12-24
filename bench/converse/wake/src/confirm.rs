@@ -72,23 +72,22 @@ pub fn ask(
 ) -> Answers {
     let begin = begin.max(noticed_at.saturating_sub(LONGEST));
     let mut texts = Vec::new();
-    let mut ask_until = |end: usize| {
+    let mut ask_until = |end: usize, waited: Duration| {
         let started = Instant::now();
-        let answer = listen_again(phrase, &samples[begin..end.min(samples.len())], |heard| {
+        let heard = &samples[begin..end.min(samples.len())];
+        let answer = listen_again(phrase, heard, waited, |heard| {
             let text = recogniser.recognise(heard)?;
             texts.push(text.clone());
             Some(text)
         });
-        (answer, started.elapsed())
+        (answer, waited + started.elapsed())
     };
 
-    let (first, mut after) = ask_until(noticed_at);
+    let (first, mut after) = ask_until(noticed_at, Duration::ZERO);
     let mut last = first.clone();
     if first == Err(Dropped::NotSaid) {
         let later = AGAIN_AFTER.as_millis() as usize * 16;
-        let (answer, took) = ask_until(noticed_at + later);
-        last = answer;
-        after = after.max(AGAIN_AFTER) + took;
+        (last, after) = ask_until(noticed_at + later, after.max(AGAIN_AFTER));
     }
     Answers {
         first,

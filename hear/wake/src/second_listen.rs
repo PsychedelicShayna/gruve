@@ -10,7 +10,8 @@ use crate::{
     words::{Around, find_phrase, split_into_words},
 };
 
-/// An answer that comes later would make GRUVE listen when nobody expects it any more.
+/// After the spotter noticed the phrase. A later answer would make GRUVE listen when nobody expects
+/// it any more.
 const LONGEST_WAIT: Duration = Duration::from_millis(1500);
 
 /// How much more of the sound a second question should contain.
@@ -34,10 +35,13 @@ pub enum Dropped {
 /// samples into text, or returns nothing if it cannot.
 ///
 /// The spotter often notices a phrase before its last sound has ended. If the answer is
-/// [`Dropped::NotSaid`], ask once more [`AGAIN_AFTER`] later, with what was heard since.
+/// [`Dropped::NotSaid`], ask once more [`AGAIN_AFTER`] later, with what was heard since. `waited`
+/// is the time since the spotter noticed the phrase. `recognise` is never interrupted; what comes
+/// too late is dropped.
 pub fn listen_again(
     phrase: Phrase,
     heard: &[i16],
+    waited: Duration,
     mut recognise: impl FnMut(&[i16]) -> Option<String>,
 ) -> Result<Around, Dropped> {
     let started = Instant::now();
@@ -54,7 +58,7 @@ pub fn listen_again(
         });
     }
 
-    if started.elapsed() > LONGEST_WAIT {
+    if waited + started.elapsed() > LONGEST_WAIT {
         return Err(Dropped::TooLate);
     }
     around.ok_or(Dropped::NotSaid)
@@ -74,48 +78,57 @@ mod tests {
 
     use super::*;
 
+    fn ask(
+        heard: &[i16],
+        recognise: impl FnMut(&[i16]) -> Option<String>,
+    ) -> Result<Around, Dropped> {
+        listen_again(Phrase::Computer, heard, Duration::ZERO, recognise)
+    }
+
+    /// The recogniser hears this in the whole sentence, and that in its last 1.5 s.
+    fn hear(sentence: &str, ending: &str) -> Result<Around, Dropped> {
+        ask(&vec![0; 3 * CLOSE], |samples| {
+            let text = if samples.len() == CLOSE {
+                ending
+            } else {
+                sentence
+            };
+            Some(text.to_string())
+        })
+    }
+
     #[test]
     fn the_words_must_be_there() {
-        let hear = |text: &str| listen_again(Phrase::Computer, &[], |_| Some(text.to_string()));
+        let hear = |text: &str| ask(&[], |_| Some(text.to_string()));
         assert_eq!(hear("Okay, computer.").unwrap().before, ["okay"]);
         assert_eq!(hear("I will compute her."), Err(Dropped::NotSaid));
         assert_eq!(hear(""), Err(Dropped::NotSaid));
-        assert_eq!(
-            listen_again(Phrase::Computer, &[], |_| None),
-            Err(Dropped::NoAnswer)
-        );
+        assert_eq!(ask(&[], |_| None), Err(Dropped::NoAnswer));
     }
 
     #[test]
     fn a_name_after_the_end_of_a_sentence_is_heard_too() {
-        let heard = vec![0; 3 * CLOSE];
-        let around = listen_again(Phrase::Computer, &heard, |samples| {
-            let is_ending = samples.len() == CLOSE;
-            Some(
-                if is_ending {
-                    "computer"
-                } else {
-                    "That is enough."
-                }
-                .to_string(),
-            )
-        });
-        assert_eq!(around.unwrap().before, ["that", "is", "enough"]);
+        let around = hear("That is enough.", "computer").unwrap();
+        assert_eq!(around.before, ["that", "is", "enough"]);
     }
 
     #[test]
     fn a_late_answer_is_dropped() {
-        let answer = listen_again(Phrase::Computer, &[], |_| {
+        let answer = ask(&[], |_| {
             thread::sleep(LONGEST_WAIT + Duration::from_millis(20));
             Some("computer".to_string())
         });
         assert_eq!(answer, Err(Dropped::TooLate));
+
+        // The time before a second question counts too.
+        let hear = |_: &[i16]| Some("computer".to_string());
+        let asked_again = listen_again(Phrase::Computer, &[], LONGEST_WAIT, hear);
+        assert_eq!(asked_again, Err(Dropped::TooLate));
     }
 
     #[test]
     fn the_whole_segment_keeps_the_phrase_that_was_noticed() {
-        let noticed =
-            |text: &str| listen_again(Phrase::Computer, &[], |_| Some(text.to_string())).unwrap();
+        let noticed = |text: &str| ask(&[], |_| Some(text.to_string())).unwrap();
         let whole = "Computer, open the shop. No, computer, the other one.";
 
         let first = complete(Phrase::Computer, &noticed("computer"), whole).unwrap();
