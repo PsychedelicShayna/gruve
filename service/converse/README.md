@@ -137,6 +137,14 @@ This plays a recorded speech to the real `gruve-listen` in place of a microphone
 GRUVE_LISTENER_MODELS=~/.local/share/gruve/listener/models cargo test --test real_listener -- --ignored
 ```
 
+### A real window
+
+This speaks an order to the scripted parts, and the keys go to a real window. Give it a private display with a window manager and one window, and never your own desktop: whatever is in front there gets the keys.
+
+```sh
+GRUVE_TEST_DISPLAY=:97 cargo test --test exact_steps -- --ignored
+```
+
 ### The real NeoPi without a real model
 
 `tools/scripted-model.py` stands in for the provider of the model. NeoPi itself is the real one, and no order costs anything. It listens on localhost only and needs nothing but Python. A word in the order chooses the answer:

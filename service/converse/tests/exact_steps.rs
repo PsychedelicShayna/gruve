@@ -12,8 +12,9 @@ use std::{fs, thread};
 use common::neopi::{Act, Reply, Shared, launcher};
 use common::room::{Room, Whole};
 use common::{World, begin_at_a_desktop};
-use gruve_desk::{Aim, Area, Desk, DeskStop, Picture};
+use gruve_desk::{Aim, Area, Desk, DeskStop, Picture, X11Desk};
 use gruve_events::{Command, EarState, Envelope, Event, Outcome, Rest, Step};
+use gruve_steps::OpenDesk;
 use tempfile::TempDir;
 use tokio::time::sleep;
 
@@ -96,7 +97,11 @@ struct Scene {
 }
 
 /// The assistant answers the first order with these steps, and the news about them with a report.
-async fn begin(steps: &'static str, task: &'static str) -> Scene {
+async fn begin_at(
+    open: OpenDesk,
+    steps: &'static str,
+    task: &'static str,
+) -> (World, Shared, Room) {
     let script = Shared::default();
     script.lock().unwrap().replies = [
         Reply::Turn(vec![
@@ -106,6 +111,17 @@ async fn begin(steps: &'static str, task: &'static str) -> Scene {
         Reply::Turn(vec![Act::Report("complete", "That is all.")]),
     ]
     .into();
+    let room = Room::default();
+    let mut world = begin_at_a_desktop(launcher(script.clone()), room.launcher(), open).await;
+    let is_asleep = |event: &Event| {
+        let state = EarState::Asleep;
+        matches!(event, Event::Ear { state: it, .. } if *it == state)
+    };
+    world.wait_for(is_asleep).await;
+    (world, script, room)
+}
+
+async fn begin(steps: &'static str, task: &'static str) -> Scene {
     let desktop = Desktop(Arc::new(Mutex::new(Played {
         in_front: 1,
         done: Vec::new(),
@@ -115,19 +131,22 @@ async fn begin(steps: &'static str, task: &'static str) -> Scene {
     })));
     let to_open = desktop.clone();
     let open = Arc::new(move || Ok(Box::new(to_open.clone()) as Box<dyn Desk>));
-    let room = Room::default();
-    let mut world = begin_at_a_desktop(launcher(script.clone()), room.launcher(), open).await;
-    let is_asleep = |event: &Event| {
-        let state = EarState::Asleep;
-        matches!(event, Event::Ear { state: it, .. } if *it == state)
-    };
-    world.wait_for(is_asleep).await;
+    let (world, script, room) = begin_at(open, steps, task).await;
     Scene {
         world,
         script,
         room,
         desktop,
     }
+}
+
+/// The key, the order, and the key again.
+async fn say_order(world: &World, room: &Room) {
+    room.answer_wholes([Whole::Text(ORDER)]);
+    world.tell(Event::KeyTalk { down: true }).await;
+    sleep(Duration::from_secs(1)).await;
+    room.say(ORDER).await;
+    world.tell(Event::KeyTalk { down: true }).await;
 }
 
 impl Scene {
@@ -177,14 +196,7 @@ fn find_rest(events: &[Envelope]) -> Rest {
 #[tokio::test]
 async fn a_spoken_order_presses_keys_in_the_window_in_front() {
     let mut scene = begin(PRESSES, "").await;
-    scene.room.answer_wholes([Whole::Text(ORDER)]);
-    for _ in 0..2 {
-        scene.world.tell(Event::KeyTalk { down: true }).await;
-        sleep(Duration::from_secs(1)).await;
-        if scene.room.is_open() {
-            scene.room.say(ORDER).await;
-        }
-    }
+    say_order(&scene.world, &scene.room).await;
     let events = scene.finish().await;
 
     let steps: Vec<Step> = serde_json::from_str(PRESSES).unwrap();
@@ -263,4 +275,28 @@ async fn the_end_of_the_service_ends_the_presses() {
         sleep(Duration::from_millis(10)).await;
     }
     panic!("the keys are still being pressed");
+}
+
+/// The display has a name of its own here, so that no test ever presses keys on the desktop in
+/// which somebody runs it.
+#[tokio::test]
+#[ignore = "needs a private display with a window in front"]
+async fn a_spoken_order_presses_keys_in_a_real_window() {
+    let display = std::env::var("GRUVE_TEST_DISPLAY").expect("a private display, like :97");
+    let folder = tempfile::tempdir().unwrap();
+    let pictures = folder.path().to_owned();
+    let open = Arc::new(move || {
+        let desk = X11Desk::open(&display, pictures.clone())?;
+        Ok(Box::new(desk) as Box<dyn Desk>)
+    });
+    let steps = r#"[{"do":"key","key":"Left","times":3,"gap_ms":250},{"do":"picture"}]"#;
+    let (mut world, script, room) = begin_at(open, steps, "").await;
+
+    say_order(&world, &room).await;
+    let is_rest = |event: &Event| matches!(event, Event::UttRest { .. });
+    let events = world.wait_for(is_rest).await;
+    let news = script.lock().unwrap().prompts[1].clone();
+    assert_eq!(find_outcomes(&events), [Outcome::Finished], "{news}");
+    assert_eq!(find_rest(&events), Rest::Done);
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
 }
