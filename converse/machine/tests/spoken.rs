@@ -17,7 +17,7 @@ use gruve_events::{
     AskId, Began, CallId, Command, EarState, Effect, Event, KeptWhy, Kind, Outcome, Problem,
     PromptId, Prompting, Report, Rest, SegId, Stage, State, Tool, UttId, Witness, WorkerId,
 };
-use hearing::{Hearing, Order, Piece, Said, find_first_order, list_words, read_command};
+use hearing::{Hearing, Order, Pass, Piece, Said, find_first_order, list_words, read_command};
 use player::Player;
 
 const SAMPLES_PER_MS: u64 = 16;
@@ -130,8 +130,9 @@ impl Conversation {
         let order = &self.orders[&utt];
         Hearing {
             pieces: order.pieces.iter().map(|seg| &self.pieces[seg]).collect(),
-            whole: order.whole.as_deref(),
+            passes: &order.passes,
             given: order.given,
+            has_whole_failed: order.has_whole_failed,
         }
     }
 
@@ -153,6 +154,7 @@ impl Conversation {
             "computer yes",
             "computer yes",
             "computer",
+            "thank you",
             "fresh conversation",
             "computer fresh conversation",
         ];
@@ -200,7 +202,7 @@ impl Conversation {
             order: None,
             heard: None,
             rev: None,
-            is_warned: false,
+            is_draft_warned: false,
         };
         let length_ms = SILENCE_MS + 200 + self.dice.below(2_500);
         let end = Event::SpeechEnd {
@@ -317,13 +319,21 @@ impl Conversation {
         self.expect(after_ms, source, cause, event);
     }
 
+    fn miss_a_word(&mut self, words: &mut Vec<String>) {
+        if !self.is_smooth && !words.is_empty() && self.dice.one_in(12) {
+            words.remove(self.dice.below(words.len() as u64) as usize);
+        }
+    }
+
     fn recognise_piece(&mut self, cause: u64, seg: SegId) {
         let is_missed = !self.is_smooth && self.dice.one_in(12);
         let piece = &self.pieces[&seg];
         let witness = piece.witness;
+        let mut words = piece.words.clone();
+        self.miss_a_word(&mut words);
         let text = match is_missed {
             true => String::new(),
-            false => write_text(&piece.words),
+            false => write_text(&words),
         };
         let rev = self.revisions.entry(seg).or_default();
         *rev += 2;
@@ -354,12 +364,21 @@ impl Conversation {
         let mut words = self.list_recorded_words(utt);
         if !self.is_smooth && self.dice.one_in(12) {
             words = Vec::new();
-        } else if !self.is_smooth && self.dice.one_in(12) {
+        }
+        self.miss_a_word(&mut words);
+        let is_made_up = !self.is_smooth && self.dice.one_in(12);
+        if is_made_up {
             words = self.think_of_words();
         }
         if let Some(order) = self.orders.get_mut(&utt) {
-            order.whole_asked = Some(cause);
-            order.whole = None;
+            order.has_whole_failed = false;
+            order.passes.push(Pass {
+                asked: cause,
+                asked_ms: self.now_ms,
+                pieces: order.pieces.len(),
+                is_made_up,
+                heard: None,
+            });
         }
 
         let text = write_text(&words);
@@ -480,6 +499,11 @@ impl Conversation {
             texts.iter().any(is_sent_as),
             "an order is sent with other words than were said",
         );
+        let mut texts = texts.iter().filter(|text| is_sent_as(text));
+        self.demand(
+            order.typed.is_some() || texts.any(|text| !hearing.loses_words(text)),
+            "an order is sent without words that GRUVE knows",
+        );
         let is_its_own = cleaned.is_none_or(|text| text == clean_up(raw));
         self.demand(
             is_its_own,
@@ -496,7 +520,10 @@ impl Conversation {
         self.demand(
             match order.rest {
                 None => true,
-                Some(Rest::Kept(_)) => rest == Rest::Dropped,
+                // A worker can still have begun for an order that was not sent, as far as known.
+                Some(Rest::Kept(_)) => {
+                    matches!(rest, Rest::Dropped | Rest::Kept(KeptWhy::MayHaveRun(_)))
+                }
                 _ => false,
             },
             "an order comes to rest twice",
@@ -508,7 +535,7 @@ impl Conversation {
         );
 
         match rest {
-            Rest::Empty => self.demand(hearing.has_nothing(), "words are thrown away"),
+            Rest::Empty => self.demand(hearing.has_nothing(self.now_ms), "words are thrown away"),
             Rest::Done => self.demand(
                 order.times_sent > 0
                     || !hearing.list_commands().is_empty()
@@ -527,7 +554,10 @@ impl Conversation {
         }
         if let Some(order) = self.orders.get_mut(&utt) {
             order.rest = Some(rest);
-            order.was_kept |= matches!(rest, Rest::Kept(_));
+            if matches!(rest, Rest::Kept(_)) {
+                order.was_kept = true;
+                order.kept = self.player.count_events();
+            }
         }
     }
 
@@ -564,8 +594,15 @@ impl Conversation {
         };
         self.demand(has(answer), "a step is answered, and nobody did");
         self.demand(
-            hearing.is_about(answer, ask),
+            match allow {
+                true => hearing.is_yes_to(ask, false),
+                false => hearing.is_about(answer, ask),
+            },
             "the answer was for another question",
+        );
+        self.demand(
+            !allow || hearing.is_clear_yes(self.now_ms),
+            "a yes counts although the recogniser is not sure of it",
         );
         if allow && !hearing.is_named() {
             self.demand(
@@ -573,8 +610,8 @@ impl Conversation {
                 "a bare yes allows what cannot be undone",
             );
             self.demand(
-                hearing.is_sure_yes(),
-                "a yes counts without the name although it is not certain",
+                hearing.is_yes_to(ask, true),
+                "a yes counts without the name although this PC may have said it",
             );
         }
     }
@@ -682,6 +719,17 @@ impl Conversation {
                 }
             }
             Effect::Emit(Event::UttStage { utt, stage }) => {
+                let order = &self.orders[utt];
+                let was_kept = matches!(order.rest, Some(Rest::Kept(_)));
+                let is_wanted =
+                    |it: &Said| it.command == Command::TryAgain && order.kept <= it.began;
+                self.demand(
+                    !was_kept
+                        || *stage == Stage::Sent
+                        || is_by_hand(event)
+                        || said.iter().any(is_wanted),
+                    "an order is sent again, and nobody meant it",
+                );
                 if let Some(order) = self.orders.get_mut(utt) {
                     order.is_sent = *stage == Stage::Sent;
                     if order.rest.take().is_some() && !order.is_sent {
@@ -762,8 +810,6 @@ impl Conversation {
         }
         if let Some(order) = order.and_then(|utt| self.orders.get_mut(&utt)) {
             order.pieces.push(seg);
-            order.whole_asked = None;
-            order.whole = None;
         }
     }
 
@@ -794,16 +840,29 @@ impl Conversation {
                     return;
                 }
                 piece.rev = Some(*rev);
+                // An answer without words does not take back words that were heard before.
+                let words = list_words(text);
+                let is_empty = words.is_empty() && *witness != Witness::Echo;
+                let is_known = piece.heard.as_ref().is_some_and(|it| !it.is_empty());
                 match last {
-                    true => piece.heard = Some(list_words(text)),
-                    false => piece.is_warned |= *witness != Witness::Clear,
+                    true if is_empty && is_known => {}
+                    true => piece.heard = Some(words),
+                    false => piece.is_draft_warned |= *witness != Witness::Clear,
                 }
             }
-            Event::TextWhole { utt, text } if is_open(*utt) => {
-                if let Some(order) = self.orders.get_mut(utt)
-                    && order.whole_asked == Some(cause)
-                {
-                    order.whole = Some(list_words(text));
+            Event::TextWhole { utt, text } => {
+                // Its text is final from the moment at which it is cleaned up.
+                let is_late = !is_open(*utt) && !snapshot.kept.iter().any(|it| it.utt == *utt);
+                let order = self.orders.get_mut(utt).filter(|_| !is_late);
+                let mut passes = order.into_iter().flat_map(|it| &mut it.passes);
+                if let Some(pass) = passes.find(|it| it.asked == cause) {
+                    pass.heard = Some(list_words(text));
+                }
+            }
+            Event::TextWholeFailed { utt, .. } => {
+                if let Some(order) = self.orders.get_mut(utt) {
+                    let is_last = order.passes.last().is_some_and(|it| it.asked == cause);
+                    order.has_whole_failed |= is_last;
                 }
             }
             _ => {}
@@ -848,7 +907,8 @@ impl Conversation {
     fn follow_effects(&mut self, event: &Event, effects: &[Effect]) {
         let cause = self.player.count_events();
         let by = self.find_obeyed(effects);
-        let said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
+        let mut said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
+        said.extend(self.find_fresh_call(effects));
         for effect in effects {
             if matches!(effect, Effect::StopAgent) {
                 self.demand(
@@ -858,6 +918,49 @@ impl Conversation {
                 );
             }
             self.follow_effect(event, cause, effect, by, &said);
+        }
+        self.check_ended(&said);
+        self.follow_questions();
+    }
+
+    /// The order that opens a fresh conversation goes out in this step.
+    fn find_fresh_call(&self, effects: &[Effect]) -> Option<Said> {
+        let sent = effects.iter().find_map(|effect| match effect {
+            Effect::Emit(Event::UttStage {
+                utt,
+                stage: Stage::Sending,
+            }) => Some(*utt),
+            _ => None,
+        })?;
+        let order = &self.orders[&sent];
+        let is_first_try = order.typed.is_none() && !order.was_kept && order.times_sent == 0;
+        is_first_try.then(|| self.find_hearing(sent).find_fresh_call())?
+    }
+
+    /// After "stop" and "fresh conversation", nothing goes on that was ordered before.
+    fn check_ended(&self, said: &[Said]) {
+        let ends = |it: &&Said| matches!(it.command, Command::Stop | Command::Fresh);
+        let Some(said) = said.iter().find(ends).filter(|it| it.is_certain) else {
+            return;
+        };
+        let goes_on = |order: &Order| {
+            order.rest.is_none()
+                && !order.is_sent
+                && order.typed.is_some()
+                && order.given <= said.began
+        };
+        self.demand(
+            !self.orders.values().any(goes_on),
+            "an order goes on that was stopped",
+        );
+    }
+
+    /// A question that comes or goes while somebody speaks leaves open which one they mean.
+    fn follow_questions(&mut self) {
+        let asks = self.player.snapshot().asks;
+        let newest = asks.last().map(|ask| ask.ask);
+        for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
+            piece.asked = piece.asked.filter(|asked| Some(*asked) == newest);
         }
     }
 
@@ -962,13 +1065,11 @@ fn clean_up(raw: &str) -> String {
 }
 
 #[test]
-#[ignore = "it still demands what GRUVE did before"]
 fn no_spoken_conversation_breaks_a_rule() {
     play_all(|number| Conversation::new(number, false).play());
 }
 
 #[test]
-#[ignore = "it still demands what GRUVE did before"]
 fn no_smooth_spoken_conversation_breaks_a_rule() {
     play_all(|number| Conversation::new(number, true).play());
 }
