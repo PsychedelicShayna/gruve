@@ -2,6 +2,7 @@
 //! between, so that the scripts beside it can count them.
 
 mod audio;
+mod confirm;
 #[cfg(feature = "cues")]
 mod cues;
 mod models;
@@ -14,6 +15,7 @@ use std::env;
 const USAGE: &str = "usage:
   gruve-wake-bench segments DETECTOR AUDIO
   gruve-wake-bench spot MODELS SETTINGS AUDIO
+  gruve-wake-bench confirm RECOGNISER LEAD-IN-MS EARLIER-MS AUDIO SEGMENTS HITS
   gruve-wake-bench cues AUDIO
   gruve-wake-bench say KIND VOICE LIST FOLDER";
 
@@ -24,6 +26,17 @@ fn main() {
     match arguments.as_slice() {
         ["segments", detector, audio] => segments::print(detector, audio),
         ["spot", models, settings, audio] => spot::print(models, settings, audio),
+        [
+            "confirm",
+            recogniser,
+            lead_in,
+            earlier,
+            audio,
+            segments,
+            hits,
+        ] => {
+            confirm::print(recogniser, lead_in, earlier, audio, segments, hits);
+        }
         #[cfg(feature = "cues")]
         ["cues", audio] => cues::write(audio),
         ["say", kind, voice, list, folder] => say::write(kind, voice, list, folder),
