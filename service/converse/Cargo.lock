@@ -607,6 +607,7 @@ dependencies = [
  "gruve-events",
  "gruve-gate",
  "gruve-neopi",
+ "rustix",
  "serde_json",
  "tempfile",
  "tokio",

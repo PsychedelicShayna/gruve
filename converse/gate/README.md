@@ -2,7 +2,7 @@
 
 Lets a program reach the public Internet and nothing else. It is for a worker that reads web pages for you.
 
-**Nothing uses it yet.**
+The [scout](../workers) lives behind it.
 
 A page can send such a worker to this PC or to your router: with a link, with a redirect, or with a name that leads there. NeoPi, which runs the workers, follows a redirect without asking anybody. So all of its connections go through the gate, a proxy that finds out the address itself and connects to exactly that one.
 
