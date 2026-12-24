@@ -92,6 +92,14 @@ struct Found {
     doubts: BTreeSet<PromptId>,
 }
 
+/// What the assistant is told about a speech.
+#[derive(Debug)]
+struct SpeechNews {
+    has_failed: bool,
+    found: Found,
+    carried_by: Option<PromptId>,
+}
+
 #[derive(Debug)]
 struct Asked {
     worker: Option<WorkerId>,
@@ -136,6 +144,10 @@ pub struct Truth {
     asks: BTreeMap<AskId, Asked>,
     /// Whom the tool call of this moment is for.
     intent: Option<PromptId>,
+    /// What each text that was to be read was about, and whether the assistant wants to know when it
+    /// was heard.
+    texts: Vec<(Found, bool)>,
+    speech_news: Vec<SpeechNews>,
 }
 
 /// The question that a text is about. Every question of the test asks for something else.
@@ -475,6 +487,50 @@ impl Truth {
         }
     }
 
+    /// The assistant wants to say something.
+    pub fn note_text(&mut self, is_end_told: bool) {
+        self.texts.push((self.find_what_is_in_mind(), is_end_told));
+    }
+
+    /// These texts were heard, or shown because the voices failed.
+    pub fn note_speech_over(&mut self, texts: &[usize], has_failed: bool) {
+        let mut found = Found::default();
+        for text in texts {
+            let (about, is_end_told) = &self.texts[*text];
+            if !has_failed && !is_end_told {
+                return;
+            }
+            found.may_be_for.extend(&about.may_be_for);
+            found.is_for_nobody |= about.is_for_nobody;
+            found.doubts.extend(&about.doubts);
+        }
+        self.speech_news.push(SpeechNews {
+            has_failed,
+            found,
+            carried_by: None,
+        });
+    }
+
+    /// News that did not arrive, or that nobody has surely read, is told again.
+    fn take_speech_news(&mut self, prompt: PromptId, news: &[News]) -> Vec<Found> {
+        let mut found = Vec::new();
+        for (wanted, has_failed) in [(News::SpeechFinished, false), (News::SpeechFailed, true)] {
+            let count = news.iter().filter(|it| **it == wanted).count();
+            let is_read = |it: &SpeechNews| {
+                let sent = it.carried_by.map(|it| &self.sent[&it]);
+                sent.is_some_and(|it| it.is_begun && it.is_accepted && !it.is_begun_early)
+            };
+            let told = self.speech_news.iter_mut().rev();
+            let mut told: Vec<_> = told.filter(|it| it.has_failed == has_failed).collect();
+            told.sort_by_key(|it| is_read(it));
+            for told in told.into_iter().take(count) {
+                told.carried_by = Some(prompt);
+                found.push(told.found.clone());
+            }
+        }
+        found
+    }
+
     /// What the news is about.
     fn find_owners(&self, news: &News) -> Found {
         let ask = match news {
@@ -509,7 +565,10 @@ impl Truth {
 
         let is_order = self.orders.contains_key(&prompt);
         let mut about: Vec<_> = is_order.then_some(prompt).into_iter().collect();
-        let owners: Vec<_> = news.iter().map(|item| self.find_owners(item)).collect();
+        let is_speech = |it: &&News| matches!(it, News::SpeechFinished | News::SpeechFailed);
+        let others = news.iter().filter(|it| !is_speech(it));
+        let mut owners: Vec<_> = others.map(|item| self.find_owners(item)).collect();
+        owners.extend(self.take_speech_news(prompt, news));
         let is_nobodys = |it: &Found| it.is_for_nobody || it.may_be_for.is_empty();
         let is_for_nobody = owners.iter().any(is_nobodys);
         let doubts = owners.iter().flat_map(|it| it.doubts.clone()).collect();

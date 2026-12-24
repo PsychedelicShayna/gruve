@@ -1,0 +1,280 @@
+//! Speech: one text at a time, with a second voice in reserve.
+
+use std::collections::VecDeque;
+
+use gruve_events::{
+    CallId, Cue, Effect, News, Problem, Purpose, Report, Speaking, SpeechId, State, Timer,
+    WorkerId,
+};
+
+use crate::Machine;
+use crate::attempts::Origin;
+use crate::notices::describe;
+use crate::workers::worker_name;
+
+/// How many characters the voice speaks in a second, for a rough estimate.
+const CHARACTERS_PER_SECOND: usize = 15;
+
+/// Something to read aloud.
+#[derive(Clone, Debug)]
+struct Passage {
+    text: String,
+    purpose: Purpose,
+    /// What it is about, for the news of its end.
+    origin: Origin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    Preparing,
+    Playing,
+}
+
+/// What is read now.
+#[derive(Debug)]
+struct Speech {
+    speech: SpeechId,
+    words: Passage,
+    /// The first voice has failed, so this is the one of the computer.
+    is_fallback: bool,
+    phase: Phase,
+    /// The sentence that is being read, counted from 1.
+    sentence: u16,
+    /// Not known before the voice has said its first sentence.
+    of: u16,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Mouth {
+    current: Option<Speech>,
+    waiting: VecDeque<Passage>,
+}
+
+impl Machine {
+    /// Whether there is something that is still to be heard.
+    pub(crate) fn is_speaking(&self) -> bool {
+        self.mouth.current.is_some() || !self.mouth.waiting.is_empty()
+    }
+
+    pub(crate) fn describe_speech(&self) -> Option<Speaking> {
+        self.mouth.current.as_ref().map(|current| Speaking {
+            speech: current.speech,
+            sentence: current.sentence,
+            of: current.of,
+        })
+    }
+
+    // Beginning
+
+    /// The assistant's own words, or the text that a worker left for reading aloud.
+    fn find_words(&self, text: &str, worker: Option<WorkerId>) -> Result<String, String> {
+        let words = match worker {
+            None => text,
+            Some(id) => {
+                let mut workers = self.workers.iter();
+                let left = workers.find(|it| it.id == id);
+                let left = left.and_then(|it| it.aloud.as_deref());
+                let name = worker_name(id);
+                left.ok_or_else(|| {
+                    format!(
+                        "Worker {name} left no text for reading aloud. Ask {name} for one, or give \
+                         `text`."
+                    )
+                })?
+            }
+        };
+        match words.trim() {
+            "" => Err("There were no words to speak.".to_owned()),
+            words => Ok(words.to_owned()),
+        }
+    }
+
+    pub(crate) fn speak(
+        &mut self,
+        call: &CallId,
+        text: &str,
+        worker: Option<WorkerId>,
+        purpose: Purpose,
+    ) {
+        if self.refuses_unacknowledged(call) {
+            return;
+        }
+        self.row("T12");
+        let text = match self.find_words(text, worker) {
+            Ok(text) => text,
+            Err(reason) => return self.answer(call, reason, true),
+        };
+
+        let seconds = text.chars().count().div_ceil(CHARACTERS_PER_SECOND);
+        let unit = if seconds == 1 { "second" } else { "seconds" };
+        let afterwards = match purpose {
+            Purpose::Reading => "You will be told when it has ended.",
+            Purpose::Answer | Purpose::Question => {
+                "Their reply, if any, arrives as your next message."
+            }
+        };
+        self.note_work();
+        self.say(text, purpose);
+        self.answer(
+            call,
+            format!("Speaking, about {seconds} {unit}. End your turn. {afterwards}"),
+            false,
+        );
+    }
+
+    /// Reads it now, or as soon as it can be heard.
+    pub(crate) fn say(&mut self, text: String, purpose: Purpose) {
+        self.note_answered();
+        self.open_run();
+        self.mouth.waiting.push_back(Passage {
+            text,
+            purpose,
+            origin: self.turn.find_origin(),
+        });
+    }
+
+    fn start_voice(&mut self, words: Passage, is_fallback: bool, from: u16) {
+        let speech = self.numbers.next_speech();
+        self.pause_media();
+        self.act(Effect::Speak {
+            speech,
+            text: words.text.clone(),
+            fallback: is_fallback,
+            from,
+        });
+        self.start_timer(Timer::FirstAudio(speech), self.limits.first_audio);
+        self.mouth.current = Some(Speech {
+            speech,
+            words,
+            is_fallback,
+            phase: Phase::Preparing,
+            sentence: from,
+            of: 0,
+        });
+    }
+
+    /// After every event: what waits is read as soon as nothing else is.
+    pub(crate) fn let_voice_follow(&mut self) {
+        if self.mouth.current.is_none()
+            && let Some(words) = self.mouth.waiting.pop_front()
+        {
+            self.row("M1");
+            self.start_voice(words, false, 1);
+        }
+    }
+
+    // While it is read
+
+    fn find_speech(&mut self, speech: SpeechId) -> Option<&mut Speech> {
+        let current = self.mouth.current.as_mut();
+        current.filter(|it| it.speech == speech)
+    }
+
+    fn clear_voice_timers(&mut self, speech: SpeechId) {
+        self.clear_timer(Timer::FirstAudio(speech));
+        self.clear_timer(Timer::VoiceStall(speech));
+    }
+
+    pub(crate) fn voice_began(&mut self, speech: SpeechId) {
+        let current = self.find_speech(speech);
+        let Some(current) = current.filter(|it| it.phase == Phase::Preparing) else {
+            return;
+        };
+        current.phase = Phase::Playing;
+
+        self.row("M3");
+        self.clear_timer(Timer::FirstAudio(speech));
+        self.start_timer(Timer::VoiceStall(speech), self.limits.voice_stall);
+    }
+
+    pub(crate) fn voice_goes_on(&mut self, speech: SpeechId, sentence: u16, of: u16) {
+        let Some(current) = self.find_speech(speech) else {
+            return;
+        };
+        (current.sentence, current.of) = (sentence, of);
+        if current.phase == Phase::Playing {
+            self.note_activity();
+            self.start_timer(Timer::VoiceStall(speech), self.limits.voice_stall);
+        }
+    }
+
+    // The end
+
+    fn take_speech(&mut self, speech: SpeechId) -> Option<Speech> {
+        self.find_speech(speech)?;
+        self.clear_voice_timers(speech);
+        self.mouth.current.take()
+    }
+
+    pub(crate) fn voice_ended(&mut self, speech: SpeechId) {
+        let Some(ended) = self.take_speech(speech) else {
+            return;
+        };
+
+        self.row("M5");
+        self.run.played_ms = self.now_ms;
+        match ended.words.purpose {
+            Purpose::Reading => self.tell(News::SpeechFinished, &ended.words.origin),
+            Purpose::Question => self.hold(Some(Report {
+                state: State::NeedsInput,
+                note: ended.words.text,
+            })),
+            Purpose::Answer => {}
+        }
+    }
+
+    /// The voice of the computer goes on where the first one stopped. If that fails too, the words
+    /// are shown instead.
+    pub(crate) fn voice_failed(&mut self, speech: SpeechId, problem: Problem) {
+        let Some(failed) = self.take_speech(speech) else {
+            return;
+        };
+
+        self.row("M4");
+        self.act(Effect::StopSpeech { speech });
+        if !failed.is_fallback {
+            self.start_voice(failed.words, true, failed.sentence);
+            if let Some(current) = &mut self.mouth.current {
+                current.of = failed.of;
+            }
+            return;
+        }
+
+        let mut origin = failed.words.origin;
+        let mut unheard = vec![failed.words.text];
+        for words in std::mem::take(&mut self.mouth.waiting) {
+            origin.join(&words.origin);
+            unheard.push(words.text);
+        }
+        // Whether it gave up or took too long, for the person it is the voice.
+        let problem = match problem {
+            Problem::Timeout => Problem::Voice,
+            other => other,
+        };
+        let text = format!(
+            "{} These were the words: {}",
+            describe(Problem::Voice),
+            unheard.join("\n")
+        );
+        self.complain(Cue::ErrorAction, problem, text, None);
+        self.tell(News::SpeechFailed, &origin);
+    }
+
+    /// The whole matter is over.
+    pub(crate) fn forget_speech(&mut self) {
+        if self.is_speaking() {
+            self.row("M9");
+        }
+        self.stop_speaking();
+    }
+
+    /// Nothing more is read, also of what waits.
+    fn stop_speaking(&mut self) {
+        self.mouth.waiting.clear();
+        let speech = self.mouth.current.as_ref().map(|current| current.speech);
+        if let Some(speech) = speech {
+            self.take_speech(speech);
+            self.act(Effect::StopSpeech { speech });
+        }
+    }
+}

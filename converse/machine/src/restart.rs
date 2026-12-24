@@ -60,6 +60,7 @@ impl Machine {
 
     pub(crate) fn stop_everything(&mut self) {
         self.row("T24");
+        self.forget_speech();
         // It may even be busy with something that nobody waits for any more.
         if !matches!(self.turn.agent, AgentState::Down | AgentState::Starting) {
             self.stop_turn();
@@ -80,6 +81,7 @@ impl Machine {
 
     pub(crate) fn start_fresh_conversation(&mut self) {
         self.row("T25");
+        self.forget_speech();
         if self.turn.is_open() || !self.turn.prompts.is_empty() || !self.turn.unawaited.is_empty() {
             self.stop_turn();
         }

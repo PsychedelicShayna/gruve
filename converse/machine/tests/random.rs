@@ -7,6 +7,7 @@
 mod dice;
 mod player;
 mod truth;
+mod voice;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +18,7 @@ use gruve_events::{
 };
 use player::Player;
 use truth::{Broken, Truth};
+use voice::Voice;
 
 /// A conversation that has not come to rest after so many timers never will.
 const PATIENCE: usize = 4_000;
@@ -49,6 +51,7 @@ struct Conversation {
     dice: Dice,
     player: Player,
     truth: Truth,
+    voice: Voice,
     now_ms: u64,
     asked: Asked,
     calls: u64,
@@ -74,6 +77,7 @@ impl Conversation {
             dice: Dice::new(number),
             player: Player::new(),
             truth: Truth::default(),
+            voice: Voice::default(),
             now_ms: 0,
             asked: Asked::default(),
             calls: 0,
@@ -207,9 +211,11 @@ impl Conversation {
                 stop: known_worker.is_some() && self.dice.one_in(4),
             },
             3 => Tool::Speak {
-                text: "hello".to_owned(),
+                text: voice::TEXT.to_owned(),
                 worker: None,
-                purpose: Purpose::Answer,
+                purpose: self
+                    .dice
+                    .pick(&[Purpose::Answer, Purpose::Reading, Purpose::Question]),
             },
             _ => Tool::Report(Report {
                 state,
@@ -427,6 +433,21 @@ impl Conversation {
                 }
             }
             Effect::Prompt { prompt, body } => self.follow_prompt(*prompt, body),
+            // What was on its way already still arrives.
+            Effect::PauseSpeech { speech } | Effect::StopSpeech { speech }
+                if !self.dice.one_in(8) =>
+            {
+                let is_told = |event: &Event| voice::is_told_of(event, *speech);
+                self.asked.expected.retain(|(_, event)| !is_told(event));
+            }
+            Effect::Speak { speech, from, .. } => {
+                // One voice in six says nothing at all.
+                if !self.dice.one_in(6) {
+                    let fails_at = self.dice.one_in(4).then(|| self.dice.below(4) as u16);
+                    let events = voice::list_events(*speech, *from, fails_at).into_iter();
+                    self.asked.expect(0, events.map(|(_, event)| event));
+                }
+            }
 
             Effect::KeepAudio { utt } => {
                 self.saved.insert(*utt);
@@ -444,6 +465,7 @@ impl Conversation {
                 self.demand_truth(self.truth.check_complete());
                 let is_asking = !self.player.snapshot().asks.is_empty();
                 self.demand(!is_asking, "complete is heard while a question is open");
+                self.demand(self.voice.is_quiet(), "complete is heard during a speech");
             }
 
             Effect::Emit(Event::UttBegan { utt, .. }) => {
@@ -484,8 +506,17 @@ impl Conversation {
         }
     }
 
-    fn check_effects(&mut self, effects: &[Effect]) {
+    fn check_effects(&mut self, event: Option<&Event>, effects: &[Effect]) {
         let seq = self.player.count_events();
+        let rows = self.player.list_last_rows();
+        let result = self.voice.follow_effects(event, &rows, effects, false);
+        self.demand_truth(result);
+        if self.voice.is_new_text_wanted() {
+            self.truth.note_text(event.is_some_and(is_reading));
+        }
+        for over in self.voice.take_over() {
+            self.truth.note_speech_over(&over.texts, over.has_failed);
+        }
         for effect in effects {
             let result = self.truth.follow_effect(self.now_ms, seq, effect);
             self.demand_truth(result);
@@ -572,6 +603,8 @@ impl Conversation {
         let snapshot = self.player.snapshot();
         self.demand(!self.player.is_timer_running(), "a timer never ends");
         self.demand(snapshot.utterances.is_empty(), "an order never rests");
+        let is_quiet = self.voice.is_quiet() && snapshot.speaking.is_none();
+        self.demand(is_quiet, "a speech never ends");
         let is_every_rest_known = self.rests.values().all(Option::is_some);
         self.demand(is_every_rest_known, "nobody hears that an order rests");
 
@@ -644,33 +677,23 @@ impl Conversation {
             self.truth.intend(intent);
         }
 
+        self.voice.follow_event(&event);
         let effects = self.player.play_event(self.now_ms, cause, event.clone());
-        if is_report(&event) && effects.iter().any(is_taken) {
+        // Whoever hears the answer needs no report.
+        if (is_report(&event) || is_speech(&event)) && effects.iter().any(is_taken) {
             self.truth.note_report();
         }
-        self.check_effects(&effects);
+        self.check_effects(Some(&event), &effects);
         if is_fresh_wish(&event) {
             self.truth.leave_workers_behind();
         }
-        self.note_shown_words(&event, &effects);
+        if is_speech(&event) && effects.iter().any(is_taken) {
+            self.truth.note_work();
+        }
         self.check_words(&event, &effects);
         self.check_answers(&event, &effects);
         self.check_repetition(&event, &effects);
         self.expect_after(&event);
-    }
-
-    fn note_shown_words(&mut self, event: &Event, effects: &[Effect]) {
-        let is_speak = matches!(
-            event,
-            Event::ToolCall {
-                tool: Tool::Speak { .. },
-                ..
-            }
-        );
-        let is_notice = |effect: &Effect| matches!(effect, Effect::Emit(Event::Notice { .. }));
-        if is_speak && effects.iter().any(is_notice) {
-            self.truth.note_work();
-        }
     }
 
     fn fire_until(&mut self, until_ms: u64) -> bool {
@@ -678,7 +701,7 @@ impl Conversation {
             return false;
         };
         self.now_ms = self.now_ms.max(at_ms);
-        self.check_effects(&effects);
+        self.check_effects(None, &effects);
         true
     }
 
@@ -776,6 +799,22 @@ fn finish_job(worker: WorkerId, job: u64, outcome: Outcome) -> Event {
 /// The call came after its turn had ended.
 fn is_turned_away(effect: &Effect) -> bool {
     matches!(effect, Effect::AnswerTool { text, .. } if text.starts_with("This turn was stopped"))
+}
+
+fn is_speech(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::ToolCall {
+            tool: Tool::Speak { .. },
+            ..
+        }
+    )
+}
+
+/// The assistant wants to know when it was heard.
+fn is_reading(event: &Event) -> bool {
+    let purpose = Purpose::Reading;
+    matches!(event, Event::ToolCall { tool: Tool::Speak { purpose: it, .. }, .. } if *it == purpose)
 }
 
 /// A report that says how something stands.

@@ -51,6 +51,9 @@ impl Machine {
                 "Worker {name} is still running. Report \"progress\", or stop it first."
             ));
         }
+        if self.is_speaking() {
+            return Some("They are still listening to you. End your turn.".to_owned());
+        }
         if !self.asks.open.is_empty() {
             return Some(
                 "They have not answered the question about the desktop yet. End your turn."
@@ -94,21 +97,6 @@ impl Machine {
         }
     }
 
-    /// There is no voice yet, but what it was to say need not get lost.
-    pub(crate) fn show_words(&mut self, call: &CallId, text: &str) {
-        let words = text.trim();
-        if words.is_empty() {
-            let answer =
-                "There is no voice yet, and there were no words to show. End with a report.";
-            return self.answer(call, answer, true);
-        }
-
-        self.notify(words);
-        self.note_work();
-        let answer = "There is no voice yet. Your words are on their screen. End with a report.";
-        self.answer(call, answer, false);
-    }
-
     pub(crate) fn report(&mut self, call: &CallId, report: &Report) {
         let state = report.state;
         self.row("T9");
@@ -118,7 +106,6 @@ impl Machine {
             self.answer(call, reason, true);
             return;
         }
-
         self.row(name_row(state));
         if let Some(order) = &mut self.turn.order {
             order.is_acknowledged = true;

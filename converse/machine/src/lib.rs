@@ -9,8 +9,8 @@
 //!
 //! Each part of the conversation has its own file: the order while it is spoken and afterwards,
 //! what the assistant is sent, its turn and its reports. Orders are typed, or spoken after
-//! pressing the talk key. The assistant can send workers, and a step on the desktop can ask for
-//! the person's word. Speech, and waking up by voice, come later.
+//! pressing the talk key. The assistant can send workers and read texts aloud, and a step on the
+//! desktop can ask for the person's word. Waking up by voice comes later.
 
 mod asks;
 mod attempts;
@@ -18,6 +18,7 @@ mod capture;
 mod ear;
 mod limits;
 mod machine;
+mod mouth;
 mod notices;
 mod phrases;
 mod places;
