@@ -42,10 +42,19 @@ It stays in that terminal. In another one:
 | `events` | prints everything that happens as JSON, one object per line |
 | `off` | ends it, as Ctrl+C does in the first terminal |
 
+## Exact keys
+
+"Press left three times" works: the assistant writes down the exact steps, and GRUVE [does them](../../converse/steps), with exact pauses and without a model between them. For now it only presses keys that look around, such as the arrows, scrolls, waits and takes pictures. Everything else is declined as a whole.
+
+- The keys go to the window that was in front when the order began, and only while it is in front. Use the talk key for such orders. If you type one with `say`, the window in front is your terminal, and there nothing is pressed.
+- They end as soon as you use the keyboard or the mouse yourself, or say or run `stop`.
+- It takes the X11 desktop named by `DISPLAY` in the terminal in which the service was started. Without one, the assistant is told so.
+- Nobody can look at the pictures yet. They are deleted as soon as the steps are done, and the assistant learns that nobody has seen them.
+
 ## What is missing
 
 - There is no voice. What the assistant wants to say aloud is shown as text.
-- There are no workers, so it cannot search, read or operate anything.
+- There are no workers, so it cannot search, read or operate anything beyond exact keys. Steps that prepare a task for a worker are not done either.
 - It does not wake up when you call it. The talk key does that.
 - Nobody judges yet whether a sentence is complete, so an order ends with the key, an end phrase such as "thank you", or ten seconds without words.
 - It cannot tell your voice from what your PC plays. To be safe, an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. "Yes" counts only together with GRUVE's name.
@@ -59,7 +68,7 @@ Every part that does not exist answers at once and says so, so that nothing wait
 | Place | What |
 |---|---|
 | `~/.local/state/gruve/converse/starts/` | one folder per start: the orders, a log, and the assistant's conversation |
-| `$XDG_RUNTIME_DIR/gruve/` | the socket, a lock so that only one service runs, what could not be saved yet, and an empty folder in which the assistant works |
+| `$XDG_RUNTIME_DIR/gruve/` | the socket, a lock so that only one service runs, what could not be saved yet, an empty folder in which the assistant works, and pictures for a moment |
 
 ## How it works
 
@@ -78,6 +87,7 @@ an event ─► number ─► journal ─► everyone who follows ─► machine
 | `own_sounds.rs` | tells GRUVE's own sounds from speech, by the time at which they were heard |
 | `recordings.rs` | what was heard for each order, so that it can be recognised as a whole and again |
 | `repairs.rs` | spoken orders whose mistakes are being repaired |
+| `work.rs` | the jobs that the assistant gives away: exact steps are done, and the rest is refused |
 | `speaker.rs` | plays the sounds, and says when each has been heard |
 | `timers.rs`, `clock.rs` | timers on the wall clock, and on the microphone's clock, which stands still while nobody listens |
 | `stream.rs`, `handle.rs` | the numbered events, and how to follow them |
@@ -113,7 +123,7 @@ Later the machine can restore itself after a restart. What it then does has no e
 
 ## Tests
 
-They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols. No test opens a microphone.
+They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, and `tests/exact_steps.rs` does so with a desktop that is only played. No test opens a microphone.
 
 ```sh
 cargo test
