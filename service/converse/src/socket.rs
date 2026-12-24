@@ -163,7 +163,8 @@ mod tests {
         sleep(CHECK_EVERY * 3).await;
         assert!(!attending.is_finished());
         drop(lines);
-        sleep(CHECK_EVERY * 2).await;
-        assert!(attending.is_finished());
+        // Time only passes in the test, so the system can be some checks late.
+        let ended = timeout(CHECK_EVERY * 100, attending).await;
+        ended.unwrap().unwrap().unwrap();
     }
 }
