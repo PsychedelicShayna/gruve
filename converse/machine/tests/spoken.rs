@@ -650,7 +650,9 @@ impl Conversation {
         order.given <= said.began
             && match said.command {
                 Command::Stop | Command::Fresh => true,
-                Command::NeverMind => !self.orders.values().any(is_newer),
+                Command::NeverMind => {
+                    order.given <= said.began_first && !self.orders.values().any(is_newer)
+                }
                 _ => false,
             }
     }

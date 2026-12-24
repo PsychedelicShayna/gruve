@@ -283,15 +283,18 @@ impl Spoken {
         pieces.collect()
     }
 
-    /// The piece in which this command began. The first pieces can have been misheard, and the last
-    /// ones too if the first word of the command is there.
-    fn find_place_of(&self, wanted: Command) -> Option<&Segment> {
+    /// The first and the last piece in which this command can have begun. The first pieces can have
+    /// been misheard, and the last ones too if the first word of the command is there.
+    fn find_places_of(&self, wanted: Command) -> Option<(&Segment, &Segment)> {
         let is_meant = |meaning: Meaning| matches!(meaning, Meaning::Command { command, .. } if command == wanted);
         let pieces = self.list_pieces_with_words();
         let mut endings = (0..pieces.len()).map(|begin| &pieces[begin..]);
         let place = endings.find_map(|ending| Self::find_beginning(ending, is_meant));
         let begins_it = |it: &&&Segment| begins_command(&it.text, wanted);
-        place.or_else(|| pieces.iter().rfind(begins_it).copied())
+        let mut begun = pieces.iter().filter(begins_it).copied();
+        let first_begun = begun.next();
+        let last_begun = begun.next_back().or(first_begun);
+        place.map(|it| (it, it)).or(first_begun.zip(last_begun))
     }
 
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
@@ -379,9 +382,8 @@ impl Spoken {
     /// The event with which the command began. Whatever was ordered later is not meant by it. If no
     /// piece tells, it can have been any of them, so this is the first and the last possible one.
     pub(crate) fn find_beginning_of(&self, command: Command) -> Option<(u64, u64)> {
-        let place = self.find_place_of(command);
-        let first = place.or(self.segments.first())?;
-        let last = place.or(self.segments.last())?;
+        let anywhere = self.segments.first().zip(self.segments.last());
+        let (first, last) = self.find_places_of(command).or(anywhere)?;
         Some((first.began_seq, last.began_seq))
     }
 

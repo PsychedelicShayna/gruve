@@ -123,8 +123,11 @@ impl Pass {
 /// A command that GRUVE may have heard.
 pub struct Said {
     pub command: Command,
-    /// The event with which it began, or with which the key was pressed after that.
+    /// The event with which it began, or with which the key was pressed after that. If nobody can
+    /// tell, it is the last possible one.
     pub began: u64,
+    /// The first possible one.
+    pub began_first: u64,
     /// Every answer of the recogniser says so.
     pub is_certain: bool,
 }
@@ -394,9 +397,10 @@ impl Hearing<'_> {
         Some((command, places))
     }
 
-    /// Where the words of the command began, without what led in to them. If only the whole recording
-    /// has all of them, the first one can still be the end of a piece.
-    fn find_beginning_of(&self, command: Command) -> Option<&Piece> {
+    /// The first and the last place where the words of the command can have begun, without what led in
+    /// to them. If only the whole recording has all of them, the first one can still be the end of a
+    /// piece.
+    fn find_beginnings_of(&self, command: Command) -> Option<(&Piece, &Piece)> {
         let first_word = match command {
             Command::NeverMind => Some("never"),
             Command::TryAgain => Some("try"),
@@ -407,10 +411,10 @@ impl Hearing<'_> {
             let last = piece.heard.as_ref().and_then(|it| it.last());
             first_word.is_some() && last.map(String::as_str) == first_word
         };
-        if self.find_in_pieces().map(|(it, _)| it) != Some(command)
-            && let Some(piece) = self.pieces.iter().rfind(ends_with_it)
-        {
-            return Some(piece);
+        let is_in_pieces = self.find_in_pieces().map(|(it, _)| it) == Some(command);
+        let begun: Vec<_> = self.pieces.iter().filter(ends_with_it).collect();
+        if let ([first, ..], [.., last], false) = (&begun[..], &begun[..], is_in_pieces) {
+            return Some((first, last));
         }
         let places = self.list_places_of(command);
         let says_it = |begin: &usize| {
@@ -418,7 +422,8 @@ impl Hearing<'_> {
             read_command(&heard.flatten().collect::<Vec<_>>()) == Some(command)
         };
         let begin = (0..places.len()).rfind(says_it);
-        begin.map(|it| places[it]).or(places.last().copied())
+        let place = begin.map(|it| (places[it], places[it]));
+        place.or(places.first().copied().zip(places.last().copied()))
     }
 
     /// Nobody can tell in which piece a command was said that only the whole recording has.
@@ -434,11 +439,12 @@ impl Hearing<'_> {
         texts.extend(self.list_stops());
         let commands = texts.iter().filter_map(|text| read_command(text));
         let said = commands.filter_map(|command| {
-            let began = self.find_beginning_of(command)?.began;
+            let (first, last) = self.find_beginnings_of(command)?;
             let mut others = texts.iter().map(|text| read_command(text));
             Some(Said {
                 command,
-                began: began.max(self.given),
+                began: last.began.max(self.given),
+                began_first: first.began.max(self.given),
                 is_certain: others.all(|it| it == Some(command)),
             })
         });
@@ -460,6 +466,7 @@ impl Hearing<'_> {
         Some(Said {
             command: Command::Fresh,
             began: place.began.max(self.given),
+            began_first: place.began.max(self.given),
             is_certain: texts.iter().all(has_order),
         })
     }
