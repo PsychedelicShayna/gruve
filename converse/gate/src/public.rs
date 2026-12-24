@@ -1,4 +1,5 @@
-//! Which addresses belong to the public Internet.
+//! Which addresses belong to the public Internet. In doubt an address does not: a few that are
+//! reserved for special services are public in truth and closed here.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -38,21 +39,18 @@ fn is_public_v6(address: Ipv6Addr) -> bool {
 }
 
 pub fn is_public(address: IpAddr) -> bool {
-    match address {
+    match address.to_canonical() {
         IpAddr::V4(address) => is_public_v4(address),
-        IpAddr::V6(address) => match address.to_ipv4_mapped() {
-            Some(address) => is_public_v4(address),
-            None => is_public_v6(address),
-        },
+        IpAddr::V6(address) => is_public_v6(address),
     }
 }
 
 /// Whether a public address leads back to this PC or into its own network, where every device can
 /// have a public IPv6 address.
 pub fn is_at_home(own: IpAddr, other: IpAddr) -> bool {
-    match (own, other) {
+    match (own.to_canonical(), other.to_canonical()) {
         (IpAddr::V6(own), IpAddr::V6(other)) => own.segments()[..4] == other.segments()[..4],
-        _ => own == other,
+        (own, other) => own == other,
     }
 }
 
@@ -123,6 +121,8 @@ mod tests {
         assert!(is_at_home("2a00:1:2:3::5", "2a00:1:2:3:9::1"));
         assert!(!is_at_home("2a00:1:2:3::5", "2a00:1:2:4::5"));
         assert!(is_at_home("5.6.7.8", "5.6.7.8"));
+        assert!(is_at_home("5.6.7.8", "::ffff:5.6.7.8"));
+        assert!(!is_at_home("::ffff:192.168.1.2", "::ffff:5.6.7.8"));
         assert!(!is_at_home("192.168.1.2", "5.6.7.8"));
     }
 }
