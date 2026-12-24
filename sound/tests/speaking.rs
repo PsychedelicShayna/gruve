@@ -336,6 +336,44 @@ fn a_fade_of_no_length_is_silence_at_once() {
 }
 
 #[test]
+fn a_fade_arrives_even_if_the_speaker_takes_no_orders() {
+    let room = open_room();
+    room.say(SPEECH, &[2000]);
+    room.wait(ms(300));
+    for _ in 0..100 {
+        room.cue(RECEIVED);
+    }
+    room.sound.fade_speech(SPEECH, 30);
+    room.wait(ms(3000));
+    let heard = room.heard().into_iter();
+    assert!(
+        heard
+            .clone()
+            .all(|(what, ..)| what != Heard::Speech(SPEECH))
+    );
+}
+
+#[test]
+fn whoever_follows_a_speech_learns_that_it_is_over() {
+    let room = open_room();
+    let ended = room.sound.speech(SPEECH, SAMPLE_RATE).progress();
+    let mut feed = room.sound.speech(SpeechId(2), SAMPLE_RATE);
+    let faded = feed.progress();
+    assert!(feed.push(&tone(1000)));
+    room.wait(ms(100));
+    assert!(ended.is_over() && !faded.is_over());
+    room.sound.fade_speech(SpeechId(2), 30);
+    room.wait(ms(100));
+    assert!(faded.is_over());
+
+    let waiting = room.sound.speech(SpeechId(3), SAMPLE_RATE);
+    let lost = waiting.progress();
+    assert!(!lost.is_over());
+    drop(room.tape);
+    assert!(lost.is_over());
+}
+
+#[test]
 fn a_cancelled_voice_learns_it_from_its_first_short_push() {
     let room = open_room();
     let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);

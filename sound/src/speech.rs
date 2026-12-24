@@ -15,6 +15,7 @@ use crate::resample::Resampler;
 /// How far a voice may be ahead of what is heard.
 const SECONDS_AHEAD: usize = 10;
 const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(10);
+const NO_FADE: u64 = u64::MAX;
 
 fn duration_of(samples: u64) -> Duration {
     Duration::from_secs_f64(samples as f64 / f64::from(SAMPLE_RATE))
@@ -32,9 +33,7 @@ pub struct SpeechFeed {
     pieces: Producer<Piece>,
     resampler: Resampler,
     given: u64,
-    sent: Arc<AtomicU64>,
-    /// Goes when the mixer goes, even if that never took the speech.
-    mixer: Weak<()>,
+    progress: Progress,
 }
 
 impl SpeechFeed {
@@ -47,10 +46,17 @@ impl SpeechFeed {
     ) -> (SpeechFeed, Speaking) {
         let (pieces, reader) = RingBuffer::new(SECONDS_AHEAD * SAMPLE_RATE as usize);
         let sent = Arc::new(AtomicU64::new(0));
+        let wanted_fade = Arc::new(AtomicU64::new(NO_FADE));
+        let progress = Progress {
+            sent: sent.clone(),
+            speech: Arc::downgrade(&wanted_fade),
+            mixer,
+        };
         let speaking = Speaking {
             id,
             pieces: reader,
-            sent: sent.clone(),
+            sent,
+            wanted_fade,
             _place: place,
             start: None,
             end: Duration::ZERO,
@@ -63,14 +69,13 @@ impl SpeechFeed {
             pieces,
             resampler: Resampler::new(rate, SAMPLE_RATE),
             given: 0,
-            sent,
-            mixer,
+            progress,
         };
         (feed, speaking)
     }
 
     pub fn progress(&self) -> Progress {
-        Progress(self.sent.clone())
+        self.progress.clone()
     }
 
     /// How much speech this feed has passed on, without what the last samples still wait for. After
@@ -81,7 +86,7 @@ impl SpeechFeed {
     }
 
     fn has_no_listener(&self) -> bool {
-        self.pieces.is_abandoned() || self.mixer.strong_count() == 0
+        self.pieces.is_abandoned() || self.progress.is_over()
     }
 
     fn send(&mut self, piece: Piece) -> bool {
@@ -130,6 +135,9 @@ pub struct Speaking {
     pub id: SpeechId,
     pieces: Consumer<Piece>,
     sent: Arc<AtomicU64>,
+    /// The length of the fade that somebody asked for, in samples. It does not go through the queue
+    /// of the mixer, which can be full.
+    wanted_fade: Arc<AtomicU64>,
     /// Counted by [`Sound`](crate::Sound), which admits only so many at once.
     _place: Arc<()>,
     /// When its first sample was heard. `None` until it begins.
@@ -184,6 +192,18 @@ impl Speaking {
         }
     }
 
+    /// Lets others ask for a fade for as long as the speech exists.
+    pub fn fade_request(&self) -> FadeRequest {
+        FadeRequest(Arc::downgrade(&self.wanted_fade))
+    }
+
+    pub fn fade_out_if_asked(&mut self) {
+        let length = self.wanted_fade.swap(NO_FADE, Ordering::AcqRel);
+        if length != NO_FADE {
+            self.fade_out(length);
+        }
+    }
+
     /// A mark counts as one silent sample, which gives a waiting cue its chance to start.
     pub fn next_sample(&mut self, heard_at: Duration, heard_until: Duration) -> f32 {
         let voice_is_gone = self.pieces.is_abandoned();
@@ -220,14 +240,42 @@ impl Speaking {
     }
 }
 
+/// Asks for the end of a speech, from outside of the mixer.
+pub struct FadeRequest(Weak<AtomicU64>);
+
+impl FadeRequest {
+    pub fn send(&self, length: u64) {
+        if let Some(wanted) = self.0.upgrade() {
+            wanted.fetch_min(length, Ordering::AcqRel);
+        }
+    }
+
+    pub fn is_too_late(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+}
+
 /// Tells how much of a speech has gone to the speaker, also after its feed has ended.
 #[derive(Clone)]
-pub struct Progress(Arc<AtomicU64>);
+pub struct Progress {
+    sent: Arc<AtomicU64>,
+    /// Goes with the [`Speaking`].
+    speech: Weak<AtomicU64>,
+    /// Goes when the mixer goes, even if that never took the speech.
+    mixer: Weak<()>,
+}
 
 impl Progress {
     /// Without pauses. It stands still while the voice is late. It is ahead of the ear by the
     /// delay of the speaker, usually some hundredths of a second.
     pub fn sent(&self) -> Duration {
-        duration_of(self.0.load(Ordering::Relaxed))
+        duration_of(self.sent.load(Ordering::Relaxed))
+    }
+
+    /// Whether nothing more of the speech will be heard: it has ended or was stopped, the speaker is
+    /// lost, or the speech was not admitted. If it was heard to its end, that is reported by
+    /// [`Sound::events`](crate::Sound::events) at about the same time, and maybe a little later.
+    pub fn is_over(&self) -> bool {
+        self.speech.strong_count() == 0 || self.mixer.strong_count() == 0
     }
 }
