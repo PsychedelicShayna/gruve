@@ -53,8 +53,9 @@ struct Segment {
     rev: Option<u32>,
     text: String,
     heard: Heard,
-    /// The event for which its text was asked last.
-    asked: Option<u64>,
+    /// The events for which its text was asked, while those answers can still come. A text can be
+    /// known before, from an earlier request.
+    awaited: Vec<u64>,
     /// The microphone went away before it ended.
     is_cut: bool,
     /// Who said it, once its text is final. Before that, only what speaks against the person.
@@ -84,8 +85,30 @@ impl Segment {
         self.is_over_sound || self.witness.is_some_and(|it| it != Witness::Clear)
     }
 
+    /// Nobody waits any more for the answer to this request. Returns whether anybody did.
+    fn note_answered(&mut self, asked: Option<u64>) -> bool {
+        let before = self.awaited.len();
+        self.awaited
+            .retain(|it| asked.is_some_and(|asked| *it != asked));
+        self.awaited.len() < before
+    }
+
     fn has_final_text(&self) -> bool {
         matches!(self.heard, Heard::Words | Heard::Nothing)
+    }
+
+    /// Whether this final text is better than what is known. Answers can come in any order, and one
+    /// that hears less does not take back what another one heard.
+    fn is_improved_by(&self, rev: u32, words: &[String], witness: Witness) -> bool {
+        let is_newer = self.rev.is_none_or(|known| known < rev);
+        if !self.has_final_text() {
+            return true;
+        }
+        if self.is_echo() || witness == Witness::Echo {
+            return is_newer;
+        }
+        let known = list_words(&self.text);
+        has_fewer_words(&known, words) || is_newer && !has_fewer_words(words, &known)
     }
 }
 
@@ -107,8 +130,7 @@ struct Pass {
     asked: u64,
     /// How many segments there were.
     segments: usize,
-    /// It can still come in time.
-    is_awaited: bool,
+    is_answered: bool,
     /// Without words until the answer has come.
     words: Vec<String>,
 }
@@ -141,6 +163,9 @@ pub(crate) struct Spoken {
     pub(crate) whole: Whole,
     /// Why recognition failed last.
     pub(crate) problem: Problem,
+    /// Nobody waits for the missing answers any more. Once something new is asked, they can still
+    /// come together with that.
+    has_given_up: bool,
     /// The local recogniser has the last try.
     pub(crate) is_last_try: bool,
     /// All words are known, and the utterance has its final text.
@@ -169,6 +194,7 @@ impl Spoken {
             is_too_long: false,
             whole: Whole::Missing,
             problem: Problem::Recognition,
+            has_given_up: false,
             is_last_try: false,
             is_final: false,
             settled: Vec::new(),
@@ -185,7 +211,7 @@ impl Spoken {
             rev: None,
             text: String::new(),
             heard: Heard::Awaited,
-            asked: None,
+            awaited: Vec::new(),
             is_cut: false,
             witness: None,
             is_over_sound: speech.is_over_sound,
@@ -307,15 +333,24 @@ impl Spoken {
     }
 
     /// Whether an answer about any part of the recording can still come in time.
-    pub(crate) fn is_any_pass_awaited(&self) -> bool {
-        self.passes.iter().any(|it| it.is_awaited)
+    pub(crate) fn is_any_answer_awaited(&self) -> bool {
+        let is_piece_missing = self.segments.iter().any(|it| !it.awaited.is_empty());
+        let is_pass_missing = self.passes.iter().any(|it| !it.is_answered);
+        !self.has_given_up && (is_piece_missing || is_pass_missing)
     }
 
-    /// Whatever has not been answered by now does not count as awaited any more.
-    pub(crate) fn give_up_passes(&mut self) {
-        for pass in &mut self.passes {
-            pass.is_awaited = false;
+    /// Whatever has no text by now gets none.
+    pub(crate) fn give_up_awaited_text(&mut self) {
+        for segment in &mut self.segments {
+            if segment.heard == Heard::Awaited {
+                segment.heard = Heard::Failed;
+            }
         }
+    }
+
+    /// The text is chosen without the missing answers. They can still speak against it.
+    pub(crate) fn give_up_other_answers(&mut self) {
+        self.has_given_up = true;
         if matches!(self.whole, Whole::Asked(_)) {
             self.whole = Whole::Missing;
         }
@@ -357,10 +392,11 @@ impl Spoken {
         self.passes.push(Pass {
             asked,
             segments: self.segments.len(),
-            is_awaited: true,
+            is_answered: false,
             words: Vec::new(),
         });
         self.whole = Whole::Asked(asked);
+        self.has_given_up = false;
     }
 
     /// Any answer is worth remembering, however late it is. A second one to the same request does not
@@ -370,7 +406,7 @@ impl Spoken {
         let Some(pass) = self.passes.iter_mut().find(|it| it.asked == asked) else {
             return;
         };
-        pass.is_awaited = false;
+        pass.is_answered = true;
         if pass.words.is_empty() {
             pass.words = words;
         } else if !words.is_empty() && pass.words != words {
@@ -378,7 +414,7 @@ impl Spoken {
             self.passes.push(Pass {
                 asked,
                 segments,
-                is_awaited: false,
+                is_answered: true,
                 words,
             });
         }
@@ -531,7 +567,7 @@ impl Spoken {
             let is_missing = matches!(segment.heard, Heard::Awaited | Heard::Failed);
             if is_missing && segment.to.is_some() {
                 segment.heard = Heard::Awaited;
-                segment.asked = Some(asked);
+                segment.awaited.push(asked);
                 missing.push(segment.seg);
             }
         }
@@ -543,14 +579,6 @@ impl Spoken {
         let segments = self.segments.iter();
         let awaited = segments.filter(|it| it.heard == Heard::Awaited && it.to.is_some());
         awaited.map(|segment| segment.seg).collect()
-    }
-
-    pub(crate) fn give_up_awaited_text(&mut self) {
-        for segment in &mut self.segments {
-            if segment.heard == Heard::Awaited {
-                segment.heard = Heard::Failed;
-            }
-        }
     }
 }
 
@@ -688,7 +716,7 @@ impl Machine {
         spoken.await_whole(seq);
         if let Some(segment) = spoken.find_segment(seg) {
             segment.to = Some(to);
-            segment.asked = Some(seq);
+            segment.awaited.push(seq);
         }
 
         self.row("U3");
@@ -711,6 +739,7 @@ impl Machine {
         is_last: bool,
         witness: Witness,
     ) {
+        let cause = self.cause;
         let Some(utt) = self.find_speaker_of(seg) else {
             return;
         };
@@ -722,37 +751,34 @@ impl Machine {
         let Some(segment) = spoken.find_segment(seg) else {
             return;
         };
-        if segment.rev.is_some_and(|known| known >= rev) {
-            return;
-        }
-
-        if !is_last && segment.has_final_text() {
+        if !is_last {
             // A draft of a second try is no better than what is known.
+            let is_newer = segment.rev.is_none_or(|known| known < rev);
+            if is_newer && !segment.has_final_text() {
+                segment.rev = Some(rev);
+                segment.text = text.to_owned();
+                // The final text may never come. Then a doubt remains, and good news proves nothing.
+                if witness != Witness::Clear {
+                    segment.witness = Some(witness);
+                }
+            }
             return;
         }
 
+        segment.note_answered(cause);
         let words = list_words(text);
-        if is_last && witness != Witness::Echo {
+        if witness != Witness::Echo {
             segment.answers.push(words.clone());
         }
-        let is_shorter = has_fewer_words(&words, &list_words(&segment.text));
-        if is_last && segment.heard == Heard::Words && witness != Witness::Echo && is_shorter {
-            // A second try that hears less does not take back what the first one heard.
-            segment.rev = Some(rev);
-            return;
+        let is_better = segment.is_improved_by(rev, &words, witness);
+        if !is_better {
+            // It still counts as evidence, and somebody may have waited for it.
+            return self.weigh_earlier_answer(utt);
         }
 
         let is_new = segment.heard != Heard::Words || segment.text != text;
         segment.rev = Some(rev);
         segment.text = text.to_owned();
-        if !is_last {
-            // The final text may never come. Then a doubt remains, and good news proves nothing.
-            if witness != Witness::Clear {
-                segment.witness = Some(witness);
-            }
-            return;
-        }
-
         segment.witness = Some(witness);
         let has_words = !segment.is_echo() && !words.is_empty();
         segment.heard = match has_words {
@@ -798,13 +824,22 @@ impl Machine {
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
-        // A repeated failure of the first try says nothing about the second.
-        let is_awaited = |segment: &&mut Segment| {
-            segment.heard == Heard::Awaited && (cause.is_none() || cause == segment.asked)
-        };
-        let Some(segment) = spoken.find_segment(seg).filter(is_awaited) else {
+        let Some(segment) = spoken.find_segment(seg) else {
             return;
         };
+        let newest = segment.awaited.last().copied();
+        // Without a cause it only took too long, and the answer can still come.
+        if cause.is_some() && !segment.note_answered(cause) {
+            return;
+        }
+        if segment.heard != Heard::Awaited {
+            // Another try already brought the text.
+            return self.weigh_earlier_answer(utt);
+        }
+        if cause.is_some() && cause != newest {
+            // It says nothing about the later try.
+            return;
+        }
         segment.heard = Heard::Failed;
         spoken.problem = problem;
 
@@ -942,7 +977,7 @@ impl Machine {
             self.wait_for_silence(Timer::JudgePause, pause, silence);
             return;
         }
-        let is_any_awaited = |it: &mut Spoken| it.is_any_pass_awaited();
+        let is_any_awaited = |it: &mut Spoken| it.is_any_answer_awaited();
         if command == Command::Approve && self.find_spoken(utt).is_some_and(is_any_awaited) {
             // It allows something, so nothing that is still to come may say otherwise.
             return self.wait_for_whole(utt);
