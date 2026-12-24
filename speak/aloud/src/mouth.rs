@@ -186,6 +186,10 @@ fn synthesize(
 
     let skipped = usize::from(from).saturating_sub(1);
     for (place, sentence) in sentences.iter().enumerate().skip(skipped) {
+        if !feed.push(&[]) {
+            // It was silenced while it waited, so no voice needs to begin.
+            return End::Unheard;
+        }
         let before = feed.given();
         lock(synthesized).begins.push((count(place + 1), before));
         let mut is_wanted = true;
