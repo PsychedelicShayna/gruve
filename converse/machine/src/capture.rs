@@ -689,7 +689,10 @@ impl Spoken {
         let words = list_words(text);
         let leaves_out = |pass: &Pass| {
             let (before, after) = self.segments.split_at(pass.segments);
-            let known = [&pass.words[..], &list_final_words(after)].concat();
+            // What this PC said is not missed.
+            let theirs = after.iter().filter(|it| !it.is_echo());
+            let theirs = theirs.flat_map(|it| list_final_words(slice::from_ref(it)));
+            let known: Vec<_> = pass.words.iter().cloned().chain(theirs).collect();
             has_more_words(&pass.words, before) && has_fewer_words(&words, &known)
         };
         let mut readings = self.list_readings().into_iter();
