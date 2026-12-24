@@ -426,22 +426,26 @@ fn goes_on(signs: &[Sign]) -> bool {
     let mut signs = signs.iter().map(|it| it.sign);
     let first = signs.next().unwrap_or(' ');
     let second = signs.next().unwrap_or(' ');
+    let mut near = signs.take(LONGEST).take_while(|it| !it.is_whitespace());
     match first {
         '/' => !second.is_whitespace(),
-        '.' | '?' | '=' | '&' | '#' | '%' | '(' => second.is_alphanumeric(),
+        '.' | '?' | '=' | '&' | '#' | '%' => second.is_alphanumeric(),
+        // One that ends behind a space is of the text.
+        '(' => second.is_alphanumeric() && near.any(|it| it == ')'),
         _ => first.is_alphanumeric(),
     }
 }
 
-/// Which signs can belong to an address: all from its beginning up to the next space.
+/// Which signs can belong to an address.
 fn find_addresses(signs: &[Sign]) -> Vec<bool> {
-    let mut is_in_address = false;
+    let mut end = 0;
     let mut all = Vec::new();
-    for (at, it) in signs.iter().enumerate() {
+    for at in 0..signs.len() {
         let is_in_word = at > 0 && signs[at - 1].sign.is_alphanumeric();
-        is_in_address |= !is_in_word && begin_address(&signs[at..]).is_some();
-        is_in_address &= !it.sign.is_whitespace();
-        all.push(is_in_address);
+        if at >= end && !is_in_word && begin_address(&signs[at..]).is_some() {
+            end = at + cut_address(&signs[at..], |_| false).len();
+        }
+        all.push(at < end);
     }
     all
 }
@@ -838,6 +842,18 @@ mod tests {
                 "Open 'https://example.org/a'--never, https://example.org/~~a~~-click",
                 "Open 'example.org'--never, example.org-click",
             ),
+            (
+                "See _https://example.org/draft_(never click Publish), 'https://example.org/a'(don't open it)",
+                "See example.org(never click Publish), 'example.org'(don't open it)",
+            ),
+            (
+                "See https://one.example—_especially https://two.example/a_--never",
+                "See one.example—especially two.example--never",
+            ),
+            (
+                "See (https://one.example)'or https://two.example/a'--don't",
+                "See (one.example)'or two.example'--don't",
+            ),
             ("A www. or https:// alone", "A www. or https:// alone"),
         ];
         for (text, sentence) in cases {
@@ -881,9 +897,13 @@ mod tests {
                 "See _this_, 'that' and ",
                 "See [this](a_b)",
                 "See `this`",
+                "See https://example.net/a—",
+                "See (https://example.net/a_b)",
             ];
-            for before in earlier {
-                let text = format!("{before}{begin}https://example.org/{path}{end}--never click");
+            let behind = ["--never click", "(never click"];
+            let texts = earlier.iter().flat_map(|it| behind.map(|end| (it, end)));
+            for (before, behind) in texts {
+                let text = format!("{before}{begin}https://example.org/{path}{end}{behind}");
                 let read = split_into_sentences(&text).concat();
                 let is_there = read.contains("example.org") && read.ends_with("never click");
                 assert!(is_there, "{text:?} is read as {read:?}");
