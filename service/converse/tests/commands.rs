@@ -145,11 +145,20 @@ fn an_order_that_fails_is_kept_even_after_a_restart() {
     // Another one can start at once.
     let next = home.switch_on();
     service.wait();
-    let kept = home.read(&["kept", "list"]);
-    assert!(kept.contains("can only be typed again"), "{kept}");
-    assert!(kept.contains("Is the library open?"), "{kept}");
+    assert_eq!(home.read(&["kept", "list"]), kept);
+
+    // Dropping it kills the service without a warning.
+    drop(next);
+    let last = home.switch_on();
+    assert_eq!(home.read(&["kept"]), kept);
+    let story = home.read(&["say", "And the museum?"]);
+    assert!(story.contains("Kept as order 2."), "{story}");
+    home.read(&["kept", "drop", "1"]);
+    let kept = home.read(&["kept"]);
+    assert!(!kept.contains("library"), "{kept}");
+    assert!(kept.contains("  2  And the museum?"), "{kept}");
     home.read(&["off"]);
-    next.wait();
+    last.wait();
 }
 
 #[test]

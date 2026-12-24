@@ -4,7 +4,7 @@
 //! follows. Then the machine says what to do about it, and that is done here. Whatever comes of
 //! it returns as another event.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read};
 use std::sync::{Arc, OnceLock};
@@ -23,6 +23,7 @@ use tokio::sync::mpsc;
 use crate::agent::{Agent, Errand, Launcher};
 use crate::clock::Clock;
 use crate::complain::complain;
+use crate::earlier_life::recall;
 use crate::handle::{Arrived, Input, NotKept, Start};
 use crate::hearing::{Caused, Hearing};
 use crate::listener::{self, Listener, ListenerLauncher};
@@ -88,6 +89,8 @@ fn needs_microphone(state: EarState) -> bool {
 
 pub struct Conversation {
     machine: Machine,
+    /// What it wants done about a restart, before anything else happens.
+    first_effects: Vec<Effect>,
     agent: Agent,
     listener: Listener,
     hearing: Hearing,
@@ -114,18 +117,27 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    /// The journal must be empty, because the numbers of events and orders begin at 1.
+    /// Goes on with the conversation that the journal knows, if there is one.
     pub fn new(
-        journal: Journal,
+        mut journal: Journal,
         launcher: Launcher,
         listener: ListenerLauncher,
         repairer: Option<Repairer>,
         helpers: Helpers,
         speaker: Speaker,
         earlier: Vec<EarlierOrder>,
-    ) -> (Conversation, Handle) {
+    ) -> io::Result<(Conversation, Handle)> {
         let (sender, inputs) = mpsc::unbounded_channel();
         let clock = Clock::start();
+        let (history, orders) = recall(&journal, clock.now_ms())?;
+        let last_seq = history.last().map_or(0, |last| last.seq);
+        let (machine, first_effects) = Machine::restore(&history, &orders, Limits::default());
+        let mut recordings = HashMap::new();
+        for order in machine.snapshot().kept {
+            if let Some(samples) = journal.samples(order.utt)? {
+                recordings.insert(order.utt, samples);
+            }
+        }
         let agent = Agent::new(launcher, sender.downgrade(), clock);
         let listener = Listener::new(listener, sender.downgrade(), clock);
         let repairs = Repairs::new(repairer, sender.downgrade(), clock);
@@ -133,17 +145,18 @@ impl Conversation {
         let end = Arc::default();
         let handle = Handle::new(sender, clock, Arc::clone(&end));
         let conversation = Conversation {
-            machine: Machine::new(Limits::default()),
+            machine,
+            first_effects,
             agent,
             listener,
-            hearing: Hearing::default(),
+            hearing: Hearing::restore(&history, recordings),
             repairs,
             work,
             is_listener_ready: false,
             is_listener_problem_told: false,
             speaker,
             journal,
-            stream: Stream::new(),
+            stream: Stream::new(last_seq),
             timers: Timers::default(),
             clock,
             inputs,
@@ -152,7 +165,7 @@ impl Conversation {
             is_disk_problem_told: false,
             earlier,
         };
-        (conversation, handle)
+        Ok((conversation, handle))
     }
 
     fn now(&self) -> Moment {
@@ -276,10 +289,10 @@ impl Conversation {
         self.answers.extend(answers);
     }
 
-    /// Does one thing that the machine asked for. `asked_by` is the event for which it did. A part
+    /// Does one thing that the machine asked for. `cause` is the event for which it did. A part
     /// of GRUVE that does not exist yet answers at once, because the machine would wait for it.
-    fn carry_out(&mut self, effect: Effect, asked_by: &Envelope) {
-        let cause = asked_by.seq;
+    /// The machine counts its timers from the moment of that event.
+    fn carry_out(&mut self, effect: Effect, cause: u64, from: Moment) {
         match effect {
             Effect::Emit(event) => {
                 self.publish(event.clone(), Some(cause));
@@ -291,11 +304,6 @@ impl Conversation {
                 clock,
                 after,
             } => {
-                // The machine counts from there too.
-                let from = Moment {
-                    mono_ms: asked_by.mono_ms,
-                    sample: asked_by.audio,
-                };
                 self.timers
                     .set(timer, generation, clock, after, from, cause);
             }
@@ -420,6 +428,10 @@ impl Conversation {
     fn take_one(&mut self, event: Event, cause: Option<u64>) -> u64 {
         let envelope = self.publish(event, cause);
         let effects = self.machine.step(&envelope);
+        let from = Moment {
+            mono_ms: envelope.mono_ms,
+            sample: envelope.audio,
+        };
         // Only "stop" lets go of the desk, and it also silences what plays or waits.
         let is_stop = effects.contains(&Effect::ReleaseDesk);
         for effect in effects {
@@ -428,10 +440,26 @@ impl Conversation {
                     cue: Cue::Say(State::Cancelled),
                     ..
                 } if is_stop => self.stop_sounds(envelope.seq),
-                effect => self.carry_out(effect, &envelope),
+                effect => self.carry_out(effect, envelope.seq, from),
             }
         }
         envelope.seq
+    }
+
+    /// No event asked for this, so what everybody learns of it has no cause.
+    fn follow_restart(&mut self) {
+        let from = self.now();
+        for effect in std::mem::take(&mut self.first_effects) {
+            let cause = self.stream.last_seq();
+            match effect {
+                Effect::Emit(event) => {
+                    self.publish(event.clone(), None);
+                    self.follow_utterances(&event, cause);
+                }
+                effect => self.carry_out(effect, cause, from),
+            }
+        }
+        self.take_answers();
     }
 
     /// Takes an event, and whatever follows from it at once. Returns its number.
@@ -517,11 +545,12 @@ impl Conversation {
 
     fn lose_listener(&mut self, why: String, now_ms: u64) {
         let problem = Problem::NoMicrophone;
+        let mut lost = None;
         if self.is_listener_ready {
             self.is_listener_ready = false;
             let heard = self.hearing.release_all(now_ms);
             self.take_heard(heard);
-            self.take(Event::MicDown { why: problem }, None);
+            lost = Some(self.take(Event::MicDown { why: problem }, None));
         }
         let failed = self.hearing.lose_program();
         self.take_caused(failed);
@@ -533,7 +562,7 @@ impl Conversation {
                 hint: None,
                 problem: Some(problem),
             };
-            self.take(notice, None);
+            self.take(notice, lost);
         }
     }
 
@@ -619,6 +648,7 @@ impl Conversation {
     /// What people and the assistant's program say is taken in the order in which it came, and so
     /// are timers, however long the loop was busy.
     pub async fn run(mut self) {
+        self.follow_restart();
         self.listener.start();
         loop {
             tokio::select! {
@@ -683,6 +713,7 @@ mod tests {
                 speaker,
                 Vec::new(),
             )
+            .unwrap()
         };
         let asked_by = conversation.publish(Event::AgentAlive, None);
 
@@ -701,8 +732,9 @@ mod tests {
             fallback: false,
             from: 0,
         };
-        conversation.carry_out(work, &asked_by);
-        conversation.carry_out(speak, &asked_by);
+        let from = conversation.now();
+        conversation.carry_out(work, asked_by.seq, from);
+        conversation.carry_out(speak, asked_by.seq, from);
 
         let no_work = Event::WorkerDone {
             worker,

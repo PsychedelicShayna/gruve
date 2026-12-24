@@ -16,9 +16,11 @@ use gruve_sound::Pack;
 use gruve_spoken_order::{Service, Shaper};
 use gruve_steps::OpenDesk;
 use gruve_workers::Setup;
+use jiff::Timestamp;
 use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 
+use crate::complain::complain;
 use crate::earlier::read_earlier_orders;
 use crate::folders::Folders;
 use crate::programs::find_program;
@@ -143,9 +145,14 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     let _lock = take_lock(folders)?;
     folders.clear_pictures()?;
 
+    let start = folders.open_conversation()?;
     let earlier = read_earlier_orders(folders).context("reading earlier orders")?;
-    let start = folders.begin_start()?;
-    let journal = Journal::open(&start.disk, &start.undecided).context("opening the journal")?;
+    let mut journal =
+        Journal::open(&start.disk, &start.undecided).context("opening the journal")?;
+    if let Err(why) = journal.tidy(Timestamp::now()) {
+        // The disk can be full. Whatever is there still counts.
+        complain("tidying the journal", why);
+    }
     let session = Session::in_folder(start.disk.join("session"))?;
     let scouts = launch_scouts(Setup {
         program: PROGRAM.into(),
@@ -170,7 +177,8 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     };
     let (conversation, handle) = Conversation::new(
         journal, launcher, microphone, repairer, helpers, speaker, earlier,
-    );
+    )
+    .context("reading the journal")?;
 
     let listener = listen(folders.socket())?;
     tokio::spawn(serve(listener, handle.clone()));

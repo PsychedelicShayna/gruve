@@ -17,9 +17,10 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn new() -> Stream {
+    /// Goes on behind the events that the journal has.
+    pub fn new(last_seq: u64) -> Stream {
         Stream {
-            last_seq: 0,
+            last_seq,
             recent: VecDeque::with_capacity(EVENTS_KEPT),
             live: broadcast::Sender::new(EVENTS_KEPT),
         }

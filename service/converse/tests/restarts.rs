@@ -1,0 +1,142 @@
+//! The service dies in the middle of something and is started again. The journal in the same folder is
+//! all that the new one has.
+
+mod common;
+
+use std::time::Duration;
+
+use common::neopi::{Act, Reply, Shared, launcher};
+use common::room::{Room, Whole};
+use common::{World, begin_listening};
+use gruve_events::{Cue, Envelope, Event, KeptWhy, Rest, Snapshot, UttId};
+use tokio::time::sleep;
+
+const ORDER: &str = "Is the library open on Sundays?";
+
+async fn begin(replies: Vec<Reply>) -> (World, Room, Shared) {
+    let script = Shared::default();
+    script.lock().unwrap().replies = replies.into();
+    let room = Room::default();
+    let mut world = begin_listening(launcher(script.clone()), room.launcher()).await;
+    world
+        .wait_for(|event| matches!(event, Event::Ear { .. }))
+        .await;
+    (world, room, script)
+}
+
+fn answer_yes() -> Reply {
+    Reply::Turn(vec![Act::Report("yes", "Until six.")])
+}
+
+fn is_rest(event: &Event) -> bool {
+    matches!(event, Event::UttRest { .. })
+}
+
+fn find_rest(events: &[Envelope]) -> Option<(UttId, Rest)> {
+    let mut events = events.iter().rev();
+    events.find_map(|envelope| match envelope.event {
+        Event::UttRest { utt, rest } => Some((utt, rest)),
+        _ => None,
+    })
+}
+
+fn list_kept(snapshot: &Snapshot) -> Vec<(UttId, KeptWhy)> {
+    let kept = snapshot.kept.iter();
+    kept.map(|order| (order.utt, order.why)).collect()
+}
+
+impl World {
+    /// Everything that belongs to the service dies with it.
+    async fn restart(self, room: &Room, script: &Shared) -> (World, Snapshot) {
+        room.crash();
+        self.crash(launcher(script.clone()), room.launcher()).await
+    }
+
+    async fn press(&self) {
+        self.tell(Event::KeyTalk { down: true }).await;
+        sleep(Duration::from_secs(1)).await;
+    }
+
+    async fn send_again(&mut self, utt: UttId) -> Option<(UttId, Rest)> {
+        self.tell(Event::KeptChosen { utt, send: true }).await;
+        find_rest(&self.wait_for(is_rest).await)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_survives_a_restart_in_the_middle_of_a_sentence() {
+    let (world, room, script) = begin(vec![answer_yes(), answer_yes()]).await;
+    world.press().await;
+    let speaker = room.clone();
+    tokio::spawn(async move { speaker.say(ORDER).await });
+    sleep(Duration::from_millis(1_500)).await;
+
+    let (mut world, snapshot) = world.restart(&room, &script).await;
+    let utt = UttId(1);
+    assert_eq!(list_kept(&snapshot), [(utt, KeptWhy::Restarted)]);
+    assert!(script.lock().unwrap().prompts.is_empty());
+
+    // Its recording is still there, up to the last half second.
+    room.answer_wholes(vec![Whole::Text("Is the library"); 2]);
+    assert_eq!(world.send_again(utt).await, Some((utt, Rest::Done)));
+    assert!(script.lock().unwrap().prompts[0].contains("Is the library"));
+    let is_loud = |samples: &[i16]| samples.iter().filter(|it| **it > 0).count();
+    assert!(is_loud(&room.list_asked()[0]) >= 8_000);
+
+    // Whatever is new has its own number and place.
+    world.settle().await;
+    room.answer_wholes([Whole::Text(ORDER)]);
+    world.press().await;
+    room.say(ORDER).await;
+    world.press().await;
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some((UttId(2), Rest::Done)));
+    assert!(events.iter().map(|it| it.audio).is_sorted());
+    assert!(script.lock().unwrap().prompts[1].contains(ORDER));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_that_the_assistant_had_is_not_sent_twice_by_itself() {
+    let (mut world, room, script) = begin(vec![Reply::Turn(vec![Act::Stall])]).await;
+    world.type_in(ORDER).await;
+    let is_running = |event: &Event| matches!(event, Event::TurnStarted);
+    let events = world.wait_for(is_running).await;
+    let last_seq = events.last().unwrap().seq;
+
+    let (mut world, snapshot) = world.restart(&room, &script).await;
+    assert_eq!(list_kept(&snapshot), [(UttId(1), KeptWhy::Restarted)]);
+    assert!(snapshot.seq > last_seq);
+    world.settle().await;
+    assert_eq!(script.lock().unwrap().prompts.len(), 1);
+
+    // The person decides, also after one more restart.
+    let (mut world, snapshot) = world.restart(&room, &script).await;
+    assert_eq!(list_kept(&snapshot), [(UttId(1), KeptWhy::Restarted)]);
+    script.lock().unwrap().replies = vec![answer_yes()].into();
+    let done = Some((UttId(1), Rest::Done));
+    assert_eq!(world.send_again(UttId(1)).await, done);
+    assert_eq!(script.lock().unwrap().prompts.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_while_nothing_goes_on_says_nothing() {
+    let (mut world, room, script) = begin(vec![answer_yes(), answer_yes()]).await;
+    world.type_in(ORDER).await;
+    world.wait_for(is_rest).await;
+    world.settle().await;
+
+    let (mut world, snapshot) = world.restart(&room, &script).await;
+    assert_eq!(list_kept(&snapshot), []);
+    let events = world.settle().await;
+    // Only that the microphone is there, as after every start.
+    let is_said = |it: &Envelope| match it.event {
+        Event::CuePlayed { cue } => cue != Cue::Closed,
+        Event::Notice { .. } => true,
+        _ => false,
+    };
+    assert!(!events.iter().any(is_said), "{events:?}");
+
+    world.type_in(ORDER).await;
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some((UttId(2), Rest::Done)));
+}

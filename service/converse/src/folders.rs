@@ -1,6 +1,6 @@
 //! Where a conversation keeps its files.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::DirBuilderExt;
@@ -13,8 +13,8 @@ const SETTINGS: &str = "bnuuy-stt/config.toml";
 /// Below the runtime folder, with one folder per start.
 const UNDECIDED: &str = "converse";
 
-/// Where one start of the service keeps its own things. Two starts must never share a place,
-/// because both have an order 1.
+/// Where a conversation keeps its own things. Two of them must never share a place, because both have
+/// an order 1.
 #[derive(Clone, Debug)]
 pub struct Start {
     pub disk: PathBuf,
@@ -108,15 +108,31 @@ impl Folders {
         }
     }
 
-    pub fn find_earlier_starts(&self) -> io::Result<Vec<Start>> {
-        fs::read_dir(self.starts())?
-            .map(|entry| Ok(self.find_start(&entry?.file_name())))
-            .collect()
+    /// The names, oldest first.
+    fn list_starts(&self) -> io::Result<Vec<OsString>> {
+        let names = fs::read_dir(self.starts())?.map(|entry| Ok(entry?.file_name()));
+        let mut names = names.collect::<io::Result<Vec<_>>>()?;
+        names.sort();
+        Ok(names)
     }
 
-    /// Temporary: the numbers of orders begin at 1 with every start, so each start needs a
-    /// folder of its own. This ends when the machine can restore itself.
-    pub fn begin_start(&self) -> anyhow::Result<Start> {
+    /// The conversation that goes on with every start of the service.
+    pub fn open_conversation(&self) -> anyhow::Result<Start> {
+        let starts = self.list_starts().context("listing the conversations")?;
+        match starts.last() {
+            Some(newest) => Ok(self.find_start(newest)),
+            None => self.begin_start(),
+        }
+    }
+
+    /// Before the machine could restore itself, every start had a folder of its own.
+    pub fn find_earlier_starts(&self) -> io::Result<Vec<Start>> {
+        let starts = self.list_starts()?;
+        let before = starts.split_last().map_or(&[][..], |(_, before)| before);
+        Ok(before.iter().map(|name| self.find_start(name)).collect())
+    }
+
+    pub(crate) fn begin_start(&self) -> anyhow::Result<Start> {
         let now = jiff::Timestamp::now().strftime("%Y-%m-%dT%H-%M-%S");
         let mut name = now.to_string();
         // The clock may have been set back, so a name can be taken.

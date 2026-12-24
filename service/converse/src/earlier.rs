@@ -1,7 +1,8 @@
-//! Orders from earlier starts that were not carried out.
+//! Orders that were not carried out, from the time when every start of the service had a folder of
+//! its own.
 //!
-//! Temporary: until the machine can restore itself, they can only be listed. Their numbers mean
-//! nothing any more, so whoever wants one carried out types it again.
+//! They can only be listed. Their numbers mean nothing any more, so whoever wants one carried out
+//! types it again.
 
 use std::io;
 
@@ -100,6 +101,7 @@ mod tests {
         std::fs::remove_file(&second.disk).unwrap();
         std::fs::create_dir(&second.disk).unwrap();
 
+        folders.begin_start().unwrap();
         for _ in 0..2 {
             let mut texts: Vec<_> = read_earlier_orders(&folders)
                 .unwrap()

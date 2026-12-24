@@ -78,6 +78,37 @@ pub struct Hearing {
 }
 
 impl Hearing {
+    /// Goes on where the conversation was before a restart, so that nothing new has the place or the
+    /// number of something old. `recordings` are the orders that can still be recognised again.
+    pub fn restore(history: &[Envelope], mut recordings: HashMap<UttId, Vec<i16>>) -> Hearing {
+        let mut hearing = Hearing::default();
+        for envelope in history {
+            hearing.newest_sample = hearing.newest_sample.max(envelope.audio);
+            match envelope.event {
+                Event::UttBegan { utt, from, .. } => {
+                    if let Some(samples) = recordings.remove(&utt) {
+                        hearing
+                            .recordings
+                            .restore(utt, from, envelope.audio, samples);
+                    }
+                }
+                Event::SpeechStart { seg, sample } => {
+                    hearing.last_number = hearing.last_number.max(seg.0);
+                    hearing.recordings.note_start(seg, sample);
+                }
+                Event::SpeechEnd { seg, to, .. } => hearing.recordings.note_end(seg, to),
+                Event::TextSegment { seg, rev, .. } => {
+                    let known = hearing.revisions.entry(seg).or_default();
+                    *known = rev.max(*known);
+                }
+                _ => {}
+            }
+        }
+        hearing.first_sample = hearing.newest_sample;
+        hearing.recordings.go_on_at(hearing.newest_sample);
+        hearing
+    }
+
     pub fn newest_sample(&self) -> u64 {
         self.newest_sample
     }

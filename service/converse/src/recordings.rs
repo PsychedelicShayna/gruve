@@ -53,6 +53,22 @@ impl Recordings {
         self.all.iter().find(|recording| recording.utt == utt)
     }
 
+    /// Nothing of what was heard before this position is known, except whole utterances.
+    pub fn go_on_at(&mut self, sample: u64) {
+        self.end = sample;
+    }
+
+    /// Takes back an utterance from before a restart. `end` is how far the microphone was when it
+    /// began, because no more than what was recent then is in it.
+    pub fn restore(&mut self, utt: UttId, from: u64, end: u64, samples: Vec<i16>) {
+        let oldest = end.saturating_sub(RECENT as u64);
+        self.all.push(Recording {
+            utt,
+            first: from.clamp(oldest, end),
+            samples,
+        });
+    }
+
     /// Returns what is new for the utterance that is being recorded. If samples are missing before
     /// these, silence takes their place, so that positions stay right.
     pub fn add(&mut self, from: u64, samples: &[i16]) -> Option<(UttId, Vec<i16>)> {
@@ -289,5 +305,27 @@ mod tests {
         assert_eq!(recordings.find_piece(SegId(1)), None);
         assert!(recordings.own_sounds.is_empty());
         assert_eq!(hear(&mut recordings, 101 * SECOND, 102 * SECOND), None);
+    }
+
+    #[test]
+    fn an_utterance_from_before_a_restart_has_its_old_place() {
+        let recent = RECENT as u64;
+        for from in [100, recent + 500] {
+            let mut recordings = Recordings::default();
+            recordings.add(0, &vec![1; RECENT + 1_000]);
+            let samples = recordings.begin(UttId(1), from);
+            let everything = 0..2 * recent;
+            let known = recordings.find_speech(UttId(1));
+
+            let mut restored = Recordings::default();
+            restored.restore(UttId(1), from, recent + 1_000, samples);
+            assert_eq!(restored.copy(UttId(1), &everything).map(|it| it.len()), {
+                recordings.copy(UttId(1), &everything).map(|it| it.len())
+            });
+            assert_eq!(
+                restored.find_speech(UttId(1)).unwrap().start,
+                known.unwrap().start
+            );
+        }
     }
 }
