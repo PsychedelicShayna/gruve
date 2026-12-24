@@ -1,7 +1,7 @@
 //! The first of the local checks: a small model that listens all the time and notices when
 //! something sounds like a wake phrase. It is tuned to notice too much rather than too little.
 
-use std::{error, fmt, path::Path};
+use std::{collections::HashSet, error, fmt, fs, path::Path};
 
 use gruve_events::Phrase;
 use sherpa_onnx::{
@@ -108,6 +108,17 @@ fn build_keyword_list<Label>(sounds: &[Sound<Label>]) -> String {
         .join("\n")
 }
 
+/// Whether the model has every unit of these sounds. sherpa-onnx ends the whole program if not.
+fn knows_all_units<Label>(tokens: &str, sounds: &[Sound<Label>]) -> bool {
+    // Each line has a unit and its number.
+    let known: HashSet<&str> = tokens
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    let mut units = sounds.iter().flat_map(|sound| sound.units.split(' '));
+    units.all(|unit| known.contains(unit))
+}
+
 /// Listens to one continuous stream of samples.
 pub struct Spotter<Label = Phrase> {
     /// The phrase of each sound in the list.
@@ -142,7 +153,12 @@ impl<Label: Copy> Spotter<Label> {
             decoder: Some(find_file(&model.decoder)?),
             joiner: Some(find_file(&model.joiner)?),
         };
-        config.model_config.tokens = Some(find_file("tokens.txt")?);
+        let tokens = find_file("tokens.txt")?;
+        let units = fs::read_to_string(&tokens).map_err(|_| CannotLoad)?;
+        if !knows_all_units(&units, &model.sounds) {
+            return Err(CannotLoad);
+        }
+        config.model_config.tokens = Some(tokens);
         config.model_config.num_threads = 1;
 
         let spotter = KeywordSpotter::create(&config).ok_or(CannotLoad)?;
@@ -201,11 +217,46 @@ impl<Label: Copy> Spotter<Label> {
 
 #[cfg(test)]
 mod tests {
+    use std::{env, os::unix::fs::symlink, path::PathBuf, process};
+
     use super::*;
 
     #[test]
     fn a_missing_model_is_an_error() {
         let answer = Spotter::load(Path::new("/nowhere"), &Model::default());
         assert!(answer.is_err());
+    }
+
+    /// Without the check, sherpa-onnx ends this test program here. It only gets that far with the
+    /// real model.
+    #[test]
+    #[ignore = "GRUVE_WAKE_MODEL has to name the folder of the model"]
+    fn the_real_model_needs_its_own_tokens() {
+        let real = PathBuf::from(env::var("GRUVE_WAKE_MODEL").unwrap());
+        let model = Model::default();
+        let mut spotter = Spotter::load(&real, &model).unwrap();
+        assert_eq!(spotter.hear(0, &[0; 16_000]), []);
+
+        let folder = env::temp_dir().join(format!("gruve-wake-tokens-{}", process::id()));
+        fs::create_dir(&folder).unwrap();
+        for name in [&model.encoder, &model.decoder, &model.joiner] {
+            symlink(real.join(name), folder.join(name)).unwrap();
+        }
+        for tokens in ["", "<blk> 0\nS 3\nT 4\n", "K 1\nAH0 2\nM"] {
+            fs::write(folder.join("tokens.txt"), tokens).unwrap();
+            assert!(Spotter::load(&folder, &model).is_err(), "{tokens}");
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_model_has_to_know_every_unit() {
+        let units = PRONUNCIATIONS
+            .iter()
+            .flat_map(|(_, units)| units.split(' '));
+        let lines: Vec<String> = units.map(|unit| format!("{unit} 1")).collect();
+        let sounds = Model::default().sounds;
+        assert!(knows_all_units(&lines.join("\n"), &sounds));
+        assert!(!knows_all_units(&lines[..5].join("\n"), &sounds));
     }
 }

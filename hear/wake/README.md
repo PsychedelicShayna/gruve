@@ -40,3 +40,5 @@ curl -LO https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/$archive
 echo "26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed  $archive" | sha256sum -c
 SHERPA_ONNX_ARCHIVE_DIR=$PWD cargo test --locked
 ```
+
+One test needs the model: `GRUVE_WAKE_MODEL=$PWD/model cargo test --locked -- --ignored`.
