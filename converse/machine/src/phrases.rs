@@ -221,8 +221,9 @@ fn is_only(words: &[Word], beginnings: &[usize], endings: &[usize], wanted: Comm
     for at in 0..words.len() {
         let rest = &words[at..];
         if is_said[at] {
-            // "Stop, will you? Stop!"
-            let ends = END_PHRASES.iter().filter(|it| starts_with(rest, it));
+            // "Stop, Computer, will you? Stop!"
+            let ends = END_PHRASES.iter().chain(WAKE_PHRASES);
+            let ends = ends.filter(|it| starts_with(rest, it));
             ends.for_each(|it| is_said[at + it.len()] = true);
             let again = find_beginnings(rest).into_iter();
             again.for_each(|it| can_begin[at + it] = true);
@@ -426,6 +427,7 @@ mod tests {
             ("Stop, will you? Stop!", Command::Stop, false),
             ("Stop, thank you, thanks. Stop!", Command::Stop, false),
             ("Yes, thank you. Stop!", Command::Stop, false),
+            ("Stop, Computer. Will you stop?", Command::Stop, true),
             ("No, no, no.", Command::Refuse, false),
             ("Yes, do it, do it. Thanks.", Command::Approve, false),
             ("Computer,stop", Command::Stop, true),
