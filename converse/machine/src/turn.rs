@@ -86,6 +86,9 @@ pub(crate) struct Turn {
     /// Attempts that failed in the running turn. They ask for nothing more, but what the turn
     /// still says can be about them.
     pub(crate) failed: Origin,
+    /// Attempts that somebody stopped in the running turn. What the turn still does is most likely
+    /// for them, so it must not pass for the work of an older order.
+    stopped: Origin,
     /// Prompts that nobody waits for any more, because a later one replaced them or nothing is
     /// left to say. The assistant may still have them.
     pub(crate) unawaited: Vec<Prompted>,
@@ -187,7 +190,7 @@ impl Turn {
     /// nothing else can have begun the turn.
     pub(crate) fn find_known_origin(&self) -> Origin {
         let is_beginning_known = self.prompts.iter().any(|prompted| prompted.is_taken_in);
-        let mut origin = Origin::default();
+        let mut origin = self.stopped.clone();
         let sent = self.prompts.iter().chain(&self.unawaited);
         for prompted in sent.filter(|it| !it.was_done_before) {
             if prompted.accepted || !is_beginning_known {
@@ -212,6 +215,7 @@ impl Turn {
     /// The turn is over, and with it what only this turn still had in mind.
     fn forget_what_was_read(&mut self) {
         self.failed = Origin::default();
+        self.stopped = Origin::default();
         self.unawaited.retain(|it| !it.is_done);
     }
 
@@ -862,7 +866,10 @@ impl Machine {
             }
             self.fail_in_turn(failed, problem);
         } else if aborted {
-            self.take_prompt(prompt);
+            let stopped = self.take_prompt(prompt).filter(|it| it.order.is_some());
+            if let Some(stopped) = stopped.filter(|_| self.turn.agent == AgentState::Running) {
+                self.turn.stopped.join_weakly(&stopped.find_origin());
+            }
             if let Some(utt) = order {
                 self.row("U27");
                 self.finish(utt);
