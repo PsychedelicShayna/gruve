@@ -203,7 +203,10 @@ struct Stars {
 /// "snake_case".
 fn list_stars(signs: &[Sign], mark: char) -> Vec<Stars> {
     let is_star = mark == '*';
+    let is_in_address = find_addresses(signs);
     let mut all = Vec::new();
+    // Such a mark has begun something in the path of the address.
+    let mut is_path_open = false;
     let mut at = 0;
     while at < signs.len() {
         let count = signs[at..].iter().take_while(|it| it.is(mark)).count();
@@ -215,16 +218,34 @@ fn list_stars(signs: &[Sign], mark: char) -> Vec<Stars> {
         let before = at.checked_sub(1).map_or(' ', |it| signs[it].sign);
         let after = signs.get(at + count).map_or(' ', |it| it.sign);
         let ends_something = before.is_alphanumeric() || matches!(before, ')' | ']' | '%');
+        let is_letter_before = before.is_alphanumeric() && !is_edge(signs, at);
+        let is_letter_after = after.is_alphanumeric() && !is_edge(signs, at + count);
+        // A path has its own ones, as in "/_a_/b". Only the one that ends a phrase counts. In doubt it
+        // is of the path if the address ends there anyway, because then no word is lost with it.
+        is_path_open &= is_in_address[at];
+        let is_of_path = is_in_address[at]
+            && (goes_on(&signs[at + count..]) || is_path_open && ends_address(after));
+        is_path_open |= is_in_address[at] && !is_letter_before && !after.is_whitespace();
+        let may_end = !is_letter_after && !is_of_path;
+        let may_begin = !is_letter_before && !is_in_address[at];
         all.push(Stars {
             places: at..at + count,
-            is_behind_word: !before.is_whitespace() && (is_star || !after.is_alphanumeric()),
-            is_before_word: !after.is_whitespace() && (is_star || !before.is_alphanumeric()),
+            is_behind_word: !before.is_whitespace() && (is_star || may_end),
+            is_before_word: !after.is_whitespace() && (is_star || may_begin),
             is_between: is_star && ends_something && begins_value(&signs[at + count..]),
             is_between_numbers: before.is_ascii_digit() && after.is_ascii_digit(),
         });
         at += count;
     }
     all
+}
+
+/// Whether code or a link began or ended before this sign, though nothing shows that any more. No word
+/// goes on there.
+fn is_edge(signs: &[Sign], at: usize) -> bool {
+    let before = at.checked_sub(1).and_then(|it| signs.get(it));
+    let sides = before.zip(signs.get(at));
+    sides.is_some_and(|(before, after)| before.is_last || before.code != after.code)
 }
 
 /// Also with a sign before it, as in "-3", "$5" or "-.5".
@@ -348,12 +369,11 @@ fn leave_out_crossed_out(signs: &[Sign]) -> Vec<Sign> {
 /// Of a bare address, only the name of the place is read: "example.org" for
 /// `https://www.example.org/a?b=1`. In code as well, because nobody can follow the rest.
 fn shorten_addresses(signs: &[Sign]) -> Vec<Sign> {
-    let marks = ['_', '~'].map(|mark| {
-        let partners = pair_emphasis(signs, mark);
-        let is_open = list_open(signs, &partners, mark);
-        (mark, partners, is_open)
-    });
-    let quotes = pair_quotes(signs);
+    let pairs = [
+        pair_emphasis(signs, '_'),
+        pair_emphasis(signs, '~'),
+        pair_quotes(signs),
+    ];
     let mut kept: Vec<Sign> = Vec::new();
     let mut at = 0;
     while at < signs.len() {
@@ -362,17 +382,10 @@ fn shorten_addresses(signs: &[Sign]) -> Vec<Sign> {
             true => None,
             false => begin_address(&signs[at..]),
         };
-        // What began before the address and ends in it, ends it. If the address has such marks too,
-        // as in "_https://example.org/_a_", nobody can tell which one that is. Then it is the first.
+        // What began before the address and ends in it, ends it.
         let is_end = |place: usize| {
-            let place = at + place;
-            let is_before = |it: Option<usize>| it.is_some_and(|it| it < at);
-            let ends = |(mark, partners, is_open): &(char, Vec<Option<usize>>, Vec<bool>)| {
-                let may_end =
-                    is_open[at] && signs[place].is(*mark) && !goes_on(&signs[place + 1..]);
-                may_end || is_before(partners[place])
-            };
-            marks.iter().any(ends) || is_before(quotes[place])
+            let mut begins = pairs.iter().filter_map(|it| it[at + place]);
+            begins.any(|it| it < at)
         };
         let address = address.map(|begin| (begin, cut_address(&signs[at..], is_end)));
         let Some((begin, address)) = address.filter(|(_, it)| !it.is_empty()) else {
@@ -404,6 +417,10 @@ fn shorten_addresses(signs: &[Sign]) -> Vec<Sign> {
     kept
 }
 
+fn ends_address(sign: char) -> bool {
+    sign.is_whitespace() || ")]}*\"".contains(sign)
+}
+
 /// Whether an address goes on with these signs, as in "a_b", "_a_/b" or "_a_.html".
 fn goes_on(signs: &[Sign]) -> bool {
     let mut signs = signs.iter().map(|it| it.sign);
@@ -411,26 +428,20 @@ fn goes_on(signs: &[Sign]) -> bool {
     let second = signs.next().unwrap_or(' ');
     match first {
         '/' => !second.is_whitespace(),
-        '.' | '?' | '=' | '&' | '#' | '%' => second.is_alphanumeric(),
+        '.' | '?' | '=' | '&' | '#' | '%' | '(' => second.is_alphanumeric(),
         _ => first.is_alphanumeric(),
     }
 }
 
-/// For every place, whether such a mark stands before it that nothing has closed until then.
-fn list_open(signs: &[Sign], partners: &[Option<usize>], mark: char) -> Vec<bool> {
-    let mut is_unclosed = false;
-    let mut end = 0;
+/// Which signs can belong to an address: all from its beginning up to the next space.
+fn find_addresses(signs: &[Sign]) -> Vec<bool> {
+    let mut is_in_address = false;
     let mut all = Vec::new();
-    for (at, sign) in signs.iter().enumerate() {
-        all.push(is_unclosed || end > at);
-        let is_before_word = signs.get(at + 1).is_some_and(|it| !it.sign.is_whitespace());
-        let before = at.checked_sub(1).map(|it| signs[it].sign);
-        if sign.is(mark) && is_before_word && !before.is_some_and(char::is_alphanumeric) {
-            match partners[at] {
-                Some(partner) => end = end.max(partner),
-                None => is_unclosed = true,
-            }
-        }
+    for (at, it) in signs.iter().enumerate() {
+        let is_in_word = at > 0 && signs[at - 1].sign.is_alphanumeric();
+        is_in_address |= !is_in_word && begin_address(&signs[at..]).is_some();
+        is_in_address &= !it.sign.is_whitespace();
+        all.push(is_in_address);
     }
     all
 }
@@ -475,18 +486,22 @@ fn cut_address(signs: &[Sign], is_end: impl Fn(usize) -> bool) -> &[Sign] {
 
 /// For every single quotation mark that ends something, the place of the one that began it.
 fn pair_quotes(signs: &[Sign]) -> Vec<Option<usize>> {
+    let is_in_address = find_addresses(signs);
     let mut begins = vec![None; signs.len()];
     let mut open = None;
     for (at, _) in signs.iter().enumerate().filter(|(_, it)| it.sign == '\'') {
-        let is_letter = |at: Option<usize>| {
-            let sign = at.and_then(|it| signs.get(it));
-            sign.is_some_and(|it| it.sign.is_alphanumeric())
-        };
+        let is_letter = |at: usize| signs.get(at).is_some_and(|it| it.sign.is_alphanumeric());
+        let is_space = |at: usize| signs.get(at).is_none_or(|it| it.sign.is_whitespace());
         // One between two letters is an apostrophe, as in "don't".
-        match (is_letter(at.checked_sub(1)), is_letter(Some(at + 1))) {
-            (false, true) if open.is_none() => open = Some(at),
-            (_, false) => begins[at] = open.take(),
-            _ => {}
+        let is_behind_letter = at > 0 && is_letter(at - 1) && !is_edge(signs, at);
+        let is_before_letter = is_letter(at + 1) && !is_edge(signs, at + 1);
+        if open.is_some() {
+            let is_of_address = is_in_address[at] && goes_on(&signs[at + 1..]);
+            if !is_before_letter && !is_space(at - 1) && !is_of_address {
+                begins[at] = open.take();
+            }
+        } else if !is_behind_letter && !is_space(at + 1) && !is_in_address[at] {
+            open = Some(at);
         }
     }
     begins
@@ -808,6 +823,14 @@ mod tests {
                 "Review example.org--don't, or see example.org--no",
             ),
             (
+                "See https://example.org/_a.html, then https://example.org/__init__.py and a_b_c",
+                "See example.org, then example.org and a_b_c",
+            ),
+            (
+                "Read _https://example.org/_a_ and https://example.org/_b.html_--never, a 'https://example.org/?q='a'&b=2' c",
+                "Read example.org and example.org--never, a 'example.org' c",
+            ),
+            (
                 "Open 'the https://example.org/a'--don't, or https://example.org/?q='a'&b=1",
                 "Open 'the example.org'--don't, or example.org",
             ),
@@ -852,8 +875,15 @@ mod tests {
             .iter()
             .flat_map(|it| around.iter().map(move |by| (it, by)))
         {
-            for before in ["Open", "Use _x and", "See _this_, 'that' and"] {
-                let text = format!("{before} {begin}https://example.org/{path}{end}--never click");
+            let earlier = [
+                "Open ",
+                "Use _x and ",
+                "See _this_, 'that' and ",
+                "See [this](a_b)",
+                "See `this`",
+            ];
+            for before in earlier {
+                let text = format!("{before}{begin}https://example.org/{path}{end}--never click");
                 let read = split_into_sentences(&text).concat();
                 let is_there = read.contains("example.org") && read.ends_with("never click");
                 assert!(is_there, "{text:?} is read as {read:?}");
