@@ -19,10 +19,6 @@ use crate::utterance::Utterance;
 /// The person believes that an order went out, so its sound has to be noticed.
 const LOUDER_DB: i8 = 6;
 
-fn is_waiting_command(text: &str) -> bool {
-    matches!(understand(text), Meaning::Command { command, .. } if needs_every_answer(command))
-}
-
 impl Machine {
     pub(crate) fn end_speech(&mut self, utt: UttId, ending: Ending) {
         self.emit(Event::UttEnded { utt, ending });
@@ -47,6 +43,7 @@ impl Machine {
 
     /// Goes on as soon as every word is known.
     pub(crate) fn consider_settled(&mut self, utt: UttId) {
+        self.note_meaning(utt);
         let is_settling = self
             .utterances
             .find_open(utt)
@@ -91,6 +88,10 @@ impl Machine {
     }
 
     pub(crate) fn wait_for_whole(&mut self, utt: UttId) {
+        let spoken = self.find_spoken(utt);
+        if spoken.is_some_and(|it| it.is_waiting_command()) && self.wait_for_answers(utt) {
+            return;
+        }
         if !self.timers.is_running(Timer::Whole(utt)) {
             self.row("U15");
             self.start_timer(Timer::Whole(utt), self.limits.whole);
@@ -115,7 +116,6 @@ impl Machine {
         let Some(until_ms) = spoken.find_last_moment(now_ms, time) else {
             return false;
         };
-        spoken.begin_to_wait(now_ms);
         // The answer that it waited for longest can have come, and the others have less time.
         let is_same = spoken.waits_until_ms.replace(until_ms) == Some(until_ms);
         let is_running = self.timers.is_running(Timer::Whole(utt));
@@ -223,7 +223,7 @@ impl Machine {
             return;
         };
         spoken.is_last_try = is_last_try;
-        spoken.waits_since_ms = None;
+        spoken.begin_wait_anew();
         spoken.await_whole(asked);
 
         let missing = spoken.await_missing_text(asked);
@@ -243,21 +243,23 @@ impl Machine {
         self.start_timer(Timer::Settle(utt), limit);
     }
 
-    /// Whatever has no text by now gets none. What has come can still be enough.
+    /// Whatever has no text by now gets none. What has come can still be enough. Only a command gets
+    /// its time to hear a "no" or a "don't" after all.
     pub(crate) fn settling_took_too_long(&mut self, utt: UttId) {
-        let is_waiting = self.timers.is_running(Timer::Whole(utt));
-        if let Some(spoken) = self.find_spoken(utt) {
-            if is_waiting
-                && spoken
-                    .choose_text()
-                    .is_some_and(|text| is_waiting_command(&text))
-            {
-                // It gets the time to hear a "no" or a "don't" after all.
-                return;
-            }
-            spoken.give_up_awaited_text();
+        let Some(spoken) = self.find_spoken(utt) else {
+            return;
+        };
+        spoken.give_up_awaited_text();
+        if !spoken.is_waiting_command() {
             spoken.give_up_other_answers();
-            self.consider_settled(utt);
+        }
+        self.consider_settled(utt);
+
+        let open = self.utterances.find_open(utt);
+        let is_settling = open.is_some_and(|open| open.stage == Stage::Settling);
+        if is_settling && !self.timers.is_running(Timer::Settle(utt)) {
+            // The words can still turn out to mean no command. Then this ends the waiting.
+            self.start_timer(Timer::Settle(utt), self.limits.whole);
         }
     }
 
@@ -413,6 +415,7 @@ impl Machine {
             spoken.is_last_try = false;
             spoken.shaping = None;
             spoken.opens_fresh = None;
+            spoken.begin_wait_anew();
         }
     }
 

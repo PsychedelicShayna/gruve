@@ -9,7 +9,7 @@
 // Every test file is a program of its own and uses only some of this.
 #![allow(dead_code)]
 
-use gruve_events::{Effect, Envelope, Event, Snapshot, Timer, VERSION};
+use gruve_events::{Effect, Envelope, Event, Snapshot, Timer, UttId, VERSION};
 use gruve_machine::{Limits, Machine};
 use serde_json::Value;
 
@@ -113,6 +113,12 @@ impl Player {
 
     pub fn is_timer_running(&self) -> bool {
         !self.timers.is_empty()
+    }
+
+    /// Whether the settling of this recording ends by itself, even if no answer ever comes.
+    pub fn is_settling_limited(&self, utt: UttId) -> bool {
+        let limits = [Timer::Settle(utt), Timer::Whole(utt)];
+        self.timers.iter().any(|it| limits.contains(&it.timer))
     }
 
     pub fn play_event(&mut self, at_ms: u64, cause: Option<u64>, event: Event) -> Vec<Effect> {
