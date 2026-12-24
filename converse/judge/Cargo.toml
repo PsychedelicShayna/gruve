@@ -7,16 +7,14 @@ description = "Asks a decision model whether speech is complete, meant for the a
 publish = false
 
 [dependencies]
-base64 = "0.22"
 gruve-events = { path = "../../core/events" }
-reqwest = { version = "0.12.23", default-features = false, features = ["http2", "json", "rustls-tls-webpki-roots"] }
-rustix = { version = "1.1", features = ["fs", "process"] }
+gruve-openrouter = { path = "../../core/openrouter" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
-tempfile = "3"
+gruve-openrouter = { path = "../../core/openrouter", features = ["stand-in"] }
 
 # Self-contained until the root workspace resolves without private dependencies.
 [workspace]
