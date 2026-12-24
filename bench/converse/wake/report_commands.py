@@ -1,6 +1,6 @@
 """Counts how often "stop" and "over" are heard in the commands of `commands.py`, by the spotter
 and by the recogniser, with and without the condition that the word stands alone between two
-silences.
+silences. "written" counts that one word, "all written" the whole command, such as "computer, stop".
 
 usage: report_commands.py CALLS HITS TRANSCRIPTS
 
@@ -24,9 +24,15 @@ def say_words(text):
     return re.findall(r"[a-z0-9']+", text.lower())
 
 
+def contains(words, command):
+    """Whether the words of the command follow each other in the text."""
+    places = range(len(words) - len(command) + 1)
+    return any(words[place : place + len(command)] == command for place in places)
+
+
 def report_condition(condition, calls, hits, texts):
     counts = collections.defaultdict(collections.Counter)
-    for begin, end, _, _, group, *_ in calls:
+    for begin, end, _, _, group, _, _, _, text in calls:
         begin, end = int(begin), int(end)
         word = "over" if "over" in group else "stop"
         count = counts[group]
@@ -39,16 +45,18 @@ def report_condition(condition, calls, hits, texts):
         count["spotted"] += bool(times)
         count["spotted, short"] += bool(times) and is_short
         count["written"] += any(word in row for row in words)
+        command = say_words(text)
+        count["all written"] += any(contains(row, command) for row in words)
         count["written alone"] += any(row == [word] for row in words)
         count["written last"] += any(row and row[-1] == word for row in words)
 
-    columns = ["spotted", "spotted, short", "written", "written alone", "written last"]
+    columns = ["spotted", "spotted, short", "written", "all written", "written alone", "written last"]
     for group, count in counts.items():
         shares = [f"{100 * count[column] / count['calls']:.0f}%" for column in columns]
         print(condition, group, count["calls"], *shares, sep="\t")
 
 
-print("condition\tgroup\tcalls\tspotted\tspotted, short\twritten\twritten alone\twritten last")
+print("condition\tgroup\tcalls\tspotted\tspotted, short\twritten\tall written\twritten alone\twritten last")
 calls_folder, hits_folder, texts_folder = map(pathlib.Path, sys.argv[1:4])
 for path in sorted(hits_folder.glob("*.tsv")):
     hits = [(row[0], int(row[1])) for row in read_rows(path)]
