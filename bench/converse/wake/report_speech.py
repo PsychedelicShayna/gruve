@@ -18,9 +18,11 @@ import sys
 RATE = 16_000
 # 95% of the calls are noticed within half a second of their end.
 LATE = RATE
+# As `words.rs` finds them: not in "computer's", "number 1.5" or "number 1,000".
+WHOLE = r"\b(?!['’]\w|[.,]\d)"
 WORDS = {
-    "Computer": re.compile(r"\bcomputer\b", re.I),
-    "NumberOne": re.compile(r"\bnumber[ -](one|1)\b|\bno\.? ?1\b", re.I),
+    "Computer": re.compile(rf"\bcomputer{WHOLE}", re.I),
+    "NumberOne": re.compile(rf"(?:\bnumber[ -](?:ones?|1)|\bno\.? ?1|# ?1){WHOLE}", re.I),
 }
 
 
