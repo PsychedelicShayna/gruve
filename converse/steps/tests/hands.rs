@@ -24,6 +24,12 @@ struct Played {
     /// The next series ends like this.
     end: Option<DeskStop>,
     connections: usize,
+    /// Looking at the window takes this long.
+    look: Duration,
+    /// The window becomes this during the next series.
+    becomes: Option<Aim>,
+    /// The next series breaks the thread.
+    panics: bool,
     is_unreachable: bool,
 }
 
@@ -32,6 +38,8 @@ struct Desktop(Arc<Mutex<Played>>);
 
 impl Desk for Desktop {
     fn aim(&self) -> Option<Aim> {
+        let look = self.0.lock().unwrap().look;
+        sleep(look);
         self.0.lock().unwrap().in_front.clone()
     }
 
@@ -44,6 +52,13 @@ impl Desk for Desktop {
         let is_slow = {
             let mut played = self.0.lock().unwrap();
             played.done.push((aim.window, steps.to_vec()));
+            if let Some(window) = played.becomes.take() {
+                played.in_front = Some(window);
+            }
+            if played.panics {
+                drop(played);
+                panic!("a test wants this");
+            }
             if let Some(end) = played.end.take() {
                 return Err(end);
             }
@@ -151,14 +166,19 @@ fn another_window_gets_nothing() {
     hands.begin(WorkerId(1), UttId(1), read(PRESSES));
     assert_eq!(next(&ends), declined(1));
 
-    // The same number, but another program has it now.
-    let process = Some(99);
-    desktop.show(Some(Aim {
-        process,
-        ..window(1)
-    }));
-    hands.begin(WorkerId(2), UttId(1), read(PRESSES));
-    assert_eq!(next(&ends), declined(2));
+    // The same number, but another program or another kind of window has it now.
+    let (process, class) = (Some(99), "Navigator".to_owned());
+    for other in [
+        Aim {
+            process,
+            ..window(1)
+        },
+        Aim { class, ..window(1) },
+    ] {
+        desktop.show(Some(other));
+        hands.begin(WorkerId(2), UttId(1), read(PRESSES));
+        assert_eq!(next(&ends), declined(2));
+    }
 
     desktop.show(None);
     hands.begin(WorkerId(3), UttId(1), read(PRESSES));
@@ -181,9 +201,64 @@ fn nobody_knows_the_window_of_an_order_that_was_not_noted() {
 }
 
 #[test]
+fn what_was_seen_too_late_does_not_count() {
+    let (desktop, mut hands, ends) = begin(Some(window(1)));
+    desktop.change(|it| it.look = Duration::from_millis(400));
+    hands.note_window(UttId(1));
+    sleep(Duration::from_millis(100));
+    // This one is in front once the display answers.
+    desktop.show(Some(window(2)));
+    for wait_ms in [0, 600] {
+        sleep(Duration::from_millis(wait_ms));
+        hands.begin(WorkerId(1), UttId(1), read(PRESSES));
+        let (_, outcome, report) = next(&ends);
+        assert_eq!(outcome, Outcome::Failed);
+        assert!(report.contains("does not know which window"), "{report}");
+    }
+    assert_eq!(desktop.count_series(), 0);
+}
+
+#[test]
+fn a_window_is_judged_again_behind_a_wait() {
+    let (desktop, mut hands, ends) = begin(Some(window(1)));
+    note(&mut hands, 1);
+    let runs_terminal = true;
+    let becomes = Some(Aim {
+        runs_terminal,
+        ..window(1)
+    });
+    desktop.change(|it| it.becomes = becomes);
+    let wait = r#"[{"do":"wait","ms":900}]"#;
+    let steps = r#"[{"do":"wait","ms":900},{"do":"key","key":"Left"}]"#;
+    hands.begin(WorkerId(1), UttId(1), read(steps));
+    let (_, outcome, report) = next(&ends);
+    assert_eq!(outcome, Outcome::Failed);
+    assert!(report.contains("needs the person's permission"), "{report}");
+    assert_eq!(desktop.0.lock().unwrap().done, [(1, read(wait))]);
+}
+
+#[test]
+fn a_job_ends_even_if_the_thread_breaks() {
+    let (desktop, mut hands, ends) = begin(Some(window(1)));
+    note(&mut hands, 1);
+    desktop.change(|it| it.panics = true);
+    for worker in 1..=3 {
+        hands.begin(WorkerId(worker), UttId(1), read(PRESSES));
+    }
+    for worker in 1..=3 {
+        let (found, outcome, report) = next(&ends);
+        assert_eq!((found, outcome), (worker, Outcome::Failed));
+        assert!(report.contains("has failed"), "{report}");
+    }
+    hands.begin(WorkerId(4), UttId(1), read(PRESSES));
+    assert_eq!(next(&ends).0, 4);
+}
+
+#[test]
 fn old_orders_are_forgotten() {
     let (_, mut hands, ends) = begin(Some(window(1)));
     (1..=40).for_each(|order| hands.note_window(UttId(order)));
+    sleep(Duration::from_millis(50));
     hands.begin(WorkerId(1), UttId(1), read(PRESSES));
     assert_eq!(next(&ends).1, Outcome::Failed);
     hands.begin(WorkerId(1), UttId(40), read(PRESSES));
@@ -255,13 +330,17 @@ fn a_lost_desktop_is_found_again() {
     let failed = DeskStop::Failed("the display is gone".to_owned());
     desktop.change(|it| it.end = Some(failed));
     hands.begin(WorkerId(1), UttId(1), read(PRESSES));
-    let report = "It could not be done: the display is gone.".to_owned();
-    assert_eq!(next(&ends), (1, Outcome::Failed, report));
+    let (_, outcome, report) = next(&ends);
+    assert_eq!(outcome, Outcome::Failed);
+    assert!(
+        report.starts_with("It failed: the display is gone."),
+        "{report}"
+    );
 
     let before = desktop.0.lock().unwrap().connections;
     desktop.change(|it| it.is_unreachable = true);
     hands.begin(WorkerId(1), UttId(1), read(PRESSES));
-    assert_eq!(next(&ends).2, "It could not be done: no display.");
+    assert_eq!(next(&ends).2, "It failed: no display. Nothing was done.");
     desktop.change(|it| it.is_unreachable = false);
     hands.begin(WorkerId(1), UttId(1), read(PRESSES));
     assert_eq!(next(&ends).1, Outcome::Finished);

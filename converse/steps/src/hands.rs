@@ -19,33 +19,69 @@ pub type OpenDesk = Arc<dyn Fn() -> Result<Box<dyn Desk>, DeskStop> + Send + Syn
 /// Work comes for the newest orders only.
 const MOST_ORDERS: usize = 32;
 
-/// Looking takes a few milliseconds. After this, the desktop does not answer.
-const LONGEST_LOOK: Duration = Duration::from_secs(1);
+/// Looking takes a few milliseconds. If it took longer than this, another window can be in front by
+/// then, so what was seen does not count.
+const LONGEST_LOOK: Duration = Duration::from_millis(200);
 
 /// The window in front at one moment, as soon as somebody has looked.
-type Seen = Arc<OnceLock<Option<Aim>>>;
+#[derive(Clone)]
+struct Seen {
+    asked_at: Instant,
+    /// Empty inside if nobody knows.
+    window: Arc<OnceLock<Option<Aim>>>,
+}
 
 /// How a job ended.
 #[derive(Clone, Debug)]
 pub struct Ended {
     pub worker: WorkerId,
     pub outcome: Outcome,
-    /// One sentence for the assistant.
+    /// One or two sentences for the assistant.
     pub report: String,
     /// Their files belong to whoever gets this. They can show anything that was on the screen.
     pub pictures: Vec<Picture>,
 }
+
+type Tell = dyn Fn(Ended) + Send + Sync;
 
 struct Job {
     worker: WorkerId,
     steps: Vec<Step>,
     seen: Option<Seen>,
     stop: Arc<AtomicBool>,
+    /// Gone once it was used.
+    tell: Option<Arc<Tell>>,
+}
+
+impl Job {
+    fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    fn end(&mut self, outcome: Outcome, report: String, pictures: Vec<Picture>) {
+        if let Some(tell) = self.tell.take() {
+            tell(Ended {
+                worker: self.worker,
+                outcome,
+                report,
+                pictures,
+            });
+        }
+    }
+}
+
+/// Whoever waits for a job learns of its end, also if the thread that does the work is gone.
+impl Drop for Job {
+    fn drop(&mut self) {
+        let report = "The part of GRUVE that presses keys has failed. Some of it may be done.";
+        self.end(Outcome::Failed, report.to_owned(), Vec::new());
+    }
 }
 
 pub struct Hands {
     looks: Sender<Seen>,
     jobs: Sender<Job>,
+    tell: Arc<Tell>,
     /// The window in front when each order began.
     seen: BTreeMap<UttId, Seen>,
     /// One for all jobs that a worker has got since it was last stopped.
@@ -53,16 +89,18 @@ pub struct Hands {
 }
 
 impl Hands {
-    /// `tell` gets the end of every job, also of a stopped one, on the thread that did it.
-    pub fn new(open: OpenDesk, tell: impl Fn(Ended) + Send + 'static) -> Hands {
+    /// `tell` gets the end of every job, also of a stopped one, and must not panic. It comes from
+    /// the thread that does the work. While the display does not answer, no job ends.
+    pub fn new(open: OpenDesk, tell: impl Fn(Ended) + Send + Sync + 'static) -> Hands {
         let (looks, to_look) = channel();
         let (jobs, to_do) = channel();
         let open_to_look = Arc::clone(&open);
         thread::spawn(move || look_at_windows(&open_to_look, &to_look));
-        thread::spawn(move || work(&open, &to_do, tell));
+        thread::spawn(move || work(&open, &to_do));
         Hands {
             looks,
             jobs,
+            tell: Arc::new(tell),
             seen: BTreeMap::new(),
             stops: HashMap::new(),
         }
@@ -70,9 +108,12 @@ impl Hands {
 
     /// An order begins. Whatever it wants done is meant for the window that is in front now.
     pub fn note_window(&mut self, order: UttId) {
-        let seen = Seen::default();
+        let seen = Seen {
+            asked_at: Instant::now(),
+            window: Arc::default(),
+        };
         // If this fails, the thread has ended, and the job will find nothing.
-        let _ = self.looks.send(Arc::clone(&seen));
+        let _ = self.looks.send(seen.clone());
         self.seen.insert(order, seen);
         while self.seen.len() > MOST_ORDERS {
             self.seen.pop_first();
@@ -86,7 +127,9 @@ impl Hands {
             steps,
             seen: self.seen.get(&order).cloned(),
             stop: Arc::clone(self.stops.entry(worker).or_default()),
+            tell: Some(Arc::clone(&self.tell)),
         };
+        // If this fails, the job is dropped and says so.
         let _ = self.jobs.send(job);
     }
 
@@ -130,13 +173,14 @@ fn look_at_windows(open: &OpenDesk, looks: &Receiver<Seen>) {
         if aim.is_none() && is_connected {
             aim = look(&mut desk, open);
         }
-        let _ = seen.set(aim);
+        let is_in_time = seen.asked_at.elapsed() < LONGEST_LOOK;
+        let _ = seen.window.set(aim.filter(|_| is_in_time));
     }
 }
 
-fn work(open: &OpenDesk, jobs: &Receiver<Job>, tell: impl Fn(Ended)) {
+fn work(open: &OpenDesk, jobs: &Receiver<Job>) {
     let mut desk = None;
-    for job in jobs {
+    for mut job in jobs {
         let (outcome, report, pictures) = match carry_out(&mut desk, open, &job) {
             Ok(pictures) => {
                 let (outcome, report) = describe_end(&job.steps, &Ok(()));
@@ -151,12 +195,7 @@ fn work(open: &OpenDesk, jobs: &Receiver<Job>, tell: impl Fn(Ended)) {
             }
             Err(NotDone::Declined(why)) => (Outcome::Failed, why, Vec::new()),
         };
-        tell(Ended {
-            worker: job.worker,
-            outcome,
-            report,
-            pictures,
-        });
+        job.end(outcome, report, pictures);
     }
 }
 
@@ -172,13 +211,43 @@ impl From<DeskStop> for NotDone {
     }
 }
 
+fn decline(why: &str) -> NotDone {
+    NotDone::Declined(format!("{why} Nothing was done."))
+}
+
+const STOPPED: NotDone = NotDone::Ended(DeskStop::Stopped { done: 0 });
+
 /// The window that was in front when the order began.
-fn wait_until_seen(seen: &Seen) -> Option<Aim> {
-    let started = Instant::now();
-    while seen.get().is_none() && started.elapsed() < LONGEST_LOOK {
+fn find_meant(job: &Job) -> Result<Aim, NotDone> {
+    let unknown = "GRUVE does not know which window was in front when the order began.";
+    let seen = job.seen.as_ref().ok_or_else(|| decline(unknown))?;
+    while seen.window.get().is_none() && seen.asked_at.elapsed() < LONGEST_LOOK {
+        if job.is_stopped() {
+            return Err(STOPPED);
+        }
         thread::sleep(Duration::from_millis(5));
     }
-    seen.get().cloned().flatten()
+    let window = seen.window.get().cloned().flatten();
+    window.ok_or_else(|| decline(unknown))
+}
+
+/// Looks at the window again, because it can be another one by now, or have a password prompt.
+fn check(desk: &dyn Desk, meant: &Aim, job: &Job) -> Result<Aim, NotDone> {
+    // The number of a closed window can be used again.
+    let is_meant = |now: &Aim| {
+        now.window == meant.window
+            && now.process == meant.process
+            && now.program == meant.program
+            && now.class == meant.class
+    };
+    let now = desk.aim().filter(is_meant).ok_or_else(|| {
+        decline("The window that was in front when the order began is not in front any more.")
+    })?;
+    match find_objection(&job.steps, &now) {
+        Some(why) => Err(NotDone::Declined(why)),
+        None if job.is_stopped() => Err(STOPPED),
+        None => Ok(now),
+    }
 }
 
 fn carry_out(
@@ -186,35 +255,30 @@ fn carry_out(
     open: &OpenDesk,
     job: &Job,
 ) -> Result<Vec<Picture>, NotDone> {
-    let decline = |why: &str| NotDone::Declined(format!("{why} Nothing was done."));
-    if job.stop.load(Ordering::Relaxed) {
-        return Err(DeskStop::Stopped { done: 0 }.into());
+    if job.is_stopped() {
+        return Err(STOPPED);
     }
-    let Some(meant) = job.seen.as_ref().and_then(wait_until_seen) else {
-        return Err(decline(
-            "GRUVE does not know which window was in front when the order began.",
-        ));
-    };
-
+    let meant = find_meant(job)?;
+    // It comes back only if it still works. A lost connection also finds no window.
     let mut desk_now = match desk.take() {
         Some(desk) => desk,
-        None => open()?,
+        None => open().map_err(|why| decline(&format!("It failed: {why}.")))?,
     };
-    // A closed window's number is used again, perhaps for another program. And a password prompt can
-    // have appeared since the order began, so what counts is how the window is now.
-    let now = desk_now.aim();
-    let is_meant = |now: &Aim| now.window == meant.window && now.process == meant.process;
-    let Some(now) = now.filter(is_meant) else {
-        // The connection can be lost too, so it is not kept.
-        return Err(decline(
-            "The window that was in front when the order began is not in front any more.",
-        ));
-    };
-    if let Some(why) = find_objection(&job.steps, &now) {
-        *desk = Some(desk_now);
-        return Err(NotDone::Declined(why));
+    let mut now = check(&*desk_now, &meant, job)?;
+
+    // A wait can be long enough for the window to become something else.
+    let is_wait = |step: &&Step| matches!(step, Step::Wait { .. });
+    let (waits, others) = job
+        .steps
+        .split_at(job.steps.iter().take_while(is_wait).count());
+    if !waits.is_empty() {
+        desk_now.run(&now, waits, &job.stop)?;
+        now = check(&*desk_now, &meant, job)?;
     }
-    let end = desk_now.run(&now, &job.steps, &job.stop);
+    let pictures = match others.is_empty() {
+        true => Vec::new(),
+        false => desk_now.run(&now, others, &job.stop)?,
+    };
     *desk = Some(desk_now);
-    Ok(end?)
+    Ok(pictures)
 }

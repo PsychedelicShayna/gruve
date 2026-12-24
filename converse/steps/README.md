@@ -14,12 +14,15 @@ hands.stop(worker);                    // or stop_all()
 **Nothing is done if**
 
 - another window is in front than when the order began, or another program has that window now,
+- the display took longer than 0.2 s to say which window was in front when the order began, because it can be another one by then,
 - one of the steps needs permission: `Return`, typing, clicks, or anything in a terminal. GRUVE cannot ask for that yet, so the whole series is declined, also its harmless steps,
 - somebody stopped it while it waited for another series.
 
 It ends in the middle if another window comes to the front, if you press a key or move the mouse, or if somebody stops it. The report then says how many presses were done.
 
-[`gruve-permit`](../permit) decides what is allowed, and [`gruve-desk`](../../deliver/desk) presses the keys. The window is judged right before the first press, not again before each one: a password field that appears in the same window during a series is not noticed.
+[`gruve-permit`](../permit) decides what is allowed, and [`gruve-desk`](../../deliver/desk) presses the keys. The window is judged right before the first press and after a wait at the beginning, not again before each press: a password field that appears in the same window during a series is not noticed.
+
+Every job ends with `Ended`, also if the thread that does the work breaks. Only while the display does not answer at all, nothing ends.
 
 `Ended` names the pictures. Whoever gets it has to delete the files, because they can show anything that was on the screen.
 
