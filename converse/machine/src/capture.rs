@@ -1311,15 +1311,15 @@ impl Machine {
         }
     }
 
-    /// Says why a "yes" did not count, if it was meant for the question that is open and lacks the
-    /// name.
+    /// Says how to allow it if a "yes" was meant for the question that is open and did not count. The
+    /// name was missing, or not every answer had it.
     pub(crate) fn explain_spoken_yes(&mut self, utt: UttId, text: &str) {
         let newest = self.find_newest_ask();
         let spoken = self.find_spoken(utt);
         let yeses = spoken.map_or_else(Vec::new, |it| {
             it.list_replies(Command::Approve, text, newest)
         });
-        if !yeses.is_empty() && !yeses.iter().any(|it| it.by_name) {
+        if !yeses.is_empty() {
             self.explain_missing_name();
         }
     }
