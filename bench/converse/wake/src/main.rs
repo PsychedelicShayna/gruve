@@ -9,6 +9,7 @@ mod models;
 mod say;
 mod segments;
 mod spot;
+mod witness;
 
 use std::env;
 
@@ -16,6 +17,7 @@ const USAGE: &str = "usage:
   gruve-wake-bench segments DETECTOR AUDIO
   gruve-wake-bench spot MODELS SETTINGS AUDIO
   gruve-wake-bench confirm RECOGNISER LEAD-IN-MS EARLIER-MS AUDIO SEGMENTS HITS
+  gruve-wake-bench witness RECOGNISER LEAD-IN-MS SCENES HITS
   gruve-wake-bench cues AUDIO
   gruve-wake-bench say KIND VOICE LIST FOLDER";
 
@@ -36,6 +38,9 @@ fn main() {
             hits,
         ] => {
             confirm::print(recogniser, lead_in, earlier, audio, segments, hits);
+        }
+        ["witness", recogniser, lead_in, scenes, hits] => {
+            witness::print(recogniser, lead_in, scenes, hits);
         }
         #[cfg(feature = "cues")]
         ["cues", audio] => cues::write(audio),
