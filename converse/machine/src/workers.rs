@@ -38,6 +38,26 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
+    fn new(id: WorkerId, kind: Kind, job: Job) -> Worker {
+        Worker {
+            id,
+            kind,
+            line: String::new(),
+            last_origin: job.origin.clone(),
+            jobs: vec![job],
+            finished_ms: 0,
+            aloud: None,
+            is_from_before: false,
+        }
+    }
+
+    /// The result covers this job and all before it.
+    fn finish(&mut self, seq: u64, now_ms: u64, aloud: Option<&str>) {
+        self.jobs.retain(|job| job.seq > seq);
+        self.finished_ms = now_ms;
+        self.aloud = aloud.map(str::to_owned).or(self.aloud.take());
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         !self.jobs.is_empty()
     }
@@ -214,16 +234,7 @@ impl Machine {
         self.check_that_another_may_run()?;
 
         let id = self.numbers.next_worker();
-        self.workers.push(Worker {
-            id,
-            kind,
-            line: String::new(),
-            last_origin: job.origin.clone(),
-            jobs: vec![job],
-            finished_ms: 0,
-            aloud: None,
-            is_from_before: false,
-        });
+        self.workers.push(Worker::new(id, kind, job));
         self.announce_job(id, kind, order);
         self.act(Effect::StartWorker {
             worker: id,
@@ -357,9 +368,7 @@ impl Machine {
         if !worker.is_from_before {
             origin = worker.find_origin_until(finished);
         }
-        worker.jobs.retain(|job| job.seq > finished);
-        worker.finished_ms = now_ms;
-        worker.aloud = aloud.map(str::to_owned).or(worker.aloud.take());
+        worker.finish(finished, now_ms, aloud);
         let from_before = worker.is_from_before;
         let is_finished = !worker.is_running();
 
@@ -403,6 +412,49 @@ impl Machine {
                 carried_by: None,
             });
         }
+    }
+
+    // After a restart
+
+    pub(crate) fn remember_job(&mut self, id: WorkerId, kind: Kind, seq: u64) {
+        let job = Job {
+            seq,
+            origin: Origin::default(),
+        };
+        if let Some(worker) = self.find_worker(id) {
+            worker.jobs.push(job);
+            return;
+        }
+        self.workers.push(Worker::new(id, kind, job));
+    }
+
+    /// Returns what the assistant has to learn about it. Nobody waits for a worker that is gone.
+    pub(crate) fn remember_result(
+        &mut self,
+        id: WorkerId,
+        finished: u64,
+        outcome: Outcome,
+        report: &str,
+        aloud: Option<&str>,
+    ) -> Option<News> {
+        let now_ms = self.now_ms;
+        let worker = self.find_worker(id)?;
+        if !worker.jobs.iter().any(|job| job.seq == finished) {
+            return None;
+        }
+        worker.finish(finished, now_ms, aloud);
+        let from_before = worker.is_from_before;
+        self.workers.retain(|worker| {
+            let is_over = outcome == Outcome::Stopped || from_before && !worker.is_running();
+            worker.id != id || !is_over
+        });
+        Some(News::Worker {
+            worker: id,
+            outcome,
+            report: report.to_owned(),
+            aloud: aloud.map(describe_beginning),
+            from_before,
+        })
     }
 
     /// A fresh conversation knows nothing of them, but nobody's work is thrown away.

@@ -14,6 +14,9 @@ use gruve_events::{
 /// Exact steps need an order that is not older than this.
 const ORDER_LIVES_MS: u64 = 10 * 60 * 1000;
 
+/// The numbers of prompts can begin anew after a restart. Those from before are moved up here.
+const BEFORE_A_RESTART: u64 = 1_000_000;
+
 /// A broken rule.
 pub type Broken = &'static str;
 
@@ -148,6 +151,7 @@ pub struct Truth {
     /// was heard.
     texts: Vec<(Found, bool)>,
     speech_news: Vec<SpeechNews>,
+    restarts: u64,
 }
 
 /// The question that a text is about. Every question of the test asks for something else.
@@ -408,9 +412,30 @@ impl Truth {
         }
     }
 
+    /// GRUVE was restarted, and the assistant with it. What it had in mind is gone, but not what it
+    /// has done.
+    pub fn restart(&mut self) {
+        let is_known = |it: &PromptId| it.0 >= BEFORE_A_RESTART;
+        let shift = |it: PromptId| match is_known(&it) {
+            true => it,
+            false => PromptId(it.0 + BEFORE_A_RESTART * (self.restarts + 1)),
+        };
+        let orders = std::mem::take(&mut self.orders).into_iter();
+        let worked = std::mem::take(&mut self.worked).into_iter();
+        let overtaken = std::mem::take(&mut self.overtaken).into_iter();
+        *self = Truth {
+            orders: orders.map(|(prompt, utt)| (shift(prompt), utt)).collect(),
+            worked: worked.map(shift).collect(),
+            overtaken: overtaken.map(shift).collect(),
+            restarts: self.restarts + 1,
+            ..Truth::default()
+        };
+    }
+
     fn is_newest_attempt(&self, prompt: PromptId) -> bool {
         let order = self.orders.get(&prompt);
-        let newest = self.orders.iter().rfind(|(_, utt)| Some(*utt) == order);
+        let orders = self.orders.range(..PromptId(BEFORE_A_RESTART));
+        let newest = orders.rev().find(|(_, utt)| Some(*utt) == order);
         newest.is_some_and(|(newest, _)| *newest == prompt)
     }
 

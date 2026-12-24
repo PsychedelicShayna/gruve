@@ -48,6 +48,8 @@ struct Conversation {
     number: u64,
     /// Every prompt is confirmed or refused at once, as it usually is.
     is_punctual: bool,
+    /// GRUVE is killed now and then, and starts again.
+    has_restarts: bool,
     dice: Dice,
     player: Player,
     truth: Truth,
@@ -66,6 +68,8 @@ struct Conversation {
     rests: BTreeMap<UttId, Option<Rest>>,
     saved: BTreeSet<UttId>,
     dropped: BTreeSet<UttId>,
+    /// Workers that the assistant wanted to stop. The journal does not say whether it could.
+    unwanted: BTreeSet<WorkerId>,
     is_complete: bool,
 }
 
@@ -74,6 +78,7 @@ impl Conversation {
         Conversation {
             number,
             is_punctual,
+            has_restarts: false,
             dice: Dice::new(number),
             player: Player::new(),
             truth: Truth::default(),
@@ -89,6 +94,7 @@ impl Conversation {
             rests: BTreeMap::new(),
             saved: BTreeSet::new(),
             dropped: BTreeSet::new(),
+            unwanted: BTreeSet::new(),
             is_complete: false,
         }
     }
@@ -677,6 +683,18 @@ impl Conversation {
             self.truth.intend(intent);
         }
 
+        if let Event::ToolCall {
+            tool:
+                Tool::Delegate {
+                    worker: Some(worker),
+                    stop: true,
+                    ..
+                },
+            ..
+        } = &event
+        {
+            self.unwanted.insert(*worker);
+        }
         self.voice.follow_event(&event);
         let effects = self.player.play_event(self.now_ms, cause, event.clone());
         // Whoever hears the answer needs no report.
@@ -754,6 +772,38 @@ impl Conversation {
         self.feed(cause, event);
     }
 
+    /// Everything around the machine dies with it.
+    fn restart(&mut self) {
+        let workers = self.player.snapshot().workers;
+        let busy: BTreeSet<_> = workers.iter().map(|worker| worker.worker).collect();
+        self.truth.restart();
+        self.voice = Voice::default();
+        self.asked = Asked::default();
+        self.accepted.clear();
+        self.called.clear();
+
+        let effects = self.player.restart(self.now_ms);
+        for effect in &effects {
+            let is_quiet = matches!(effect, Effect::Emit(_) | Effect::Cue { .. });
+            self.demand(is_quiet, "a restart does something by itself");
+            self.check_effect(0, effect);
+        }
+        let lost = effects.iter().filter_map(|effect| match effect {
+            Effect::Emit(Event::WorkerDone { worker, .. }) => Some(*worker),
+            _ => None,
+        });
+        let lost: BTreeSet<_> = lost.collect();
+        self.demand(lost.is_superset(&busy), "a restart forgets a worker");
+        let is_known = |worker| busy.contains(worker) || self.unwanted.contains(worker);
+        self.demand(
+            lost.iter().all(is_known),
+            "a restart loses a worker that was done",
+        );
+        let snapshot = self.player.snapshot();
+        let is_at_rest = snapshot.utterances.is_empty() && !snapshot.run_open;
+        self.demand(is_at_rest, "work goes on by itself after a restart");
+    }
+
     fn play(&mut self) {
         let text = "do a thing".to_owned();
         self.feed(0, Event::Typed { text });
@@ -764,6 +814,10 @@ impl Conversation {
             if self.dice.one_in(6) {
                 self.fire_until(u64::MAX);
                 self.confirm_what_was_sent();
+                continue;
+            }
+            if self.has_restarts && self.dice.one_in(20) {
+                self.restart();
                 continue;
             }
             let longest_ms = match self.dice.one_in(30) {
@@ -844,6 +898,15 @@ fn is_fresh_wish(event: &Event) -> bool {
 #[test]
 fn no_conversation_breaks_a_rule() {
     play_all(|number| Conversation::new(number, false).play());
+}
+
+#[test]
+fn no_conversation_with_restarts_breaks_a_rule() {
+    play_all(|number| {
+        let mut conversation = Conversation::new(number, false);
+        conversation.has_restarts = true;
+        conversation.play();
+    });
 }
 
 #[test]
