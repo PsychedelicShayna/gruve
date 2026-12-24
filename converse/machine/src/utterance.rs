@@ -53,6 +53,12 @@ impl Utterance {
         }
     }
 
+    /// Whether the recording still goes on. The key can end an order before the last word is over.
+    pub(crate) fn is_being_spoken(&self) -> bool {
+        let is_talking = self.spoken.as_ref().is_some_and(Spoken::is_talking);
+        self.stage == Stage::Collecting || is_talking
+    }
+
     /// The final text, or as much of it as is known.
     pub(crate) fn text(&self) -> String {
         match &self.spoken {
@@ -501,14 +507,14 @@ impl Machine {
     }
 
     /// The assistant cannot be reached, so nothing that waits for it can go. An order that is
-    /// still being checked waits for it too, or it would start the assistant again by itself.
-    /// Returns whether there was any.
+    /// still being checked waits for it too, or it would start the assistant again by itself. Only
+    /// who is still speaking is not interrupted. Returns whether there was any.
     pub(crate) fn keep_waiting_orders(&mut self, problem: Problem) -> bool {
         let waiting: Vec<_> = self
             .utterances
             .open
             .iter()
-            .filter(|open| open.stage != Stage::Sent)
+            .filter(|open| open.stage != Stage::Sent && !open.is_being_spoken())
             .map(|open| open.utt)
             .collect();
         for utt in &waiting {

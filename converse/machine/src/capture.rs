@@ -743,12 +743,9 @@ impl Machine {
     /// There can be two: the key begins the next order while the last word of the one before
     /// still goes on.
     pub(crate) fn lose_unfinished_speech(&mut self) -> bool {
-        let is_unfinished = |open: &&Utterance| {
-            let is_talking = open.spoken.as_ref().is_some_and(Spoken::is_talking);
-            open.stage == Stage::Collecting || is_talking
-        };
         let open = self.utterances.open.iter();
-        let unfinished: Vec<_> = open.filter(is_unfinished).map(|it| it.utt).collect();
+        let unfinished = open.filter(|open| open.is_being_spoken());
+        let unfinished: Vec<_> = unfinished.map(|open| open.utt).collect();
 
         let mut is_any_kept = false;
         for utt in unfinished {
