@@ -16,7 +16,7 @@ const CLOSERS: &[char] = &[')', ']', '"', '\'', '”', '’', '»'];
 
 /// A full stop after these ends no sentence.
 const ABBREVIATIONS: &[&str] = &[
-    "mr", "mrs", "ms", "dr", "prof", "st", "vs", "no", "e.g", "i.e", "approx", "fig",
+    "mr", "mrs", "ms", "dr", "prof", "st", "vs", "e.g", "i.e", "approx", "fig",
 ];
 
 /// The sentences of a text, as they are counted in `voice.sentence`. The same text always has the
@@ -27,7 +27,9 @@ const ABBREVIATIONS: &[&str] = &[
 pub fn split_into_sentences(text: &str) -> Vec<String> {
     let mut is_in_code = false;
     let lines = text.lines().filter_map(|line| {
-        if line.trim_start().starts_with("```") {
+        let fence = line.trim_start().strip_prefix("```");
+        // With more of them behind it, it is code in the middle of a line.
+        if fence.is_some_and(|it| !it.trim_start_matches('`').contains('`')) {
             is_in_code = !is_in_code;
             return None;
         }
@@ -319,7 +321,10 @@ fn ends_sentence(word: &str, is_first: bool, next: Option<&str>) -> bool {
 
     let goes_on = next.is_some_and(|it| it.starts_with(char::is_lowercase));
     let before = before.trim_start_matches(|it: char| !it.is_alphanumeric());
-    let is_abbreviation = ABBREVIATIONS.contains(&before.to_lowercase().as_str());
+    let before_lower = before.to_lowercase();
+    let is_before_number = next.is_some_and(|it| it.starts_with(|it: char| it.is_ascii_digit()));
+    let is_abbreviation =
+        ABBREVIATIONS.contains(&before_lower.as_str()) || before_lower == "no" && is_before_number;
     let is_initial = before.chars().count() == 1 && before != "I" && !is_number(before);
     // The "1." of a list.
     let is_label = is_first && is_number(before);
@@ -370,6 +375,10 @@ mod tests {
             ),
             ("So do I. Good.", &["So do I.", "Good."]),
             ("There are 5. Take 3.", &["There are 5.", "Take 3."]),
+            (
+                "Is it there? No. It is gone.",
+                &["Is it there?", "No.", "It is gone."],
+            ),
             ("Wait ... then go.", &["Wait ... then go."]),
             ("", &[]),
             (" \n\n ", &[]),
@@ -440,6 +449,8 @@ mod tests {
                 "See guide now",
             ),
             ("[`main.rs`](main.rs) is *new*", "main.rs is new"),
+            ("```foo``` is *good*.", "foo is good."),
+            ("Take No. 5 or no. 6.", "Take No. 5 or no. 6."),
         ];
         for (text, sentence) in cases {
             assert_eq!(split_into_sentences(text), [sentence], "{text:?}");
