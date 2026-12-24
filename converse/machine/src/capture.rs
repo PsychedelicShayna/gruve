@@ -868,11 +868,12 @@ impl Machine {
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
+        let Some(segment) = spoken.find_segment(seg).filter(|it| it.to.is_none()) else {
+            return;
+        };
+        segment.to = Some(to);
+        segment.awaited.push(seq);
         spoken.await_whole(seq);
-        if let Some(segment) = spoken.find_segment(seg) {
-            segment.to = Some(to);
-            segment.awaited.push(seq);
-        }
 
         self.row("U3");
         self.play_trimmed(Cue::Transcribing, QUIETER_DB);
