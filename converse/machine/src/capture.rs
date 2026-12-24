@@ -146,10 +146,9 @@ impl Segment {
         matches!(self.heard, Heard::Words | Heard::Nothing)
     }
 
-    /// Whether the text that was chosen can still be what the person said.
-    fn does_settled_text_count(&self) -> bool {
-        let mut counting = self.list_counting().into_iter();
-        self.heard != Heard::Words || counting.any(|it| it.words == self.settled)
+    /// Whether it still has the words that were chosen.
+    fn has_settled_text(&self) -> bool {
+        self.heard != Heard::Words || list_words(&self.text) == self.settled
     }
 
     fn note_final(&mut self, answer: Final) {
@@ -605,7 +604,7 @@ impl Spoken {
         });
         let is_source_usable = match self.is_settled_on_whole {
             true => self.find_usable_whole().is_some(),
-            false => self.segments.iter().all(Segment::does_settled_text_count),
+            false => self.segments.iter().all(Segment::has_settled_text),
         };
         let is_stop = self.is_exactly(Command::Stop) || self.is_stop_in_whole();
         has_all_words && is_source_usable && !is_stop
