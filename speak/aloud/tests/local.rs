@@ -87,7 +87,6 @@ fn a_program_that_ends_is_started_again() {
     let mut voice = script.open(PATIENT);
     for _ in 0..3 {
         assert_eq!(say(&mut voice, "One."), (Ok(()), vec![1.0, -2.0]));
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
 

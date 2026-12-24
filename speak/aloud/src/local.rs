@@ -1,5 +1,6 @@
 //! The voice of this computer: `gruve-phonon`, a program that keeps its model in memory.
 
+use std::cell::Cell;
 use std::io::{self, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -75,6 +76,22 @@ impl LocalVoice {
         program.write(line).ok()?;
         Some(program)
     }
+
+    fn say_line(
+        &mut self,
+        line: &str,
+        sink: &mut dyn FnMut(&[f32]) -> bool,
+    ) -> Result<(), Problem> {
+        let longest_wait = self.longest_wait;
+        let said = match self.begin(line) {
+            Some(program) => program.read_line(longest_wait, sink),
+            None => Err(Problem::Voice),
+        };
+        if said != Ok(Said::All) {
+            self.restart();
+        }
+        said.map(|_| ())
+    }
 }
 
 impl Voice for LocalVoice {
@@ -88,15 +105,19 @@ impl Voice for LocalVoice {
         if words.is_empty() {
             return Ok(());
         }
-        let longest_wait = self.longest_wait;
         let line = words.join(" ") + "\n";
-        let program = self.begin(&line).ok_or(Problem::Voice)?;
+        let is_begun = Cell::new(false);
+        let mut sink = |samples: &[f32]| {
+            is_begun.set(is_begun.get() || !samples.is_empty());
+            sink(samples)
+        };
 
-        let said = program.read_line(longest_wait, sink);
-        if said != Ok(Said::All) {
-            self.restart();
+        let mut said = self.say_line(&line, &mut sink);
+        if said == Err(Problem::Voice) && !is_begun.get() {
+            // It can have ended at any time since the last sentence, so it gets a second try.
+            said = self.say_line(&line, &mut sink);
         }
-        said.map(|_| ())
+        said
     }
 }
 
