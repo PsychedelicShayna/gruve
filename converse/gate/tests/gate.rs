@@ -1,5 +1,7 @@
 //! Programs that go through the gate, to servers on this PC. The tests never leave it.
 
+use std::process::Command;
+
 use gruve_gate::{Gate, Target};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -172,4 +174,30 @@ async fn a_closed_gate_ends_what_goes_through_it() {
     let _ = program.read_to_end(&mut rest).await;
     assert!(rest.is_empty());
     assert!(TcpStream::connect(address).await.is_err());
+}
+
+#[tokio::test]
+async fn a_guarded_program_has_no_way_around() {
+    let gate = Gate::open(None).await.unwrap();
+    let mut program = Command::new("env");
+    program.env("NO_PROXY", "localhost").env("no_proxy", "*");
+    program.env("http_proxy", "http://elsewhere:1");
+    gate.guard(&mut program);
+
+    let output = String::from_utf8(program.output().unwrap().stdout).unwrap();
+    let is_about_proxies = |line: &&str| line.to_lowercase().contains("_proxy=");
+    let mut lines: Vec<_> = output.lines().filter(is_about_proxies).collect();
+    lines.sort_unstable();
+    let names = [
+        "ALL_PROXY",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "all_proxy",
+        "http_proxy",
+        "https_proxy",
+    ];
+    let proxy = gate.address();
+    let mut wanted = names.map(|name| format!("{name}=http://{proxy}"));
+    wanted.sort_unstable();
+    assert_eq!(lines, wanted);
 }

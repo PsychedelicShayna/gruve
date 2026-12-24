@@ -8,11 +8,10 @@ A page can send such a worker to this PC or to your router: with a link, with a 
 
 ```rust
 let gate = Gate::open(None).await?;
-command.env("HTTPS_PROXY", format!("http://{}", gate.address()));
-command.env("HTTP_PROXY", format!("http://{}", gate.address()));
+gate.guard(&mut command);   // sets the variables for a proxy, and removes those that lead around it
 ```
 
-- **Closed:** this PC, your network at home, Tailscale, addresses between you and your provider, and everything else that is not public. So is every device that shares the first half of your public IPv6 address, because it stands in your network. A few special services with reserved addresses are public in truth and closed here as well.
+- **Closed:** this PC, your network at home, Tailscale, addresses between you and your provider, and everything else that is not public. So is every address that shares the first three groups with your public IPv6 address, because it can stand in your network, also in one for guests. A few special services with reserved addresses are public in truth and closed here as well.
 - **Open:** every public address, on every port. The gate does not judge pages and cannot look into encrypted ones.
 - **One exception** can be named when it opens, for a model that runs on this PC. A page could then send the worker there too.
 

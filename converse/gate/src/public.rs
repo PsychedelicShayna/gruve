@@ -46,10 +46,11 @@ pub fn is_public(address: IpAddr) -> bool {
 }
 
 /// Whether a public address leads back to this PC or into its own network, where every device can
-/// have a public IPv6 address.
+/// have a public IPv6 address. A provider gives a home up to as many of them as share three groups,
+/// and a network for guests can have another fourth one.
 pub fn is_at_home(own: IpAddr, other: IpAddr) -> bool {
     match (own.to_canonical(), other.to_canonical()) {
-        (IpAddr::V6(own), IpAddr::V6(other)) => own.segments()[..4] == other.segments()[..4],
+        (IpAddr::V6(own), IpAddr::V6(other)) => own.segments()[..3] == other.segments()[..3],
         (own, other) => own == other,
     }
 }
@@ -119,7 +120,8 @@ mod tests {
             super::is_at_home(own.parse().unwrap(), other.parse().unwrap())
         };
         assert!(is_at_home("2a00:1:2:3::5", "2a00:1:2:3:9::1"));
-        assert!(!is_at_home("2a00:1:2:3::5", "2a00:1:2:4::5"));
+        assert!(is_at_home("2a00:1:2:3::5", "2a00:1:2:4::5"));
+        assert!(!is_at_home("2a00:1:2:3::5", "2a00:1:3:3::5"));
         assert!(is_at_home("5.6.7.8", "5.6.7.8"));
         assert!(is_at_home("5.6.7.8", "::ffff:5.6.7.8"));
         assert!(!is_at_home("::ffff:192.168.1.2", "::ffff:5.6.7.8"));

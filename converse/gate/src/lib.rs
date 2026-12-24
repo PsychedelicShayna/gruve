@@ -10,6 +10,7 @@ mod request;
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::process::Command;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -64,7 +65,18 @@ impl Gate {
         Ok(Gate { address, serving })
     }
 
-    /// Where the program finds its proxy.
+    /// Leads a program through the gate, if it follows the usual variables. Without this, the ones of
+    /// the person's session can lead around it.
+    pub fn guard(&self, program: &mut Command) {
+        let proxy = format!("http://{}", self.address);
+        // Some programs only read them in capitals, and others only in small letters.
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            program.env(name, &proxy);
+            program.env(name.to_lowercase(), &proxy);
+        }
+        program.env_remove("NO_PROXY").env_remove("no_proxy");
+    }
+
     pub fn address(&self) -> SocketAddr {
         self.address
     }
