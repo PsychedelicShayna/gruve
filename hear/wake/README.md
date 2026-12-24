@@ -15,6 +15,22 @@ for spotted in spotter.hear(position, samples) {
 - `noticed_at` lies shortly after the phrase, also when you pass in a long recording at once.
 - It hears the words, not whether you meant them: "my computer is slow" counts. It is also tuned to notice too much rather than too little. So a hit is a reason to check, not a wake.
 
+## Checking a hit
+
+The spotter alone notices something about once in 90 seconds of talk. `listen_again` asks a better recogniser, which you pass in, whether the phrase is among the words:
+
+```rust
+match listen_again(spotted.phrase, sentence, |samples| recogniser.recognise(samples)) {
+    Ok(around) => {}                 // the words before and after the phrase
+    Err(Dropped::NotSaid) => {}      // ask once more 0.3 s later, with what was heard since
+    Err(_) => {}                     // too late, or the recogniser is broken
+}
+```
+
+- `sentence` is what was heard from 0.3 s before the sentence began until the hit.
+- Once the sentence has ended and its text is known, `complete` gives all the words after the phrase.
+- Asking twice left 7 false wakes in 23.6 hours of recorded speech, 5 of them in 6.5 hours of meetings. Whoever talks about a computer still wakes it: the words are there, and only you can decide what counts as a call.
+
 ## The model
 
 [`sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`](https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models), Apache 2.0, runs on one thread of the processor. It is not in this repository:
