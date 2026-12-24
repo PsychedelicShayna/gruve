@@ -34,6 +34,9 @@ CONDITIONS = {
     "speech-15dB": (0, 0, "speech", 15),
     "speech-5dB": (0, 0, "speech", 5),
     "echo-0.4s-noise-15dB": (0, 0.4, "noise", 15),
+    # Only for the part `commands`: GRUVE itself speaks in the room.
+    "own-speech-10dB": (0, 0, "own-speech", 10),
+    "own-speech-0dB": (0, 0, "own-speech", 0),
 }
 
 
