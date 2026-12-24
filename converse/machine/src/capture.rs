@@ -720,6 +720,15 @@ impl Machine {
             return self.end_speech(utt, Ending::Key);
         }
 
+        let is_stop = |text: &str| {
+            let command = Command::Stop;
+            matches!(understand(text), Meaning::Command { command: it, .. } if it == command)
+        };
+        if spoken.find_usable_whole().is_some_and(is_stop) {
+            // Only the whole recording has it. It cannot wait either.
+            return self.consider_command(utt, Command::Stop, silence);
+        }
+
         if !has_words {
             let may_have_words = spoken.is_whole_awaited() || is_incomplete;
             if silence < self.limits.no_words {
