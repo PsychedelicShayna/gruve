@@ -611,3 +611,130 @@ fn another_program_has_recordings_recognised() {
     std::fs::remove_file(&socket).unwrap();
     std::fs::remove_dir(&folder).unwrap();
 }
+
+/// A listener with a control connection, whose recogniser waits before each answer until it is let
+/// go on. It tells how many samples it was given.
+struct Held {
+    running: Running,
+    folder: PathBuf,
+    given: Receiver<usize>,
+    go_on: Sender<()>,
+}
+
+impl Held {
+    fn start(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let (giving, given) = mpsc::channel();
+        let (go_on, waiting) = mpsc::channel();
+        let running = listen(true, stalling_recorder, move |pcm| {
+            giving.send(pcm.len())?;
+            waiting.recv()?;
+            Ok("words".into())
+        });
+        control::serve(
+            &folder.join("control.sock"),
+            running.sender.clone(),
+            Arc::clone(&running.current),
+            detector_folder(),
+        )
+        .unwrap();
+        Self {
+            running,
+            folder,
+            given,
+            go_on,
+        }
+    }
+
+    fn send(&self, samples: usize, sent: &[u8]) -> UnixStream {
+        let mut connection = UnixStream::connect(self.folder.join("control.sock")).unwrap();
+        writeln!(connection, r#"{{"recognise":{{"samples":{samples}}}}}"#).unwrap();
+        connection.write_all(sent).unwrap();
+        connection
+    }
+
+    fn next_given(&self) -> usize {
+        self.given.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    fn finish(self) {
+        drop(self.go_on);
+        self.running.signals.stop();
+        self.running.listener.join().unwrap().unwrap();
+        std::fs::remove_file(self.folder.join("control.sock")).unwrap();
+        std::fs::remove_dir(&self.folder).unwrap();
+    }
+}
+
+#[test]
+fn live_speech_goes_before_waiting_recordings() {
+    let (publisher, writing) = Publisher::start(io::sink(), || false).unwrap();
+    let (giving, given) = mpsc::channel();
+    let (go_on, waiting) = mpsc::channel::<()>();
+    let (recogniser, recognising) = recogniser::start(Arc::clone(&publisher), move |pcm| {
+        giving.send(pcm.len())?;
+        waiting.recv()?;
+        Ok(String::new())
+    })
+    .unwrap();
+    let wanting = Arc::new(());
+    let leave_piece = || {
+        recogniser.leave_piece(Piece {
+            pcm: vec![0; 1],
+            answer: mpsc::channel().0,
+            wanted: Arc::downgrade(&wanting),
+        })
+    };
+    leave_piece().unwrap();
+    assert_eq!(given.recv().unwrap(), 1);
+    // One is being recognised, and as many wait as can.
+    let waiting_pieces = std::iter::repeat_with(leave_piece).take_while(Result::is_ok);
+    assert_eq!(waiting_pieces.count(), 16);
+    for number in 1..=3 {
+        let speech = Speech {
+            seg: SegId(number),
+            pcm: vec![0; 2],
+            ended_by: 0,
+        };
+        assert!(recogniser.leave_speech(speech).is_ok());
+    }
+    drop(recogniser);
+    drop(go_on);
+    let order: Vec<usize> = given.iter().collect();
+    assert_eq!(order[..3], [2; 3]);
+    assert_eq!(order[3..], [1; 16]);
+    recognising.join().unwrap();
+    drop(publisher);
+    writing.finish().unwrap();
+}
+
+#[test]
+fn nothing_is_recognised_for_a_program_that_left() {
+    let held = Held::start("gruve-listen-gone");
+    let sentence = known_recording();
+    let long = [sentence.as_slice(), &[0; 10 * 16_000], &sentence].concat();
+    let bytes: Vec<u8> = long
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
+    let leaving = held.send(long.len(), &bytes);
+    let first = held.next_given();
+    assert!(first > 0 && first < long.len());
+
+    // This one waits, and leaves before its turn.
+    let waiting = held.send(3, &[0; 6]);
+    thread::sleep(Duration::from_millis(300));
+    drop((leaving, waiting));
+    thread::sleep(Duration::from_millis(300));
+    // This one has only said that nothing more will come.
+    let staying = held.send(5, &[0; 10]);
+    staying.shutdown(std::net::Shutdown::Write).unwrap();
+    held.go_on.send(()).unwrap();
+    assert_eq!(held.next_given(), 5);
+    held.go_on.send(()).unwrap();
+    let mut answer = String::new();
+    BufReader::new(staying).read_line(&mut answer).unwrap();
+    assert_eq!(answer.trim(), r#"{"text":"words"}"#);
+    held.finish();
+}

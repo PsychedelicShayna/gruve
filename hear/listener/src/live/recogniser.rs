@@ -1,10 +1,10 @@
 //! Turns finished speech and recordings into text on a thread of its own, so that listening never
-//! waits for it.
+//! waits for it. Live speech goes before the recordings of other programs.
 
 use std::{
     sync::{
-        Arc,
-        mpsc::{self, Sender, SyncSender},
+        Arc, Weak,
+        mpsc::{self, Receiver, Sender, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
 };
@@ -14,7 +14,8 @@ use gruve_events::{Event, Problem, SegId, Witness};
 
 use super::publisher::Publisher;
 
-/// How much waits for its turn. It can take 5 minutes to say this much, and 10 MB to keep it.
+/// How much waits for its turn, of speech and of recordings each. It can take 5 minutes to say this
+/// much, and 10 MB to keep it.
 const MOST_WAITING: usize = 16;
 
 pub struct Speech {
@@ -28,30 +29,55 @@ pub struct Speech {
 pub struct Piece {
     pub pcm: Vec<i16>,
     pub answer: Sender<Result<String>>,
+    /// Whoever asked holds the other end while they still want the answer.
+    pub wanted: Weak<()>,
 }
 
-pub enum Work {
-    Speech(Speech),
-    Piece(Piece),
+/// Where work for the recogniser is left.
+pub struct Recogniser {
+    speech: SyncSender<Speech>,
+    pieces: SyncSender<Piece>,
+    /// Rung once for each piece of work, after it was left.
+    bell: Sender<()>,
 }
 
-/// It finishes what it was given after the sender is dropped.
+impl Recogniser {
+    /// Never waits. If too much is waiting already, the speech comes back.
+    pub fn leave_speech(&self, speech: Speech) -> Result<(), TrySendError<Speech>> {
+        self.speech.try_send(speech)?;
+        // If the thread has just ended, the next speech shows it.
+        let _ = self.bell.send(());
+        Ok(())
+    }
+
+    /// The same for a piece of a recording. Whatever waits here does not keep speech from its place.
+    pub fn leave_piece(&self, piece: Piece) -> Result<(), TrySendError<Piece>> {
+        self.pieces.try_send(piece)?;
+        let _ = self.bell.send(());
+        Ok(())
+    }
+}
+
+/// It finishes what it was given after the `Recogniser` is dropped.
 pub fn start(
     publisher: Arc<Publisher>,
     mut recognise: impl FnMut(&[i16]) -> Result<String> + Send + 'static,
-) -> Result<(SyncSender<Work>, JoinHandle<()>)> {
-    let (sender, waiting) = mpsc::sync_channel::<Work>(MOST_WAITING);
+) -> Result<(Recogniser, JoinHandle<()>)> {
+    let (speech, waiting_speech): (_, Receiver<Speech>) = mpsc::sync_channel(MOST_WAITING);
+    let (pieces, waiting_pieces): (_, Receiver<Piece>) = mpsc::sync_channel(MOST_WAITING);
+    let (bell, rings) = mpsc::channel();
     let thread = thread::Builder::new()
         .name("recognise-speech".into())
         .spawn(move || {
-            for work in waiting {
-                let Speech { seg, pcm, ended_by } = match work {
-                    Work::Speech(speech) => speech,
-                    Work::Piece(Piece { pcm, answer }) => {
-                        // Whoever asked may be gone.
-                        let _ = answer.send(recognise(&pcm));
-                        continue;
+            for () in rings {
+                let Ok(Speech { seg, pcm, ended_by }) = waiting_speech.try_recv() else {
+                    if let Ok(piece) = waiting_pieces.try_recv()
+                        && piece.wanted.strong_count() > 0
+                    {
+                        // Whoever asked may leave meanwhile.
+                        let _ = piece.answer.send(recognise(&piece.pcm));
                     }
+                    continue;
                 };
                 let event = match recognise(&pcm) {
                     Ok(text) => Event::TextSegment {
@@ -77,5 +103,10 @@ pub fn start(
                 }
             }
         })?;
-    Ok((sender, thread))
+    let recogniser = Recogniser {
+        speech,
+        pieces,
+        bell,
+    };
+    Ok((recogniser, thread))
 }

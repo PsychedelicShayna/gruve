@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TrySendError},
     },
     thread,
     time::{Duration, Instant},
@@ -31,7 +31,7 @@ use gruve_parakeet::Parakeet;
 use self::{
     control::Switch,
     publisher::Publisher,
-    recogniser::{Piece, Speech, Work},
+    recogniser::{Piece, Recogniser, Speech},
     recording::Recording,
     speech_detector::{Heard, SpeechDetector},
 };
@@ -89,7 +89,7 @@ struct Listener {
     postponed: VecDeque<Input>,
     signals: SignalsState,
     detector: SpeechDetector,
-    recogniser: SyncSender<Work>,
+    recogniser: Recogniser,
     publisher: Arc<Publisher>,
     current: CurrentRecording,
     microphone: Option<OpenMicrophone>,
@@ -105,7 +105,7 @@ impl Listener {
         open_source: OpenSource,
         signals: SignalsState,
         detector: SpeechDetector,
-        recogniser: SyncSender<Work>,
+        recogniser: Recogniser,
         publisher: Arc<Publisher>,
     ) -> Self {
         let (sender, inputs) = mpsc::channel();
@@ -178,8 +178,8 @@ impl Listener {
     }
 
     fn pass_on(&self, piece: Piece) -> Result<()> {
-        match self.recogniser.try_send(Work::Piece(piece)) {
-            Err(TrySendError::Full(Work::Piece(Piece { answer, .. }))) => {
+        match self.recogniser.leave_piece(piece) {
+            Err(TrySendError::Full(Piece { answer, .. })) => {
                 let _ = answer.send(Err(anyhow!("the recogniser is too far behind")));
                 Ok(())
             }
@@ -372,7 +372,7 @@ impl Listener {
                     pcm,
                     ended_by,
                 };
-                match self.recogniser.try_send(Work::Speech(speech)) {
+                match self.recogniser.leave_speech(speech) {
                     Ok(()) => {}
                     // It is too far behind. Listening goes on, and the gap is told.
                     Err(TrySendError::Full(_)) => {

@@ -10,7 +10,10 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    sync::mpsc::{self, Sender},
+    sync::{
+        Arc,
+        mpsc::{self, RecvTimeoutError, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -26,6 +29,9 @@ use super::{
 /// A reader that takes nothing for this long is given up, and with it the recording it holds. A
 /// piece that was sent in part gets this long twice.
 const LONGEST_READER_PAUSE: Duration = Duration::from_secs(3);
+
+/// How long somebody who left can go unnoticed.
+const PRESENCE_CHECK: Duration = Duration::from_millis(100);
 
 /// An hour, 115 MB.
 const LONGEST_RECORDING: u64 = 60 * 60 * 16_000;
@@ -124,7 +130,7 @@ fn answer(
             }
             Ok(Request::Recognise { samples }) => {
                 let pcm = read_samples(&mut requests, samples)?;
-                recognise(&pcm, inputs, detector).map(Answer::Text)
+                recognise(&pcm, inputs, detector, &connection).map(Answer::Text)
             }
             Err(err) => Err(err.into()),
         };
@@ -172,9 +178,14 @@ fn read_samples(requests: &mut impl Read, count: u64) -> Result<Vec<i16>> {
     Ok(samples.map(|bytes| i16::from_le_bytes(*bytes)).collect())
 }
 
-/// One piece after the other, so that live speech does not have to wait for all of them. A text with
-/// a gap is no text.
-fn recognise(pcm: &[i16], inputs: &Sender<Input>, detector: &Path) -> Result<String> {
+/// One piece after the other, so that live speech has to wait for one at most. If one fails, there is
+/// no text. One without words, like a cough, adds nothing.
+fn recognise(
+    pcm: &[i16],
+    inputs: &Sender<Input>,
+    detector: &Path,
+    asker: &UnixStream,
+) -> Result<String> {
     let everything = 0..pcm.len();
     let pieces = if pcm.len() > LONGEST_PIECE {
         join_neighbours(find_speech(detector, pcm)?)
@@ -185,8 +196,20 @@ fn recognise(pcm: &[i16], inputs: &Sender<Input>, detector: &Path) -> Result<Str
     for piece in pieces {
         let pcm = pcm[piece].to_vec();
         let (answer, answered) = mpsc::channel();
-        inputs.send(Input::Recognise(Piece { pcm, answer }))?;
-        let text = answered.recv().context("the listener has stopped")??;
+        let wanting = Arc::new(());
+        let wanted = Arc::downgrade(&wanting);
+        inputs.send(Input::Recognise(Piece {
+            pcm,
+            answer,
+            wanted,
+        }))?;
+        let text = loop {
+            match answered.recv_timeout(PRESENCE_CHECK) {
+                Err(RecvTimeoutError::Timeout) if is_gone(asker) => bail!("nobody waits for it"),
+                Err(RecvTimeoutError::Timeout) => {}
+                answer => break answer.context("the listener has stopped")??,
+            }
+        };
         texts.extend(Some(text).filter(|text| !text.is_empty()));
     }
     Ok(texts.join(" "))
