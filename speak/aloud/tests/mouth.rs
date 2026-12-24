@@ -487,7 +487,18 @@ fn the_local_voice_takes_over() {
 }
 
 #[test]
-fn no_voice_begins_a_speech_that_was_silenced_while_it_waited() {
+fn no_voice_begins_a_speech_that_was_replaced_while_it_waited() {
+    assert_eq!(silence_while_it_waits(Some("Three.")), ["Three."]);
+}
+
+#[test]
+fn no_voice_begins_a_speech_that_was_stopped_while_it_waited() {
+    assert_eq!(silence_while_it_waits(None), [""; 0]);
+}
+
+/// What the voice was asked for behind "One.", while nothing is heard. "Two." is stopped or replaced
+/// before the voice is free.
+fn silence_while_it_waits(replacement: Option<&str>) -> Vec<String> {
     let room = open_quiet_room(&Tone::new(500));
     let (gate, tone) = (Arc::new(Barrier::new(2)), Tone::new(100));
     let held = Held {
@@ -501,15 +512,20 @@ fn no_voice_begins_a_speech_that_was_silenced_while_it_waited() {
         Box::new(Tone::new(100)),
         |_, _| {},
     );
-    for (number, text) in [(1, "One."), (2, "Two."), (3, "Three.")] {
+    for (number, text) in [(1, "One."), (2, "Two.")] {
         mouth.speak(1, SpeechId(number), text, false, 1);
         thread::sleep(LOOK);
     }
+    match replacement {
+        Some(text) => mouth.speak(1, SpeechId(3), text, false, 1),
+        None => mouth.stop(),
+    }
     gate.wait();
-    wait_until(|| {
-        room.hear(20);
-        tone.list_said().contains(&"Three.".to_owned())
-    });
+    let list_later = || {
+        let said = tone.list_said().into_iter();
+        said.filter(|it| it != "One." && it != "interrupted")
+    };
+    wait_until(|| replacement.is_none_or(|it| list_later().any(|said| said == it)));
     thread::sleep(LOOK);
-    assert!(!tone.list_said().contains(&"Two.".to_owned()));
+    list_later().collect()
 }
