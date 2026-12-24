@@ -29,6 +29,7 @@ internal fun showKeyPicker(context: Context, send: (KeyCatalog.Key) -> Unit) {
     val dialog = Dialog(context, R.style.Sheet)
     val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     fun button(label: String, action: () -> Unit) = Button(context).apply {
+        setBackgroundResource(R.drawable.border_key)
         text = label
         isAllCaps = false
         textSize = 14f
@@ -65,12 +66,15 @@ internal fun showKeyPicker(context: Context, send: (KeyCatalog.Key) -> Unit) {
                     val label = when (id) {
                         in 126..135 -> "KP${id-126}\n${KeyRows.off[id-126]}"
                         140 -> "KP .\nDelete"
+                        in 136..154 -> key.label.replace("Numpad ", "KP ")
                         in 65..96 -> "${key.label}\n${key.keysym}"
                         else -> key.label
                     }
                     row.addView(button("$label\n#$id") { send(key) }.apply {
                         contentDescription = "$label, ${key.keysym}, key $id"
-                    }, WRAP_CONTENT, dp(76))
+                    }, LinearLayout.LayoutParams(if (name == "Keypad") dp(88) else WRAP_CONTENT, dp(80)).apply {
+                        setMargins(dp(2), dp(2), dp(2), dp(2))
+                    })
                 }
                 rows.addView(row, MATCH_PARENT, WRAP_CONTENT)
             }

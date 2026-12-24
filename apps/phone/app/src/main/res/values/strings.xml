@@ -15,7 +15,7 @@
     <string name="bad_token">Token must be 1–32 UTF-8 bytes.</string>
     <string name="need_mic">Microphone permission is required.</string>
 
-    <string name="source_label">Capture source (one port per source; \"All sources\" streams one per line below)</string>
+    <string name="source_label">Phone sources → PC inputs · first enabled goes to the default mic</string>
     <string name="all_sources">All sources (%1$d streams, one port each)</string>
     <string name="visualizer_label">Visualizer · time flows right · log frequency up · colour = level</string>
     <string name="viz_on">Visualizer: on</string>
@@ -78,7 +78,7 @@
     <string name="input_port_label">Input port</string>
     <string name="input_token_label">Input token</string>
     <string name="input_token_hint">Separate 32-character hex token</string>
-    <string name="setup_note_streaming">Stop audio before changing its destination or source.</string>
+    <string name="setup_note_streaming">Stop the mic before switching computers.</string>
     <string name="setup_audio">Microphone and clipboard</string>
     <string name="setup_pin_hint">On your PC, run gruve link -check-config and compare the pin it prints.</string>
     <string name="setup_input_expand">＋  Show remote input</string>

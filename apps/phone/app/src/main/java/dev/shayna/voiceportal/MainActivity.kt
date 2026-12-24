@@ -240,6 +240,7 @@ class MainActivity : Activity() {
             onPanelVisible = { shown -> micBar.visibility = if (shown) View.GONE else View.VISIBLE }
             id = R.id.keyboard_panel
             visibility = View.GONE
+            enterEdit = { setEditing(true) }
             onTextCommitted = { sendKeyboardText(it) }
             onKey = { key, mods -> sendKeyboardKey(key, mods) }
             onBinding = { editor.finishComposition(); fire(it) }
@@ -263,6 +264,8 @@ class MainActivity : Activity() {
         padButtons.onEditingChanged = { on ->
             trackpad.setInputEnabled(!on)
             editing = on
+            keyboardPanel.editing = on
+            if (!on) updateModifiers()
             stopRepeat()
             if (on) { dx = 0f; dy = 0f; wheel.fill(0) }
             renderInput()
@@ -503,7 +506,10 @@ class MainActivity : Activity() {
     private fun showMenu() {
         val sheet = AlertDialog.Builder(this)
             .setTitle("GRUVE")
-            .setItems(arrayOf("Audio", "Clipboard", "Computers", "Edit keys", "Panel layout")) { _, item ->
+            .setItems(arrayOf("Audio", "Clipboard", "Computers", "Edit keys", "Panel layout"), null)
+            .setNegativeButton("Close", null).show()
+        sheet.listView.setOnItemClickListener { _, _, item, _ ->
+                if (item != 4) sheet.dismiss()
                 when (item) {
                     0 -> showScreen(Screen.AUDIO)
                     1 -> showScreen(Screen.CLIPBOARD)
@@ -511,7 +517,7 @@ class MainActivity : Activity() {
                     3 -> setEditing(true)
                     4 -> keyboardPanel.showPanelEditor()
                 }
-            }.setNegativeButton("Close", null).show()
+        }
         sheet.window?.setGravity(android.view.Gravity.BOTTOM)
     }
 

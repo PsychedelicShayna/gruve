@@ -54,7 +54,7 @@ object BindingEditor {
             minimumHeight = dp(48)
         }
         fun dialog(title: String, body: View): AlertDialog = AlertDialog.Builder(context)
-            .setTitle(title).setView(body).setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
+            .setTitle(title).setView(body).setPositiveButton("Save", null).setNegativeButton("Back", null).create()
         fun show(dialog: AlertDialog) {
             dialog.show()
             val metrics = context.resources.displayMetrics
@@ -222,7 +222,7 @@ object BindingEditor {
     private fun modifierLabel(mask: Int) = modifiers.filter { mask and it.second != 0 }.joinToString("+") { it.first }
 
     private fun choose(s: Surface, initial: BindingStep?, library: BindingLibrary, keyOnly: Boolean, done: (BindingStep) -> Unit) {
-        if (keyOnly) { edit(s, initial as? BindingStep.Key, "Actual key", library, done); return }
+        if (keyOnly) { edit(s, initial as? BindingStep.Key, "Actual key", library, done, true); return }
         val kinds = listOf("Actual key", "Saved preset", "Text", "Named host action", "Pointer button", "Sticky modifiers", "Keyboard", "System speech-to-text") + BindingStep.Local.entries.map { it.label }
         val dialog = AlertDialog.Builder(s.context).setTitle("Choose action").setItems(kinds.toTypedArray()) { _, index ->
             when (index) {
@@ -231,11 +231,11 @@ object BindingEditor {
                 in 8 until kinds.size -> done(BindingStep.Local.entries[index - 8])
                 else -> edit(s, initial, kinds[index], library, done)
             }
-        }.setNegativeButton("Cancel", null).create()
+        }.setNegativeButton("Back", null).create()
         s.show(dialog)
     }
 
-    private fun edit(s: Surface, initial: BindingStep?, kind: String, library: BindingLibrary, done: (BindingStep) -> Unit) {
+    private fun edit(s: Surface, initial: BindingStep?, kind: String, library: BindingLibrary, done: (BindingStep) -> Unit, keyOnly: Boolean = false) {
         val body = s.column().apply { setPadding(s.dp(12), s.dp(8), s.dp(12), s.dp(8)) }
         val error = s.text("").apply { setTextColor(0xffffc2b8.toInt()) }
         var result: () -> BindingStep = { BindingStep.Keyboard }
@@ -294,7 +294,12 @@ object BindingEditor {
             }
         }
         body.addView(error)
-        val dialog = s.dialog(kind, s.bounded(body)); s.show(dialog)
+        val dialog = s.dialog(kind, s.bounded(body))
+        if (!keyOnly) {
+            dialog.setOnCancelListener { choose(s, initial, library, false, done) }
+            dialog.setButton(AlertDialog.BUTTON_NEGATIVE, "Back") { _, _ -> choose(s, initial, library, false, done) }
+        }
+        s.show(dialog)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             try {
                 val step = result(); SlotCodec.validate(step)
