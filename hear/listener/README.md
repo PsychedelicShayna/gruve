@@ -80,6 +80,8 @@ With `--control PATH` the microphone stays closed until another program opens it
 
 Whatever cannot be done is answered with `{"error":"…"}`.
 
+A recording of more than 21 s is recognised in pieces, cut where nobody speaks, or after 20 s if somebody speaks without a pause. If one piece fails, the answer is an error. A piece without words, like a cough, adds nothing to the text, and the answer does not say so. Live speech goes first: it waits for one piece at most. If you disconnect, the rest is not recognised. If a recording that you announced does not go on for 3 s, you get an error and the connection closes.
+
 The last 15 s can still be asked for, and speech as a whole until 15 s after its end. This is kept in memory only, never on disk. Once the microphone is closed it cannot be asked for any more; whoever is reading still gets the rest. If fewer samples come than you asked for, the microphone was closed, or you read nothing for a few seconds or fell 15 s behind.
 
 ## Check it

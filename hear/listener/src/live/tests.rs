@@ -599,7 +599,7 @@ fn another_program_has_recordings_recognised() {
     assert_eq!(pieces.len(), 2);
     let samples: usize = pieces.iter().map(Vec::len).sum();
     assert!(samples > long.len() * 9 / 10, "{samples}");
-    assert!(pieces.iter().all(|piece| piece.len() <= 20 * 16_000));
+    assert!(pieces.iter().all(|piece| piece.len() <= 21 * 16_000));
 
     // The rest of a recording that is too long is not taken for the next request.
     let too_long = ask(&socket, r#"{"recognise":{"samples":57600001}}"#);
@@ -736,5 +736,41 @@ fn nothing_is_recognised_for_a_program_that_left() {
     let mut answer = String::new();
     BufReader::new(staying).read_line(&mut answer).unwrap();
     assert_eq!(answer.trim(), r#"{"text":"words"}"#);
+    held.finish();
+}
+
+#[test]
+fn a_recording_that_does_not_arrive_is_an_error() {
+    let held = Held::start("gruve-listen-part");
+    let stalled = held.send(2, &[0; 2]);
+    let ended = held.send(2, &[0; 2]);
+    ended.shutdown(std::net::Shutdown::Write).unwrap();
+    for (connection, problem) in [(ended, "ended early"), (stalled, "stopped arriving")] {
+        let mut answer = String::new();
+        // To the end: the connection closes.
+        BufReader::new(connection)
+            .read_to_string(&mut answer)
+            .unwrap();
+        assert!(answer.starts_with(r#"{"error":"#), "{answer}");
+        assert!(answer.contains(problem), "{answer}");
+    }
+    held.finish();
+}
+
+#[test]
+fn speech_without_a_pause_is_cut_as_live_speech_is() {
+    let held = Held::start("gruve-listen-unbroken");
+    let speech = &known_recording()[16_000..37_000];
+    let unbroken: Vec<i16> = speech.iter().copied().cycle().take(360_000).collect();
+    let pcm = [&[0; 8_000], unbroken.as_slice()].concat();
+    let bytes: Vec<u8> = pcm.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+    let _connection = held.send(pcm.len(), &bytes);
+    let mut given = Vec::new();
+    while given.iter().sum::<usize>() < 355_000 {
+        given.push(held.next_given());
+        held.go_on.send(()).unwrap();
+    }
+    assert!(given.len() > 1);
+    assert!(given.iter().all(|piece| *piece <= 21 * 16_000), "{given:?}");
     held.finish();
 }

@@ -30,14 +30,18 @@ use super::{
 /// piece that was sent in part gets this long twice.
 const LONGEST_READER_PAUSE: Duration = Duration::from_secs(3);
 
+/// A recording that was announced and does not go on for this long is given up.
+const LONGEST_SENDER_PAUSE: Duration = Duration::from_secs(3);
+
 /// How long somebody who left can go unnoticed.
 const PRESENCE_CHECK: Duration = Duration::from_millis(100);
 
 /// An hour, 115 MB.
 const LONGEST_RECORDING: u64 = 60 * 60 * 16_000;
 
-/// 20 s, as long as live speech can get. Whatever is longer is cut where nobody speaks.
-const LONGEST_PIECE: usize = 20 * 16_000;
+/// 21 s, as long as live speech can get: 20 s, the 0.1 s before it and the 0.75 s after it. Whatever
+/// is longer is cut where nobody speaks, or after 20 s if somebody speaks without a pause.
+const LONGEST_PIECE: usize = 21 * 16_000;
 
 /// One line from the other program.
 #[derive(Debug, Deserialize)]
@@ -129,7 +133,15 @@ fn answer(
                 return write_line(&mut connection, &Answer::Error(why));
             }
             Ok(Request::Recognise { samples }) => {
-                let pcm = read_samples(&mut requests, samples)?;
+                connection.set_read_timeout(Some(LONGEST_SENDER_PAUSE))?;
+                let pcm = match read_samples(&mut requests, samples) {
+                    Ok(pcm) => pcm,
+                    // Nobody knows where the next request would begin.
+                    Err(err) => {
+                        return write_line(&mut connection, &Answer::Error(format!("{err:#}")));
+                    }
+                };
+                connection.set_read_timeout(None)?;
                 recognise(&pcm, inputs, detector, &connection).map(Answer::Text)
             }
             Err(err) => Err(err.into()),
@@ -170,7 +182,10 @@ fn send_samples(mut connection: UnixStream, from: u64, samples: Stretch) -> Resu
 
 fn read_samples(requests: &mut impl Read, count: u64) -> Result<Vec<i16>> {
     let mut bytes = Vec::new();
-    let read = requests.take(2 * count).read_to_end(&mut bytes)?;
+    let read = requests
+        .take(2 * count)
+        .read_to_end(&mut bytes)
+        .context("the recording stopped arriving")?;
     if read as u64 != 2 * count {
         bail!("the recording ended early");
     }
