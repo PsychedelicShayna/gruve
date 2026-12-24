@@ -36,6 +36,6 @@ case "$*" in
     exec sleep 20
     ;;
 *"--model arguments"*)
-    for argument in "$@"; do echo "$argument" >&2; done
+    echo "$*" >&2
     ;;
 esac
