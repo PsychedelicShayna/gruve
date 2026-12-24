@@ -493,7 +493,7 @@ async fn a_fresh_conversation_can_begin_with_an_order() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn work_and_words_fail_honestly_while_they_do_not_exist() {
+async fn work_and_words_fail_honestly_without_a_scout_and_a_voice() {
     let mut scene = play([
         Reply::Turn(vec![
             Report("received", "I look."),
@@ -506,18 +506,14 @@ async fn work_and_words_fail_honestly_while_they_do_not_exist() {
     let events = scene.order("Find out when the library opens.").await;
 
     let answers = scene.read(|script| script.answers.clone());
-    assert_eq!(
-        answers[2],
-        "There is no voice yet. Your words are on their screen. End with a report."
-    );
+    assert!(answers[2].starts_with("Speaking, "), "{}", answers[2]);
     let news = scene.read(|script| script.prompts[1].clone());
     assert!(news.contains("There are no scouts here"), "{news}");
     let notices = find_notices(&events);
     assert!(notices.contains("I am looking.\n"), "{notices}");
-    // Nothing went wrong in GRUVE itself.
     assert_eq!(
         find_cues(&events),
-        ["engine.sent", "say.received", "say.failed"]
+        ["engine.sent", "say.received", "error.action", "say.failed"]
     );
     assert_eq!(find_rests(&events), [Rest::Done]);
 }

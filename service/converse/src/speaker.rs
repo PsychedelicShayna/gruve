@@ -1,10 +1,13 @@
-//! Plays the sounds of a conversation, and tells when each has been heard, or that it never was.
+//! Plays the sounds of a conversation and reads aloud, and tells what of it has been heard.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use gruve_events::{Cue, State};
+use anyhow::Context;
+use gruve_aloud::{Mouth, Voice};
+use gruve_events::{Cue, Event, Problem, SpeechId, State};
 use gruve_sound::{Heard, Output, Pack, Played, SAMPLE_RATE, Sound, Tape};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
@@ -31,7 +34,7 @@ pub struct HeardCue {
     pub end_ms: u64,
 }
 
-/// What became of a sound.
+/// What became of a sound, or of a text that is read aloud.
 pub enum Outcome {
     Heard(HeardCue),
     /// The speaker went away before its end.
@@ -39,10 +42,43 @@ pub enum Outcome {
         cue: Cue,
         asked_by: u64,
     },
+    /// How far the voice is.
+    Voice(Told),
+}
+
+/// One of the events `voice.*`, and the one that asked for the speech.
+pub struct Told {
+    pub event: Event,
+    pub asked_by: u64,
+}
+
+enum Report {
+    Cue(HeardCue),
+    Voice(Told),
+}
+
+/// A voice takes a moment to start, so it stays when the speaker is closed.
+#[derive(Clone)]
+struct LentVoice {
+    rate: u32,
+    voice: Arc<Mutex<Box<dyn Voice>>>,
+}
+
+impl Voice for LentVoice {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn say(&mut self, sentence: &str, sink: &mut dyn FnMut(&[f32]) -> bool) -> Result<(), Problem> {
+        let mut voice = self.voice.lock().unwrap_or_else(PoisonError::into_inner);
+        voice.say(sentence, sink)
+    }
 }
 
 struct Open {
-    sound: Sound,
+    sound: Arc<Sound>,
+    /// Only if there is a voice.
+    mouth: Option<Mouth>,
     /// Moves the tape on, if there is one.
     tape_runner: Option<AbortHandle>,
 }
@@ -59,11 +95,14 @@ pub struct Speaker {
     pack: Pack,
     /// Records in memory instead of playing aloud.
     tape: Option<Tape>,
+    voice: Option<LentVoice>,
     open: Option<Open>,
-    last_cue: Instant,
+    last_used: Instant,
     checked: Instant,
-    reports: UnboundedSender<HeardCue>,
-    heard: UnboundedReceiver<HeardCue>,
+    reports: UnboundedSender<Report>,
+    heard: UnboundedReceiver<Report>,
+    /// What is read aloud now, and the event that asked for it.
+    speaking: Option<(SpeechId, u64)>,
     /// Sounds that have to be heard, each with the event that asked for it.
     awaited: Vec<(Cue, u64)>,
     /// When the first of these was asked for, or the last sound ended.
@@ -80,7 +119,7 @@ fn may_go_unheard(cue: Cue) -> bool {
     )
 }
 
-/// Speech is reported as well, but there is none yet.
+/// The end of a speech is reported as well, but the mouth tells more about it.
 fn find_cue(played: Played) -> Option<HeardCue> {
     match played.what {
         Heard::Cue { cue, asked_by } => Some(HeardCue {
@@ -94,7 +133,7 @@ fn find_cue(played: Played) -> Option<HeardCue> {
 }
 
 /// Lets time pass on the tape as it passes everywhere else.
-async fn run_tape(tape: Tape, played: Receiver<Played>, reports: UnboundedSender<HeardCue>) {
+async fn run_tape(tape: Tape, played: Receiver<Played>, reports: UnboundedSender<Report>) {
     let clock = Clock::start();
     let seconds = tape.samples().len() as f64 / f64::from(SAMPLE_RATE);
     let mut length = Duration::from_secs_f64(seconds);
@@ -107,7 +146,7 @@ async fn run_tape(tape: Tape, played: Receiver<Played>, reports: UnboundedSender
         for mut report in played.try_iter().filter_map(find_cue) {
             report.start_ms += began_ms;
             report.end_ms += began_ms;
-            let _ = reports.send(report);
+            let _ = reports.send(Report::Cue(report));
         }
     }
 }
@@ -118,11 +157,13 @@ impl Speaker {
         Speaker {
             pack,
             tape,
+            voice: None,
             open: None,
-            last_cue: Instant::now(),
+            last_used: Instant::now(),
             checked: Instant::now(),
             reports,
             heard,
+            speaking: None,
             awaited: Vec::new(),
             moved_on: Instant::now(),
             outcomes: VecDeque::new(),
@@ -139,32 +180,85 @@ impl Speaker {
         Speaker::new(pack, Some(tape))
     }
 
+    /// Without a voice, nothing can be read aloud.
+    pub fn with_voice(self, voice: Box<dyn Voice>) -> Speaker {
+        let voice = LentVoice {
+            rate: voice.rate(),
+            voice: Arc::new(Mutex::new(voice)),
+        };
+        Speaker {
+            voice: Some(voice),
+            ..self
+        }
+    }
+
+    fn make_mouth(&self, sound: &Arc<Sound>) -> Option<Mouth> {
+        let voice = Box::new(self.voice.clone()?);
+        let reports = self.reports.clone();
+        let tell = move |asked_by, event| {
+            // If this fails, the conversation has ended.
+            let _ = reports.send(Report::Voice(Told { event, asked_by }));
+        };
+        Some(Mouth::new(Arc::clone(sound), None, voice, tell))
+    }
+
     fn open(&self) -> anyhow::Result<Open> {
         let reports = self.reports.clone();
         match &self.tape {
             Some(tape) => {
                 let sound = Sound::open(&self.pack, Output::Memory(tape.clone()))?;
+                let sound = Arc::new(sound);
                 let runner = tokio::spawn(run_tape(tape.clone(), sound.events(), reports));
                 Ok(Open {
+                    mouth: self.make_mouth(&sound),
                     sound,
                     tape_runner: Some(runner.abort_handle()),
                 })
             }
             None => {
-                let sound = Sound::open(&self.pack, Output::Speaker)?;
+                let sound = Arc::new(Sound::open(&self.pack, Output::Speaker)?);
                 let played = sound.events();
                 std::thread::Builder::new()
                     .name("sounds-heard".into())
                     .spawn(move || {
                         let mut heard = played.iter().filter_map(find_cue);
-                        heard.try_for_each(|report| reports.send(report))
+                        heard.try_for_each(|report| reports.send(Report::Cue(report)))
                     })?;
                 Ok(Open {
+                    mouth: self.make_mouth(&sound),
                     sound,
                     tape_runner: None,
                 })
             }
         }
+    }
+
+    fn note_report(&mut self, report: Report) {
+        match report {
+            Report::Cue(played) => self.note_heard(played),
+            Report::Voice(told) => self.note_told(told),
+        }
+    }
+
+    fn note_told(&mut self, told: Told) {
+        self.moved_on = Instant::now();
+        let is_over = match told.event {
+            Event::VoiceEnded { speech } | Event::VoiceFailed { speech, .. } => Some(speech),
+            _ => None,
+        };
+        if is_over.is_some_and(|speech| self.is_reading(speech)) {
+            self.end_speech();
+        }
+        self.outcomes.push_back(Outcome::Voice(told));
+    }
+
+    fn is_reading(&self, speech: SpeechId) -> bool {
+        self.speaking.is_some_and(|(current, _)| current == speech)
+    }
+
+    fn end_speech(&mut self) {
+        self.speaking = None;
+        self.last_used = Instant::now();
     }
 
     fn note_heard(&mut self, played: HeardCue) {
@@ -181,8 +275,8 @@ impl Speaker {
     }
 
     fn note_all_heard(&mut self) {
-        while let Ok(played) = self.heard.try_recv() {
-            self.note_heard(played);
+        while let Ok(report) = self.heard.try_recv() {
+            self.note_report(report);
         }
     }
 
@@ -193,6 +287,10 @@ impl Speaker {
         self.awaited.push((cue, asked_by));
     }
 
+    fn may_close(&self) -> bool {
+        self.open.is_some() && self.speaking.is_none()
+    }
+
     /// What was not heard by now never will be.
     fn close(&mut self) {
         self.open = None;
@@ -200,6 +298,13 @@ impl Speaker {
         let lost = self.awaited.drain(..);
         self.outcomes
             .extend(lost.map(|(cue, asked_by)| Outcome::Lost { cue, asked_by }));
+        // The mouth went with the speaker and tells nothing any more.
+        if let Some((speech, asked_by)) = self.speaking.take() {
+            let problem = Problem::Voice;
+            let event = Event::VoiceFailed { speech, problem };
+            self.outcomes
+                .push_back(Outcome::Voice(Told { event, asked_by }));
+        }
     }
 
     fn close_if_lost(&mut self) {
@@ -212,44 +317,72 @@ impl Speaker {
         }
     }
 
-    fn find_open(&mut self) -> anyhow::Result<&Sound> {
-        self.last_cue = Instant::now();
+    fn find_open(&mut self) -> anyhow::Result<&mut Open> {
+        self.last_used = Instant::now();
         self.close_if_lost();
         let open = match self.open.take() {
             Some(open) => open,
             None => self.open()?,
         };
-        Ok(&self.open.insert(open).sound)
+        Ok(self.open.insert(open))
     }
 
     /// `asked_by` is the event for which the machine wants it. An error means that nobody will
     /// hear it.
     pub fn play(&mut self, cue: Cue, trim_db: i8, asked_by: u64) -> anyhow::Result<()> {
-        self.find_open()?.cue(cue, trim_db, asked_by);
+        self.find_open()?.sound.cue(cue, trim_db, asked_by);
         if !may_go_unheard(cue) {
             self.wait_for(cue, asked_by);
         }
         Ok(())
     }
 
-    /// Silences everything that plays or waits, and plays the sound for "stopped". What was cut
-    /// off is not missed.
+    /// Reads a text aloud, beginning with sentence `from`, counted from 1. What was read before ends.
+    /// An error means that nobody will hear it.
+    pub fn speak(
+        &mut self,
+        speech: SpeechId,
+        text: &str,
+        with_local: bool,
+        from: u16,
+        asked_by: u64,
+    ) -> anyhow::Result<()> {
+        let mouth = self.find_open()?.mouth.as_mut();
+        let mouth = mouth.context("none is set up")?;
+        mouth.speak(asked_by, speech, text, with_local, from);
+        self.speaking = Some((speech, asked_by));
+        Ok(())
+    }
+
+    /// Fades this speech out. Nothing more is told about it.
+    pub fn silence(&mut self, speech: SpeechId) {
+        if !self.is_reading(speech) {
+            return;
+        }
+        if let Some(mouth) = self.open.as_mut().and_then(|open| open.mouth.as_mut()) {
+            mouth.stop();
+        }
+        self.end_speech();
+    }
+
+    /// Silences every sound that plays or waits, and plays the one for "stopped". What was cut off is
+    /// not missed. A speech has to be silenced by its number, or it counts as failed.
     pub fn stop(&mut self, asked_by: u64) -> anyhow::Result<()> {
         self.note_all_heard();
         self.awaited.clear();
         self.outcomes
             .retain(|outcome| matches!(outcome, Outcome::Heard(_)));
-        self.find_open()?.stop(asked_by);
+        self.find_open()?.sound.stop(asked_by);
         self.wait_for(Cue::Say(State::Cancelled), asked_by);
         Ok(())
     }
 
-    /// Whether it still has to tell what became of a sound.
+    /// Whether something is still to be heard, or to be told about it.
     pub fn is_anything_awaited(&self) -> bool {
-        !self.awaited.is_empty() || !self.outcomes.is_empty()
+        !self.awaited.is_empty() || !self.outcomes.is_empty() || self.speaking.is_some()
     }
 
-    /// What became of the next sound. May be dropped halfway.
+    /// The next thing that happened to a sound or a speech. May be dropped halfway.
     pub async fn next(&mut self) -> Outcome {
         loop {
             self.note_all_heard();
@@ -257,8 +390,8 @@ impl Speaker {
                 return outcome;
             }
             tokio::select! {
-                Some(played) = self.heard.recv() => self.note_heard(played),
-                () = sleep_until(self.last_cue + CLOSE_AFTER), if self.open.is_some() => {
+                Some(report) = self.heard.recv() => self.note_report(report),
+                () = sleep_until(self.last_used + CLOSE_AFTER), if self.may_close() => {
                     self.close();
                 }
                 () = sleep_until(self.checked + CHECK_EVERY), if !self.awaited.is_empty() => {
@@ -384,5 +517,58 @@ mod tests {
         assert_eq!(played.cue, Cue::Say(State::Cancelled));
         assert!(!speaker.is_anything_awaited());
         assert!(timeout(CLOSE_AFTER * 2, speaker.next()).await.is_err());
+    }
+
+    /// It thinks about the first sentence until nobody wants to hear it any more.
+    struct Slow;
+
+    impl Voice for Slow {
+        fn rate(&self) -> u32 {
+            24_000
+        }
+
+        fn say(&mut self, _: &str, sink: &mut dyn FnMut(&[f32]) -> bool) -> Result<(), Problem> {
+            while sink(&[]) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        }
+    }
+
+    fn begin_reading() -> Speaker {
+        let mut speaker = begin().0.with_voice(Box::new(Slow));
+        speaker.speak(SpeechId(4), "Yes.", false, 1, 9).unwrap();
+        speaker
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_speech_fails_once_if_the_speaker_is_lost() {
+        let mut speaker = begin_reading();
+        speaker.close();
+
+        assert!(speaker.is_anything_awaited());
+        let Outcome::Voice(Told { event, asked_by }) = speaker.next().await else {
+            panic!("no sound was asked for");
+        };
+        let (speech, problem) = (SpeechId(4), Problem::Voice);
+        assert_eq!(event, Event::VoiceFailed { speech, problem });
+        assert_eq!(asked_by, 9);
+        assert!(!speaker.is_anything_awaited());
+        assert!(timeout(CLOSE_AFTER, speaker.next()).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_speaker_stays_open_while_something_is_read() {
+        let mut speaker = begin_reading();
+        assert!(timeout(CLOSE_AFTER * 2, speaker.next()).await.is_err());
+        assert!(speaker.open.is_some());
+
+        // This one is over already.
+        speaker.silence(SpeechId(3));
+        assert!(speaker.is_anything_awaited());
+        speaker.silence(SpeechId(4));
+        assert!(!speaker.is_anything_awaited());
+        assert!(timeout(CLOSE_AFTER * 2, speaker.next()).await.is_err());
+        assert!(speaker.open.is_none());
     }
 }

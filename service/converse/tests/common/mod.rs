@@ -7,6 +7,7 @@ pub mod room;
 
 use std::time::Duration;
 
+use gruve_aloud::Voice;
 use gruve_converse::{
     Conversation, Handle, Helpers, Launcher, ListenerLauncher, Repairer, Speaker, Subscription,
 };
@@ -65,8 +66,19 @@ pub fn prepare_with(
     repairer: Option<Repairer>,
     helpers: Helpers,
 ) -> (Conversation, Handle) {
-    let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
     let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
+    prepare_speaking(folder, launcher, listener, repairer, helpers, speaker)
+}
+
+fn prepare_speaking(
+    folder: &TempDir,
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    repairer: Option<Repairer>,
+    helpers: Helpers,
+    speaker: Speaker,
+) -> (Conversation, Handle) {
+    let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
     Conversation::new(
         journal,
         launcher,
@@ -110,6 +122,26 @@ async fn begin_with_all(
 ) -> World {
     let folder = tempfile::tempdir().unwrap();
     let (conversation, handle) = prepare_with(&folder, launcher, listener, repairer, helpers);
+    run(folder, conversation, handle).await
+}
+
+/// The voice is heard on the tape. It lives outside of the clock of the test, which must not be
+/// paused.
+pub async fn begin_with_voice(
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    voice: Box<dyn Voice>,
+    tape: Tape,
+) -> World {
+    let folder = tempfile::tempdir().unwrap();
+    let speaker = Speaker::on_tape(Pack::built_in(), tape).with_voice(voice);
+    let helpers = Helpers::default();
+    let (conversation, handle) =
+        prepare_speaking(&folder, launcher, listener, None, helpers, speaker);
+    run(folder, conversation, handle).await
+}
+
+async fn run(folder: TempDir, conversation: Conversation, handle: Handle) -> World {
     tokio::spawn(conversation.run());
 
     let mut events = handle.subscribe(None).await.unwrap();

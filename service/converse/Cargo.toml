@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
+gruve-aloud = { path = "../../speak/aloud" }
 gruve-desk = { path = "../../deliver/desk" }
 gruve-events = { path = "../../core/events" }
 gruve-gate = { path = "../../converse/gate" }
