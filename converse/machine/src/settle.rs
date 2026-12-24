@@ -136,8 +136,11 @@ impl Machine {
         spoken.is_last_try = is_last_try;
         spoken.await_whole(seq);
 
+        let missing = spoken.await_missing_text(seq);
+
         let local = is_last_try;
-        for seg in spoken.await_missing_text(seq) {
+        self.clear_timer(Timer::Whole(utt));
+        for seg in missing {
             self.clear_timer(Timer::Segment(seg));
             self.act(Effect::TranscribeSegment { utt, seg, local });
         }
