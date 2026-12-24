@@ -31,8 +31,9 @@ fn read_address(path: &str) -> Result<&str, &'static str> {
 
     let end = address.find(['/', '?', '#']).unwrap_or(address.len());
     let host = &address[..end];
-    // Before an "@" stands a name to sign in with. It can also hide where an address leads.
-    if !host.starts_with(|it: char| it.is_ascii_alphanumeric()) || host.contains('@') {
+    // Before an "@" stands a name to sign in with. That can hide where an address leads, and so can
+    // a letter in percent form.
+    if !host.starts_with(|it: char| it.is_ascii_alphanumeric()) || host.contains(['@', '%']) {
         return Err(ONLY_PAGES);
     }
 
@@ -172,6 +173,8 @@ mod tests {
             );
             assert_eq!(decided, Err(NO_VIDEOS), "{host}");
         }
+        let hidden = json!({"path": "https://www.youtube%2Ecom/watch?v=1"});
+        assert_eq!(decide("read", &hidden), Err(ONLY_PAGES));
         let other = json!({"path": "https://notyoutube.com/"});
         assert!(decide("read", &other).is_ok());
     }

@@ -1,11 +1,12 @@
 //! Programs that go through the gate, to servers on this PC. The tests never leave it.
 
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use gruve_gate::{Gate, Target};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::{Instant, pause};
+use tokio::time::timeout;
 
 /// Returns the port of a server that repeats what it got, behind a head of its own if there is one,
 /// and never hangs up.
@@ -127,32 +128,6 @@ async fn a_plain_request_arrives_with_its_body_and_is_answered_once() {
     assert_eq!(got, expected);
 }
 
-/// Reads until the gate hangs up, and tells how long that took.
-async fn wait_for_end(program: &mut TcpStream) -> u64 {
-    let began = Instant::now();
-    let mut rest = Vec::new();
-    let _ = program.read_to_end(&mut rest).await;
-    began.elapsed().as_secs()
-}
-
-#[tokio::test]
-async fn nothing_stays_open_that_nobody_uses() {
-    let port = serve().await;
-    let gate = Gate::open(Some(local(port))).await.unwrap();
-    let ask = format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n");
-    let (mut quiet, mut done) = (send(&gate, &ask).await, send(&gate, &ask).await);
-    hear(&mut quiet).await;
-    hear(&mut done).await;
-
-    // From here on the clock runs ahead whenever nothing happens.
-    pause();
-    done.shutdown().await.unwrap();
-    let seconds = wait_for_end(&mut done).await;
-    assert!((30..=60).contains(&seconds), "{seconds}");
-    let seconds = seconds + wait_for_end(&mut quiet).await;
-    assert!((15 * 60..=16 * 60).contains(&seconds), "{seconds}");
-}
-
 #[tokio::test]
 async fn nonsense_is_refused() {
     let gate = Gate::open(None).await.unwrap();
@@ -173,7 +148,10 @@ async fn a_closed_gate_ends_what_goes_through_it() {
     // It ends in one way or another.
     let _ = program.read_to_end(&mut rest).await;
     assert!(rest.is_empty());
-    assert!(TcpStream::connect(address).await.is_err());
+    // A program that another test starts right now still has the socket for a moment.
+    let closed = async { while TcpStream::connect(address).await.is_ok() {} };
+    let waited = timeout(Duration::from_secs(5), closed).await;
+    assert!(waited.is_ok(), "it is still open");
 }
 
 #[tokio::test]
@@ -211,11 +189,25 @@ async fn run_enclosed(script: &str, admitted: Option<Target>) -> String {
     program.args(["-c", script]);
     program.env("NO_PROXY", "localhost").env("no_proxy", "*");
     program.env("http_proxy", "http://elsewhere:1");
-    let _gate = Gate::enclose(&mut program, admitted).unwrap();
-    let output = tokio::task::spawn_blocking(move || program.output().unwrap()).await;
+    program.stdout(Stdio::piped());
+    let door = Gate::enclose(&mut program, admitted).unwrap();
+    let running = program.spawn().unwrap();
+    let _gate = door.open().await.unwrap();
+    let output = tokio::task::spawn_blocking(move || running.wait_with_output().unwrap()).await;
     let output = output.unwrap();
     assert!(output.status.success(), "{output:?}");
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn a_program_that_does_not_start_keeps_nobody_waiting() {
+    let mut program = Command::new("/there/is/no/such/program");
+    let door = Gate::enclose(&mut program, None).unwrap();
+    assert!(program.spawn().is_err());
+    drop(program);
+    // The network was there before the program was missed, so its door may have come out.
+    let opened = timeout(Duration::from_secs(5), door.open()).await;
+    assert!(opened.is_ok(), "it waits for ever");
 }
 
 #[tokio::test]

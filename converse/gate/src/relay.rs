@@ -4,9 +4,7 @@ use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::net::tcp::{ReadHalf, WriteHalf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split};
 use tokio::time::{Instant, sleep};
 
 use crate::refuse;
@@ -17,8 +15,8 @@ const LONGEST_HEAD: usize = 64 * 1024;
 
 /// A model can think for minutes before it says something.
 const QUIET: Duration = Duration::from_secs(15 * 60);
-/// The same once one side has hung up. What is on its way may still arrive. Without it, a server that never hangs up would
-/// keep its connection when the program is long gone.
+/// The same once one side has hung up. What is on its way may still arrive. Without it, a server
+/// that never hangs up would keep its connection when the program is long gone.
 const QUIET_AT_THE_END: Duration = Duration::from_secs(30);
 
 /// Where the empty line is that ends a head: the place before it and the one behind it.
@@ -34,7 +32,7 @@ fn find_end(read: &[u8]) -> Option<(usize, usize)> {
 /// Reads up to the empty line. `read` is what has arrived already. Returns what came before the line
 /// and what came behind it.
 pub async fn read_head(
-    from: &mut (impl AsyncReadExt + Unpin),
+    from: &mut (impl AsyncRead + Unpin),
     mut read: Vec<u8>,
 ) -> Option<(String, Vec<u8>)> {
     loop {
@@ -75,7 +73,11 @@ impl Watch {
     }
 }
 
-async fn copy(from: &mut ReadHalf<'_>, to: &mut WriteHalf<'_>, watch: &Watch) -> io::Result<()> {
+async fn copy(
+    from: &mut (impl AsyncRead + Unpin),
+    to: &mut (impl AsyncWrite + Unpin),
+    watch: &Watch,
+) -> io::Result<()> {
     let mut piece = vec![0; 16 * 1024];
     loop {
         let length = from.read(&mut piece).await?;
@@ -91,8 +93,8 @@ async fn copy(from: &mut ReadHalf<'_>, to: &mut WriteHalf<'_>, watch: &Watch) ->
 /// A server can keep the connection open although it was asked not to. The program would then send
 /// its next request here as well, also one for somebody else.
 async fn answer_once(
-    from: &mut ReadHalf<'_>,
-    to: &mut WriteHalf<'_>,
+    from: &mut (impl AsyncRead + Unpin),
+    to: &mut (impl AsyncWrite + Unpin),
     watch: &Watch,
 ) -> io::Result<()> {
     let mut early = Vec::new();
@@ -113,12 +115,12 @@ async fn answer_once(
 
 /// `is_tunnel` if nobody can or should look at what goes through.
 pub async fn relay(
-    program: &mut TcpStream,
-    server: &mut TcpStream,
+    program: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    server: &mut (impl AsyncRead + AsyncWrite + Unpin),
     is_tunnel: bool,
 ) -> io::Result<()> {
-    let (mut from_program, mut to_program) = program.split();
-    let (mut from_server, mut to_server) = server.split();
+    let (mut from_program, mut to_program) = split(program);
+    let (mut from_server, mut to_server) = split(server);
     let watch = Watch(Mutex::new((Instant::now(), QUIET)));
 
     let answer = async {
@@ -131,5 +133,44 @@ pub async fn relay(
     tokio::select! {
         both = async { tokio::try_join!(ask, answer) } => both.map(|_| ()),
         () = watch.wait() => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::duplex;
+
+    use super::*;
+
+    /// How many minutes a tunnel stays open after its last word, to a server that never hangs up.
+    async fn measure(does_program_hang_up: bool) -> f32 {
+        let (mut program, mut inside) = duplex(64);
+        let (mut outside, _server) = duplex(64);
+        let last_word = async {
+            sleep(QUIET / 2).await;
+            program.write_all(b"hello").await.unwrap();
+            if does_program_hang_up {
+                program.shutdown().await.unwrap();
+            }
+            Instant::now()
+        };
+        let (ended, last) = tokio::join!(
+            async {
+                relay(&mut inside, &mut outside, true).await.unwrap();
+                Instant::now()
+            },
+            last_word
+        );
+        (ended - last).as_secs_f32() / 60.0
+    }
+
+    // The clock runs ahead whenever nothing happens. With real connections, it could overtake them.
+    #[tokio::test(start_paused = true)]
+    async fn nothing_stays_open_that_nobody_uses() {
+        let minutes = measure(false).await;
+        assert!((15.0..15.1).contains(&minutes), "{minutes}");
+        // It looks once in half a minute.
+        let minutes = measure(true).await;
+        assert!((0.5..=1.0).contains(&minutes), "{minutes}");
     }
 }

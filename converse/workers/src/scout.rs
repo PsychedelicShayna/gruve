@@ -5,6 +5,8 @@
 //! is a gate that lets nothing back to this PC or into the network at home.
 
 use std::env;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -29,7 +31,8 @@ const TO_START: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// NeoPi asks before every call, although it is told to ask for nothing. Files are closed a second
-/// time. NeoPi turns pages into text itself, and not with other programs or services.
+/// time. NeoPi turns pages into text itself first. If that is too little, it asks others after all:
+/// programs, which it does not find, and a service that reads pages.
 const SETTINGS: &str = "\
 tools:
   approval:
@@ -93,10 +96,12 @@ impl Running {
     async fn start(setup: &Setup) -> anyhow::Result<Running> {
         let folder = tempfile::tempdir().context("making an empty folder")?;
         let mut command = command(setup, &folder);
-        let gate = Gate::enclose(command.as_std_mut(), setup.model_at_home.clone())?;
+        let door = Gate::enclose(command.as_std_mut(), setup.model_at_home.clone())?;
         // NeoPi asks this one first, and would also fill it from the person's files.
-        command.env("PI_PROXY", format!("http://{}", gate.address()));
-        let mut neopi = NeoPi::run(command, SETTINGS)?;
+        command.env("PI_PROXY", format!("http://{}", door.address()));
+        let mut neopi = NeoPi::run(command, SETTINGS)
+            .context("it needs a network of its own, which this system may not allow")?;
+        let gate = door.open().await?;
         greet(&mut neopi).await?;
         Ok(Running {
             neopi,
@@ -110,7 +115,10 @@ impl Running {
 fn find_program(program: &Path) -> PathBuf {
     let folders = env::var_os("PATH").unwrap_or_default();
     let mut places = env::split_paths(&folders).map(|it| it.join(program));
-    let found = places.find(|it| it.is_file());
+    let is_program = |it: &PathBuf| {
+        fs::metadata(it).is_ok_and(|it| it.is_file() && it.permissions().mode() & 0o111 != 0)
+    };
+    let found = places.find(is_program);
     found.unwrap_or_else(|| program.to_owned())
 }
 
