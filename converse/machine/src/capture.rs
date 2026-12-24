@@ -439,9 +439,9 @@ impl Spoken {
             }
 
             let passes = self.passes.iter().filter(|it| it.segments == place + 1);
-            let passes = passes.filter(|it| wants(&it.text));
             let passes = passes.filter(|it| wants_pass(it));
-            texts.extend(passes.map(|it| self.list_own_parts(it).join(" ")));
+            let passes = passes.map(|it| self.list_own_parts(it).join(" "));
+            texts.extend(passes.filter(|it| wants(it)));
             texts.sort();
             texts.dedup();
         }
@@ -536,23 +536,47 @@ impl Spoken {
         in_pieces.any(|it| disputes(&it.text)) || in_passes.any(disputes)
     }
 
-    /// Whoever records everything also records what this PC says. This is the answer without that, if
-    /// it has the same words as the pieces. Otherwise it is all of it, because nobody can tell.
+    /// Whoever records everything also records what this PC says. This is the answer without that, or
+    /// all of it if it has other words for that, because then nobody can tell.
     fn list_own_parts<'a>(&self, pass: &'a Pass) -> Vec<&'a str> {
-        let pieces = &self.segments[..pass.segments];
-        if !pieces.iter().any(Segment::is_echo) || pass.words != list_final_words(pieces) {
-            return vec![&pass.text];
-        }
-        let mut end = 0;
+        self.cut_out_echo(pass).unwrap_or_else(|| vec![&pass.text])
+    }
+
+    /// What is left of an answer around the words that this PC said. None if they are not in it.
+    fn cut_out_echo<'a>(&self, pass: &'a Pass) -> Option<Vec<&'a str>> {
         let mut parts = Vec::new();
-        for piece in pieces {
-            let begin = end;
-            end += list_final_words(slice::from_ref(piece)).len();
+        let mut begin = 0;
+        let mut theirs = 0;
+        for piece in &self.segments[..pass.segments] {
+            let words = list_final_words(slice::from_ref(piece));
             if !piece.is_echo() {
-                parts.push(cut_words(&pass.text, begin..end));
+                theirs += words.len();
+            } else if !words.is_empty() {
+                let place = find_same_letters(&pass.words[begin..], &words.concat(), theirs)?;
+                parts.push(cut_words(&pass.text, begin..begin + place.start));
+                begin += place.end;
+                theirs = 0;
             }
         }
-        parts
+        parts.push(cut_words(&pass.text, begin..pass.words.len()));
+        Some(parts)
+    }
+
+    /// Whether nothing in this answer can be from this PC, apart from what is known to be. Behind
+    /// that, more words than the pieces have are the person's if one of their pieces has none.
+    fn is_from_person(&self, pass: &Pass) -> bool {
+        let (echoes, theirs): (Vec<_>, Vec<_>) = self.segments[..pass.segments]
+            .iter()
+            .partition(|it| it.is_echo() && it.has_final_text());
+        let known: Vec<_> = theirs
+            .iter()
+            .map(|it| list_final_words(slice::from_ref(it)))
+            .collect();
+        let has_place = echoes.is_empty() || known.iter().any(Vec::is_empty);
+        let can_have_more = has_place && !theirs.iter().any(|it| it.is_doubtful());
+        self.cut_out_echo(pass).is_some_and(|parts| {
+            can_have_more || !is_more(&list_words(&parts.join(" ")), &known.concat())
+        })
     }
 
     /// Whether an answer about any part of the recording can still come in time.
@@ -579,14 +603,14 @@ impl Spoken {
         }
     }
 
-    /// The answer that has this command more often than this, if this PC said nothing of it. It did
+    /// The answer that has this command more often than this, without what this PC said. It did
     /// not begin behind the pieces that the answer is about, so the one about the fewest counts.
     fn find_pass_with_more(&self, wanted: Command, known: usize) -> Option<&Pass> {
         let says_it = |text: &str| matches!(understand(text), Meaning::Command { command, .. } if command == wanted);
-        let is_from_person = |it: &&Pass| self.is_from_person(&it.words, it.segments);
-        let passes = self.passes.iter().filter(is_from_person);
-        let passes = passes.filter(|it| says_it(&it.text));
-        let passes = passes.map(|it| (list_places_of(&it.text, wanted).len(), it));
+        let passes = self.passes.iter().filter(|it| self.is_from_person(it));
+        let passes = passes.map(|it| (self.list_own_parts(it).join(" "), it));
+        let passes = passes.filter(|(text, _)| says_it(text));
+        let passes = passes.map(|(text, it)| (list_places_of(&text, wanted).len(), it));
         let with_more = passes.filter(|(count, _)| *count > known);
         let best = with_more.max_by_key(|(count, it)| (*count, Reverse(it.segments)));
         best.map(|(_, it)| it)
@@ -692,7 +716,7 @@ impl Spoken {
     /// more than what the others say, unless they have more words.
     pub(crate) fn is_stop_in_any_answer(&self) -> bool {
         let command = Command::Stop;
-        let can_count = |pass: &Pass| self.is_from_person(&pass.words, pass.segments);
+        let can_count = |pass: &Pass| self.is_from_person(pass);
         let can_fit = |text: &str| !list_words(text).is_empty() && fits_into(text, command);
         let texts = self.list_combinations(can_fit, can_count);
         // So many answers that could all be a part of it. In doubt, it was said.
@@ -746,15 +770,10 @@ impl Spoken {
     /// Whether this can be the text of everything. It must not bring back what this PC may have said,
     /// and it must not leave out what another answer had.
     fn is_usable(&self, text: &str) -> bool {
-        self.is_from_person(&list_words(text), self.segments.len()) && !self.lacks_words(text)
-    }
-
-    /// Whether these words about the first pieces have nothing that this PC may have said.
-    fn is_from_person(&self, words: &[String], segments: usize) -> bool {
-        let pieces = &self.segments[..segments];
-        let is_echoed = pieces.iter().any(Segment::is_echo);
-        let is_doubtful = has_more_words(words, pieces) && pieces.iter().any(Segment::is_doubtful);
-        !is_echoed && !is_doubtful
+        let is_echoed = self.segments.iter().any(Segment::is_echo);
+        let is_doubtful = has_more_words(&list_words(text), &self.segments)
+            && self.segments.iter().any(Segment::is_doubtful);
+        !is_echoed && !is_doubtful && !self.lacks_words(text)
     }
 
     /// Whether this text leaves out what another answer had.
@@ -763,7 +782,10 @@ impl Spoken {
         let leaves_out = |pass: &Pass| {
             let (before, after) = self.segments.split_at(pass.segments);
             // What this PC said is not missed.
-            let heard = leave_out_echo(&pass.words, before);
+            let heard = self.cut_out_echo(pass).map_or_else(
+                || leave_out_as_many(&pass.words, before),
+                |parts| list_words(&parts.join(" ")),
+            );
             let known = [heard, list_own_words(after)].concat();
             has_more_words(&pass.words, before) && has_fewer_words(&words, &known)
         };
@@ -877,32 +899,28 @@ fn list_own_words(segments: &[Segment]) -> Vec<String> {
         .collect()
 }
 
-/// An answer about these pieces without what this PC said in some of them. If the answer has other
-/// words for that, as many are left out at its end.
-fn leave_out_echo(words: &[String], segments: &[Segment]) -> Vec<String> {
-    let mut theirs = words.to_vec();
-    for echo in segments.iter().filter(|it| it.is_echo()) {
-        let said = list_final_words(slice::from_ref(echo));
-        match find_same_letters(&theirs, &said.concat()) {
-            Some(place) => drop(theirs.drain(place)),
-            None => theirs.truncate(theirs.len().saturating_sub(said.len())),
-        }
-    }
-    theirs
+/// If an answer has other words for what this PC said, as many are left out at its end.
+fn leave_out_as_many(words: &[String], segments: &[Segment]) -> Vec<String> {
+    let echoes = segments.iter().filter(|it| it.is_echo());
+    let echoes = echoes.map(|it| list_final_words(slice::from_ref(it)).len());
+    let kept = words.len().saturating_sub(echoes.sum());
+    words[..kept].to_vec()
 }
 
-/// "OK" can also be "O.K.", which is two words.
-fn find_same_letters(words: &[String], letters: &str) -> Option<Range<usize>> {
-    (0..words.len()).find_map(|begin| {
+/// The place with these letters that is the nearest to this one. "OK" can also be "O.K.", which is
+/// two words.
+fn find_same_letters(words: &[String], letters: &str, near: usize) -> Option<Range<usize>> {
+    let find_end = |begin: &usize| {
         let mut rest = letters;
-        for (place, word) in words.iter().enumerate().skip(begin) {
-            rest = rest.strip_prefix(word.as_str())?;
-            if rest.is_empty() {
-                return Some(begin..place + 1);
-            }
-        }
-        None
-    })
+        let end = words[*begin..].iter().position(|word| {
+            // Whatever does not fit leaves something that nothing can end.
+            rest = rest.strip_prefix(word.as_str()).unwrap_or("\0");
+            rest.is_empty()
+        })?;
+        Some(*begin..*begin + end + 1)
+    };
+    let places = (0..words.len()).filter_map(|begin| find_end(&begin));
+    places.min_by_key(|place| place.start.abs_diff(near))
 }
 
 fn is_stop(text: &str) -> bool {
@@ -918,11 +936,12 @@ fn has_fewer_words(words: &[String], others: &[String]) -> bool {
 /// Whether this answer about these pieces has more words than they have by themselves. GRUVE's name
 /// alone is as good as nothing.
 fn has_more_words(words: &[String], segments: &[Segment]) -> bool {
-    let known = list_final_words(segments);
-    let is_all_echo = segments.iter().all(Segment::is_echo);
-    let is_longer = has_fewer_words(&known, words);
+    !segments.iter().all(Segment::is_echo) && is_more(words, &list_final_words(segments))
+}
+
+fn is_more(words: &[String], known: &[String]) -> bool {
     let has_first_content = has_content(&words.join(" ")) && !has_content(&known.join(" "));
-    !is_all_echo && (is_longer || has_first_content)
+    has_fewer_words(known, words) || has_first_content
 }
 
 /// How many words would have to be changed, as a share of the longer text.

@@ -282,17 +282,52 @@ impl Hearing<'_> {
         texts
     }
 
-    /// The words of an answer without what this PC said, if it has the same words as the pieces.
+    /// The words of an answer without what this PC said, or all of them if it has other ones for that.
     fn leave_out_echo(&self, pass: &Pass) -> Option<Vec<String>> {
-        let whole = pass.heard.as_ref()?;
-        let pieces = self.pieces[..pass.pieces].iter();
-        let known: Vec<_> = pieces.clone().filter_map(|it| it.heard.clone()).collect();
-        let theirs = pieces.filter(|it| !it.is_known_echo());
-        let theirs = theirs.filter_map(|it| it.heard.clone()).flatten();
-        match known.concat() == *whole {
-            true => Some(theirs.collect()),
-            false => Some(whole.clone()),
+        self.cut_out_echo(pass).or(pass.heard.clone())
+    }
+
+    /// The same, but none if this PC's words are not in it.
+    fn cut_out_echo(&self, pass: &Pass) -> Option<Vec<String>> {
+        let mut rest = &pass.heard.as_ref()?[..];
+        let mut theirs = Vec::new();
+        let mut count = 0;
+        for piece in &self.pieces[..pass.pieces] {
+            let heard = piece.heard.as_deref().unwrap_or_default();
+            if !piece.is_known_echo() {
+                count += heard.len();
+            } else if !heard.is_empty() {
+                let is_here = |at: &usize| rest[*at..].starts_with(heard);
+                let places = (0..rest.len()).filter(is_here);
+                let place = places.min_by_key(|it| it.abs_diff(count))?;
+                theirs.extend_from_slice(&rest[..place]);
+                rest = &rest[place + heard.len()..];
+                count = 0;
+            }
         }
+        theirs.extend_from_slice(rest);
+        Some(theirs)
+    }
+
+    /// The words of the person in an answer, unless this PC may have said some of them too. Next to
+    /// this PC's words there can only be more than in the pieces if one of theirs has none.
+    fn use_theirs(&self, pass: &Pass) -> Option<Vec<String>> {
+        let pieces = &self.pieces[..pass.pieces];
+        if !pieces.iter().any(|it| it.is_known_echo()) {
+            return self.use_whole(pass);
+        }
+        let mut own = 0;
+        let mut has_silence = false;
+        let mut is_doubtful = false;
+        for piece in pieces.iter().filter(|it| !it.is_known_echo()) {
+            let count = piece.heard.as_ref().map_or(0, Vec::len);
+            own += count;
+            has_silence |= count == 0;
+            is_doubtful |= piece.is_over_sound || piece.is_warned();
+        }
+        let can_have_more = has_silence && !is_doubtful;
+        let theirs = self.cut_out_echo(pass);
+        theirs.filter(|it| can_have_more || it.len() <= own)
     }
 
     /// Everybody who said "stop" wants it to count, also if another answer about the same recording
@@ -300,8 +335,8 @@ impl Hearing<'_> {
     fn list_stops(&self) -> Vec<Vec<String>> {
         let passes = self.passes.iter();
         let about_everything = passes.filter(|it| it.pieces == self.pieces.len());
-        let texts = about_everything.filter_map(|it| self.use_whole(it));
-        let in_parts = self.combine_answers(self.pieces.len(), &|it| self.use_whole(it).is_some());
+        let texts = about_everything.filter_map(|it| self.use_theirs(it));
+        let in_parts = self.combine_answers(self.pieces.len(), &|it| self.use_theirs(it).is_some());
         texts
             .chain(in_parts)
             .filter(|it| read_command(it) == Some(Command::Stop))
@@ -514,7 +549,7 @@ impl Hearing<'_> {
         let known: Vec<_> = theirs.filter_map(|it| it.heard.clone()).collect();
         let known = count(&known.concat());
         let passes = self.passes.iter().filter(|it| {
-            let words = self.use_whole(it);
+            let words = self.use_theirs(it);
             words.is_some_and(|it| read_command(&it) == Some(command) && count(&it) > known.max(1))
         });
         let last = passes.map(|it| self.pieces[it.pieces - 1].began).max();
@@ -611,13 +646,6 @@ impl Hearing<'_> {
                 || is_yes(words)
                 || read_command(words).is_none() && yeses.iter().any(is_part)
         };
-        // Whoever records everything also records what this PC says.
-        let is_with_echo = |pass: &Pass| {
-            let pieces = &self.pieces[..pass.pieces];
-            let known = pieces.iter().filter_map(|it| it.heard.clone()).flatten();
-            pieces.iter().any(|it| it.is_known_echo())
-                && pass.heard.as_ref() == Some(&known.collect::<Vec<_>>())
-        };
         let mut in_pieces = self.pieces.iter().flat_map(|it| &it.answers);
         let mut passes = self.passes.iter();
         let is_in_time = |it: &Pass| now_ms < it.asked_ms + IN_TIME_MS;
@@ -626,7 +654,7 @@ impl Hearing<'_> {
             && in_pieces.all(|it| agrees(it))
             && passes.all(|it| {
                 !(is_any_in_time && it.is_unanswered())
-                    && (is_with_echo(it) || agrees(it.heard.as_deref().unwrap_or_default()))
+                    && agrees(&self.leave_out_echo(it).unwrap_or_default())
             })
     }
 
