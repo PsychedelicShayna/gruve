@@ -262,10 +262,11 @@ impl Machine {
     /// Somebody stopped it, and its turn was over by then. Whoever did that needs no reminder of
     /// it, but may need one of another order.
     fn note_stopped(&mut self, prompt: PromptId) {
-        if self.turn.is_unreported(prompt) {
-            self.turn
-                .unreported
-                .retain(|missing| missing.prompt != prompt);
+        let unreported = &mut self.turn.unreported;
+        if let Some(place) = unreported.iter().position(|it| it.prompt == prompt) {
+            // The assistant still knows that it owes a report.
+            let stopped = unreported.remove(place);
+            self.turn.quietly_done.join(&stopped.origin);
             if self.turn.unreported.is_empty() {
                 self.withdraw_reminder();
             }
