@@ -526,8 +526,15 @@ impl Hearing<'_> {
         let place = begin.map(|it| *last_time(it).unwrap_or(&places[it]));
         let place = place.map(|it| (it, it));
         let last = self.find_last_answer_with(command);
-        let last = last.map(|it| &self.pieces[it - 1]).or(places.last());
-        place.or(places.first().copied().zip(last.copied()))
+        let last = last.and_then(|it| self.find_last_of(it));
+        let last = last.or(places.last().copied());
+        place.or(places.first().copied().zip(last))
+    }
+
+    /// The person's last piece among the first ones.
+    fn find_last_of(&self, pieces: usize) -> Option<&Piece> {
+        let mut pieces = self.pieces[..pieces].iter().copied();
+        pieces.rfind(|it| !it.is_known_echo())
     }
 
     /// The beginning of the last piece in which somebody can have said the command once more, because
@@ -558,7 +565,8 @@ impl Hearing<'_> {
                 read_command(&it) == Some(command) && count(&it, it.len()) > known.max(1)
             })
         });
-        let last = passes.map(|it| self.pieces[it.pieces - 1].began).max();
+        let last = passes.filter_map(|it| Some(self.find_last_of(it.pieces)?.began));
+        let last = last.max();
         last.unwrap_or(0)
     }
 
@@ -566,12 +574,12 @@ impl Hearing<'_> {
     /// once more than any before.
     fn find_last_answer_with(&self, command: Command) -> Option<usize> {
         let answers = self.passes.iter();
-        let answers = answers.filter_map(|it| Some((it.pieces, it.heard.as_ref()?)));
+        let answers = answers.filter_map(|it| Some((it.pieces, self.leave_out_echo(it)?)));
         let mut answers: Vec<_> = answers
             .filter(|(_, words)| read_command(words) == Some(command))
             .collect();
         answers.sort_by_key(|(pieces, _)| *pieces);
-        let (mut pieces, mut words) = *answers.first()?;
+        let (mut pieces, mut words) = answers.first().cloned()?;
         for (later, longer) in answers {
             if longer.len() > words.len() && read_command(&longer[words.len()..]) == Some(command) {
                 (pieces, words) = (later, longer);

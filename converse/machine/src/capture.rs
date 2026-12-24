@@ -634,7 +634,10 @@ impl Spoken {
             begun.max(places.filter(|at| *at < end).count())
         });
         let said_more = self.find_pass_with_more(command, known);
-        let said_more = said_more.and_then(|it| self.segments[..it.segments].last());
+        let said_more = said_more.and_then(|it| {
+            let mut pieces = self.segments[..it.segments].iter();
+            pieces.rfind(|it| !it.is_echo())
+        });
         let first = places.map(|it| it.0).or(self.segments.first())?;
         // A piece can still have it later than such an answer.
         let ends = places.map(|it| it.1).into_iter().chain(said_more);
