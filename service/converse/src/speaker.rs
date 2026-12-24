@@ -5,10 +5,12 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use gruve_events::{Cue, State};
-use gruve_sound::{Heard, Output, Pack, Played, Sound, Tape};
+use gruve_sound::{Heard, Output, Pack, Played, SAMPLE_RATE, Sound, Tape};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, sleep_until};
+
+use crate::clock::Clock;
 
 /// An open stream keeps the audio device awake.
 const CLOSE_AFTER: Duration = Duration::from_secs(60);
@@ -24,6 +26,9 @@ const TAPE_STEP: Duration = Duration::from_millis(20);
 pub struct HeardCue {
     pub cue: Cue,
     pub asked_by: u64,
+    /// Its first and last sample, in milliseconds of the system's monotonic clock.
+    pub start_ms: u64,
+    pub end_ms: u64,
 }
 
 /// What became of a sound.
@@ -78,17 +83,30 @@ fn may_go_unheard(cue: Cue) -> bool {
 /// Speech is reported as well, but there is none yet.
 fn find_cue(played: Played) -> Option<HeardCue> {
     match played.what {
-        Heard::Cue { cue, asked_by } => Some(HeardCue { cue, asked_by }),
+        Heard::Cue { cue, asked_by } => Some(HeardCue {
+            cue,
+            asked_by,
+            start_ms: played.start.as_millis() as u64,
+            end_ms: played.end.as_millis() as u64,
+        }),
         Heard::Speech(_) => None,
     }
 }
 
 /// Lets time pass on the tape as it passes everywhere else.
 async fn run_tape(tape: Tape, played: Receiver<Played>, reports: UnboundedSender<HeardCue>) {
+    let clock = Clock::start();
+    let seconds = tape.samples().len() as f64 / f64::from(SAMPLE_RATE);
+    let mut length = Duration::from_secs_f64(seconds);
     while !reports.is_closed() {
         sleep(TAPE_STEP).await;
         tape.advance(TAPE_STEP);
-        for report in played.try_iter().filter_map(find_cue) {
+        length += TAPE_STEP;
+        // The tape counts from its beginning.
+        let began_ms = clock.now_ms().saturating_sub(length.as_millis() as u64);
+        for mut report in played.try_iter().filter_map(find_cue) {
+            report.start_ms += began_ms;
+            report.end_ms += began_ms;
             let _ = reports.send(report);
         }
     }

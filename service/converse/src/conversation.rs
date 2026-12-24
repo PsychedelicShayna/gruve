@@ -391,7 +391,7 @@ impl Conversation {
                 sound = self.speaker.next() => {
                     self.fire_due_timers(self.clock.now_ms());
                     match sound {
-                        speaker::Outcome::Heard(HeardCue { cue, asked_by }) => {
+                        speaker::Outcome::Heard(HeardCue { cue, asked_by, .. }) => {
                             self.take(Event::CuePlayed { cue }, Some(asked_by));
                         }
                         speaker::Outcome::Lost { cue, asked_by } => {
