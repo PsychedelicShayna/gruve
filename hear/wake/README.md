@@ -29,7 +29,7 @@ match listen_again(spotted.phrase, sentence, |samples| recogniser.recognise(samp
 
 - `sentence` is what was heard from 0.3 s before the sentence began until the hit.
 - Once the sentence has ended and its text is known, `complete` gives all the words after the phrase.
-- Asking twice left 7 false wakes in 23.6 hours of recorded speech, 5 of them in 6.5 hours of meetings. Whoever talks about a computer still wakes it: the words are there, and only you can decide what counts as a call.
+- Asking twice left 4 wakes in 23.6 hours of recorded speech that its transcripts do not explain. The goal was 1 in 8 hours, so it is missed. Whoever talks about a computer still wakes it: the words are there, and only you can decide what counts as a call.
 
 ## Did the PC say it?
 
@@ -66,3 +66,5 @@ SHERPA_ONNX_ARCHIVE_DIR=$PWD cargo test --locked
 ```
 
 One test needs the model: `GRUVE_WAKE_MODEL=$PWD/model cargo test --locked -- --ignored`.
+
+If the same program also uses the `ort` crate, both run on the ONNX Runtime from this archive. The measuring program does that with Parakeet.

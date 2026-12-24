@@ -1,6 +1,6 @@
 # How well are the wake words heard?
 
-Plays files to the [spotter](../../../hear/wake/) and counts two things: how many calls it notices, and how often it notices something that nobody said.
+Plays files to the [wake words](../../../hear/wake/) and counts two things: how many calls are noticed, and how often something is noticed that nobody said. First for the spotter alone, then after each check that follows it.
 
 ```sh
 cargo run --release -- spot MODELS zh-en:0.02:1.5:32:0 recording.s16
@@ -10,19 +10,19 @@ Recordings are 16-bit, 16 kHz, one channel, without a header. The settings are t
 
 ## Results
 
-Measured on 2026-12-23 and 24 with `sherpa-onnx` 2.0.4. [All figures](results/2026-12-23-spotter.md).
+Measured on 23 and 24 December 2026 with `sherpa-onnx` 2.0.4. All figures: [the spotter](results/2026-12-23-spotter.md), [the checks after it](results/2026-12-24-checks.md).
 
-| | |
-|---|---|
-| Calls noticed, nothing around them | 99.4% |
-| with echo of 0.4 s | 95.9% |
-| with music or other speech 15 dB below | 97.6% |
-| with noise 5 dB below, or a quiet voice | 75.6%, 71.4% |
-| Median delay after the phrase | 0.26 s |
-| Noticed although no transcript has it | 316 times in 8 hours of speech |
-| Processor | 1.1 to 1.3% of one thread |
+| | Spotter alone | After the second listen |
+|---|---|---|
+| Calls noticed, nothing around them | 99.4% | **96.5%** |
+| with echo of 0.4 s | 95.9% | 93.1% |
+| with music 15 dB below | 97.6% | 95.0% |
+| with other speech 15 dB below | 97.6% | 89.8% |
+| with noise 5 dB below | 75.6% | 72.6% |
+| Median delay after the phrase | 0.26 s | 0.44 s |
+| Although no transcript has it, in 8 hours of speech | 316 | **1.4** |
 
-The spotter alone is far too eager. It is only the first of two steps: whatever it notices has to be recognised again before GRUVE wakes up.
+The goals are 95% of the calls and at most 1 false wake in 8 hours. The first is reached without noise or echo. **The second is missed**: 4 in 23.6 hours, although three of them may be gaps in the transcripts. These are only the false ones: whoever talks about computers wakes GRUVE by saying the word. The spotter needs 1.1 to 1.3% of one thread; the recogniser only runs when it has noticed something, in meetings about 50 times an hour.
 
 **Be careful with these numbers.**
 
@@ -59,5 +59,14 @@ sh run.sh DATA target/release/gruve-wake-bench zh-en:0.02:1.5:32:0 DATA/sets/fin
 python report_calls.py DATA/calls/final DATA/hits/zh-en:0.02:1.5:32:0/final
 python report_speech.py DATA/sets DATA/hits/zh-en:0.02:1.5:32:0/sets final
 ```
+
+The checks need two more models, a speech detector and the recogniser. For each recording:
+
+```sh
+gruve-wake-bench segments silero_vad_v5.onnx RECORDING.s16 > SEGMENTS.tsv
+gruve-wake-bench confirm PARAKEET 300 300 RECORDING.s16 SEGMENTS.tsv HITS.tsv > CHECKED.tsv
+```
+
+`report_confirmed.py` counts the calls that remain. For the false wakes, `report_speech.py` takes the lines of `CHECKED.tsv` with `found` in the fourth column instead of the hits. `scenes.py` and `commands.py` make the scenes with a video and the calls of "stop" and "over".
 
 The scripts ran with Python 3.14, NumPy 2.5, SciPy 1.18, PyArrow 24 and soundfile 0.14.

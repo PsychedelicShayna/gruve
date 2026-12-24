@@ -10,7 +10,7 @@ import pathlib
 import statistics
 import sys
 
-from report_calls import LATEST, RATE
+from report_calls import LATEST, RATE, find_middle_and_late
 from report_speech import read_rows
 
 GROUPS = ["Computer", "NumberOne", "alone"]
@@ -33,6 +33,6 @@ for path in sorted(confirmed_folder.glob("*.tsv")):
         rows = [row for row in results if group in (None, row[0], row[1])]
         return f"{100 * statistics.mean(row[column] for row in rows):.1f}%"
 
-    delays = sorted(row[5] for row in results if row[5] is not None)
-    times = [f"{delays[int(part * len(delays))]:.0f}" for part in (0.5, 0.95)]
+    delays = [row[5] for row in results if row[5] is not None]
+    times = [f"{delay:.0f}" for delay in find_middle_and_late(delays)]
     print(path.stem, len(results), share(2), share(3), share(4), *(share(4, group) for group in GROUPS), *times, sep="\t")
