@@ -34,10 +34,13 @@ impl Machine {
         self.enter_stage(utt, Stage::Settling);
         self.listen_for_more(utt);
 
-        // The key can be pressed before the last word is over. The time runs from its end.
-        if self.find_spoken(utt).is_some_and(|it| !it.is_talking()) {
-            self.start_timer(Timer::Settle(utt), self.limits.settle);
-        }
+        // The key can be pressed before the last word is over. The time runs anew from its end. If
+        // nobody ever tells that end, this order must not hold up all later ones.
+        let limit = match self.find_spoken(utt).is_some_and(|it| it.is_talking()) {
+            true => self.limits.last_word,
+            false => self.limits.settle,
+        };
+        self.start_timer(Timer::Settle(utt), limit);
         self.consider_settled(utt);
     }
 
@@ -53,7 +56,7 @@ impl Machine {
         if spoken.is_text_awaited() {
             return;
         }
-        if spoken.is_exactly(Command::Stop) {
+        if spoken.is_stop_in_any_answer() {
             // It cannot wait for a better text.
             self.row("U7");
             return self.obey_spoken(utt, Command::Stop);
@@ -113,7 +116,7 @@ impl Machine {
             return;
         }
         // "Stop" cannot wait.
-        let is_stop = |it: &mut Spoken| it.is_stop_in_whole();
+        let is_stop = |it: &mut Spoken| it.is_stop_in_any_answer();
         if self.timers.is_running(Timer::Whole(utt)) || self.find_spoken(utt).is_some_and(is_stop) {
             self.text_changed(utt);
         }
@@ -138,12 +141,12 @@ impl Machine {
         self.note_pass(utt, text);
         let cause = self.cause;
         let spoken = self.find_spoken(utt).filter(|it| it.takes_whole(cause));
-        let Some(spoken) = spoken else {
+        let Some((spoken, asked)) = spoken.zip(cause) else {
             return self.weigh_earlier_answer(utt);
         };
         spoken.whole = match list_words(text).is_empty() {
             true => Whole::Missing,
-            false => Whole::Text(text.trim().to_owned()),
+            false => Whole::Text(asked),
         };
         match spoken.is_final {
             true => self.check_final_text(utt),

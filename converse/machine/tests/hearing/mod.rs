@@ -93,7 +93,9 @@ pub struct Order {
     pub kept: u64,
 }
 
-/// The recording so far, recognised in one go.
+/// The recording so far, recognised in one go. If a request is answered twice with different words,
+/// there is one for each answer, and the first answer is the last of them.
+#[derive(Clone)]
 pub struct Pass {
     /// The event for which it was asked.
     pub asked: u64,
@@ -121,8 +123,13 @@ impl Pass {
 /// A command that GRUVE may have heard.
 pub struct Said {
     pub command: Command,
-    /// The event with which it began, or with which the key was pressed after that.
+    /// The event with which it began, or with which the key was pressed after that. If nobody can
+    /// tell, it is the last possible one.
     pub began: u64,
+    /// The first possible one.
+    pub began_first: u64,
+    /// Whatever was ordered before this may end with it. That is `began`, unless it was said again.
+    pub said_last: u64,
     /// Every answer of the recogniser says so.
     pub is_certain: bool,
 }
@@ -239,32 +246,65 @@ impl Hearing<'_> {
         self.use_whole(self.find_whole()?)
     }
 
+    /// Everything that the first pieces can say together: any answer about all of them, or any
+    /// answer about the last of them behind everything that the ones before it can say.
+    fn combine_answers(&self, count: usize, counts: &dyn Fn(&Pass) -> bool) -> Vec<Vec<String>> {
+        let Some(last) = count.checked_sub(1) else {
+            return vec![Vec::new()];
+        };
+        let passes = self.passes.iter().filter(|it| it.pieces == count);
+        let passes = passes.filter(|it| counts(it));
+        let mut texts: Vec<_> = passes.filter_map(|it| it.heard.clone()).collect();
+        texts.retain(|it| !it.is_empty());
+
+        let piece = self.pieces[last];
+        if piece.heard.is_none() {
+            return texts;
+        }
+        for before in self.combine_answers(last, counts) {
+            if !piece.has_own_words() {
+                texts.push(before);
+                continue;
+            }
+            let answers = piece.answers.iter().filter(|it| !it.is_empty());
+            texts.extend(answers.map(|it| [&before[..], it].concat()));
+        }
+        texts
+    }
+
     /// Everybody who said "stop" wants it to count, also if another answer about the same recording
     /// has different words.
     fn list_stops(&self) -> Vec<Vec<String>> {
         let passes = self.passes.iter();
         let about_everything = passes.filter(|it| it.pieces == self.pieces.len());
         let texts = about_everything.filter_map(|it| self.use_whole(it));
+        let in_parts = self.combine_answers(self.pieces.len(), &|it| self.use_whole(it).is_some());
         texts
+            .chain(in_parts)
             .filter(|it| read_command(it) == Some(Command::Stop))
             .collect()
     }
 
-    fn use_whole(&self, whole: &Pass) -> Option<Vec<String>> {
-        let whole = whole.heard.clone()?;
-        let heard = self.pieces.iter().filter_map(|piece| piece.heard.clone());
+    /// The words of an answer, unless this PC may have said some of them.
+    fn use_whole(&self, pass: &Pass) -> Option<Vec<String>> {
+        let whole = pass.heard.clone()?;
+        let pieces = &self.pieces[..pass.pieces];
+        let heard = pieces.iter().filter_map(|piece| piece.heard.clone());
         let heard: Vec<_> = heard.flatten().collect();
         let has_more = whole.len() > heard.len() || is_nothing(&heard) && !is_nothing(&whole);
         let is_doubtful = |piece: &&Piece| {
             piece.is_known_echo() || has_more && (piece.is_over_sound || piece.is_warned())
         };
-        (!self.pieces.iter().any(is_doubtful)).then_some(whole)
+        (!pieces.iter().any(is_doubtful)).then_some(whole)
     }
 
-    /// Every text that the order may go out with.
+    /// Every text that the order may go out with. If the last request was answered twice, that can be
+    /// either answer.
     pub fn list_texts(&self) -> Vec<Vec<String>> {
-        let texts = self.join_pieces().into_iter();
-        texts.chain(self.find_usable_whole()).collect()
+        let last = self.find_whole().map(|it| it.asked);
+        let passes = self.passes.iter().filter(|it| Some(it.asked) == last);
+        let wholes = passes.filter_map(|it| self.use_whole(it));
+        self.join_pieces().into_iter().chain(wholes).collect()
     }
 
     /// Whether an order can go out with these words instead of the pieces' own ones. Where two
@@ -323,9 +363,9 @@ impl Hearing<'_> {
     /// nobody could tell. Nor could anybody if it has different words, but as many of them as
     /// any answer.
     pub fn loses_words(&self, text: &[String]) -> bool {
-        let is_made_up = self
-            .find_whole()
-            .is_some_and(|whole| whole.is_made_up && whole.heard.as_deref() == Some(text));
+        let passes = self.passes.iter();
+        let mut wholes = passes.filter(|it| it.pieces == self.pieces.len());
+        let is_made_up = wholes.any(|it| it.is_made_up && it.heard.as_deref() == Some(text));
         let count = |pieces: &[&Piece]| {
             let heard = pieces.iter().filter_map(|it| it.heard.as_ref());
             heard.flatten().count()
@@ -392,9 +432,10 @@ impl Hearing<'_> {
         Some((command, places))
     }
 
-    /// Where the words of the command began, without what led in to them. If only the whole recording
-    /// has all of them, the first one can still be the end of a piece.
-    fn find_beginning_of(&self, command: Command) -> Option<&Piece> {
+    /// The first and the last place where the words of the command can have begun, without what led in
+    /// to them. If only the whole recording has all of them, the first one can still be the end of a
+    /// piece.
+    fn find_beginnings_of(&self, command: Command) -> Option<(&Piece, &Piece)> {
         let first_word = match command {
             Command::NeverMind => Some("never"),
             Command::TryAgain => Some("try"),
@@ -405,10 +446,10 @@ impl Hearing<'_> {
             let last = piece.heard.as_ref().and_then(|it| it.last());
             first_word.is_some() && last.map(String::as_str) == first_word
         };
-        if self.find_in_pieces().map(|(it, _)| it) != Some(command)
-            && let Some(piece) = self.pieces.iter().rfind(ends_with_it)
-        {
-            return Some(piece);
+        let is_in_pieces = self.find_in_pieces().map(|(it, _)| it) == Some(command);
+        let begun: Vec<_> = self.pieces.iter().filter(ends_with_it).collect();
+        if let ([first, ..], [.., last], false) = (&begun[..], &begun[..], is_in_pieces) {
+            return Some((first, last));
         }
         let places = self.list_places_of(command);
         let says_it = |begin: &usize| {
@@ -416,7 +457,8 @@ impl Hearing<'_> {
             read_command(&heard.flatten().collect::<Vec<_>>()) == Some(command)
         };
         let begin = (0..places.len()).rfind(says_it);
-        begin.map(|it| places[it]).or(places.last().copied())
+        let place = begin.map(|it| (places[it], places[it]));
+        place.or(places.first().copied().zip(places.last().copied()))
     }
 
     /// Nobody can tell in which piece a command was said that only the whole recording has.
@@ -432,18 +474,21 @@ impl Hearing<'_> {
         texts.extend(self.list_stops());
         let commands = texts.iter().filter_map(|text| read_command(text));
         let said = commands.filter_map(|command| {
-            let began = self.find_beginning_of(command)?.began;
+            let (first, last) = self.find_beginnings_of(command)?;
             let mut others = texts.iter().map(|text| read_command(text));
             Some(Said {
                 command,
-                began: began.max(self.given),
+                began: last.began.max(self.given),
+                began_first: first.began.max(self.given),
+                said_last: last.began.max(self.given),
                 is_certain: others.all(|it| it == Some(command)),
             })
         });
         said.collect()
     }
 
-    /// The call for a fresh conversation in front of the first order in it.
+    /// The call for a fresh conversation in front of the first order in it. Somebody can say it once
+    /// more, and then everything before that is over.
     pub fn find_fresh_call(&self) -> Option<Said> {
         let texts = self.list_texts();
         let has_order = |text: &Vec<String>| find_first_order(text).is_some();
@@ -455,9 +500,16 @@ impl Hearing<'_> {
         let has_call = |piece: &&&Piece| piece.heard.iter().flatten().any(|word| word == "fresh");
         let first = self.pieces.iter().find(is_word_of_order);
         let place = first.filter(has_call).or(self.pieces.first())?;
+        let is_call = |piece: &&&Piece| {
+            let heard = piece.heard.as_deref();
+            heard.and_then(read_command) == Some(Command::Fresh)
+        };
+        let last_call = self.pieces.iter().rfind(is_call).map(|it| it.began);
         Some(Said {
             command: Command::Fresh,
             began: place.began.max(self.given),
+            began_first: place.began.max(self.given),
+            said_last: place.began.max(last_call.unwrap_or(0)).max(self.given),
             is_certain: texts.iter().all(has_order),
         })
     }
@@ -498,6 +550,14 @@ impl Hearing<'_> {
             })
     }
 
+    /// Whether GRUVE's name is in the yes in every way in which the recording was ever understood.
+    fn is_named_everywhere(&self) -> bool {
+        let is_named_yes =
+            |words: &[String]| is_named(words) && read_command(words) == Some(Command::Approve);
+        let texts = self.combine_answers(self.pieces.len(), &|_| true);
+        texts.iter().all(|it| is_named_yes(it))
+    }
+
     /// Whether the person said yes to this question. What cannot be undone needs GRUVE's name, and
     /// everything else needs it if this PC may have said it. The name has to be said to the same
     /// question. Whatever follows does not matter.
@@ -506,7 +566,7 @@ impl Hearing<'_> {
             let is_theirs = || pieces.iter().all(|it| it.is_surely_theirs());
             read_command(words) == Some(Command::Approve)
                 && is_said_to(pieces, ask)
-                && (is_named(words) || !is_serious && is_theirs())
+                && (is_named(words) && self.is_named_everywhere() || !is_serious && is_theirs())
         };
         let pieces = self.pieces.iter().copied();
         let pieces: Vec<_> = pieces.filter(|it| it.has_own_words()).collect();

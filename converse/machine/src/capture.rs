@@ -3,6 +3,7 @@
 //! Silence is measured in samples from the end of the last words, so a slow recogniser never
 //! looks like a pause, and a humming fan never looks like speech.
 
+use std::slice;
 use std::time::Duration;
 
 use gruve_events::{
@@ -14,7 +15,8 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, find_end_phrase, has_content, is_lead_in, list_words, understand,
+    Meaning, begins_command, cut_words, ends_with_beginning, find_end_phrase, fits_into,
+    has_content, has_other_number, has_word_of, is_lead_in, list_words, understand,
 };
 use crate::utterance::Utterance;
 
@@ -33,6 +35,9 @@ const SILENCES: [Timer; 4] = [
 const QUIETER_DB: i8 = -6;
 const QUIETER_OVER_SPEECH_DB: i8 = -10;
 
+/// More than three answers about each of five pieces.
+const MOST_COMBINATIONS: usize = 1_000;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Heard {
     /// It still goes on, or its text has not come yet.
@@ -42,6 +47,31 @@ enum Heard {
     Nothing,
     /// Something was said, and nobody knows what.
     Failed,
+}
+
+/// A final answer about one piece.
+#[derive(Debug, PartialEq)]
+struct Final {
+    rev: u32,
+    text: String,
+    words: Vec<String>,
+    witness: Witness,
+}
+
+/// If two answers claim to be equally old, the one with the greater doubt counts as the newer one.
+fn measure_doubt(witness: Witness) -> u8 {
+    match witness {
+        Witness::Clear => 0,
+        Witness::Unknown => 1,
+        Witness::Echo => 2,
+    }
+}
+
+impl Final {
+    /// For the order in which the answers count, whenever they came.
+    fn age(&self) -> (u32, u8, &str) {
+        (self.rev, measure_doubt(self.witness), &self.text)
+    }
 }
 
 /// One stretch of speech between two pauses.
@@ -60,16 +90,16 @@ struct Segment {
     is_cut: bool,
     /// Who said it, once its text is final. Before that, only what speaks against the person.
     witness: Option<Witness>,
-    /// The same from the newest final answer, also if another one has the better text.
-    newest_witness: Option<(u32, Witness)>,
     /// This PC made sound meanwhile.
     is_over_sound: bool,
     /// The question that was the newest one when it began.
     question: Option<NewestAsk>,
     /// The event with which it began.
     began_seq: u64,
-    /// Every final text it was given, except for what this PC said.
-    answers: Vec<Vec<String>>,
+    /// Every final answer it was given.
+    finals: Vec<Final>,
+    /// The newest draft that had a doubt that the person said it.
+    doubt: Option<(u32, Witness)>,
 }
 
 impl Segment {
@@ -77,10 +107,22 @@ impl Segment {
         self.witness == Some(Witness::Echo)
     }
 
-    /// Whether the newest answer has a doubt that the person said it.
+    /// Who said it in the eyes of the newest answer, or of a draft that is newer and has a doubt.
+    fn find_newest_witness(&self) -> Option<Witness> {
+        let newest = self
+            .finals
+            .iter()
+            .max_by(|one, other| one.age().cmp(&other.age()));
+        let newest = newest.map(|it| (it.rev, it.witness));
+        let doubt = self
+            .doubt
+            .filter(|(rev, _)| newest.is_none_or(|it| it.0 < *rev));
+        doubt.or(newest).map(|(_, witness)| witness)
+    }
+
     fn is_newly_doubted(&self) -> bool {
-        let newest = self.newest_witness;
-        newest.is_some_and(|(_, witness)| witness != Witness::Clear)
+        let newest = self.find_newest_witness();
+        newest.is_some_and(|it| it != Witness::Clear)
     }
 
     /// Whether the person said it, and surely not this PC.
@@ -107,18 +149,34 @@ impl Segment {
         matches!(self.heard, Heard::Words | Heard::Nothing)
     }
 
-    /// Whether this final text is better than what is known. Answers can come in any order, and one
-    /// that hears less does not take back what another one heard.
-    fn is_improved_by(&self, rev: u32, words: &[String], witness: Witness) -> bool {
-        let is_newer = self.rev.is_none_or(|known| known < rev);
-        if !self.has_final_text() {
-            return true;
+    fn note_final(&mut self, answer: Final) {
+        if !self.finals.contains(&answer) {
+            self.finals.push(answer);
         }
-        if self.is_echo() || witness == Witness::Echo {
-            return is_newer;
-        }
-        let known = list_words(&self.text);
-        has_fewer_words(&known, words) || is_newer && !has_fewer_words(words, &known)
+    }
+
+    /// The answers that can have the text, oldest first. The answers can come in any order, so all of
+    /// them decide: if one says that this PC spoke, no older one counts.
+    fn list_counting(&self) -> Vec<&Final> {
+        let mut finals: Vec<_> = self.finals.iter().collect();
+        finals.sort_by(|one, other| one.age().cmp(&other.age()));
+        let last_echo = finals.iter().rposition(|it| it.witness == Witness::Echo);
+        finals.split_off(last_echo.map_or(0, |it| it + 1))
+    }
+
+    /// The answer that has the text: the newest one that takes back no words that another one heard.
+    fn find_best(&self) -> Option<&Final> {
+        let counting = self.list_counting();
+        let is_whole = |it: &&&Final| {
+            let mut others = counting.iter();
+            !others.any(|other| has_fewer_words(&it.words, &other.words))
+        };
+        let best = counting.iter().rfind(is_whole).copied();
+        best.or_else(|| {
+            self.finals
+                .iter()
+                .max_by(|one, other| one.age().cmp(&other.age()))
+        })
     }
 }
 
@@ -129,7 +187,8 @@ pub(crate) enum Whole {
     Missing,
     /// The event for which it was asked. Every other answer is about a shorter utterance.
     Asked(u64),
-    Text(String),
+    /// The event for which it was asked. All answers to that are among the passes.
+    Text(u64),
 }
 
 /// One time that the whole recording was to be recognised.
@@ -188,10 +247,8 @@ pub(crate) struct Spoken {
     pub(crate) is_last_try: bool,
     /// All words are known, and the utterance has its final text.
     pub(crate) is_final: bool,
-    /// The words of that text.
-    settled: Vec<String>,
-    /// It is the text of the whole recording, and not that of the pieces.
-    is_settled_on_whole: bool,
+    /// That text.
+    settled: String,
     /// The event for which cleaning up was asked, while that goes on.
     pub(crate) shaping: Option<u64>,
     /// It is the first order of a fresh conversation, which has not begun yet. Whatever was ordered
@@ -216,8 +273,7 @@ impl Spoken {
             has_given_up: false,
             is_last_try: false,
             is_final: false,
-            settled: Vec::new(),
-            is_settled_on_whole: false,
+            settled: String::new(),
             shaping: None,
             opens_fresh: None,
         }
@@ -233,11 +289,11 @@ impl Spoken {
             awaited: Vec::new(),
             is_cut: false,
             witness: None,
-            newest_witness: None,
             is_over_sound: speech.is_over_sound,
             question: speech.asked,
             began_seq: speech.seq,
-            answers: Vec::new(),
+            finals: Vec::new(),
+            doubt: None,
         });
     }
 
@@ -283,15 +339,104 @@ impl Spoken {
         pieces.collect()
     }
 
-    /// The piece in which this command began. The first pieces can have been misheard, and the last
-    /// ones too if the first word of the command is there.
-    fn find_place_of(&self, wanted: Command) -> Option<&Segment> {
+    /// The first and the last piece in which this command can have begun. The first pieces can have
+    /// been misheard, and the last ones too if the first word of the command is there.
+    fn find_places_of(&self, wanted: Command) -> Option<(&Segment, &Segment)> {
         let is_meant = |meaning: Meaning| matches!(meaning, Meaning::Command { command, .. } if command == wanted);
         let pieces = self.list_pieces_with_words();
         let mut endings = (0..pieces.len()).map(|begin| &pieces[begin..]);
         let place = endings.find_map(|ending| Self::find_beginning(ending, is_meant));
-        let begins_it = |it: &&&Segment| begins_command(&it.text, wanted);
-        place.or_else(|| pieces.iter().rfind(begins_it).copied())
+        let begins_it = |it: &&&Segment| ends_with_beginning(&it.text, wanted);
+        let mut begun = pieces.iter().filter(begins_it).copied();
+        let first_begun = begun.next();
+        let last_begun = begun.next_back().or(first_begun);
+        place.map(|it| (it, it)).or(first_begun.zip(last_begun))
+    }
+
+    /// The text of all pieces, and every other one that comes out if one piece is taken from another
+    /// answer about it.
+    fn list_readings(&self) -> Vec<String> {
+        let read = |place: usize, instead: &str| {
+            let texts = self
+                .segments
+                .iter()
+                .enumerate()
+                .map(|(at, it)| match at == place {
+                    true => instead,
+                    false if it.heard == Heard::Words => &it.text,
+                    false => "",
+                });
+            let texts: Vec<_> = texts.filter(|it| !it.is_empty()).collect();
+            texts.join(" ")
+        };
+        let others = self
+            .segments
+            .iter()
+            .enumerate()
+            .flat_map(|(place, segment)| {
+                let answers = segment.list_counting().into_iter();
+                let answers = answers.filter(|it| !it.words.is_empty());
+                answers.map(move |it| read(place, &it.text))
+            });
+        [self.join_text()].into_iter().chain(others).collect()
+    }
+
+    /// Every text that comes out if each part of the recording is taken from any answer about it. An
+    /// answer about the first few pieces can stand for all of them. Only the answers that are
+    /// wanted count. None if there are too many texts.
+    fn list_combinations(
+        &self,
+        wants: impl Fn(&str) -> bool,
+        wants_pass: impl Fn(&Pass) -> bool,
+    ) -> Option<Vec<String>> {
+        let mut texts = vec![String::new()];
+        for (place, piece) in self.segments.iter().enumerate() {
+            if piece.heard == Heard::Failed {
+                texts.clear();
+            }
+            if piece.heard == Heard::Words {
+                let answers = piece.list_counting().into_iter();
+                let answers = answers.filter(|it| !it.words.is_empty() && wants(&it.text));
+                let answers: Vec<_> = answers.collect();
+                if texts.len() * answers.len() > MOST_COMBINATIONS {
+                    return None;
+                }
+                let add = |text: &String| {
+                    let text = text.clone();
+                    let longer = answers.iter().map(move |it| format!("{text} {}", it.text));
+                    longer.collect::<Vec<_>>()
+                };
+                texts = texts.iter().flat_map(add).collect();
+            }
+
+            let passes = self.passes.iter().filter(|it| it.segments == place + 1);
+            let passes = passes.filter(|it| !it.words.is_empty() && wants(&it.text));
+            texts.extend(passes.filter(|it| wants_pass(it)).map(|it| it.text.clone()));
+            texts.sort();
+            texts.dedup();
+        }
+        Some(texts)
+    }
+
+    /// Whether GRUVE's name is in this "yes" however anybody heard it. The name stands for a proof
+    /// that the person meant it, so one answer without it is enough to doubt that. Whoever is not
+    /// believed can say it again.
+    fn is_named_by_all(&self) -> bool {
+        let is_named_yes = |text: &str| {
+            let command = Command::Approve;
+            understand(text)
+                == Meaning::Command {
+                    command,
+                    by_name: true,
+                }
+        };
+        let is_from_pc = |it: &Segment| {
+            it.heard != Heard::Nothing && it.find_newest_witness() == Some(Witness::Echo)
+        };
+        !self.segments.iter().any(is_from_pc)
+            && self
+                .list_combinations(|_| true, |_| true)
+                .is_some_and(|texts| texts.iter().all(|it| is_named_yes(it)))
     }
 
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
@@ -301,12 +446,13 @@ impl Spoken {
         let Some(ask) = newest else {
             return Vec::new();
         };
+        let is_named_by_all = self.is_named_by_all();
         let read = |text: &str, pieces: &[&Segment]| match understand(text) {
             Meaning::Command { command, by_name }
                 if command == wanted && pieces.iter().all(|it| it.question == Some(ask)) =>
             {
                 Some(Reply {
-                    by_name,
+                    by_name: by_name && is_named_by_all,
                     is_theirs: pieces.iter().all(|it| it.is_surely_theirs()),
                 })
             }
@@ -335,21 +481,33 @@ impl Spoken {
     fn is_yes_disputed(&self, text: &str) -> bool {
         let yes = list_words(text);
         let is_part = |words: &[String]| yes.windows(words.len()).any(|part| part == words);
-        let disputes = |words: &Vec<String>| {
-            let answer = words.join(" ");
-            match understand(&answer) {
-                Meaning::Command { command, .. } => command != Command::Approve,
-                _ => has_content(&answer) && !is_part(words),
+        let disputes = |answer: &str| match understand(answer) {
+            Meaning::Command { command, .. } => command != Command::Approve,
+            _ => has_other_number(answer) || has_content(answer) && !is_part(&list_words(answer)),
+        };
+        let in_pieces = self.segments.iter().flat_map(|it| &it.finals);
+        let mut in_pieces = in_pieces.filter(|it| it.witness != Witness::Echo);
+        let mut in_passes = self.passes.iter().flat_map(|it| self.list_own_parts(it));
+        in_pieces.any(|it| disputes(&it.text)) || in_passes.any(disputes)
+    }
+
+    /// Whoever records everything also records what this PC says. This is the answer without that, if
+    /// it has the same words as the pieces. Otherwise it is all of it, because nobody can tell.
+    fn list_own_parts<'a>(&self, pass: &'a Pass) -> Vec<&'a str> {
+        let pieces = &self.segments[..pass.segments];
+        if !pieces.iter().any(Segment::is_echo) || pass.words != list_final_words(pieces) {
+            return vec![&pass.text];
+        }
+        let mut end = 0;
+        let mut parts = Vec::new();
+        for piece in pieces {
+            let begin = end;
+            end += list_final_words(slice::from_ref(piece)).len();
+            if !piece.is_echo() {
+                parts.push(cut_words(&pass.text, begin..end));
             }
-        };
-        // Whoever records everything also records what this PC says.
-        let is_with_echo = |pass: &&Pass| {
-            let pieces = &self.segments[..pass.segments];
-            pieces.iter().any(Segment::is_echo) && pass.words == list_final_words(pieces)
-        };
-        let mut in_pieces = self.segments.iter().flat_map(|it| &it.answers);
-        let mut passes = self.passes.iter().filter(|it| !is_with_echo(it));
-        in_pieces.any(disputes) || passes.any(|it| disputes(&it.words))
+        }
+        parts
     }
 
     /// Whether an answer about any part of the recording can still come in time.
@@ -379,14 +537,15 @@ impl Spoken {
     /// The event with which the command began. Whatever was ordered later is not meant by it. If no
     /// piece tells, it can have been any of them, so this is the first and the last possible one.
     pub(crate) fn find_beginning_of(&self, command: Command) -> Option<(u64, u64)> {
-        let place = self.find_place_of(command);
-        let first = place.or(self.segments.first())?;
-        let last = place.or(self.segments.last())?;
+        let anywhere = self.segments.first().zip(self.segments.last());
+        let (first, last) = self.find_places_of(command).or(anywhere)?;
         Some((first.began_seq, last.began_seq))
     }
 
     /// The same for a fresh conversation whose first order follows at once. If no piece has the
-    /// call, it began where the first words are, if they are a part of it, or else at the beginning.
+    /// call, it began where the first words are, if they are a part of it, or else at the beginning:
+    /// the order stands behind it, and all the other pieces can be that. So an order that was typed
+    /// in between goes along, while it ends if nothing but the call was said.
     pub(crate) fn find_beginning_of_fresh(&self) -> Option<u64> {
         let fresh = Command::Fresh;
         let pieces = self.list_pieces_with_words();
@@ -425,34 +584,50 @@ impl Spoken {
         };
         request.is_answered = true;
         let segments = request.segments;
-        let words = list_words(text);
-        let is_known = |it: &Pass| it.asked == asked && it.words == words;
+        let text = text.trim();
+        let is_known = |it: &Pass| it.asked == asked && it.text == text;
         if !self.passes.iter().any(is_known) {
             self.passes.push(Pass {
                 asked,
                 segments,
-                text: text.trim().to_owned(),
-                words,
+                text: text.to_owned(),
+                words: list_words(text),
             });
         }
     }
 
     /// Whether an answer to this request is the text of everything that was said. It can be, also
-    /// after nobody waited for it any more.
+    /// after nobody waited for it any more, but not if somebody has begun to say more since.
     pub(crate) fn takes_whole(&self, asked: Option<u64>) -> bool {
         match self.whole {
             Whole::Asked(awaited) => asked == Some(awaited),
             Whole::Missing => self
                 .requests
                 .last()
-                .is_some_and(|it| Some(it.asked) == asked),
+                .is_some_and(|it| Some(it.asked) == asked && it.segments == self.segments.len()),
             Whole::Text(_) => false,
         }
     }
 
-    /// Whether only the whole recording has a "stop".
-    pub(crate) fn is_stop_in_whole(&self) -> bool {
-        self.find_usable_whole().is_some_and(is_stop)
+    /// Whether some answer is a "stop", about the whole recording or about its pieces. It is worth
+    /// more than what the others say, unless they have more words.
+    pub(crate) fn is_stop_in_any_answer(&self) -> bool {
+        let command = Command::Stop;
+        let can_count = |pass: &Pass| self.is_from_person(&pass.words, pass.segments);
+        let texts = self.list_combinations(|it| fits_into(it, command), can_count);
+        // So many answers that could all be a part of it. In doubt, it was said.
+        let is_said = || {
+            let answers = self.segments.iter().flat_map(|it| it.list_counting());
+            let passes = self.passes.iter().filter(|it| can_count(it));
+            let mut texts = answers.map(|it| &it.text).chain(passes.map(|it| &it.text));
+            texts.any(|it| has_word_of(it, command))
+        };
+        let is_in_any = texts.map_or_else(is_said, |texts| {
+            let mut stops = texts.iter().filter(|it| is_stop(it));
+            stops.any(|it| !self.lacks_words(it))
+        });
+        // Whoever only heard the pieces does not wait for more words.
+        self.is_exactly(command) || is_in_any
     }
 
     /// Whether some answer has words that the pieces do not have.
@@ -470,52 +645,51 @@ impl Spoken {
 
     pub(crate) fn settle_on(&mut self, text: &str) {
         self.is_final = true;
-        self.settled = list_words(text);
-        self.is_settled_on_whole = self.find_usable_whole() == Some(text);
+        self.settled = text.to_owned();
     }
 
-    /// Whether the final text is still right. An answer can come late and show that words are
-    /// missing, that this PC said them, or that it was a "stop".
+    /// Whether the final text would be chosen again, with everything that is known by now.
     pub(crate) fn does_text_hold(&self) -> bool {
-        let has_all_words = self.choose_text().is_some_and(|text| {
-            let words = list_words(&text);
-            !has_fewer_words(&words, &self.settled) && !has_fewer_words(&self.settled, &words)
-        });
-        let is_source_usable = !self.is_settled_on_whole || self.find_usable_whole().is_some();
-        let is_stop = self.is_exactly(Command::Stop) || self.is_stop_in_whole();
-        has_all_words && is_source_usable && !is_stop
+        self.choose_text().as_ref() == Some(&self.settled) && !self.is_stop_in_any_answer()
     }
 
-    /// The text of the whole recording, if nothing speaks against it. A "stop" in any answer about
-    /// everything that was said is worth more than what the others say.
+    /// The text of the whole recording, if nothing speaks against it. A "stop" in any usable answer
+    /// about everything that was said is worth more than what the others say.
     pub(crate) fn find_usable_whole(&self) -> Option<&str> {
         let is_about_everything = |it: &&Pass| it.segments == self.segments.len();
         let passes = self.passes.iter().filter(is_about_everything);
-        let stop = passes.map(|it| it.text.as_str()).find(|it| is_stop(it));
-        let whole = match &self.whole {
-            Whole::Text(text) => Some(text.as_str()),
-            _ => None,
-        };
-        let mut texts = stop.into_iter().chain(whole);
-        texts.find(|text| self.is_usable(text))
+        let is_newest = |it: &&Pass| self.whole == Whole::Text(it.asked);
+        let texts = passes.filter(is_newest).map(|it| it.text.as_str());
+        let usable = texts.filter(|text| self.is_usable(text));
+        // If two answers to one request differ, it is always the same one, whichever came first.
+        usable.max()
     }
 
     /// Whether this can be the text of everything. It must not bring back what this PC may have said,
     /// and it must not leave out what another answer had.
     fn is_usable(&self, text: &str) -> bool {
-        let words = list_words(text);
-        let is_echoed = self.segments.iter().any(Segment::is_echo);
-        let is_doubtful = has_more_words(&words, &self.segments)
-            && self.segments.iter().any(Segment::is_doubtful);
+        self.is_from_person(&list_words(text), self.segments.len()) && !self.lacks_words(text)
+    }
 
+    /// Whether these words about the first pieces have nothing that this PC may have said.
+    fn is_from_person(&self, words: &[String], segments: usize) -> bool {
+        let pieces = &self.segments[..segments];
+        let is_echoed = pieces.iter().any(Segment::is_echo);
+        let is_doubtful = has_more_words(words, pieces) && pieces.iter().any(Segment::is_doubtful);
+        !is_echoed && !is_doubtful
+    }
+
+    /// Whether this text leaves out what another answer had.
+    fn lacks_words(&self, text: &str) -> bool {
+        let words = list_words(text);
         let leaves_out = |pass: &Pass| {
             let (before, after) = self.segments.split_at(pass.segments);
-            has_more_words(&pass.words, before)
-                && words.len() < pass.words.len() + list_final_words(after).len()
+            let known = [&pass.words[..], &list_final_words(after)].concat();
+            has_more_words(&pass.words, before) && has_fewer_words(&words, &known)
         };
-        let is_shorter = has_fewer_words(&words, &list_final_words(&self.segments))
-            || self.passes.iter().any(leaves_out);
-        !is_echoed && !is_doubtful && !is_shorter
+        let mut readings = self.list_readings().into_iter();
+        readings.any(|it| has_fewer_words(&words, &list_words(&it)))
+            || self.passes.iter().any(leaves_out)
     }
 
     pub(crate) fn is_text_awaited(&self) -> bool {
@@ -745,11 +919,12 @@ impl Machine {
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
+        let Some(segment) = spoken.find_segment(seg).filter(|it| it.to.is_none()) else {
+            return;
+        };
+        segment.to = Some(to);
+        segment.awaited.push(seq);
         spoken.await_whole(seq);
-        if let Some(segment) = spoken.find_segment(seg) {
-            segment.to = Some(to);
-            segment.awaited.push(seq);
-        }
 
         self.row("U3");
         self.play_trimmed(Cue::Transcribing, QUIETER_DB);
@@ -784,38 +959,51 @@ impl Machine {
             return;
         };
         if !is_last {
+            if witness != Witness::Clear {
+                let doubts = segment.doubt.into_iter().chain([(rev, witness)]);
+                segment.doubt = doubts.max_by_key(|(rev, witness)| (*rev, measure_doubt(*witness)));
+            }
             // A draft of a second try is no better than what is known.
             let is_newer = segment.rev.is_none_or(|known| known < rev);
             if is_newer && !segment.has_final_text() {
                 segment.rev = Some(rev);
                 segment.text = text.to_owned();
-                // The final text may never come. Then a doubt remains, and good news proves nothing.
-                if witness != Witness::Clear {
-                    segment.witness = Some(witness);
-                }
+            }
+            // The final text may never come. Then a doubt remains, and good news proves nothing.
+            if !segment.has_final_text() {
+                segment.witness = segment.doubt.map(|(_, witness)| witness);
+            }
+            if is_kept || is_final {
+                self.check_final_text(utt);
             }
             return;
         }
 
         segment.note_answered(cause);
-        let words = list_words(text);
-        if witness != Witness::Echo {
-            segment.answers.push(words.clone());
-        }
-        if segment.newest_witness.is_none_or(|(known, _)| known <= rev) {
-            segment.newest_witness = Some((rev, witness));
-        }
-        let is_better = segment.is_improved_by(rev, &words, witness);
-        if !is_better {
+        segment.note_final(Final {
+            rev,
+            text: text.to_owned(),
+            words: list_words(text),
+            witness,
+        });
+        let Some(best) = segment.find_best() else {
+            return;
+        };
+        let has_words = best.witness != Witness::Echo && !best.words.is_empty();
+        let (rev, text, witness) = (best.rev, best.text.clone(), best.witness);
+        let is_known = segment.has_final_text()
+            && segment.rev == Some(rev)
+            && segment.text == text
+            && segment.witness == Some(witness);
+        if is_known {
             // It still counts as evidence, and somebody may have waited for it.
             return self.weigh_earlier_answer(utt);
         }
 
         let is_new = segment.heard != Heard::Words || segment.text != text;
         segment.rev = Some(rev);
-        segment.text = text.to_owned();
+        segment.text = text.clone();
         segment.witness = Some(witness);
-        let has_words = !segment.is_echo() && !words.is_empty();
         segment.heard = match has_words {
             true => Heard::Words,
             false => Heard::Nothing,
@@ -844,7 +1032,6 @@ impl Machine {
             if self.find_captured() == Some(utt) {
                 self.play_trimmed(Cue::Transcribed, trim_db);
             }
-            let text = text.to_owned();
             self.emit(Event::UttText { utt, seg, text });
         }
         self.text_changed(utt);
@@ -919,8 +1106,8 @@ impl Machine {
             return self.end_speech(utt, Ending::Key);
         }
 
-        if spoken.is_stop_in_whole() {
-            // Only the whole recording has it. It cannot wait either.
+        if spoken.is_stop_in_any_answer() {
+            // It cannot wait.
             return self.consider_command(utt, Command::Stop, silence);
         }
 
@@ -940,7 +1127,7 @@ impl Machine {
 
         if !is_text_missing
             && let Meaning::Command { command, by_name } = understand(&text)
-            && (command == Command::Stop || !is_incomplete)
+            && !is_incomplete
             && (self.is_spoken_command_now(utt, &text, command, by_name)
                 || command == Command::Explain)
         {
@@ -1218,5 +1405,111 @@ mod tests {
         assert_eq!(differ_in("open the door", "open a door now"), 0.5);
         assert_eq!(differ_in("", "open"), 1.0);
         assert_eq!(differ_in("", ""), 0.0);
+    }
+
+    fn segment() -> Segment {
+        let mut spoken = Spoken::new(0);
+        spoken.add_segment(NewSpeech {
+            seg: SegId(1),
+            seq: 1,
+            from: 0,
+            asked: None,
+            is_over_sound: false,
+        });
+        spoken.segments.remove(0)
+    }
+
+    /// So many pieces, and all of these answers about each of them.
+    fn hear(pieces: usize, texts: &[&str]) -> Spoken {
+        let mut spoken = Spoken::new(0);
+        for _ in 0..pieces {
+            let mut segment = segment();
+            segment.heard = Heard::Words;
+            for text in texts {
+                segment.note_final(Final {
+                    rev: 1,
+                    text: (*text).to_owned(),
+                    words: list_words(text),
+                    witness: Witness::Clear,
+                });
+            }
+            spoken.segments.push(segment);
+        }
+        spoken
+    }
+
+    #[test]
+    fn a_name_that_was_heard_in_too_many_ways_does_not_count() {
+        let texts = ["Computer, yes.", "Computer: yes.", "Computer yes."];
+        assert!(hear(6, &texts).is_named_by_all());
+        assert!(!hear(7, &texts).is_named_by_all());
+    }
+
+    #[test]
+    fn a_stop_that_was_heard_in_too_many_ways_counts() {
+        let is_stop = |texts: &[&str]| hear(7, texts).is_stop_in_any_answer();
+        assert!(is_stop(&["Hey.", "Stop.", "Computer."]));
+        assert!(!is_stop(&["Hey.", "Okay.", "Computer."]));
+        // No answer about any piece leaves room for it.
+        assert!(!is_stop(&["Buy milk.", "Buy silk.", "Stop it."]));
+    }
+
+    /// Every order in which these can come.
+    fn shuffle(numbers: &[usize]) -> Vec<Vec<usize>> {
+        if numbers.is_empty() {
+            return vec![Vec::new()];
+        }
+        let first = |place: usize| {
+            let mut others = numbers.to_vec();
+            let first = others.remove(place);
+            let rest = shuffle(&others).into_iter();
+            rest.map(move |rest| [vec![first], rest].concat())
+        };
+        (0..numbers.len()).flat_map(first).collect()
+    }
+
+    #[test]
+    fn answers_mean_the_same_in_any_order() {
+        let texts = [
+            "",
+            "Yes.",
+            "Pay Bob.",
+            "Pay Ann.",
+            "Computer, yes.",
+            "Can not",
+            "Cannot",
+        ];
+        let witnesses = [Witness::Clear, Witness::Unknown, Witness::Echo];
+        let kinds = texts.len() * witnesses.len();
+        // Each of the three is newer than the one before, or all are equally old.
+        for number in 0..2 * kinds.pow(3) {
+            let is_equal = number >= kinds.pow(3);
+            let say = |place: usize| {
+                let kind = number / kinds.pow(place as u32) % kinds;
+                let text = texts[kind % texts.len()];
+                Final {
+                    rev: if is_equal { 1 } else { place as u32 },
+                    text: text.to_owned(),
+                    words: list_words(text),
+                    witness: witnesses[kind / texts.len()],
+                }
+            };
+            let mut results = shuffle(&[0, 1, 2]).into_iter().map(|places| {
+                let mut segment = segment();
+                for place in places {
+                    segment.note_final(say(place));
+                }
+                let best = segment
+                    .find_best()
+                    .map(|it| (it.rev, it.witness, it.text.clone()));
+                (best, segment.is_newly_doubted())
+            });
+            let first = results.next();
+            assert!(
+                results.all(|it| Some(it) == first),
+                "{:?}",
+                [say(0), say(1), say(2)]
+            );
+        }
     }
 }
