@@ -1,13 +1,11 @@
 //! The judge against a stand-in for the service. Every sentence is invented.
 
-mod stand_in;
-
 use std::time::{Duration, Instant};
 
 use gruve_events::{AskId, Began, Event, Problem, Report, State, Window};
 use gruve_judge::{DeskStep, Earlier, Heard, Judge, Key, Service, Unusable};
+use gruve_openrouter::stand_in::{Reply, StandIn};
 use serde_json::{Value, json};
-use stand_in::{Reply, StandIn};
 
 const ASK: AskId = AskId(7);
 
