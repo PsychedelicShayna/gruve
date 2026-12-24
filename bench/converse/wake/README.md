@@ -19,8 +19,8 @@ Measured on 2026-12-23 with `sherpa-onnx` 2.0.4. [All figures](results/2026-12-2
 | with music or other speech 15 dB below | 97.6% |
 | with noise 5 dB below, or a quiet voice | 75.6%, 71.4% |
 | Median delay after the phrase | 0.26 s |
-| Noticed although nobody said it | 317 times in 8 hours of speech |
-| Processor | about 1.2% of one thread |
+| Noticed although nobody said it | 316 times in 8 hours of speech |
+| Processor | 1.2 to 1.3% of one thread |
 
 The spotter alone is far too eager. It is only the first of two steps: whatever it notices has to be recognised again before GRUVE wakes up.
 
@@ -30,7 +30,8 @@ The spotter alone is far too eager. It is only the first of two steps: whatever 
 - One author invented all sentences.
 - The recorded speech is read aloud, or comes from meetings, speeches and interviews. Films, games and children are missing.
 - `prepare.py` once wrote meetings and speeches next to silent, and they counted as hours without a false wake. It now stops when a recording is that quiet. If a kind of speech has no hits at all, listen to it first.
-- Whether a phrase was said is decided by the transcript of the recording. Where it is wrong, so is the count.
+- Whether a phrase was said is decided by the transcripts of the recordings. Where they are wrong, so is the count. A phrase that is not in them counts as "nobody said it", also where they are missing. `report_speech.py --show` lists those hits.
+- Where people in a meeting talk at the same time, the recording has that moment once for each of them. The 6.5 hours of meetings are 5.3 different hours.
 
 ## The material
 
@@ -46,10 +47,10 @@ To measure everything again, with about 15 GB of space:
 
 ```sh
 sh fetch.sh DATA                                # then unpack the models and voices into DATA/models and DATA/voices
-python prepare.py DATA/speech DATA/sets final-libri final-ami final-people final-voxpopuli
+python prepare.py DATA/speech DATA/sets choose-libri final-libri final-ami final-people final-voxpopuli
 python calls.py DATA/calls                      # needs espeak-ng
 cargo run --release -- say piper DATA/voices/vctk DATA/calls/final/vctk.list DATA/spoken/final   # and the other lists
-python background.py DATA
+python background.py DATA                       # takes its speech from final-libri and choose-libri
 python mix.py DATA final
 sh run.sh DATA target/release/gruve-wake-bench zh-en:0.02:1.5:32:0 DATA/sets/final-*.s16 DATA/calls/final/*.s16
 python report_calls.py DATA/calls/final DATA/hits/zh-en:0.02:1.5:32:0/final
