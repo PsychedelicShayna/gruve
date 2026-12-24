@@ -18,6 +18,7 @@ mod capture;
 mod ear;
 mod limits;
 mod machine;
+mod moments;
 mod notices;
 mod phrases;
 mod places;

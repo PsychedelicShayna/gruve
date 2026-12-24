@@ -96,6 +96,59 @@ pub struct Order {
     pub passes: Vec<Pass>,
     /// The event with which it was kept.
     pub kept: u64,
+
+    /// When it waited to be sent, and when it was kept: from one event until before another.
+    pub waiting: Vec<(u64, u64)>,
+    pub resting: Vec<(u64, u64)>,
+}
+
+/// Since when it was so at the time of this event.
+fn find_since(times: &[(u64, u64)], seq: u64) -> Option<u64> {
+    let mut times = times.iter();
+    let time = times.rfind(|(from, until)| *from <= seq && seq < *until)?;
+    Some(time.0)
+}
+
+fn end_last(times: &mut [(u64, u64)], seq: u64) {
+    if let Some((_, until)) = times.last_mut() {
+        *until = seq.min(*until);
+    }
+}
+
+impl Order {
+    pub fn begin_to_wait(&mut self, seq: u64) {
+        self.stop_all(seq);
+        self.waiting.push((seq, u64::MAX));
+    }
+
+    pub fn begin_to_rest(&mut self, seq: u64) {
+        self.stop_all(seq);
+        self.resting.push((seq, u64::MAX));
+    }
+
+    /// It is sent, dropped or done.
+    pub fn stop_all(&mut self, seq: u64) {
+        end_last(&mut self.waiting, seq);
+        end_last(&mut self.resting, seq);
+    }
+
+    /// It was a command or a noise.
+    fn is_no_order(&self) -> bool {
+        match self.rest {
+            Some(Rest::Empty) => true,
+            Some(Rest::Done) => self.times_sent == 0,
+            _ => false,
+        }
+    }
+
+    pub fn find_waiting_since(&self, seq: u64) -> Option<u64> {
+        let since = find_since(&self.waiting, seq);
+        since.filter(|_| !self.is_no_order())
+    }
+
+    pub fn find_kept_since(&self, seq: u64) -> Option<u64> {
+        find_since(&self.resting, seq)
+    }
 }
 
 /// The recording so far, recognised in one go. If a request is answered twice with different words,

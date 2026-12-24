@@ -12,6 +12,7 @@ use crate::attempts::Attempts;
 use crate::capture::Spoken;
 use crate::ear::Ear;
 use crate::limits::Limits;
+use crate::moments::Moments;
 use crate::run::Run;
 use crate::timers::Timers;
 use crate::turn::Turn;
@@ -78,6 +79,7 @@ pub struct Machine {
 
     pub(crate) ear: Ear,
     pub(crate) utterances: Utterances,
+    pub(crate) moments: Moments,
     pub(crate) turn: Turn,
     pub(crate) run: Run,
     pub(crate) attempts: Attempts,
@@ -106,6 +108,7 @@ impl Machine {
             cause: None,
             ear: Ear::default(),
             utterances: Utterances::default(),
+            moments: Moments::default(),
             turn: Turn::default(),
             run: Run::default(),
             attempts: Attempts::default(),
@@ -212,8 +215,8 @@ impl Machine {
     pub(crate) fn obey(&mut self, command: Command) {
         match command {
             Command::Stop => self.stop_everything(),
-            Command::NeverMind => self.never_mind(self.seq),
-            Command::TryAgain => self.try_again(self.seq),
+            Command::NeverMind => self.never_mind(),
+            Command::TryAgain => self.try_again(),
             Command::Fresh => {
                 self.start_fresh_conversation();
                 self.confirm_fresh_conversation();
@@ -363,6 +366,7 @@ impl Machine {
         self.fall_asleep_when_done();
         self.resume_media_when_done();
         self.close_run_that_nobody_can_answer();
+        self.note_what_commands_mean();
 
         std::mem::take(&mut self.effects)
     }
