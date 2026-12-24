@@ -539,18 +539,24 @@ impl Hearing<'_> {
             Command::Fresh => &["fresh", "conversation"],
             _ => return 0,
         };
-        // Of a half one, only one word is there.
-        let count = |words: &[String]| {
-            let of = |wanted: &&str| words.iter().filter(|it| it == wanted).count();
-            phrase.iter().map(of).min().unwrap_or(0)
+        let count = |words: &[String], end: usize| {
+            let begins = |at: &usize| phrase.iter().eq(words[*at..].iter().take(phrase.len()));
+            (0..end).filter(begins).count()
         };
-        let theirs = self.pieces.iter().filter(|it| !it.is_known_echo());
-        let theirs = theirs.filter(|it| it.began <= known_until);
-        let known: Vec<_> = theirs.filter_map(|it| it.heard.clone()).collect();
-        let known = count(&known.concat());
+        let mut words = Vec::new();
+        let mut end = 0;
+        for piece in self.pieces.iter().filter(|it| !it.is_known_echo()) {
+            words.extend(piece.heard.clone().unwrap_or_default());
+            if piece.began <= known_until {
+                end = words.len();
+            }
+        }
+        let known = count(&words, end);
         let passes = self.passes.iter().filter(|it| {
             let words = self.use_theirs(it);
-            words.is_some_and(|it| read_command(&it) == Some(command) && count(&it) > known.max(1))
+            words.is_some_and(|it| {
+                read_command(&it) == Some(command) && count(&it, it.len()) > known.max(1)
+            })
         });
         let last = passes.map(|it| self.pieces[it.pieces - 1].began).max();
         last.unwrap_or(0)
