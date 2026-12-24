@@ -331,33 +331,39 @@ fn foretell(
     has_question: bool,
     is_released: bool,
 ) -> Option<(Command, u64)> {
-    let mut meaning: Option<(Command, u64)> = None;
+    let mut meaning = None;
     let (mut is_yes_doubted, mut has_never) = (false, false);
+    // When nobody waits for the whole recording any more.
+    let mut ends_ms = answers[0].0 + WAIT_MS;
+    let (mut is_theirs, mut has_given_up) = (false, false);
     let ends = answers[1..]
         .iter()
         .map(|(at_ms, _)| *at_ms)
         .chain([u64::MAX]);
     for ((at_ms, reading), next_ms) in answers.iter().zip(ends) {
         let (_, witness, command) = READINGS[*reading];
-        if witness == Echo && is_released {
+        is_theirs |= witness == Clear;
+        is_yes_doubted |= witness == Clear && command != Some(Command::Approve);
+        has_never |= command == Some(Command::NeverMind);
+        has_given_up |= ends_ms <= *at_ms;
+        if command != meaning {
+            meaning = command;
+            ends_ms = *at_ms + WAIT_MS;
+        }
+
+        let is_over = ends_ms <= next_ms;
+        if witness == Echo && is_released && (is_over || has_given_up || !is_theirs) {
             // Only this PC has spoken.
             return None;
         }
-        is_yes_doubted |= witness == Clear && command != Some(Command::Approve);
-        has_never |= command == Some(Command::NeverMind);
-        if command != meaning.map(|(command, _)| command) {
-            meaning = command.map(|command| (command, *at_ms));
-        }
-        let Some((command, since_ms)) = meaning.filter(|it| it.1 + WAIT_MS < next_ms) else {
-            continue;
-        };
-        match command {
-            Command::Approve if !has_question || is_yes_doubted => {}
+        match meaning.filter(|_| is_over) {
+            None => {}
+            Some(Command::Approve) if !has_question || is_yes_doubted => {}
             // The assistant already has the order.
-            Command::NeverMind if has_question => return None,
+            Some(Command::NeverMind) if has_question => return None,
             // It can have been "never try again".
-            Command::TryAgain if has_never => return None,
-            _ => return Some((command, since_ms + WAIT_MS)),
+            Some(Command::TryAgain) if has_never => return None,
+            Some(command) => return Some((command, ends_ms)),
         }
     }
     None
@@ -365,7 +371,7 @@ fn foretell(
 
 #[test]
 fn a_command_counts_exactly_when_the_words_have_meant_it_for_its_time() {
-    let steps = [900, WAIT_MS - 1, WAIT_MS + 1];
+    let steps = [900, WAIT_MS - 1, WAIT_MS, WAIT_MS + 1];
     let count = READINGS.len();
     for number in 0..count * count * count * steps.len() * steps.len() * 4 {
         let mut rest = number;

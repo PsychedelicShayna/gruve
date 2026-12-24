@@ -918,10 +918,12 @@ impl Spoken {
         self.is_sent_again && !passes.any(|it| it.segments == self.segments.len())
     }
 
-    /// Whether the recording can still turn out to have words although the pieces have none.
+    /// Whether the recording can still turn out to have words although the pieces have none. If nobody
+    /// ever heard anything but this PC, it cannot.
     pub(crate) fn is_whole_awaited(&self) -> bool {
-        let is_all_echo = self.segments.iter().all(Segment::is_echo);
-        matches!(self.whole, Whole::Asked(_)) && !self.has_words() && !is_all_echo
+        let is_from_pc = |it: &Segment| it.is_echo() && it.list_theirs().is_empty();
+        let is_only_pc = self.segments.iter().all(is_from_pc);
+        matches!(self.whole, Whole::Asked(_)) && !self.has_words() && !is_only_pc
     }
 
     fn is_end_unknown(&self) -> bool {
