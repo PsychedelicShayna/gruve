@@ -101,7 +101,7 @@ impl Machine {
     }
 
     /// Any answer is evidence, also one about a shorter recording.
-    fn note_pass(&mut self, utt: UttId, text: &str) {
+    fn note_pass(&mut self, utt: UttId, text: Option<&str>) {
         if let Some(cause) = self.cause {
             let spoken = self.utterances.find_unsent_speech(utt);
             spoken.into_iter().for_each(|it| it.note_pass(cause, text));
@@ -138,7 +138,7 @@ impl Machine {
     }
 
     pub(crate) fn whole_recognised(&mut self, utt: UttId, text: &str) {
-        self.note_pass(utt, text);
+        self.note_pass(utt, Some(text));
         let cause = self.cause;
         let spoken = self.find_spoken(utt).filter(|it| it.takes_whole(cause));
         let Some((spoken, asked)) = spoken.zip(cause) else {
@@ -155,7 +155,7 @@ impl Machine {
     }
 
     pub(crate) fn whole_failed(&mut self, utt: UttId, problem: Problem) {
-        self.note_pass(utt, "");
+        self.note_pass(utt, None);
         if let Some(spoken) = self.find_awaited_whole(utt) {
             spoken.whole = Whole::Missing;
             spoken.problem = problem;

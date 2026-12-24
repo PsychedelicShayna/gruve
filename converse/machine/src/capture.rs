@@ -621,14 +621,17 @@ impl Spoken {
 
     /// Any answer is worth remembering, however late it is. A second one to the same request does not
     /// take back the first.
-    pub(crate) fn note_pass(&mut self, asked: u64, text: &str) {
+    /// Without a text the recognition failed. That is no silence, so it says nothing.
+    pub(crate) fn note_pass(&mut self, asked: u64, text: Option<&str>) {
         let mut requests = self.requests.iter_mut();
         let Some(request) = requests.find(|it| it.asked == asked) else {
             return;
         };
         request.is_answered = true;
         let segments = request.segments;
-        let text = text.trim();
+        let Some(text) = text.map(str::trim) else {
+            return;
+        };
         let is_known = |it: &Pass| it.asked == asked && it.text == text;
         if !self.passes.iter().any(is_known) {
             self.passes.push(Pass {
