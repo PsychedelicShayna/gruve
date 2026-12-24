@@ -47,6 +47,7 @@ impl Machine {
 
     /// Goes on as soon as every word is known.
     pub(crate) fn consider_settled(&mut self, utt: UttId) {
+        let now_ms = self.now_ms;
         let is_settling = self
             .utterances
             .find_open(utt)
@@ -55,6 +56,10 @@ impl Machine {
             return;
         };
         if spoken.is_text_awaited() {
+            // The whole recording can already say a command, and its time begins with that.
+            if spoken.find_usable_whole().is_some_and(is_waiting_command) {
+                spoken.begin_to_wait(now_ms);
+            }
             return;
         }
         if spoken.is_stop_in_any_answer() {
@@ -91,6 +96,15 @@ impl Machine {
     }
 
     pub(crate) fn wait_for_whole(&mut self, utt: UttId) {
+        if let Some(spoken) = self.find_spoken(utt) {
+            let text = spoken.choose_text();
+            if !text.is_some_and(|it| is_waiting_command(&it)) {
+                spoken.waits_since_ms = None;
+            } else if self.wait_for_answers(utt) {
+                // Its time begins when the text becomes the command, not with what was heard before.
+                return;
+            }
+        }
         if !self.timers.is_running(Timer::Whole(utt)) {
             self.row("U15");
             self.start_timer(Timer::Whole(utt), self.limits.whole);
@@ -256,7 +270,11 @@ impl Machine {
                 return;
             }
             spoken.give_up_awaited_text();
-            spoken.give_up_other_answers();
+            let text = spoken.choose_text();
+            // A command can have appeared only just now. Then it still gets its own time.
+            if !text.is_some_and(|it| is_waiting_command(&it)) {
+                spoken.give_up_other_answers();
+            }
             self.consider_settled(utt);
         }
     }
@@ -413,6 +431,7 @@ impl Machine {
             spoken.is_last_try = false;
             spoken.shaping = None;
             spoken.opens_fresh = None;
+            spoken.begin_wait_anew();
         }
     }
 

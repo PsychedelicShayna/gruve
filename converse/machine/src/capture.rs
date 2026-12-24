@@ -610,6 +610,12 @@ impl Spoken {
         self.waits_since_ms.get_or_insert(now_ms);
     }
 
+    /// Whatever is decided now is a new decision. The time of an earlier one is not taken from it.
+    pub(crate) fn begin_wait_anew(&mut self) {
+        self.waits_since_ms = None;
+        self.has_given_up = false;
+    }
+
     /// Whatever has no text by now gets none.
     pub(crate) fn give_up_awaited_text(&mut self) {
         for segment in &mut self.segments {
@@ -1236,7 +1242,7 @@ impl Machine {
     /// text of a noise was waited for.
     fn renew_wait(&mut self, utt: UttId) {
         if let Some(spoken) = self.find_spoken(utt) {
-            spoken.waits_since_ms = None;
+            spoken.begin_wait_anew();
         }
         self.clear_timer(Timer::Whole(utt));
     }

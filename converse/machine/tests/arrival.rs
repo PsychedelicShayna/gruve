@@ -26,6 +26,12 @@ const QUESTION: &str = r#"{"at":1200,"event":{"type":"agent.up"}}
 const SPEECH: &str = r#"{"at":2000,"event":{"type":"key.talk","down":true}}
 {"at":2100,"event":{"type":"speech.start","seg":2,"sample":33600}}
 {"at":3000,"event":{"type":"speech.end","seg":2,"from":33600,"to":48000}}"#;
+/// The same with a short pause in it.
+const SPEECH_IN_TWO: &str = r#"{"at":2000,"event":{"type":"key.talk","down":true}}
+{"at":2100,"event":{"type":"speech.start","seg":2,"sample":33600}}
+{"at":2500,"event":{"type":"speech.end","seg":2,"from":33600,"to":40000}}
+{"at":2600,"event":{"type":"speech.start","seg":3,"sample":41600}}
+{"at":3000,"event":{"type":"speech.end","seg":3,"from":41600,"to":48000}}"#;
 const ENDED_MS: u64 = 3000;
 /// How long a command waits for an answer that is still missing, behind its first words.
 const WAIT_MS: u64 = 2000;
@@ -37,10 +43,12 @@ const RECORDING: UttId = UttId(3);
 #[derive(Clone, Copy)]
 enum Answer {
     Piece(u32, &'static str, Witness),
+    /// About what follows the pause.
+    Next(u32, &'static str, Witness),
     Whole(&'static str),
 }
 
-use Answer::{Piece, Whole};
+use Answer::{Next, Piece, Whole};
 use Witness::{Clear, Echo};
 
 /// Every order in which these can come.
@@ -61,19 +69,23 @@ fn list_orders<T: Copy>(items: &[T]) -> Vec<Vec<T>> {
 
 struct Talk {
     player: Player,
-    asked: u64,
+    /// The events with which the first piece and everything was over.
+    asked: (u64, u64),
     done: Vec<Effect>,
 }
 
 impl Talk {
-    fn begin(before: &[&str]) -> Talk {
-        let player = Player::play(&[before, &[SPEECH]].concat().join("\n"));
-        let asked = player.count_events();
-        let done = Vec::new();
+    fn begin(before: &[&str], speech: &str) -> Talk {
+        let player = Player::play(&[before, &[speech]].concat().join("\n"));
+        let last = player.count_events();
+        let first = match speech {
+            SPEECH_IN_TWO => last - 2,
+            _ => last,
+        };
         Talk {
             player,
-            asked,
-            done,
+            asked: (first, last),
+            done: Vec::new(),
         }
     }
 
@@ -90,20 +102,23 @@ impl Talk {
     }
 
     fn answer(&mut self, at_ms: u64, answer: Answer) {
-        let event = match answer {
-            Piece(rev, text, witness) => Event::TextSegment {
-                seg: SegId(2),
-                rev,
-                text: text.to_owned(),
-                last: true,
-                witness,
-            },
-            Whole(text) => Event::TextWhole {
-                utt: RECORDING,
-                text: text.to_owned(),
-            },
+        let recognise = |seg, rev, text: &str, witness| Event::TextSegment {
+            seg: SegId(seg),
+            rev,
+            text: text.to_owned(),
+            last: true,
+            witness,
         };
-        self.play(at_ms, Some(self.asked), event);
+        let (first, last) = self.asked;
+        let (cause, event) = match answer {
+            Piece(rev, text, witness) => (first, recognise(2, rev, text, witness)),
+            Next(rev, text, witness) => (last, recognise(3, rev, text, witness)),
+            Whole(text) => {
+                let (utt, text) = (RECORDING, text.to_owned());
+                (last, Event::TextWhole { utt, text })
+            }
+        };
+        self.play(at_ms, Some(cause), event);
     }
 
     fn release(&mut self, at_ms: u64) {
@@ -200,7 +215,7 @@ fn a_serious_yes_does_not_depend_on_the_order_of_the_answers() {
 
     for (about, is_allowed, answers) in cases {
         for order in list_orders(answers) {
-            let mut talk = Talk::begin(&[ORDERS, QUESTION]);
+            let mut talk = Talk::begin(&[ORDERS, QUESTION], SPEECH);
             let mut at_ms = ENDED_MS;
             for answer in &order {
                 at_ms += 50;
@@ -213,8 +228,9 @@ fn a_serious_yes_does_not_depend_on_the_order_of_the_answers() {
     }
 }
 
-/// Before the command, the piece can have been taken for a noise, and that also waits for the whole
-/// text. Nothing of that time may be taken from the command.
+/// Whatever was heard before the command, a noise or only a part of it, has a time limit of its own.
+/// The command can be complete just before that, just after it, or while the part of it is already
+/// being checked as an order. It always gets its whole time from then on.
 #[test]
 fn a_command_waits_its_whole_time_for_a_denial() {
     let is_dropped = Event::UttRest {
@@ -226,30 +242,67 @@ fn a_command_waits_its_whole_time_for_a_denial() {
         stage: Stage::Settling,
     };
     type IsDone<'a> = &'a dyn Fn(&Talk) -> bool;
-    let commands: [(&str, &[&str], IsDone); 3] = [
-        ("Computer, yes.", &[ORDERS, QUESTION], &Talk::is_allowed),
-        ("Never mind.", &[ORDERS], &|it| it.is_published(&is_dropped)),
-        ("Try again.", &[ORDERS], &|it| {
+    let commands: [([&str; 3], &[&str], IsDone); 3] = [
+        (
+            ["Computer, do it.", "Computer, do", "it."],
+            &[ORDERS, QUESTION],
+            &Talk::is_allowed,
+        ),
+        (["Never mind.", "Never", "mind."], &[ORDERS], &|it| {
+            it.is_published(&is_dropped)
+        }),
+        (["Try again.", "Try", "again."], &[ORDERS], &|it| {
             it.is_published(&is_sent_again)
         }),
     ];
 
-    for (command, before, is_done) in commands {
-        for noise_ms in [None, Some(1), Some(1000), Some(WAIT_MS - 1)] {
-            for (denied_ms, wanted) in [(1, false), (WAIT_MS - 1, false), (WAIT_MS + 1, true)] {
-                let mut talk = Talk::begin(before);
-                talk.release(ENDED_MS + 10);
-                let mut said_ms = ENDED_MS + 100;
-                if let Some(noise_ms) = noise_ms {
-                    talk.answer(said_ms, Piece(1, "", Clear));
-                    said_ms += noise_ms;
+    for ([command, first, rest], before, is_done) in commands {
+        // What is heard at first, and what completes it.
+        let ways: [(&str, &[Answer], Answer); 5] = [
+            (SPEECH, &[], Piece(2, command, Clear)),
+            (SPEECH, &[Piece(1, "", Clear)], Piece(2, command, Clear)),
+            (SPEECH, &[Piece(1, first, Clear)], Piece(2, command, Clear)),
+            (
+                SPEECH_IN_TWO,
+                &[Piece(1, first, Clear), Next(1, rest, Echo)],
+                Next(2, rest, Clear),
+            ),
+            (
+                SPEECH_IN_TWO,
+                &[Piece(1, first, Clear), Next(1, "", Clear)],
+                Next(2, rest, Clear),
+            ),
+        ];
+        let needs_name = command.starts_with("Computer");
+        for (way, (speech, heard, completes)) in ways.into_iter().enumerate() {
+            let is_noise = matches!(heard, [Piece(_, "", _)]);
+            // An answer about the same words that is no yes is enough to doubt a serious one.
+            let is_doubted =
+                needs_name && matches!(heard, [Piece(_, "Computer, do", _)] | [_, Next(_, "", _)]);
+            for later_ms in [1, 1000, WAIT_MS - 1, WAIT_MS, WAIT_MS + 1, WAIT_MS + 1000] {
+                // Nobody waits longer for the words of a noise.
+                if is_noise && later_ms >= WAIT_MS {
+                    continue;
                 }
-                talk.answer(said_ms, Piece(2, command, Clear));
-                talk.answer(said_ms + denied_ms, Whole("Don't."));
-                talk.wait(said_ms + 20_000);
-                let about =
-                    format!("{command} {noise_ms:?} behind a noise, denied after {denied_ms}");
-                assert_eq!(is_done(&talk), wanted, "{}", talk.show(&about));
+                for (denied_ms, wanted) in [(1, false), (WAIT_MS - 1, false), (WAIT_MS + 1, true)] {
+                    let mut talk = Talk::begin(before, speech);
+                    talk.release(ENDED_MS + 10);
+                    let heard_ms = ENDED_MS + 100;
+                    heard.iter().for_each(|it| talk.answer(heard_ms, *it));
+                    let said_ms = heard_ms + later_ms;
+                    talk.answer(said_ms, completes);
+                    talk.answer(said_ms + denied_ms, Whole("Don't."));
+                    talk.wait(said_ms + 20_000);
+                    let about = format!(
+                        "{command} way {way}, complete after {later_ms}, denied after {denied_ms}"
+                    );
+                    assert_eq!(
+                        is_done(&talk),
+                        wanted && !is_doubted,
+                        "{}",
+                        talk.show(&about)
+                    );
+                }
             }
         }
     }
