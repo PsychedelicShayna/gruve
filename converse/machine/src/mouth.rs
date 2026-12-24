@@ -1,4 +1,4 @@
-//! Speech: one text at a time, with a second voice in reserve.
+//! Speech: one text at a time, with a second voice in reserve. Nobody is talked over.
 
 use std::collections::VecDeque;
 
@@ -28,6 +28,8 @@ struct Passage {
 enum Phase {
     Preparing,
     Playing,
+    /// Somebody talks.
+    Paused,
 }
 
 /// What is read now.
@@ -54,6 +56,12 @@ impl Machine {
     /// Whether there is something that is still to be heard.
     pub(crate) fn is_speaking(&self) -> bool {
         self.mouth.current.is_some() || !self.mouth.waiting.is_empty()
+    }
+
+    /// Whether GRUVE's own voice can be heard now, by the microphone too.
+    pub(crate) fn is_voice_playing(&self) -> bool {
+        let mut current = self.mouth.current.iter();
+        current.any(|it| it.phase == Phase::Playing)
     }
 
     pub(crate) fn describe_speech(&self) -> Option<Speaking> {
@@ -107,6 +115,12 @@ impl Machine {
 
         let seconds = text.chars().count().div_ceil(CHARACTERS_PER_SECOND);
         let unit = if seconds == 1 { "second" } else { "seconds" };
+        let begin = if self.is_person_talking() {
+            self.row("M2");
+            "They are talking. It is read to them when they are done"
+        } else {
+            "Speaking"
+        };
         let afterwards = match purpose {
             Purpose::Reading => "You will be told when it has ended.",
             Purpose::Answer | Purpose::Question => {
@@ -117,7 +131,7 @@ impl Machine {
         self.say(text, purpose);
         self.answer(
             call,
-            format!("Speaking, about {seconds} {unit}. End your turn. {afterwards}"),
+            format!("{begin}, about {seconds} {unit}. End your turn. {afterwards}"),
             false,
         );
     }
@@ -153,13 +167,51 @@ impl Machine {
         });
     }
 
-    /// After every event: what waits is read as soon as nothing else is.
+    /// Whether the microphone is open, or an order that was spoken is not understood yet. GRUVE's own
+    /// voice would become a part of it.
+    fn is_person_talking(&self) -> bool {
+        let mut open = self.utterances.open.iter();
+        self.is_listening() || open.any(|it| it.spoken.is_some() && !it.is_ready)
+    }
+
+    /// Nobody may talk into an open microphone.
+    pub(crate) fn pause_voice(&mut self) {
+        let Some(current) = &mut self.mouth.current else {
+            return;
+        };
+        if current.phase == Phase::Paused {
+            return;
+        }
+        current.phase = Phase::Paused;
+        let speech = current.speech;
+
+        self.row("M6");
+        self.clear_voice_timers(speech);
+        self.act(Effect::PauseSpeech { speech });
+    }
+
+    /// After every event: whoever talks is not talked over, and what waits is read once it can
+    /// be heard.
     pub(crate) fn let_voice_follow(&mut self) {
-        if self.mouth.current.is_none()
-            && let Some(words) = self.mouth.waiting.pop_front()
+        if self.is_person_talking() {
+            return self.pause_voice();
+        }
+        let Some(current) = &self.mouth.current else {
+            if let Some(words) = self.mouth.waiting.pop_front() {
+                self.row("M1");
+                self.start_voice(words, false, 1);
+            }
+            return;
+        };
+        if current.phase == Phase::Paused
+            && let Some(paused) = self.mouth.current.take()
         {
-            self.row("M1");
-            self.start_voice(words, false, 1);
+            self.row("M7");
+            let of = paused.of;
+            self.start_voice(paused.words, paused.is_fallback, paused.sentence);
+            if let Some(resumed) = &mut self.mouth.current {
+                resumed.of = of;
+            }
         }
     }
 
@@ -185,6 +237,7 @@ impl Machine {
         self.row("M3");
         self.clear_timer(Timer::FirstAudio(speech));
         self.start_timer(Timer::VoiceStall(speech), self.limits.voice_stall);
+        self.note_sound();
     }
 
     pub(crate) fn voice_goes_on(&mut self, speech: SpeechId, sentence: u16, of: u16) {
@@ -206,6 +259,7 @@ impl Machine {
         self.mouth.current.take()
     }
 
+    /// It can have ended just when somebody began to speak.
     pub(crate) fn voice_ended(&mut self, speech: SpeechId) {
         let Some(ended) = self.take_speech(speech) else {
             return;
@@ -226,6 +280,11 @@ impl Machine {
     /// The voice of the computer goes on where the first one stopped. If that fails too, the words
     /// are shown instead.
     pub(crate) fn voice_failed(&mut self, speech: SpeechId, problem: Problem) {
+        // While somebody speaks, nobody needs it. It begins again afterwards.
+        let current = self.find_speech(speech);
+        if current.is_none_or(|it| it.phase == Phase::Paused) {
+            return;
+        }
         let Some(failed) = self.take_speech(speech) else {
             return;
         };
