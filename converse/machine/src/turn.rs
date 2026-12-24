@@ -986,6 +986,9 @@ impl Machine {
 
         self.row("T21");
         self.expect_nothing_more();
+        // The next program can number its calls the same way.
+        self.turn.calls.clear();
+        self.turn.keeps_calls = false;
         self.note_failure_heard(problem);
         let lost = self.leave_turn(|_| true);
         self.turn.agent = AgentState::Down;
