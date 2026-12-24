@@ -36,13 +36,24 @@ fn list_spellings(phrase: Phrase) -> &'static [&'static [&'static str]] {
 }
 
 pub(crate) fn split_into_words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .replace('’', "'")
-        .replace('#', " # ")
-        .split(|sign: char| !sign.is_alphanumeric() && !matches!(sign, '\'' | '#'))
-        .filter(|word| !word.is_empty())
-        .map(String::from)
-        .collect()
+    let text = text.to_lowercase().replace('’', "'").replace('#', " # ");
+    let mut words = vec![String::new()];
+    let mut signs = text.chars().peekable();
+    while let Some(sign) = signs.next() {
+        let word = words.last_mut().expect("there is always a word");
+        // "1.5" and "1,000" are one number. An apostrophe inside a word belongs to it.
+        let is_in_number = matches!(sign, '.' | ',')
+            && word.ends_with(|it: char| it.is_ascii_digit())
+            && signs.peek().is_some_and(char::is_ascii_digit);
+        if sign.is_alphanumeric() || matches!(sign, '\'' | '#') || is_in_number {
+            word.push(sign);
+        } else {
+            words.push(String::new());
+        }
+    }
+    let words = words.iter().map(|word| word.trim_matches('\''));
+    let words = words.filter(|word| !word.is_empty());
+    words.map(String::from).collect()
 }
 
 /// Every place where the phrase was said, in order.
@@ -91,6 +102,7 @@ mod tests {
             assert_eq!(count(text, Phrase::NumberOne), 1, "{text}");
         }
         assert_eq!(count("Hey, Computer?", Phrase::Computer), 1);
+        assert_eq!(count("I said 'computer'.", Phrase::Computer), 1);
     }
 
     #[test]
@@ -103,6 +115,8 @@ mod tests {
             "number ten",
             "one number",
             "phone number 12",
+            "number 1.5",
+            "Number 1,000",
         ] {
             assert_eq!(count(text, Phrase::NumberOne), 0, "{text}");
         }
