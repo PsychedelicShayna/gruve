@@ -690,8 +690,7 @@ impl Hearing<'_> {
 
     /// Whether anybody heard a "don't" from the person.
     fn is_denied(&self, command: Command) -> bool {
-        let theirs = self.pieces.iter().filter(|it| !it.is_known_echo());
-        let in_pieces = theirs.flat_map(|it| it.list_heard()).cloned();
+        let in_pieces = self.pieces.iter().flat_map(|it| it.answers.clone());
         let common = self.list_common_answers().into_iter();
         let mut words = in_pieces.chain(common.map(|(_, words)| words)).flatten();
         words.any(|it| is_denial(&it) && !is_part(&it, command))

@@ -613,9 +613,11 @@ impl Spoken {
     }
 
     /// Whether any answer has a "don't", wherever it stands. The recogniser can have lost it in the
-    /// final text, and then the person meant the opposite.
+    /// final text, and then the person meant the opposite. That a later answer took them for this PC
+    /// does not matter.
     pub(crate) fn is_denied(&self, command: Command) -> bool {
-        let in_pieces = self.list_theirs().flat_map(Segment::list_counting);
+        let in_pieces = self.segments.iter().flat_map(|it| &it.finals);
+        let in_pieces = in_pieces.filter(|it| it.witness != Witness::Echo);
         let in_pieces = in_pieces.map(|it| it.words.clone());
         let passes = self.passes.iter();
         let in_passes = passes.map(|it| list_words(&self.list_own_parts(it).join(" ")));
