@@ -3,6 +3,7 @@
 //! Silence is measured in samples from the end of the last words, so a slow recogniser never
 //! looks like a pause, and a humming fan never looks like speech.
 
+use std::slice;
 use std::time::Duration;
 
 use gruve_events::{
@@ -14,8 +15,8 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, ends_with_beginning, find_end_phrase, has_content, has_other_number,
-    is_lead_in, list_words, understand,
+    Meaning, begins_command, cut_words, ends_with_beginning, find_end_phrase, has_content,
+    has_other_number, is_lead_in, list_words, understand,
 };
 use crate::utterance::Utterance;
 
@@ -477,15 +478,29 @@ impl Spoken {
             Meaning::Command { command, .. } => command != Command::Approve,
             _ => has_other_number(answer) || has_content(answer) && !is_part(&list_words(answer)),
         };
-        // Whoever records everything also records what this PC says.
-        let is_with_echo = |pass: &&Pass| {
-            let pieces = &self.segments[..pass.segments];
-            pieces.iter().any(Segment::is_echo) && pass.words == list_final_words(pieces)
-        };
         let in_pieces = self.segments.iter().flat_map(|it| &it.finals);
         let mut in_pieces = in_pieces.filter(|it| it.witness != Witness::Echo);
-        let mut passes = self.passes.iter().filter(|it| !is_with_echo(it));
-        in_pieces.any(|it| disputes(&it.text)) || passes.any(|it| disputes(&it.text))
+        let mut in_passes = self.passes.iter().flat_map(|it| self.list_own_parts(it));
+        in_pieces.any(|it| disputes(&it.text)) || in_passes.any(disputes)
+    }
+
+    /// Whoever records everything also records what this PC says. This is the answer without that, if
+    /// it has the same words as the pieces. Otherwise it is all of it, because nobody can tell.
+    fn list_own_parts<'a>(&self, pass: &'a Pass) -> Vec<&'a str> {
+        let pieces = &self.segments[..pass.segments];
+        if !pieces.iter().any(Segment::is_echo) || pass.words != list_final_words(pieces) {
+            return vec![&pass.text];
+        }
+        let mut end = 0;
+        let mut parts = Vec::new();
+        for piece in pieces {
+            let begin = end;
+            end += list_final_words(slice::from_ref(piece)).len();
+            if !piece.is_echo() {
+                parts.push(cut_words(&pass.text, begin..end));
+            }
+        }
+        parts
     }
 
     /// Whether an answer about any part of the recording can still come in time.

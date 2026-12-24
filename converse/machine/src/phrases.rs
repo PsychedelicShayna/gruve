@@ -2,6 +2,8 @@
 //!
 //! Only words count. Punctuation and capitals come from a recogniser that may guess wrong.
 
+use std::ops::Range;
+
 use gruve_events::Command;
 
 const WAKE_PHRASES: &[&[&str]] = &[
@@ -232,6 +234,17 @@ pub(crate) fn list_words(text: &str) -> Vec<String> {
     words.map(|word| word.plain).collect()
 }
 
+/// The text from one word to another, with the signs around it.
+pub(crate) fn cut_words(text: &str, range: Range<usize>) -> &str {
+    let words = split_into_words(text);
+    let begin = match range.start {
+        0 => 0,
+        start => words[start - 1].end,
+    };
+    let end = words.get(range.end).map_or(text.len(), |it| it.begin);
+    &text[begin..end.max(begin)]
+}
+
 /// Whether somebody has only begun to say this command, as in "Computer, fresh" or "never".
 pub(crate) fn begins_command(text: &str, wanted: Command) -> bool {
     let words = split_into_words(text);
@@ -302,6 +315,16 @@ pub(crate) fn understand(text: &str) -> Meaning<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_is_cut_between_its_words() {
+        let text = "Play it. No, $1. Do it.";
+        assert_eq!(cut_words(text, 0..2), "Play it. ");
+        assert_eq!(cut_words(text, 2..4), ". No, $1. ");
+        assert_eq!(cut_words(text, 4..6), ". Do it.");
+        assert_eq!(cut_words(text, 6..6), ".");
+        assert_eq!(cut_words("", 0..0), "");
+    }
 
     #[test]
     fn a_command_may_be_wrapped_in_politeness() {
