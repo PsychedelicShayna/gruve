@@ -11,9 +11,6 @@ use parakeet_rs::{ExecutionConfig, ParakeetUnified};
 
 use crate::audio;
 
-/// The listener keeps this much in memory.
-const LONGEST: usize = 15 * 16_000;
-
 /// The spotter notices a phrase at most this long after its sentence.
 const LATE: usize = 2 * 16_000;
 
@@ -70,7 +67,6 @@ pub fn ask(
     begin: usize,
     noticed_at: usize,
 ) -> Answers {
-    let begin = begin.max(noticed_at.saturating_sub(LONGEST));
     let mut texts = Vec::new();
     let mut ask_until = |end: usize, waited: Duration| {
         let started = Instant::now();

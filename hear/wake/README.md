@@ -27,9 +27,9 @@ match listen_again(spotted.phrase, sentence, waited, |samples| recogniser.recogn
 }
 ```
 
-- `sentence` is what was heard from 0.3 s before the sentence began until the hit.
+- `sentence` is what was heard from 0.3 s before the sentence began until the hit. Only its last 1.5 s are asked about, so an earlier call in the same sentence cannot confirm a later hit.
 - `waited` is the time since the hit: nothing for the first question. After 1.5 s in all, an answer is too late.
-- Once the sentence has ended and its text is known, `complete` gives all the words after the phrase.
+- The words around the phrase are only those within the 1.5 s. What else belongs to the order is up to the caller, who knows when the hit was.
 - Asking twice left 3 wakes in 23.6 hours of recorded speech that its transcripts do not explain. That is about the goal of 1 in 8 hours, but too few to be sure. Whoever talks about a computer still wakes it: the words are there, and only you can decide what counts as a call.
 
 ## Did the PC say it?
@@ -37,7 +37,7 @@ match listen_again(spotted.phrase, sentence, waited, |samples| recogniser.recogn
 A video can say "computer" too. `judge_wake` compares words, not sound waves, so the delay of a wireless microphone does not matter. It needs what the PC played, as text; `listen_to_playback` gets that from the monitor of the output.
 
 - If the PC said the phrase, the answer is `Echo`. If it was silent or said something else, `Clear`. If nobody knows, `Unknown`.
-- When the person and a video say the phrase at the same time, that is an `Echo` too, and the person is not heard.
+- When a person and a video say the phrase together, that is an `Echo` too if the recogniser finds the phrase in what was played, and the person is not heard. If it misses the phrase there, the answer is `Clear`.
 - `judge_segment` and `remove_playback` do the same for a whole sentence.
 
 ## The model
