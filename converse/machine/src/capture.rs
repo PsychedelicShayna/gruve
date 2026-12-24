@@ -388,7 +388,9 @@ impl Spoken {
     }
 
     /// The same for a fresh conversation whose first order follows at once. If no piece has the
-    /// call, it began where the first words are, if they are a part of it, or else at the beginning.
+    /// call, it began where the first words are, if they are a part of it, or else at the beginning:
+    /// the order stands behind it, and all the other pieces can be that. So an order that was typed
+    /// in between goes along, while it ends if nothing but the call was said.
     pub(crate) fn find_beginning_of_fresh(&self) -> Option<u64> {
         let fresh = Command::Fresh;
         let pieces = self.list_pieces_with_words();
