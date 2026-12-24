@@ -4,22 +4,23 @@
 //! A gap is never papered over. The whole recording is recognised once more in one pass, and if
 //! nothing knows the missing words, the order is kept instead of sent.
 
+use std::time::Duration;
+
 use gruve_events::{
     Command, Cue, Effect, Ending, Event, KeptWhy, Problem, Rest, Stage, Timer, UttId,
 };
 
 use crate::Machine;
-use crate::capture::{Spoken, Whole};
+use crate::capture::{Asked, Spoken, Whole};
 use crate::notices::{TRY_AGAIN, describe};
-use crate::phrases::{Meaning, list_words, understand, wants_words};
+use crate::phrases::{Meaning, list_words, needs_every_answer, understand, wants_words};
 use crate::utterance::Utterance;
 
 /// The person believes that an order went out, so its sound has to be noticed.
 const LOUDER_DB: i8 = 6;
 
-fn is_yes(text: &str) -> bool {
-    let yes = Command::Approve;
-    matches!(understand(text), Meaning::Command { command, .. } if command == yes)
+fn is_waiting_command(text: &str) -> bool {
+    matches!(understand(text), Meaning::Command { command, .. } if needs_every_answer(command))
 }
 
 impl Machine {
@@ -65,6 +66,9 @@ impl Machine {
             return self.wait_for_whole(utt);
         }
         if !spoken.has_words() && !spoken.is_piece_incomplete() {
+            if spoken.is_wanted_but_unheard() {
+                return self.recognition_failed(utt);
+            }
             self.row("U17");
             return self.rest_empty(utt);
         }
@@ -91,6 +95,37 @@ impl Machine {
             self.row("U15");
             self.start_timer(Timer::Whole(utt), self.limits.whole);
         }
+    }
+
+    /// A request to the recogniser at this moment.
+    pub(crate) fn ask_now(&self) -> Asked {
+        Asked {
+            seq: self.seq,
+            ms: self.now_ms,
+        }
+    }
+
+    /// The command allows, takes back or sends something, so nothing that is still to come in time
+    /// may say otherwise. Returns whether anything is.
+    pub(crate) fn wait_for_answers(&mut self, utt: UttId) -> bool {
+        let (now_ms, time) = (self.now_ms, self.limits.whole);
+        let Some(spoken) = self.find_spoken(utt) else {
+            return false;
+        };
+        let Some(until_ms) = spoken.find_last_moment(now_ms, time) else {
+            return false;
+        };
+        spoken.begin_to_wait(now_ms);
+        // The answer that it waited for longest can have come, and the others have less time.
+        let is_same = spoken.waits_until_ms.replace(until_ms) == Some(until_ms);
+        let is_running = self.timers.is_running(Timer::Whole(utt));
+        if !is_running {
+            self.row("U15");
+        }
+        if !is_running || !is_same {
+            self.start_timer(Timer::Whole(utt), Duration::from_millis(until_ms - now_ms));
+        }
+        true
     }
 
     /// An answer about a shorter utterance is not this one's text.
@@ -173,7 +208,8 @@ impl Machine {
     }
 
     fn whole_changed(&mut self, utt: UttId) {
-        let is_all_there = |it: &mut Spoken| !it.is_any_answer_awaited();
+        let (now_ms, time) = (self.now_ms, self.limits.whole);
+        let is_all_there = |it: &mut Spoken| it.find_last_moment(now_ms, time).is_none();
         if self.find_captured() == Some(utt) && self.find_spoken(utt).is_some_and(is_all_there) {
             self.clear_timer(Timer::Whole(utt));
         }
@@ -182,14 +218,15 @@ impl Machine {
 
     /// Asks for everything that is missing.
     pub(crate) fn recognise_again(&mut self, utt: UttId, is_last_try: bool) {
-        let seq = self.seq;
+        let asked = self.ask_now();
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
         spoken.is_last_try = is_last_try;
-        spoken.await_whole(seq);
+        spoken.waits_since_ms = None;
+        spoken.await_whole(asked);
 
-        let missing = spoken.await_missing_text(seq);
+        let missing = spoken.await_missing_text(asked);
 
         let local = is_last_try;
         self.clear_timer(Timer::Whole(utt));
@@ -210,8 +247,12 @@ impl Machine {
     pub(crate) fn settling_took_too_long(&mut self, utt: UttId) {
         let is_waiting = self.timers.is_running(Timer::Whole(utt));
         if let Some(spoken) = self.find_spoken(utt) {
-            if is_waiting && spoken.choose_text().is_some_and(|text| is_yes(&text)) {
-                // It allows something, so it gets the time to hear a "no" after all.
+            if is_waiting
+                && spoken
+                    .choose_text()
+                    .is_some_and(|text| is_waiting_command(&text))
+            {
+                // It gets the time to hear a "no" or a "don't" after all.
                 return;
             }
             spoken.give_up_awaited_text();
@@ -274,10 +315,8 @@ impl Machine {
                 .then_some(command),
             _ => None,
         };
-        let is_any_awaited = |it: &mut Spoken| it.is_any_answer_awaited();
-        if command == Some(Command::Approve) && self.find_spoken(utt).is_some_and(is_any_awaited) {
-            // It allows something, so nothing that is still to come may say otherwise.
-            return self.wait_for_whole(utt);
+        if command.is_some_and(needs_every_answer) && self.wait_for_answers(utt) {
+            return;
         }
 
         self.row("U16");

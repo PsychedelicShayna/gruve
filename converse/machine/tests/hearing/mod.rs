@@ -3,7 +3,7 @@
 
 use gruve_events::{AskId, Command, Rest, SegId, UttId, Witness};
 
-/// A "yes" waits so long for every answer that is still to come.
+/// "Yes", "never mind" and "try again" wait so long for every answer that is still to come.
 const IN_TIME_MS: u64 = 2_000;
 
 /// The question that was the newest open one, and how many times another one had become that before.
@@ -18,6 +18,13 @@ pub struct Request {
     pub asked: u64,
     pub asked_ms: u64,
     pub is_answered: bool,
+}
+
+/// A final answer about one piece.
+pub struct Final {
+    pub rev: u32,
+    pub words: Vec<String>,
+    pub witness: Witness,
 }
 
 /// One stretch of sound between two pauses.
@@ -37,8 +44,15 @@ pub struct Piece {
 
     /// Its final text as GRUVE knows it. Empty if the recogniser found no words.
     pub heard: Option<Vec<String>>,
+    pub finals: Vec<Final>,
     /// Every final text that was not from this PC, also those that did not count.
     pub answers: Vec<Vec<String>>,
+    /// Those of them that no newer answer took for this PC.
+    pub counting: Vec<Vec<String>>,
+    /// When it had words of the person for the first time.
+    pub first_words_ms: Option<u64>,
+    /// The newest answer or the one that counts is not sure that the person said it.
+    pub is_doubted: bool,
     pub requests: Vec<Request>,
     pub rev: Option<u32>,
     pub is_heard_as_echo: bool,
@@ -47,21 +61,60 @@ pub struct Piece {
 }
 
 impl Piece {
-    fn is_known_echo(&self) -> bool {
-        self.heard.is_some() && self.witness == Witness::Echo
+    pub fn is_known_echo(&self) -> bool {
+        self.is_heard_as_echo
     }
 
     /// Something speaks against the person, or nobody knows.
     fn is_warned(&self) -> bool {
         match self.heard {
-            Some(_) => self.witness != Witness::Clear,
+            Some(_) => self.is_doubted,
             None => self.is_draft_warned,
         }
     }
 
     /// Every answer about it.
     fn list_heard(&self) -> impl Iterator<Item = &Vec<String>> {
-        self.answers.iter().chain(&self.heard)
+        self.counting.iter().chain(&self.heard)
+    }
+
+    /// In whatever order the answers come, one with fewer words does not take back what another one
+    /// had. Only a newer one that takes it for this PC does.
+    pub fn note_final(&mut self, now_ms: u64, answer: Final) {
+        if answer.witness != Witness::Echo {
+            self.answers.push(answer.words.clone());
+        }
+        let doubt = |it: &Final| match it.witness {
+            Witness::Clear => 0,
+            Witness::Unknown => 1,
+            Witness::Echo => 2,
+        };
+        self.finals.push(answer);
+        self.finals.sort_by_key(|it| (it.rev, doubt(it)));
+
+        let last_echo = self
+            .finals
+            .iter()
+            .rposition(|it| it.witness == Witness::Echo);
+        let counting = &self.finals[last_echo.map_or(0, |it| it + 1)..];
+        self.counting = counting.iter().map(|it| it.words.clone()).collect();
+        self.is_heard_as_echo = counting.is_empty();
+        let mut best: Option<&Final> = None;
+        for answer in counting {
+            let is_better = best.is_none_or(|best| {
+                let (known, count) = (best.words.len(), answer.words.len());
+                count > known || count == known && answer.rev > best.rev
+            });
+            best = if is_better { Some(answer) } else { best };
+        }
+        let newest = self.finals.last();
+        let best = best.or(newest);
+        let mut deciding = best.into_iter().chain(newest);
+        self.is_doubted = deciding.any(|it| it.witness != Witness::Clear);
+        self.heard = best.map(|it| it.words.clone());
+        if self.has_own_words() {
+            self.first_words_ms.get_or_insert(now_ms);
+        }
     }
 
     fn has_own_words(&self) -> bool {
@@ -76,7 +129,7 @@ impl Piece {
     }
 
     fn is_surely_theirs(&self) -> bool {
-        self.heard.is_some() && self.witness == Witness::Clear && !self.is_over_sound
+        self.heard.is_some() && !self.is_doubted && !self.is_over_sound
     }
 }
 
@@ -96,6 +149,61 @@ pub struct Order {
     pub passes: Vec<Pass>,
     /// The event with which it was kept.
     pub kept: u64,
+
+    /// When it waited to be sent, and when it was kept: from one event until before another.
+    pub waiting: Vec<(u64, u64)>,
+    pub resting: Vec<(u64, u64)>,
+}
+
+/// The last time that it began and was still so with one of these events or in between.
+fn find_since(times: &[(u64, u64)], first: u64, last: u64) -> Option<u64> {
+    let mut times = times.iter();
+    let time = times.rfind(|(from, until)| *from <= last && first < *until)?;
+    Some(time.0)
+}
+
+fn end_last(times: &mut [(u64, u64)], seq: u64) {
+    if let Some((_, until)) = times.last_mut() {
+        *until = seq.min(*until);
+    }
+}
+
+impl Order {
+    pub fn begin_to_wait(&mut self, seq: u64) {
+        self.stop_all(seq);
+        self.waiting.push((seq, u64::MAX));
+    }
+
+    pub fn begin_to_rest(&mut self, seq: u64) {
+        self.stop_all(seq);
+        self.resting.push((seq, u64::MAX));
+    }
+
+    /// It is sent, dropped or done.
+    pub fn stop_all(&mut self, seq: u64) {
+        end_last(&mut self.waiting, seq);
+        end_last(&mut self.resting, seq);
+    }
+
+    /// It was a command or a noise.
+    fn is_no_order(&self) -> bool {
+        match self.rest {
+            Some(Rest::Empty) => true,
+            // It can have gone out before with other words.
+            Some(Rest::Done) => !self.is_sent,
+            _ => false,
+        }
+    }
+
+    /// The last time that it began to wait and still waited with one of these events or in between.
+    pub fn find_waiting_since(&self, first: u64, last: u64) -> Option<u64> {
+        let since = find_since(&self.waiting, first, last);
+        since.filter(|_| !self.is_no_order())
+    }
+
+    pub fn find_kept_since(&self, first: u64, last: u64) -> Option<u64> {
+        find_since(&self.resting, first, last)
+    }
 }
 
 /// The recording so far, recognised in one go. If a request is answered twice with different words,
@@ -151,7 +259,10 @@ pub struct Hearing<'a> {
 
 /// The words alone, as somebody would compare two texts by ear.
 pub fn list_words(text: &str) -> Vec<String> {
+    let text = text.replace(['’', '‘', 'ʼ', 'ʻ', '′', '´', '`', '＇'], "'");
+    let text = text.replace("''", "'");
     let words = text.split(|it: char| !it.is_alphanumeric() && it != '\'');
+    let words = words.map(|word| word.trim_matches('\''));
     let words = words.filter(|word| !word.is_empty());
     words.map(str::to_lowercase).collect()
 }
@@ -296,7 +407,7 @@ fn is_part(word: &str, command: Command) -> bool {
 }
 
 fn is_denial(word: &str) -> bool {
-    ["don't", "not", "never"].contains(&word)
+    word.ends_with("n't") || ["dont", "not", "never", "cannot", "without"].contains(&word)
 }
 
 /// The first order of a fresh conversation, if the words ask for one.
@@ -349,7 +460,12 @@ impl Hearing<'_> {
 
     /// Everything that the first pieces can say together: any answer about all of them, or any
     /// answer about the last of them behind everything that the ones before it can say.
-    fn combine_answers(&self, count: usize, counts: &dyn Fn(&Pass) -> bool) -> Vec<Vec<String>> {
+    fn combine_answers(
+        &self,
+        count: usize,
+        list: &dyn Fn(&Piece) -> Vec<Vec<String>>,
+        counts: &dyn Fn(&Pass) -> bool,
+    ) -> Vec<Vec<String>> {
         let Some(last) = count.checked_sub(1) else {
             return vec![Vec::new()];
         };
@@ -361,12 +477,13 @@ impl Hearing<'_> {
         if piece.heard.is_none() {
             return texts;
         }
-        for before in self.combine_answers(last, counts) {
+        for before in self.combine_answers(last, list, counts) {
             if !piece.has_own_words() {
                 texts.push(before);
                 continue;
             }
-            let answers = piece.answers.iter();
+            let answers = list(piece);
+            let answers = answers.iter();
             texts.extend(answers.map(|it| [&before[..], it].concat()));
         }
         texts
@@ -426,7 +543,9 @@ impl Hearing<'_> {
         let passes = self.passes.iter();
         let about_everything = passes.filter(|it| it.pieces == self.pieces.len());
         let texts = about_everything.filter_map(|it| self.use_theirs(it));
-        let in_parts = self.combine_answers(self.pieces.len(), &|it| self.use_theirs(it).is_some());
+        let in_parts = self.combine_answers(self.pieces.len(), &|it| it.counting.clone(), &|it| {
+            self.use_theirs(it).is_some()
+        });
         texts
             .chain(in_parts)
             .filter(|it| read_command(it) == Some(Command::Stop))
@@ -467,7 +586,7 @@ impl Hearing<'_> {
             let Some((next, others)) = rest.split_at_checked(heard.len()) else {
                 return false;
             };
-            if !piece.answers.iter().any(|it| it == next) {
+            if !piece.counting.iter().any(|it| it == next) {
                 return false;
             }
             rest = others;
@@ -603,7 +722,7 @@ impl Hearing<'_> {
     fn count_in_pieces(&self, command: Command) -> Vec<(usize, &Piece)> {
         let theirs = self.pieces.iter().filter(|it| !it.is_known_echo());
         let count = |piece: &Piece| {
-            let answers = piece.answers.iter().chain(&piece.heard);
+            let answers = piece.counting.iter().chain(&piece.heard);
             let counts = answers.map(|it| count_first_words(it, command));
             counts.max().unwrap_or(0)
         };
@@ -688,8 +807,7 @@ impl Hearing<'_> {
 
     /// Whether anybody heard a "don't" from the person.
     fn is_denied(&self, command: Command) -> bool {
-        let theirs = self.pieces.iter().filter(|it| !it.is_known_echo());
-        let in_pieces = theirs.flat_map(|it| it.list_heard()).cloned();
+        let in_pieces = self.pieces.iter().flat_map(|it| it.answers.clone());
         let common = self.list_common_answers().into_iter();
         let mut words = in_pieces.chain(common.map(|(_, words)| words)).flatten();
         words.any(|it| is_denial(&it) && !is_part(&it, command))
@@ -699,6 +817,13 @@ impl Hearing<'_> {
     /// have said it once more, because an answer about several has it more often than the pieces.
     fn find_last_possible(&self, command: Command) -> u64 {
         let counts = self.count_in_pieces(command);
+        // If no piece has a whole "stop", nobody can tell where it was said, and in doubt it stops too
+        // much.
+        let is_whole = |words: &Vec<String>| !find_whole_commands(words, command).is_empty();
+        let mut heard = counts.iter().flat_map(|(_, it)| it.list_heard());
+        if command == Command::Stop && !heard.any(is_whole) {
+            return counts.last().map_or(0, |(_, it)| it.began);
+        }
         let known = counts.iter().map(|(count, _)| count).sum();
         let begun = counts.iter().rfind(|(count, _)| *count > 0);
         let begun = begun.map(|(_, it)| *it);
@@ -804,21 +929,38 @@ impl Hearing<'_> {
         };
         let mut in_pieces = self.pieces.iter().flat_map(|it| &it.answers);
         let mut passes = self.passes.iter();
-        let is_in_time = |it: &Pass| now_ms < it.asked_ms + IN_TIME_MS;
-        let is_any_in_time = self.passes.last().is_some_and(is_in_time);
-        !self.pieces.iter().any(|it| it.is_awaited(now_ms))
+        !self.is_answer_awaited(now_ms)
             && in_pieces.all(|it| agrees(it))
-            && passes.all(|it| {
-                !(is_any_in_time && it.is_unanswered())
-                    && agrees(&self.leave_out_echo(it).unwrap_or_default())
-            })
+            && passes.all(|it| agrees(&self.leave_out_echo(it).unwrap_or_default()))
+    }
+
+    /// Whether any answer is missing that could still come in time.
+    pub fn is_answer_awaited(&self, now_ms: u64) -> bool {
+        // A later request gives the earlier ones more time too, unless it was for a noise.
+        let is_for_words = |(nth, pass): &(usize, &Pass)| {
+            let is_retry = *nth > 0 && self.passes[nth - 1].pieces == pass.pieces;
+            let last = pass.pieces.checked_sub(1).map(|it| self.pieces[it]);
+            is_retry || last.is_none_or(|it| it.heard.is_none() || it.has_own_words())
+        };
+        let last = self.passes.iter().enumerate().rfind(is_for_words);
+        let is_any_in_time = last.is_some_and(|(_, it)| now_ms < it.asked_ms + IN_TIME_MS);
+        // Whoever says more gives every missing answer its time anew.
+        let first_words = self.pieces.iter().filter_map(|it| it.first_words_ms);
+        let is_renewed = first_words.max().is_some_and(|it| now_ms < it + IN_TIME_MS);
+        let mut requests = self.pieces.iter().flat_map(|it| &it.requests);
+        let is_any_missing =
+            requests.any(|it| !it.is_answered) || self.passes.iter().any(Pass::is_unanswered);
+        is_renewed && is_any_missing
+            || self.pieces.iter().any(|it| it.is_awaited(now_ms))
+            || self.passes.iter().any(|it| it.is_awaited(now_ms))
+            || is_any_in_time && self.passes.iter().any(Pass::is_unanswered)
     }
 
     /// Whether GRUVE's name is in the yes in every way in which the recording was ever understood.
     fn is_named_everywhere(&self) -> bool {
         let is_named_yes =
             |words: &[String]| is_named(words) && read_command(words) == Some(Command::Approve);
-        let texts = self.combine_answers(self.pieces.len(), &|_| true);
+        let texts = self.combine_answers(self.pieces.len(), &|it| it.answers.clone(), &|_| true);
         // With a gap, nobody can tell to which words the name belonged.
         let answers = self.pieces.iter().flat_map(|it| it.answers.iter().cloned());
         let passes = self.passes.iter();

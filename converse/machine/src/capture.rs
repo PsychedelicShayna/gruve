@@ -19,7 +19,7 @@ use crate::ear::NewSpeech;
 use crate::phrases::{
     Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, fits_into, has_content,
     has_other_number, has_word_of, is_command, is_denial, is_lead_in, is_unnamed, list_words,
-    understand,
+    needs_every_answer, understand,
 };
 use crate::places::count_changes;
 use crate::repeated::{Answer, Evidence, Piece};
@@ -79,6 +79,14 @@ impl Final {
     }
 }
 
+/// When something was asked of the recogniser.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Asked {
+    /// The event for which it was asked.
+    pub(crate) seq: u64,
+    pub(crate) ms: u64,
+}
+
 /// One stretch of speech between two pauses.
 #[derive(Debug)]
 struct Segment {
@@ -88,9 +96,9 @@ struct Segment {
     rev: Option<u32>,
     text: String,
     heard: Heard,
-    /// The events for which its text was asked, while those answers can still come. A text can be
-    /// known before, from an earlier request.
-    awaited: Vec<u64>,
+    /// The requests for its text that have no answer yet. A text can be known before, from an
+    /// earlier one.
+    awaited: Vec<Asked>,
     /// The microphone went away before it ended.
     is_cut: bool,
     /// Who said it, once its text is final. Before that, only what speaks against the person.
@@ -105,9 +113,15 @@ struct Segment {
     finals: Vec<Final>,
     /// The newest draft that had a doubt that the person said it.
     doubt: Option<(u32, Witness)>,
+    /// Its words were taken for the person's once, and a command began to wait anew for that.
+    has_renewed_wait: bool,
 }
 
 impl Segment {
+    fn is_going_on(&self) -> bool {
+        self.to.is_none() && !self.is_cut
+    }
+
     fn is_echo(&self) -> bool {
         self.witness == Some(Witness::Echo)
     }
@@ -146,7 +160,7 @@ impl Segment {
     fn note_answered(&mut self, asked: Option<u64>) -> bool {
         let before = self.awaited.len();
         self.awaited
-            .retain(|it| asked.is_some_and(|asked| *it != asked));
+            .retain(|it| asked.is_some_and(|asked| it.seq != asked));
         self.awaited.len() < before
     }
 
@@ -167,6 +181,13 @@ impl Segment {
         finals.sort_by(|one, other| one.age().cmp(&other.age()));
         let last_echo = finals.iter().rposition(|it| it.witness == Witness::Echo);
         finals.split_off(last_echo.map_or(0, |it| it + 1))
+    }
+
+    /// Everything that was ever taken for the person's words. For a proof, an answer that this PC spoke
+    /// does not take back an earlier one.
+    fn list_theirs(&self) -> Vec<&Final> {
+        let finals = self.finals.iter();
+        finals.filter(|it| it.witness != Witness::Echo).collect()
     }
 
     /// How often this command can have begun in this piece, by the answer that has it most often.
@@ -206,8 +227,7 @@ pub(crate) enum Whole {
 /// One time that the whole recording was to be recognised.
 #[derive(Debug)]
 struct Request {
-    /// The event for which it was asked.
-    asked: u64,
+    asked: Asked,
     /// How many segments there were. An answer is about those.
     segments: usize,
     is_answered: bool,
@@ -252,9 +272,18 @@ pub(crate) struct Spoken {
     pub(crate) whole: Whole,
     /// Why recognition failed last.
     pub(crate) problem: Problem,
+    /// When a command in it began to wait for missing answers. Each of them gets its time from then
+    /// on, or from when it was asked if that was later. The first words of the person in a piece begin a
+    /// new wait, and so does a piece that nobody recognised. A noise does not, and neither do other
+    /// answers about the same piece. They could make the wait last for ever.
+    pub(crate) waits_since_ms: Option<u64>,
+    /// When the last of these answers is too late.
+    pub(crate) waits_until_ms: Option<u64>,
     /// Nobody waits for the missing answers any more. Once something new is asked, they can still
     /// come together with that.
     has_given_up: bool,
+    /// It was kept, and somebody wants it to be sent after all.
+    pub(crate) is_sent_again: bool,
     /// The local recogniser has the last try.
     pub(crate) is_last_try: bool,
     /// All words are known, and the utterance has its final text.
@@ -282,7 +311,10 @@ impl Spoken {
             is_too_long: false,
             whole: Whole::Missing,
             problem: Problem::Recognition,
+            waits_since_ms: None,
+            waits_until_ms: None,
             has_given_up: false,
+            is_sent_again: false,
             is_last_try: false,
             is_final: false,
             settled: String::new(),
@@ -306,6 +338,7 @@ impl Spoken {
             began_seq: speech.seq,
             finals: Vec::new(),
             doubt: None,
+            has_renewed_wait: false,
         });
     }
 
@@ -318,8 +351,7 @@ impl Spoken {
     }
 
     pub(crate) fn is_talking(&self) -> bool {
-        let is_going_on = |segment: &Segment| segment.to.is_none() && !segment.is_cut;
-        self.segments.iter().any(is_going_on)
+        self.segments.iter().any(Segment::is_going_on)
     }
 
     /// Whether the pieces are all known and are exactly this command.
@@ -386,6 +418,7 @@ impl Spoken {
     /// the answers that are wanted count. None if there are too many texts.
     fn list_combinations(
         &self,
+        list_answers: impl Fn(&Segment) -> Vec<&Final>,
         wants: impl Fn(&str) -> bool,
         wants_pass: impl Fn(&Pass) -> bool,
     ) -> Option<Vec<String>> {
@@ -395,7 +428,7 @@ impl Spoken {
                 texts.clear();
             }
             if piece.heard == Heard::Words {
-                let answers = piece.list_counting().into_iter();
+                let answers = list_answers(piece).into_iter();
                 let answers = answers.filter(|it| wants(&it.text));
                 let answers: Vec<_> = answers.collect();
                 if texts.len() * answers.len() > MOST_COMBINATIONS {
@@ -437,7 +470,7 @@ impl Spoken {
         // Nobody knows where the name was if a piece could not be recognised. So whatever was heard
         // needs it.
         let has_gap = self.segments.iter().any(|it| it.heard == Heard::Failed);
-        let in_pieces = self.segments.iter().flat_map(Segment::list_counting);
+        let in_pieces = self.segments.iter().flat_map(Segment::list_theirs);
         let in_passes = self
             .passes
             .iter()
@@ -447,7 +480,7 @@ impl Spoken {
         !self.segments.iter().any(is_from_pc)
             && !(has_gap && answers.any(|it| is_unnamed(&it)))
             && self
-                .list_combinations(|_| true, |_| true)
+                .list_combinations(Segment::list_theirs, |_| true, |_| true)
                 .is_some_and(|texts| {
                     // A try that heard nothing at all says nothing about the others.
                     let mut texts = texts.iter().filter(|it| !list_words(it).is_empty());
@@ -501,8 +534,7 @@ impl Spoken {
             Meaning::Command { command, .. } => command != Command::Approve,
             _ => has_other_number(answer) || has_content(answer) && !is_part(&list_words(answer)),
         };
-        let in_pieces = self.segments.iter().flat_map(|it| &it.finals);
-        let mut in_pieces = in_pieces.filter(|it| it.witness != Witness::Echo);
+        let mut in_pieces = self.segments.iter().flat_map(Segment::list_theirs);
         let mut in_passes = self.passes.iter().flat_map(|it| self.list_own_parts(it));
         in_pieces.any(|it| disputes(&it.text)) || in_passes.any(disputes)
     }
@@ -550,11 +582,27 @@ impl Spoken {
         })
     }
 
-    /// Whether an answer about any part of the recording can still come in time.
-    pub(crate) fn is_any_answer_awaited(&self) -> bool {
-        let is_piece_missing = self.segments.iter().any(|it| !it.awaited.is_empty());
-        let is_pass_missing = self.requests.iter().any(|it| !it.is_answered);
-        !self.has_given_up && (is_piece_missing || is_pass_missing)
+    /// The last moment at which a missing answer about any part of the recording is still in time, if
+    /// each has this long. None if that is over, or if none is missing.
+    pub(crate) fn find_last_moment(&self, now_ms: u64, time: Duration) -> Option<u64> {
+        if self.has_given_up {
+            return None;
+        }
+        let of_pieces = self
+            .segments
+            .iter()
+            .flat_map(|it| it.awaited.iter().copied());
+        let of_passes = self.requests.iter().filter(|it| !it.is_answered);
+        let asked = of_pieces.chain(of_passes.map(|it| it.asked));
+        let since_ms = self.waits_since_ms.unwrap_or(now_ms);
+        let last = asked.map(|it| it.ms.max(since_ms)).max()?;
+        let until_ms = last + time.as_millis() as u64;
+        (until_ms > now_ms).then_some(until_ms)
+    }
+
+    /// A command in it has to wait.
+    pub(crate) fn begin_to_wait(&mut self, now_ms: u64) {
+        self.waits_since_ms.get_or_insert(now_ms);
     }
 
     /// Whatever has no text by now gets none.
@@ -613,9 +661,11 @@ impl Spoken {
     }
 
     /// Whether any answer has a "don't", wherever it stands. The recogniser can have lost it in the
-    /// final text, and then the person meant the opposite.
+    /// final text, and then the person meant the opposite. That a later answer took them for this PC
+    /// does not matter.
     pub(crate) fn is_denied(&self, command: Command) -> bool {
-        let in_pieces = self.list_theirs().flat_map(Segment::list_counting);
+        let in_pieces = self.segments.iter().flat_map(|it| &it.finals);
+        let in_pieces = in_pieces.filter(|it| it.witness != Witness::Echo);
         let in_pieces = in_pieces.map(|it| it.words.clone());
         let passes = self.passes.iter();
         let in_passes = passes.map(|it| list_words(&self.list_own_parts(it).join(" ")));
@@ -668,13 +718,13 @@ impl Spoken {
     }
 
     /// The whole recording is being recognised.
-    pub(crate) fn await_whole(&mut self, asked: u64) {
+    pub(crate) fn await_whole(&mut self, asked: Asked) {
         self.requests.push(Request {
             asked,
             segments: self.segments.len(),
             is_answered: false,
         });
-        self.whole = Whole::Asked(asked);
+        self.whole = Whole::Asked(asked.seq);
         self.has_given_up = false;
     }
 
@@ -683,7 +733,7 @@ impl Spoken {
     /// Without a text the recognition failed. That is no silence, so it says nothing.
     pub(crate) fn note_pass(&mut self, asked: u64, text: Option<&str>) {
         let mut requests = self.requests.iter_mut();
-        let Some(request) = requests.find(|it| it.asked == asked) else {
+        let Some(request) = requests.find(|it| it.asked.seq == asked) else {
             return;
         };
         request.is_answered = true;
@@ -707,10 +757,9 @@ impl Spoken {
     pub(crate) fn takes_whole(&self, asked: Option<u64>) -> bool {
         match self.whole {
             Whole::Asked(awaited) => asked == Some(awaited),
-            Whole::Missing => self
-                .requests
-                .last()
-                .is_some_and(|it| Some(it.asked) == asked && it.segments == self.segments.len()),
+            Whole::Missing => self.requests.last().is_some_and(|it| {
+                Some(it.asked.seq) == asked && it.segments == self.segments.len()
+            }),
             Whole::Text(_) => false,
         }
     }
@@ -721,7 +770,7 @@ impl Spoken {
         let command = Command::Stop;
         let can_count = |pass: &Pass| self.is_from_person(pass);
         let can_fit = |text: &str| !list_words(text).is_empty() && fits_into(text, command);
-        let texts = self.list_combinations(can_fit, can_count);
+        let texts = self.list_combinations(Segment::list_counting, can_fit, can_count);
         // So many answers that could all be a part of it. In doubt, it was said.
         let is_said = || {
             let answers = self.segments.iter().flat_map(|it| it.list_counting());
@@ -820,6 +869,13 @@ impl Spoken {
         self.is_text_missing() || has_content(&self.join_text())
     }
 
+    /// Whether nobody ever recognised all of a recording that somebody wants to be sent. Then it
+    /// is not thrown away, although the pieces have no words.
+    pub(crate) fn is_wanted_but_unheard(&self) -> bool {
+        let mut passes = self.passes.iter();
+        self.is_sent_again && !passes.any(|it| it.segments == self.segments.len())
+    }
+
     /// Whether the recording can still turn out to have words although the pieces have none.
     pub(crate) fn is_whole_awaited(&self) -> bool {
         let is_all_echo = self.segments.iter().all(Segment::is_echo);
@@ -867,7 +923,7 @@ impl Spoken {
     }
 
     /// The segments to recognise once more. One that never ended is only in the whole text.
-    pub(crate) fn await_missing_text(&mut self, asked: u64) -> Vec<SegId> {
+    pub(crate) fn await_missing_text(&mut self, asked: Asked) -> Vec<SegId> {
         let mut missing = Vec::new();
         for segment in &mut self.segments {
             let is_missing = matches!(segment.heard, Heard::Awaited | Heard::Failed);
@@ -964,7 +1020,7 @@ impl Machine {
         let spoken = self.utterances.open.iter_mut();
         let spoken = spoken.filter_map(|open| open.spoken.as_mut());
         for segment in spoken.flat_map(|it| &mut it.segments) {
-            segment.is_over_sound |= segment.to.is_none();
+            segment.is_over_sound |= segment.is_going_on();
         }
     }
 
@@ -1040,7 +1096,7 @@ impl Machine {
     }
 
     pub(crate) fn segment_ended(&mut self, seg: SegId, to: u64) {
-        let seq = self.seq;
+        let asked = self.ask_now();
         let Some(utt) = self.find_speaker_of(seg) else {
             return;
         };
@@ -1051,8 +1107,8 @@ impl Machine {
             return;
         };
         segment.to = Some(to);
-        segment.awaited.push(seq);
-        spoken.await_whole(seq);
+        segment.awaited.push(asked);
+        spoken.await_whole(asked);
 
         self.row("U3");
         self.play_trimmed(Cue::Transcribing, QUIETER_DB);
@@ -1136,6 +1192,8 @@ impl Machine {
             true => Heard::Words,
             false => Heard::Nothing,
         };
+        let is_wait_renewed = has_words && !segment.has_renewed_wait;
+        segment.has_renewed_wait |= has_words;
         if is_kept || is_final {
             // It says nothing new to anybody, but it can show that the text is wrong, or when the
             // fresh conversation was asked for.
@@ -1153,6 +1211,9 @@ impl Machine {
         };
 
         self.clear_timer(Timer::Segment(seg));
+        if is_wait_renewed {
+            self.renew_wait(utt);
+        }
         if !has_words {
             self.row("U5");
         } else if is_new {
@@ -1163,6 +1224,15 @@ impl Machine {
             self.emit(Event::UttText { utt, seg, text });
         }
         self.text_changed(utt);
+    }
+
+    /// If a command waits for missing answers, their time begins again as soon as it is the command's
+    /// turn. What is left of the time before that must not end it.
+    fn renew_wait(&mut self, utt: UttId) {
+        let spoken = self.find_spoken(utt);
+        if spoken.is_some_and(|it| it.waits_since_ms.take().is_some()) {
+            self.clear_timer(Timer::Whole(utt));
+        }
     }
 
     /// Nobody knows what was said there. Only the whole text can still tell.
@@ -1177,7 +1247,7 @@ impl Machine {
         let Some(segment) = spoken.find_segment(seg) else {
             return;
         };
-        let newest = segment.awaited.last().copied();
+        let newest = segment.awaited.last().map(|it| it.seq);
         // Without a cause it only took too long, and the answer can still come.
         if cause.is_some() && !segment.note_answered(cause) {
             return;
@@ -1195,6 +1265,7 @@ impl Machine {
 
         self.row("U6");
         self.clear_timer(Timer::Segment(seg));
+        self.renew_wait(utt);
         self.text_changed(utt);
     }
 
@@ -1327,10 +1398,8 @@ impl Machine {
             self.wait_for_silence(Timer::JudgePause, pause, silence);
             return;
         }
-        let is_any_awaited = |it: &mut Spoken| it.is_any_answer_awaited();
-        if command == Command::Approve && self.find_spoken(utt).is_some_and(is_any_awaited) {
-            // It allows something, so nothing that is still to come may say otherwise.
-            return self.wait_for_whole(utt);
+        if needs_every_answer(command) && self.wait_for_answers(utt) {
+            return;
         }
 
         self.row("U7");

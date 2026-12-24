@@ -20,7 +20,8 @@ use gruve_events::{
     Witness, WorkerId,
 };
 use hearing::{
-    Hearing, Newest, Order, Pass, Piece, Request, Said, find_first_order, list_words, read_command,
+    Final, Hearing, Newest, Order, Pass, Piece, Request, Said, find_first_order, list_words,
+    read_command,
 };
 use player::Player;
 use voice::Voice;
@@ -262,7 +263,11 @@ impl Conversation {
             is_going_on: true,
             order: None,
             heard: None,
+            finals: Vec::new(),
             answers: Vec::new(),
+            counting: Vec::new(),
+            first_words_ms: None,
+            is_doubted: false,
             requests: Vec::new(),
             rev: None,
             is_heard_as_echo: false,
@@ -398,7 +403,8 @@ impl Conversation {
     fn add_a_denial(&mut self, words: &mut Vec<String>) {
         if !self.is_smooth && !words.is_empty() && self.dice.one_in(20) {
             let place = self.dice.below(words.len() as u64) as usize;
-            words.insert(place, "don't".to_owned());
+            let denial = self.dice.pick(&["don't", "'Don't'", "donʼt", "didn't"]);
+            words.insert(place, denial.to_owned());
         }
     }
 
@@ -432,7 +438,20 @@ impl Conversation {
         let rev = self.revisions.entry(seg).or_default();
         *rev += 2;
         let rev = *rev;
-        if self.dice.one_in(4) {
+        if !self.is_smooth && self.dice.one_in(12) {
+            // The witness changes its mind, in whatever order that is told.
+            let before = Event::TextSegment {
+                seg,
+                rev: rev - 1,
+                text: text.clone(),
+                last: true,
+                witness: self
+                    .dice
+                    .pick(&[Witness::Clear, Witness::Unknown, Witness::Echo]),
+            };
+            let after_ms = self.dice.below(2_500);
+            self.expect(after_ms, Source::Recogniser, cause, before);
+        } else if self.dice.one_in(4) {
             let draft = Event::TextSegment {
                 seg,
                 rev: rev - 1,
@@ -664,7 +683,17 @@ impl Conversation {
         );
 
         match rest {
-            Rest::Empty => self.demand(hearing.has_nothing(self.now_ms), "words are thrown away"),
+            Rest::Empty => {
+                self.demand(hearing.has_nothing(self.now_ms), "words are thrown away");
+                let mut passes = hearing.passes.iter();
+                let is_all = |it: &Pass| it.pieces == hearing.pieces.len() && it.heard.is_some();
+                let mut pieces = hearing.pieces.iter();
+                let is_from_pc = !hearing.pieces.is_empty() && pieces.all(|it| it.is_known_echo());
+                self.demand(
+                    !order.was_kept || is_from_pc || passes.any(is_all),
+                    "a recording that was sent again is thrown away unheard",
+                );
+            }
             Rest::Done => self.demand(
                 order.times_sent > 0
                     || !hearing.list_commands().is_empty()
@@ -683,7 +712,9 @@ impl Conversation {
         }
         if let Some(order) = self.orders.get_mut(&utt) {
             order.rest = Some(rest);
+            order.stop_all(self.player.count_events());
             if matches!(rest, Rest::Kept(_)) {
+                order.begin_to_rest(self.player.count_events());
                 order.was_kept = true;
                 order.kept = self.player.count_events();
             }
@@ -693,9 +724,9 @@ impl Conversation {
     /// Whether the command can end this order. It cannot mean one that was given later, and "never
     /// mind" means the last one.
     fn is_meant(&self, order: &Order, said: &Said) -> bool {
+        // Also one that went out or was dropped since then, because it was the one that was meant.
         let is_newer = |other: &Order| {
-            let is_waiting = other.rest.is_none() && !other.is_sent;
-            is_waiting && other.given > order.given && other.given <= said.began
+            other.find_waiting_since(said.began_first, said.began) > Some(order.given)
         };
         order.given <= said.said_last
             && match said.command {
@@ -711,10 +742,8 @@ impl Conversation {
 
     /// "Try again" means the last order that had failed by then, whichever possible time counts.
     fn is_retry_of(&self, order: &Order, said: &Said) -> bool {
-        let is_newer = |other: &Order| {
-            let is_kept = matches!(other.rest, Some(Rest::Kept(_)));
-            is_kept && other.kept > order.kept && other.kept <= said.began
-        };
+        let is_newer =
+            |other: &Order| other.find_kept_since(said.began_first, said.began) > Some(order.kept);
         !said.is_denied && order.kept <= said.began_first && !self.orders.values().any(is_newer)
     }
 
@@ -851,6 +880,7 @@ impl Conversation {
             Effect::Emit(Event::UttBegan { utt, began, .. }) => {
                 let order = self.orders.entry(*utt).or_default();
                 order.given = cause;
+                order.begin_to_wait(cause);
                 if let Event::Typed { text } = event {
                     order.typed = Some(list_words(text));
                 }
@@ -874,6 +904,10 @@ impl Conversation {
                     order.is_sent = *stage == Stage::Sent;
                     if order.rest.take().is_some() && !order.is_sent {
                         order.given = cause;
+                        order.begin_to_wait(cause);
+                    }
+                    if order.is_sent {
+                        order.stop_all(cause);
                     }
                 }
             }
@@ -1005,25 +1039,14 @@ impl Conversation {
                     return;
                 }
                 note_answered(piece, cause);
-                let words = list_words(text);
-                let is_echo = *witness == Witness::Echo;
-                if !is_echo {
-                    piece.answers.push(words.clone());
-                }
-                // In whatever order the answers come, one with fewer words does not take back what
-                // another one had.
-                let is_better = match &piece.heard {
-                    Some(known) if !is_echo && !piece.is_heard_as_echo => {
-                        words.len() > known.len() || is_newer && words.len() == known.len()
-                    }
-                    Some(_) => is_newer,
-                    None => true,
-                };
-                piece.rev = piece.rev.max(Some(*rev));
-                if is_better {
-                    piece.is_heard_as_echo = is_echo;
-                    piece.heard = Some(words);
-                }
+                piece.note_final(
+                    self.now_ms,
+                    Final {
+                        rev: *rev,
+                        words: list_words(text),
+                        witness: *witness,
+                    },
+                );
             }
             Event::TextFailed { seg, .. } => {
                 if let Some(piece) = self.pieces.get_mut(seg) {
@@ -1094,6 +1117,11 @@ impl Conversation {
         self.demand(result.is_ok(), result.err().unwrap_or_default());
         let by = self.find_obeyed(effects);
         let mut said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
+        let is_early = |utt: UttId| self.find_hearing(utt).is_answer_awaited(self.now_ms);
+        if by.is_some_and(is_early) {
+            // A "don't" can still come, so nothing may have been taken back or sent for these.
+            said.retain(|it| !matches!(it.command, Command::NeverMind | Command::TryAgain));
+        }
         said.extend(self.find_fresh_call(effects));
         for effect in effects {
             if matches!(effect, Effect::StopAgent) {

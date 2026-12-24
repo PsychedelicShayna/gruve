@@ -230,17 +230,16 @@ impl Machine {
         self.mouth.stopped = place.filter(|(_, of)| *of > 0);
     }
 
-    /// "Never mind" means what is read now, unless something was ordered since. Returns whether it
-    /// does.
-    pub(crate) fn never_mind_speech(&mut self, ordered_seq: Option<u64>) -> bool {
-        let heard_seq = self.mouth.current.as_ref().and_then(|it| it.heard_seq);
-        let Some(heard_seq) = heard_seq else {
-            return false;
-        };
-        if ordered_seq.is_some_and(|it| it > heard_seq) {
+    /// The event with which the speech was first heard that is read now.
+    pub(crate) fn find_heard_speech(&self) -> Option<u64> {
+        self.mouth.current.as_ref().and_then(|it| it.heard_seq)
+    }
+
+    /// Somebody takes this speech back. Returns whether it was still being read.
+    pub(crate) fn stop_speech_heard_at(&mut self, heard_seq: u64) -> bool {
+        if self.find_heard_speech() != Some(heard_seq) {
             return false;
         }
-
         self.note_where_it_stopped();
         self.stop_speaking();
         self.play(Cue::Say(State::Cancelled));
