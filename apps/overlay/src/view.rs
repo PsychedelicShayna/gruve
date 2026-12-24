@@ -135,11 +135,17 @@ impl View {
 
     /// Takes in the next line of the stream. `now_ms` is on the clock of the stream.
     pub fn follow(&mut self, line: &StreamLine, now_ms: u64) {
+        self.pass_time(now_ms);
         match line {
             StreamLine::Event(envelope) => self.take_in(envelope, now_ms),
             StreamLine::Snapshot { snapshot, .. } => self.start_over(snapshot, now_ms),
         }
         self.plan(now_ms);
+    }
+
+    /// Does what was planned for now. Call it before drawing a moment.
+    pub fn pass_time(&mut self, now_ms: u64) {
+        self.line.pass_time(now_ms);
     }
 
     /// How many lines have begun so far. With each, the picture goes to where the person is.
@@ -291,6 +297,11 @@ impl View {
                     line.write(*seg, *rev, text, is_echo, now);
                 }
             }
+            Event::TextFailed { seg, .. } => {
+                if let Some(line) = self.line_of(*seg) {
+                    line.give_up(*seg, now);
+                }
+            }
             Event::Shaped { utt, text } if self.utt == Some(*utt) && self.is_current(envelope) => {
                 self.line.clean_up(text, now);
                 self.left_behind = self.left_behind.max(self.line.newest());
@@ -359,11 +370,14 @@ impl View {
         self.dictating = active;
         if active {
             // Only a piece that still goes on belongs to the dictation.
+            self.line.presume_silent_over(now);
+            self.unclaimed.presume_silent_over(now);
             self.begin_line(u64::MAX, now);
             self.utt = None;
             self.stage = None;
         } else {
             self.line.give_up_unknown(now);
+            self.line.presume_over(now);
             self.end_line(FINISHED_MS, now);
         }
     }

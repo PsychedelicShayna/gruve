@@ -1,12 +1,33 @@
-use std::{path::Path, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use firered_vad::{SpeechSegment, VadOptions};
+use ort::session::Session;
 
 use crate::{
     config::VadConfig,
     traits::{Vad as VadTrait, VadEvent},
 };
+
+/// Loads one of the small models to run on the calling thread alone. By default ONNX Runtime starts
+/// a thread for every core, and they stay busy between the 30 runs a second.
+pub fn single_threaded_session(model: &Path) -> Result<Session> {
+    let load = || -> ort::Result<Session> {
+        Session::builder()?
+            .with_intra_threads(1)?
+            .commit_from_file(model)
+    };
+    load().with_context(|| format!("loading {}", model.display()))
+}
+
+/// `folder` holds the model and its statistics.
+pub fn single_threaded_vad(folder: &Path, options: VadOptions) -> Result<firered_vad::Vad> {
+    let model = folder.join("fireredvad_stream_vad_with_cache.onnx");
+    let cmvn_path = folder.join("cmvn.ark");
+    let cmvn = fs::read(&cmvn_path).with_context(|| format!("reading {}", cmvn_path.display()))?;
+    let session = single_threaded_session(&model)?;
+    Ok(firered_vad::Vad::from_ort_session(session, &cmvn, options)?)
+}
 
 pub struct FireRedVad {
     inner: firered_vad::Vad,
@@ -16,8 +37,6 @@ pub struct FireRedVad {
 
 impl FireRedVad {
     pub fn new(models_dir: &Path, config: &VadConfig) -> Result<Self> {
-        let vad_model = models_dir.join("vad/fireredvad_stream_vad_with_cache.onnx");
-        let cmvn = models_dir.join("vad/cmvn.ark");
         let options = VadOptions::new()
             .with_speech_threshold(config.speech_threshold)
             .with_min_speech_duration(frames(config.min_speech_frames))
@@ -25,7 +44,7 @@ impl FireRedVad {
             .with_pad_start(frames(config.pad_start_frames))
             .with_max_speech_duration(frames(config.max_speech_frames));
         Ok(Self {
-            inner: firered_vad::Vad::from_file_with_cmvn(vad_model, cmvn, options)?,
+            inner: single_threaded_vad(&models_dir.join("vad"), options)?,
             pushed_samples: 0,
             timeline_offset: 0,
         })
@@ -49,13 +68,13 @@ impl VadTrait for FireRedVad {
         let first_segment = self.inner.push_samples(&samples)?;
         self.pushed_samples += pcm.len() as u64;
         for frame in self.inner.recent_frames() {
-            if frame.is_speech_start() {
-                if let Some(start) = frame.speech_start_frame() {
-                    events.push(VadEvent::SpeechStart {
-                        start_sample: ((start + 1) * 160) + self.timeline_offset,
-                        end_sample: ((frame.frame_index() + 1) * 160) + self.timeline_offset,
-                    });
-                }
+            if frame.is_speech_start()
+                && let Some(start) = frame.speech_start_frame()
+            {
+                events.push(VadEvent::SpeechStart {
+                    start_sample: ((start + 1) * 160) + self.timeline_offset,
+                    end_sample: ((frame.frame_index() + 1) * 160) + self.timeline_offset,
+                });
             }
         }
         if let Some(segment) = first_segment {

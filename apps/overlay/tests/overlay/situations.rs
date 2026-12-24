@@ -203,6 +203,35 @@ fn a_problem_is_one_sentence_that_goes_after_a_while() {
 }
 
 #[test]
+fn the_example_for_other_programs_does_what_it_says() {
+    let example = include_str!("../../README.md")
+        .lines()
+        .filter(|line| line.starts_with("{\"v\""))
+        .map(|line| serde_json::from_str(line).expect("it is in the format of the stream"));
+    let next = r#"{"type":"dictation","active":true}"#;
+    let last = r#"{"type":"agent.alive"}"#;
+    let mut player = Player::over(example.chain([line(20_000, next), line(30_000, last)]));
+
+    player.advance_to(1500);
+    assert!(!player.frame().glyphs.is_empty());
+    player.advance_to(3500);
+    assert_eq!(rows(&player.frame()), ["Water the firms."]);
+    player.advance_to(3950);
+    assert_eq!(rows(&player.frame()), ["Water the ferns."]);
+    player.advance_to(5400);
+    assert!(rows(&player.frame())[0].len() > "Water the ferns.".len());
+    player.advance_to(6400);
+    assert_eq!(rows(&player.frame()), ["Water the ferns."]);
+    player.advance_to(6900);
+    assert!(rows(&player.frame())[0].len() > "Water the ferns.".len());
+    // The piece that was open does not come back with the next dictation.
+    for later in [8500, 21_000, 29_000] {
+        player.advance_to(later);
+        assert_eq!(player.frame().panel.opacity, 0.0, "at {later}");
+    }
+}
+
+#[test]
 fn restored_text_does_not_enter_the_next_line() {
     let stored = include_str!("../../../../core/events/tests/examples/snapshot.jsonl");
     let mut parked: serde_json::Value = serde_json::from_str(stored.trim()).expect("it is valid");

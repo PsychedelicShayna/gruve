@@ -20,6 +20,17 @@ const LARGE_PART = /(?<![\p{L}\p{N}]|\d\.)\d{1,3}(?:,\d{3})*,\d{1,2}$/u;
 /** Between two words, this begins something new. */
 const STOP = /[.!?…:;\n]/;
 
+/**
+ * Where a link leads, which the voice leaves out, also while it is still being written. Of a bare address it says the place.
+ * Both can have brackets themselves. With one that is never closed, the first one that closes ends a link.
+ */
+const TARGET = new RegExp([
+  /(?<=(?<![\p{L}\p{N}_)\]])\[[^\]\n]*\]\()(?:(?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))+(?=\))|[^\n]+$|[^)\n]+)/,
+  /(?<=:\/\/[^\s/?#)>"]*)[/?#](?:[^\s()>"]|\((?:[^\s()>"]|\([^\s()>"]*\)?)*\)?)*/,
+].map(({ source }) => source).join('|'), 'gu');
+/** A text without what nobody says, and with everything else where it was. */
+const said = text => text.replace(TARGET, all => ' '.repeat(all.length));
+
 /** The words of a text in a comparable form, each with where it is, how it is written, and what is between it and the last. */
 function words(text) {
   let end = 0;
@@ -80,7 +91,7 @@ export function known(things) {
   const visible = new Set(names.flat().map(({ word }) => word));
   things.forEach(({ id }, i) => words(id || '').forEach(word => visible.has(word.word) || own(word, i)));
 
-  return text => find(text, things, whole, owners);
+  return text => find(said(text), things, whole, owners);
 }
 
 function find(text, things, whole, owners) {

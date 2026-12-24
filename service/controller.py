@@ -14,7 +14,7 @@ from ..core.control import peer
 from ..core.engines import engine_names
 from ..core.files import save
 from ..core.paths import listener_home
-from ..core.process import processor_time, recorders, refuse_in_test, run
+from ..core.process import processor_time, recorders, refuse_in_test, remember, run
 from ..hear.stuck import Watch
 
 
@@ -308,10 +308,10 @@ class Controller:
         name = self.state['engine']
         if spec['protocol'] == 'process' and name in ('parakeet', 'parakeet-classic'):
             self.listener = self.session = ListenerSession(buffered=name == 'parakeet')
-        self.proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
+        self.proc = remember(await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE if spec['protocol'] == 'jsonl' else asyncio.subprocess.DEVNULL,
             stderr=None, start_new_session=True,
-            env={**os.environ, 'GRUVE_LISTENER_HOME': str(listener_home())})  # The listener does not know an older folder.
+            env={**os.environ, 'GRUVE_LISTENER_HOME': str(listener_home())}))  # The listener does not know an older folder.
         proc = self.proc
         if spec['protocol'] == 'jsonl':
             self.task(self.engine_output(proc, self.generation))
@@ -319,7 +319,7 @@ class Controller:
             self.task(self.watch_process(proc, self.generation))
         if self.listener and self.listener.cancelled:  # Before there was a process to end.
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
+                proc.started.send_group(signal.SIGKILL)
         try:
             ready = self.listener.ready if self.listener else self.connected
             await asyncio.wait_for(ready.wait(), spec.get('connect_timeout', 60))
@@ -341,10 +341,10 @@ class Controller:
         """
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
-                os.killpg(proc.pid, sig)
+                proc.started.send_group(sig)
                 for _ in range(100):
                     await asyncio.sleep(.02)
-                    os.killpg(proc.pid, 0)
+                    proc.started.send_group(0)
             except ProcessLookupError:
                 return
         print(f'engine group {proc.pid} survived SIGKILL; the microphone may still be open', file=sys.stderr, flush=True)
@@ -389,7 +389,7 @@ class Controller:
     async def _finish_listener(self, proc, session):
         if proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGTERM)
+                proc.started.send_group(signal.SIGTERM)
             if problem := await self._wait_listener(proc, session):
                 session.error = f'listener {problem} and was ended'
                 if not session.eof.is_set():
@@ -397,7 +397,7 @@ class Controller:
                     if session.segments:
                         session.error += ', the text so far is in last-transcript.txt'
                 with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.started.send_group(signal.SIGKILL)
                 await proc.wait()
         else:
             session.error = session.error or f'engine exited {proc.returncode}'
@@ -453,7 +453,7 @@ class Controller:
         session.ready.set()  # A start may still be waiting for it to connect.
         if self.listener is session and self.proc is not None and self.proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.started.send_group(signal.SIGKILL)
         if self.delivery is not None:
             self.delivery.cancel()
         async with self.lock:  # A stop in progress ends first, now that the listener is gone.
@@ -521,7 +521,7 @@ class Controller:
         self.engine_failed = False
         if proc and proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGTERM)
+                proc.started.send_group(signal.SIGTERM)
             try:
                 # A connected listener may still be transcribing. Once shutdown's time has run out,
                 # this must fit into the 20 s systemd leaves.
@@ -530,7 +530,7 @@ class Controller:
                 await asyncio.wait_for(proc.wait(), FLUSH_LIMIT if flushing else END_LIMIT)
             except asyncio.TimeoutError:
                 with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.started.send_group(signal.SIGKILL)
                 await proc.wait()
         if proc:
             await self._close_group(proc)

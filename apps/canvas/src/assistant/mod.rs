@@ -132,11 +132,15 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
         Action::Undo => hub.step(true),
         Action::Redo => hub.step(false),
         Action::Viewport(what) => {
+            // During a live conversation "mute" is meant for that one, whichever window has it, and none changes how it
+            // reads aloud. Otherwise this comes before what follows, or a page that has just ended its call would take it
+            // for that setting.
+            let all = if what == "silent" && hub.talking() { "hang-up" } else { what };
+            hub.tell(json!({"type": "do", "what": all}));
             if what == "silent" {
                 // It also closes a microphone, and that has to come after a call that is still on its way.
                 pages.iter().for_each(|page| page.tell(&json!({"type": "do", "what": "hang-up"})));
             }
-            hub.tell(json!({"type": "do", "what": what}));
             true
         }
         // Both go the same way, or a viewport could hear them in the wrong order and open its microphone at the end.
@@ -341,6 +345,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return self.stop(ear);
         }
         self.hush();
+        self.phone.outdone();
         self.answer(ear);
         if let Some(line) = &mut self.line {
             line.interrupted = true;
@@ -437,8 +442,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         line.shown = true;
         let voice = self.voice.as_ref().filter(|_| !line.interrupted && !self.phone.busy());
-        self.hub
-            .say(json!({"type": "say", "line": line.block, "text": line.text, "done": done, "aloud": voice.is_some()}));
+        let heard = voice.is_some_and(|voice| voice.busy());
+        self.hub.say(&line.block, &line.text, done, voice.is_some(), heard);
+        self.phone.outdone();
         if let Some(voice) = voice {
             line.sentences.next(&line.block, &line.text, done).into_iter().for_each(|sentence| voice.say(sentence));
         }
@@ -452,7 +458,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.drafts.clear();
         if let Some(line) = self.line.take().filter(|line| line.shown) {
             let aloud = self.voice.is_some() && !line.interrupted;
-            self.hub.say(json!({"type": "say", "line": line.block, "text": line.text, "done": true, "aloud": aloud}));
+            self.hub.say(&line.block, &line.text, true, aloud, aloud);
         }
         self.hub.draft(vec![]);
     }

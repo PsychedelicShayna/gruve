@@ -10,9 +10,10 @@ use ab_glyph::FontArc;
 use x11rb::{
     NONE,
     connection::Connection,
+    errors::ReplyError,
     protocol::{
-        Event,
-        randr::{ConnectionExt as _, MonitorInfo},
+        ErrorKind, Event,
+        randr::{ConnectionExt as _, MonitorInfo, NotifyMask},
         shape::SK,
         xfixes::ConnectionExt as _,
         xproto::{
@@ -36,6 +37,20 @@ const RAISE_EVERY: Duration = Duration::from_millis(500);
 
 type Failure = Box<dyn Error + Send + Sync>;
 
+/// A window can close after QueryTree. Only ignore the errors that mean it
+/// disappeared. On any other failure we cannot safely keep showing speech.
+fn existing<T>(reply: Result<T, ReplyError>) -> Result<Option<T>, Failure> {
+    match reply {
+        Ok(value) => Ok(Some(value)),
+        Err(ReplyError::X11Error(error))
+            if matches!(error.error_kind, ErrorKind::Window | ErrorKind::Drawable) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Something frames can be shown on.
 pub trait Surface {
     /// Goes to the monitor the person is using now.
@@ -47,6 +62,8 @@ pub trait Surface {
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
         _NET_ACTIVE_WINDOW,
+        _NET_CLIENT_LIST,
+        WM_STATE,
         _NET_WM_NAME,
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_NOTIFICATION,
@@ -209,6 +226,18 @@ impl X11Window {
             height: root.height_in_pixels.into(),
         };
         let root = root.root;
+        // Also watch while hidden: the next dictation may begin under a locker.
+        let options = ChangeWindowAttributesAux::new()
+            .event_mask(EventMask::SUBSTRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE);
+        connection
+            .change_window_attributes(root, &options)?
+            .check()?;
+        // A mode change alone can turn a full-screen cover into a smaller window.
+        let changes = NotifyMask::SCREEN_CHANGE
+            | NotifyMask::OUTPUT_CHANGE
+            | NotifyMask::CRTC_CHANGE
+            | NotifyMask::RESOURCE_CHANGE;
+        connection.randr_select_input(root, changes)?.check()?;
         let painter = Painter::new(font, size);
         connection.flush()?;
 
@@ -265,32 +294,103 @@ impl X11Window {
         Ok(None)
     }
 
-    /// Whether a visible window lies above this one.
-    fn is_covered(&self, place: Rect) -> Result<bool, Failure> {
+    /// A tiling manager such as i3 wraps even ordinary applications in
+    /// override-redirect frames. The application inside is a managed client.
+    fn is_frame(&self, window: Window) -> Result<bool, Failure> {
+        // i3 can omit applications that start full-screen from _NET_CLIENT_LIST.
+        let Some(tree) = existing(self.connection.query_tree(window)?.reply())? else {
+            return Ok(false);
+        };
+        let state = self.atoms.WM_STATE;
+        for child in tree.children {
+            let reply = self
+                .connection
+                .get_property(false, child, state, state, 0, 1)?;
+            if existing(reply.reply())?.is_some_and(|property| property.type_ == state) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn cover_may_have_changed(&self, event: &Event) -> bool {
+        match event {
+            Event::MapNotify(e) => e.window != self.window && e.override_redirect,
+            Event::ConfigureNotify(e) => e.window != self.window && e.override_redirect,
+            Event::ReparentNotify(e) => e.window != self.window,
+            Event::UnmapNotify(e) => e.window != self.window,
+            Event::DestroyNotify(e) => e.window != self.window,
+            Event::PropertyNotify(e) => e.atom == self.atoms._NET_CLIENT_LIST,
+            Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Unmanaged windows covering a monitor may be lockers, even below this window.
+    pub fn has_screen_cover(&self) -> Result<bool, Failure> {
+        let monitors = find_monitors(&self.connection, self.root)?;
+        let children = self.connection.query_tree(self.root)?.reply()?.children;
+        let mut pending = Vec::new();
+        for child in children.into_iter().filter(|id| *id != self.window) {
+            pending.push((child, self.connection.get_window_attributes(child)?));
+        }
+        for (child, reply) in pending {
+            let Some(state) = existing(reply.reply())? else {
+                continue;
+            };
+            if state.override_redirect
+                && state.map_state == MapState::VIEWABLE
+                && state.class == WindowClass::INPUT_OUTPUT
+            {
+                let Some(size) = existing(self.connection.get_geometry(child)?.reply())? else {
+                    continue;
+                };
+                let left = i32::from(size.x);
+                let top = i32::from(size.y);
+                if monitors.iter().any(|m| {
+                    left <= m.x
+                        && top <= m.y
+                        && left + i32::from(size.width) >= m.x + m.width
+                        && top + i32::from(size.height) >= m.y + m.height
+                }) && !self.is_frame(child)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(monitors.is_empty())
+    }
+
+    /// Raise relative to a specific managed window. A locker that maps between
+    /// the query and the request must stay above both windows.
+    fn covering_window(&self, place: Rect) -> Result<Option<Window>, Failure> {
         let windows = self.connection.query_tree(self.root)?.reply()?.children;
-        let above = windows
+        for window in windows
             .into_iter()
             .rev()
-            .take_while(|window| *window != self.window);
-
-        for window in above {
-            let state = self.connection.get_window_attributes(window)?.reply();
-            let size = self.connection.get_geometry(window)?.reply();
-            let (Ok(state), Ok(size)) = (state, size) else {
-                continue; // It has just closed.
+            .take_while(|id| *id != self.window)
+        {
+            let Some(state) = existing(self.connection.get_window_attributes(window)?.reply())?
+            else {
+                continue;
             };
-
+            if state.map_state != MapState::VIEWABLE || state.class == WindowClass::INPUT_ONLY {
+                continue;
+            }
+            let Some(size) = existing(self.connection.get_geometry(window)?.reply())? else {
+                continue;
+            };
             let other = Rect {
                 x: size.x.into(),
                 y: size.y.into(),
                 width: size.width.into(),
                 height: size.height.into(),
             };
-            if state.map_state == MapState::VIEWABLE && place.overlaps(other) {
-                return Ok(true);
+            if place.overlaps(other) && (!state.override_redirect || self.is_frame(window)?) {
+                return Ok(Some(window));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// Takes note of an event of the X server.
@@ -328,8 +428,10 @@ impl X11Window {
 
         self.may_be_covered = false;
         self.raised_at = Instant::now();
-        if self.is_covered(place)? {
-            let front = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+        if let Some(window) = self.covering_window(place)? {
+            let front = ConfigureWindowAux::new()
+                .sibling(window)
+                .stack_mode(StackMode::ABOVE);
             self.connection.configure_window(self.window, &front)?;
             self.connection.flush()?;
         }
@@ -356,19 +458,6 @@ impl X11Window {
             32,
             &self.shown.bytes_of(&area),
         )?;
-        Ok(())
-    }
-
-    /// Asks for news about other windows, which matter only while this one is visible.
-    fn watch_other_windows(&self, is_visible: bool) -> Result<(), Failure> {
-        let mask = if is_visible {
-            EventMask::SUBSTRUCTURE_NOTIFY
-        } else {
-            EventMask::NO_EVENT
-        };
-        let options = ChangeWindowAttributesAux::new().event_mask(mask);
-        self.connection
-            .change_window_attributes(self.root, &options)?;
         Ok(())
     }
 }
@@ -409,18 +498,15 @@ impl Surface for X11Window {
         };
 
         if self.place != Some(place) {
-            let mut change = ConfigureWindowAux::new()
+            let change = ConfigureWindowAux::new()
                 .x(place.x)
                 .y(place.y)
                 .width(place.width as u32)
                 .height(place.height as u32);
-            if self.place.is_none() {
-                change = change.stack_mode(StackMode::ABOVE);
-            }
             self.connection.configure_window(self.window, &change)?;
         }
         if self.place.is_none() {
-            self.watch_other_windows(true)?;
+            self.may_be_covered = true;
             self.connection.map_window(self.window)?;
         }
 
@@ -434,7 +520,6 @@ impl Surface for X11Window {
 
     fn hide(&mut self) -> Result<(), Failure> {
         if self.place.take().is_some() {
-            self.watch_other_windows(false)?;
             self.connection.unmap_window(self.window)?;
             self.connection.flush()?;
         }

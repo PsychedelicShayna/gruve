@@ -28,8 +28,8 @@ enabled = true          # classify completed segments before ASR
 min_speech_prob = 0.5   # transcribe only when AED speech probability is at least this
 
 [asr]
-intra_threads = 2       # ONNX Runtime CPU threads inside one ASR op
-inter_threads = 1       # ONNX Runtime CPU threads across ASR ops
+intra_threads = 2       # ONNX Runtime CPU threads inside one ASR op, at most 4
+inter_threads = 1       # ONNX Runtime CPU threads across ASR ops, at most 4
 
 [output]
 sink = "unix:{data}/listener.sock" # default sink; CLI --output overrides this

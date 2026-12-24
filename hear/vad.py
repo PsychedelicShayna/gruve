@@ -1,4 +1,8 @@
-"""Scan growing capture PCM with Silero, trimming only sustained low scores."""
+"""Scan growing capture PCM with Silero, trimming only sustained low scores.
+
+With at_pauses, the silence at the end is trimmed however short it is, and up to
+two loud frames in a silence are taken for a breath or a click.
+"""
 from functools import cache
 import hashlib
 import math
@@ -14,6 +18,8 @@ FRAME = 512
 CONTEXT = 64
 MIN_GAP = RATE * 1200 // 1000
 PADDING = RATE // 4
+PAUSE = RATE // 2  # Long enough to transcribe both sides separately.
+SPEECH = 3  # Loud frames that end a pause. Fewer may be a breath or a click.
 MODEL_SHA256 = "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
 
 
@@ -61,6 +67,8 @@ class SpeechScan:
         import numpy as np
 
         self.session = session
+        # For engines that work during pauses: a pause already looks like the end.
+        self.at_pauses = False
         self.workdir = raw.parent
         self.temporary = None
         self.buffer = bytearray(FRAME * 2)
@@ -69,17 +77,55 @@ class SpeechScan:
         self.inputs = _inputs(np)
         self.samples = 0
         self.quiet_start = 0
+        self.sounds = []  # Loud frames that this silence has ignored so far.
+        self.sound_start = None  # Where the ignored sound that is still going on began.
         self.cuts = []
+        self.removed = 0
+        self.ended_pauses = []
         self.failed = False
         # Independent descriptor survives the recorder's finalize-and-unlink.
         self.reader = raw.open("rb", buffering=0)
 
-    def _end_gap(self, trailing: bool):
-        if self.quiet_start is not None and self.samples - self.quiet_start >= MIN_GAP:
+    def pauses(self) -> list:
+        """Where a pause began, plus padding, in samples of the trimmed audio."""
+        return self.ended_pauses + self._pause()
+
+    def _pause(self) -> list:
+        end = self.samples if self.sound_start is None else self.sound_start
+        if not self.quiet_start or end - self.quiet_start < PAUSE:
+            return []
+        return [self.quiet_start + PADDING - self.removed]
+
+    def _end_gap(self, end: int, trailing: bool = False):
+        shortest = PADDING + 1 if trailing and self.at_pauses else MIN_GAP
+        if self.quiet_start is not None and end - self.quiet_start >= shortest:
             start = self.quiet_start + (PADDING if self.quiet_start else 0)
-            end = self.samples - (0 if trailing else PADDING)
+            end -= 0 if trailing else PADDING
             self.cuts.append((start, end))
+            self.removed += end - start
         self.quiet_start = None
+
+    def _sound(self):
+        """A loud frame in a silence: ends it, unless it may be a breath or a click.
+
+        Those must not undo the head start. But a silence ignores only two loud
+        frames in all, and none before the first speech, so speech that is
+        noticed only in places is never cut out.
+        """
+        if self.sound_start is None:
+            self.sound_start = self.samples
+        self.sounds.append(self.samples)
+        if self.at_pauses and self.quiet_start and len(self.sounds) < SPEECH:
+            return
+        self.ended_pauses += self._pause()
+        # Every sound counts now, with the silences between them.
+        heard = self.sounds[0]
+        for sound in self.sounds:
+            if sound > heard:
+                self.quiet_start = heard
+            self._end_gap(sound)
+            heard = sound + FRAME
+        self.sounds, self.sound_start = [], None
 
     def _infer(self, count: int):
         window = self.inputs["input"][0]
@@ -87,10 +133,12 @@ class SpeechScan:
         window[CONTEXT:] /= 32768
         probability = _predict(self.session, self.inputs)
         window[:CONTEXT] = window[-CONTEXT:]
-        if probability >= 0.15:
-            self._end_gap(trailing=False)
-        elif self.quiet_start is None:
-            self.quiet_start = self.samples
+        if probability < 0.15:
+            self.sound_start = None
+            if self.quiet_start is None:
+                self.quiet_start = self.samples
+        elif self.quiet_start is not None:
+            self._sound()
         self.samples += count
 
     def _read_frame(self) -> bool:
@@ -114,6 +162,20 @@ class SpeechScan:
             # Keep recording. Report failure only after the original is archived.
             self.failed = True
 
+    def if_stopped_now(self) -> list | None:
+        """The parts finish would keep, or None while someone is speaking.
+
+        Stays the same for the whole pause when the end is trimmed.
+        """
+        if self.failed or not self.quiet_start or self.samples - self.quiet_start < PADDING:
+            return None
+        kept, offset = [], 0
+        for start, end in self.cuts:
+            if start > offset:
+                kept.append((offset, start))
+            offset = end
+        return kept + [(offset, self.quiet_start + PADDING)]
+
     def finish(self, audio: Path) -> Path | None:
         try:
             if self.failed:
@@ -130,7 +192,8 @@ class SpeechScan:
             self.reader.close()
         if self.quiet_start == 0:
             return None
-        self._end_gap(trailing=True)
+        self.ended_pauses += self._pause()
+        self._end_gap(self.samples, trailing=True)
         if not self.cuts:
             return audio
         try:

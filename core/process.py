@@ -11,12 +11,103 @@ from pathlib import Path
 RECORDERS = ('arecord', 'pw-record')
 
 
+def testing():
+    """Whether this is a test, also one that was started without core/python/run_tests.py."""
+    spec = getattr(sys.modules.get('__main__'), '__spec__', None)
+    name = spec.name if spec else ''
+    return bool(os.environ.get('GRUVE_TEST')) or 'pytest' in sys.modules \
+        or name.startswith('unittest') or name.rpartition('.')[2].startswith('test_')
+
+
+def without_installed(path):
+    """PATH without the folders in which this user installs programs. A link out of their home may stay."""
+    own = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    return os.pathsep.join(folder for folder in path.split(os.pathsep)
+                           if os.path.isabs(folder) and not Path(os.path.realpath(folder)).is_relative_to(own))
+
+
+REFUSING = Path(__file__).with_name('refusing')
+
+
+def path_in_test(path):
+    """PATH for a test: recorders that refuse come first, and nothing that the user installed is left."""
+    path = f'{REFUSING}{os.pathsep}{without_installed(path)}'
+    for name in (*RECORDERS, 'parec'):
+        if shutil.which(name, path=path) != str(REFUSING / name):  # The system would go on to the real one.
+            raise RuntimeError(f'no test can run here: {REFUSING / name} is not executable, so it could record')
+    return path
+
+
+if testing():
+    os.environ.setdefault('GRUVE_TEST', 'direct')
+    if str(REFUSING) not in os.environ.get('PATH', '').split(os.pathsep):  # A test may have put its own recorder before it.
+        os.environ['PATH'] = path_in_test(os.environ.get('PATH', os.defpath))
+
+
+def birth(pid):
+    """When a process started, in clock ticks since the computer did; None if there is none."""
+    try:
+        return int(Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[19])
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
+class Started:
+    """A process that we started. Only this may send a signal to a process number.
+
+    The number alone is not safe. 0, 1 and negative ones mean many processes at once, up to all
+    of this user's, and a mock counts as 1. An old number can belong to another program by now.
+    """
+    def __init__(self, pid, born=None):
+        if type(pid) is not int or pid <= 1:
+            raise ValueError(f'not the number of a process that we started: {pid!r}')
+        self.pid = pid
+        self.born = birth(pid) if born is None else born
+        self.group_ended = False
+
+    def alive(self):
+        """Also true for one that has ended but was not waited for."""
+        return self.born is not None and birth(self.pid) == self.born
+
+    def send(self, number):
+        if self.pid == os.getpid():
+            raise ValueError('refusing to signal this process itself')
+        process = os.pidfd_open(self.pid)  # From here on the number cannot change its meaning.
+        try:
+            if not self.alive():
+                raise ProcessLookupError(f'process {self.pid} has ended')
+            signal.pidfd_send_signal(process, number)
+        finally:
+            os.close(process)
+
+    def send_group(self, number):
+        """To everything in the group that it leads, which can outlive it."""
+        if self.pid == os.getpgrp():
+            raise ValueError('refusing to signal our own process group')
+        # While the group exists, the system gives its number to no new process. So without a leader
+        # it is still ours, unless it was already found to be gone.
+        self.group_ended |= birth(self.pid) not in (None, self.born)
+        if self.group_ended:
+            raise ProcessLookupError(f'the group of process {self.pid} has ended')
+        try:
+            os.killpg(self.pid, number)
+        except ProcessLookupError:
+            self.group_ended = True
+            raise
+
+
+def remember(process):
+    """Note which process this is, right after starting it: `process.started` can then signal it."""
+    process.started = Started(process.pid)
+    return process
+
+
 def refuse_in_test(*command, source=''):
-    """While GRUVE_TEST is set, refuse the microphone and what this user has installed, by path or by name.
+    """In a test, refuse the microphone and what this user has installed, by path or by name.
 
     A test that forgot a stand-in has once recorded for real, and typed what was said.
     """
-    if not os.environ.get('GRUVE_TEST'):
+    if not testing():
         return
     command = [str(part) for part in command]
     if source == 'mic' or ('--source', 'mic') in zip(command, command[1:]):
@@ -45,14 +136,15 @@ def argv(value):
 
 
 async def run(command, text, timeout=60, cwd=None):
+    refuse_in_test(*argv(command))
     import asyncio  # Not above: loading it takes about 20 ms, and every key press starts a command that needs none of it.
-    proc = await asyncio.create_subprocess_exec(*argv(command), stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True, cwd=cwd)
+    proc = remember(await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True, cwd=cwd))
     try:
         out, err = await asyncio.wait_for(proc.communicate(text.encode()), timeout)
     except BaseException as exc:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            proc.started.send_group(signal.SIGKILL)
         except ProcessLookupError:
             pass
         await proc.wait()
@@ -66,6 +158,7 @@ async def run(command, text, timeout=60, cwd=None):
 
 
 def detach(command):
+    refuse_in_test(*command)
     subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 

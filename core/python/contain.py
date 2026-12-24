@@ -11,6 +11,8 @@ import subprocess
 import sys
 import time
 
+from gruve.core.process import Started
+
 SET_PDEATHSIG, SET_CHILD_SUBREAPER = 1, 36
 GRACE = 3  # seconds for programs that have been asked to end
 
@@ -35,7 +37,7 @@ def children():
 def end_all():
     while left := children():  # Ending one can hand us its own children.
         for pid in left:
-            os.kill(pid, signal.SIGKILL)
+            Started(pid).send(signal.SIGKILL)
         time.sleep(.02)
 
 

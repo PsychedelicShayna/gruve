@@ -528,8 +528,11 @@ function chain(points, x, y, reach) {
   const flat = [points[0]];
   for (let i = 1; i < points.length; i += 3) {
     const [a, b, c, d] = [points[i - 1], points[i], points[i + 1], points[i + 2]];
-    for (let step = 1; step <= 8; step++) {
-      const t = step / 8, u = 1 - t;
+    // As many as it takes to stay within a quarter of a unit of the curve, which depends on how much it bends.
+    const bend = Math.max(Math.hypot(a[0] - 2 * b[0] + c[0], a[1] - 2 * b[1] + c[1]), Math.hypot(b[0] - 2 * c[0] + d[0], b[1] - 2 * c[1] + d[1]));
+    const steps = clamp(Math.ceil(Math.sqrt(3 * bend)), 1, 200);
+    for (let step = 1; step <= steps; step++) {
+      const t = step / steps, u = 1 - t;
       flat.push([0, 1].map(k => u * u * u * a[k] + 3 * u * u * t * b[k] + 3 * u * t * t * c[k] + t * t * t * d[k]));
     }
   }

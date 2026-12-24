@@ -13,10 +13,12 @@ import tempfile
 import time
 import wave
 
+from ...core import process as _  # In a test, it replaces the recorders with ones that refuse.
 from ...core.paths import python_path, state_home
 from .compose import Draft
 from .job import PROVIDERS
 from .preview import window
+from .revise import Decisions
 
 CUTTER = Path(__file__).resolve().parents[2] / "hear/segments/target/release/gruve-segments"
 
@@ -155,7 +157,8 @@ async def capture(options, directory, draft, stop, submit):
 
 
 async def dictate(options, directory, stop, emit, request):
-    draft = Draft(emit)
+    draft = Draft(emit, resolve_corrections=getattr(options, "resolve_corrections", False))
+    decisions = Decisions(draft) if getattr(options, "judge", False) else None
     slots = asyncio.Semaphore(4)
     jobs = []
     replies = []
@@ -163,6 +166,8 @@ async def dictate(options, directory, stop, emit, request):
     async def transcribe(number, answered):
         def accept(words):
             draft.answer(number, words)
+            if decisions:
+                decisions.heard(number)
             answered.set()
 
         try:
@@ -185,6 +190,8 @@ async def dictate(options, directory, stop, emit, request):
             captured = True
         finally:
             await asyncio.gather(*(reply.wait() for reply in replies))
+            if decisions:
+                await decisions.close()
             if not captured:
                 # An external preview must not submit the prefix that arrived
                 # before a capture error, even if every closed file succeeded.
@@ -248,6 +255,9 @@ def main():
     parser.add_argument("--language", default="en")
     parser.add_argument("--soft", type=int, default=8, help="Prefer a pause after this many seconds")
     parser.add_argument("--hard", type=int, default=15, help="Maximum batch seconds (5 to 30)")
+    parser.add_argument("--resolve-corrections", action="store_true",
+                        help="Keep the corrected weekday or month after an explicit spoken correction")
+    parser.add_argument("--judge", action="store_true", help="Ask Jev on OpenRouter about adjoining text")
     parser.add_argument("--overlay", action="store_true", help="Show a revisable X11 preview")
     parser.add_argument("--events", action="store_true", help="Print preview JSON lines instead of final text")
     options = parser.parse_args()

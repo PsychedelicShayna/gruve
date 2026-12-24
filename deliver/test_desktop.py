@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from . import desktop
+from ..core.process import Started, birth
 
 # Like xclip: leaves a copy of itself that holds the text, and says who that is.
 XCLIP = """#!/bin/sh
@@ -36,10 +37,10 @@ class ClipboardTest(unittest.TestCase):
         with route:
             self.assertEqual(route.stdout.readline(), 'copied\n')
             holder, text = self.note.read_text().split(maxsplit=1)
-            self.addCleanup(os.kill, int(holder), signal.SIGKILL)
-            os.killpg(route.pid, signal.SIGKILL)  # How `gruve listen` ends a route.
+            self.addCleanup(Started(int(holder)).send, signal.SIGKILL)
+            Started(route.pid).send_group(signal.SIGKILL)  # How `gruve listen` ends a route.
         self.assertEqual(text, 'the end -selection clipboard\n')
-        os.kill(int(holder), 0)  # Still there.
+        self.assertIsNotNone(birth(int(holder)))  # Still there.
         self.assertNotIn(Path(f'/proc/{holder}/stat').read_text().rpartition(')')[2].split()[0], 'ZX')
 
     def test_says_what_to_install(self):
