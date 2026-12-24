@@ -13,6 +13,19 @@ const WAKE_PHRASES: &[&[&str]] = &[
     &["no", "1"],
 ];
 
+/// They turn round what follows.
+const DENIALS: &[&str] = &[
+    "don't",
+    "dont",
+    "not",
+    "never",
+    "can't",
+    "cannot",
+    "won't",
+    "shouldn't",
+    "without",
+];
+
 const LEAD_IN_WORDS: &[&str] = &[
     "hey", "ok", "okay", "alright", "right", "yes", "yeah", "yep", "so", "well", "um", "uh", "and",
 ];
@@ -302,6 +315,11 @@ pub(crate) fn is_unnamed(text: &str) -> bool {
 pub(crate) fn has_word_of(text: &str, wanted: Command) -> bool {
     let words = split_into_words(text);
     words.iter().any(|word| is_word_of(&word.plain, wanted))
+}
+
+/// Whether this word turns round what follows, and is no part of the command itself.
+pub(crate) fn is_denial(word: &str, wanted: Command) -> bool {
+    DENIALS.contains(&word) && !is_word_of(word, wanted)
 }
 
 fn is_word_of(word: &str, wanted: Command) -> bool {
