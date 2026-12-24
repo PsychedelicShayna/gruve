@@ -51,6 +51,7 @@ fn load(kind: &str, folder: &str) -> OfflineTts {
 /// `list` has one line per phrase: name, speaker, speed and phonemes. Writes one WAV file each.
 pub fn write(kind: &str, voice: &str, list: &str, folder: &str) {
     let voice = load(kind, voice);
+    fs::create_dir_all(folder).expect("the folder for the recordings");
 
     for line in fs::read_to_string(list).expect("the list").lines() {
         let [name, speaker, speed, phonemes] = line.split('\t').collect::<Vec<_>>()[..] else {
