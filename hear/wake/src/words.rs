@@ -41,12 +41,14 @@ pub(crate) fn split_into_words(text: &str) -> Vec<String> {
     let mut signs = text.chars().peekable();
     while let Some(sign) = signs.next() {
         let word = words.last_mut().expect("there is always a word");
-        let is_before_digit = signs.peek().is_some_and(char::is_ascii_digit);
-        // "1.5" and "1,000" are one number, and so are "-1" and ".5". In "number-1" it is a hyphen.
+        let is_before_digit = signs.peek().is_some_and(|it| it.is_numeric());
+        // "1.5" and "1,000" are one number, and so are "-1" and ".5". In "number-1" it is a hyphen,
+        // but no other sign is one.
         let is_in_number = is_before_digit
             && match sign {
-                '.' | ',' if word.ends_with(|it: char| it.is_ascii_digit()) => true,
-                '.' | '+' | '-' | '−' => !word.ends_with(char::is_alphanumeric),
+                '.' | ',' if word.ends_with(char::is_numeric) => true,
+                '.' | '-' => !word.ends_with(char::is_alphanumeric),
+                '+' | '−' => true,
                 _ => false,
             };
         // An apostrophe inside a word belongs to it.

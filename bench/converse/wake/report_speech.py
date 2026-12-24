@@ -21,8 +21,8 @@ LATE = RATE
 # As `words.rs` in `hear/wake` finds them. `phrases.tsv` there tests both.
 WORD = re.compile(r"""
     \#
-    | (?: (?<![^\W_]) [.+−-] (?=\d) )?  # "-1" and ".5", but not in "number-1"
-      (?: \d [.,] (?=\d) | [^\W_] | ' )+
+    | (?: (?<![^\W_]) [.-] (?=\d) )?  # "-1" and ".5", but not in "number-1"
+      (?: \d [.,] (?=\d) | [+−] (?=\d) | [^\W_] | ' )+
 """, re.VERBOSE)
 SPELLINGS = {
     "Computer": [["computer"]],
