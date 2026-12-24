@@ -66,6 +66,7 @@ The assistant never says for which order it sends a worker. So each job remember
 
 - A step is refused if any of those orders was taken back.
 - "A worker is still busy with it" is only said when the job can be for no other order. Otherwise GRUVE says "may".
+- An order can be over before GRUVE learns it, if its turn began before it was confirmed. Work that may be for it is not followed up once somebody has stopped the other order that it may be for.
 - "Yes" makes an order as fresh as if it had just been given, but only if the step surely belongs to it.
 
 In doubt GRUVE asks once more or refuses a step. So as long as confirmations arrive, nothing goes on that somebody has stopped.
@@ -84,6 +85,6 @@ The machine relies on two things that the assistant's program has to keep, and t
 - An order that is read in the middle of a turn is reported as done before the next turn begins.
 - "Aborted" means that somebody stopped the order. It is not said about a turn that failed by itself.
 
-There are two such tests. In one, every order is confirmed or refused within a moment, as it usually is, while results are still doubled or late. No rule may be broken there, and in a million conversations none is.
+There are two such tests. In one, every order is confirmed or refused within a moment, as it usually is, while results are still doubled or late. No rule may be broken there, and in 2.5 million conversations none is.
 
-In the other, confirmations also get lost or come late. Then nobody can always tell whose turn is running, and 13 of a million conversations still break a rule. In each of them a confirmation never came or took almost a minute. A worker is called busy although it is not (4), an order is called missing or unsent although work for it has begun (3), a step is refused for no reason (2), work is given for something that was stopped (2), an order is called cancelled while a worker is busy with it (1), or work is refused for a valid order (1).
+In the other, confirmations also get lost or come late. Then nobody can always tell whose turn is running, and 28 of a million conversations still break a rule. In each of them a confirmation never came or took nine seconds or more. Work is given for something that was stopped (11), work is refused for a valid order (8), an order is called missing or unsent although work for it has begun (4), a step is refused for no reason (2), a worker is called busy although it is not (2), or an order is called cancelled while a worker is busy with it (1).
