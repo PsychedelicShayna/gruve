@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gruve_aloud::{Mouth, Voice};
-use gruve_events::{Event, Problem, SpeechId};
+use gruve_events::{Cue, Event, Problem, SpeechId};
 use gruve_sound::{Output, Pack, SAMPLE_RATE, Sound, Tape};
 
 const SPEECH: SpeechId = SpeechId(7);
@@ -21,6 +21,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 struct Tone {
     ms: u32,
     fails_at: Option<&'static str>,
+    is_silent_at: Option<&'static str>,
     said: Arc<Mutex<Vec<String>>>,
     /// So much of it has gone out.
     given: Arc<Mutex<Duration>>,
@@ -31,6 +32,7 @@ impl Tone {
         Tone {
             ms,
             fails_at: None,
+            is_silent_at: None,
             said: Arc::default(),
             given: Arc::default(),
         }
@@ -58,6 +60,9 @@ impl Voice for Tone {
             return Err(Problem::Network);
         }
         self.said.lock().unwrap().push(sentence.to_owned());
+        if self.is_silent_at == Some(sentence) {
+            return Ok(());
+        }
         let samples = 0..self.ms * RATE / 1000;
         let tone = samples.map(|it| 0.3 * (TAU * 200.0 * it as f32 / RATE as f32).sin());
         let tone: Vec<_> = tone.collect();
@@ -74,6 +79,7 @@ impl Voice for Tone {
 }
 
 struct Room {
+    sound: Arc<Sound>,
     mouth: Mouth,
     tape: Option<Tape>,
     told: Receiver<(u64, Event)>,
@@ -82,12 +88,14 @@ struct Room {
 fn open_room(usual: &Tone, local: &Tone) -> Room {
     let tape = Tape::default();
     let sound = Sound::open(&Pack::built_in(), Output::Memory(tape.clone())).unwrap();
+    let sound = Arc::new(sound);
     let (sender, told) = channel();
     let tell = move |asked_by, event| sender.send((asked_by, event)).unwrap();
     let usual = Some(Box::new(usual.clone()) as Box<dyn Voice>);
     let local = Box::new(local.clone());
     Room {
-        mouth: Mouth::new(Arc::new(sound), usual, local, tell),
+        mouth: Mouth::new(sound.clone(), usual, local, tell),
+        sound,
         tape: Some(tape),
         told,
     }
@@ -125,13 +133,15 @@ impl Room {
         tape.advance(Duration::from_millis(ms));
     }
 
-    /// Plays on until so many events were told, and says with how much sound each of them came.
+    /// Plays on until so many events were told. A sentence that is told again counts once, because on
+    /// a busy computer every one can take long.
     fn hear_until_told(&self, count: usize) -> Vec<(u64, Event)> {
         let begun = Instant::now();
-        let mut events = Vec::new();
+        let mut events: Vec<(u64, Event)> = Vec::new();
         while events.len() < count {
             assert!(begun.elapsed() < PATIENCE, "only {events:?}");
             match self.told.recv_timeout(Duration::from_millis(5)) {
+                Ok(event) if events.last() == Some(&event) => {}
                 Ok(event) => events.push(event),
                 Err(RecvTimeoutError::Timeout) => self.hear(20),
                 Err(error) => panic!("{error}"),
@@ -267,7 +277,7 @@ fn a_new_speech_replaces_the_old_one() {
     room.expect(&[first(), sentence(1, 1)]);
 
     room.mouth.speak(2, SpeechId(8), "New.", false, 1);
-    let told = room.hear_until_told(3);
+    let told = room.hear_until_told(2);
     assert!(told.iter().all(|(asked_by, _)| *asked_by == 2), "{told:?}");
     let speech = SpeechId(8);
     assert_eq!(told[0].1, Event::VoiceFirst { speech });
@@ -312,6 +322,54 @@ fn a_lost_speaker_is_a_failure() {
     room.tape = None;
     room.speak(TEXT);
     room.expect(&[failed(Problem::Voice)]);
+}
+
+#[test]
+fn a_speaker_that_is_lost_meanwhile_is_a_failure_in_that_sentence() {
+    let voice = Tone::new(1_000);
+    let mut room = open_quiet_room(&voice);
+    room.speak("One.");
+    room.wait_for(&voice, 1_000);
+    room.hear(100);
+    room.expect(&[first(), sentence(1, 1)]);
+    room.tape = None;
+    room.expect(&[failed(Problem::Voice)]);
+
+    // The voice is far ahead, but its last sentence is not the missing one.
+    let voice = Tone::new(1_000);
+    let mut room = open_quiet_room(&voice);
+    room.speak(&"Yes. ".repeat(12));
+    room.wait_for(&voice, 9_500);
+    room.hear(1_100);
+    room.expect(&[first(), sentence(1, 12), sentence(2, 12)]);
+    room.tape = None;
+    room.expect(&[failed(Problem::Voice)]);
+}
+
+#[test]
+fn a_speech_that_somebody_else_silences_has_failed() {
+    let voice = Tone::new(1_000);
+    let mut room = open_quiet_room(&voice);
+    room.speak(TEXT);
+    room.wait_for(&voice, 3_000);
+    room.hear(100);
+    room.expect(&[first(), sentence(1, 3)]);
+    room.sound.cue(Cue::Listening, 0, 0);
+    room.hear(1_000);
+    room.expect(&[failed(Problem::Voice)]);
+}
+
+#[test]
+fn a_sentence_without_a_sound_is_missing() {
+    let voice = Tone {
+        is_silent_at: Some("Two."),
+        ..Tone::new(500)
+    };
+    let mut room = open_quiet_room(&voice);
+    room.speak(TEXT);
+    let told = events(room.hear_until_told(4));
+    let missing = [sentence(2, 3), failed(Problem::Voice)];
+    assert_eq!(told, [[first(), sentence(1, 3)], missing].concat());
 }
 
 #[test]

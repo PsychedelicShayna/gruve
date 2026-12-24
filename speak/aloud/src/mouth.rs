@@ -15,6 +15,10 @@ const LOOK_EVERY: Duration = Duration::from_millis(20);
 /// A long sentence is told again after this time, as long as it goes on.
 const TELL_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
+/// The report of its end can come a little later than the end of a speech. After this time, it is not
+/// coming.
+const LONGEST_WAIT_FOR_REPORT: Duration = Duration::from_secs(1);
+
 type Tell = dyn Fn(u64, Event) + Send + Sync;
 
 /// Reads texts aloud, one at a time.
@@ -164,6 +168,8 @@ enum End {
         problem: Problem,
         given: Duration,
     },
+    /// Nobody can hear it any more.
+    Unheard,
 }
 
 fn synthesize(
@@ -179,9 +185,8 @@ fn synthesize(
 
     let skipped = usize::from(from).saturating_sub(1);
     for (place, sentence) in sentences.iter().enumerate().skip(skipped) {
-        lock(synthesized)
-            .begins
-            .push((count(place + 1), feed.given()));
+        let before = feed.given();
+        lock(synthesized).begins.push((count(place + 1), before));
         let mut is_wanted = true;
         let said = voice.say(sentence, &mut |samples| {
             is_wanted = is_wanted && feed.push(samples);
@@ -190,10 +195,14 @@ fn synthesize(
         // Also after a failure, so that all of what is there can be heard.
         is_wanted = is_wanted && feed.end_sentence();
         if !is_wanted {
-            return fail(Problem::Voice, Duration::ZERO);
+            return End::Unheard;
         }
         if let Err(problem) = said {
             return fail(problem, feed.given());
+        }
+        if feed.given() == before {
+            // It would be missing, and nobody would know.
+            return fail(Problem::Voice, before);
         }
     }
 
@@ -221,10 +230,12 @@ impl Watch {
     fn run(self) {
         let mut told_first = false;
         let mut told: Option<(u16, Instant, Duration)> = None;
+        let mut over_since: Option<Instant> = None;
 
         loop {
             // In this order: what has ended by now has also begun by now.
             let has_ended = self.has_ended();
+            let is_over = self.progress.is_over();
             let sent = self.progress.sent();
             let (begun, end) = {
                 let synthesized = lock(&self.synthesized);
@@ -246,8 +257,8 @@ impl Watch {
                 let is_due = match told {
                     None => true,
                     Some((last, at, then)) => {
-                        index > last
-                            || index == last && at.elapsed() >= TELL_AGAIN_AFTER && sent > then
+                        let is_long = at.elapsed() >= TELL_AGAIN_AFTER && sent > then;
+                        index > last || index == last && is_long && !is_over
                     }
                 };
                 if is_due {
@@ -260,13 +271,20 @@ impl Watch {
 
             match end {
                 Some(End::Failed { problem, given }) if sent >= given => {
-                    return self.tell_failed(problem, told.map(|it| it.0));
+                    return self.tell_failed(problem, told.map(|it| it.0), sent);
                 }
                 _ if has_ended => {
                     self.tell_last(Event::VoiceEnded {
                         speech: self.speech,
                     });
                     return;
+                }
+                _ if is_over => {
+                    // The speaker was lost, or another part of GRUVE has silenced it.
+                    let since = over_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= LONGEST_WAIT_FOR_REPORT {
+                        return self.tell_failed(Problem::Voice, told.map(|it| it.0), sent);
+                    }
                 }
                 _ => {}
             }
@@ -313,12 +331,16 @@ impl Watch {
         })
     }
 
-    /// Whoever goes on with another voice begins with the sentence that was told last. If all of the
-    /// sentences before the failed one were heard, that is the failed one.
-    fn tell_failed(&self, problem: Problem, told: Option<u16>) {
-        let failed = lock(&self.synthesized).begins.last().map(|it| it.0);
-        if let Some(failed) = failed.filter(|_| told.is_some() && told < failed) {
-            self.tell_sentence(failed);
+    /// Whoever goes on with another voice begins with the sentence that was told last. That is the
+    /// one in which the sound ended, or the next one if all of it was heard.
+    fn tell_failed(&self, problem: Problem, told: Option<u16>, sent: Duration) {
+        let ended_in = {
+            let synthesized = lock(&self.synthesized);
+            let mut begins = synthesized.begins.iter();
+            begins.rfind(|(_, before)| *before <= sent).map(|it| it.0)
+        };
+        if let Some(index) = ended_in.filter(|it| told.is_some_and(|told| told < *it)) {
+            self.tell_sentence(index);
         }
         self.tell_last(Event::VoiceFailed {
             speech: self.speech,
