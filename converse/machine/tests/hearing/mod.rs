@@ -246,13 +246,33 @@ impl Hearing<'_> {
         self.use_whole(self.find_whole()?)
     }
 
+    /// Everything that the pieces can say together, with any answer about each of them.
+    fn combine_answers(&self) -> Vec<Vec<String>> {
+        let mut texts = vec![Vec::new()];
+        for piece in self.pieces.iter().filter(|it| it.has_own_words()) {
+            let answers = piece.answers.iter().filter(|it| !it.is_empty());
+            let answers: Vec<_> = answers.collect();
+            let add = |text: &Vec<String>| {
+                let text = text.clone();
+                let longer = answers.iter().map(move |it| [&text[..], it].concat());
+                longer.collect::<Vec<_>>()
+            };
+            texts = texts.iter().flat_map(add).collect();
+        }
+        texts
+    }
+
     /// Everybody who said "stop" wants it to count, also if another answer about the same recording
     /// has different words.
     fn list_stops(&self) -> Vec<Vec<String>> {
         let passes = self.passes.iter();
         let about_everything = passes.filter(|it| it.pieces == self.pieces.len());
         let texts = about_everything.filter_map(|it| self.use_whole(it));
+        let is_any_missing = self.pieces.iter().any(|it| it.heard.is_none());
+        let in_pieces = self.combine_answers().into_iter();
+        let in_pieces = in_pieces.filter(|_| !is_any_missing);
         texts
+            .chain(in_pieces)
             .filter(|it| read_command(it) == Some(Command::Stop))
             .collect()
     }
@@ -529,18 +549,9 @@ impl Hearing<'_> {
             Some(heard) if !heard.is_empty() => is_named_yes(heard),
             _ => true,
         });
-        let is_in_pieces = |(place, piece): (usize, &&Piece)| {
-            let mut answers = piece.answers.iter().filter(|it| !it.is_empty());
-            answers.all(|answer| {
-                let texts = self.pieces.iter().enumerate().map(|(at, it)| {
-                    let own = it.heard.as_ref().filter(|_| it.has_own_words());
-                    if at == place { Some(answer) } else { own }
-                });
-                is_named_yes(&texts.flatten().flatten().cloned().collect::<Vec<_>>())
-            })
-        };
         let is_any_missing = self.pieces.iter().any(|it| it.heard.is_none());
-        is_in_passes && (is_any_missing || self.pieces.iter().enumerate().all(is_in_pieces))
+        let mut in_pieces = self.combine_answers().into_iter();
+        is_in_passes && (is_any_missing || in_pieces.all(|it| is_named_yes(&it)))
     }
 
     /// Whether the person said yes to this question. What cannot be undone needs GRUVE's name, and

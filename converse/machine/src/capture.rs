@@ -34,6 +34,9 @@ const SILENCES: [Timer; 4] = [
 const QUIETER_DB: i8 = -6;
 const QUIETER_OVER_SPEECH_DB: i8 = -10;
 
+/// Three answers about each of five pieces.
+const MOST_COMBINATIONS: usize = 243;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Heard {
     /// It still goes on, or its text has not come yet.
@@ -54,16 +57,19 @@ struct Final {
     witness: Witness,
 }
 
+/// If two answers claim to be equally old, the one with the greater doubt counts as the newer one.
+fn measure_doubt(witness: Witness) -> u8 {
+    match witness {
+        Witness::Clear => 0,
+        Witness::Unknown => 1,
+        Witness::Echo => 2,
+    }
+}
+
 impl Final {
-    /// For the order in which the answers count, whenever they came. If two claim to be equally old,
-    /// the one with the greater doubt counts as the newer one.
+    /// For the order in which the answers count, whenever they came.
     fn age(&self) -> (u32, u8, &str) {
-        let doubt = match self.witness {
-            Witness::Clear => 0,
-            Witness::Unknown => 1,
-            Witness::Echo => 2,
-        };
-        (self.rev, doubt, &self.text)
+        (self.rev, measure_doubt(self.witness), &self.text)
     }
 }
 
@@ -143,10 +149,9 @@ impl Segment {
         matches!(self.heard, Heard::Words | Heard::Nothing)
     }
 
-    /// Whether the text that was chosen can still be what the person said.
-    fn does_settled_text_count(&self) -> bool {
-        let mut counting = self.list_counting().into_iter();
-        self.heard != Heard::Words || counting.any(|it| it.words == self.settled)
+    /// Whether it still has the words that were chosen.
+    fn has_settled_text(&self) -> bool {
+        self.heard != Heard::Words || list_words(&self.text) == self.settled
     }
 
     fn note_final(&mut self, answer: Final) {
@@ -384,6 +389,28 @@ impl Spoken {
         [self.join_text()].into_iter().chain(others).collect()
     }
 
+    /// Every text that comes out if each piece is taken from any answer about it. None if there are
+    /// too many. That does not happen with the few words that a command has.
+    fn list_combinations(&self) -> Option<Vec<String>> {
+        let mut texts = vec![String::new()];
+        for piece in self.segments.iter().filter(|it| it.heard == Heard::Words) {
+            let mut answers: Vec<_> = piece.list_counting();
+            answers.retain(|it| !it.words.is_empty());
+            answers.sort_by_key(|it| &it.text);
+            answers.dedup_by_key(|it| &it.text);
+            if texts.len() * answers.len() > MOST_COMBINATIONS {
+                return None;
+            }
+            let add = |text: &String| {
+                let text = text.clone();
+                let longer = answers.iter().map(move |it| format!("{text} {}", it.text));
+                longer.collect::<Vec<_>>()
+            };
+            texts = texts.iter().flat_map(add).collect();
+        }
+        Some(texts)
+    }
+
     /// Whether GRUVE's name is in this "yes" however anybody heard it. The name stands for a proof
     /// that the person meant it, so one answer without it is enough to doubt that. Whoever is not
     /// believed can say it again.
@@ -407,7 +434,10 @@ impl Spoken {
         };
         !self.segments.iter().any(is_from_pc)
             && heard.all(|it| is_named_yes(&it.text))
-            && (!are_pieces_known || self.list_readings().iter().all(|it| is_named_yes(it)))
+            && (!are_pieces_known
+                || self
+                    .list_combinations()
+                    .is_some_and(|texts| texts.iter().all(|it| is_named_yes(it))))
     }
 
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
@@ -566,9 +596,17 @@ impl Spoken {
         }
     }
 
-    /// Whether only the whole recording has a "stop".
-    pub(crate) fn is_stop_in_whole(&self) -> bool {
-        self.find_usable_whole().is_some_and(is_stop)
+    /// Whether some answer is a "stop", about the whole recording or about its pieces. It is worth
+    /// more than what the others say, unless they have more words.
+    pub(crate) fn is_stop_in_any_answer(&self) -> bool {
+        let is_in_pieces = || {
+            let texts = self.list_combinations().unwrap_or_default();
+            let mut stops = texts.iter().filter(|it| is_stop(it));
+            !self.is_text_missing() && stops.any(|it| !self.lacks_words(it))
+        };
+        self.is_exactly(Command::Stop)
+            || self.find_usable_whole().is_some_and(is_stop)
+            || is_in_pieces()
     }
 
     /// Whether some answer has words that the pieces do not have.
@@ -602,10 +640,9 @@ impl Spoken {
         });
         let is_source_usable = match self.is_settled_on_whole {
             true => self.find_usable_whole().is_some(),
-            false => self.segments.iter().all(Segment::does_settled_text_count),
+            false => self.segments.iter().all(Segment::has_settled_text),
         };
-        let is_stop = self.is_exactly(Command::Stop) || self.is_stop_in_whole();
-        has_all_words && is_source_usable && !is_stop
+        has_all_words && is_source_usable && !self.is_stop_in_any_answer()
     }
 
     /// The text of the whole recording, if nothing speaks against it. A "stop" in any usable answer
@@ -629,16 +666,20 @@ impl Spoken {
         let is_echoed = self.segments.iter().any(Segment::is_echo);
         let is_doubtful = has_more_words(&words, &self.segments)
             && self.segments.iter().any(Segment::is_doubtful);
+        !is_echoed && !is_doubtful && !self.lacks_words(text)
+    }
 
+    /// Whether this text leaves out what another answer had.
+    fn lacks_words(&self, text: &str) -> bool {
+        let words = list_words(text);
         let leaves_out = |pass: &Pass| {
             let (before, after) = self.segments.split_at(pass.segments);
             has_more_words(&pass.words, before)
                 && words.len() < pass.words.len() + list_final_words(after).len()
         };
         let mut readings = self.list_readings().into_iter();
-        let is_shorter = readings.any(|it| has_fewer_words(&words, &list_words(&it)))
-            || self.passes.iter().any(leaves_out);
-        !is_echoed && !is_doubtful && !is_shorter
+        readings.any(|it| has_fewer_words(&words, &list_words(&it)))
+            || self.passes.iter().any(leaves_out)
     }
 
     pub(crate) fn is_text_awaited(&self) -> bool {
@@ -909,8 +950,8 @@ impl Machine {
         };
         if !is_last {
             if witness != Witness::Clear {
-                let is_newer = segment.doubt.is_none_or(|(known, _)| known < rev);
-                segment.doubt = segment.doubt.filter(|_| !is_newer).or(Some((rev, witness)));
+                let doubts = segment.doubt.into_iter().chain([(rev, witness)]);
+                segment.doubt = doubts.max_by_key(|(rev, witness)| (*rev, measure_doubt(*witness)));
             }
             // A draft of a second try is no better than what is known.
             let is_newer = segment.rev.is_none_or(|known| known < rev);
@@ -1052,8 +1093,8 @@ impl Machine {
             return self.end_speech(utt, Ending::Key);
         }
 
-        if spoken.is_stop_in_whole() {
-            // Only the whole recording has it. It cannot wait either.
+        if spoken.is_stop_in_any_answer() {
+            // It cannot wait.
             return self.consider_command(utt, Command::Stop, silence);
         }
 
@@ -1363,6 +1404,29 @@ mod tests {
             is_over_sound: false,
         });
         spoken.segments.remove(0)
+    }
+
+    #[test]
+    fn a_name_that_was_heard_in_too_many_ways_does_not_count() {
+        let hear = |pieces: usize| {
+            let mut spoken = Spoken::new(0);
+            for _ in 0..pieces {
+                let mut segment = segment();
+                segment.heard = Heard::Words;
+                for text in ["Computer, yes.", "Computer: yes.", "Computer yes."] {
+                    segment.note_final(Final {
+                        rev: 1,
+                        text: text.to_owned(),
+                        words: list_words(text),
+                        witness: Witness::Clear,
+                    });
+                }
+                spoken.segments.push(segment);
+            }
+            spoken.is_named_by_all()
+        };
+        assert!(hear(5));
+        assert!(!hear(6));
     }
 
     /// Every order in which these can come.

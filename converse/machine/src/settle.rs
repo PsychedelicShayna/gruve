@@ -56,7 +56,7 @@ impl Machine {
         if spoken.is_text_awaited() {
             return;
         }
-        if spoken.is_exactly(Command::Stop) {
+        if spoken.is_stop_in_any_answer() {
             // It cannot wait for a better text.
             self.row("U7");
             return self.obey_spoken(utt, Command::Stop);
@@ -116,7 +116,7 @@ impl Machine {
             return;
         }
         // "Stop" cannot wait.
-        let is_stop = |it: &mut Spoken| it.is_stop_in_whole();
+        let is_stop = |it: &mut Spoken| it.is_stop_in_any_answer();
         if self.timers.is_running(Timer::Whole(utt)) || self.find_spoken(utt).is_some_and(is_stop) {
             self.text_changed(utt);
         }
