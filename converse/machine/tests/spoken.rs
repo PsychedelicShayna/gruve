@@ -20,7 +20,8 @@ use gruve_events::{
     Witness, WorkerId,
 };
 use hearing::{
-    Hearing, Newest, Order, Pass, Piece, Request, Said, find_first_order, list_words, read_command,
+    Final, Hearing, Newest, Order, Pass, Piece, Request, Said, find_first_order, list_words,
+    read_command,
 };
 use player::Player;
 use voice::Voice;
@@ -272,7 +273,11 @@ impl Conversation {
             is_going_on: true,
             order: None,
             heard: None,
+            finals: Vec::new(),
             answers: Vec::new(),
+            counting: Vec::new(),
+            first_words_ms: None,
+            is_doubted: false,
             requests: Vec::new(),
             rev: None,
             is_heard_as_echo: false,
@@ -447,7 +452,20 @@ impl Conversation {
         let rev = self.revisions.entry(seg).or_default();
         *rev += 2;
         let rev = *rev;
-        if self.dice.one_in(4) {
+        if !self.is_smooth && self.dice.one_in(12) {
+            // The witness changes its mind, in whatever order that is told.
+            let before = Event::TextSegment {
+                seg,
+                rev: rev - 1,
+                text: text.clone(),
+                last: true,
+                witness: self
+                    .dice
+                    .pick(&[Witness::Clear, Witness::Unknown, Witness::Echo]),
+            };
+            let after_ms = self.dice.below(2_500);
+            self.expect(after_ms, Source::Recogniser, cause, before);
+        } else if self.dice.one_in(4) {
             let draft = Event::TextSegment {
                 seg,
                 rev: rev - 1,
@@ -648,7 +666,9 @@ impl Conversation {
             order.typed.is_some() || texts.any(|text| !hearing.loses_words(text)),
             "an order is sent without words that GRUVE knows",
         );
-        let is_its_own = cleaned.is_none_or(|text| text == clean_up(raw));
+        // After a restart, another reading with the same words can count.
+        let is_same = |text: &str| list_words(text) == list_words(&clean_up(raw));
+        let is_its_own = cleaned.is_none_or(is_same);
         self.demand(
             is_its_own,
             "an order is sent with the clean text of another",
@@ -1044,25 +1064,14 @@ impl Conversation {
                     return;
                 }
                 note_answered(piece, cause);
-                let words = list_words(text);
-                let is_echo = *witness == Witness::Echo;
-                if !is_echo {
-                    piece.answers.push(words.clone());
-                }
-                // In whatever order the answers come, one with fewer words does not take back what
-                // another one had.
-                let is_better = match &piece.heard {
-                    Some(known) if !is_echo && !piece.is_heard_as_echo => {
-                        words.len() > known.len() || is_newer && words.len() == known.len()
-                    }
-                    Some(_) => is_newer,
-                    None => true,
-                };
-                piece.rev = piece.rev.max(Some(*rev));
-                if is_better {
-                    piece.is_heard_as_echo = is_echo;
-                    piece.heard = Some(words);
-                }
+                piece.note_final(
+                    self.now_ms,
+                    Final {
+                        rev: *rev,
+                        words: list_words(text),
+                        witness: *witness,
+                    },
+                );
             }
             Event::TextFailed { seg, .. } => {
                 if let Some(piece) = self.pieces.get_mut(seg) {
@@ -1285,7 +1294,11 @@ impl Conversation {
             is_going_on: false,
             order: Some(utt),
             heard: None,
+            finals: Vec::new(),
             answers: Vec::new(),
+            counting: Vec::new(),
+            first_words_ms: None,
+            is_doubted: false,
             requests: Vec::new(),
             rev: None,
             is_heard_as_echo: false,

@@ -235,6 +235,13 @@ impl Segment {
         finals.split_off(last_echo.map_or(0, |it| it + 1))
     }
 
+    /// Everything that was ever taken for the person's words. For a proof, an answer that this PC spoke
+    /// does not take back an earlier one.
+    fn list_theirs(&self) -> Vec<&Final> {
+        let finals = self.finals.iter();
+        finals.filter(|it| it.witness != Witness::Echo).collect()
+    }
+
     /// How often this command can have begun in this piece, by the answer that has it most often.
     fn count(&self, wanted: Command) -> usize {
         let answers = self.list_counting().into_iter();
@@ -543,6 +550,7 @@ impl Spoken {
     /// the answers that are wanted count. None if there are too many texts.
     fn list_combinations(
         &self,
+        list_answers: impl Fn(&Segment) -> Vec<&Final>,
         wants: impl Fn(&str) -> bool,
         wants_pass: impl Fn(&Pass) -> bool,
     ) -> Option<Vec<String>> {
@@ -552,7 +560,7 @@ impl Spoken {
                 texts.clear();
             }
             if piece.heard == Heard::Words {
-                let answers = piece.list_counting().into_iter();
+                let answers = list_answers(piece).into_iter();
                 let answers = answers.filter(|it| wants(&it.text));
                 let answers: Vec<_> = answers.collect();
                 if texts.len() * answers.len() > MOST_COMBINATIONS {
@@ -594,7 +602,7 @@ impl Spoken {
         // Nobody knows where the name was if a piece could not be recognised. So whatever was heard
         // needs it.
         let has_gap = self.segments.iter().any(|it| it.heard == Heard::Failed);
-        let in_pieces = self.segments.iter().flat_map(Segment::list_counting);
+        let in_pieces = self.segments.iter().flat_map(Segment::list_theirs);
         let in_passes = self
             .passes
             .iter()
@@ -604,7 +612,7 @@ impl Spoken {
         !self.segments.iter().any(is_from_pc)
             && !(has_gap && answers.any(|it| is_unnamed(&it)))
             && self
-                .list_combinations(|_| true, |_| true)
+                .list_combinations(Segment::list_theirs, |_| true, |_| true)
                 .is_some_and(|texts| {
                     // A try that heard nothing at all says nothing about the others.
                     let mut texts = texts.iter().filter(|it| !list_words(it).is_empty());
@@ -658,8 +666,7 @@ impl Spoken {
             Meaning::Command { command, .. } => command != Command::Approve,
             _ => has_other_number(answer) || has_content(answer) && !is_part(&list_words(answer)),
         };
-        let in_pieces = self.segments.iter().flat_map(|it| &it.finals);
-        let mut in_pieces = in_pieces.filter(|it| it.witness != Witness::Echo);
+        let mut in_pieces = self.segments.iter().flat_map(Segment::list_theirs);
         let mut in_passes = self.passes.iter().flat_map(|it| self.list_own_parts(it));
         in_pieces.any(|it| disputes(&it.text)) || in_passes.any(disputes)
     }
@@ -895,7 +902,7 @@ impl Spoken {
         let command = Command::Stop;
         let can_count = |pass: &Pass| self.is_from_person(pass);
         let can_fit = |text: &str| !list_words(text).is_empty() && fits_into(text, command);
-        let texts = self.list_combinations(can_fit, can_count);
+        let texts = self.list_combinations(Segment::list_counting, can_fit, can_count);
         // So many answers that could all be a part of it. In doubt, it was said.
         let is_said = || {
             let answers = self.segments.iter().flat_map(|it| it.list_counting());
@@ -1295,15 +1302,15 @@ impl Machine {
         if has_words {
             spoken.is_ended_by_key = false;
         }
-        if is_wait_renewed {
-            spoken.waits_since_ms = None;
-        }
         let trim_db = match spoken.is_talking() {
             true => QUIETER_OVER_SPEECH_DB,
             false => QUIETER_DB,
         };
 
         self.clear_timer(Timer::Segment(seg));
+        if is_wait_renewed {
+            self.renew_wait(utt);
+        }
         if !has_words {
             self.row("U5");
         } else if is_new {
@@ -1314,6 +1321,15 @@ impl Machine {
             self.emit(Event::UttText { utt, seg, text });
         }
         self.text_changed(utt);
+    }
+
+    /// If a command waits for missing answers, their time begins again as soon as it is the command's
+    /// turn. What is left of the time before that must not end it.
+    fn renew_wait(&mut self, utt: UttId) {
+        let spoken = self.find_spoken(utt);
+        if spoken.is_some_and(|it| it.waits_since_ms.take().is_some()) {
+            self.clear_timer(Timer::Whole(utt));
+        }
     }
 
     /// Nobody knows what was said there. Only the whole text can still tell.
@@ -1343,10 +1359,10 @@ impl Machine {
         }
         segment.heard = Heard::Failed;
         spoken.problem = problem;
-        spoken.waits_since_ms = None;
 
         self.row("U6");
         self.clear_timer(Timer::Segment(seg));
+        self.renew_wait(utt);
         self.text_changed(utt);
     }
 
