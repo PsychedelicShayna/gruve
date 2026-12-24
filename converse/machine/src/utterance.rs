@@ -535,9 +535,12 @@ impl Machine {
         utterance.is_ready = !is_unfinished;
         self.utterances.open.push(utterance);
 
+        // It may have to wait for another one, and everybody should see that it is not kept any more.
         if is_unfinished {
             self.enter_stage(utt, Stage::Settling);
             self.recognise_again(utt, false);
+        } else {
+            self.enter_stage(utt, Stage::Checking);
         }
     }
 
