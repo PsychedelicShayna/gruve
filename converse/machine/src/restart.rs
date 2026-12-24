@@ -1,9 +1,10 @@
 //! Ending things on purpose: stop, and a fresh conversation.
 
-use gruve_events::{Cue, Effect, Problem, State, Timer};
+use gruve_events::{Cue, Effect, News, Problem, State, Timer};
 
 use crate::Machine;
-use crate::turn::AgentState;
+use crate::attempts::Origin;
+use crate::turn::{AgentState, Untold};
 
 /// How far a fresh conversation has come.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -18,9 +19,12 @@ pub(crate) enum Fresh {
 impl Machine {
     /// Ends whatever the assistant does, and forgets what it was sent.
     fn stop_turn(&mut self) {
-        self.act(Effect::StopAgent);
+        self.stop_agent();
         for prompted in self.leave_turn(|_| true) {
             self.clear_timer(Timer::Accept(prompted.prompt));
+            if !prompted.accepted {
+                self.turn.unsent_news.extend(prompted.news);
+            }
         }
     }
 
@@ -33,10 +37,14 @@ impl Machine {
         }
     }
 
-    /// Nobody has to be reminded of a matter that is over.
-    fn forget_news(&mut self) {
+    /// Only what workers brought back is worth telling after the matter itself is over.
+    fn quieten_news(&mut self) {
         self.turn.unreported.clear();
-        self.turn.unsent_news.clear();
+        let is_result = |item: &Untold| matches!(item.news, News::Worker { .. });
+        self.turn.unsent_news.retain(is_result);
+        for item in &mut self.turn.unsent_news {
+            item.wakes = false;
+        }
         self.turn.news_is_due = false;
     }
 
@@ -59,8 +67,10 @@ impl Machine {
         self.stop_waiting_for_start();
         self.stop_waiting_for_fresh_conversation();
         self.abandon_orders();
-        self.forget_news();
+        self.quieten_news();
+        self.stop_all_workers();
         self.act(Effect::ReleaseDesk);
+        self.attempts.take_all_back();
         self.hold(None);
         self.turn.order = None;
         self.play(Cue::Say(State::Cancelled));
@@ -69,15 +79,23 @@ impl Machine {
 
     pub(crate) fn start_fresh_conversation(&mut self) {
         self.row("T25");
-        if self.turn.is_open() || !self.turn.prompts.is_empty() {
+        if self.turn.is_open() || !self.turn.prompts.is_empty() || !self.turn.unawaited.is_empty() {
             self.stop_turn();
         }
         self.abandon_orders();
-        self.forget_news();
+        self.quieten_news();
+        self.leave_workers_behind();
         self.hold(None);
         self.turn.order = None;
         for kept in &mut self.utterances.kept {
             kept.is_mentioned = true;
+        }
+
+        for item in &mut self.turn.unsent_news {
+            if let News::Worker { from_before, .. } = &mut item.news {
+                *from_before = true;
+                item.origin = Origin::default();
+            }
         }
 
         // One that is still opening is as empty as a second one would be.
@@ -98,6 +116,7 @@ impl Machine {
     pub(crate) fn open_fresh_conversation(&mut self) {
         self.turn.fresh = Fresh::Opening;
         self.turn.fresh_seq = Some(self.seq);
+        self.expect_nothing_more();
         self.act(Effect::NewSession);
         self.start_timer(Timer::NewSession, self.limits.new_session);
     }

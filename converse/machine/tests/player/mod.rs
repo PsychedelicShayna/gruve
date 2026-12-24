@@ -6,7 +6,10 @@
 //! adds what the machine did: the table `rows` it went through, its `effects`, and a line for
 //! each timer that `fires`.
 
-use gruve_events::{Effect, Envelope, Event, Timer, VERSION};
+// Every test file is a program of its own and uses only some of this.
+#![allow(dead_code)]
+
+use gruve_events::{Effect, Envelope, Event, Snapshot, Timer, VERSION};
 use gruve_machine::{Limits, Machine};
 use serde_json::Value;
 
@@ -40,7 +43,7 @@ fn write_effect(effect: &Effect) -> String {
 }
 
 impl Player {
-    fn new() -> Player {
+    pub fn new() -> Player {
         Player {
             machine: Machine::new(Limits::default()),
             seq: 0,
@@ -72,7 +75,7 @@ impl Player {
         }
     }
 
-    fn feed(&mut self, at_ms: u64, input: &str, cause: Option<u64>, event: Event) {
+    fn feed(&mut self, at_ms: u64, input: &str, cause: Option<u64>, event: Event) -> Vec<Effect> {
         self.seq += 1;
         let effects = self.machine.step(&Envelope {
             v: VERSION,
@@ -91,28 +94,50 @@ impl Player {
             written.join(",")
         ));
         self.rows.extend(self.machine.rows());
+        effects
+    }
+
+    /// What a later answer to this moment has to name as its cause.
+    pub fn count_events(&self) -> u64 {
+        self.seq
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.machine.snapshot()
+    }
+
+    pub fn is_timer_running(&self) -> bool {
+        !self.timers.is_empty()
+    }
+
+    pub fn play_event(&mut self, at_ms: u64, cause: Option<u64>, event: Event) -> Vec<Effect> {
+        let named_cause = cause.map(|number| format!("\"cause\":{number},"));
+        let input = format!(
+            "{}\"event\":{}",
+            named_cause.unwrap_or_default(),
+            serde_json::to_string(&event).unwrap()
+        );
+        self.feed(at_ms, &input, cause, event)
+    }
+
+    /// Fires the timer that is due first, and tells when.
+    pub fn fire_next(&mut self, until_ms: u64) -> Option<(u64, Vec<Effect>)> {
+        let place = (0..self.timers.len())
+            .min_by_key(|place| self.timers[*place].due_ms)
+            .filter(|place| self.timers[*place].due_ms <= until_ms)?;
+        let RunningTimer {
+            timer,
+            generation,
+            due_ms,
+        } = self.timers.remove(place);
+
+        let input = format!("\"fires\":{}", serde_json::to_string(&timer).unwrap());
+        let event = Event::TimerFired { timer, generation };
+        Some((due_ms, self.feed(due_ms, &input, None, event)))
     }
 
     fn let_time_pass(&mut self, until_ms: u64) {
-        loop {
-            let next = (0..self.timers.len()).min_by_key(|place| self.timers[*place].due_ms);
-            let Some(place) = next.filter(|place| self.timers[*place].due_ms <= until_ms) else {
-                return;
-            };
-
-            let RunningTimer {
-                timer,
-                generation,
-                due_ms,
-            } = self.timers.remove(place);
-            let input = format!("\"fires\":{}", serde_json::to_string(&timer).unwrap());
-            self.feed(
-                due_ms,
-                &input,
-                None,
-                Event::TimerFired { timer, generation },
-            );
-        }
+        while self.fire_next(until_ms).is_some() {}
     }
 
     pub fn play(trace: &str) -> Player {
@@ -131,14 +156,8 @@ impl Player {
                 let event: Event = serde_json::from_value(event.clone())
                     .unwrap_or_else(|why| panic!("{why}: {line}"));
                 let cause = value.get("cause").and_then(Value::as_u64);
-                let named_cause = cause.map(|seq| format!("\"cause\":{seq},"));
-                let input = format!(
-                    "{}\"event\":{}",
-                    named_cause.unwrap_or_default(),
-                    serde_json::to_string(&event).unwrap()
-                );
                 player.let_time_pass(at_ms);
-                player.feed(at_ms, &input, cause, event);
+                player.play_event(at_ms, cause, event);
             } else {
                 assert!(
                     value.get("about").is_some(),

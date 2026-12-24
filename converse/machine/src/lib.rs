@@ -23,6 +23,7 @@ mod run;
 mod timers;
 mod turn;
 mod utterance;
+mod workers;
 
 pub use limits::Limits;
 pub use machine::Machine;

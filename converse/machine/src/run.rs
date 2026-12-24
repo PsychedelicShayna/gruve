@@ -10,7 +10,7 @@ pub(crate) struct Run {
     pub(crate) open: bool,
     /// When a sound was last played.
     pub(crate) played_ms: u64,
-    /// When the assistant last showed a sign of life.
+    /// When the assistant or a worker last showed a sign of life.
     pub(crate) active_ms: u64,
     ticking_since_ms: u64,
 }
@@ -59,11 +59,13 @@ impl Machine {
         self.clear_timer(Timer::Tick);
     }
 
-    /// Whether anything can still happen without a new order.
+    /// Whether anything can still happen without a new order. What an earlier conversation
+    /// left running does not count.
     fn is_anything_pending(&self) -> bool {
         self.held.is_some()
+            || self.is_a_worker_running()
             || self.utterances.any_open()
-            || !self.turn.unsent_news.is_empty()
+            || self.turn.has_waking_news()
             || self.turn.agent == AgentState::Running
             || !self.turn.unreported.is_empty()
             || self.turn.is_awaiting_a_prompt()

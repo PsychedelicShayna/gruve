@@ -10,6 +10,7 @@ use gruve_events::{
 
 use crate::Machine;
 use crate::phrases::{Meaning, understand};
+use crate::workers::IsCertain;
 
 #[derive(Debug)]
 pub(crate) struct Utterance {
@@ -144,6 +145,9 @@ impl Machine {
                 _ => Rest::Dropped,
             };
             self.take_to_rest(utt, rest);
+            if rest == Rest::Dropped {
+                self.take_permission_from(utt);
+            }
         }
     }
 
@@ -217,6 +221,15 @@ impl Machine {
     /// the order. Returns whether that is so.
     fn cancel_order(&mut self, utt: UttId) -> bool {
         self.row("U30");
+        if let Some(IsCertain(is_certain)) = self.find_work_for(utt) {
+            self.play(Cue::Say(State::No));
+            let text = match is_certain {
+                true => "A worker is still busy with it.",
+                false => "A worker may still be busy with it.",
+            };
+            self.notify_with_hint(text, "stop");
+            return false;
+        }
         if !self.take_back(utt) {
             self.play(Cue::Say(State::No));
             self.notify_with_hint("It is already on its way to the assistant.", "stop");
@@ -232,6 +245,8 @@ impl Machine {
                 rest: Rest::Dropped,
             });
         }
+        self.take_permission_from(utt);
+        self.tell_news_alone(utt);
         if !self.utterances.any_unsent() && !self.turn.news_is_due {
             self.stop_waiting_for_start();
         }
