@@ -1,5 +1,6 @@
 //! One speech at a time: from the text to the speaker, and back to what was heard of it.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -19,6 +20,10 @@ const TELL_AGAIN_AFTER: Duration = Duration::from_secs(1);
 /// coming.
 const LONGEST_WAIT_FOR_REPORT: Duration = Duration::from_secs(1);
 
+/// How many speeches there were, in all mouths. The end of one can be reported when another mouth
+/// already speaks through the same speaker, so no two may have the same number there.
+static SPEECHES: AtomicU32 = AtomicU32::new(0);
+
 type Tell = dyn Fn(u64, Event) + Send + Sync;
 
 /// Reads texts aloud, one at a time.
@@ -31,7 +36,6 @@ pub struct Mouth {
     usual: SharedVoice,
     local: SharedVoice,
     current: Arc<Current>,
-    speeches: u32,
 }
 
 impl Mouth {
@@ -55,7 +59,6 @@ impl Mouth {
                 speech: Mutex::new(None),
                 tell: Box::new(tell),
             }),
-            speeches: 0,
         }
     }
 
@@ -72,8 +75,7 @@ impl Mouth {
     ) {
         self.fade_out();
         // A speech that is resumed keeps its number, but for the mixer it is a new one.
-        self.speeches = self.speeches.wrapping_add(1);
-        let number = SpeechId(self.speeches);
+        let number = SpeechId(SPEECHES.fetch_add(1, Ordering::Relaxed));
         *self.current.lock() = Some(number);
 
         let voice = if with_local { &self.local } else { &self.usual }.clone();

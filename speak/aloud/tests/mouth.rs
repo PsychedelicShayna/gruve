@@ -2,7 +2,8 @@
 
 use std::f32::consts::TAU;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use gruve_aloud::{Mouth, Voice};
@@ -75,6 +76,21 @@ impl Voice for Tone {
             *self.given.lock().unwrap() += Duration::from_secs_f64(length);
         }
         Ok(())
+    }
+}
+
+/// Says nothing before somebody else is there too.
+#[derive(Clone)]
+struct Slow(Arc<Barrier>);
+
+impl Voice for Slow {
+    fn rate(&self) -> u32 {
+        RATE
+    }
+
+    fn say(&mut self, sentence: &str, sink: &mut dyn FnMut(&[f32]) -> bool) -> Result<(), Problem> {
+        self.0.wait();
+        Tone::new(100).say(sentence, sink)
     }
 }
 
@@ -156,7 +172,7 @@ impl Room {
             let (_, told) = self.told.recv_timeout(PATIENCE).unwrap();
             assert_eq!(told, *event);
         }
-        std::thread::sleep(LOOK);
+        thread::sleep(LOOK);
         assert_eq!(self.told.try_iter().collect::<Vec<_>>(), []);
     }
 
@@ -164,7 +180,7 @@ impl Room {
     fn wait_for(&self, voice: &Tone, ms: u64) {
         let is_there = || *voice.given.lock().unwrap() >= Duration::from_millis(ms);
         wait_until(is_there);
-        std::thread::sleep(LOOK);
+        thread::sleep(LOOK);
     }
 
     fn is_silent_after(&self, ms: u64) -> bool {
@@ -178,7 +194,7 @@ fn wait_until(is_done: impl Fn() -> bool) {
     let begun = Instant::now();
     while !is_done() {
         assert!(begun.elapsed() < PATIENCE);
-        std::thread::sleep(Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -227,9 +243,9 @@ fn a_long_sentence_is_told_again_only_while_it_goes_on() {
     room.expect(&[first(), sentence(1, 1)]);
 
     // What was heard while the first ones were told can still count once.
-    std::thread::sleep(Duration::from_millis(1100));
+    thread::sleep(Duration::from_millis(1100));
     room.told.try_iter().for_each(drop);
-    std::thread::sleep(Duration::from_millis(1100));
+    thread::sleep(Duration::from_millis(1100));
     room.expect(&[]);
     room.hear(100);
     room.expect(&[sentence(1, 1)]);
@@ -249,6 +265,37 @@ fn after_a_stop_nothing_is_heard_or_told() {
     room.expect(&[]);
     assert!(room.is_silent_after(340));
     wait_until(|| voice.list_said() == ["One.", "Two.", "interrupted"]);
+}
+
+/// The limiter makes everything a little later. So the voice has ended, and its end is not heard.
+fn hear_almost_to_the_end(room: &Room) {
+    let tape = room.tape.as_ref().unwrap();
+    tape.advance(Duration::from_micros(500_500));
+}
+
+#[test]
+fn a_mouth_does_not_mistake_the_end_of_another_for_its_own() {
+    let old = Tone::new(500);
+    let mut room = open_quiet_room(&old);
+    room.speak("One.");
+    room.wait_for(&old, 499);
+    hear_almost_to_the_end(&room);
+    room.expect(&[first(), sentence(1, 1)]);
+
+    let (sender, told) = channel();
+    let tell = move |_, event| sender.send(event).unwrap();
+    // It has nothing to say yet.
+    let slow = Slow(Arc::new(Barrier::new(2)));
+    let next = Mouth::new(room.sound.clone(), None, Box::new(slow.clone()), tell);
+    room.mouth = next;
+    room.speak("Two.");
+    room.hear(2);
+    assert_eq!(told.recv_timeout(LOOK), Err(RecvTimeoutError::Timeout));
+    room.mouth.stop();
+    slow.0.wait();
+    thread::sleep(LOOK);
+    room.hear(500);
+    assert!(room.is_silent_after(503));
 }
 
 #[test]
