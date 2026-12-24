@@ -41,10 +41,15 @@ pub(crate) fn split_into_words(text: &str) -> Vec<String> {
     let mut signs = text.chars().peekable();
     while let Some(sign) = signs.next() {
         let word = words.last_mut().expect("there is always a word");
-        // "1.5" and "1,000" are one number. An apostrophe inside a word belongs to it.
-        let is_in_number = matches!(sign, '.' | ',')
-            && word.ends_with(|it: char| it.is_ascii_digit())
-            && signs.peek().is_some_and(char::is_ascii_digit);
+        let is_before_digit = signs.peek().is_some_and(char::is_ascii_digit);
+        // "1.5" and "1,000" are one number, and so are "-1" and ".5". In "number-1" it is a hyphen.
+        let is_in_number = is_before_digit
+            && match sign {
+                '.' | ',' if word.ends_with(|it: char| it.is_ascii_digit()) => true,
+                '.' | '+' | '-' | '−' => !word.ends_with(char::is_alphanumeric),
+                _ => false,
+            };
+        // An apostrophe inside a word belongs to it.
         if sign.is_alphanumeric() || matches!(sign, '\'' | '#') || is_in_number {
             word.push(sign);
         } else {
@@ -111,38 +116,26 @@ mod tests {
         find_phrase(text, phrase).len()
     }
 
+    /// The reports of the benchmark count by the same rules, and test them with the same file.
     #[test]
-    fn a_phrase_is_found_however_it_is_written() {
-        for text in [
-            "Number one.",
-            "NUMBER ONE",
-            "number 1",
-            "No. 1, please",
-            "#1!",
-            "Number-one",
-            "Number ones.",
-        ] {
-            assert_eq!(count(text, Phrase::NumberOne), 1, "{text}");
+    fn only_whole_words_count_however_they_are_written() {
+        let rows = include_str!("../phrases.tsv").lines();
+        for row in rows.filter(|row| !row.starts_with('#')) {
+            let [phrase, times, text] = row.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("not three columns: {row}");
+            };
+            let phrase = match phrase {
+                "computer" => Phrase::Computer,
+                "number one" => Phrase::NumberOne,
+                other => panic!("no such phrase: {other}"),
+            };
+            assert_eq!(
+                count(text, phrase),
+                times.parse::<usize>().unwrap(),
+                "{text}"
+            );
         }
-        assert_eq!(count("Hey, Computer?", Phrase::Computer), 1);
-        assert_eq!(count("I said 'computer'.", Phrase::Computer), 1);
-    }
-
-    #[test]
-    fn only_whole_words_count() {
-        for text in ["computers", "the computer's fan", "minicomputer", ""] {
-            assert_eq!(count(text, Phrase::Computer), 0, "{text}");
-        }
-        for text in [
-            "number one's",
-            "number ten",
-            "one number",
-            "phone number 12",
-            "number 1.5",
-            "Number 1,000",
-        ] {
-            assert_eq!(count(text, Phrase::NumberOne), 0, "{text}");
-        }
+        assert_eq!(count("", Phrase::Computer), 0);
     }
 
     #[test]
