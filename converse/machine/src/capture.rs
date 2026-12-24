@@ -54,13 +54,23 @@ struct Segment {
     asked: Option<u64>,
     /// The microphone went away before it ended.
     is_cut: bool,
-    is_echo: bool,
-    /// Nobody can tell whether the person said it or this PC.
-    is_doubtful: bool,
+    /// Who said it, once its text is final. Before that, only what speaks against the person.
+    witness: Option<Witness>,
     /// This PC made sound meanwhile.
     is_over_sound: bool,
     /// The question that was open when it began.
     question: Option<AskId>,
+}
+
+impl Segment {
+    fn is_echo(&self) -> bool {
+        self.witness == Some(Witness::Echo)
+    }
+
+    /// Whether the person said it, and surely not this PC.
+    fn is_surely_theirs(&self) -> bool {
+        self.witness == Some(Witness::Clear) && !self.is_over_sound
+    }
 }
 
 /// The text of the whole utterance, recognised in one pass. It is better than the segments.
@@ -131,8 +141,7 @@ impl Spoken {
             heard: Heard::Awaited,
             asked: None,
             is_cut: false,
-            is_echo: false,
-            is_doubtful: false,
+            witness: None,
             is_over_sound,
             question,
         });
@@ -151,17 +160,38 @@ impl Spoken {
         self.segments.iter().any(is_going_on)
     }
 
-    /// The question that was open when the first words began, also if nobody knows them. A "yes" is
-    /// for no other.
-    fn find_question(&self) -> Option<AskId> {
-        let first = self.segments.iter().find(|it| it.heard != Heard::Nothing);
-        first?.question
+    /// Whether the pieces are all known and are exactly this command.
+    pub(crate) fn is_exactly(&self, wanted: Command) -> bool {
+        let text = self.join_text();
+        let meaning = understand(&text);
+        !self.is_text_missing()
+            && matches!(meaning, Meaning::Command { command, .. } if command == wanted)
     }
 
-    /// Whether a "yes" needs GRUVE's name, because it may not have been the person's.
-    fn needs_name(&self) -> bool {
-        let mut words = self.segments.iter().filter(|it| it.heard == Heard::Words);
-        words.any(|it| it.is_doubtful || it.is_over_sound)
+    /// The pieces in which this command was said. If only the whole text contains it, it can have
+    /// been any of them, also one that seemed to have no words.
+    fn list_places_of(&self, command: Command) -> Vec<&Segment> {
+        let is_heard = self.is_exactly(command);
+        let segments = self.segments.iter();
+        let places = segments.filter(|it| !is_heard || it.heard == Heard::Words);
+        places.collect()
+    }
+
+    /// Whether this question was the open one all the while the command was said.
+    fn is_about(&self, command: Command, ask: Option<AskId>) -> bool {
+        let places = self.list_places_of(command);
+        ask.is_some() && places.iter().all(|it| it.question == ask)
+    }
+
+    /// Whether a "yes" counts without GRUVE's name: the person surely said it, and the pieces do
+    /// not say anything else than the whole text.
+    fn is_sure_yes(&self) -> bool {
+        let yes = Command::Approve;
+        let is_contradicted = !self.is_text_missing()
+            && !self.is_exactly(yes)
+            && !list_words(&self.join_text()).is_empty();
+        let places = self.list_places_of(yes);
+        !is_contradicted && places.iter().all(|it| it.is_surely_theirs())
     }
 
     pub(crate) fn is_text_awaited(&self) -> bool {
@@ -175,9 +205,10 @@ impl Spoken {
     /// Whether the recording can contain words that this PC said itself. If a piece was not
     /// recognised, nobody knows whose words are in it.
     pub(crate) fn may_have_echo(&self) -> bool {
-        let is_unknown = |it: &Segment| it.is_over_sound && it.heard == Heard::Failed;
+        let is_doubtful = |it: &Segment| it.is_over_sound || it.witness == Some(Witness::Unknown);
+        let is_unknown = |it: &Segment| it.heard == Heard::Failed && is_doubtful(it);
         let mut segments = self.segments.iter();
-        segments.any(|it| it.is_echo || is_unknown(it))
+        segments.any(|it| it.is_echo() || is_unknown(it))
     }
 
     pub(crate) fn join_text(&self) -> String {
@@ -430,12 +461,15 @@ impl Machine {
         segment.rev = Some(rev);
         segment.text = text.to_owned();
         if !is_last {
+            // The final text may never come. Then a doubt remains, and good news proves nothing.
+            if witness != Witness::Clear {
+                segment.witness = Some(witness);
+            }
             return;
         }
 
-        segment.is_echo = witness == Witness::Echo;
-        segment.is_doubtful = witness == Witness::Unknown;
-        let has_words = !segment.is_echo && !list_words(text).is_empty();
+        segment.witness = Some(witness);
+        let has_words = !segment.is_echo() && !list_words(text).is_empty();
         segment.heard = match has_words {
             true => Heard::Words,
             false => Heard::Nothing,
@@ -564,10 +598,9 @@ impl Machine {
         let Some(spoken) = self.find_spoken(utt) else {
             return false;
         };
-        let is_for_newest = spoken.find_question() == newest;
-        let is_sure = by_name || !spoken.needs_name();
+        let is_for_newest = spoken.is_about(command, newest);
         let is_meant = match command {
-            Command::Approve => is_for_newest && is_sure,
+            Command::Approve => is_for_newest && (by_name || spoken.is_sure_yes()),
             Command::Refuse => is_for_newest,
             _ => true,
         };
@@ -578,7 +611,7 @@ impl Machine {
     pub(crate) fn explain_spoken_yes(&mut self, utt: UttId) {
         let newest = self.find_newest_ask();
         let spoken = self.find_spoken(utt);
-        if newest.is_some() && spoken.is_some_and(|it| it.find_question() == newest) {
+        if spoken.is_some_and(|it| it.is_about(Command::Approve, newest)) {
             self.explain_missing_name();
         }
     }

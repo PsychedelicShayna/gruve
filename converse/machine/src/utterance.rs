@@ -340,7 +340,7 @@ impl Machine {
         if let Some(newest) = self.asks.open.last() {
             let text = match newest.serious {
                 true => "This cannot be undone.",
-                false => "It may have been this PC that said that.",
+                false => "It is not certain enough that you said that.",
             };
             self.notify_with_hint(text, "number one, do it");
         }
