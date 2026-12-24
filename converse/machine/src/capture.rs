@@ -113,6 +113,8 @@ struct Segment {
     finals: Vec<Final>,
     /// The newest draft that had a doubt that the person said it.
     doubt: Option<(u32, Witness)>,
+    /// Its words were taken for the person's once, and a command began to wait anew for that.
+    has_renewed_wait: bool,
 }
 
 impl Segment {
@@ -156,12 +158,6 @@ impl Segment {
         self.awaited
             .retain(|it| asked.is_some_and(|asked| it.seq != asked));
         self.awaited.len() < before
-    }
-
-    /// Whether any final answer heard words of the person in it.
-    fn has_ever_had_words(&self) -> bool {
-        let mut finals = self.finals.iter();
-        finals.any(|it| it.witness != Witness::Echo && !it.words.is_empty())
     }
 
     fn has_final_text(&self) -> bool {
@@ -331,6 +327,7 @@ impl Spoken {
             began_seq: speech.seq,
             finals: Vec::new(),
             doubt: None,
+            has_renewed_wait: false,
         });
     }
 
@@ -1157,7 +1154,6 @@ impl Machine {
         }
 
         segment.note_answered(cause);
-        let had_words = segment.has_ever_had_words();
         segment.note_final(Final {
             rev,
             text: text.to_owned(),
@@ -1186,6 +1182,8 @@ impl Machine {
             true => Heard::Words,
             false => Heard::Nothing,
         };
+        let is_wait_renewed = has_words && !segment.has_renewed_wait;
+        segment.has_renewed_wait |= has_words;
         if is_kept || is_final {
             // It says nothing new to anybody, but it can show that the text is wrong, or when the
             // fresh conversation was asked for.
@@ -1197,7 +1195,7 @@ impl Machine {
         if has_words {
             spoken.is_ended_by_key = false;
         }
-        if has_words && !had_words {
+        if is_wait_renewed {
             spoken.waits_since_ms = None;
         }
         let trim_db = match spoken.is_talking() {
