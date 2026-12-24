@@ -486,17 +486,17 @@ impl Spoken {
         has_all_words && is_source_usable && !is_stop
     }
 
-    /// The text of the whole recording, if nothing speaks against it. A "stop" in any answer about
-    /// everything that was said is worth more than what the others say.
+    /// The text of the whole recording, if nothing speaks against it. A "stop" in any usable answer
+    /// about everything that was said is worth more than what the others say.
     pub(crate) fn find_usable_whole(&self) -> Option<&str> {
         let is_about_everything = |it: &&Pass| it.segments == self.segments.len();
         let passes = self.passes.iter().filter(is_about_everything);
-        let stop = passes.map(|it| it.text.as_str()).find(|it| is_stop(it));
+        let stops = passes.map(|it| it.text.as_str()).filter(|it| is_stop(it));
         let whole = match &self.whole {
             Whole::Text(text) => Some(text.as_str()),
             _ => None,
         };
-        let mut texts = stop.into_iter().chain(whole);
+        let mut texts = stops.chain(whole);
         texts.find(|text| self.is_usable(text))
     }
 

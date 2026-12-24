@@ -93,7 +93,9 @@ pub struct Order {
     pub kept: u64,
 }
 
-/// The recording so far, recognised in one go.
+/// The recording so far, recognised in one go. If a request is answered twice with different words,
+/// there is one for each answer, and the first answer is the last of them.
+#[derive(Clone)]
 pub struct Pass {
     /// The event for which it was asked.
     pub asked: u64,

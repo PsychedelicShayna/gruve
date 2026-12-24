@@ -368,7 +368,18 @@ impl Conversation {
         };
         if self.dice.one_in(10) {
             let again_ms = after_ms + self.dice.below(5_000);
-            self.expect(again_ms, source, cause, event.clone());
+            let mut again = event.clone();
+            if let Event::TextWhole { text, .. } = &mut again
+                && self.dice.one_in(2)
+            {
+                let mut words = list_words(text);
+                match self.dice.one_in(2) && !words.is_empty() {
+                    true => mishear(&mut words),
+                    false => words = self.think_of_words(),
+                }
+                *text = write_text(&words);
+            }
+            self.expect(again_ms, source, cause, again);
         }
         self.expect(after_ms, source, cause, event);
     }
@@ -875,7 +886,29 @@ impl Conversation {
 
     fn find_pass(&mut self, utt: UttId, asked: u64) -> Option<&mut Pass> {
         let passes = &mut self.orders.get_mut(&utt)?.passes;
-        passes.iter_mut().find(|it| it.asked == asked)
+        passes.iter_mut().rfind(|it| it.asked == asked)
+    }
+
+    fn note_whole(&mut self, utt: UttId, asked: u64, words: Vec<String>) {
+        let Some(pass) = self.find_pass(utt, asked) else {
+            return;
+        };
+        if pass.heard.is_none() {
+            pass.heard = Some(words);
+            return;
+        }
+        let mut other = pass.clone();
+        other.heard = Some(words);
+        // Nobody said these words, or fewer of them.
+        other.is_made_up = true;
+        let passes = self.orders.get_mut(&utt).map(|it| &mut it.passes);
+        if let Some(passes) = passes
+            && let Some(place) = passes.iter().rposition(|it| it.asked == asked)
+        {
+            // An answer without words is no text yet.
+            let is_first_text = passes[place].heard.as_ref().is_some_and(Vec::is_empty);
+            passes.insert(place + usize::from(is_first_text), other);
+        }
     }
 
     /// What GRUVE hears now. However late an answer is, it counts.
@@ -927,9 +960,7 @@ impl Conversation {
                 }
             }
             Event::TextWhole { utt, text } => {
-                if let Some(pass) = self.find_pass(*utt, cause) {
-                    pass.heard = Some(list_words(text));
-                }
+                self.note_whole(*utt, cause, list_words(text));
             }
             Event::TextWholeFailed { utt, .. } => {
                 if let Some(pass) = self.find_pass(*utt, cause) {
