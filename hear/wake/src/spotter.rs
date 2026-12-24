@@ -108,15 +108,23 @@ fn build_keyword_list<Label>(sounds: &[Sound<Label>]) -> String {
         .join("\n")
 }
 
-/// Whether the model has every unit of these sounds. sherpa-onnx ends the whole program if not.
+/// Whether `tokens.txt` is whole and has every unit of these sounds. sherpa-onnx ends the whole
+/// program over one bad line, even if nobody uses its unit.
 fn knows_all_units<Label>(tokens: &str, sounds: &[Sound<Label>]) -> bool {
-    // Each line has a unit and its number.
-    let known: HashSet<&str> = tokens
+    // Every line is a unit and its number, counted from 0.
+    let units: Option<HashSet<&str>> = tokens
         .lines()
-        .filter_map(|line| line.split_whitespace().next())
+        .enumerate()
+        .map(|(place, line)| {
+            let (unit, number) = line.split_once(' ')?;
+            let is_whole = !unit.is_empty() && !unit.contains(char::is_whitespace);
+            (is_whole && number == place.to_string()).then_some(unit)
+        })
         .collect();
-    let mut units = sounds.iter().flat_map(|sound| sound.units.split(' '));
-    units.all(|unit| known.contains(unit))
+    let Some(units) = units else { return false };
+
+    let mut wanted = sounds.iter().flat_map(|sound| sound.units.split(' '));
+    wanted.all(|unit| units.contains(unit))
 }
 
 /// Listens to one continuous stream of samples.
@@ -242,21 +250,44 @@ mod tests {
         for name in [&model.encoder, &model.decoder, &model.joiner] {
             symlink(real.join(name), folder.join(name)).unwrap();
         }
-        for tokens in ["", "<blk> 0\nS 3\nT 4\n", "K 1\nAH0 2\nM"] {
-            fs::write(folder.join("tokens.txt"), tokens).unwrap();
-            assert!(Spotter::load(&folder, &model).is_err(), "{tokens}");
+        let tokens = fs::read_to_string(real.join("tokens.txt")).unwrap();
+        let damaged = [
+            String::new(),
+            // Every unit that is needed, and then a line without its number.
+            tokens.split_inclusive("Y ").next().unwrap().to_string(),
+            tokens.replace("\nY 69\n", "\nY bad\n"),
+            tokens.replace("\nY 69\n", "\n"),
+        ];
+        for damaged in damaged {
+            assert_ne!(damaged, tokens);
+            fs::write(folder.join("tokens.txt"), &damaged).unwrap();
+            assert!(Spotter::load(&folder, &model).is_err(), "{damaged}");
         }
         fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
     fn a_model_has_to_know_every_unit() {
-        let units = PRONUNCIATIONS
-            .iter()
-            .flat_map(|(_, units)| units.split(' '));
-        let lines: Vec<String> = units.map(|unit| format!("{unit} 1")).collect();
         let sounds = Model::default().sounds;
-        assert!(knows_all_units(&lines.join("\n"), &sounds));
-        assert!(!knows_all_units(&lines[..5].join("\n"), &sounds));
+        let units = sounds.iter().flat_map(|sound| sound.units.split(' '));
+        let mut units: Vec<&str> = units.collect::<HashSet<_>>().into_iter().collect();
+        units.push("last");
+        let lines = units.iter().enumerate();
+        let tokens: String = lines.map(|(n, unit)| format!("{unit} {n}\n")).collect();
+        assert!(knows_all_units(&tokens, &sounds));
+
+        let first = format!("{} 0\n", units[0]);
+        assert!(!knows_all_units(
+            &tokens.replace(&first, "other 0\n"),
+            &sounds
+        ));
+
+        // One bad line is enough, also if nothing needs its unit.
+        let last = format!("last {}\n", units.len() - 1);
+        for bad in [
+            "last", "last ", "last bad", "last -1", "last 1", "la st 1", " 1", "\n",
+        ] {
+            assert!(!knows_all_units(&tokens.replace(&last, bad), &sounds));
+        }
     }
 }
