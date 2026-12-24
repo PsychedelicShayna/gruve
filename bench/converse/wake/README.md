@@ -14,15 +14,15 @@ Measured on 23 and 24 December 2026 with `sherpa-onnx` 2.0.4. All figures: [the 
 
 | | Spotter alone | After the second listen |
 |---|---|---|
-| Calls noticed, nothing around them | 99.4% | **96.5%** |
-| with echo of 0.4 s | 95.9% | 93.1% |
+| Calls noticed, nothing around them | 99.4% | **96.1%** |
+| with echo of 0.4 s | 95.9% | 92.9% |
 | with music 15 dB below | 97.6% | 94.7% |
-| with other speech 15 dB below | 97.6% | 78.0% |
-| with noise 5 dB below | 75.6% | 72.6% |
-| Median delay after the phrase | 0.26 s | 0.48 s |
+| with other speech 15 dB below | 97.6% | 87.3% |
+| with noise 5 dB below | 75.6% | 72.2% |
+| Median delay after the phrase | 0.26 s | 0.43 s |
 | Although no transcript has it, in 8 hours of speech | 316 | **1.0** |
 
-The goals are 95% of the calls and at most 1 false wake in 8 hours. The first is reached only without noise, music or echo. **Whether the second is reached is open**: it is 3 in 23.6 hours, two of which may be gaps in the transcripts, and that is too few to be sure. These are only the false ones: whoever talks about computers wakes GRUVE by saying the word. The spotter needs 1.1 to 1.3% of one thread; the recogniser only runs when it has noticed something, in meetings about 185 times an hour.
+The goals are 95% of the calls and at most 1 false wake in 8 hours. The first is reached only without noise, music or echo. **Whether the second is reached is open**: it is 3 in 23.6 hours, two of which may be gaps in the transcripts, and that is too few to be sure. These are only the false ones: whoever talks about computers wakes GRUVE by saying the word. The spotter needs between 1.1 and 1.7% of one thread, most in meetings; the recogniser only runs when it has noticed something, in meetings about 100 times an hour.
 
 **Be careful with these numbers.**
 
@@ -35,7 +35,7 @@ The goals are 95% of the calls and at most 1 false wake in 8 hours. The first is
 
 ## The material
 
-Everything exists twice. Settings were chosen on the part `choose`. The figures above come from the part `final`, after the settings were fixed. For the spotter it was used once. For the checks it was used twice, because two rules were wrong the first time. **Do not choose settings on `final`**, or its figures mean nothing.
+Everything exists twice. Settings were chosen on the part `choose`. The figures above come from the part `final`, after the settings were fixed. For the spotter it was used once. For the checks it was used three times, because rules turned out to be wrong. **Do not choose settings on `final`**, or its figures mean nothing.
 
 | | What | Where from |
 |---|---|---|
@@ -50,11 +50,13 @@ sh fetch.sh DATA                                # then unpack the models and voi
 python prepare.py DATA/speech DATA/sets choose-libri final-libri final-ami final-people final-voxpopuli
 python calls.py DATA/calls                      # needs espeak-ng
 cargo run --release -- say piper DATA/voices/vctk DATA/calls/final/vctk.list DATA/spoken/final   # and the other lists
-python background.py DATA                       # takes its speech from final-libri and choose-libri
+python commands.py DATA/calls                   # "stop" and "over", and sentences of GRUVE itself
+cargo run --release -- say kokoro DATA/voices/kokoro DATA/calls/own-speech/kokoro.list DATA/spoken/own-speech   # and DATA/calls/commands/*.list
+python background.py DATA                       # takes its speech from final-libri and choose-libri, and needs own-speech
 mkdir -p DATA/sounds
 cargo run --release --features cues -- cues DATA/sounds/cues.s16   # GRUVE's own sounds; needs PipeWire and clang
 python sounds.py DATA
-python mix.py DATA final
+python mix.py DATA final clean echo-0.4s noise-15dB noise-5dB speech-15dB music-15dB   # own-speech-* only fits the part commands
 sh run.sh DATA target/release/gruve-wake-bench zh-en:0.02:1.5:32:0 DATA/sets/final-*.s16 DATA/calls/final/*.s16 DATA/sounds/*.s16
 python report_calls.py DATA/calls/final DATA/hits/zh-en:0.02:1.5:32:0/final
 python report_speech.py DATA/sets DATA/hits/zh-en:0.02:1.5:32:0/sets final
