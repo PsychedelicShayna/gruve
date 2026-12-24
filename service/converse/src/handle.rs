@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
 use gruve_events::{Envelope, Event, Line, Snapshot, UttId, VERSION};
+use gruve_steps::Ended;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{mpsc, oneshot};
 
@@ -36,6 +37,8 @@ pub enum Input {
         event: Event,
         cause: u64,
     },
+    /// Exact steps were done, or not.
+    Worked(Ended),
     Status {
         status: oneshot::Sender<Status>,
     },

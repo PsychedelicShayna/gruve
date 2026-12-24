@@ -115,8 +115,9 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     let launcher = launch_neopi(describe_launch(choices.model, session, folders));
     let microphone = launch_listener(folders.listener(), Vec::new());
     let speaker = Speaker::aloud(Pack::built_in());
-    let (conversation, handle) =
-        Conversation::new(journal, launcher, microphone, repairer, speaker, earlier);
+    let (conversation, handle) = Conversation::new(
+        journal, launcher, microphone, repairer, None, speaker, earlier,
+    );
 
     let listener = listen(folders.socket())?;
     tokio::spawn(serve(listener, handle.clone()));

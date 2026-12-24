@@ -13,6 +13,7 @@ use gruve_converse::{
 use gruve_events::{Cue, Envelope, Event, Line, Snapshot};
 use gruve_journal::Journal;
 use gruve_sound::{Pack, Tape};
+use gruve_steps::OpenDesk;
 use tempfile::TempDir;
 use tokio::time::timeout;
 
@@ -49,7 +50,7 @@ pub fn without_a_listener() -> ListenerLauncher {
 
 /// A conversation that does not run yet.
 pub fn prepare(folder: &TempDir, launcher: Launcher) -> (Conversation, Handle) {
-    prepare_with(folder, launcher, without_a_listener(), None)
+    prepare_with(folder, launcher, without_a_listener(), None, None)
 }
 
 pub fn prepare_with(
@@ -57,10 +58,19 @@ pub fn prepare_with(
     launcher: Launcher,
     listener: ListenerLauncher,
     repairer: Option<Repairer>,
+    desktop: Option<OpenDesk>,
 ) -> (Conversation, Handle) {
     let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
     let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-    Conversation::new(journal, launcher, listener, repairer, speaker, Vec::new())
+    Conversation::new(
+        journal,
+        launcher,
+        listener,
+        repairer,
+        desktop,
+        speaker,
+        Vec::new(),
+    )
 }
 
 pub async fn begin_with(launcher: Launcher) -> World {
@@ -68,7 +78,7 @@ pub async fn begin_with(launcher: Launcher) -> World {
 }
 
 pub async fn begin_listening(launcher: Launcher, listener: ListenerLauncher) -> World {
-    begin_repairing(launcher, listener, None).await
+    begin_with_all(launcher, listener, None, None).await
 }
 
 pub async fn begin_repairing(
@@ -76,8 +86,25 @@ pub async fn begin_repairing(
     listener: ListenerLauncher,
     repairer: Option<Repairer>,
 ) -> World {
+    begin_with_all(launcher, listener, repairer, None).await
+}
+
+pub async fn begin_at_a_desktop(
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    desktop: OpenDesk,
+) -> World {
+    begin_with_all(launcher, listener, None, Some(desktop)).await
+}
+
+async fn begin_with_all(
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    repairer: Option<Repairer>,
+    desktop: Option<OpenDesk>,
+) -> World {
     let folder = tempfile::tempdir().unwrap();
-    let (conversation, handle) = prepare_with(&folder, launcher, listener, repairer);
+    let (conversation, handle) = prepare_with(&folder, launcher, listener, repairer, desktop);
     tokio::spawn(conversation.run());
 
     let mut events = handle.subscribe(None).await.unwrap();

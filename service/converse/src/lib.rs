@@ -26,6 +26,7 @@ mod status;
 mod story;
 mod stream;
 mod timers;
+mod work;
 
 pub use agent::Launcher;
 pub use client::{Client, Next, read_line};

@@ -158,6 +158,7 @@ mod tests {
             launcher,
             listener,
             None,
+            None,
             speaker,
             Vec::new(),
         );

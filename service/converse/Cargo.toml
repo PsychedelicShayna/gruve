@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
+gruve-desk = { path = "../../deliver/desk" }
 gruve-events = { path = "../../core/events" }
 gruve-journal = { path = "../../core/journal" }
 gruve-machine = { path = "../../converse/machine" }
@@ -16,6 +17,7 @@ gruve-openrouter = { path = "../../core/openrouter" }
 gruve-orders = { path = "../../converse/orders" }
 gruve-sound = { path = "../../sound" }
 gruve-spoken-order = { path = "../../shape/orders" }
+gruve-steps = { path = "../../converse/steps" }
 jiff = { version = "1", features = ["serde"] }
 rustix = { version = "1.1", features = ["event", "net", "process", "time"] }
 serde = { version = "1", features = ["derive"] }
