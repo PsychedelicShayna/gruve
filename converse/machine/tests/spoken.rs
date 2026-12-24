@@ -637,7 +637,17 @@ impl Conversation {
         );
 
         match rest {
-            Rest::Empty => self.demand(hearing.has_nothing(self.now_ms), "words are thrown away"),
+            Rest::Empty => {
+                self.demand(hearing.has_nothing(self.now_ms), "words are thrown away");
+                let mut passes = hearing.passes.iter();
+                let is_all = |it: &Pass| it.pieces == hearing.pieces.len() && it.heard.is_some();
+                let mut pieces = hearing.pieces.iter();
+                let is_from_pc = !hearing.pieces.is_empty() && pieces.all(|it| it.is_known_echo());
+                self.demand(
+                    !order.was_kept || is_from_pc || passes.any(is_all),
+                    "a recording that was sent again is thrown away unheard",
+                );
+            }
             Rest::Done => self.demand(
                 order.times_sent > 0
                     || !hearing.list_commands().is_empty()
