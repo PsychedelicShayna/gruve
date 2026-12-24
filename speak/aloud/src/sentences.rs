@@ -23,17 +23,17 @@ const ABBREVIATIONS: &[&str] = &[
 /// Signs that only mean something on a screen are left out. Every line ends a sentence, so the
 /// points of a list are separate ones.
 pub fn split_into_sentences(text: &str) -> Vec<String> {
-    let mut is_in_code = false;
+    // The sign of the fence that began it.
+    let mut code: Option<char> = None;
     let lines = text.lines().filter_map(|line| {
-        let fence = line.trim_start().strip_prefix("```");
-        // With more of them behind it, it is code in the middle of a line.
-        if fence.is_some_and(|it| !it.trim_start_matches('`').contains('`')) {
-            is_in_code = !is_in_code;
+        let fence = find_fence(line).filter(|it| code.is_none_or(|begun| begun == *it));
+        if fence.is_some() {
+            code = fence.filter(|_| code.is_none());
             return None;
         }
-        Some(match is_in_code {
-            true => line.split_whitespace().collect::<Vec<_>>().join(" "),
-            false => clean_line(line),
+        Some(match code {
+            Some(_) => line.split_whitespace().collect::<Vec<_>>().join(" "),
+            None => clean_line(line),
         })
     });
     lines
@@ -41,6 +41,15 @@ pub fn split_into_sentences(text: &str) -> Vec<String> {
         .flat_map(|sentence| cut_long(&sentence))
         .filter(|sentence| sentence.contains(char::is_alphanumeric))
         .collect()
+}
+
+/// The sign of a line such as "```sh" or "~~~". With more of them behind it, it is no fence but code in
+/// the middle of a line.
+fn find_fence(line: &str) -> Option<char> {
+    let line = line.trim_start();
+    let sign = line.chars().next().filter(|it| matches!(it, '`' | '~'))?;
+    let after = line.trim_start_matches(sign);
+    (line.len() - after.len() >= 3 && !after.contains(sign)).then_some(sign)
 }
 
 /// Without the signs of Markdown, and with one space between words.
@@ -574,6 +583,8 @@ mod tests {
         for (text, sentence) in cases {
             assert_eq!(split_into_sentences(text), [sentence], "{text:?}");
         }
+        let code = "~~~python\n__name__ ~~a~~\n```\n~~~\n__b__";
+        assert_eq!(split_into_sentences(code), ["__name__ ~~a~~", "b"]);
         let code = "Do this:\n```sh\n# a * b\n- x\n```\n*Done*";
         assert_eq!(
             split_into_sentences(code),
