@@ -44,16 +44,28 @@ impl Machine {
         }
 
         self.row("ask.open");
+        if worker.is_none() {
+            // It asks from a call of its own, and those only count during a turn.
+            if !self.is_in_turn() {
+                self.act(Effect::AnswerAsk { ask, allow: false });
+                return;
+            }
+            self.note_work();
+        }
         let running = self
             .workers
             .iter()
             .find(|running| Some(running.id) == worker && running.is_running());
-        let origin = match (worker, running) {
-            (Some(_), Some(running)) => running.find_origin(),
-            (Some(_), None) => Origin::default(),
-            (None, _) => self.attempts.keep_allowed(&self.turn.find_known_origin()),
+        // The assistant itself can only ask for what it certainly has. The step may be about more.
+        let (permission, origin) = match (worker, running) {
+            (Some(_), Some(running)) => (running.find_origin(), running.find_origin()),
+            (Some(_), None) => Default::default(),
+            (None, _) => (
+                self.attempts.keep_allowed(&self.turn.find_known_origin()),
+                self.attempts.keep_allowed(&self.turn.find_origin()),
+            ),
         };
-        if !self.attempts.allows(&origin) {
+        if !self.attempts.allows(&permission) {
             self.act(Effect::AnswerAsk { ask, allow: false });
             return;
         }
@@ -62,11 +74,14 @@ impl Machine {
         self.open_run();
         self.play(Cue::Say(State::NeedsInput));
         let what = what.to_owned();
-        let news = News::Asked {
-            ask,
-            what: what.clone(),
-        };
-        self.tell(news, &origin);
+        // Its own call waits for the answer, so it needs no news of that.
+        if worker.is_some() {
+            let news = News::Asked {
+                ask,
+                what: what.clone(),
+            };
+            self.tell(news, &origin);
+        }
         self.asks.open.push(Ask {
             ask,
             worker,
@@ -77,6 +92,9 @@ impl Machine {
     }
 
     fn tell_refused(&mut self, ask: Ask, why: &str) {
+        if ask.worker.is_none() {
+            return;
+        }
         let news = News::Refused {
             what: ask.what,
             why: why.to_owned(),
@@ -109,6 +127,15 @@ impl Machine {
     pub(crate) fn forget_asks_of(&mut self, worker: WorkerId) {
         self.refuse_asks_of(worker);
         self.asks.allowed.retain(|ask| ask.worker != Some(worker));
+    }
+
+    /// The assistant's turn is over, and its own calls with it. Those of its workers go on.
+    pub(crate) fn forget_asks_of_assistant(&mut self) {
+        let asks = std::mem::take(&mut self.asks.open);
+        let (pointless, open) = asks.into_iter().partition(|ask| ask.worker.is_none());
+        self.asks.open = open;
+        self.refuse(pointless);
+        self.asks.allowed.retain(|ask| ask.worker.is_some());
     }
 
     /// Nobody waits for an answer to a question that is no longer allowed.

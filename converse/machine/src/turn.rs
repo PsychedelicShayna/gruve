@@ -443,10 +443,15 @@ impl Machine {
         self.begin_turn_if_asked(true);
     }
 
-    /// Whether a tool call belongs to a turn that still counts. Each is handled once.
-    pub(crate) fn admit_call(&mut self, call: &CallId) -> bool {
+    /// Whether something that the assistant does now belongs to a turn that still counts.
+    pub(crate) fn is_in_turn(&mut self) -> bool {
         self.begin_turn_if_asked(false);
-        if self.turn.agent != AgentState::Running {
+        self.turn.agent == AgentState::Running
+    }
+
+    /// Each call is handled once.
+    pub(crate) fn admit_call(&mut self, call: &CallId) -> bool {
+        if !self.is_in_turn() {
             self.answer(call, "This turn was stopped. End your turn.", true);
             return false;
         }
@@ -652,6 +657,7 @@ impl Machine {
         self.stop_awaiting_a_turn();
         self.turn.agent = AgentState::Idle;
         self.turn.forget_what_was_read();
+        self.forget_asks_of_assistant();
 
         let prompts = std::mem::take(&mut self.turn.prompts);
         let (ended, later) = prompts.into_iter().partition(|item| ends(item));
@@ -861,6 +867,7 @@ impl Machine {
             self.fail_in_turn(failed, problem);
         }
         self.turn.forget_what_was_read();
+        self.forget_asks_of_assistant();
         self.finish_orders_of_turn();
         self.look_for_another_turn();
     }
