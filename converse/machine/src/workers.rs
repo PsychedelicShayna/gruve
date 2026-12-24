@@ -280,7 +280,7 @@ impl Machine {
 
         let job = Job {
             seq: self.seq,
-            origin: self.attempts.keep_allowed(&self.turn.find_origin()),
+            origin: self.attempts.keep_live(&self.turn.find_origin()),
         };
         match (worker, kind) {
             (Some(id), _) => self.tell_worker(*id, job, order, task, steps),

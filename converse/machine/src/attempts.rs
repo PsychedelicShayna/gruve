@@ -197,6 +197,14 @@ impl Attempts {
         Origin(bonds.filter(is_allowed).collect())
     }
 
+    /// All that nobody has stopped. New work can be for any of it, however unlikely.
+    pub(crate) fn keep_live(&self, origin: &Origin) -> Origin {
+        let bonds = origin.0.iter().map(|(id, bond)| (*id, *bond));
+        let is_live =
+            |(id, _): &(PromptId, Bond)| self.0.get(id).is_some_and(|it| !it.is_taken_back);
+        Origin(bonds.filter(is_live).collect())
+    }
+
     pub(crate) fn is_older_than(&self, origin: &Origin, age: Duration, now_ms: u64) -> bool {
         let is_old = |attempt: &Attempt| {
             u128::from(now_ms.saturating_sub(attempt.renewed_ms)) > age.as_millis()
