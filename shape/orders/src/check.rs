@@ -95,8 +95,8 @@ const NUMBERS: [&str; 56] = [
 ];
 
 /// What they say begins behind them: "Do not, delete it."
-const LEADS_ON: [&str; 14] = [
-    "after", "before", "ever", "except", "if", "never", "not", "only", "or", "that", "to",
+const LEADS_ON: [&str; 15] = [
+    "after", "before", "ever", "except", "if", "never", "no", "not", "only", "or", "that", "to",
     "unless", "until", "without",
 ];
 
@@ -260,7 +260,8 @@ impl Comparison {
         }
     }
 
-    /// Whether the word can be a unit. "Mm" is a billion times "mm", and "mils" are not "miles".
+    /// Whether the word can be a unit. "Mm" is a billion times "mm", and "mils" are not "miles". A
+    /// comma in between is only a guess of the recogniser.
     fn is_behind_a_number(&self, heard: usize) -> bool {
         let mut before = &self.heard[..heard];
         while let [rest @ .., filler] = before
@@ -271,7 +272,7 @@ impl Comparison {
         let is_called =
             matches!(before, [.., number, one] if number.text == "number" && one.text == "one");
         let last = before.last();
-        !is_called && last.is_some_and(|it| it.mark == Mark::None && is_number(it))
+        !is_called && last.is_some_and(|it| it.mark != Mark::End && is_number(it))
     }
 
     fn is_same(&self, heard: usize, repaired: usize) -> bool {
@@ -296,8 +297,8 @@ impl Comparison {
             let is_text = heard >= self.text_from;
             // The person can also have said "DON'T" with an apostrophe that looks different.
             let is_kept = this.has_apostrophe()
-                && that.has_apostrophe()
-                && this.has_inner_capitals() == that.has_inner_capitals();
+                && skip_first(&this.written).replace('’', "'")
+                    == skip_first(&that.written).replace('’', "'");
             is_kept || !is_special(this) && !(is_text && is_special(that))
         }
     }
@@ -471,7 +472,11 @@ mod tests {
             ("he hasnt paid yet", "He hasn't paid yet."),
             ("you mustnt send it", "You mustn't send it."),
             // Several sentences, and a change of mind.
-            ("go left no right", "Go left, no, right."),
+            ("go left, no, right", "Go left, no, right."),
+            (
+                "change o’connor to O’CONNOR",
+                "Change o'connor to O'CONNOR.",
+            ),
             ("paws it. close it", "Pause it. Close it."),
             (
                 "do not delete the copy save it",
@@ -548,7 +553,11 @@ mod tests {
             ("go five miles", "Go five mils."),
             ("move 5 uh mm", "Move 5 Mm."),
             ("move five uh miles", "Move five mils."),
+            ("move 5, uh mm", "Move 5 Mm."),
+            ("move 5, mm", "Move 5 Mm."),
+            ("move 5 uh, mm", "Move 5, Mm."),
             ("set the width to 5 um", "Set the width to 5."),
+            ("set the width to 5, um", "Set the width to 5."),
             ("set the inductance to 10 uH", "Set the inductance to 10."),
             (
                 "pay one hundred uh, and twenty thousand dollars",
@@ -700,6 +709,10 @@ mod tests {
             ("type 'he'll'", "Type 'hell'."),
             ("replace she'll with shell", "Replace shell with shell."),
             ("replace well with well", "Replace we'll with well."),
+            (
+                "change O'Connor to O'CONNOR",
+                "Change O'Connor to O'Connor.",
+            ),
             ("open she'll", "Open shell."),
             ("delete \"Backup1\"", "Delete \"Backup 1\"."),
             ("type github", "Type GitHub."),
@@ -726,6 +739,8 @@ mod tests {
             ("close it. do not", "Close it, do not."),
             ("do not delete it", "Do not. Delete it."),
             ("do not delete it", "Do not, delete it."),
+            ("no, delete the draft", "No delete the draft."),
+            ("no delete the draft", "No, delete the draft."),
         ]);
     }
 
