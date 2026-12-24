@@ -1,13 +1,23 @@
 //! Finds a wake phrase among the words of a recogniser. Only whole words count. Punctuation and
 //! capitals do not, because a recogniser guesses them.
 
+use std::fmt;
+
 use gruve_events::Phrase;
 
 /// The words around a wake phrase, in lower case and without punctuation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Around {
     pub before: Vec<String>,
     pub after: Vec<String>,
+}
+
+/// Only how many words there are. What somebody said must not end up in a log.
+impl fmt::Debug for Around {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (before, after) = (self.before.len(), self.after.len());
+        write!(out, "Around {{ {before} words before, {after} after }}")
+    }
 }
 
 /// The ways in which recognisers write a phrase.
@@ -106,5 +116,7 @@ mod tests {
             after: vec!["don't".into(), "stop".into()],
         };
         assert_eq!(found, [expected]);
+        // Whoever logs it does not log what somebody said.
+        assert_eq!(format!("{found:?}"), "[Around { 1 words before, 2 after }]");
     }
 }
