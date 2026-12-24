@@ -161,6 +161,7 @@ impl Conversation {
         Hearing {
             pieces: order.pieces.iter().map(|seg| &self.pieces[seg]).collect(),
             passes: &order.passes,
+            meanings: &order.meanings,
             given: order.given,
         }
     }
@@ -1117,10 +1118,14 @@ impl Conversation {
         self.demand(result.is_ok(), result.err().unwrap_or_default());
         let by = self.find_obeyed(effects);
         let mut said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
-        let is_early = |utt: UttId| self.find_hearing(utt).is_answer_awaited(self.now_ms);
-        if by.is_some_and(is_early) {
+        if let Some(utt) = by {
             // A "don't" can still come, so nothing may have been taken back or sent for these.
-            said.retain(|it| !matches!(it.command, Command::NeverMind | Command::TryAgain));
+            let hearing = self.find_hearing(utt);
+            let is_early = |it: &Said| {
+                matches!(it.command, Command::NeverMind | Command::TryAgain)
+                    && hearing.is_answer_awaited(it.command, self.now_ms)
+            };
+            said.retain(|it| !is_early(it));
         }
         said.extend(self.find_fresh_call(effects));
         for effect in effects {
@@ -1135,7 +1140,18 @@ impl Conversation {
         }
         self.check_ended(&said);
         self.check_stop();
+        self.check_settling();
         self.follow_questions();
+    }
+
+    /// Answers can be lost, so nothing may depend on them alone.
+    fn check_settling(&self) {
+        let utterances = self.player.snapshot().utterances;
+        let mut settling = utterances.iter().filter(|it| it.stage == Stage::Settling);
+        self.demand(
+            settling.all(|it| self.player.is_settling_limited(it.utt)),
+            "an order waits for an answer without a time limit",
+        );
     }
 
     /// The order that opens a fresh conversation goes out in this step.
@@ -1193,9 +1209,19 @@ impl Conversation {
         }
     }
 
+    fn note_meanings(&mut self) {
+        let spoken = self.orders.iter().filter(|(_, it)| !it.pieces.is_empty());
+        let spoken: Vec<_> = spoken.map(|(utt, _)| *utt).collect();
+        for utt in spoken {
+            let meanings = self.find_hearing(utt).list_meanings(self.now_ms);
+            self.orders.get_mut(&utt).unwrap().meanings = meanings;
+        }
+    }
+
     fn feed(&mut self, cause: u64, event: Event) {
         self.follow_event(&event);
         self.note_heard(&event, cause);
+        self.note_meanings();
         let snapshot = self.player.snapshot();
         let mut open = snapshot.utterances.iter();
         let current = open.find(|open| Some(open.utt) == self.capturing);

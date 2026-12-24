@@ -344,6 +344,14 @@ pub(crate) fn needs_every_answer(command: Command) -> bool {
     matches!(command, Approve | NeverMind | TryAgain)
 }
 
+/// The command that this text is, if it has to wait like that.
+pub(crate) fn find_waiting_command(text: &str) -> Option<Command> {
+    match understand(text) {
+        Meaning::Command { command, .. } => Some(command).filter(|it| needs_every_answer(*it)),
+        _ => None,
+    }
+}
+
 /// Whether somebody has only begun to say this command, as in "Computer, fresh" or "never".
 pub(crate) fn begins_command(text: &str, wanted: Command) -> bool {
     let words = split_into_words(text);
