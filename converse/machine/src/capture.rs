@@ -1368,6 +1368,10 @@ impl Machine {
 
         let mut is_any_kept = false;
         for utt in unfinished {
+            // A stop in the one before can have ended this one too.
+            if self.find_spoken(utt).is_none() {
+                continue;
+            }
             self.row("U14");
             is_any_kept |= self.lose_speech(utt);
         }
@@ -1381,6 +1385,19 @@ impl Machine {
             for segment in &mut spoken.segments {
                 segment.is_cut |= segment.to.is_none();
             }
+        }
+        let is_stop = |it: &mut Spoken| {
+            !it.segments.iter().any(|segment| segment.is_cut) && it.is_stop_in_any_answer()
+        };
+        if self.find_spoken(utt).is_some_and(is_stop) {
+            // All of it was heard, so it is no half order.
+            self.row("U7");
+            if self.utterances.is_collecting(utt) {
+                let ending = Ending::Command(Command::Stop);
+                self.emit(Event::UttEnded { utt, ending });
+            }
+            self.obey_spoken(utt, Command::Stop);
+            return false;
         }
         let spoken = self.find_spoken(utt);
         let may_have_words =
