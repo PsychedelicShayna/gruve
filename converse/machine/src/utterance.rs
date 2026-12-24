@@ -34,6 +34,8 @@ pub(crate) struct Utterance {
     pub(crate) attempt: Option<PromptId>,
     /// An earlier attempt may have run.
     pub(crate) resend: bool,
+    /// It interrupted a speech at this sentence of so many.
+    pub(crate) speech_stopped: Option<(u16, u16)>,
     /// How it was heard, unless it was typed.
     pub(crate) spoken: Option<Spoken>,
 }
@@ -52,6 +54,7 @@ impl Utterance {
             is_ready: false,
             attempt: None,
             resend: false,
+            speech_stopped: None,
             spoken: None,
         }
     }
@@ -314,7 +317,12 @@ impl Machine {
 
     /// `said_seq` is the event with which it was said.
     pub(crate) fn never_mind(&mut self, said_seq: u64) {
-        match self.find_unconfirmed_order(said_seq) {
+        let order = self.find_unconfirmed_order(said_seq);
+        let ordered_seq = order.and_then(|utt| Some(self.utterances.find_open(utt)?.ordered_seq));
+        if self.never_mind_speech(ordered_seq) {
+            return;
+        }
+        match order {
             Some(utt) => {
                 self.cancel_order(utt);
             }
@@ -500,6 +508,10 @@ impl Machine {
         }
 
         self.row("U20");
+        let stopped = self.mouth.stopped.take();
+        if let Some(utterance) = self.utterances.find_open(utt) {
+            utterance.speech_stopped = stopped.or(utterance.speech_stopped);
+        }
         self.enter_stage(utt, Stage::Sending);
         true
     }

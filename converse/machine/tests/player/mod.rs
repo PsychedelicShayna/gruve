@@ -102,6 +102,11 @@ impl Player {
         self.seq
     }
 
+    /// The rows of the last event.
+    pub fn list_last_rows(&self) -> Vec<&'static str> {
+        self.machine.rows().to_vec()
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         self.machine.snapshot()
     }

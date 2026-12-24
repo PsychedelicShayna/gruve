@@ -3,7 +3,7 @@
 //! Nothing that was sent is lost: an order that fails is kept, and news leads the next prompt.
 
 use gruve_events::{
-    Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId,
+    Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId, Words,
 };
 
 use crate::Machine;
@@ -136,7 +136,7 @@ impl Machine {
             held,
             workers,
             closed_unanswered: false,
-            speech_stopped: None,
+            speech_stopped: utterance.speech_stopped,
             missing,
             resend: utterance.resend,
             news,
@@ -364,6 +364,8 @@ impl Machine {
         self.note_activity();
         match order {
             Some(utt) => {
+                let sent = self.utterances.find_open(utt);
+                let wants_words = sent.is_some_and(|it| it.words == Words::Required);
                 self.order_accepted(utt, was_given_up);
                 self.attempts.confirm(prompt, self.now_ms);
                 // An earlier attempt can be accepted late. That does not make it the newest.
@@ -371,6 +373,9 @@ impl Machine {
                 self.turn.order = Some(CurrentOrder {
                     prompt: newest.map_or(prompt, |newest| newest.max(prompt)),
                     is_acknowledged: false,
+                    wants_words,
+                    is_spoken: false,
+                    is_reminded: false,
                     heard: Vec::new(),
                 });
             }

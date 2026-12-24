@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gruve_events::{
     AskId, CallId, Clock, Command, Cue, Effect, Envelope, Event, KeptOrder, OpenAsk, OpenUtterance,
-    Problem, PromptId, Report, RunningWorker, Snapshot, Timer, Tool, UttId, WorkerId,
+    Problem, PromptId, Report, RunningWorker, Snapshot, SpeechId, Timer, Tool, UttId, WorkerId,
 };
 
 use crate::asks::Asks;
@@ -12,6 +12,7 @@ use crate::attempts::Attempts;
 use crate::capture::Spoken;
 use crate::ear::Ear;
 use crate::limits::Limits;
+use crate::mouth::Mouth;
 use crate::run::Run;
 use crate::timers::Timers;
 use crate::turn::Turn;
@@ -25,6 +26,7 @@ pub(crate) struct Numbers {
     ask: u64,
     prompt: u64,
     worker: u32,
+    speech: u32,
 }
 
 impl Numbers {
@@ -46,6 +48,11 @@ impl Numbers {
     pub(crate) fn next_worker(&mut self) -> WorkerId {
         self.worker += 1;
         WorkerId(self.worker)
+    }
+
+    pub(crate) fn next_speech(&mut self) -> SpeechId {
+        self.speech += 1;
+        SpeechId(self.speech)
     }
 }
 
@@ -80,6 +87,7 @@ pub struct Machine {
     pub(crate) utterances: Utterances,
     pub(crate) turn: Turn,
     pub(crate) run: Run,
+    pub(crate) mouth: Mouth,
     pub(crate) attempts: Attempts,
     pub(crate) workers: Vec<Worker>,
     pub(crate) asks: Asks,
@@ -108,6 +116,7 @@ impl Machine {
             utterances: Utterances::default(),
             turn: Turn::default(),
             run: Run::default(),
+            mouth: Mouth::default(),
             attempts: Attempts::default(),
             workers: Vec::new(),
             asks: Asks::default(),
@@ -245,6 +254,9 @@ impl Machine {
             Timer::Silent => self.turn_went_silent(),
             Timer::Tick => self.tick(),
             Timer::NewSession => self.fresh_conversation_failed(),
+            Timer::FirstAudio(speech) | Timer::VoiceStall(speech) => {
+                self.voice_failed(speech, Problem::Timeout)
+            }
             _ => {}
         }
     }
@@ -256,7 +268,11 @@ impl Machine {
 
         match tool {
             Tool::Report(report) => self.report(call, report),
-            Tool::Speak { text, .. } => self.show_words(call, text),
+            Tool::Speak {
+                text,
+                worker,
+                purpose,
+            } => self.speak(call, text, *worker, *purpose),
             Tool::Delegate { .. } => self.delegate(call, tool),
             Tool::Invalid { why, .. } => {
                 self.row("T13");
@@ -343,7 +359,12 @@ impl Machine {
             Event::DeskAskGone { ask } => self.desk_ask_gone(*ask),
             Event::DeskDone { ask, ok, why } => self.desk_done(*ask, *ok, why),
 
-            // Wake phrases and speech come later. What the machine publishes itself changes nothing
+            Event::VoiceFirst { speech } => self.voice_began(*speech),
+            Event::VoiceSentence { speech, index, of } => self.voice_goes_on(*speech, *index, *of),
+            Event::VoiceEnded { speech } => self.voice_ended(*speech),
+            Event::VoiceFailed { speech, problem } => self.voice_failed(*speech, *problem),
+
+            // Wake phrases come later. What the machine publishes itself changes nothing
             // here.
             _ => {}
         }
@@ -359,7 +380,9 @@ impl Machine {
 
         self.take(&envelope.event);
         self.note_newest_ask();
+        self.end_interrupted_speech();
         self.send_what_is_ready();
+        self.let_voice_follow();
         self.fall_asleep_when_done();
         self.resume_media_when_done();
         self.close_run_that_nobody_can_answer();
@@ -409,7 +432,7 @@ impl Machine {
             asks: asks.collect(),
             workers: workers.collect(),
             run_open: self.run.open,
-            speaking: None,
+            speaking: self.describe_speech(),
             last_bad: self.last_bad,
         }
     }

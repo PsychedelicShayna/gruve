@@ -62,6 +62,11 @@ pub(crate) struct CurrentOrder {
     pub(crate) prompt: PromptId,
     /// Any report has come since.
     pub(crate) is_acknowledged: bool,
+    /// The person wants to hear words, not only a sound.
+    pub(crate) wants_words: bool,
+    pub(crate) is_spoken: bool,
+    /// The assistant has been told once that it should speak.
+    pub(crate) is_reminded: bool,
     /// Reports that were already heard for it in this turn.
     pub(crate) heard: Vec<State>,
 }
@@ -262,10 +267,11 @@ impl Machine {
     /// Somebody stopped it, and its turn was over by then. Whoever did that needs no reminder of
     /// it, but may need one of another order.
     fn note_stopped(&mut self, prompt: PromptId) {
-        if self.turn.is_unreported(prompt) {
-            self.turn
-                .unreported
-                .retain(|missing| missing.prompt != prompt);
+        let unreported = &mut self.turn.unreported;
+        if let Some(place) = unreported.iter().position(|it| it.prompt == prompt) {
+            // The assistant still knows that it owes a report.
+            let stopped = unreported.remove(place);
+            self.turn.quietly_done.join(&stopped.origin);
             if self.turn.unreported.is_empty() {
                 self.withdraw_reminder();
             }

@@ -19,7 +19,7 @@ Orders that begin with the talk key: pressed once, GRUVE listens. The order ends
 
 GRUVE remembers every answer of the recogniser. If one of them had words that the text lacks, the text is not complete, and the order is not sent like that. When something has to be recognised again, the answers to both requests count, whichever comes first. This also holds for an answer that comes when the text seemed to be final, until the order goes out. If the recording as a whole has more words than its pieces and this PC may have said them, the recording is kept too.
 
-A spoken command can be understood late. It means what was ordered before its first word, so an order that was typed meanwhile stays, also after "stop" and between "never" and "mind". "Try again" means the last thing that had failed by then. If it is not clear which of two orders "never mind" means, GRUVE takes back neither and says so. "Stop" and "fresh conversation" then end both. "Stop" counts as soon as any answer about everything that was said has it, whatever the others say. A spoken "yes" allows a step only if every answer of the recogniser agrees, also the earlier ones. It waits up to two seconds for those that are still missing. All of it must be said while the same question was the newest one, GRUVE's name too, and no other may have come and gone in between. Without the name, the person must also surely have said it and not this PC.
+A spoken command can be understood late. It means what was ordered before its first word, so an order that was typed meanwhile stays, also after "stop" and between "never" and "mind". "Try again" means the last thing that had failed by then. If a command can have been said twice, the later time counts only when nothing that was heard speaks against it. One "don't" in any answer is enough. If it is not clear which of two orders "never mind" means, GRUVE takes back neither and says so. "Stop" and "fresh conversation" then end both. "Stop" counts as soon as any answer about everything that was said has it, whatever the others say. A spoken "yes" allows a step only if every answer of the recogniser agrees, also the earlier ones. It waits up to two seconds for those that are still missing. All of it must be said while the same question was the newest one, GRUVE's name too, and no other may have come and gone in between. Without the name, the person must also surely have said it and not this PC.
 
 Typed orders: they reach the assistant one after the other, and its reports become sounds. Lost, late and repeated answers, a program that dies or falls silent, a provider out of usage, "stop", "never mind", "try again" and "fresh conversation" are covered. "Explain" goes to the assistant.
 
@@ -27,13 +27,17 @@ Workers: the assistant sends helpers, gives them more to do and stops them. Thei
 
 Questions about the desktop: a step that needs the person's word is heard, and "yes" or "no" answers the newest one. A serious step needs GRUVE's name with it, so a key or a command from outside cannot allow it. The assistant can ask for itself too. Then the question ends with its turn.
 
-Still to come, each in its own part: speech and music, waking up by voice, listening for an answer without the key, being talked over, restoring everything after a restart. Until then, what the assistant wants to say aloud is shown on the screen. GRUVE cannot explain its own failures aloud either; the notice on the screen says why.
+Reading aloud: the assistant's answers, its questions and texts that a worker left are read one after the other. Players pause for it. While somebody talks to GRUVE or dictates, the voice is silent. Afterwards it goes on from the beginning of the sentence, or ends if they gave an order, and the assistant learns where it stopped. What nobody has heard yet is read later instead. "Never mind" means the speech, unless something was ordered since it began. If the voice fails, the one of the computer goes on with the same sentence, and if that fails too, the words are shown. Whoever asked for words does not get only a sound: the assistant is told once, and then its note is read.
+
+Still to come, each in its own part: waking up by voice, listening for an answer without the key, being talked over, restoring everything after a restart. GRUVE cannot explain its own failures aloud yet; the notice on the screen says why.
 
 ## Where things are
 
 | File | What it decides |
 |---|---|
 | `capture.rs` | an order while it is being spoken, and when it is over |
+| `places.rs` | where a word of one text stands in another |
+| `repeated.rs` | when a command was said for the last time, if it was said more than once |
 | `settle.rs` | its final text, and what happens when words are missing |
 | `utterance.rs` | an order, from checking it to a resting place |
 | `turn.rs` | the assistant: starting it, and the beginning and end of its turn |
@@ -43,6 +47,7 @@ Still to come, each in its own part: speech and music, waking up by voice, liste
 | `attempts.rs` | for which order something is done, and whether that is still allowed |
 | `restart.rs` | "stop" and "fresh conversation" |
 | `reports.rs` | what each report sounds like and leads to |
+| `mouth.rs` | what is read aloud, when it is silent, and what happens when a voice fails |
 | `run.rs` | when a matter is over, and the soft sign that work goes on |
 | `phrases.rs`, `limits.rs` | what GRUVE understands by itself, and how long it waits for what |
 
@@ -88,6 +93,8 @@ CONVERSATIONS=100000 cargo test --release --test random
 CONVERSATION=4711 cargo test --release --test random
 ```
 
+Both tests with random conversations also have two voices that fail, stall or tell something late (`tests/voice`). Every text has to be heard, shown, or not wanted any more, in the right order and from the right sentence.
+
 The machine relies on two things that the assistant's program has to keep, and the test keeps them too:
 
 - An order that is read in the middle of a turn is reported as done before the next turn begins.
@@ -95,7 +102,7 @@ The machine relies on two things that the assistant's program has to keep, and t
 
 There are two such tests. In one, every order is confirmed or refused within a moment, as it usually is, while results are still doubled or late. No rule may be broken there, and in 2.5 million conversations none is.
 
-In the other, confirmations also get lost or come late. Then nobody can always tell whose turn is running, and 28 of a million conversations still break a rule. In each of them a confirmation never came or took nine seconds or more. Work is given for something that was stopped (11), work is refused for a valid order (8), an order is called missing or unsent although work for it has begun (4), a step is refused for no reason (2), a worker is called busy although it is not (2), or an order is called cancelled while a worker is busy with it (1).
+In the other, confirmations also get lost or come late. Then nobody can always tell whose turn is running, and 48 of a million conversations still break a rule. Work is given for something that was stopped (24), work is refused for a valid order (11), an order is called missing or new although work for it has begun (4), a worker is called busy although it is not (4), a question stays open although its order was stopped (2), an order is called cancelled too early (2), or a step is refused for no reason (1).
 
 `tests/spoken.rs` does the same with a microphone. The recogniser fails, is late, misses words and makes some up, and the assistant's program sometimes does not start. `tests/hearing` keeps a record of what was really said and by whom, and of what GRUVE got to hear. The test fails when:
 
@@ -105,6 +112,6 @@ In the other, confirmations also get lost or come late. Then nobody can always t
 - somebody says "stop", and GRUVE waits once it knows that,
 - a command ends an order that was given after it, or "never mind" takes back another one than the last,
 - an order goes on that was stopped, or one is sent again that nobody meant,
-- somebody is interrupted while speaking.
+- somebody is interrupted while speaking, or talked over by GRUVE's own voice.
 
 In a million conversations where everything is recognised in time, and in a million where it is not, no rule is broken. Words can still be wrong: if the recogniser hears "stop" and nobody said it, GRUVE stops. If two answers have different words but the same number of them, GRUVE cannot tell that one is incomplete, and the later or whole one counts, except for a "yes". The test's recogniser drops a word from every twelfth answer and mistakes some "yes", "no" and single words for others, and then this leaves out a word in 23 of 1000 conversations. The recogniser, the listener and the judge are only played, so this says nothing about how well they hear.

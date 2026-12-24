@@ -46,6 +46,10 @@ pub struct Limits {
     pub probe: Duration,
     /// A fresh conversation opens.
     pub new_session: Duration,
+    /// The voice begins to speak.
+    pub first_audio: Duration,
+    /// The voice goes on. It tells so every second.
+    pub voice_stall: Duration,
     /// The first soft sign that work goes on.
     pub tick: Duration,
     /// Every further one.
@@ -94,6 +98,8 @@ impl Default for Limits {
             silent: Duration::from_secs(90),
             probe: Duration::from_secs(5),
             new_session: Duration::from_secs(5),
+            first_audio: Duration::from_secs(5),
+            voice_stall: Duration::from_secs(3),
             tick: Duration::from_secs(20),
             tick_again: Duration::from_secs(60),
             active: Duration::from_secs(90),

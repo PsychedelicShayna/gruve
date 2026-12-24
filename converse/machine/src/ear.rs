@@ -75,6 +75,15 @@ impl Machine {
         }
     }
 
+    /// Whether what is said now belongs to an order or a dictation.
+    pub(crate) fn is_listening(&self) -> bool {
+        match self.ear.mode {
+            Mode::Capturing(_) => true,
+            Mode::Tail(utt) => self.ear.is_dictating || self.can_reopen(utt),
+            Mode::Off | Mode::Asleep => self.ear.is_dictating,
+        }
+    }
+
     pub(crate) fn microphone_is_up(&mut self) {
         if self.ear.mode == Mode::Off {
             self.row("E1");
@@ -110,11 +119,16 @@ impl Machine {
     pub(crate) fn pc_audio_changed(&mut self, is_playing: bool) {
         self.ear.is_pc_playing = is_playing;
         if is_playing {
-            if let Some(overheard) = &mut self.ear.overheard {
-                overheard.is_over_sound = true;
-            }
-            self.note_sound_over_speech();
+            self.note_sound();
         }
+    }
+
+    /// This PC can be heard now, be it GRUVE's voice or something else.
+    pub(crate) fn note_sound(&mut self) {
+        if let Some(overheard) = &mut self.ear.overheard {
+            overheard.is_over_sound = true;
+        }
+        self.note_sound_over_speech();
     }
 
     /// The talk key begins an utterance, and pressed again it ends it.
@@ -140,6 +154,7 @@ impl Machine {
         let utt = self.numbers.next_utterance();
 
         self.turn_ear(Mode::Capturing(utt));
+        self.pause_voice();
         self.play(Cue::Listening);
         self.pause_media();
         self.begin_speech(utt, Began::Key, overheard);
@@ -152,7 +167,7 @@ impl Machine {
             seq: self.seq,
             from: sample,
             asked,
-            is_over_sound: self.ear.is_pc_playing,
+            is_over_sound: self.ear.is_pc_playing || self.is_voice_playing(),
         };
         match self.ear.mode {
             Mode::Capturing(utt) => self.speech_goes_on(utt, speech),
