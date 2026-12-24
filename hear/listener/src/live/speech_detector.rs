@@ -1,11 +1,14 @@
 //! Finds where speech starts and ends in a running recording, and how sure that is meanwhile.
 
-use std::{path::Path, time::Duration};
+use std::{ops::Range, path::Path, time::Duration};
 
 use anyhow::Result;
 use firered_vad::{Vad, VadOptions};
 
 use crate::vad::{int16_to_f32, single_threaded_vad};
+
+/// How much the detector hears at once, about as much as a recorder delivers.
+const PIECE: usize = 512;
 
 const SAMPLES_PER_FRAME: u64 = 160;
 const SAMPLES_PER_LEVEL: u64 = 1_600;
@@ -126,4 +129,23 @@ impl SpeechDetector {
         self.heard_until = next_sample;
         end
     }
+}
+
+/// The samples of a finished recording in which somebody speaks. Each stretch includes the silence
+/// after it, as it does for live speech.
+pub fn find_speech(folder: &Path, pcm: &[i16]) -> Result<Vec<Range<usize>>> {
+    let mut detector = SpeechDetector::load_from(folder)?;
+    let mut heard = Vec::new();
+    for piece in pcm.chunks(PIECE) {
+        heard.extend(detector.hear(piece)?);
+    }
+    heard.extend(detector.stop(pcm.len() as u64));
+
+    let stretch = |heard: &Heard| match *heard {
+        Heard::End {
+            from, heard_until, ..
+        } => Some(from as usize..heard_until as usize),
+        _ => None,
+    };
+    Ok(heard.iter().filter_map(stretch).collect())
 }

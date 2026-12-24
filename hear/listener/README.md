@@ -76,6 +76,7 @@ With `--control PATH` the microphone stays closed until another program opens it
 | `{"microphone":"close"}` | `"done"`, once the recorder has ended. The last `speech.end` and texts can still follow. There is no `mic.down` |
 | `{"samples":{"from":5600,"to":36000}}` | `{"samples_from":5600}` and a newline, then signed 16-bit little-endian samples. The connection closes after the last one |
 | `{"samples":{"from":5600}}` | the same, but the samples go on as they are heard, until the microphone closes or you disconnect |
+| `{"recognise":{"samples":48000}}` and a newline, then so many samples in the same format | `{"text":"…"}`, empty if there were no words. It needs no microphone |
 
 Whatever cannot be done is answered with `{"error":"…"}`.
 

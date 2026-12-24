@@ -1,14 +1,15 @@
-//! The socket through which another program opens and closes the microphone, and reads what it
-//! hears.
+//! The socket through which another program opens and closes the microphone, reads what it hears,
+//! and has recordings recognised.
 
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
+    ops::Range,
     os::unix::{
         fs::PermissionsExt,
         net::{UnixListener, UnixStream},
     },
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Sender},
     thread,
     time::Duration,
@@ -17,11 +18,20 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::{CurrentRecording, Input, is_gone, recording::Stretch};
+use super::{
+    CurrentRecording, Input, is_gone, recogniser::Piece, recording::Stretch,
+    speech_detector::find_speech,
+};
 
 /// A reader that takes nothing for this long is given up, and with it the recording it holds. A
 /// piece that was sent in part gets this long twice.
 const LONGEST_READER_PAUSE: Duration = Duration::from_secs(3);
+
+/// An hour, 115 MB.
+const LONGEST_RECORDING: u64 = 60 * 60 * 16_000;
+
+/// 20 s, as long as live speech can get. Whatever is longer is cut where nobody speaks.
+const LONGEST_PIECE: usize = 20 * 16_000;
 
 /// One line from the other program.
 #[derive(Debug, Deserialize)]
@@ -33,6 +43,10 @@ enum Request {
         from: u64,
         /// Without it, they go on until the microphone closes or the reader does.
         to: Option<u64>,
+    },
+    /// So many samples follow this line.
+    Recognise {
+        samples: u64,
     },
 }
 
@@ -49,10 +63,17 @@ enum Answer {
     Done,
     /// Signed 16-bit little-endian samples follow this line.
     SamplesFrom(u64),
+    Text(String),
     Error(String),
 }
 
-pub fn serve(socket: &Path, inputs: Sender<Input>, recording: CurrentRecording) -> Result<()> {
+/// `detector` is the folder with the speech detector's model.
+pub fn serve(
+    socket: &Path,
+    inputs: Sender<Input>,
+    recording: CurrentRecording,
+    detector: PathBuf,
+) -> Result<()> {
     if UnixStream::connect(socket).is_ok() {
         bail!("another listener already answers at {}", socket.display());
     }
@@ -70,10 +91,11 @@ pub fn serve(socket: &Path, inputs: Sender<Input>, recording: CurrentRecording) 
         .spawn(move || {
             for connection in listener.incoming().flatten() {
                 let (inputs, recording) = (inputs.clone(), recording.clone());
+                let detector = detector.clone();
                 let _ = thread::Builder::new()
                     .name("control".into())
                     // An error here means that the other side has gone.
-                    .spawn(move || answer(connection, &inputs, &recording));
+                    .spawn(move || answer(connection, &inputs, &recording, &detector));
             }
         })?;
     Ok(())
@@ -83,20 +105,32 @@ fn answer(
     mut connection: UnixStream,
     inputs: &Sender<Input>,
     recording: &CurrentRecording,
+    detector: &Path,
 ) -> Result<()> {
     connection.set_write_timeout(Some(LONGEST_READER_PAUSE))?;
-    let requests = BufReader::new(connection.try_clone()?);
-    for line in requests.lines() {
-        let answered = match serde_json::from_str(&line?) {
+    let mut requests = BufReader::new(connection.try_clone()?);
+    let mut line = String::new();
+    while requests.read_line(&mut line)? > 0 {
+        let answered = match serde_json::from_str(&line) {
             Ok(Request::Microphone(switch)) => turn(switch, inputs).map(|()| Answer::Done),
             Ok(Request::Samples { from, to }) => match find_samples(from, to, recording) {
                 Ok(samples) => return send_samples(connection, from, samples),
                 Err(err) => Err(err),
             },
+            // What follows could not be told from the next request, so the connection closes.
+            Ok(Request::Recognise { samples }) if samples > LONGEST_RECORDING => {
+                let why = format!("more than {LONGEST_RECORDING} samples");
+                return write_line(&mut connection, &Answer::Error(why));
+            }
+            Ok(Request::Recognise { samples }) => {
+                let pcm = read_samples(&mut requests, samples)?;
+                recognise(&pcm, inputs, detector).map(Answer::Text)
+            }
             Err(err) => Err(err.into()),
         };
         let answered = answered.unwrap_or_else(|err| Answer::Error(format!("{err:#}")));
         write_line(&mut connection, &answered)?;
+        line.clear();
     }
     Ok(())
 }
@@ -126,6 +160,48 @@ fn send_samples(mut connection: UnixStream, from: u64, samples: Stretch) -> Resu
         connection.write_all(&bytes)?;
     }
     Ok(())
+}
+
+fn read_samples(requests: &mut impl Read, count: u64) -> Result<Vec<i16>> {
+    let mut bytes = Vec::new();
+    let read = requests.take(2 * count).read_to_end(&mut bytes)?;
+    if read as u64 != 2 * count {
+        bail!("the recording ended early");
+    }
+    let samples = bytes.as_chunks().0.iter();
+    Ok(samples.map(|bytes| i16::from_le_bytes(*bytes)).collect())
+}
+
+/// One piece after the other, so that live speech does not have to wait for all of them. A text with
+/// a gap is no text.
+fn recognise(pcm: &[i16], inputs: &Sender<Input>, detector: &Path) -> Result<String> {
+    let everything = 0..pcm.len();
+    let pieces = if pcm.len() > LONGEST_PIECE {
+        join_neighbours(find_speech(detector, pcm)?)
+    } else {
+        vec![everything]
+    };
+    let mut texts = Vec::new();
+    for piece in pieces {
+        let pcm = pcm[piece].to_vec();
+        let (answer, answered) = mpsc::channel();
+        inputs.send(Input::Recognise(Piece { pcm, answer }))?;
+        let text = answered.recv().context("the listener has stopped")??;
+        texts.extend(Some(text).filter(|text| !text.is_empty()));
+    }
+    Ok(texts.join(" "))
+}
+
+/// The more of a sentence the recogniser hears at once, the better it does.
+fn join_neighbours(stretches: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    let mut pieces: Vec<Range<usize>> = Vec::new();
+    for stretch in stretches {
+        match pieces.last_mut() {
+            Some(piece) if stretch.end - piece.start <= LONGEST_PIECE => piece.end = stretch.end,
+            _ => pieces.push(stretch),
+        }
+    }
+    pieces
 }
 
 fn write_line(connection: &mut UnixStream, answer: &Answer) -> Result<()> {

@@ -15,7 +15,7 @@ use std::{
     collections::VecDeque,
     io,
     os::fd::AsRawFd,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError},
@@ -31,7 +31,7 @@ use gruve_parakeet::Parakeet;
 use self::{
     control::Switch,
     publisher::Publisher,
-    recogniser::Speech,
+    recogniser::{Piece, Speech, Work},
     recording::Recording,
     speech_detector::{Heard, SpeechDetector},
 };
@@ -56,6 +56,7 @@ enum Input {
     Audio(Chunk),
     SourceEnded,
     Turn(Switch, Sender<Result<()>>),
+    Recognise(Piece),
 }
 
 /// The recording that is running, if the microphone is open.
@@ -88,7 +89,7 @@ struct Listener {
     postponed: VecDeque<Input>,
     signals: SignalsState,
     detector: SpeechDetector,
-    recogniser: SyncSender<Speech>,
+    recogniser: SyncSender<Work>,
     publisher: Arc<Publisher>,
     current: CurrentRecording,
     microphone: Option<OpenMicrophone>,
@@ -104,7 +105,7 @@ impl Listener {
         open_source: OpenSource,
         signals: SignalsState,
         detector: SpeechDetector,
-        recogniser: SyncSender<Speech>,
+        recogniser: SyncSender<Work>,
         publisher: Arc<Publisher>,
     ) -> Self {
         let (sender, inputs) = mpsc::channel();
@@ -167,12 +168,23 @@ impl Listener {
                     self.close_microphone()?;
                     let _ = done.send(Ok(()));
                 }
+                Some(Input::Recognise(piece)) => self.pass_on(piece)?,
                 None => {}
             }
             self.check_for_gap()?;
             self.publisher.check()?;
         }
         Ok(())
+    }
+
+    fn pass_on(&self, piece: Piece) -> Result<()> {
+        match self.recogniser.try_send(Work::Piece(piece)) {
+            Err(TrySendError::Full(Work::Piece(Piece { answer, .. }))) => {
+                let _ = answer.send(Err(anyhow!("the recogniser is too far behind")));
+                Ok(())
+            }
+            sent => sent.map_err(|_| anyhow!("the recogniser has stopped")),
+        }
     }
 
     fn next_input(&mut self) -> Option<Input> {
@@ -354,17 +366,21 @@ impl Listener {
                     from,
                     to,
                 };
+                let ended_by = self.publisher.publish(end, Some(self.started_by))?;
                 let speech = Speech {
                     seg: self.seg,
                     pcm,
-                    ended_by: self.publisher.publish(end, Some(self.started_by))?,
+                    ended_by,
                 };
-                match self.recogniser.try_send(speech) {
+                match self.recogniser.try_send(Work::Speech(speech)) {
                     Ok(()) => {}
                     // It is too far behind. Listening goes on, and the gap is told.
-                    Err(TrySendError::Full(Speech { seg, ended_by, .. })) => {
+                    Err(TrySendError::Full(_)) => {
                         let problem = Problem::Recognition;
-                        let failed = Event::TextFailed { seg, problem };
+                        let failed = Event::TextFailed {
+                            seg: self.seg,
+                            problem,
+                        };
                         self.publisher.publish(failed, Some(ended_by))?;
                     }
                     Err(TrySendError::Disconnected(_)) => bail!("the recogniser has stopped"),
@@ -418,7 +434,8 @@ pub fn run(args: LiveArgs) -> Result<()> {
     let (publisher, writing) = Publisher::start(io::stdout(), || is_gone(&io::stdout()))?;
     let signals = SignalsState::install()?;
     let muting = signals.clone();
-    let detector = SpeechDetector::load_from(&config.resolve_models_dir().join("vad"))?;
+    let detector_folder = config.resolve_models_dir().join("vad");
+    let detector = SpeechDetector::load_from(&detector_folder)?;
     let (recogniser, recognising) =
         recogniser::start(Arc::clone(&publisher), load_recogniser(&config)?)?;
     let open_source = Box::new(move |own_signals: &SignalsState| {
@@ -438,7 +455,7 @@ pub fn run(args: LiveArgs) -> Result<()> {
         publisher,
     );
 
-    let result = serve_and_listen(&mut listener, args.control.as_deref());
+    let result = serve_and_listen(&mut listener, args.control.as_deref(), detector_folder);
     // What was said last still gets its text. Parakeet must not be left loading either.
     drop(listener);
     let recognised = recognising.join();
@@ -448,12 +465,17 @@ pub fn run(args: LiveArgs) -> Result<()> {
     written
 }
 
-fn serve_and_listen(listener: &mut Listener, control: Option<&Path>) -> Result<()> {
+fn serve_and_listen(
+    listener: &mut Listener,
+    control: Option<&Path>,
+    detector_folder: PathBuf,
+) -> Result<()> {
     match control {
         Some(socket) => control::serve(
             socket,
             listener.sender.clone(),
             Arc::clone(&listener.current),
+            detector_folder,
         )?,
         None => listener.open_microphone()?,
     }

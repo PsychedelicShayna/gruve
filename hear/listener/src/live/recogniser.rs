@@ -1,9 +1,10 @@
-//! Turns finished speech into text on a thread of its own, so that listening never waits for it.
+//! Turns finished speech and recordings into text on a thread of its own, so that listening never
+//! waits for it.
 
 use std::{
     sync::{
         Arc,
-        mpsc::{self, SyncSender},
+        mpsc::{self, Sender, SyncSender},
     },
     thread::{self, JoinHandle},
 };
@@ -13,7 +14,7 @@ use gruve_events::{Event, Problem, SegId, Witness};
 
 use super::publisher::Publisher;
 
-/// Speech that waits for its turn. It can take 5 minutes to say this much, and 10 MB to keep it.
+/// How much waits for its turn. It can take 5 minutes to say this much, and 10 MB to keep it.
 const MOST_WAITING: usize = 16;
 
 pub struct Speech {
@@ -23,16 +24,35 @@ pub struct Speech {
     pub ended_by: u64,
 }
 
+/// Part of a recording that another program sent.
+pub struct Piece {
+    pub pcm: Vec<i16>,
+    pub answer: Sender<Result<String>>,
+}
+
+pub enum Work {
+    Speech(Speech),
+    Piece(Piece),
+}
+
 /// It finishes what it was given after the sender is dropped.
 pub fn start(
     publisher: Arc<Publisher>,
     mut recognise: impl FnMut(&[i16]) -> Result<String> + Send + 'static,
-) -> Result<(SyncSender<Speech>, JoinHandle<()>)> {
-    let (sender, speech) = mpsc::sync_channel::<Speech>(MOST_WAITING);
+) -> Result<(SyncSender<Work>, JoinHandle<()>)> {
+    let (sender, waiting) = mpsc::sync_channel::<Work>(MOST_WAITING);
     let thread = thread::Builder::new()
         .name("recognise-speech".into())
         .spawn(move || {
-            for Speech { seg, pcm, ended_by } in speech {
+            for work in waiting {
+                let Speech { seg, pcm, ended_by } = match work {
+                    Work::Speech(speech) => speech,
+                    Work::Piece(Piece { pcm, answer }) => {
+                        // Whoever asked may be gone.
+                        let _ = answer.send(recognise(&pcm));
+                        continue;
+                    }
+                };
                 let event = match recognise(&pcm) {
                     Ok(text) => Event::TextSegment {
                         seg,
