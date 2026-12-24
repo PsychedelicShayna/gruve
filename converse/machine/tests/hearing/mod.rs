@@ -228,6 +228,32 @@ fn count_first_words(words: &[String], command: Command) -> usize {
     words.iter().filter(is_first).count()
 }
 
+/// Where this command begins and is said to its end.
+fn find_whole_commands(words: &[String], command: Command) -> Vec<usize> {
+    let first_words = list_first_words(command);
+    let is_whole = |at: &usize| {
+        let rest = &words[*at..];
+        let mut lengths = 1..=rest.len().min(2);
+        first_words.contains(&rest[0].as_str())
+            && lengths.any(|it| read_command(&rest[..it]) == Some(command))
+    };
+    (0..words.len()).filter(is_whole).collect()
+}
+
+/// Whether any word can be no part of this command and nothing around it.
+fn has_order_words(words: &[String], command: Command) -> bool {
+    let around = ["computer", "thank", "you", "yes", "no"];
+    let parts = match command {
+        Command::Stop => ["stop", "cancel", "that"].as_slice(),
+        Command::NeverMind => &["never", "mind"],
+        Command::TryAgain => &["try", "again"],
+        Command::Fresh => &["fresh", "conversation"],
+        _ => &[],
+    };
+    let mut words = words.iter().map(String::as_str);
+    words.any(|word| !around.contains(&word) && !parts.contains(&word))
+}
+
 /// The first order of a fresh conversation, if the words ask for one.
 pub fn find_first_order(words: &[String]) -> Option<&[String]> {
     let mut begin = 0;
@@ -443,6 +469,12 @@ impl Hearing<'_> {
         let passes = self.passes.iter();
         let mut wholes = passes.filter(|it| it.pieces == self.pieces.len());
         let is_made_up = wholes.any(|it| it.is_made_up && it.heard.as_deref() == Some(text));
+        let is_missing = !list_missing(&self.list_known_words(), text).is_empty();
+        !is_made_up && self.has_fewer_words(text) && is_missing
+    }
+
+    /// Whether any answer, together with the pieces behind it, had more words than this text.
+    fn has_fewer_words(&self, text: &[String]) -> bool {
         let count = |pieces: &[&Piece]| {
             let heard = pieces.iter().filter_map(|it| it.heard.as_ref());
             heard.flatten().count()
@@ -457,9 +489,7 @@ impl Hearing<'_> {
             .filter_map(|it| Some(it.heard.as_ref()?.len() + count(&self.pieces[it.pieces..])))
             .chain([count(&self.pieces)])
             .max();
-        let is_shorter = longest.is_some_and(|it| text.len() + count(&echoed) < it);
-        let is_missing = !list_missing(&self.list_known_words(), text).is_empty();
-        !is_made_up && is_shorter && is_missing
+        longest.is_some_and(|it| text.len() + count(&echoed) < it)
     }
 
     /// Whether nobody has heard a word, and nobody still listens to the recording.
@@ -482,11 +512,12 @@ impl Hearing<'_> {
     pub fn is_stop_known(&self) -> bool {
         let is_any_made_up = self.passes.iter().any(|it| it.is_made_up);
         let count = self.join_pieces().map_or(0, |it| it.len());
-        let whole = self.find_usable_whole();
-        // With fewer words than the pieces it proves nothing.
-        let whole = whole.filter(|it| !is_any_made_up && it.len() >= count);
-        let stops = self.list_stops().into_iter();
-        let stops = stops.filter(|it| !is_any_made_up && it.len() >= count);
+        // With fewer words than the pieces, or than an earlier answer and the pieces behind it, it
+        // proves nothing.
+        let proves_it =
+            |it: &Vec<String>| !is_any_made_up && it.len() >= count && !self.has_fewer_words(it);
+        let whole = self.find_usable_whole().filter(proves_it);
+        let stops = self.list_stops().into_iter().filter(proves_it);
         let mut texts = self.join_pieces().into_iter().chain(whole).chain(stops);
         !self.is_going_on()
             && !self.has_words_of_a_silent_echo()
@@ -536,27 +567,31 @@ impl Hearing<'_> {
 
     /// The first and the last place where the command can have begun, as far as the texts of the
     /// pieces tell. If none of them has it, an answer about several tells until when.
-    fn find_beginnings_of(&self, command: Command) -> Option<(&Piece, &Piece)> {
+    fn find_beginnings_of(&self, command: Command, text: &[String]) -> Option<(&Piece, &Piece)> {
         let theirs = self.pieces.iter().copied();
         let theirs: Vec<_> = theirs.filter(|it| !it.is_known_echo()).collect();
         let has_it = |piece: &&&Piece| {
             let heard = piece.heard.as_deref().unwrap_or_default();
             count_first_words(heard, command) > 0
         };
-        // Where the last whole command begins. What nobody recognised can be any word.
-        let mut said: Vec<(String, &Piece)> = Vec::new();
-        for piece in &theirs {
-            let unknown = vec!["?".to_owned()];
-            let words = piece.heard.clone().unwrap_or(unknown);
-            said.extend(words.into_iter().map(|word| (word, *piece)));
-        }
-        let begins_it = |at: &usize| {
-            let words: Vec<_> = said[*at..].iter().map(|(word, _)| word.clone()).collect();
-            let is_whole = |end: usize| read_command(&words[..end]) == Some(command);
-            list_first_words(command).contains(&words[0].as_str())
-                && (1..=words.len().min(2)).any(is_whole)
+        // Where the last whole command begins. What nobody recognised can be any word. If the text has
+        // fewer of them, one can be a part of an order, so only pieces that say nothing else count.
+        let find_last = |counts: &dyn Fn(&[String]) -> bool| {
+            let mut said: Vec<(String, &Piece)> = Vec::new();
+            for piece in &theirs {
+                let words = piece.heard.clone().filter(|it| counts(it));
+                let words = words.unwrap_or(vec!["?".to_owned()]);
+                said.extend(words.into_iter().map(|word| (word, *piece)));
+            }
+            let words: Vec<_> = said.iter().map(|(word, _)| word.clone()).collect();
+            let places = find_whole_commands(&words, command);
+            (places.len(), places.last().map(|at| said[*at].1))
         };
-        let certain = (0..said.len()).rfind(begins_it).map(|at| said[at].1);
+        let (count, last_of_all) = find_last(&|_| true);
+        let certain = match count > find_whole_commands(text, command).len() {
+            true => find_last(&|words| !has_order_words(words, command)).1,
+            false => last_of_all,
+        };
         let last = theirs.iter().rfind(has_it).copied();
         if let (Some(certain), Some(last)) = (certain, last) {
             return Some((certain, last));
@@ -611,9 +646,11 @@ impl Hearing<'_> {
     pub fn list_commands(&self) -> Vec<Said> {
         let mut texts = self.list_texts();
         texts.extend(self.list_stops());
-        let commands = texts.iter().filter_map(|text| read_command(text));
-        let said = commands.filter_map(|command| {
-            let (first, last) = self.find_beginnings_of(command)?;
+        let commands = texts
+            .iter()
+            .filter_map(|text| Some((read_command(text)?, text)));
+        let said = commands.filter_map(|(command, text)| {
+            let (first, last) = self.find_beginnings_of(command, text)?;
             let mut others = texts.iter().map(|text| read_command(text));
             Some(Said {
                 command,

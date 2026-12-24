@@ -334,13 +334,14 @@ pub(crate) fn count_beginnings(text: &str, wanted: Command) -> usize {
     places.filter(|at| is_begun(&words[*at..])).count()
 }
 
-/// Where this command begins that is said last from its first word to its last.
-pub(crate) fn find_last_saying(words: &[String], wanted: Command) -> Option<usize> {
-    let is_said = |rest: &[String]| {
+/// Every place where this command begins and is said to its end.
+pub(crate) fn find_sayings(words: &[String], wanted: Command) -> Vec<usize> {
+    let is_said = |at: &usize| {
         let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
+        let rest = &words[*at..];
         commands.any(|(phrase, _)| rest.iter().take(phrase.len()).eq(phrase.iter()))
     };
-    (0..words.len()).rfind(|at| is_said(&words[*at..]))
+    (0..words.len()).filter(is_said).collect()
 }
 
 /// Whether this only leads in to something, as in "Yes. Computer," or in silence.

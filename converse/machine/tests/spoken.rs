@@ -201,6 +201,7 @@ impl Conversation {
             "cancel that",
             "never mind",
             "try again",
+            "don't try again",
             "yes",
             "yes",
             "no",

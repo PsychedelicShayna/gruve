@@ -17,9 +17,9 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, find_last_saying,
-    fits_into, has_content, has_other_number, has_word_of, is_command, is_lead_in, is_unnamed,
-    list_words, understand,
+    Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, find_sayings, fits_into,
+    has_content, has_other_number, has_word_of, is_command, is_lead_in, is_unnamed, list_words,
+    understand,
 };
 use crate::utterance::Utterance;
 
@@ -584,21 +584,36 @@ impl Spoken {
         best.map(|(_, it)| it)
     }
 
-    /// The piece in which somebody last began to say the whole command. It can go on in the next one.
-    /// That is certain, whatever else is misheard. Half a command could be something else.
-    fn find_certain_beginning_of(&self, command: Command) -> Option<&Segment> {
+    /// The pieces in which somebody began to say the whole command, once for every time. It can go on
+    /// in the next one. Only the words of these pieces count.
+    fn list_sayings(&self, command: Command, counts: impl Fn(&Segment) -> bool) -> Vec<&Segment> {
         let mut words = Vec::new();
         let mut places = Vec::new();
         for piece in self.list_theirs() {
-            let said = match piece.has_final_text() {
+            let said = match piece.has_final_text() && counts(piece) {
                 true => list_words(&piece.text),
-                // Nobody knows what stands here.
+                // Another word stands here, or nobody knows which.
                 false => vec![String::new()],
             };
             places.extend(said.iter().map(|_| piece));
             words.extend(said);
         }
-        find_last_saying(&words, command).map(|at| places[at])
+        let sayings = find_sayings(&words, command).into_iter();
+        sayings.map(|at| places[at]).collect()
+    }
+
+    /// The piece in which somebody last began to say the whole command. Half a command is not certain,
+    /// because it could be something else.
+    fn find_certain_beginning_of(&self, command: Command) -> Option<&Segment> {
+        let text = self.choose_text();
+        let in_text = find_sayings(&list_words(&text.unwrap_or_default()), command).len();
+        let mut sayings = self.list_sayings(command, |_| true);
+        if sayings.len() > in_text {
+            // The final text does not have all of them. One can be a part of something else, as in
+            // "don't send it".
+            sayings = self.list_sayings(command, |it| fits_into(&it.text, command));
+        }
+        sayings.pop()
     }
 
     /// The events with which the command can have begun, the first and the last possible one.
