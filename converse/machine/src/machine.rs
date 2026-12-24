@@ -255,7 +255,10 @@ impl Machine {
             Event::AgentUp => self.agent_is_up(),
             Event::AgentDown { problem } => self.agent_is_down(*problem),
             Event::PromptAccepted { prompt } => self.prompt_accepted(*prompt),
-            Event::PromptRefused { prompt, problem } => self.prompt_refused(*prompt, *problem),
+            Event::PromptRefused { prompt, problem } => {
+                self.prompt_refused(*prompt, *problem);
+                self.begin_nothing_with(*prompt);
+            }
             Event::PromptDone {
                 prompt,
                 error,

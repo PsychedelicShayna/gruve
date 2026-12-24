@@ -3,6 +3,8 @@
 //! A turn is only over for GRUVE when the person learned where things stand. If the assistant
 //! forgets that, it is reminded once.
 
+use std::collections::BTreeSet;
+
 use gruve_events::{
     CallId, Cue, Effect, Event, KeptWhy, News, Problem, PromptId, Report, Rest, State, Timer, UttId,
 };
@@ -88,8 +90,13 @@ pub(crate) struct Turn {
     /// left to say. The assistant may still have them.
     pub(crate) unawaited: Vec<Prompted>,
 
+    /// Nobody had confirmed anything when the running turn began, so it can be that of any of
+    /// these.
+    may_have_begun: BTreeSet<PromptId>,
     /// Calls of this turn that have been handled.
     calls: Vec<CallId>,
+    /// They still count in the next turn, because that can be the one they came from.
+    keeps_calls: bool,
     /// The `report` call whose receipt was played before the call itself arrived.
     pub(crate) receipt_call: Option<CallId>,
     /// The soft sound for a waiting provider was played in this turn.
@@ -399,6 +406,10 @@ impl Machine {
             prompted.may_be_over |= !is_begun && !prompted.accepted;
         }
 
+        let sent = self.turn.prompts.iter().filter(|it| !it.is_done);
+        let sent = sent.chain(&self.turn.unawaited).filter(|_| !is_begun);
+        self.turn.may_have_begun = sent.map(|prompted| prompted.prompt).collect();
+
         // A report about the order before may have closed the run in the meantime.
         let Some(first) = self.turn.prompts.iter().find(|it| it.is_taken_in) else {
             return;
@@ -415,7 +426,9 @@ impl Machine {
     fn begin_turn(&mut self, is_announced: bool) {
         self.row("T5");
         self.turn.agent = AgentState::Running;
-        self.turn.calls.clear();
+        if !std::mem::take(&mut self.turn.keeps_calls) {
+            self.turn.calls.clear();
+        }
         self.turn.receipt_call = None;
         self.turn.is_retry_heard = false;
         self.turn.silence = Silence::NotNoticed;
@@ -451,6 +464,10 @@ impl Machine {
 
     /// Each call is handled once.
     pub(crate) fn admit_call(&mut self, call: &CallId) -> bool {
+        if self.turn.keeps_calls && self.turn.calls.contains(call) {
+            // It comes twice, so it says nothing about a new turn.
+            return false;
+        }
         if !self.is_in_turn() {
             self.answer(call, "This turn was stopped. End your turn.", true);
             return false;
@@ -822,6 +839,25 @@ impl Machine {
 
         self.clear_timer(Timer::First(prompt));
         if self.turn.agent == AgentState::Asked {
+            self.look_for_another_turn();
+        }
+    }
+
+    /// The prompt never arrived. If the running turn can only have been its own, there is no such
+    /// turn, and the next sign of the assistant is about something else.
+    pub(crate) fn begin_nothing_with(&mut self, refused: PromptId) {
+        let mut sent = self.turn.prompts.iter().chain(&self.turn.unawaited);
+        if sent.any(|it| it.prompt == refused) {
+            // It did arrive, whatever is said about it now.
+            return;
+        }
+        let was_possible = self.turn.may_have_begun.remove(&refused);
+        let is_nobodys = was_possible && self.turn.may_have_begun.is_empty();
+        if is_nobodys && self.turn.agent == AgentState::Running {
+            self.clear_timer(Timer::Silent);
+            self.turn.keeps_calls = true;
+            self.turn.forget_what_was_read();
+            self.forget_asks_of_assistant();
             self.look_for_another_turn();
         }
     }
