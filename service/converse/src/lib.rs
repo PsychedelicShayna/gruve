@@ -14,6 +14,8 @@ mod folders;
 mod handle;
 #[allow(dead_code, reason = "joined to the conversation in a later commit")]
 mod own_sounds;
+#[allow(dead_code, reason = "joined to the conversation in a later commit")]
+mod recordings;
 mod service;
 mod settings;
 mod socket;
