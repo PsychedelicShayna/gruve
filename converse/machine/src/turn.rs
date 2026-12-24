@@ -370,16 +370,20 @@ impl Machine {
             prompted.has_worked_early |= may_be_theirs || !prompted.accepted;
         }
 
+        // What failed in this turn, and what the news of the turn is about.
+        let mut earlier = self.turn.failed.clone();
+        for prompted in &self.turn.prompts {
+            earlier.join(&prompted.news_origin);
+        }
         let attempts = &self.attempts;
-        let failed = &self.turn.failed;
         for open in &mut self.utterances.open {
-            open.resend |= attempts.may_be_for(failed, open.utt);
+            open.resend |= attempts.may_be_for(&earlier, open.utt);
         }
         let mut changed = Vec::new();
         for kept in &mut self.utterances.kept {
             let utt = kept.utterance.utt;
             if let KeptWhy::NotSent(problem) = kept.why
-                && attempts.may_be_for(failed, utt)
+                && attempts.may_be_for(&earlier, utt)
             {
                 kept.why = KeptWhy::MayHaveRun(problem);
                 changed.push((utt, Rest::Kept(kept.why)));
