@@ -104,9 +104,9 @@ async fn find_own(address: IpAddr) -> io::Result<IpAddr> {
     Ok(socket.local_addr()?.ip())
 }
 
-async fn is_outside(address: IpAddr) -> bool {
-    let own = find_own(address).await;
-    is_public(address) && own.is_ok_and(|own| !is_at_home(own, address))
+/// Whether the address is on the public Internet. If this PC has no way there at all, nobody can tell.
+async fn is_outside(address: IpAddr) -> io::Result<bool> {
+    Ok(is_public(address) && !is_at_home(find_own(address).await?, address))
 }
 
 /// Otherwise returns the status and the reason for the program.
@@ -117,8 +117,15 @@ async fn connect(target: &Target, is_admitted: bool) -> Result<TcpStream, (&'sta
 
     let mut why = (CLOSED, format!("{host} is not on the public Internet"));
     for address in found {
-        if !is_admitted && !is_outside(address.ip()).await {
-            continue;
+        if !is_admitted {
+            match is_outside(address.ip()).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    why = (UNREACHABLE, format!("There is no way to {host}: {error}"));
+                    continue;
+                }
+            }
         }
         match timeout(TO_CONNECT, TcpStream::connect(address)).await {
             Ok(Ok(server)) => return Ok(server),
