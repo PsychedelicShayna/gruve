@@ -13,6 +13,9 @@ mod earlier;
 mod folders;
 mod handle;
 #[allow(dead_code, reason = "joined to the conversation in a later commit")]
+mod listener;
+mod listener_program;
+#[allow(dead_code, reason = "joined to the conversation in a later commit")]
 mod own_sounds;
 #[allow(dead_code, reason = "joined to the conversation in a later commit")]
 mod recordings;
@@ -31,6 +34,8 @@ pub use conversation::Conversation;
 pub use earlier::{EarlierOrder, read_earlier_orders};
 pub use folders::Folders;
 pub use handle::{Handle, NotKept, Subscription};
+pub use listener::{Connector, ListenerLauncher, Program, Running, Stream};
+pub use listener_program::launch_listener;
 pub use service::{launch_neopi, run};
 pub use socket::serve;
 pub use speaker::Speaker;

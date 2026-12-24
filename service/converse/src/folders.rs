@@ -68,6 +68,11 @@ impl Folders {
         self.runtime.join("converse.sock")
     }
 
+    /// Where the listener's program answers.
+    pub fn listener(&self) -> PathBuf {
+        self.runtime.join("converse-listener.sock")
+    }
+
     /// Whoever holds the lock on this file is the only service.
     pub fn lock(&self) -> PathBuf {
         self.runtime.join("converse.lock")

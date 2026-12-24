@@ -353,6 +353,8 @@ impl Conversation {
                     live: self.stream.follow(),
                 });
             }
+            // Nobody starts it yet.
+            Input::Listener(_) => {}
             Input::Status { status } => {
                 let _ = status.send(Status {
                     snapshot: self.snapshot(),
