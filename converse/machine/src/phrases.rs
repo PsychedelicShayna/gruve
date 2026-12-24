@@ -97,11 +97,10 @@ fn split_into_words(text: &str) -> Vec<Word> {
     for (place, character) in text.char_indices() {
         let is_apostrophe = APOSTROPHES.contains(&character);
         if is_apostrophe && is_inside {
-            words
-                .iter_mut()
-                .last()
-                .into_iter()
-                .for_each(|word| word.plain.push('\''));
+            // Two in a row are one that was written twice.
+            if let Some(word) = words.last_mut().filter(|it| !it.plain.ends_with('\'')) {
+                word.plain.push('\'');
+            }
             continue;
         }
         if is_apostrophe || !character.is_alphanumeric() {
@@ -131,8 +130,11 @@ fn split_into_words(text: &str) -> Vec<Word> {
     let ends = begins.into_iter().chain([text.len()]);
     let mut before = 0;
     for (word, next) in words.iter_mut().zip(ends) {
+        let after = &text[word.end..next];
+        // In 1' and 1'' the sign says what is counted.
+        let is_measure = word.plain.ends_with(char::is_numeric) && after.starts_with(APOSTROPHES);
         word.stands_alone =
-            is_plain_gap(&text[before..word.begin]) && ends_plainly(&text[word.end..next]);
+            is_plain_gap(&text[before..word.begin]) && ends_plainly(after) && !is_measure;
         before = word.end;
     }
     words
@@ -147,8 +149,8 @@ fn is_plain_gap(gap: &str) -> bool {
 /// Whether a number is over before this, as "1." is, but not "1%" or "1/2". In "1.5" the "5" is a
 /// word of its own, and no command has it.
 fn ends_plainly(gap: &str) -> bool {
-    let is_plain =
-        |it: char| it.is_whitespace() || SEPARATORS.contains(&it) || matches!(it, '-' | '\'' | '(');
+    let is_sign = |it: char| APOSTROPHES.contains(&it) || matches!(it, '-' | '(');
+    let is_plain = |it: char| it.is_whitespace() || SEPARATORS.contains(&it) || is_sign(it);
     gap.chars().all(is_plain)
 }
 
@@ -491,6 +493,7 @@ mod tests {
             "'Don’t'",
             "“‘Donʼt’”",
             "didn`t",
+            "Don''t",
             "Do not",
             "cannot",
         ];
@@ -529,6 +532,10 @@ mod tests {
             "Number 1.– €, do it.",
             "Number 1 (%), do it.",
             "Number, one. Do it.",
+            "No. 1', do it.",
+            "No. 1'', do it.",
+            "No. 1′, do it.",
+            "Number 1’, do it.",
         ];
         for text in texts {
             let is_named = matches!(understand(text), Meaning::Command { by_name: true, .. });
@@ -540,6 +547,8 @@ mod tests {
             "Number 1. Do it.",
             "Number one: do it.",
             "Number one - do it.",
+            "'Number one', do it.",
+            "‘Number one’, do it.",
         ] {
             let by_name = Meaning::Command {
                 command: Command::Approve,

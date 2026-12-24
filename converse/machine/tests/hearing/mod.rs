@@ -151,7 +151,8 @@ pub struct Hearing<'a> {
 
 /// The words alone, as somebody would compare two texts by ear.
 pub fn list_words(text: &str) -> Vec<String> {
-    let text = text.replace(['’', '‘', 'ʼ'], "'");
+    let text = text.replace(['’', '‘', 'ʼ', 'ʻ', '′', '´', '`', '＇'], "'");
+    let text = text.replace("''", "'");
     let words = text.split(|it: char| !it.is_alphanumeric() && it != '\'');
     let words = words.map(|word| word.trim_matches('\''));
     let words = words.filter(|word| !word.is_empty());
@@ -298,7 +299,7 @@ fn is_part(word: &str, command: Command) -> bool {
 }
 
 fn is_denial(word: &str) -> bool {
-    word.ends_with("n't") || ["not", "never"].contains(&word)
+    word.ends_with("n't") || ["dont", "not", "never", "cannot", "without"].contains(&word)
 }
 
 /// The first order of a fresh conversation, if the words ask for one.
