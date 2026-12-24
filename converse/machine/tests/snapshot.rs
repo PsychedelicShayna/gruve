@@ -56,3 +56,37 @@ fn a_snapshot_shows_everything_that_is_open() {
         })
     );
 }
+
+#[test]
+fn a_snapshot_shows_who_is_working_and_what_is_asked() {
+    let mut machine = Machine::new(Limits::default());
+    feed(
+        &mut machine,
+        &[
+            json!({"type": "typed", "text": "Fill in the form."}),
+            json!({"type": "judge.failed", "ask": 1, "problem": "timeout"}),
+            json!({"type": "agent.up"}),
+            json!({"type": "prompt.accepted", "prompt": 1}),
+            json!({"type": "turn.started"}),
+            json!({"type": "tool.call", "call": "a",
+                "tool": {"report": {"state": "received", "note": "On it."}}}),
+            json!({"type": "tool.call", "call": "b",
+                "tool": {"delegate": {"task": "Fill it in.", "kind": "hands", "steps": [],
+                    "worker": null, "folder": null, "stop": false}}}),
+            json!({"type": "worker.progress", "worker": 1, "line": "page 2"}),
+            json!({"type": "desk.ask", "ask": 1, "worker": 1, "what": "click \"Send\"",
+                "serious": true}),
+        ],
+    );
+
+    let snapshot = serde_json::to_value(machine.snapshot()).unwrap();
+    assert_eq!(
+        snapshot["workers"],
+        json!([{"worker": 1, "kind": "hands", "line": "page 2"}])
+    );
+    assert_eq!(
+        snapshot["asks"],
+        json!([{"ask": 1, "what": "click \"Send\"", "serious": true}])
+    );
+    assert_eq!(snapshot["run_open"], true);
+}
