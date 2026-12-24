@@ -10,8 +10,8 @@ use image::codecs::png::PngEncoder;
 use image::imageops::{self, FilterType};
 use image::{ImageError, RgbImage};
 
-use crate::Picture;
 use crate::capture::Shot;
+use crate::{DeskStop, Picture};
 
 /// A message to the assistant's process has to stay under 1 MiB, and base64 adds a third.
 const LARGEST_JPEG: usize = 700_000;
@@ -59,13 +59,19 @@ fn make_small_jpeg(pixels: &RgbImage) -> Result<(Vec<u8>, u32), ImageError> {
     }
 }
 
-pub(crate) fn save(shot: &Shot, folder: &Path) -> Result<Picture, ImageError> {
+fn write_png(pixels: &RgbImage, file: File) -> Result<(), ImageError> {
+    let mut writer = BufWriter::new(file);
+    pixels.write_with_encoder(PngEncoder::new(&mut writer))?;
+    Ok(writer.flush()?)
+}
+
+/// `files` gets the file as soon as it exists.
+fn save(shot: &Shot, folder: &Path, files: &mut Vec<PathBuf>) -> Result<Picture, ImageError> {
     let pixels = shot.develop();
     let (jpeg, jpeg_shrunk) = make_small_jpeg(&pixels)?;
     let (png, file) = create_next_file(folder)?;
-    let mut writer = BufWriter::new(file);
-    pixels.write_with_encoder(PngEncoder::new(&mut writer))?;
-    writer.flush()?;
+    files.push(png.clone());
+    write_png(&pixels, file)?;
 
     let (width, height) = pixels.dimensions();
     Ok(Picture {
@@ -78,9 +84,98 @@ pub(crate) fn save(shot: &Shot, folder: &Path) -> Result<Picture, ImageError> {
     })
 }
 
+/// Deletes the files, because nobody else learns of them, and they can show anything that was on
+/// the screen. The error names those that cannot be deleted.
+fn roll_back(files: &[PathBuf], why: &ImageError) -> DeskStop {
+    let is_still_there = |file: &&PathBuf| {
+        let deleted = std::fs::remove_file(file);
+        deleted.is_err_and(|it| it.kind() != ErrorKind::NotFound)
+    };
+    let left = files.iter().filter(is_still_there);
+    let left: Vec<_> = left.map(|it| it.display().to_string()).collect();
+    DeskStop::Failed(match left.is_empty() {
+        true => why.to_string(),
+        false => format!(
+            "{why}. These pictures of the screen could not be deleted: {}",
+            left.join(", ")
+        ),
+    })
+}
+
+/// Saves all of them or none.
+pub(crate) fn save_all(shots: &[Shot], folder: &Path) -> Result<Vec<Picture>, DeskStop> {
+    let mut files = Vec::new();
+    let pictures = shots.iter().map(|shot| save(shot, folder, &mut files));
+    let pictures: Result<Vec<_>, _> = pictures.collect();
+    pictures.map_err(|why| roll_back(&files, &why))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
+
+    /// A new empty folder that is gone at the end.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn create(name: &str) -> Folder {
+            let name = format!("gruve-desk-{name}-{}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::create_dir(&path).unwrap();
+            Folder(path)
+        }
+
+        fn count(&self) -> usize {
+            std::fs::read_dir(&self.0).unwrap().count()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn no_file_stays_if_a_later_picture_cannot_be_saved() {
+        let folder = Folder::create("later");
+        let good = || Shot::blank(4, 3);
+
+        let pictures = save_all(&[good(), good()], &folder.0).unwrap();
+        assert_eq!((pictures.len(), folder.count()), (2, 2));
+
+        // No format can hold a picture without pixels.
+        assert!(save_all(&[good(), good(), Shot::blank(0, 0)], &folder.0).is_err());
+        assert_eq!(folder.count(), 2);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_deleted_is_named() {
+        let folder = Folder::create("locked");
+        let allow = |mode| {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&folder.0, permissions).unwrap();
+        };
+        let (kept, gone) = (folder.0.join("picture-1.png"), folder.0.join("gone.png"));
+        std::fs::write(&kept, "half a pic").unwrap();
+        let why = ImageError::IoError(ErrorKind::StorageFull.into());
+        let files = [kept.clone(), gone];
+
+        allow(0o500);
+        let locked = roll_back(&files, &why).to_string();
+        allow(0o700);
+        let open = roll_back(&files, &why).to_string();
+
+        let name = kept.display().to_string();
+        assert!(
+            locked.ends_with(&format!("could not be deleted: {name}")),
+            "{locked}"
+        );
+        assert_eq!(open, why.to_string());
+        assert_eq!(folder.count(), 0);
+    }
 
     /// Noise is the worst case: it compresses worse than anything on a real screen.
     #[test]

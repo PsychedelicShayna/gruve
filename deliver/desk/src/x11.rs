@@ -122,10 +122,7 @@ impl Desk for X11Desk {
         let shots = series.perform_all(&plan)?;
 
         // Encoding takes long, so it waits until the last key is pressed.
-        shots
-            .iter()
-            .map(|shot| Ok(encode::save(shot, &self.pictures)?))
-            .collect()
+        encode::save_all(&shots, &self.pictures)
     }
 }
 
