@@ -39,10 +39,19 @@ pub(crate) struct NewSpeech {
     pub(crate) seq: u64,
     /// Its first sample.
     pub(crate) from: u64,
-    /// The question that was open when it began.
+    /// The question that was the open one since it began.
     pub(crate) asked: Option<AskId>,
     /// This PC made sound meanwhile.
     pub(crate) is_over_sound: bool,
+}
+
+impl Ear {
+    /// Another question is the newest one now.
+    pub(crate) fn follow_question(&mut self, newest: Option<AskId>) {
+        if let Some(speech) = &mut self.overheard {
+            speech.asked = speech.asked.filter(|it| Some(*it) == newest);
+        }
+    }
 }
 
 impl Machine {

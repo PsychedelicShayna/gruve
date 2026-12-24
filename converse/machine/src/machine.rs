@@ -358,6 +358,7 @@ impl Machine {
         self.rows.clear();
 
         self.take(&envelope.event);
+        self.follow_newest_question();
         self.send_what_is_ready();
         self.fall_asleep_when_done();
         self.resume_media_when_done();

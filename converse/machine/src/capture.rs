@@ -58,7 +58,7 @@ struct Segment {
     witness: Option<Witness>,
     /// This PC made sound meanwhile.
     is_over_sound: bool,
-    /// The question that was open when it began.
+    /// The question that was the open one all the while.
     question: Option<AskId>,
     /// The event with which it began.
     began_seq: u64,
@@ -236,6 +236,13 @@ impl Spoken {
         place.map(|it| it.began_seq)
     }
 
+    /// Another question is the newest one now. Whoever is speaking may mean either.
+    fn follow_question(&mut self, newest: Option<AskId>) {
+        for segment in self.segments.iter_mut().filter(|it| it.to.is_none()) {
+            segment.question = segment.question.filter(|it| Some(*it) == newest);
+        }
+    }
+
     pub(crate) fn is_text_awaited(&self) -> bool {
         self.any(Heard::Awaited)
     }
@@ -382,6 +389,16 @@ impl Machine {
         let spoken = spoken.filter_map(|open| open.spoken.as_mut());
         for segment in spoken.flat_map(|it| &mut it.segments) {
             segment.is_over_sound |= segment.to.is_none();
+        }
+    }
+
+    /// Notices when another question becomes the newest one while somebody speaks.
+    pub(crate) fn follow_newest_question(&mut self) {
+        let newest = self.find_newest_ask();
+        self.ear.follow_question(newest);
+        let spoken = self.utterances.open.iter_mut();
+        for spoken in spoken.filter_map(|open| open.spoken.as_mut()) {
+            spoken.follow_question(newest);
         }
     }
 
