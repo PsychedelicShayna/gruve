@@ -132,7 +132,6 @@ fn is_nothing(words: &[String]) -> bool {
 pub fn read_command(words: &[String]) -> Option<Command> {
     let said: Vec<_> = words.iter().map(String::as_str).collect();
     let mut begin = 0;
-    let mut is_called = false;
     loop {
         let mut end = said.len();
         loop {
@@ -149,11 +148,7 @@ pub fn read_command(words: &[String]) -> Option<Command> {
             }
         }
         match *said.get(begin)? {
-            "yes" => begin += 1,
-            "computer" if !is_called => {
-                is_called = true;
-                begin += 1;
-            }
+            "yes" | "computer" => begin += 1,
             _ => return None,
         }
     }
@@ -162,14 +157,9 @@ pub fn read_command(words: &[String]) -> Option<Command> {
 /// The first order of a fresh conversation, if the words ask for one.
 pub fn find_first_order(words: &[String]) -> Option<&[String]> {
     let mut begin = 0;
-    let mut is_called = false;
     loop {
         match words.get(begin)?.as_str() {
-            "yes" => begin += 1,
-            "computer" if !is_called => {
-                is_called = true;
-                begin += 1;
-            }
+            "yes" | "computer" => begin += 1,
             "fresh" if words.get(begin + 1)? == "conversation" => {
                 return Some(&words[begin + 2..]);
             }

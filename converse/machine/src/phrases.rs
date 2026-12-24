@@ -124,21 +124,17 @@ fn ends_with(words: &[Word], phrase: &[&str]) -> bool {
     words.len() >= phrase.len() && starts_with(&words[words.len() - phrase.len()..], phrase)
 }
 
-/// The places where the content may begin: after no, some or all lead-in words and one wake
-/// phrase. All of them are tried, because "yes" is a lead-in word and also a command.
+/// The places where the content may begin: after no, some or all lead-in words and wake phrases.
+/// Whoever gets no answer calls again. All places are tried, because "yes" is a lead-in word and
+/// also a command.
 fn find_beginnings(words: &[Word]) -> Vec<usize> {
     let mut beginnings = vec![0];
     let mut at = 0;
-    let mut woken = false;
 
     loop {
         let rest = &words[at..];
-        let wake_phrase = WAKE_PHRASES
-            .iter()
-            .find(|phrase| !woken && starts_with(rest, phrase));
-
-        if let Some(phrase) = wake_phrase {
-            woken = true;
+        let mut wake_phrases = WAKE_PHRASES.iter();
+        if let Some(phrase) = wake_phrases.find(|phrase| starts_with(rest, phrase)) {
             at += phrase.len();
         } else if LEAD_IN_WORDS.iter().any(|word| starts_with(rest, &[word])) {
             at += 1;
@@ -251,6 +247,7 @@ mod tests {
         let commands = [
             ("Stop.", Command::Stop, false),
             ("Computer, stop!", Command::Stop, true),
+            ("Computer. Computer, stop!", Command::Stop, true),
             ("stop, number one", Command::Stop, true),
             (
                 "Okay, Number One. Cancel that. Thank you.",
