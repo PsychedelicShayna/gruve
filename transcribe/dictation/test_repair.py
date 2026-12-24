@@ -155,6 +155,9 @@ class SpokenCorrections(unittest.TestCase):
             ["No Monday,", "no Tuesday,", "no Wednesday."],
             ["We have shifts Tuesday,", "no Wednesday, and two on Friday."],
             ["No Monday, no Tuesday."],
+            ["There's no", "class on Tuesday. No, Wednesday."],
+            ["Let's do Tuesday, no, Wednesday at three won’t work."],
+            ["We work Tuesday.", "No, Wednesday and Thursday work better."],
             ["We work Tuesday, no, Wednesday", "the office is closed."],
             ["Let's do Tuesday, no, Wednesday at three", "works better."],
             ["We work Tuesday.", "No, Wednesday and Thursday are off."],
@@ -180,6 +183,11 @@ class SpokenCorrections(unittest.TestCase):
 
     def test_both_cues_see_late_context_at_the_window_edge(self):
         pieces = ["Meet Tuesday,", "no,", "I", "mean", "Wednesday", "no,", "make",
-                  "that", "Thursday", "at", "three", "works", "better."]
+                  "that", "Thursday", "at", "three", "still", "works better."]
         for order in [range(len(pieces)), reversed(range(len(pieces)))]:
+            self.assertEqual(record(pieces, order, enabled=True)[0], " ".join(pieces))
+
+    def test_automatic_period_after_no(self):
+        pieces = ["There's no.", "class on Tuesday. No, Wednesday."]
+        for order in permutations(range(2)):
             self.assertEqual(record(pieces, order, enabled=True)[0], " ".join(pieces))

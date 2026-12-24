@@ -111,3 +111,6 @@ The rule relies on English wording, capitalization and punctuation. It
 skips likely negations and new clauses, which can also leave a real
 correction unresolved. Ambiguous speech can still be misread. Names,
 quantities and general rewrites remain outside this rule.
+
+For example, “We’re open Monday, no Tuesday.” can become “We’re open
+Tuesday.” If you use “no” to list exclusions, leave this option off.

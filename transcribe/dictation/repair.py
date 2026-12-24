@@ -14,7 +14,7 @@ DAYPARTS = {"morning", "afternoon", "evening", "night"}
 # A second explicit correction can supply the missing pause after the
 # first replacement. Include both cues and the same trailing context.
 REACH = 2 * SPAN + CONTEXT
-CLAUSE_VERBS = {"is", "are", "was", "were", "works", "would", "will"}
+CLAUSE_VERBS = {"is", "are", "was", "were", "works", "work", "would", "will", "can", "has", "have"}
 
 
 def calendar(word):
@@ -43,7 +43,7 @@ def negated(words, pos):
         if owner - number > CONTEXT or not word or not continues(words, i, owner):
             break
         term = word.rstrip(",.").casefold()
-        if word.casefold() == "no" and following not in {"make", "i"}:
+        if term == "no" and not word.endswith(",") and following not in {"make", "i"}:
             return True
         if (term in {"not", "never", "cannot"} or term.endswith(("n't", "n’t"))
                 or (term, following) in {("instead", "of"), ("rather", "than")}):
@@ -63,7 +63,8 @@ def starts_clause(words, end, limit):
         if not continues(words, i - 1, limit):
             break
         word = words[i][1]
-        if word.rstrip(",.!?;:").casefold() in CLAUSE_VERBS:
+        term = word.rstrip(",.!?;:").casefold()
+        if term in CLAUSE_VERBS or term.endswith(("n't", "n’t")):
             return True
         if word.endswith(","):
             break
