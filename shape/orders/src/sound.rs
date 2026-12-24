@@ -22,12 +22,20 @@ fn is_vowel(letter: char) -> bool {
     matches!(letter, 'a' | 'e' | 'i' | 'o' | 'u' | 'y' | 'w')
 }
 
+/// A word can turn into its opposite with one of these.
+const PREFIXES: [&str; 6] = ["un", "in", "im", "non", "dis", "re"];
+
+fn find_prefix(word: &str) -> Option<&str> {
+    PREFIXES.into_iter().find(|it| word.starts_with(it))
+}
+
 /// The consonants as they are said, and whether the word begins with a vowel. "Paws" and "pause"
-/// have the same.
+/// have the same. Two in a row are one sound, but "unanswered" has an "n" more than "answered".
 fn list_consonants(word: &str) -> String {
     let letters: Vec<char> = word.chars().collect();
     let mut sounds = String::new();
     let mut place = 0;
+    let mut is_behind_vowel = false;
     while let Some(&letter) = letters.get(place) {
         let next = letters.get(place + 1).copied().unwrap_or(' ');
         let (sound, length) = match (letter, next) {
@@ -46,10 +54,11 @@ fn list_consonants(word: &str) -> String {
             _ => (Some(letter), 1),
         };
         if let Some(sound) = sound
-            && !sounds.ends_with(sound)
+            && (is_behind_vowel || !sounds.ends_with(sound))
         {
             sounds.push(sound);
         }
+        is_behind_vowel = is_vowel(letter);
         place += length;
     }
     sounds
@@ -86,6 +95,7 @@ pub fn sounds_like(heard: &str, repaired: &str) -> bool {
     let is_plain = |word: &str| word.len() > 2 && word.chars().all(|it| it.is_ascii_lowercase());
     is_plain(heard)
         && is_plain(repaired)
+        && find_prefix(heard) == find_prefix(repaired)
         && 2 * count_changes(heard, repaired) < heard.len().max(repaired.len())
         && list_consonants(heard) == list_consonants(repaired)
 }
@@ -126,8 +136,16 @@ mod tests {
             ("in", "on"),
             ("me", "my"),
             ("cafe", "café"),
+            ("encrypted", "unencrypted"),
+            ("answered", "unanswered"),
+            ("installed", "uninstalled"),
+            ("invited", "uninvited"),
+            ("insure", "unsure"),
+            ("run", "rerun"),
+            ("anddelivered", "undelivered"),
         ] {
             assert!(!sounds_like(heard, repaired), "{heard} -> {repaired}");
+            assert!(!sounds_like(repaired, heard), "{repaired} -> {heard}");
         }
     }
 }

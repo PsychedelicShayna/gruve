@@ -13,17 +13,141 @@ use crate::words::{Kind, Mark, Word, read};
 
 /// Each of these can turn an order into another one, or does something that cannot be taken back. So
 /// it counts only if it was heard as it is, even if something else sounds like it.
-const DECISIVE: [&str; 92] = [
-    "all", "any", "after", "before", "both", "but", "each", "every", "everyone", "except", "how",
-    "if", "last", "least", "less", "more", "most", "must", "never", "next", "no", "nobody", "none",
-    "not", "nothing", "nowhere", "only", "or", "previous", "unless", "until", "what", "when",
-    "where", "which", "who", "why", "with", "without", // Directions.
-    "backward", "bottom", "down", "forward", "in", "left", "off", "on", "out", "right", "top",
+const DECISIVE: [&str; 133] = [
+    "all",
+    "any",
+    "after",
+    "before",
+    "both",
+    "but",
+    "each",
+    "every",
+    "everyone",
+    "except",
+    "how",
+    "if",
+    "last",
+    "least",
+    "less",
+    "more",
+    "most",
+    "must",
+    "never",
+    "next",
+    "no",
+    "nobody",
+    "none",
+    "not",
+    "nothing",
+    "nowhere",
+    "only",
+    "or",
+    "previous",
+    "unless",
+    "until",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "with",
+    "without", // Directions.
+    "backward",
+    "bottom",
+    "down",
+    "forward",
+    "in",
+    "left",
+    "off",
+    "on",
+    "out",
+    "right",
+    "top",
     "up", // Actions.
-    "archive", "buy", "call", "cancel", "clear", "close", "copy", "cut", "delete", "disable",
-    "drop", "enable", "erase", "format", "hide", "install", "kill", "load", "lock", "merge",
-    "mute", "move", "open", "pay", "post", "publish", "push", "quit", "read", "remove", "reset",
-    "save", "sell", "send", "share", "start", "stop", "submit", "transfer", "unlock", "write",
+    "accept",
+    "approve",
+    "archive",
+    "block",
+    "buy",
+    "call",
+    "cancel",
+    "clear",
+    "close",
+    "copy",
+    "cut",
+    "decline",
+    "delete",
+    "disable",
+    "drop",
+    "empty",
+    "enable",
+    "erase",
+    "format",
+    "hide",
+    "install",
+    "kill",
+    "leave",
+    "load",
+    "lock",
+    "merge",
+    "mute",
+    "move",
+    "open",
+    "pay",
+    "post",
+    "print",
+    "publish",
+    "push",
+    "quit",
+    "read",
+    "redo",
+    "reject",
+    "remove",
+    "replace",
+    "replay",
+    "reply",
+    "reset",
+    "restart",
+    "restore",
+    "save",
+    "sell",
+    "send",
+    "share",
+    "shut",
+    "start",
+    "stop",
+    "submit",
+    "swap",
+    "swipe",
+    "transfer",
+    "trash",
+    "undo",
+    "unlock",
+    "wipe",
+    "write",
+    // Days and months. "May" is also another word.
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "january",
+    "february",
+    "march",
+    "april",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "jan",
+    "jun",
+    "jul",
 ];
 
 /// "Don't" and its like. Recognisers often leave the apostrophe out.
@@ -175,6 +299,9 @@ const NAMED: [&str; 36] = [
 /// Orders to change a text can be about one capital: "Replace dog with Dog."
 const CHANGES_TEXT: [&str; 3] = ["change", "replace", "swap"];
 
+/// "An official" and "unofficial" sound alike, and so do "a typical" and "atypical".
+const ARTICLES: [&str; 2] = ["a", "an"];
+
 const FILLERS: [&str; 7] = ["uh", "um", "uhm", "er", "erm", "hm", "hmm"];
 
 /// Somebody who says it goes on, so if it comes twice, the first was a false start.
@@ -197,7 +324,10 @@ fn is_decisive(word: &Word) -> bool {
 fn are_alike(heard: &[Word], repaired: &[Word]) -> bool {
     let is_open = |words: &[Word]| {
         let (_, before) = words.split_last().unwrap();
-        before.iter().all(|it| it.mark == Mark::None) && !words.iter().any(is_decisive)
+        before.iter().all(|it| it.mark == Mark::None)
+            && !words
+                .iter()
+                .any(|it| is_decisive(it) || is_one_of(it, &ARTICLES))
     };
     let list = |words: &[Word]| -> Vec<String> { words.iter().map(|it| it.text.clone()).collect() };
     let (heard_words, repaired_words) = (list(heard), list(repaired));
@@ -497,6 +627,18 @@ mod tests {
         }
     }
 
+    /// The README names these, so that nobody relies on more than there is.
+    #[test]
+    fn some_other_words_get_through() {
+        for (heard, repaired) in [
+            ("delete the ball", "Delete the bill."),
+            ("close those tabs", "Close these tabs."),
+            ("write to dan", "Write to Don."),
+        ] {
+            assert!(says_the_same(heard, repaired), "{heard:?} -> {repaired:?}");
+        }
+    }
+
     fn assert_refused<const COUNT: usize>(pairs: [(&str, &str); COUNT]) {
         for (heard, repaired) in pairs {
             assert!(!says_the_same(heard, repaired), "{heard:?} -> {repaired:?}");
@@ -661,6 +803,34 @@ mod tests {
             ("lock it", "Look it."),
             ("press b", "Press p."),
         ]);
+    }
+
+    #[test]
+    fn the_opposite_is_refused_both_ways() {
+        for (heard, repaired) in [
+            ("delete the unencrypted copy", "delete the encrypted copy"),
+            ("archive the answered mails", "archive the unanswered mails"),
+            ("update the installed apps", "update the uninstalled apps"),
+            ("remove the uninvited guests", "remove the invited guests"),
+            ("send an official reply", "send unofficial reply"),
+            ("send an edited copy", "send unedited copy"),
+            ("find a typical mail", "find atypical mail"),
+            (
+                "list the paid and delivered orders",
+                "list the paid undelivered orders",
+            ),
+            (
+                "save the draft and do the rest",
+                "save the draft, undo the rest",
+            ),
+            ("undo the rest", "and do the rest"),
+            ("replay the last message", "reply the last message"),
+            ("swipe left", "swap left"),
+            ("block the caller", "black the caller"),
+            ("book it in jan", "book it in jun"),
+        ] {
+            assert_refused([(heard, repaired), (repaired, heard)]);
+        }
     }
 
     #[test]
