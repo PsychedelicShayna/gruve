@@ -39,8 +39,7 @@ fn list_rows_to_come() -> BTreeSet<String> {
         .chain([26, 27])
         .map(|number| format!("E{number}"));
     let overheard = [19, 29].map(|number| format!("U{number}"));
-    let speech = ["T19"].map(str::to_owned);
-    ear.chain(overheard).chain(speech).collect()
+    ear.chain(overheard).collect()
 }
 
 fn list_all_rows() -> BTreeSet<String> {

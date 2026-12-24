@@ -62,6 +62,11 @@ pub(crate) struct CurrentOrder {
     pub(crate) prompt: PromptId,
     /// Any report has come since.
     pub(crate) is_acknowledged: bool,
+    /// The person wants to hear words, not only a sound.
+    pub(crate) wants_words: bool,
+    pub(crate) is_spoken: bool,
+    /// The assistant has been told once that it should speak.
+    pub(crate) is_reminded: bool,
     /// Reports that were already heard for it in this turn.
     pub(crate) heard: Vec<State>,
 }

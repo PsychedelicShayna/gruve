@@ -146,6 +146,9 @@ impl Machine {
 
     /// Reads it now, or as soon as it can be heard.
     pub(crate) fn say(&mut self, text: String, purpose: Purpose) {
+        if let Some(order) = &mut self.turn.order {
+            order.is_spoken = true;
+        }
         self.note_answered();
         self.open_run();
         self.mouth.waiting.push_back(Passage {
