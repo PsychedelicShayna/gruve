@@ -141,12 +141,12 @@ impl Machine {
         self.note_pass(utt, text);
         let cause = self.cause;
         let spoken = self.find_spoken(utt).filter(|it| it.takes_whole(cause));
-        let Some(spoken) = spoken else {
+        let Some((spoken, asked)) = spoken.zip(cause) else {
             return self.weigh_earlier_answer(utt);
         };
         spoken.whole = match list_words(text).is_empty() {
             true => Whole::Missing,
-            false => Whole::Text(text.trim().to_owned()),
+            false => Whole::Text(asked),
         };
         match spoken.is_final {
             true => self.check_final_text(utt),
