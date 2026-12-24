@@ -132,14 +132,18 @@ impl Machine {
 
     pub(crate) fn whole_recognised(&mut self, utt: UttId, text: &str) {
         self.note_pass(utt, text);
-        if let Some(spoken) = self.find_awaited_whole(utt) {
-            spoken.whole = match list_words(text).is_empty() {
-                true => Whole::Missing,
-                false => Whole::Text(text.trim().to_owned()),
-            };
-            self.whole_changed(utt);
-        } else {
-            self.weigh_earlier_answer(utt);
+        let cause = self.cause;
+        let spoken = self.find_spoken(utt).filter(|it| it.takes_whole(cause));
+        let Some(spoken) = spoken else {
+            return self.weigh_earlier_answer(utt);
+        };
+        spoken.whole = match list_words(text).is_empty() {
+            true => Whole::Missing,
+            false => Whole::Text(text.trim().to_owned()),
+        };
+        match spoken.is_final {
+            true => self.check_final_text(utt),
+            false => self.whole_changed(utt),
         }
     }
 

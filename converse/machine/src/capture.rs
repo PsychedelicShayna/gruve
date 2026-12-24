@@ -378,6 +378,25 @@ impl Spoken {
         }
     }
 
+    /// Whether an answer to this request is the text of everything that was said. It can be, also
+    /// after nobody waited for it any more.
+    pub(crate) fn takes_whole(&self, asked: Option<u64>) -> bool {
+        match self.whole {
+            Whole::Asked(awaited) => asked == Some(awaited),
+            Whole::Missing => self.passes.last().is_some_and(|it| Some(it.asked) == asked),
+            Whole::Text(_) => false,
+        }
+    }
+
+    /// Whether only the whole recording has a "stop".
+    pub(crate) fn is_stop_in_whole(&self) -> bool {
+        let is_stop = |text: &str| {
+            let command = Command::Stop;
+            matches!(understand(text), Meaning::Command { command: it, .. } if it == command)
+        };
+        self.find_usable_whole().is_some_and(is_stop)
+    }
+
     /// Whether some answer has words that the pieces do not have.
     pub(crate) fn is_piece_incomplete(&self) -> bool {
         let mut passes = self.passes.iter();
@@ -405,7 +424,8 @@ impl Spoken {
             !has_fewer_words(&words, &self.settled) && !has_fewer_words(&self.settled, &words)
         });
         let is_source_usable = !self.is_settled_on_whole || self.find_usable_whole().is_some();
-        has_all_words && is_source_usable && !self.is_exactly(Command::Stop)
+        let is_stop = self.is_exactly(Command::Stop) || self.is_stop_in_whole();
+        has_all_words && is_source_usable && !is_stop
     }
 
     /// The text of the whole recording, if nothing speaks against it. It must not bring back what
@@ -823,11 +843,7 @@ impl Machine {
             return self.end_speech(utt, Ending::Key);
         }
 
-        let is_stop = |text: &str| {
-            let command = Command::Stop;
-            matches!(understand(text), Meaning::Command { command: it, .. } if it == command)
-        };
-        if spoken.find_usable_whole().is_some_and(is_stop) {
+        if spoken.is_stop_in_whole() {
             // Only the whole recording has it. It cannot wait either.
             return self.consider_command(utt, Command::Stop, silence);
         }
