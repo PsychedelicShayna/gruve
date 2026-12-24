@@ -293,17 +293,6 @@ pub(crate) fn fits_into(text: &str, wanted: Command) -> bool {
     })
 }
 
-/// Every place where this command begins in the text, counted in words, whatever else is there.
-pub(crate) fn list_places_of(text: &str, wanted: Command) -> Vec<usize> {
-    let words = split_into_words(text);
-    let is_wanted = |rest: &[Word]| {
-        let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
-        commands.any(|(phrase, _)| starts_with(rest, phrase))
-    };
-    let places = 0..words.len();
-    places.filter(|at| is_wanted(&words[*at..])).collect()
-}
-
 /// Whether anything is said, and GRUVE's name is not in it.
 pub(crate) fn is_unnamed(text: &str) -> bool {
     let words = split_into_words(text);
@@ -435,6 +424,7 @@ mod tests {
             ("Yes, do it, do it. Thanks.", Command::Approve, false),
             ("Computer,stop", Command::Stop, true),
             ("Never mind.", Command::NeverMind, false),
+            ("Never mind. Yes, never mind!", Command::NeverMind, false),
             ("Computer, why?", Command::Explain, true),
             ("number-one: do it", Command::Approve, true),
             ("No. 1, do it.", Command::Approve, true),

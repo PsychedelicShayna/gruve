@@ -18,7 +18,7 @@ use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
     Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, fits_into, has_content,
-    has_other_number, has_word_of, is_lead_in, is_unnamed, list_places_of, list_words, understand,
+    has_other_number, has_word_of, is_lead_in, is_unnamed, list_words, understand,
 };
 use crate::utterance::Utterance;
 
@@ -348,29 +348,6 @@ impl Spoken {
         pieces.collect()
     }
 
-    /// The piece in which somebody began to say this command for the last time. It can go on in the
-    /// next one, like "cancel" and "that. Stop!"
-    fn find_last_time<'a>(pieces: &[&'a Segment], wanted: Command) -> Option<&'a Segment> {
-        let join = |pieces: &[&Segment]| {
-            let texts: Vec<_> = pieces.iter().map(|it| it.text.as_str()).collect();
-            texts.join(" ")
-        };
-        let says_it = |pieces: &&[&Segment]| matches!(understand(&join(pieces)), Meaning::Command { command, .. } if command == wanted);
-        let mut endings = (0..pieces.len()).rev().map(|begin| &pieces[begin..]);
-        let said = endings.find_map(|ending| {
-            let mut parts = (1..=ending.len()).rev().map(|end| &ending[..end]);
-            parts.find(says_it)
-        })?;
-
-        let last = *list_places_of(&join(said), wanted).last()?;
-        let mut words = 0;
-        let has_it = |piece: &&&Segment| {
-            words += list_words(&piece.text).len();
-            last < words
-        };
-        said.iter().find(has_it).copied()
-    }
-
     /// The pieces that this PC did not say.
     fn list_theirs(&self) -> impl DoubleEndedIterator<Item = &Segment> {
         self.segments.iter().filter(|it| !it.is_echo())
@@ -623,7 +600,10 @@ impl Spoken {
             pieces.rfind(|it| !it.is_echo())
         });
 
-        let first = Self::find_last_time(&self.list_pieces_with_words(), command);
+        // Only if the chosen text says nothing else, nobody can doubt what it has in a piece.
+        let has_it = |it: &&Segment| count_beginnings(&it.text, command) > 0;
+        let chosen = self.list_theirs().rfind(has_it);
+        let first = chosen.filter(|_| self.is_exactly(command));
         let first = first.or(begun.first().map(|(_, it)| *it));
         let first = first.or(self.list_theirs().next())?;
         // A piece can still have it later than such an answer.
