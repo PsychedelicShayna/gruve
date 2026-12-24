@@ -77,14 +77,27 @@ struct Word {
     end: usize,
 }
 
-/// Everything that is no letter, digit or apostrophe separates words, with or without a space.
+/// Everything that is no letter, digit or apostrophe separates words, with or without a space, but
+/// a sign can belong to a number: "number -1" and "number 1.5" do not call GRUVE.
 fn split_into_words(text: &str) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
     let mut is_inside = false;
 
-    for (place, character) in text.char_indices() {
+    let mut characters = text.char_indices().peekable();
+    let mut before = ' ';
+    while let Some((place, character)) = characters.next() {
+        let last = std::mem::replace(&mut before, character);
         let is_apostrophe = matches!(character, '\'' | '’');
-        if !character.is_alphanumeric() && !is_apostrophe {
+        let is_before_digit = characters.peek().is_some_and(|(_, it)| it.is_numeric());
+        // In "number-1" it is a hyphen, but no other sign is one.
+        let is_in_number = is_before_digit
+            && match character {
+                '.' | ',' if last.is_numeric() => true,
+                '.' | '-' => !last.is_alphanumeric(),
+                '+' | '−' => true,
+                _ => false,
+            };
+        if !character.is_alphanumeric() && !is_apostrophe && !is_in_number {
             is_inside = false;
             continue;
         }
@@ -292,6 +305,33 @@ mod tests {
         for (text, command, by_name) in commands {
             let meaning = Meaning::Command { command, by_name };
             assert_eq!(understand(text), meaning, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_number_with_a_sign_or_a_decimal_point_is_no_name() {
+        let texts = [
+            "Number -1, do it.",
+            "Number −1, do it.",
+            "Number +1, do it.",
+            "No +1, yes",
+            "Number 1.5, do it.",
+            "Number 1,5, do it.",
+            "Number .1, do it.",
+        ];
+        for text in texts {
+            assert_eq!(understand(text), Meaning::Order, "{text}");
+        }
+        let by_name = Meaning::Command {
+            command: Command::Approve,
+            by_name: true,
+        };
+        for text in ["Number-1, do it.", "No.1, do it.", "Number 1. Do it."] {
+            assert_eq!(understand(text), by_name, "{text}");
+        }
+        // Otherwise "1500" would lack a word that "1,500" has.
+        for text in ["Pay 1500", "Pay 1,500", "Pay 1.500"] {
+            assert_eq!(list_words(text).len(), 2, "{text}");
         }
     }
 
