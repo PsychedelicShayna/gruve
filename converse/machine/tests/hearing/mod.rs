@@ -543,14 +543,20 @@ impl Hearing<'_> {
             let heard = piece.heard.as_deref().unwrap_or_default();
             count_first_words(heard, command) > 0
         };
-        // The last place from where on somebody says it, at once or in some pieces.
-        let says_it = |begin: usize, end: usize| {
-            let heard = theirs[begin..=end].iter().map(|it| it.heard.clone());
-            let heard: Option<Vec<_>> = heard.collect();
-            heard.and_then(|it| read_command(&it.concat())) == Some(command)
+        // Where the last whole command begins. What nobody recognised can be any word.
+        let mut said: Vec<(String, &Piece)> = Vec::new();
+        for piece in &theirs {
+            let unknown = vec!["?".to_owned()];
+            let words = piece.heard.clone().unwrap_or(unknown);
+            said.extend(words.into_iter().map(|word| (word, *piece)));
+        }
+        let begins_it = |at: &usize| {
+            let words: Vec<_> = said[*at..].iter().map(|(word, _)| word.clone()).collect();
+            let is_whole = |end: usize| read_command(&words[..end]) == Some(command);
+            list_first_words(command).contains(&words[0].as_str())
+                && (1..=words.len().min(2)).any(is_whole)
         };
-        let is_certain = |begin: &usize| (*begin..theirs.len()).any(|end| says_it(*begin, end));
-        let certain = (0..theirs.len()).rfind(is_certain).map(|it| theirs[it]);
+        let certain = (0..said.len()).rfind(begins_it).map(|at| said[at].1);
         let last = theirs.iter().rfind(has_it).copied();
         if let (Some(certain), Some(last)) = (certain, last) {
             return Some((certain, last));

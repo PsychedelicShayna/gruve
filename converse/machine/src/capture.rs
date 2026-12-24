@@ -17,8 +17,9 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, fits_into, has_content,
-    has_other_number, has_word_of, is_command, is_lead_in, is_unnamed, list_words, understand,
+    Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, find_last_saying,
+    fits_into, has_content, has_other_number, has_word_of, is_command, is_lead_in, is_unnamed,
+    list_words, understand,
 };
 use crate::utterance::Utterance;
 
@@ -583,21 +584,21 @@ impl Spoken {
         best.map(|(_, it)| it)
     }
 
-    /// The piece in which somebody last began to say this command and nothing else. It can go on in the
-    /// next ones. Nobody can doubt that, whatever the pieces before it have.
+    /// The piece in which somebody last began to say the whole command. It can go on in the next one.
+    /// That is certain, whatever else is misheard. Half a command could be something else.
     fn find_certain_beginning_of(&self, command: Command) -> Option<&Segment> {
-        let pieces: Vec<_> = self.list_theirs().collect();
-        let can_go_on = |it: &&&Segment| it.has_final_text() && fits_into(&it.text, command);
-        let begins_it = |begin: &usize| {
-            let mut text = String::new();
-            let mut pieces = pieces[*begin..].iter().take_while(can_go_on);
-            pieces.any(|it| {
-                text = format!("{text} {}", it.text);
-                is_command(&text, command)
-            })
-        };
-        let begin = (0..pieces.len()).rfind(begins_it)?;
-        Some(pieces[begin])
+        let mut words = Vec::new();
+        let mut places = Vec::new();
+        for piece in self.list_theirs() {
+            let said = match piece.has_final_text() {
+                true => list_words(&piece.text),
+                // Nobody knows what stands here.
+                false => vec![String::new()],
+            };
+            places.extend(said.iter().map(|_| piece));
+            words.extend(said);
+        }
+        find_last_saying(&words, command).map(|at| places[at])
     }
 
     /// The events with which the command can have begun, the first and the last possible one.
