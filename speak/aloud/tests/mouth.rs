@@ -487,19 +487,31 @@ fn the_local_voice_takes_over() {
 }
 
 #[test]
-fn no_voice_begins_a_speech_that_was_replaced_while_it_waited() {
-    assert_eq!(silence_while_it_waits(Some("Three.")), ["Three."]);
+fn no_voice_begins_a_speech_that_was_silenced_while_it_waited() {
+    let replace = |mouth: &mut Mouth, _: &mut Room| {
+        mouth.speak(1, SpeechId(3), "Three.", false, 1);
+    };
+    assert_eq!(silence_while_it_waits(replace, &["Three."]), ["Three."]);
+    let nothing = [""; 0];
+    let stop = |mouth: &mut Mouth, _: &mut Room| mouth.stop();
+    assert_eq!(silence_while_it_waits(stop, &[]), nothing);
+    // The mouth knows nothing of these, and what it follows takes a while to tell.
+    let stop_all = |_: &mut Mouth, room: &mut Room| {
+        room.sound.stop(99);
+        room.hear(100);
+    };
+    assert_eq!(silence_while_it_waits(stop_all, &[]), nothing);
+    let lose = |_: &mut Mouth, room: &mut Room| room.tape = None;
+    assert_eq!(silence_while_it_waits(lose, &[]), nothing);
 }
 
-#[test]
-fn no_voice_begins_a_speech_that_was_stopped_while_it_waited() {
-    assert_eq!(silence_while_it_waits(None), [""; 0]);
-}
-
-/// What the voice was asked for behind "One.", while nothing is heard. "Two." is stopped or replaced
-/// before the voice is free.
-fn silence_while_it_waits(replacement: Option<&str>) -> Vec<String> {
-    let room = open_quiet_room(&Tone::new(500));
+/// What the voice was asked for behind "One.", while nothing is heard. "Two." is silenced before the
+/// voice is free.
+fn silence_while_it_waits(
+    silence: impl FnOnce(&mut Mouth, &mut Room),
+    awaited: &[&str],
+) -> Vec<String> {
+    let mut room = open_quiet_room(&Tone::new(500));
     let (gate, tone) = (Arc::new(Barrier::new(2)), Tone::new(100));
     let held = Held {
         gate: Some(gate.clone()),
@@ -516,16 +528,13 @@ fn silence_while_it_waits(replacement: Option<&str>) -> Vec<String> {
         mouth.speak(1, SpeechId(number), text, false, 1);
         thread::sleep(LOOK);
     }
-    match replacement {
-        Some(text) => mouth.speak(1, SpeechId(3), text, false, 1),
-        None => mouth.stop(),
-    }
+    silence(&mut mouth, &mut room);
     gate.wait();
     let list_later = || {
         let said = tone.list_said().into_iter();
         said.filter(|it| it != "One." && it != "interrupted")
     };
-    wait_until(|| replacement.is_none_or(|it| list_later().any(|said| said == it)));
+    wait_until(|| list_later().count() >= awaited.len());
     thread::sleep(LOOK);
     list_later().collect()
 }

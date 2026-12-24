@@ -189,8 +189,9 @@ fn synthesize(
 
     let skipped = usize::from(from).saturating_sub(1);
     for (place, sentence) in sentences.iter().enumerate().skip(skipped) {
-        if !is_wanted() {
-            // It was silenced while it waited, so no voice needs to begin.
+        if !is_wanted() || !feed.push(&[]) {
+            // It was silenced while it waited, here or by another part of GRUVE, or the speaker is
+            // gone. So no voice needs to begin.
             return End::Unheard;
         }
         let before = feed.given();
