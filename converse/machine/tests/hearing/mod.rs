@@ -137,6 +137,8 @@ pub struct Said {
     pub said_last: u64,
     /// Every answer of the recogniser says so.
     pub is_certain: bool,
+    /// Any of them has a "don't". Then nothing is taken back or sent.
+    pub is_denied: bool,
 }
 
 /// What GRUVE knows about the words of one spoken order.
@@ -149,7 +151,7 @@ pub struct Hearing<'a> {
 
 /// The words alone, as somebody would compare two texts by ear.
 pub fn list_words(text: &str) -> Vec<String> {
-    let words = text.split(|it: char| !it.is_alphanumeric());
+    let words = text.split(|it: char| !it.is_alphanumeric() && it != '\'');
     let words = words.filter(|word| !word.is_empty());
     words.map(str::to_lowercase).collect()
 }
@@ -193,7 +195,7 @@ pub fn read_command(words: &[String]) -> Option<Command> {
             ["stop", ..] => (Command::Stop, 1),
             ["cancel", "that", ..] => (Command::Stop, 2),
             ["yes", ..] => (Command::Approve, 1),
-            ["no", ..] => (Command::Refuse, 1),
+            ["no" | "don't", ..] => (Command::Refuse, 1),
             ["never", "mind", ..] => (Command::NeverMind, 2),
             ["try", "again", ..] => (Command::TryAgain, 2),
             ["fresh", "conversation", ..] => (Command::Fresh, 2),
@@ -655,8 +657,7 @@ impl Hearing<'_> {
             && heard.all(|it| !has_order_words(it, command))
     }
 
-    /// The earliest piece in which anybody heard the command begin. With a "don't" before it, that is
-    /// the first of all.
+    /// The earliest piece in which anybody heard the command begin.
     fn find_first_place(
         &self,
         command: Command,
@@ -664,7 +665,6 @@ impl Hearing<'_> {
         theirs: &[&Piece],
         begun: usize,
     ) -> usize {
-        let turns_round = |it: &String| is_denial(it) && !is_part(it, command);
         let first_words = list_first_words(command);
         let mut place = begun;
         let mut common = self.list_common_answers();
@@ -674,9 +674,6 @@ impl Hearing<'_> {
             let Some(at) = answer.iter().position(is_first) else {
                 continue;
             };
-            if answer[..at].iter().any(turns_round) {
-                return 0;
-            }
             let mut said: Vec<(String, usize)> = Vec::new();
             for (nth, piece) in theirs[..count].iter().enumerate() {
                 let words = piece.heard.clone().unwrap_or(vec!["?".to_owned()]);
@@ -686,11 +683,16 @@ impl Hearing<'_> {
             let found = find_counterpart(&answer, at, &words);
             place = place.min(found.map_or(0, |it| said[it].1));
         }
-        let mut before = theirs[..=place].iter().flat_map(|it| it.list_heard());
-        match before.any(|it| it.iter().any(turns_round)) {
-            true => 0,
-            false => place,
-        }
+        place
+    }
+
+    /// Whether anybody heard a "don't" from the person.
+    fn is_denied(&self, command: Command) -> bool {
+        let theirs = self.pieces.iter().filter(|it| !it.is_known_echo());
+        let in_pieces = theirs.flat_map(|it| it.list_heard()).cloned();
+        let common = self.list_common_answers().into_iter();
+        let mut words = in_pieces.chain(common.map(|(_, words)| words)).flatten();
+        words.any(|it| is_denial(&it) && !is_part(&it, command))
     }
 
     /// The beginning of the last piece in which any answer has the command, or in which somebody can
@@ -749,6 +751,7 @@ impl Hearing<'_> {
                     .max(last.began)
                     .max(self.given),
                 is_certain: others.all(|it| it == Some(command)),
+                is_denied: self.is_denied(command),
             })
         });
         said.collect()
@@ -778,6 +781,7 @@ impl Hearing<'_> {
             began_first: place.began.max(self.given),
             said_last: place.began.max(last_call.unwrap_or(0)).max(self.given),
             is_certain: texts.iter().all(has_order),
+            is_denied: false,
         })
     }
 

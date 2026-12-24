@@ -250,7 +250,10 @@ impl Machine {
             return;
         };
         let (first, last) = utterance.find_possible_beginnings_of(command);
+        let is_denied = utterance.is_denied(command);
         match command {
+            Command::NeverMind if is_denied => self.decline_never_mind(),
+            Command::TryAgain if is_denied => self.decline_try_again(),
             Command::NeverMind => self.never_mind_between(first, last),
             Command::TryAgain => self.try_again_between(first, last),
             // In doubt it stops too much.

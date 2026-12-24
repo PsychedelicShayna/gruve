@@ -388,6 +388,14 @@ impl Conversation {
         self.expect(after_ms, source, cause, event);
     }
 
+    /// A "don't" that nobody said is as bad as a lost one: the answers differ in it.
+    fn add_a_denial(&mut self, words: &mut Vec<String>) {
+        if !self.is_smooth && !words.is_empty() && self.dice.one_in(20) {
+            let place = self.dice.below(words.len() as u64) as usize;
+            words.insert(place, "don't".to_owned());
+        }
+    }
+
     fn miss_a_word(&mut self, words: &mut Vec<String>) {
         if !self.is_smooth && !words.is_empty() && self.dice.one_in(12) {
             words.remove(self.dice.below(words.len() as u64) as usize);
@@ -407,6 +415,7 @@ impl Conversation {
         let witness = piece.witness;
         let mut words = piece.words.clone();
         self.miss_a_word(&mut words);
+        self.add_a_denial(&mut words);
         if !self.is_smooth && self.dice.one_in(12) {
             mishear(&mut words);
         }
@@ -445,6 +454,7 @@ impl Conversation {
             words = Vec::new();
         }
         self.miss_a_word(&mut words);
+        self.add_a_denial(&mut words);
         let is_made_up = !self.is_smooth && self.dice.one_in(12);
         if is_made_up {
             words = self.think_of_words();
@@ -663,7 +673,9 @@ impl Conversation {
             && match said.command {
                 Command::Stop | Command::Fresh => true,
                 Command::NeverMind => {
-                    order.given <= said.began_first && !self.orders.values().any(is_newer)
+                    !said.is_denied
+                        && order.given <= said.began_first
+                        && !self.orders.values().any(is_newer)
                 }
                 _ => false,
             }
@@ -675,7 +687,7 @@ impl Conversation {
             let is_kept = matches!(other.rest, Some(Rest::Kept(_)));
             is_kept && other.kept > order.kept && other.kept <= said.began
         };
-        order.kept <= said.began_first && !self.orders.values().any(is_newer)
+        !said.is_denied && order.kept <= said.began_first && !self.orders.values().any(is_newer)
     }
 
     /// A "yes" or "no" has to be about the question that was open when it was said.

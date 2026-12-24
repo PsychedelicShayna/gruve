@@ -6,7 +6,7 @@
 
 use gruve_events::Command;
 
-use crate::phrases::{find_first_words, find_sayings, fits_into, is_denial};
+use crate::phrases::{find_first_words, find_sayings, fits_into};
 use crate::places::find_same_place;
 
 /// One stretch of speech of the person, as it was heard.
@@ -67,22 +67,15 @@ impl Evidence<'_> {
             && heard.all(|it| fits_into(&it.join(" "), self.command))
     }
 
-    /// The first piece where any answer has it, or the very first one if a "don't" may stand before it.
+    /// The first piece where any answer has it.
     fn find_earliest(&self, begun: usize) -> usize {
         let of_all = self.answers.iter().filter_map(|it| self.find_place(it));
-        let first = of_all.fold(begun, usize::min);
-        let is_denied = |words: &Vec<String>| words.iter().any(|it| is_denial(it, self.command));
-        let mut before = self.pieces[..=first].iter().flat_map(|it| &it.answers);
-        if before.any(is_denied) { 0 } else { first }
+        of_all.fold(begun, usize::min)
     }
 
     /// The piece in which this answer has it for the first time.
     fn find_place(&self, answer: &Answer) -> Option<usize> {
         let at = self.find_first_word(&answer.words)?;
-        let mut before = answer.words[..at].iter();
-        if before.any(|it| is_denial(it, self.command)) {
-            return Some(0);
-        }
         let mut words = Vec::new();
         let mut places = Vec::new();
         for (piece, it) in self.pieces[..answer.pieces].iter().enumerate() {
@@ -183,14 +176,6 @@ mod tests {
         let answers = [(1, "never mind"), (2, text)];
         assert_eq!(find(&[&["tanks"], &["never mind"]], &answers), 0);
         assert_eq!(find(&[&[""], &["kind never mind"]], &answers), 0);
-        // Nobody knows what a "don't" belongs to, whoever heard it.
-        assert_eq!(
-            find(&[&["don't"], &["never mind"]], &[(2, "never mind")]),
-            0
-        );
-        let answers = [(2, "tanks don't never mind"), (2, text)];
-        assert_eq!(find(&[&["tanks"], &["never mind"]], &answers), 0);
-        assert_eq!(find(&[&["tanks"], &["don't never mind"]], &[]), 0);
         // Another word is in the second one.
         assert_eq!(find(&[&["never mind"], &["kind never mind"]], &[]), 0);
         // One of the two was said in the piece that nobody recognised.

@@ -78,6 +78,11 @@ impl Utterance {
         (self.ordered_seq.max(first), self.ordered_seq.max(last))
     }
 
+    pub(crate) fn is_denied(&self, command: Command) -> bool {
+        let mut spoken = self.spoken.iter();
+        spoken.any(|it| it.is_denied(command))
+    }
+
     /// The final text, or as much of it as is known.
     pub(crate) fn text(&self) -> String {
         match &self.spoken {
@@ -317,6 +322,10 @@ impl Machine {
         if self.find_unconfirmed_order(first) == self.find_unconfirmed_order(last) {
             return self.never_mind(first);
         }
+        self.decline_never_mind();
+    }
+
+    pub(crate) fn decline_never_mind(&mut self) {
         self.play(Cue::Say(State::No));
         self.notify_with_hint("It is not clear which order you mean.", "stop");
     }
@@ -659,7 +668,7 @@ impl Machine {
     }
 
     /// Said once more, it means what has failed by then.
-    fn decline_try_again(&mut self) {
+    pub(crate) fn decline_try_again(&mut self) {
         self.play(Cue::Say(State::No));
         self.notify_with_hint("It is not clear what to try again.", TRY_AGAIN);
     }
