@@ -20,6 +20,8 @@ pub struct Piece {
 
     /// Its final text as GRUVE knows it. Empty if the recogniser found no words.
     pub heard: Option<Vec<String>>,
+    /// Every final text that was not from this PC, also those that did not count.
+    pub answers: Vec<Vec<String>>,
     pub rev: Option<u32>,
     /// A draft said that it may be from this PC.
     pub is_draft_warned: bool,
@@ -61,7 +63,6 @@ pub struct Order {
 
     /// Every time the recording so far was given to the recogniser.
     pub passes: Vec<Pass>,
-    pub has_whole_failed: bool,
     /// The event with which it was kept.
     pub kept: u64,
 }
@@ -77,6 +78,14 @@ pub struct Pass {
     pub is_made_up: bool,
     /// What GRUVE was told. Empty if there were no words.
     pub heard: Option<Vec<String>>,
+    pub has_failed: bool,
+}
+
+impl Pass {
+    /// Whether the answer is still in time.
+    fn is_awaited(&self, now_ms: u64) -> bool {
+        self.heard.is_none() && !self.has_failed && now_ms < self.asked_ms + 2_000
+    }
 }
 
 /// A command that GRUVE may have heard.
@@ -94,8 +103,6 @@ pub struct Hearing<'a> {
     pub passes: &'a [Pass],
     /// The event with which the key was pressed.
     pub given: u64,
-    /// The recogniser gave up on the whole recording.
-    pub has_whole_failed: bool,
 }
 
 /// The words alone, as somebody would compare two texts by ear.
@@ -195,7 +202,8 @@ impl Hearing<'_> {
     fn find_usable_whole(&self) -> Option<Vec<String>> {
         let whole = self.find_whole()?.heard.clone()?;
         let heard = self.pieces.iter().filter_map(|piece| piece.heard.clone());
-        let has_more = whole.len() > heard.flatten().count();
+        let heard: Vec<_> = heard.flatten().collect();
+        let has_more = whole.len() > heard.len() || is_nothing(&heard) && !is_nothing(&whole);
         let is_doubtful = |piece: &&Piece| {
             piece.is_known_echo() || has_more && (piece.is_over_sound || piece.is_warned())
         };
@@ -276,8 +284,18 @@ impl Hearing<'_> {
 
     /// Whether the answer about the whole recording is still in time.
     fn is_whole_awaited(&self, now_ms: u64) -> bool {
-        let is_in_time = |it: &Pass| it.heard.is_none() && now_ms < it.asked_ms + 2_000;
-        !self.has_whole_failed && self.find_whole().is_some_and(is_in_time)
+        self.find_whole().is_some_and(|it| it.is_awaited(now_ms))
+    }
+
+    /// Whether every piece has its text, and that or the whole recording says "stop" and nothing
+    /// else.
+    pub fn is_stop_known(&self) -> bool {
+        let is_any_made_up = self.passes.iter().any(|it| it.is_made_up);
+        let whole = self.find_usable_whole().filter(|_| !is_any_made_up);
+        let mut texts = self.join_pieces().into_iter().chain(whole);
+        !self.is_going_on()
+            && self.pieces.iter().all(|it| it.heard.is_some())
+            && texts.any(|it| read_command(&it) == Some(Command::Stop) && !self.loses_words(&it))
     }
 
     /// The command that the pieces make up, and the pieces in which it was said. A "thank you" or
@@ -344,44 +362,57 @@ impl Hearing<'_> {
         places.iter().all(|piece| piece.asked == Some(ask))
     }
 
-    pub fn is_named(&self) -> bool {
-        self.list_texts().iter().any(|text| is_named(text))
-    }
-
-    /// Whether every answer of the recogniser agrees that this was a yes, and none is missing that
-    /// could still come in time.
+    /// Whether every answer that the recogniser ever gave agrees that this was a yes, and none is
+    /// missing that could still come in time. An answer can also have only a part of the yes.
     pub fn is_clear_yes(&self, now_ms: u64) -> bool {
         let is_yes = |words: &[String]| read_command(words) == Some(Command::Approve);
-        let agrees = |pass: &Pass| {
-            let pieces = self.pieces[..pass.pieces].iter();
-            let known = pieces.filter_map(|it| it.heard.clone()).flatten();
-            let known: Vec<_> = known.collect();
-            let heard = pass.heard.as_deref().unwrap_or_default();
-            is_nothing(heard) || is_yes(heard) || heard == known
+        let texts: Vec<_> = self.list_texts();
+        let yeses: Vec<_> = texts.iter().filter(|it| is_yes(it)).collect();
+        let agrees = |words: &[String]| {
+            let is_part = |yes: &&Vec<String>| list_missing(words, yes).is_empty();
+            is_nothing(words)
+                || is_yes(words)
+                || read_command(words).is_none() && yeses.iter().any(is_part)
         };
-        !self.is_whole_awaited(now_ms)
-            && self.passes.iter().all(agrees)
-            && self
-                .join_pieces()
-                .is_none_or(|it| is_nothing(&it) || is_yes(&it))
+        // Whoever records everything also records what this PC says.
+        let is_with_echo = |pass: &Pass| {
+            let pieces = &self.pieces[..pass.pieces];
+            let known = pieces.iter().filter_map(|it| it.heard.clone()).flatten();
+            pieces.iter().any(|it| it.is_known_echo())
+                && pass.heard.as_ref() == Some(&known.collect::<Vec<_>>())
+        };
+        let mut in_pieces = self.pieces.iter().flat_map(|it| &it.answers);
+        let mut passes = self.passes.iter();
+        in_pieces.all(|it| agrees(it))
+            && passes.all(|it| {
+                !it.is_awaited(now_ms)
+                    && (is_with_echo(it) || agrees(it.heard.as_deref().unwrap_or_default()))
+            })
     }
 
-    /// Whether the person said yes to this question, and with `is_sure` also that it was surely
-    /// not this PC. Whatever they say after that does not matter.
-    pub fn is_yes_to(&self, ask: AskId, is_sure: bool) -> bool {
-        let is_meant =
-            |piece: &Piece| piece.asked == Some(ask) && (piece.is_surely_theirs() || !is_sure);
-        let pieces = self.pieces.iter().filter(|it| it.has_own_words());
-        let mut words = Vec::new();
-        for piece in pieces.take_while(|it| is_meant(it)) {
-            words.extend(piece.heard.iter().flatten().cloned());
-            if read_command(&words) == Some(Command::Approve) {
-                return true;
-            }
-        }
-        // Only the whole recording has it, so it can have been any piece.
-        self.find_in_pieces()
-            .is_none_or(|it| it.0 != Command::Approve)
-            && self.pieces.iter().all(|it| is_meant(it))
+    /// Whether the person said yes to this question. What cannot be undone needs GRUVE's name, and
+    /// everything else needs it if this PC may have said it. The name has to be said to the same
+    /// question. Whatever follows does not matter.
+    pub fn is_yes_to(&self, ask: AskId, is_serious: bool) -> bool {
+        let allows = |words: &[String], pieces: &[&Piece]| {
+            let is_theirs = || pieces.iter().all(|it| it.is_surely_theirs());
+            read_command(words) == Some(Command::Approve)
+                && pieces.iter().all(|it| it.asked == Some(ask))
+                && (is_named(words) || !is_serious && is_theirs())
+        };
+        let pieces = self.pieces.iter().copied();
+        let pieces: Vec<_> = pieces.filter(|it| it.has_own_words()).collect();
+        let in_pieces = (1..=pieces.len()).any(|count| {
+            let heard = pieces[..count].iter().flat_map(|it| &it.heard);
+            allows(
+                &heard.flatten().cloned().collect::<Vec<_>>(),
+                &pieces[..count],
+            )
+        });
+        // If only the whole recording has it, it can have been any piece.
+        in_pieces
+            || self
+                .find_usable_whole()
+                .is_some_and(|it| allows(&it, &self.pieces))
     }
 }
