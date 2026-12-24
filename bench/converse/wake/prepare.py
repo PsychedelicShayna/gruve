@@ -19,6 +19,8 @@ import soundfile
 
 RATE = 16_000
 PAUSE = RATE * 8 // 10
+# An hour of speech has something louder than this, also from far away.
+QUIET = 1_000
 
 # Which files make up a set, and which are for choosing thresholds.
 SETS = {
@@ -42,9 +44,11 @@ def read_clips(path):
     file = pyarrow.parquet.ParquetFile(path)
     for batch in file.iter_batches(batch_size=64):
         for row in batch.to_pylist():
-            samples, rate = soundfile.read(io.BytesIO(row["audio"]["bytes"]), dtype="int16")
+            # Some files hold fractions. Read as whole numbers they would be next to silent.
+            samples, rate = soundfile.read(io.BytesIO(row["audio"]["bytes"]))
             assert rate == RATE and samples.ndim == 1, (path, rate, samples.shape)
             text = " ".join(str(find_column(row, TEXT_COLUMNS)).split())
+            samples = numpy.round(samples * 32768).clip(-32768, 32767).astype("<i2")
             yield samples, find_column(row, SPEAKER_COLUMNS), text
 
 
@@ -53,18 +57,21 @@ def write_part(name, clips, out):
     noise = numpy.random.default_rng(1)
     position = 0
     spoken = 0
+    loudest = 0
 
     with open(out / f"{name}.s16", "wb") as audio, open(out / f"{name}.tsv", "w") as table:
         for samples, speaker, text in clips:
             pause = numpy.round(noise.normal(0, 4, PAUSE)).astype("<i2")
             audio.write(pause.tobytes())
-            audio.write(samples.astype("<i2").tobytes())
+            audio.write(samples.tobytes())
             begin = position + PAUSE
             position = begin + len(samples)
             spoken += len(samples)
+            loudest = max(loudest, int(abs(samples.astype(int)).max(initial=0)))
             print(begin, position, speaker, text, sep="\t", file=table)
             if position > 3600 * RATE:
                 break
+    assert loudest > QUIET, f"{name} is next to silent, its loudest sample is {loudest}"
     return spoken / RATE
 
 
