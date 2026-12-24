@@ -7,8 +7,6 @@ const LONGEST: usize = 300;
 /// A cut leaves at least so many characters before it, if it can.
 const SHORTEST_PART: usize = 100;
 
-/// Longer ones are no addresses, so nobody looks for their end.
-const LONGEST_ADDRESS: usize = 2_000;
 /// So many stars are looked at to tell an emphasis from a calculation.
 const MOST_STARS_AHEAD: usize = 100;
 
@@ -261,6 +259,7 @@ fn leave_out_emphasis(signs: &[Sign]) -> Vec<Sign> {
 
 /// Of `[text](address)`, only the text is read. The address can have brackets in pairs.
 fn keep_link_texts(signs: &[Sign]) -> Vec<Sign> {
+    let ends = list_closing(signs);
     let mut kept: Vec<Sign> = Vec::new();
     // Where a link may have begun in what is kept.
     let mut begins = Vec::new();
@@ -268,11 +267,11 @@ fn keep_link_texts(signs: &[Sign]) -> Vec<Sign> {
     while at < signs.len() {
         let is_middle = signs[at].is(']') && signs.get(at + 1).is_some_and(|it| it.is('('));
         let begin = begins.last().filter(|_| is_middle).copied();
-        let end = begin.and_then(|_| find_closing(&signs[at + 1..]));
+        let end = begin.and_then(|_| ends[at + 1]);
         if let (Some(begin), Some(end)) = (begin, end) {
             begins.pop();
             kept.remove(begin);
-            at += 1 + end + 1;
+            at = end + 1;
             continue;
         }
         if signs[at].is('[') {
@@ -284,13 +283,20 @@ fn keep_link_texts(signs: &[Sign]) -> Vec<Sign> {
     kept
 }
 
-/// The bracket that closes the first one.
-fn find_closing(signs: &[Sign]) -> Option<usize> {
-    let mut depth = 0;
-    signs.iter().take(LONGEST_ADDRESS).position(|it| {
-        depth += i32::from(it.is('(')) - i32::from(it.is(')'));
-        depth == 0
-    })
+/// For every round bracket, the place of the one that closes it.
+fn list_closing(signs: &[Sign]) -> Vec<Option<usize>> {
+    let mut ends = vec![None; signs.len()];
+    let mut open = Vec::new();
+    for (at, sign) in signs.iter().enumerate() {
+        if sign.is('(') {
+            open.push(at);
+        } else if sign.is(')')
+            && let Some(begin) = open.pop()
+        {
+            ends[begin] = Some(at);
+        }
+    }
+    ends
 }
 
 fn split_line(line: &str) -> Vec<String> {
@@ -476,6 +482,15 @@ mod tests {
             let text = part.repeat(200_000 / part.len());
             assert!(!split_into_sentences(&text).is_empty() || part == "](");
         }
+    }
+
+    #[test]
+    fn the_address_of_a_link_can_be_long() {
+        let long = format!(
+            "See [the chart](https://example.org/{}) now.",
+            "a".repeat(5_000)
+        );
+        assert_eq!(split_into_sentences(&long), ["See the chart now."]);
     }
 
     #[test]
