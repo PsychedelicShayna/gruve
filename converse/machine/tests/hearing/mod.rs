@@ -496,8 +496,7 @@ impl Hearing<'_> {
         }
         for before in self.combine_answers(last, list, counts) {
             if !piece.has_own_words() {
-                texts.push(before);
-                continue;
+                texts.push(before.clone());
             }
             let answers = list(piece);
             let answers = answers.iter();
@@ -834,11 +833,11 @@ impl Hearing<'_> {
     /// have said it once more, because an answer about several has it more often than the pieces.
     fn find_last_possible(&self, command: Command) -> u64 {
         let counts = self.count_in_pieces(command);
-        // If no piece has a whole "stop", nobody can tell where it was said, and in doubt it stops too
-        // much.
+        // If no piece has a whole "stop" or "fresh conversation", nobody can tell where it was said,
+        // and in doubt it ends too much.
         let is_whole = |words: &Vec<String>| !find_whole_commands(words, command).is_empty();
         let mut heard = counts.iter().flat_map(|(_, it)| it.list_heard());
-        if command == Command::Stop && !heard.any(is_whole) {
+        if matches!(command, Command::Stop | Command::Fresh) && !heard.any(is_whole) {
             return counts.last().map_or(0, |(_, it)| it.began);
         }
         let known = counts.iter().map(|(count, _)| count).sum();

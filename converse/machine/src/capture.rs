@@ -559,19 +559,24 @@ impl Spoken {
             if piece.heard == Heard::Failed {
                 texts.clear();
             }
-            if piece.heard == Heard::Words {
+            if piece.has_final_text() {
                 let answers = list_answers(piece).into_iter();
                 let answers = answers.filter(|it| wants(&it.text));
                 let answers: Vec<_> = answers.collect();
-                if texts.len() * answers.len() > MOST_COMBINATIONS {
+                if texts.len() * (answers.len() + 1) > MOST_COMBINATIONS {
                     return None;
                 }
+                // Where the best answer has no words, an earlier one can have had some.
+                let without = match piece.heard {
+                    Heard::Nothing => texts.clone(),
+                    _ => Vec::new(),
+                };
                 let add = |text: &String| {
                     let text = text.clone();
                     let longer = answers.iter().map(move |it| format!("{text} {}", it.text));
                     longer.collect::<Vec<_>>()
                 };
-                texts = texts.iter().flat_map(add).collect();
+                texts = texts.iter().flat_map(add).chain(without).collect();
             }
 
             let passes = self.passes.iter().filter(|it| it.segments == place + 1);
@@ -1323,13 +1328,14 @@ impl Machine {
         self.text_changed(utt);
     }
 
-    /// If a command waits for missing answers, their time begins again as soon as it is the command's
-    /// turn. What is left of the time before that must not end it.
+    /// If the words are a command that waits for missing answers, their time begins as soon as it is
+    /// the command's turn. What is left of any time before that must not end it, also if only the
+    /// text of a noise was waited for.
     fn renew_wait(&mut self, utt: UttId) {
-        let spoken = self.find_spoken(utt);
-        if spoken.is_some_and(|it| it.waits_since_ms.take().is_some()) {
-            self.clear_timer(Timer::Whole(utt));
+        if let Some(spoken) = self.find_spoken(utt) {
+            spoken.waits_since_ms = None;
         }
+        self.clear_timer(Timer::Whole(utt));
     }
 
     /// Nobody knows what was said there. Only the whole text can still tell.
