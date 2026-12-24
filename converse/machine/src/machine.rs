@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use gruve_events::{
-    AskId, Began, CallId, Clock, Command, Cue, EarState, Effect, Envelope, Event, KeptOrder,
-    OpenAsk, OpenUtterance, Problem, PromptId, Report, RunningWorker, Snapshot, Timer, Tool, UttId,
+    AskId, CallId, Clock, Command, Cue, EarState, Effect, Envelope, Event, KeptOrder, OpenAsk,
+    OpenUtterance, Problem, PromptId, Report, RunningWorker, Snapshot, Timer, Tool, UttId,
     WorkerId,
 };
 
@@ -314,7 +314,7 @@ impl Machine {
     pub fn snapshot(&self) -> Snapshot {
         let utterances = self.utterances.open.iter().map(|open| OpenUtterance {
             utt: open.utt,
-            began: Began::Typed,
+            began: open.began,
             stage: open.stage,
             segments: Vec::new(),
         });

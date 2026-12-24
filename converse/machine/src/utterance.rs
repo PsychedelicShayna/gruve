@@ -3,18 +3,21 @@
 //! Every utterance reaches exactly one resting place: done, kept, parked, dropped or empty. So
 //! far they are typed, so they begin complete and only wait for the judge and the assistant.
 
+use std::time::Duration;
+
 use gruve_events::{
     AskId, Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, PromptId, Rest, Stage,
     State, Timer, UttId, Words,
 };
 
 use crate::Machine;
-use crate::phrases::{Meaning, understand};
+use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
 
 #[derive(Debug)]
 pub(crate) struct Utterance {
     pub(crate) utt: UttId,
+    pub(crate) began: Began,
     pub(crate) stage: Stage,
     pub(crate) raw: String,
     pub(crate) words: Words,
@@ -26,6 +29,22 @@ pub(crate) struct Utterance {
     pub(crate) attempt: Option<PromptId>,
     /// An earlier attempt may have run.
     pub(crate) resend: bool,
+}
+
+impl Utterance {
+    fn new(utt: UttId, began: Began) -> Utterance {
+        Utterance {
+            utt,
+            began,
+            stage: Stage::Checking,
+            raw: String::new(),
+            words: Words::Undecided,
+            question: None,
+            is_ready: false,
+            attempt: None,
+            resend: false,
+        }
+    }
 }
 
 /// An order that was not carried out. It waits for "try again".
@@ -93,8 +112,7 @@ impl Machine {
         }
     }
 
-    /// Ends the wait for the judge, if there still is one.
-    fn stop_checking(&mut self, utt: UttId) {
+    fn cancel_question(&mut self, utt: UttId) {
         let question = self
             .utterances
             .find_open(utt)
@@ -102,12 +120,12 @@ impl Machine {
         if let Some(ask) = question {
             self.act(Effect::CancelJudge { ask });
         }
-        self.clear_timer(Timer::Check(utt));
     }
 
     fn take_to_rest(&mut self, utt: UttId, rest: Rest) -> Option<Utterance> {
-        self.stop_checking(utt);
+        self.cancel_question(utt);
         let utterance = self.utterances.take_open(utt)?;
+        self.clear_timer(Timer::Check(utt));
         self.emit(Event::UttRest { utt, rest });
         Some(utterance)
     }
@@ -157,44 +175,49 @@ impl Machine {
         }
     }
 
+    /// A new question replaces the one before it, because the text has changed since.
+    fn ask_judge(&mut self, utt: UttId, text: &str, silence: Duration) {
+        self.cancel_question(utt);
+        let ask = self.numbers.next_ask();
+        if let Some(utterance) = self.utterances.find_open(utt) {
+            utterance.question = Some(ask);
+            utterance.words = Words::Undecided;
+        }
+        self.act(Effect::AskJudge {
+            ask,
+            utt,
+            text: text.to_owned(),
+            silence_ms: silence.as_millis() as u32,
+        });
+    }
+
     /// Typed text needs no cleaning, and it is always meant for the assistant. Only whether it
     /// asks for spoken words is open. An order to explain certainly does.
     fn check_typed(&mut self, utt: UttId, text: &str) {
-        let asks_for_words = matches!(
-            understand(text),
-            Meaning::Command {
-                command: Command::Explain,
-                ..
-            }
-        );
-        let question = (!asks_for_words).then(|| self.numbers.next_ask());
-
+        let asks_for_words = wants_words(text);
         self.utterances.open.push(Utterance {
-            utt,
-            stage: Stage::Checking,
             raw: text.to_owned(),
-            words: match asks_for_words {
-                true => Words::Required,
-                false => Words::Undecided,
-            },
-            question,
-            is_ready: asks_for_words,
-            attempt: None,
-            resend: false,
+            ..Utterance::new(utt, Began::Typed)
         });
 
         // Nobody types by accident, so it has to survive from the first moment.
         self.act(Effect::KeepAudio { utt });
         self.enter_stage(utt, Stage::Checking);
-        if let Some(ask) = question {
-            self.act(Effect::AskJudge {
-                ask,
-                utt,
-                text: text.to_owned(),
-                silence_ms: 0,
-            });
+        if asks_for_words {
+            self.require_words(utt);
+        } else {
+            self.ask_judge(utt, text, Duration::ZERO);
             self.start_timer(Timer::Check(utt), self.limits.check);
         }
+    }
+
+    /// Nobody has to judge it. A sound alone would explain nothing.
+    fn require_words(&mut self, utt: UttId) {
+        self.cancel_question(utt);
+        if let Some(utterance) = self.utterances.find_open(utt) {
+            utterance.words = Words::Required;
+        }
+        self.consider_ready(utt);
     }
 
     /// The newest order that the assistant has not confirmed. One that was given up counts too,
@@ -337,8 +360,18 @@ impl Machine {
         if let Some(utterance) = asked_about {
             utterance.words = words;
             utterance.question = None;
-            utterance.is_ready = true;
             let utt = utterance.utt;
+            self.consider_ready(utt);
+        }
+    }
+
+    /// Nothing is left to wait for once it is judged.
+    fn consider_ready(&mut self, utt: UttId) {
+        let Some(utterance) = self.utterances.find_open(utt) else {
+            return;
+        };
+        if utterance.stage == Stage::Checking && utterance.question.is_none() {
+            utterance.is_ready = true;
             self.clear_timer(Timer::Check(utt));
         }
     }
@@ -347,10 +380,8 @@ impl Machine {
     /// never going to be cleaned, so there is no sound for missing clean-up.
     pub(crate) fn checking_took_too_long(&mut self, utt: UttId) {
         self.row("U21");
-        self.stop_checking(utt);
-        if let Some(utterance) = self.utterances.find_open(utt) {
-            utterance.is_ready = true;
-        }
+        self.cancel_question(utt);
+        self.consider_ready(utt);
     }
 
     /// Lets the next order go once the one before it is sent or rests, and then sends

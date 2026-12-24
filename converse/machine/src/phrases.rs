@@ -182,6 +182,17 @@ fn skip_separators(text: &str) -> &str {
     text.trim_start_matches(SEPARATORS).trim()
 }
 
+/// Whether the text asks for an explanation and says nothing else.
+pub(crate) fn wants_words(text: &str) -> bool {
+    matches!(
+        understand(text),
+        Meaning::Command {
+            command: Command::Explain,
+            ..
+        }
+    )
+}
+
 /// Reads a complete utterance the way GRUVE itself understands it.
 pub(crate) fn understand(text: &str) -> Meaning<'_> {
     let words = split_into_words(text);

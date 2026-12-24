@@ -3,7 +3,7 @@
 //! Nothing that was sent is lost: an order that fails is kept, and news leads the next prompt.
 
 use gruve_events::{
-    Began, Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId,
+    Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId,
 };
 
 use crate::Machine;
@@ -129,7 +129,7 @@ impl Machine {
 
         Some(OrderFacts {
             utt,
-            began: Began::Typed,
+            began: utterance.began,
             words: utterance.words,
             cleaned: None,
             raw: utterance.raw.clone(),
