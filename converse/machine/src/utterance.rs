@@ -69,6 +69,14 @@ impl Utterance {
         self.ordered_seq.max(began_seq.unwrap_or_default())
     }
 
+    /// The same for a command, from the first to the last place where it can have begun.
+    pub(crate) fn find_possible_beginnings_of(&self, command: Command) -> (u64, u64) {
+        let spoken = self.spoken.as_ref();
+        let beginnings = spoken.and_then(|it| it.find_beginning_of(command));
+        let (first, last) = beginnings.unwrap_or_default();
+        (self.ordered_seq.max(first), self.ordered_seq.max(last))
+    }
+
     /// The final text, or as much of it as is known.
     pub(crate) fn text(&self) -> String {
         match &self.spoken {
@@ -293,6 +301,15 @@ impl Machine {
             .iter()
             .rfind(|open| open.stage != Stage::Sent && open.ordered_seq <= seq)
             .map_or(given_up, |open| Some(open.utt))
+    }
+
+    /// It was said with one of these events or in between. An order that may not be meant stays.
+    pub(crate) fn never_mind_between(&mut self, first: u64, last: u64) {
+        if self.find_unconfirmed_order(first) == self.find_unconfirmed_order(last) {
+            return self.never_mind(first);
+        }
+        self.play(Cue::Say(State::No));
+        self.notify_with_hint("It is not clear which order you mean.", "stop");
     }
 
     /// `said_seq` is the event with which it was said.

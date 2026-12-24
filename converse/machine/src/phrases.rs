@@ -199,11 +199,17 @@ pub(crate) fn list_words(text: &str) -> Vec<String> {
     words.map(|word| word.plain).collect()
 }
 
-/// Whether somebody has only begun to ask for a fresh conversation, as in "Computer, fresh".
-pub(crate) fn begins_fresh_call(text: &str) -> bool {
+/// Whether somebody has only begun to say this command, as in "Computer, fresh" or "never".
+pub(crate) fn begins_command(text: &str, wanted: Command) -> bool {
     let words = split_into_words(text);
-    let mut beginnings = find_beginnings(&words).into_iter();
-    beginnings.any(|begin| begin + 1 == words.len() && words[begin].plain == FRESH[0])
+    let beginnings = find_beginnings(&words);
+    let is_begun = |phrase: &[&str]| {
+        let ends_behind = |begin: usize| begin + 1 == words.len();
+        let mut beginnings = beginnings.iter();
+        phrase.len() > 1 && beginnings.any(|it| ends_behind(*it) && words[*it].plain == phrase[0])
+    };
+    let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
+    commands.any(|(phrase, _)| is_begun(phrase))
 }
 
 /// Whether this only leads in to something, as in "Yes. Computer," or in silence.
