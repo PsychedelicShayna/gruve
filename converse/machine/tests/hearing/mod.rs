@@ -580,6 +580,12 @@ impl Hearing<'_> {
         let is_named_yes =
             |words: &[String]| is_named(words) && read_command(words) == Some(Command::Approve);
         let texts = self.combine_answers(self.pieces.len(), &|_| true);
+        // Behind a gap can be anything, but what was heard before it was heard.
+        let mut gaps = (0..self.pieces.len()).filter(|it| self.pieces[*it].heard.is_none());
+        let is_unnamed = |words: &Vec<String>| !words.is_empty() && !is_named(words);
+        if gaps.any(|gap| self.combine_answers(gap, &|_| true).iter().any(is_unnamed)) {
+            return false;
+        }
         // Whoever heard nothing at all knows nothing about it.
         let mut texts = texts.iter().filter(|it| !it.is_empty());
         texts.all(|it| is_named_yes(it))

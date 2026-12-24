@@ -16,7 +16,7 @@ use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
     Meaning, begins_command, cut_words, ends_with_beginning, find_end_phrase, fits_into,
-    has_content, has_other_number, has_word_of, is_lead_in, list_words, understand,
+    has_content, has_other_number, has_word_of, is_lead_in, is_unnamed, list_words, understand,
 };
 use crate::utterance::Utterance;
 
@@ -382,16 +382,17 @@ impl Spoken {
         [self.join_text()].into_iter().chain(others).collect()
     }
 
-    /// Every text that comes out if each part of the recording is taken from any answer about it. An
-    /// answer about the first few pieces can stand for all of them. Only the answers that are
-    /// wanted count. None if there are too many texts.
+    /// Every text of the first pieces that comes out if each part is taken from any answer about
+    /// it. An answer about the first few pieces can stand for all of them. Only the answers that
+    /// are wanted count. None if there are too many texts.
     fn list_combinations(
         &self,
+        pieces: usize,
         wants: impl Fn(&str) -> bool,
         wants_pass: impl Fn(&Pass) -> bool,
     ) -> Option<Vec<String>> {
         let mut texts = vec![String::new()];
-        for (place, piece) in self.segments.iter().enumerate() {
+        for (place, piece) in self.segments[..pieces].iter().enumerate() {
             if piece.heard == Heard::Failed {
                 texts.clear();
             }
@@ -434,14 +435,20 @@ impl Spoken {
         let is_from_pc = |it: &Segment| {
             it.heard != Heard::Nothing && it.find_newest_witness() == Some(Witness::Echo)
         };
+        let list = |pieces| self.list_combinations(pieces, |_| true, |_| true);
+        // Whatever nobody could recognise can hide more words, but no name in those before it.
+        let is_gap = |it: &usize| self.segments[*it].heard == Heard::Failed;
+        let mut gaps = (0..self.segments.len()).filter(is_gap);
+        let is_unnamed_before =
+            |gap| list(gap).is_none_or(|texts| texts.iter().any(|it| is_unnamed(it)));
+
         !self.segments.iter().any(is_from_pc)
-            && self
-                .list_combinations(|_| true, |_| true)
-                .is_some_and(|texts| {
-                    // A try that heard nothing at all says nothing about the others.
-                    let mut texts = texts.iter().filter(|it| !list_words(it).is_empty());
-                    texts.all(|it| is_named_yes(it))
-                })
+            && !gaps.any(is_unnamed_before)
+            && list(self.segments.len()).is_some_and(|texts| {
+                // A try that heard nothing at all says nothing about the others.
+                let mut texts = texts.iter().filter(|it| !list_words(it).is_empty());
+                texts.all(|it| is_named_yes(it))
+            })
     }
 
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
@@ -636,7 +643,7 @@ impl Spoken {
         let command = Command::Stop;
         let can_count = |pass: &Pass| self.is_from_person(&pass.words, pass.segments);
         let can_fit = |text: &str| !list_words(text).is_empty() && fits_into(text, command);
-        let texts = self.list_combinations(can_fit, can_count);
+        let texts = self.list_combinations(self.segments.len(), can_fit, can_count);
         // So many answers that could all be a part of it. In doubt, it was said.
         let is_said = || {
             let answers = self.segments.iter().flat_map(|it| it.list_counting());

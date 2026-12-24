@@ -155,6 +155,10 @@ fn starts_with_wake_phrase(words: &[Word]) -> bool {
     WAKE_PHRASES.iter().any(|phrase| starts_with(words, phrase))
 }
 
+fn has_wake_phrase(words: &[Word]) -> bool {
+    (0..words.len()).any(|at| starts_with_wake_phrase(&words[at..]))
+}
+
 fn ends_with(words: &[Word], phrase: &[&str]) -> bool {
     words.len() >= phrase.len() && starts_with(&words[words.len() - phrase.len()..], phrase)
 }
@@ -281,6 +285,12 @@ pub(crate) fn fits_into(text: &str, wanted: Command) -> bool {
     })
 }
 
+/// Whether anything is said, and GRUVE's name is not in it.
+pub(crate) fn is_unnamed(text: &str) -> bool {
+    let words = split_into_words(text);
+    !words.is_empty() && !has_wake_phrase(&words)
+}
+
 /// Whether any of these words is a part of this command.
 pub(crate) fn has_word_of(text: &str, wanted: Command) -> bool {
     let words = split_into_words(text);
@@ -323,8 +333,7 @@ pub(crate) fn is_lead_in(text: &str) -> bool {
 /// Whether anything is said besides calling GRUVE. "Yes" can be an answer, with the name or not.
 pub(crate) fn has_content(text: &str) -> bool {
     let words = split_into_words(text);
-    let calls = (0..words.len()).any(|at| starts_with_wake_phrase(&words[at..]));
-    let is_only_a_call = calls && find_beginnings(&words).contains(&words.len());
+    let is_only_a_call = has_wake_phrase(&words) && find_beginnings(&words).contains(&words.len());
 
     let is_command = matches!(understand(text), Meaning::Command { .. });
     is_command || (!words.is_empty() && !is_only_a_call)
@@ -345,7 +354,7 @@ pub(crate) fn understand(text: &str) -> Meaning<'_> {
     let beginnings = find_beginnings(&words);
 
     if let Some(command) = find_command(&words, &beginnings) {
-        let by_name = (0..words.len()).any(|at| starts_with_wake_phrase(&words[at..]));
+        let by_name = has_wake_phrase(&words);
         return Meaning::Command { command, by_name };
     }
 
