@@ -31,8 +31,8 @@ pub(crate) struct Prompted {
     /// The turn began with it. An order that arrives in the middle of a turn may be read by it or
     /// left for the next one, and only the assistant's program knows which.
     pub(crate) is_taken_in: bool,
-    /// A turn began before anybody had confirmed anything. That can have been its own, and then
-    /// it is over although nobody says so.
+    /// A turn began before anybody had confirmed it, or followed one of which that is true. That
+    /// can have been its own, and then it is over although nobody says so.
     pub(crate) may_be_over: bool,
     /// It was accepted when the turn began, and waits for its own.
     pub(crate) is_waiting: bool,
@@ -331,6 +331,7 @@ impl Machine {
 
     pub(crate) fn prompt_accepted(&mut self, prompt: PromptId) {
         self.await_late_news(prompt);
+        let is_doubtful = self.turn.is_doubtful && self.turn.agent == AgentState::Running;
         let Some(prompted) = self.find_prompt(prompt) else {
             // An attempt that was replaced can still be what the next turn is about.
             let mut unawaited = self.turn.unawaited.iter_mut();
@@ -344,6 +345,7 @@ impl Machine {
             return;
         }
         prompted.accepted = true;
+        prompted.may_be_over |= is_doubtful;
         let was_given_up = std::mem::take(&mut prompted.is_given_up);
         let order = prompted.order;
         let is_still_needed = prompted.is_still_needed();

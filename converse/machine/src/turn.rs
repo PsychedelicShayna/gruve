@@ -93,6 +93,9 @@ pub(crate) struct Turn {
     /// Nobody had confirmed anything when the running turn began, so it can be that of any of
     /// these.
     may_have_begun: BTreeSet<PromptId>,
+    /// The prompt that the running turn is taken for may be over already. Then the turn is that of
+    /// the one behind it, which can also arrive in the middle.
+    pub(crate) is_doubtful: bool,
     /// Calls of this turn that have been handled.
     calls: Vec<CallId>,
     /// They still count in the next turn, because that can be the one they came from.
@@ -404,6 +407,12 @@ impl Machine {
 
         for prompted in &mut self.turn.prompts {
             prompted.may_be_over |= !is_begun && !prompted.accepted;
+        }
+        let mut begun = self.turn.prompts.iter().filter(|it| it.is_taken_in);
+        self.turn.is_doubtful = begun.any(|it| it.may_be_over);
+        let next = self.turn.prompts.iter_mut().find(|it| it.is_waiting);
+        if let Some(next) = next.filter(|_| self.turn.is_doubtful) {
+            next.may_be_over = true;
         }
 
         let sent = self.turn.prompts.iter().filter(|it| !it.is_done);
