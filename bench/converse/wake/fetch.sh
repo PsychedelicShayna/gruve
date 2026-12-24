@@ -8,6 +8,7 @@ list=$(dirname "$(readlink -f "$0")")/sources.tsv
 fetch_one() {
     folder=$1 file=$2 want=$3 url=$4
     target=$data/$folder/$file
+    # A file only gets this name once its hash was right.
     [ -e "$target" ] && return 0
     mkdir -p "$data/$folder"
     curl -sSL --fail --retry 5 --retry-delay 5 -C - -o "$target.part" "$url"
@@ -27,4 +28,4 @@ if [ $# -gt 1 ]; then
     exit
 fi
 
-grep -v '^#' "$list" | cut -f1-4 | xargs -P 4 -L 1 "$0" "$data"
+grep -v '^#' "$list" | cut -f1-4 | xargs -P 4 -L 1 sh "$(readlink -f "$0")" "$data"
