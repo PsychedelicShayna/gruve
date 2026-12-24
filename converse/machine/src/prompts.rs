@@ -283,7 +283,7 @@ impl Machine {
     pub(crate) fn take_back(&mut self, utt: UttId) -> bool {
         let is_its_own = |prompted: &Prompted| prompted.order == Some(utt);
         let mut sent = self.turn.prompts.iter().chain(&self.turn.unawaited);
-        if !sent.any(is_its_own) {
+        if !sent.any(is_its_own) && !self.turn.has_read(utt, &self.attempts) {
             return true;
         }
         let is_in_the_way = |prompted: &Prompted| !is_its_own(prompted) && prompted.is_awaited();

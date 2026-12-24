@@ -8,7 +8,7 @@ use gruve_events::{
 };
 
 use crate::Machine;
-use crate::attempts::Origin;
+use crate::attempts::{Attempts, Origin};
 use crate::notices::{TRY_AGAIN, describe};
 use crate::prompts::Prompted;
 use crate::restart::Fresh;
@@ -156,9 +156,9 @@ impl Turn {
     }
 
     /// What a step of this moment may be about: everything that the assistant may have read
-    /// since the turn began, even if nobody has confirmed it.
+    /// since the turn began, even if nobody has confirmed it or it has failed since.
     pub(crate) fn find_origin(&self) -> Origin {
-        let mut origin = Origin::default();
+        let mut origin = self.failed.clone();
         let sent = self.prompts.iter().chain(&self.unawaited);
         for prompted in sent.filter(|it| !it.was_done_before) {
             origin.join(&prompted.find_origin());
@@ -178,6 +178,18 @@ impl Turn {
             }
         }
         origin
+    }
+
+    /// Whether the running turn has read an attempt that is over already. Nobody else waits for it,
+    /// but the assistant can still act on it.
+    pub(crate) fn has_read(&self, utt: UttId, attempts: &Attempts) -> bool {
+        self.agent == AgentState::Running && attempts.may_be_for(&self.failed, utt)
+    }
+
+    /// The turn is over, and with it what only this turn still had in mind.
+    fn forget_what_was_read(&mut self) {
+        self.failed = Origin::default();
+        self.unawaited.retain(|it| !it.is_done);
     }
 
     /// Takes back news that is over, unless the assistant has it already.
@@ -413,7 +425,6 @@ impl Machine {
 
         self.turn.is_failure_heard = false;
         self.stop_awaiting_a_turn();
-        self.turn.failed = Origin::default();
         self.begin_with_waiting_prompts(is_announced);
 
         self.start_timer(Timer::Silent, self.limits.silent);
@@ -640,6 +651,7 @@ impl Machine {
         self.clear_timer(Timer::Silent);
         self.stop_awaiting_a_turn();
         self.turn.agent = AgentState::Idle;
+        self.turn.forget_what_was_read();
 
         let prompts = std::mem::take(&mut self.turn.prompts);
         let (ended, later) = prompts.into_iter().partition(|item| ends(item));
@@ -756,6 +768,17 @@ impl Machine {
         }
     }
 
+    /// The turn that read it may still go on with it.
+    fn finish_unawaited(&mut self, prompt: PromptId, aborted: bool) {
+        let goes_on = self.turn.agent == AgentState::Running && !aborted;
+        for it in &mut self.turn.unawaited {
+            it.is_done |= it.prompt == prompt;
+        }
+        self.turn
+            .unawaited
+            .retain(|it| it.prompt != prompt || (goes_on && it.accepted));
+    }
+
     pub(crate) fn prompt_done(&mut self, prompt: PromptId, error: Option<Problem>, aborted: bool) {
         // Whoever stopped it needs no reminder, and wants nothing more done.
         if aborted {
@@ -765,7 +788,7 @@ impl Machine {
             self.take_permission_from(utt);
         }
         let Some(prompted) = self.find_prompt(prompt) else {
-            self.turn.unawaited.retain(|it| it.prompt != prompt);
+            self.finish_unawaited(prompt, aborted);
             return;
         };
         if !prompted.accepted || prompted.is_done {
@@ -837,6 +860,7 @@ impl Machine {
             }
             self.fail_in_turn(failed, problem);
         }
+        self.turn.forget_what_was_read();
         self.finish_orders_of_turn();
         self.look_for_another_turn();
     }
