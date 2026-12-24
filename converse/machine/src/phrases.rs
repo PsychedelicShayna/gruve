@@ -245,6 +245,31 @@ pub(crate) fn cut_words(text: &str, range: Range<usize>) -> &str {
     &text[begin..end.max(begin)]
 }
 
+/// Whether each of these words can be a part of this command, or lead in to it, or follow it. A text
+/// with any other word is not that command, whatever stands around it.
+pub(crate) fn fits_into(text: &str, wanted: Command) -> bool {
+    let is_around = |word: &str| {
+        let mut phrases = WAKE_PHRASES.iter().chain(END_PHRASES);
+        phrases.any(|phrase| phrase.contains(&word))
+    };
+    let words = split_into_words(text);
+    words.iter().all(|word| {
+        let word = word.plain.as_str();
+        is_word_of(word, wanted) || LEAD_IN_WORDS.contains(&word) || is_around(word)
+    })
+}
+
+/// Whether any of these words is a part of this command.
+pub(crate) fn has_word_of(text: &str, wanted: Command) -> bool {
+    let words = split_into_words(text);
+    words.iter().any(|word| is_word_of(&word.plain, wanted))
+}
+
+fn is_word_of(word: &str, wanted: Command) -> bool {
+    let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
+    commands.any(|(phrase, _)| phrase.contains(&word))
+}
+
 /// Whether somebody has only begun to say this command, as in "Computer, fresh" or "never".
 pub(crate) fn begins_command(text: &str, wanted: Command) -> bool {
     let words = split_into_words(text);

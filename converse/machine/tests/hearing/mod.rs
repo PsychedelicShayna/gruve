@@ -246,18 +246,28 @@ impl Hearing<'_> {
         self.use_whole(self.find_whole()?)
     }
 
-    /// Everything that the pieces can say together, with any answer about each of them.
-    fn combine_answers(&self) -> Vec<Vec<String>> {
-        let mut texts = vec![Vec::new()];
-        for piece in self.pieces.iter().filter(|it| it.has_own_words()) {
+    /// Everything that the first pieces can say together: any answer about all of them, or any
+    /// answer about the last of them behind everything that the ones before it can say.
+    fn combine_answers(&self, count: usize, counts: &dyn Fn(&Pass) -> bool) -> Vec<Vec<String>> {
+        let Some(last) = count.checked_sub(1) else {
+            return vec![Vec::new()];
+        };
+        let passes = self.passes.iter().filter(|it| it.pieces == count);
+        let passes = passes.filter(|it| counts(it));
+        let mut texts: Vec<_> = passes.filter_map(|it| it.heard.clone()).collect();
+        texts.retain(|it| !it.is_empty());
+
+        let piece = self.pieces[last];
+        if piece.heard.is_none() {
+            return texts;
+        }
+        for before in self.combine_answers(last, counts) {
+            if !piece.has_own_words() {
+                texts.push(before);
+                continue;
+            }
             let answers = piece.answers.iter().filter(|it| !it.is_empty());
-            let answers: Vec<_> = answers.collect();
-            let add = |text: &Vec<String>| {
-                let text = text.clone();
-                let longer = answers.iter().map(move |it| [&text[..], it].concat());
-                longer.collect::<Vec<_>>()
-            };
-            texts = texts.iter().flat_map(add).collect();
+            texts.extend(answers.map(|it| [&before[..], it].concat()));
         }
         texts
     }
@@ -268,24 +278,24 @@ impl Hearing<'_> {
         let passes = self.passes.iter();
         let about_everything = passes.filter(|it| it.pieces == self.pieces.len());
         let texts = about_everything.filter_map(|it| self.use_whole(it));
-        let is_any_missing = self.pieces.iter().any(|it| it.heard.is_none());
-        let in_pieces = self.combine_answers().into_iter();
-        let in_pieces = in_pieces.filter(|_| !is_any_missing);
+        let in_parts = self.combine_answers(self.pieces.len(), &|it| self.use_whole(it).is_some());
         texts
-            .chain(in_pieces)
+            .chain(in_parts)
             .filter(|it| read_command(it) == Some(Command::Stop))
             .collect()
     }
 
-    fn use_whole(&self, whole: &Pass) -> Option<Vec<String>> {
-        let whole = whole.heard.clone()?;
-        let heard = self.pieces.iter().filter_map(|piece| piece.heard.clone());
+    /// The words of an answer, unless this PC may have said some of them.
+    fn use_whole(&self, pass: &Pass) -> Option<Vec<String>> {
+        let whole = pass.heard.clone()?;
+        let pieces = &self.pieces[..pass.pieces];
+        let heard = pieces.iter().filter_map(|piece| piece.heard.clone());
         let heard: Vec<_> = heard.flatten().collect();
         let has_more = whole.len() > heard.len() || is_nothing(&heard) && !is_nothing(&whole);
         let is_doubtful = |piece: &&Piece| {
             piece.is_known_echo() || has_more && (piece.is_over_sound || piece.is_warned())
         };
-        (!self.pieces.iter().any(is_doubtful)).then_some(whole)
+        (!pieces.iter().any(is_doubtful)).then_some(whole)
     }
 
     /// Every text that the order may go out with. If the last request was answered twice, that can be
@@ -544,17 +554,8 @@ impl Hearing<'_> {
     fn is_named_everywhere(&self) -> bool {
         let is_named_yes =
             |words: &[String]| is_named(words) && read_command(words) == Some(Command::Approve);
-        let mut passes = self
-            .passes
-            .iter()
-            .filter(|it| it.pieces == self.pieces.len());
-        let is_in_passes = passes.all(|it| match &it.heard {
-            Some(heard) if !heard.is_empty() => is_named_yes(heard),
-            _ => true,
-        });
-        let is_any_missing = self.pieces.iter().any(|it| it.heard.is_none());
-        let mut in_pieces = self.combine_answers().into_iter();
-        is_in_passes && (is_any_missing || in_pieces.all(|it| is_named_yes(&it)))
+        let texts = self.combine_answers(self.pieces.len(), &|_| true);
+        texts.iter().all(|it| is_named_yes(it))
     }
 
     /// Whether the person said yes to this question. What cannot be undone needs GRUVE's name, and
