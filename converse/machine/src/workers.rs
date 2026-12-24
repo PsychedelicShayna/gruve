@@ -42,8 +42,13 @@ impl Worker {
 
     /// What it may be working for.
     pub(crate) fn find_origin(&self) -> Origin {
+        self.find_origin_until(u64::MAX)
+    }
+
+    /// What the jobs up to this one may be for.
+    fn find_origin_until(&self, seq: u64) -> Origin {
         let mut origin = Origin::default();
-        for job in &self.jobs {
+        for job in self.jobs.iter().filter(|job| job.seq <= seq) {
             origin.join(&job.origin);
         }
         origin
@@ -347,7 +352,7 @@ impl Machine {
         // An earlier conversation says nothing about what this one may do.
         let mut origin = Origin::default();
         if !worker.is_from_before {
-            origin = worker.find_origin();
+            origin = worker.find_origin_until(finished);
         }
         worker.jobs.retain(|job| job.seq > finished);
         worker.finished_ms = now_ms;
