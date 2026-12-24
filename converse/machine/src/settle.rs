@@ -16,6 +16,11 @@ use crate::phrases::{Meaning, list_words, understand, wants_words};
 /// The person believes that an order went out, so its sound has to be noticed.
 const LOUDER_DB: i8 = 6;
 
+fn is_yes(text: &str) -> bool {
+    let yes = Command::Approve;
+    matches!(understand(text), Meaning::Command { command, .. } if command == yes)
+}
+
 impl Machine {
     pub(crate) fn end_speech(&mut self, utt: UttId, ending: Ending) {
         self.emit(Event::UttEnded { utt, ending });
@@ -91,37 +96,55 @@ impl Machine {
             .filter(|spoken| spoken.whole == Whole::Asked(cause))
     }
 
-    pub(crate) fn whole_recognised(&mut self, utt: UttId, text: &str) {
+    /// Any answer is evidence, also one about a shorter recording.
+    fn note_pass(&mut self, utt: UttId, text: &str) {
         if let Some(cause) = self.cause {
             let spoken = self.utterances.find_unsent_speech(utt);
             spoken.into_iter().for_each(|it| it.note_pass(cause, text));
         }
+    }
+
+    /// An answer that is not the text itself can still speak against a "yes" that waits for it.
+    fn weigh_earlier_answer(&mut self, utt: UttId) {
+        if self.timers.is_running(Timer::Whole(utt)) {
+            self.text_changed(utt);
+        }
+    }
+
+    pub(crate) fn whole_recognised(&mut self, utt: UttId, text: &str) {
+        self.note_pass(utt, text);
         if let Some(spoken) = self.find_awaited_whole(utt) {
             spoken.whole = match list_words(text).is_empty() {
                 true => Whole::Missing,
                 false => Whole::Text(text.trim().to_owned()),
             };
             self.whole_changed(utt);
+        } else {
+            self.weigh_earlier_answer(utt);
         }
     }
 
     pub(crate) fn whole_failed(&mut self, utt: UttId, problem: Problem) {
+        self.note_pass(utt, "");
         if let Some(spoken) = self.find_awaited_whole(utt) {
             spoken.whole = Whole::Missing;
             spoken.problem = problem;
             self.whole_changed(utt);
+        } else {
+            self.weigh_earlier_answer(utt);
         }
     }
 
     pub(crate) fn whole_took_too_long(&mut self, utt: UttId) {
         if let Some(spoken) = self.find_spoken(utt) {
-            spoken.whole = Whole::Missing;
+            spoken.give_up_passes();
             self.whole_changed(utt);
         }
     }
 
     fn whole_changed(&mut self, utt: UttId) {
-        if self.find_captured() == Some(utt) {
+        let is_all_there = |it: &mut Spoken| !it.is_any_pass_awaited();
+        if self.find_captured() == Some(utt) && self.find_spoken(utt).is_some_and(is_all_there) {
             self.clear_timer(Timer::Whole(utt));
         }
         self.text_changed(utt);
@@ -155,11 +178,14 @@ impl Machine {
 
     /// Whatever has no text by now gets none. What has come can still be enough.
     pub(crate) fn settling_took_too_long(&mut self, utt: UttId) {
+        let is_waiting = self.timers.is_running(Timer::Whole(utt));
         if let Some(spoken) = self.find_spoken(utt) {
-            spoken.give_up_awaited_text();
-            if matches!(spoken.whole, Whole::Asked(_)) {
-                spoken.whole = Whole::Missing;
+            if is_waiting && spoken.choose_text().is_some_and(|text| is_yes(&text)) {
+                // It allows something, so it gets the time to hear a "no" after all.
+                return;
             }
+            spoken.give_up_awaited_text();
+            spoken.give_up_passes();
             self.consider_settled(utt);
         }
     }
@@ -208,19 +234,27 @@ impl Machine {
     }
 
     fn finish_text(&mut self, utt: UttId, text: &str) {
+        let meaning = understand(text);
+        let command = match meaning {
+            Meaning::Command { command, by_name } => self
+                .is_spoken_command_now(utt, text, command, by_name)
+                .then_some(command),
+            _ => None,
+        };
+        let is_any_awaited = |it: &mut Spoken| it.is_any_pass_awaited();
+        if command == Some(Command::Approve) && self.find_spoken(utt).is_some_and(is_any_awaited) {
+            // It allows something, so nothing that is still to come may say otherwise.
+            return self.wait_for_whole(utt);
+        }
+
         self.row("U16");
         self.clear_timer(Timer::Settle(utt));
         self.clear_timer(Timer::Whole(utt));
 
-        let meaning = understand(text);
-        if let Meaning::Command { command, by_name } = meaning
-            && self.is_spoken_command_now(utt, command, by_name)
-        {
+        if let Some(command) = command {
             return self.obey_spoken(utt, command);
         }
-        if meaning.is_unnamed_yes() {
-            self.explain_spoken_yes(utt);
-        }
+        self.explain_spoken_yes(utt, text);
         let (raw, opens_fresh) = match meaning {
             Meaning::FreshThen(first_order) => (first_order, true),
             _ => (text, false),
