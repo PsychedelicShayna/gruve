@@ -24,6 +24,9 @@ pub(crate) struct NewestAsk {
     /// The event since which no other question was newer. When a newer one has come and gone, it is
     /// not the same any more, because whoever spoke in between may have meant that one.
     since: u64,
+    /// How far the microphone was then. That something was said is only known a moment later, so it
+    /// can have begun before the question.
+    pub(crate) sample: u64,
 }
 
 #[derive(Debug, Default)]
@@ -111,8 +114,8 @@ impl Machine {
     pub(crate) fn note_newest_ask(&mut self) {
         let newest = self.asks.open.last().map(|it| it.ask);
         if newest != self.asks.newest.map(|it| it.ask) {
-            let since = self.seq;
-            self.asks.newest = newest.map(|ask| NewestAsk { ask, since });
+            let (since, sample) = (self.seq, self.sample);
+            self.asks.newest = newest.map(|ask| NewestAsk { ask, since, sample });
         }
     }
 

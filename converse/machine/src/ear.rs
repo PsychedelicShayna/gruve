@@ -6,6 +6,7 @@ use gruve_events::{Began, Cue, EarState, Event, Problem, SegId, Stage, State, Ti
 
 use crate::Machine;
 use crate::asks::NewestAsk;
+use crate::capture::SAMPLES_PER_MS;
 use crate::notices::{TRY_AGAIN, describe};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -26,6 +27,8 @@ pub(crate) struct Ear {
     is_dictating: bool,
     /// Something other than GRUVE makes sound on this PC.
     pub(crate) is_pc_playing: bool,
+    /// Up to this sample, the microphone can hear a sound of this PC that is over.
+    sound_until: u64,
     /// Speech that is going on and belongs to no utterance.
     overheard: Option<NewSpeech>,
 }
@@ -117,6 +120,9 @@ impl Machine {
     }
 
     pub(crate) fn pc_audio_changed(&mut self, is_playing: bool) {
+        if self.ear.is_pc_playing && !is_playing {
+            self.note_silence();
+        }
         self.ear.is_pc_playing = is_playing;
         if is_playing {
             self.note_sound();
@@ -129,6 +135,12 @@ impl Machine {
             overheard.is_over_sound = true;
         }
         self.note_sound_over_speech();
+    }
+
+    /// This PC does not make a sound any more.
+    fn note_silence(&mut self) {
+        let lingers = self.limits.sound_lingers.as_millis() as u64 * SAMPLES_PER_MS;
+        self.ear.sound_until = self.sample + lingers;
     }
 
     /// The talk key begins an utterance, and pressed again it ends it.
@@ -162,12 +174,15 @@ impl Machine {
 
     pub(crate) fn speech_started(&mut self, seg: SegId, sample: u64) {
         let asked = self.find_newest_ask();
+        let asked = asked.filter(|it| it.sample <= sample);
         let speech = NewSpeech {
             seg,
             seq: self.seq,
             from: sample,
             asked,
-            is_over_sound: self.ear.is_pc_playing || self.is_voice_playing(),
+            is_over_sound: self.ear.is_pc_playing
+                || self.is_voice_playing()
+                || sample < self.ear.sound_until,
         };
         match self.ear.mode {
             Mode::Capturing(utt) => self.speech_goes_on(utt, speech),

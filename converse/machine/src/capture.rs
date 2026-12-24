@@ -26,7 +26,7 @@ use crate::repeated::{Answer, Evidence, Piece};
 use crate::utterance::Utterance;
 
 /// The microphone's samples per millisecond.
-const SAMPLES_PER_MS: u64 = 16;
+pub(crate) const SAMPLES_PER_MS: u64 = 16;
 
 /// Timers that end an utterance after a silence.
 const SILENCES: [Timer; 4] = [

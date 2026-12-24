@@ -50,6 +50,8 @@ pub struct Limits {
     pub first_audio: Duration,
     /// The voice goes on. It tells so every second.
     pub voice_stall: Duration,
+    /// What this PC played can still be heard for this long, because of buffers and echoes.
+    pub sound_lingers: Duration,
     /// The first soft sign that work goes on.
     pub tick: Duration,
     /// Every further one.
@@ -100,6 +102,7 @@ impl Default for Limits {
             new_session: Duration::from_secs(5),
             first_audio: Duration::from_secs(5),
             voice_stall: Duration::from_secs(3),
+            sound_lingers: Duration::from_millis(200),
             tick: Duration::from_secs(20),
             tick_again: Duration::from_secs(60),
             active: Duration::from_secs(90),
