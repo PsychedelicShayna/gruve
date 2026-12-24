@@ -17,11 +17,11 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, find_sayings, fits_into,
-    has_content, has_other_number, has_word_of, is_command, is_lead_in, is_unnamed, list_words,
-    understand,
+    Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, fits_into, has_content,
+    has_other_number, has_word_of, is_command, is_lead_in, is_unnamed, list_words, understand,
 };
-use crate::places::{count_changes, find_same_place};
+use crate::places::count_changes;
+use crate::repeated::{Answer, Evidence, Piece};
 use crate::utterance::Utterance;
 
 /// The microphone's samples per millisecond.
@@ -173,17 +173,6 @@ impl Segment {
         let answers = self.list_counting().into_iter();
         let counts = answers.map(|it| count_beginnings(&it.text, wanted));
         counts.max().unwrap_or_default()
-    }
-
-    /// Whether an answer had this command and no other word, and none heard more, as a "don't" before it.
-    fn was_once_only(&self, wanted: Command) -> bool {
-        let counting = self.list_counting();
-        let longest = counting.iter().map(|it| it.words.len()).max();
-        let mut longest = counting.iter().filter(|it| Some(it.words.len()) == longest);
-        longest.any(|it| {
-            let has_only = it.words.iter().all(|word| fits_into(word, wanted));
-            has_only && !find_sayings(&it.words, wanted).is_empty()
-        })
     }
 
     /// The answer that has the text: the newest one that takes back no words that another one heard.
@@ -597,105 +586,30 @@ impl Spoken {
     }
 
     /// The first piece in which somebody can have begun the command when they said it for the last time.
-    /// A whole one next to other words can be something else, as in "don't send it", so it counts only
-    /// if the final text has one there too. Half a command counts if there is no whole one.
     fn find_first_beginning_of(&self, command: Command) -> Option<&Segment> {
         let pieces: Vec<_> = self.list_theirs().collect();
-        let row = list_words_in_places(&pieces);
-        let words: Vec<_> = row.iter().map(|(word, _)| word.clone()).collect();
-        let sayings = find_sayings(&words, command);
-        let text = list_words(&self.choose_text().unwrap_or_default());
-        let settled_seq = self.find_what_is_settled(command, &text);
-        let settled = row.iter().take_while(|(_, it)| it.began_seq <= settled_seq);
-        let settled = settled.count();
-
-        let fits = |word: &String| !word.is_empty() && fits_into(word, command);
-        let is_alone = |nth: usize| {
-            let before = nth.checked_sub(1).map_or(0, |it| sayings[it]);
-            let begin = match settled <= sayings[nth] {
-                true => before.max(settled),
-                false => before,
-            };
-            let end = sayings.get(nth + 1).map_or(words.len(), |it| *it);
-            words[begin..end].iter().all(fits)
+        let heard = pieces.iter().map(|it| Piece {
+            words: it.has_final_text().then(|| list_words(&it.text)),
+            answers: it
+                .list_counting()
+                .iter()
+                .map(|it| it.words.clone())
+                .collect(),
+        });
+        let answers = self.passes.iter().map(|pass| {
+            let before = self.segments[..pass.segments].iter();
+            Answer {
+                pieces: before.filter(|it| !it.is_echo()).count(),
+                words: list_words(&self.list_own_parts(pass).join(" ")),
+            }
+        });
+        let evidence = Evidence {
+            command,
+            pieces: &heard.collect::<Vec<_>>(),
+            answers: &answers.collect::<Vec<_>>(),
+            text: &list_words(&self.choose_text().unwrap_or_default()),
         };
-        let in_text = self.find_last_saying_in_text(command, &text, &row);
-        let is_in_text = |it: &Segment| in_text.is_some_and(|last| it.began_seq <= last.began_seq);
-        let places = sayings.iter().map(|at| row[*at].1).enumerate();
-        let certain = places.filter(|(nth, it)| is_alone(*nth) || is_in_text(it));
-        let certain = certain.map(|(_, piece)| piece);
-        let once_whole = in_text.filter(|it| it.was_once_only(command));
-        if let Some(piece) = certain.chain(once_whole).max_by_key(|it| it.began_seq) {
-            return Some(piece);
-        }
-        let begun = pieces.into_iter().find(|it| it.count(command) > 0)?;
-        let first = in_text.into_iter().chain([begun]);
-        first.min_by_key(|it| it.began_seq)
-    }
-
-    /// Every answer about pieces of theirs, with the event that began the last of these.
-    fn list_answers_until(&self) -> impl Iterator<Item = (u64, Vec<String>)> {
-        self.passes.iter().map(|pass| {
-            let last = self.segments[..pass.segments].last();
-            let words = list_words(&self.list_own_parts(pass).join(" "));
-            (last.map_or(0, |it| it.began_seq), words)
-        })
-    }
-
-    /// Until where nothing speaks against a command that was said later. An answer had only commands and
-    /// what stands around them up to there, and nobody heard as many of them there as the final text
-    /// has. So the last one came behind it, whatever other word a piece has for a "thank you".
-    fn find_what_is_settled(&self, command: Command, text: &[String]) -> u64 {
-        let wanted = find_sayings(text, command).len();
-        let answers = self.list_answers_until().filter(|(until, words)| {
-            let sayings = find_sayings(words, command);
-            let behind = &words[sayings.last().copied().unwrap_or(0)..];
-            behind.iter().all(|it| fits_into(it, command))
-                && self.count_until(command, *until) < wanted
-        });
-        answers.map(|(until, _)| until).max().unwrap_or(0)
-    }
-
-    /// How often this command can have begun up to there, by whatever has it most often.
-    fn count_until(&self, command: Command, until: u64) -> usize {
-        let pieces = self.list_theirs().filter(|it| it.began_seq <= until);
-        let in_pieces = pieces.map(|it| it.count(command)).sum();
-        let answers = self.list_answers_until().filter(|(it, _)| *it <= until);
-        let in_answers = answers.map(|(_, words)| count_beginnings(&words.join(" "), command));
-        in_answers.max().unwrap_or(0).max(in_pieces)
-    }
-
-    /// The piece where the last whole command of the final text began. If an earlier answer has as
-    /// many of them, nothing that was said later can be the last one. Of several answers about the
-    /// same pieces, the one with the earliest place counts, because nobody knows which is right.
-    fn find_last_saying_in_text<'a>(
-        &'a self,
-        command: Command,
-        text: &[String],
-        row: &[(String, &'a Segment)],
-    ) -> Option<&'a Segment> {
-        let wanted = find_sayings(text, command).len();
-        if wanted == 0 {
-            return None;
-        }
-        let until = self.segments.last()?.began_seq;
-        let all = [(until, text.to_vec())].into_iter();
-        let all = all.chain(self.list_answers_until());
-        let all: Vec<_> = all
-            .filter(|(_, words)| find_sayings(words, command).len() >= wanted)
-            .collect();
-
-        let until = all.iter().map(|(until, _)| *until).min()?;
-        let heard = row.iter().filter(|(_, piece)| piece.began_seq <= until);
-        let (heard, places): (Vec<_>, Vec<_>) = heard.cloned().unzip();
-        let shortest = all.iter().filter(|(it, _)| *it == until);
-        let found = shortest.filter_map(|(_, words)| {
-            let last = find_sayings(words, command).pop()?;
-            find_same_place(words, last, &heard).map(|at| places[at])
-        });
-        let found = found.min_by_key(|it| it.began_seq);
-        // Nothing was understood in these pieces, but it was said in one of them.
-        found.or(self.list_theirs().next().filter(|it| it.began_seq <= until))
+        evidence.find_piece().map(|it| pieces[it])
     }
 
     /// The events with which the command can have begun, the first and the last possible one.
@@ -967,20 +881,6 @@ impl Spoken {
 fn list_final_words(segments: &[Segment]) -> Vec<String> {
     let known = segments.iter().filter(|it| it.has_final_text());
     known.flat_map(|it| list_words(&it.text)).collect()
-}
-
-/// The final words of these pieces, each with its piece. A piece without a text yet can have any word,
-/// so it has an empty one.
-fn list_words_in_places<'a>(pieces: &[&'a Segment]) -> Vec<(String, &'a Segment)> {
-    let list = |piece: &&'a Segment| {
-        let words = match piece.has_final_text() {
-            true => list_words(&piece.text),
-            false => vec![String::new()],
-        };
-        let piece = *piece;
-        words.into_iter().map(move |word| (word, piece))
-    };
-    pieces.iter().flat_map(list).collect()
 }
 
 /// The words of these pieces that this PC did not say.

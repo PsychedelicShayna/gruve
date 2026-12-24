@@ -273,6 +273,11 @@ fn count_differences(one: &[String], other: &[String]) -> usize {
 /// Whether any word can be no part of this command and nothing around it.
 fn has_order_words(words: &[String], command: Command) -> bool {
     let around = ["computer", "thank", "you", "yes", "no"];
+    let mut words = words.iter();
+    words.any(|word| !around.contains(&word.as_str()) && !is_part(word, command))
+}
+
+fn is_part(word: &str, command: Command) -> bool {
     let parts = match command {
         Command::Stop => ["stop", "cancel", "that"].as_slice(),
         Command::NeverMind => &["never", "mind"],
@@ -280,8 +285,11 @@ fn has_order_words(words: &[String], command: Command) -> bool {
         Command::Fresh => &["fresh", "conversation"],
         _ => &[],
     };
-    let mut words = words.iter().map(String::as_str);
-    words.any(|word| !around.contains(&word) && !parts.contains(&word))
+    parts.contains(&word)
+}
+
+fn is_denial(word: &str) -> bool {
+    ["don't", "not", "never"].contains(&word)
 }
 
 /// The first order of a fresh conversation, if the words ask for one.
@@ -617,6 +625,16 @@ impl Hearing<'_> {
             Some(in_text) if in_text.began < it.began => in_text,
             _ => it,
         });
+        // With a "don't" up to there, nobody can tell.
+        let turns_round = |it: &String| is_denial(it) && !is_part(it, command);
+        let has_denial = |piece: &Piece| {
+            let mut words = piece.answers.iter().chain(&piece.heard).flatten();
+            words.any(turns_round)
+        };
+        let first = first.filter(|first| {
+            let mut before = theirs.iter().take_while(|it| it.began <= first.began);
+            !before.any(|it| has_denial(it))
+        });
         let first = first.or(theirs.first().copied())?;
         let last = last.or_else(|| self.find_in_passes(command, 0));
         Some((first, last.or(theirs.last().copied())?))
@@ -647,15 +665,31 @@ impl Hearing<'_> {
 
         // The person said the last command behind these pieces, for an answer has no other word behind
         // its last one, and nothing that was heard there has as many of them.
+        let mut known = vec![0; theirs.len() + 1];
         let in_pieces = self.count_in_pieces(command);
+        for pieces in 0..known.len() {
+            let about = passes.iter().filter(|(count, _)| *count == pieces);
+            let most = about.map(|(_, it)| count_first_words(it, command)).max();
+            let added = pieces.checked_sub(1).map(|it| known[it] + in_pieces[it].0);
+            known[pieces] = most.max(added).unwrap_or(0);
+        }
+        let turns_round = |it: &String| is_denial(it) && !is_part(it, command);
         let has_fewer = |pieces: usize, words: &[String]| {
             let found = find_whole_commands(words, command);
             let rest = &words[found.last().copied().unwrap_or(0)..];
-            let known: usize = in_pieces[..pieces].iter().map(|(count, _)| count).sum();
-            let mut others = passes.iter().filter(|(count, _)| *count <= pieces);
-            known < wanted
-                && !others.any(|(_, it)| count_first_words(it, command) >= wanted)
+            let parts = &theirs[..pieces];
+            let length: usize = parts
+                .iter()
+                .map(|it| it.heard.as_ref().map_or(1, Vec::len))
+                .sum();
+            let mut heard = parts
+                .iter()
+                .flat_map(|it| it.answers.iter().chain(&it.heard));
+            let is_denied = heard.any(|it| it.iter().any(turns_round));
+            known[pieces] < wanted
                 && !has_order_words(rest, command)
+                && words.len() >= length
+                && !is_denied
         };
         let cleared = passes.iter().filter(|(count, it)| has_fewer(*count, it));
         let cleared = cleared.map(|(count, _)| *count).max().unwrap_or(0);
@@ -677,33 +711,60 @@ impl Hearing<'_> {
 
         let words: Vec<_> = said.iter().map(|(word, _)| word.clone()).collect();
         let found = find_whole_commands(&words, command);
-        // Another answer about the piece where the text has it can be right.
-        let had_it = |piece: &Piece| {
-            let answers = || piece.answers.iter().chain(&piece.heard);
-            let most = answers().map(Vec::len).max();
-            let mut longest = answers().filter(|it| Some(it.len()) == most);
-            longest.any(|it| {
-                !has_order_words(it, command) && !find_whole_commands(it, command).is_empty()
-            })
+        // A strange word before a command can be a "don't". It is none if the text has room for all that
+        // was heard before its last command.
+        let last = find_whole_commands(text, command).pop().unwrap_or(0);
+        let is_harmless = |at: usize, words: &[String]| {
+            let is_there = at + words.len() <= last && !words.iter().any(turns_round);
+            !has_order_words(words, command) || is_there
         };
-        let had_it = place_in_text.filter(|it| had_it(theirs[*it]));
-        for (nth, at) in found.iter().enumerate().rev() {
-            let piece = said[*at].1;
-            if had_it.is_some_and(|it| it > piece) {
-                break;
-            }
-            let begin = if nth == 0 { 0 } else { found[nth - 1] };
-            let end = found.get(nth + 1).copied().unwrap_or(words.len());
-            let near = said[begin..end].iter().enumerate();
-            let is_later = piece >= cleared;
-            let near = near.filter(|(_, (_, nth))| !is_later || *nth >= cleared);
-            let near: Vec<_> = near.map(|(_, (word, _))| word.clone()).collect();
-            if !has_order_words(&near, command) || place_in_text.is_some_and(|it| piece <= it) {
+        let find_begin = |piece: usize| said.iter().filter(|(_, nth)| *nth < piece).count();
+        let end_of_cleared = find_begin(cleared);
+        let unknown = vec!["?".to_owned()];
+
+        for piece in (0..theirs.len()).rev() {
+            let answers = || theirs[piece].answers.iter().chain(&theirs[piece].heard);
+            let begin = find_begin(piece);
+            let since = |before: Option<usize>| match piece >= cleared {
+                true => before.unwrap_or(0).max(end_of_cleared),
+                false => before.unwrap_or(0),
+            };
+            // Whether any answer about the pieces since then speaks against it.
+            let is_doubted = |before: Option<usize>| {
+                let least = if piece >= cleared { cleared } else { 0 };
+                let first = before.map_or(0, |it| said[it].1).max(least);
+                let since = since(before);
+                let mut lead = answers().map(|it| {
+                    let count = it.iter().take_while(|it| !is_part(it, command)).count();
+                    (begin, &it[..count])
+                });
+                let is_doubted = lead.any(|(at, it)| !is_harmless(at, it));
+                let mut between = (first..piece).flat_map(|nth| {
+                    let texts = theirs[nth].answers.iter().chain(&theirs[nth].heard);
+                    let lacks_text = theirs[nth].heard.is_none();
+                    let unknown = lacks_text.then_some(&unknown);
+                    texts.chain(unknown).map(move |it| (nth, it))
+                });
+                is_doubted
+                    || between.any(|(nth, it)| {
+                        let behind = find_whole_commands(it, command).pop().unwrap_or(0);
+                        !is_harmless(find_begin(nth).max(since), &it[behind..])
+                    })
+            };
+
+            let before = found.iter().rfind(|at| **at < begin).copied();
+            let next = found.iter().find(|at| said[**at].1 > piece).copied();
+            let is_whole = found.iter().any(|at| said[*at].1 == piece);
+            let near = &words[since(before)..next.unwrap_or(words.len())];
+            let is_alone = is_whole && !has_order_words(near, command);
+            // The newest answer can have missed it.
+            let is_there = place_in_text == Some(piece) || (cleared > 0 && piece >= cleared);
+            let can_be = is_alone || (is_there && in_pieces[piece].0 > 0);
+            if can_be && !is_doubted(before) {
                 return (Some(theirs[piece]), place_in_text.map(|it| theirs[it]));
             }
         }
-        let in_text = place_in_text.and_then(|it| theirs.get(it).copied());
-        (had_it.map(|it| theirs[it]), in_text)
+        (None, place_in_text.and_then(|it| theirs.get(it).copied()))
     }
 
     /// The beginning of the last piece in which any answer has the command, or in which somebody can

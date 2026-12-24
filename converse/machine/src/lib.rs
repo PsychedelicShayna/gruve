@@ -23,6 +23,7 @@ mod notices;
 mod phrases;
 mod places;
 mod prompts;
+mod repeated;
 mod reports;
 mod restart;
 mod run;
