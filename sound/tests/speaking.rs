@@ -414,3 +414,22 @@ fn a_voice_learns_that_the_output_is_gone_even_if_it_was_never_heard() {
 fn a_voice_must_have_a_usual_sample_rate() {
     open_room().sound.speech(SPEECH, 0);
 }
+
+#[test]
+fn a_feed_knows_where_the_next_sentence_begins() {
+    let room = open_room();
+    let mut feed = room.sound.speech(SPEECH, 24_000);
+    let progress = feed.progress();
+    assert_eq!(feed.given(), Duration::ZERO);
+
+    // The last samples still wait for what may follow.
+    assert!(feed.push(&[LEVEL; 2_400]));
+    assert!(feed.given() < ms(100));
+    assert!(feed.end_sentence());
+    assert_eq!(feed.given(), ms(100));
+
+    assert!(feed.push(&[LEVEL; 2_400]));
+    feed.end();
+    room.tape.advance(ms(500));
+    assert_eq!(progress.sent(), ms(200));
+}

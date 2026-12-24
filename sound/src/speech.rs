@@ -16,6 +16,10 @@ use crate::resample::Resampler;
 const SECONDS_AHEAD: usize = 10;
 const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(10);
 
+fn duration_of(samples: u64) -> Duration {
+    Duration::from_secs_f64(samples as f64 / f64::from(SAMPLE_RATE))
+}
+
 pub enum Piece {
     Sample(f32),
     SentenceEnd,
@@ -27,6 +31,7 @@ pub enum Piece {
 pub struct SpeechFeed {
     pieces: Producer<Piece>,
     resampler: Resampler,
+    given: u64,
     sent: Arc<AtomicU64>,
     /// Goes when the mixer goes, even if that never took the speech.
     mixer: Weak<()>,
@@ -57,6 +62,7 @@ impl SpeechFeed {
         let feed = SpeechFeed {
             pieces,
             resampler: Resampler::new(rate, SAMPLE_RATE),
+            given: 0,
             sent,
             mixer,
         };
@@ -65,6 +71,13 @@ impl SpeechFeed {
 
     pub fn progress(&self) -> Progress {
         Progress(self.sent.clone())
+    }
+
+    /// How much speech this feed has passed on, without what the last samples still wait for. After
+    /// [`SpeechFeed::end_sentence`] that is all of it. When [`Progress::sent`] gets there, the next
+    /// sample is the first one that is pushed from now on.
+    pub fn given(&self) -> Duration {
+        duration_of(self.given)
     }
 
     fn has_no_listener(&self) -> bool {
@@ -78,6 +91,7 @@ impl SpeechFeed {
             }
             thread::sleep(LOOK_AGAIN_AFTER);
         }
+        self.given += u64::from(matches!(piece, Piece::Sample(_)));
         self.pieces.push(piece).is_ok() && !self.has_no_listener()
     }
 
@@ -214,7 +228,6 @@ impl Progress {
     /// Without pauses. It stands still while the voice is late. It is ahead of the ear by the
     /// delay of the speaker, usually some hundredths of a second.
     pub fn sent(&self) -> Duration {
-        let samples = self.0.load(Ordering::Relaxed);
-        Duration::from_secs_f64(samples as f64 / f64::from(SAMPLE_RATE))
+        duration_of(self.0.load(Ordering::Relaxed))
     }
 }
