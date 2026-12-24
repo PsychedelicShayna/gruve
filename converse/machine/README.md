@@ -109,4 +109,6 @@ In the other, confirmations also get lost or come late. Then nobody can always t
 - an order goes on that was stopped, or one is sent again that nobody meant,
 - somebody is interrupted while speaking.
 
+`tests/arrival.rs` plays a few conversations in every order in which the answers about a recording can arrive, and with the last answer just before and just after the time that commands wait for it. Random conversations hit such moments too rarely.
+
 In a million conversations where everything is recognised in time, and in a million where it is not, no rule is broken. Words can still be wrong: if the recogniser hears "stop" and nobody said it, GRUVE stops. If two answers have different words but the same number of them, GRUVE cannot tell that one is incomplete, and the later or whole one counts, except for a "yes". The test's recogniser drops a word from every twelfth answer and mistakes some "yes", "no" and single words for others, and then this leaves out a word in 23 of 1000 conversations. The recogniser, the listener and the judge are only played, so this says nothing about how well they hear.
