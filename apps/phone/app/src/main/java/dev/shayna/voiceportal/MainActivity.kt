@@ -1023,7 +1023,10 @@ class MainActivity : Activity() {
         override fun onZoneTap(zone: Int) {
             if (!editing) padButtons.currentButtons.getOrNull(zone)?.let { fire(it.slot) }
         }
-        override fun onZoneLongPress(zone: Int) {}
+        override fun onZoneLongPress(zone: Int) {
+            setEditing(true)
+            padButtons.selectZone(zone)
+        }
         override fun onPaneSwipe(next: Boolean) { if (!editing) fire(paneSlots()[if (next) 1 else 0]) }
         override fun onZonePress(zone: Int, pressed: Boolean) { padButtons.setZonePressed(zone, pressed) }
     }

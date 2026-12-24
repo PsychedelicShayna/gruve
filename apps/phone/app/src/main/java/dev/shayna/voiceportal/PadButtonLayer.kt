@@ -41,6 +41,9 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
     private var defaultButtons: List<PadButton> = emptyList()
     private var entrySnapshot: List<PadButton> = emptyList()
     private val undoHistory = ArrayList<List<PadButton>>()
+    private val redoHistory = ArrayList<List<PadButton>>()
+    private lateinit var redoTool: Button
+    private var exitOnLift = false
     private var selectedId = -1L
     private var pressedZone = -1
     private var editSession = 0L
@@ -78,9 +81,14 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
     private var nextButtonId = 1L
     private var placementX = .5f
     private var placementY = .5f
-    private val showTools = Runnable { if (isEditing) performLongClick() }
+    private val showTools = Runnable {
+        if (isEditing && pointerId >= 0) {
+            finishDrag(cancel = false)
+            tools.visibility = View.VISIBLE
+            if (selectedId < 0) addButton() else editSelectedBinding()
+        }
+    }
     private val labelTypeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-    private val capitalsTypeface = android.graphics.Typeface.create("cursive", android.graphics.Typeface.NORMAL)
 
     init {
         setWillNotDraw(false)
@@ -118,7 +126,19 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
             announceForAccessibility("Tools hidden. Hold anywhere on the pad to show them again.")
         }
         undoTool = tool(secondRow, "Undo") { undo() }
-        tool(secondRow, "Done") { setEditing(false) }
+        redoTool = tool(secondRow, "Redo") {
+            if (redoHistory.isNotEmpty()) {
+                undoHistory.add(currentButtons)
+                currentButtons = redoHistory.removeAt(redoHistory.lastIndex)
+                changed()
+            }
+        }
+        tool(secondRow, "To back") {
+            val button = currentButtons.firstOrNull { it.id == selectedId } ?: return@tool
+            rememberUndo()
+            currentButtons = listOf(button) + (currentButtons - button)
+            changed()
+        }
         tool(secondRow, "Cancel") { cancelEditing() }
         tools.addView(firstRow)
         tools.addView(secondRow)
@@ -153,6 +173,7 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
         if (editing) {
             entrySnapshot = currentButtons
             undoHistory.clear()
+            redoHistory.clear()
             editSession++
             // Cancel delayed pad clicks and release any held button before exposing tools.
             onEditingChanged?.invoke(true)
@@ -163,6 +184,7 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
             editSession++
             selectedId = -1L
             undoHistory.clear()
+            redoHistory.clear()
         }
         pressedZone = -1
         tools.visibility = if (editing) View.VISIBLE else View.GONE
@@ -186,8 +208,8 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
         finishDrag(cancel = true)
         rememberUndo()
         val id = nextButtonId++
-        val button = PadButton(id, (placementX - .12f).coerceIn(0f, .76f),
-            (placementY - .08f).coerceIn(0f, .84f), .24f, .16f, Slot("Button"))
+        val button = PadButton(id, snap(placementX - .12f).coerceIn(0f, .76f),
+            snap(placementY - .08f).coerceIn(0f, .84f), .24f, .16f, Slot("Button"))
         currentButtons = currentButtons + button
         selectedId = id
         changed()
@@ -231,12 +253,25 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
         if (!isEditing) return
         finishDrag(cancel = true)
         if (undoHistory.isEmpty()) return
+        redoHistory.add(currentButtons)
         currentButtons = undoHistory.removeAt(undoHistory.lastIndex)
         if (currentButtons.none { it.id == selectedId }) selectedId = -1L
         changed()
     }
 
-    private fun rememberUndo() { undoHistory.add(currentButtons) }
+    private fun rememberUndo() {
+        redoHistory.clear()
+        undoHistory.add(currentButtons)
+    }
+
+    fun selectZone(index: Int) {
+        selectedId = currentButtons.getOrNull(index)?.id ?: -1L
+        updateTools()
+        updateDescription()
+        invalidate()
+    }
+
+    private fun snap(value: Float) = kotlin.math.round(value * 16f) / 16f
 
     private fun changed() {
         rebuildBounds()
@@ -251,6 +286,7 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
         val selected = currentButtons.any { it.id == selectedId }
         bindTool.isEnabled = selected && onBindingEdit != null
         deleteTool.isEnabled = selected
+        redoTool.isEnabled = redoHistory.isNotEmpty()
         undoTool.isEnabled = undoHistory.isNotEmpty()
     }
 
@@ -299,7 +335,7 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
             val save = canvas.save()
             canvas.clipRect(bounds.left + 4 * density, bounds.top, bounds.right - 4 * density, bounds.bottom)
             val label = button.slot.label.ifEmpty { "—" }
-            text.typeface = if (label.any { it.isLetter() } && label.none { it.isLowerCase() }) capitalsTypeface else labelTypeface
+            text.typeface = labelTypeface
             val available = (bounds.width() - 8 * density).coerceAtLeast(0f)
             val measured = text.measureText(label)
             val scale = if (measured > available && measured > 0) available / measured else 1f
@@ -338,6 +374,7 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
                 resizing = selectedBounds != null &&
                     abs(event.x - selectedBounds.right) <= handleRadius && abs(event.y - selectedBounds.bottom) <= handleRadius
                 val index = if (resizing) selectedIndex else cachedBounds.indexOfLast { it.contains(event.x, event.y) }
+                exitOnLift = index < 0 && selectedId < 0
                 selectedId = currentButtons.getOrNull(index)?.id ?: -1L
                 if (index < 0 && width > 0 && height > 0) {
                     placementX = (event.x / width).coerceIn(0f, 1f)
@@ -362,23 +399,34 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
                 val dyPixels = event.getY(index) - dragStartY
                 if (!moved && abs(dxPixels) <= slop && abs(dyPixels) <= slop) return true
                 removeCallbacks(showTools)
-                val button = dragButton ?: return true
                 moved = true
+                val button = dragButton ?: return true
                 val dx = dxPixels / width
                 val dy = dyPixels / height
                 val replacement = if (resizing) {
                     val minWidth = min(44 * density / width, 1f - button.x)
                     val minHeight = min(44 * density / height, 1f - button.y)
-                    button.copy(width = (button.width + dx).coerceIn(minWidth, 1f - button.x),
-                        height = (button.height + dy).coerceIn(minHeight, 1f - button.y))
-                } else button.copy(x = (button.x + dx).coerceIn(0f, 1f - button.width),
-                    y = (button.y + dy).coerceIn(0f, 1f - button.height))
+                    button.copy(width = snap(button.width + dx).coerceIn(minWidth, 1f - button.x),
+                        height = snap(button.height + dy).coerceIn(minHeight, 1f - button.y))
+                } else button.copy(x = snap(button.x + dx).coerceIn(0f, 1f - button.width),
+                    y = snap(button.y + dy).coerceIn(0f, 1f - button.height))
                 currentButtons = currentButtons.map { if (it.id == dragId) replacement else it }
                 changed()
             }
             MotionEvent.ACTION_POINTER_DOWN -> finishDrag(cancel = true)
             MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(event.actionIndex) == pointerId) finishDrag(cancel = true)
-            MotionEvent.ACTION_UP -> { finishDrag(cancel = false); performClick() }
+            MotionEvent.ACTION_UP -> {
+                val tap = pointerId >= 0 && !moved
+                val button = dragButton
+                finishDrag(cancel = false)
+                if (tap && exitOnLift) setEditing(false)
+                else if (tap && button != null && currentButtons.lastOrNull() != button) {
+                    rememberUndo()
+                    currentButtons = (currentButtons - button) + button
+                    changed()
+                }
+                performClick()
+            }
             MotionEvent.ACTION_CANCEL -> finishDrag(cancel = true)
         }
         return true
@@ -392,7 +440,7 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
         dragId = -1L
         pointerId = -1
         if (before != null && currentButtons != before) {
-            if (cancel) currentButtons = before else undoHistory.add(before)
+            if (cancel) currentButtons = before else { redoHistory.clear(); undoHistory.add(before) }
             changed()
         }
         moved = false
@@ -420,6 +468,7 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
             nextButtonId = maxOf(state.getLong("next_id", 1L), (currentButtons.maxOfOrNull { it.id } ?: 0L) + 1L)
             entrySnapshot = PadButtonLayout.decode(requireNotNull(state.getString("snapshot")))
             undoHistory.clear()
+            redoHistory.clear()
             state.getStringArrayList("undo")?.forEach { undoHistory.add(PadButtonLayout.decode(it)) }
             isEditing = state.getBoolean("editing")
             selectedId = state.getLong("selected", -1L)
@@ -431,6 +480,7 @@ class PadButtonLayer @JvmOverloads constructor(context: Context, attrs: Attribut
             nextButtonId = (currentButtons.maxOfOrNull { it.id } ?: 0L) + 1L
             entrySnapshot = currentButtons
             undoHistory.clear()
+            redoHistory.clear()
             selectedId = -1L
             isEditing = false
             tools.visibility = View.GONE

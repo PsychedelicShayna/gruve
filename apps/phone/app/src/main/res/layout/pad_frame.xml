@@ -16,22 +16,6 @@
         android:layout_height="match_parent" />
 
 
-    <TextView
-        android:id="@+id/scroll_strip"
-        android:layout_width="@dimen/strip_w"
-        android:layout_height="0dp"
-        android:layout_gravity="bottom|end"
-        android:layout_marginEnd="@dimen/gap"
-        android:layout_marginBottom="@dimen/gap"
-        android:background="@drawable/scroll_strip"
-        android:clickable="false"
-        android:contentDescription="Scroll strip: drag up or down to scroll"
-        android:focusable="false"
-        android:gravity="center"
-        android:text="@string/scroll_strip"
-        android:textColor="@color/accent_dim"
-        android:textSize="@dimen/key_text" />
-
     <!-- One status line, inside the pad between the zone column and the corner; never a touch target. -->
     <TextView
         android:id="@+id/input_state"
@@ -57,6 +41,22 @@
         android:id="@+id/pad_buttons"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
+
+    <TextView
+        android:id="@+id/scroll_strip"
+        android:layout_width="@dimen/strip_w"
+        android:layout_height="0dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="@dimen/gap"
+        android:layout_marginBottom="@dimen/gap"
+        android:background="@drawable/scroll_strip"
+        android:clickable="false"
+        android:contentDescription="Scroll strip: drag up or down to scroll"
+        android:focusable="false"
+        android:gravity="center"
+        android:text="@string/scroll_strip"
+        android:textColor="@color/accent_dim"
+        android:textSize="@dimen/key_text" />
 
     <!-- Aux layer: the user's 16 bindings as full-size keys; clickable so the pad never sees these touches. -->
     <LinearLayout
