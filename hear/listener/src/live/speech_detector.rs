@@ -2,7 +2,7 @@
 
 use std::{ops::Range, path::Path, time::Duration};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use firered_vad::{Vad, VadOptions};
 
 use crate::vad::{int16_to_f32, single_threaded_vad};
@@ -132,11 +132,18 @@ impl SpeechDetector {
 }
 
 /// The samples of a finished recording in which somebody speaks. Each stretch includes the silence
-/// after it, as it does for live speech.
-pub fn find_speech(folder: &Path, pcm: &[i16]) -> Result<Vec<Range<usize>>> {
+/// after it, as it does for live speech. An hour takes a while, so it stops when nobody wants it.
+pub fn find_speech(
+    folder: &Path,
+    pcm: &[i16],
+    is_wanted: impl Fn() -> bool,
+) -> Result<Vec<Range<usize>>> {
     let mut detector = SpeechDetector::load_from(folder)?;
     let mut heard = Vec::new();
     for piece in pcm.chunks(PIECE) {
+        if !is_wanted() {
+            bail!("nobody waits for it");
+        }
         heard.extend(detector.hear(piece)?);
     }
     heard.extend(detector.stop(pcm.len() as u64));

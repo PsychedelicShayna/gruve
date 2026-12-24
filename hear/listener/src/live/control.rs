@@ -10,10 +10,7 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        mpsc::{self, RecvTimeoutError, Sender},
-    },
+    sync::mpsc::{self, Sender},
     thread,
     time::Duration,
 };
@@ -32,9 +29,6 @@ const LONGEST_READER_PAUSE: Duration = Duration::from_secs(3);
 
 /// A recording that was announced and does not go on for this long is given up.
 const LONGEST_SENDER_PAUSE: Duration = Duration::from_secs(3);
-
-/// How long somebody who left can go unnoticed.
-const PRESENCE_CHECK: Duration = Duration::from_millis(100);
 
 /// An hour, 115 MB.
 const LONGEST_RECORDING: u64 = 60 * 60 * 16_000;
@@ -194,7 +188,8 @@ fn read_samples(requests: &mut impl Read, count: u64) -> Result<Vec<i16>> {
 }
 
 /// One piece after the other, so that live speech has to wait for one at most. If one fails, there is
-/// no text. One without words, like a cough, adds nothing.
+/// no text. One without words, like a cough, adds nothing. Once the asker has gone, nothing more is
+/// begun.
 fn recognise(
     pcm: &[i16],
     inputs: &Sender<Input>,
@@ -203,7 +198,7 @@ fn recognise(
 ) -> Result<String> {
     let everything = 0..pcm.len();
     let pieces = if pcm.len() > LONGEST_PIECE {
-        join_neighbours(find_speech(detector, pcm)?)
+        join_neighbours(find_speech(detector, pcm, || !is_gone(asker))?)
     } else {
         vec![everything]
     };
@@ -211,20 +206,15 @@ fn recognise(
     for piece in pieces {
         let pcm = pcm[piece].to_vec();
         let (answer, answered) = mpsc::channel();
-        let wanting = Arc::new(());
-        let wanted = Arc::downgrade(&wanting);
+        let asker = asker.try_clone()?;
         inputs.send(Input::Recognise(Piece {
             pcm,
             answer,
-            wanted,
+            is_wanted: Box::new(move || !is_gone(&asker)),
         }))?;
-        let text = loop {
-            match answered.recv_timeout(PRESENCE_CHECK) {
-                Err(RecvTimeoutError::Timeout) if is_gone(asker) => bail!("nobody waits for it"),
-                Err(RecvTimeoutError::Timeout) => {}
-                answer => break answer.context("the listener has stopped")??,
-            }
-        };
+        let text = answered
+            .recv()
+            .context("the listener has stopped, or nobody waits for the text")??;
         texts.extend(Some(text).filter(|text| !text.is_empty()));
     }
     Ok(texts.join(" "))

@@ -678,12 +678,11 @@ fn live_speech_goes_before_waiting_recordings() {
         Ok(String::new())
     })
     .unwrap();
-    let wanting = Arc::new(());
     let leave_piece = || {
         recogniser.leave_piece(Piece {
             pcm: vec![0; 1],
             answer: mpsc::channel().0,
-            wanted: Arc::downgrade(&wanting),
+            is_wanted: Box::new(|| true),
         })
     };
     leave_piece().unwrap();
@@ -724,9 +723,7 @@ fn nothing_is_recognised_for_a_program_that_left() {
 
     // This one waits, and leaves before its turn.
     let waiting = held.send(3, &[0; 6]);
-    thread::sleep(Duration::from_millis(300));
     drop((leaving, waiting));
-    thread::sleep(Duration::from_millis(300));
     // This one has only said that nothing more will come.
     let staying = held.send(5, &[0; 10]);
     staying.shutdown(std::net::Shutdown::Write).unwrap();
@@ -737,6 +734,18 @@ fn nothing_is_recognised_for_a_program_that_left() {
     BufReader::new(staying).read_line(&mut answer).unwrap();
     assert_eq!(answer.trim(), r#"{"text":"words"}"#);
     held.finish();
+}
+
+#[test]
+fn nobody_searches_a_recording_for_a_program_that_left() {
+    let asked = std::cell::Cell::new(0);
+    let is_wanted = || {
+        asked.set(asked.get() + 1);
+        asked.get() < 3
+    };
+    let found = speech_detector::find_speech(&detector_folder(), &known_recording(), is_wanted);
+    assert!(found.is_err());
+    assert_eq!(asked.get(), 3);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 
 use std::{
     sync::{
-        Arc, Weak,
+        Arc,
         mpsc::{self, Receiver, Sender, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -29,8 +29,8 @@ pub struct Speech {
 pub struct Piece {
     pub pcm: Vec<i16>,
     pub answer: Sender<Result<String>>,
-    /// Whoever asked holds the other end while they still want the answer.
-    pub wanted: Weak<()>,
+    /// Asked when its turn comes. If it is not wanted any more, there is no answer.
+    pub is_wanted: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// Where work for the recogniser is left.
@@ -72,7 +72,7 @@ pub fn start(
             for () in rings {
                 let Ok(Speech { seg, pcm, ended_by }) = waiting_speech.try_recv() else {
                     if let Ok(piece) = waiting_pieces.try_recv()
-                        && piece.wanted.strong_count() > 0
+                        && (piece.is_wanted)()
                     {
                         // Whoever asked may leave meanwhile.
                         let _ = piece.answer.send(recognise(&piece.pcm));
