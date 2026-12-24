@@ -463,27 +463,37 @@ impl Hearing<'_> {
             read_command(&heard.flatten().collect::<Vec<_>>()) == Some(command)
         };
         let begin = (0..places.len()).rfind(says_it);
-        let place = begin.map(|it| (places[it], places[it]));
+        // Somebody can say it again behind the end of the first time.
+        let has_word = |piece: &&&Piece| {
+            let mut words = piece.heard.iter().flatten();
+            let is_theirs = !piece.is_known_echo();
+            is_theirs && words.any(|word| Some(word.as_str()) == first_word.or(Some("stop")))
+        };
+        let last_time = |begin: usize| places[begin..].iter().rfind(has_word);
+        let place = begin.map(|it| *last_time(it).unwrap_or(&places[it]));
+        let place = place.map(|it| (it, it));
         let last = self.find_last_answer_with(command);
         let last = last.map(|it| &self.pieces[it - 1]).or(places.last());
         place.or(places.first().copied().zip(last.copied()))
     }
 
     /// The beginning of the last piece in which somebody can have said the command once more, because
-    /// an answer has its last word more often than the pieces have it.
+    /// an answer has it more often than the pieces have it.
     fn find_last_repetition(&self, command: Command) -> u64 {
-        let last_word = match command {
-            Command::Stop => "stop",
-            Command::NeverMind => "mind",
-            Command::Fresh => "conversation",
+        let phrase: &[&str] = match command {
+            Command::Stop => &["stop"],
+            Command::NeverMind => &["never", "mind"],
+            Command::Fresh => &["fresh", "conversation"],
             _ => return 0,
         };
+        // Of a half one, only one word is there.
         let count = |words: &[String]| {
-            let words = words.iter();
-            words.filter(|word| *word == last_word).count()
+            let of = |wanted: &&str| words.iter().filter(|it| it == wanted).count();
+            phrase.iter().map(of).min().unwrap_or(0)
         };
         let theirs = self.pieces.iter().filter(|it| !it.is_known_echo());
-        let known: usize = theirs.filter_map(|it| it.heard.as_deref()).map(count).sum();
+        let known: Vec<_> = theirs.filter_map(|it| it.heard.clone()).collect();
+        let known = count(&known.concat());
         let passes = self.passes.iter().filter(|it| {
             let words = self.use_whole(it);
             words.is_some_and(|it| read_command(&it) == Some(command) && count(&it) > known.max(1))

@@ -285,15 +285,15 @@ pub(crate) fn fits_into(text: &str, wanted: Command) -> bool {
     })
 }
 
-/// How many times this command is in the text, whatever else is there.
-pub(crate) fn count_command(text: &str, wanted: Command) -> usize {
+/// Every place where this command begins in the text, counted in words, whatever else is there.
+pub(crate) fn list_places_of(text: &str, wanted: Command) -> Vec<usize> {
     let words = split_into_words(text);
     let is_wanted = |rest: &[Word]| {
         let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
         commands.any(|(phrase, _)| starts_with(rest, phrase))
     };
     let places = 0..words.len();
-    places.filter(|at| is_wanted(&words[*at..])).count()
+    places.filter(|at| is_wanted(&words[*at..])).collect()
 }
 
 /// Whether anything is said, and GRUVE's name is not in it.

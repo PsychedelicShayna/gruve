@@ -16,8 +16,8 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, count_command, cut_words, ends_with_beginning, find_end_phrase,
-    fits_into, has_content, has_other_number, has_word_of, is_lead_in, is_unnamed, list_words,
+    Meaning, begins_command, cut_words, ends_with_beginning, find_end_phrase, fits_into,
+    has_content, has_other_number, has_word_of, is_lead_in, is_unnamed, list_places_of, list_words,
     understand,
 };
 use crate::utterance::Utterance;
@@ -341,14 +341,35 @@ impl Spoken {
         pieces.collect()
     }
 
+    /// The piece in which somebody began to say this command for the last time. It can go on in the
+    /// next one, like "cancel" and "that. Stop!"
+    fn find_last_time<'a>(pieces: &[&'a Segment], wanted: Command) -> Option<&'a Segment> {
+        let join = |pieces: &[&Segment]| {
+            let texts: Vec<_> = pieces.iter().map(|it| it.text.as_str()).collect();
+            texts.join(" ")
+        };
+        let says_it = |pieces: &&[&Segment]| matches!(understand(&join(pieces)), Meaning::Command { command, .. } if command == wanted);
+        let mut endings = (0..pieces.len()).rev().map(|begin| &pieces[begin..]);
+        let said = endings.find_map(|ending| {
+            let mut parts = (1..=ending.len()).rev().map(|end| &ending[..end]);
+            parts.find(says_it)
+        })?;
+
+        let last = *list_places_of(&join(said), wanted).last()?;
+        let mut words = 0;
+        let has_it = |piece: &&&Segment| {
+            words += list_words(&piece.text).len();
+            last < words
+        };
+        said.iter().find(has_it).copied()
+    }
+
     /// The first and the last piece in which this command can have begun. The first pieces can have
     /// been misheard, and the last ones too if the first word of the command is there. If somebody
     /// says it again, the last time counts.
     fn find_places_of(&self, wanted: Command) -> Option<(&Segment, &Segment)> {
-        let is_meant = |meaning: Meaning| matches!(meaning, Meaning::Command { command, .. } if command == wanted);
         let pieces = self.list_pieces_with_words();
-        let mut endings = (0..pieces.len()).rev().map(|begin| &pieces[begin..]);
-        let place = endings.find_map(|ending| Self::find_beginning(ending, is_meant));
+        let place = Self::find_last_time(&pieces, wanted);
         let begins_it = |it: &&&Segment| ends_with_beginning(&it.text, wanted);
         let mut begun = pieces.iter().filter(begins_it).copied();
         let first_begun = begun.next();
@@ -559,7 +580,7 @@ impl Spoken {
         let is_from_person = |it: &&Pass| self.is_from_person(&it.words, it.segments);
         let passes = self.passes.iter().filter(is_from_person);
         let passes = passes.filter(|it| says_it(&it.text));
-        let passes = passes.map(|it| (count_command(&it.text, wanted), it));
+        let passes = passes.map(|it| (list_places_of(&it.text, wanted).len(), it));
         let with_more = passes.filter(|(count, _)| *count > known);
         let best = with_more.max_by_key(|(count, it)| (*count, Reverse(it.segments)));
         best.map(|(_, it)| it)
@@ -575,13 +596,15 @@ impl Spoken {
             } else {
                 1
             };
-            begun.max(count_command(&self.join_text(), command))
+            begun.max(list_places_of(&self.join_text(), command).len())
         });
         let said_more = self.find_pass_with_more(command, known);
         let said_more = said_more.and_then(|it| self.segments[..it.segments].last());
         let first = places.map(|it| it.0).or(self.segments.first())?;
-        let last = said_more
-            .or(places.map(|it| it.1))
+        // A piece can still have it later than such an answer.
+        let ends = places.map(|it| it.1).into_iter().chain(said_more);
+        let last = ends
+            .max_by_key(|it| it.began_seq)
             .or(self.segments.last())?;
         Some((first.began_seq, last.began_seq))
     }
