@@ -813,9 +813,16 @@ impl Hearing<'_> {
 
     /// Whether any answer is missing that could still come in time.
     pub fn is_answer_awaited(&self, now_ms: u64) -> bool {
-        let is_in_time = |it: &Pass| now_ms < it.asked_ms + IN_TIME_MS;
-        let is_any_in_time = self.passes.last().is_some_and(is_in_time);
+        // A later request gives the earlier ones more time too, unless it was for a noise.
+        let is_for_words = |(nth, pass): &(usize, &Pass)| {
+            let is_retry = *nth > 0 && self.passes[nth - 1].pieces == pass.pieces;
+            let last = pass.pieces.checked_sub(1).map(|it| self.pieces[it]);
+            is_retry || last.is_none_or(|it| it.heard.is_none() || it.has_own_words())
+        };
+        let last = self.passes.iter().enumerate().rfind(is_for_words);
+        let is_any_in_time = last.is_some_and(|(_, it)| now_ms < it.asked_ms + IN_TIME_MS);
         self.pieces.iter().any(|it| it.is_awaited(now_ms))
+            || self.passes.iter().any(|it| it.is_awaited(now_ms))
             || is_any_in_time && self.passes.iter().any(Pass::is_unanswered)
     }
 
