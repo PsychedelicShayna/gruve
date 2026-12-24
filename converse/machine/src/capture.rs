@@ -583,6 +583,23 @@ impl Spoken {
         best.map(|(_, it)| it)
     }
 
+    /// The piece in which somebody last began to say this command and nothing else. It can go on in the
+    /// next ones. Nobody can doubt that, whatever the pieces before it have.
+    fn find_certain_beginning_of(&self, command: Command) -> Option<&Segment> {
+        let pieces: Vec<_> = self.list_theirs().collect();
+        let can_go_on = |it: &&&Segment| it.has_final_text() && fits_into(&it.text, command);
+        let begins_it = |begin: &usize| {
+            let mut text = String::new();
+            let mut pieces = pieces[*begin..].iter().take_while(can_go_on);
+            pieces.any(|it| {
+                text = format!("{text} {}", it.text);
+                is_command(&text, command)
+            })
+        };
+        let begin = (0..pieces.len()).rfind(begins_it)?;
+        Some(pieces[begin])
+    }
+
     /// The events with which the command can have begun, the first and the last possible one.
     /// Whatever was ordered later is not meant by it. The command can come from any answer, so any
     /// answer about a piece can tell that it began there. If somebody says it again, the last time
@@ -596,12 +613,7 @@ impl Spoken {
             pieces.rfind(|it| !it.is_echo())
         });
 
-        // Nobody can doubt a command that a piece has alone. Half a command, or one with other words
-        // around it, is only certain if all pieces together are that command.
-        let has_it = |it: &&Segment| count_beginnings(&it.text, command) > 0;
-        let chosen = self.list_theirs().rfind(has_it);
-        let is_certain = |it: &&Segment| is_command(&it.text, command) || self.is_exactly(command);
-        let first = chosen.filter(is_certain);
+        let first = self.find_certain_beginning_of(command);
         let first = first.or(begun.first().map(|(_, it)| *it));
         let first = first.or(self.list_theirs().next())?;
         // A piece can still have it later than such an answer.

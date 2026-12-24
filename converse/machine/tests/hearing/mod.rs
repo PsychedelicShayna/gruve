@@ -543,12 +543,17 @@ impl Hearing<'_> {
             let heard = piece.heard.as_deref().unwrap_or_default();
             count_first_words(heard, command) > 0
         };
+        // The last place from where on somebody says it, at once or in some pieces.
+        let says_it = |begin: usize, end: usize| {
+            let heard = theirs[begin..=end].iter().map(|it| it.heard.clone());
+            let heard: Option<Vec<_>> = heard.collect();
+            heard.and_then(|it| read_command(&it.concat())) == Some(command)
+        };
+        let is_certain = |begin: &usize| (*begin..theirs.len()).any(|end| says_it(*begin, end));
+        let certain = (0..theirs.len()).rfind(is_certain).map(|it| theirs[it]);
         let last = theirs.iter().rfind(has_it).copied();
-        let is_in_pieces = self.find_in_pieces().map(|(it, _)| it) == Some(command);
-        let has_it_alone =
-            |piece: &&Piece| piece.heard.as_deref().and_then(read_command) == Some(command);
-        if let Some(last) = last.filter(|it| is_in_pieces || has_it_alone(it)) {
-            return Some((last, last));
+        if let (Some(certain), Some(last)) = (certain, last) {
+            return Some((certain, last));
         }
 
         let counts = self.count_in_pieces(command);
