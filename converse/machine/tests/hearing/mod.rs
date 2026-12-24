@@ -268,7 +268,11 @@ impl Hearing<'_> {
         let passes = self.passes.iter();
         let about_everything = passes.filter(|it| it.pieces == self.pieces.len());
         let texts = about_everything.filter_map(|it| self.use_whole(it));
+        let is_any_missing = self.pieces.iter().any(|it| it.heard.is_none());
+        let in_pieces = self.combine_answers().into_iter();
+        let in_pieces = in_pieces.filter(|_| !is_any_missing);
         texts
+            .chain(in_pieces)
             .filter(|it| read_command(it) == Some(Command::Stop))
             .collect()
     }

@@ -596,9 +596,17 @@ impl Spoken {
         }
     }
 
-    /// Whether only the whole recording has a "stop".
-    pub(crate) fn is_stop_in_whole(&self) -> bool {
-        self.find_usable_whole().is_some_and(is_stop)
+    /// Whether some answer is a "stop", about the whole recording or about its pieces. It is worth
+    /// more than what the others say, unless they have more words.
+    pub(crate) fn is_stop_in_any_answer(&self) -> bool {
+        let is_in_pieces = || {
+            let texts = self.list_combinations().unwrap_or_default();
+            let mut stops = texts.iter().filter(|it| is_stop(it));
+            !self.is_text_missing() && stops.any(|it| !self.lacks_words(it))
+        };
+        self.is_exactly(Command::Stop)
+            || self.find_usable_whole().is_some_and(is_stop)
+            || is_in_pieces()
     }
 
     /// Whether some answer has words that the pieces do not have.
@@ -634,8 +642,7 @@ impl Spoken {
             true => self.find_usable_whole().is_some(),
             false => self.segments.iter().all(Segment::has_settled_text),
         };
-        let is_stop = self.is_exactly(Command::Stop) || self.is_stop_in_whole();
-        has_all_words && is_source_usable && !is_stop
+        has_all_words && is_source_usable && !self.is_stop_in_any_answer()
     }
 
     /// The text of the whole recording, if nothing speaks against it. A "stop" in any usable answer
@@ -659,16 +666,20 @@ impl Spoken {
         let is_echoed = self.segments.iter().any(Segment::is_echo);
         let is_doubtful = has_more_words(&words, &self.segments)
             && self.segments.iter().any(Segment::is_doubtful);
+        !is_echoed && !is_doubtful && !self.lacks_words(text)
+    }
 
+    /// Whether this text leaves out what another answer had.
+    fn lacks_words(&self, text: &str) -> bool {
+        let words = list_words(text);
         let leaves_out = |pass: &Pass| {
             let (before, after) = self.segments.split_at(pass.segments);
             has_more_words(&pass.words, before)
                 && words.len() < pass.words.len() + list_final_words(after).len()
         };
         let mut readings = self.list_readings().into_iter();
-        let is_shorter = readings.any(|it| has_fewer_words(&words, &list_words(&it)))
-            || self.passes.iter().any(leaves_out);
-        !is_echoed && !is_doubtful && !is_shorter
+        readings.any(|it| has_fewer_words(&words, &list_words(&it)))
+            || self.passes.iter().any(leaves_out)
     }
 
     pub(crate) fn is_text_awaited(&self) -> bool {
@@ -1082,8 +1093,8 @@ impl Machine {
             return self.end_speech(utt, Ending::Key);
         }
 
-        if spoken.is_stop_in_whole() {
-            // Only the whole recording has it. It cannot wait either.
+        if spoken.is_stop_in_any_answer() {
+            // It cannot wait.
             return self.consider_command(utt, Command::Stop, silence);
         }
 
