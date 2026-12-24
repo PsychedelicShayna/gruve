@@ -357,11 +357,24 @@ impl Spoken {
         self.whole = Whole::Asked(asked);
     }
 
-    /// Any answer is worth remembering, however late it is.
+    /// Any answer is worth remembering, however late it is. A second one to the same request does not
+    /// take back the first.
     pub(crate) fn note_pass(&mut self, asked: u64, text: &str) {
-        if let Some(pass) = self.passes.iter_mut().find(|it| it.asked == asked) {
-            pass.is_awaited = false;
-            pass.words = list_words(text);
+        let words = list_words(text);
+        let Some(pass) = self.passes.iter_mut().find(|it| it.asked == asked) else {
+            return;
+        };
+        pass.is_awaited = false;
+        if pass.words.is_empty() {
+            pass.words = words;
+        } else if !words.is_empty() && pass.words != words {
+            let segments = pass.segments;
+            self.passes.push(Pass {
+                asked,
+                segments,
+                is_awaited: false,
+                words,
+            });
         }
     }
 
