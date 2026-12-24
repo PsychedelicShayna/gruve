@@ -128,6 +128,8 @@ struct Sign {
     is_literal: bool,
     /// The number of the code that it is a part of. 0 is none.
     code: usize,
+    /// A link began or ended behind it, or something was left out. So no address goes on there.
+    is_last: bool,
 }
 
 impl Sign {
@@ -153,6 +155,7 @@ fn mark_code(line: &str) -> Vec<Sign> {
                 sign,
                 is_literal: true,
                 code: count,
+                is_last: false,
             }));
             rest = after;
             continue;
@@ -164,6 +167,7 @@ fn mark_code(line: &str) -> Vec<Sign> {
             sign,
             is_literal: escaped.is_some(),
             code: 0,
+            is_last: false,
         });
         rest = &behind[escaped.map_or(0, char::len_utf8)..];
     }
@@ -320,6 +324,7 @@ fn leave_out_crossed_out(signs: &[Sign]) -> Vec<Sign> {
         match begin {
             Some(begun) if count == 2 && !is_space(at.checked_sub(1)) => {
                 kept.truncate(begun);
+                end_address(&mut kept);
                 begin = None;
             }
             _ => {
@@ -362,6 +367,15 @@ fn shorten_addresses(signs: &[Sign]) -> Vec<Sign> {
             at += 1;
         }
         kept.extend(place);
+        if signs.get(at).is_some_and(|it| it.sign.is_alphanumeric()) {
+            // The text of a link can stand right behind it.
+            kept.push(Sign {
+                sign: ' ',
+                is_literal: false,
+                code: 0,
+                is_last: true,
+            });
+        }
     }
     kept
 }
@@ -378,25 +392,34 @@ fn begin_address(signs: &[Sign]) -> Option<usize> {
 
 /// The address at the beginning, without the signs behind it that belong to the sentence.
 fn cut_address(signs: &[Sign], before: char) -> &[Sign] {
-    let ends_it = |it: &Sign| {
+    // The brackets that were opened in it.
+    let mut open = Vec::new();
+    let mut ends_before = |at: usize| {
+        let Sign { sign, code, .. } = signs[at];
         // A dash or a quotation mark of a text, but not a letter as in "Käse".
-        let is_of_text = !it.sign.is_ascii() && !it.sign.is_alphanumeric();
-        let is_other = is_of_text || it.sign.is_whitespace() || it.code != signs[0].code;
-        is_other || "<>\"`*|".contains(it.sign)
-    };
-    let length = signs.iter().position(ends_it).unwrap_or(signs.len());
-    let address = &signs[..length];
-
-    let count = |sign| address.iter().filter(|it| it.sign == sign).count();
-    let mut closing = count(')').saturating_sub(count('('));
-    let belongs_to_it = |it: &Sign| {
-        let is_closing = it.sign == ')' && closing > 0;
-        closing -= usize::from(is_closing);
+        let is_of_text = !sign.is_ascii() && !sign.is_alphanumeric();
+        let is_outside = at > 0 && signs[at - 1].is_last || code != signs[0].code;
         // As in "_https://example.org_".
-        let is_mark = matches!(it.sign, '_' | '~') && it.sign == before;
-        !is_closing && !is_mark && !".,;:!?']}".contains(it.sign)
+        let goes_on = signs
+            .get(at + 1)
+            .is_some_and(|it| it.sign.is_alphanumeric());
+        let is_mark = matches!(sign, '_' | '~' | '\'') && sign == before && !goes_on;
+        let closes_other = match sign {
+            '(' | '[' | '{' => {
+                open.push(sign);
+                false
+            }
+            ')' => open.pop() != Some('('),
+            ']' => open.pop() != Some('['),
+            '}' => open.pop() != Some('{'),
+            _ => false,
+        };
+        let is_other = is_of_text || sign.is_whitespace() || "<>\"`*|".contains(sign);
+        is_other || is_outside || is_mark || closes_other
     };
-    let last = address.iter().rposition(belongs_to_it);
+    let length = (0..signs.len()).find(|at| ends_before(*at));
+    let address = &signs[..length.unwrap_or(signs.len())];
+    let last = address.iter().rposition(|it| !".,;:!?'".contains(it.sign));
     &address[..last.map_or(0, |it| it + 1)]
 }
 
@@ -425,6 +448,8 @@ fn keep_link_texts(signs: &[Sign]) -> Vec<Sign> {
         if let (Some(begin), Some(end)) = (begin, end) {
             begins.pop();
             kept.remove(begin);
+            end_address(&mut kept[..begin]);
+            end_address(&mut kept);
             at = end + 1;
             continue;
         }
@@ -435,6 +460,13 @@ fn keep_link_texts(signs: &[Sign]) -> Vec<Sign> {
         at += 1;
     }
     kept
+}
+
+/// No address goes on behind these.
+fn end_address(signs: &mut [Sign]) {
+    if let Some(last) = signs.last_mut() {
+        last.is_last = true;
+    }
 }
 
 /// For every round bracket, the place of the one that closes it.
@@ -682,6 +714,26 @@ mod tests {
                 "See example.org—don't click “example.org”.",
             ),
             ("Not https://name:secret@example.org/a", "Not example.org"),
+            (
+                "Open (https://example.org/a_(b))--never click.",
+                "Open (example.org)--never click.",
+            ),
+            (
+                "Open [https://example.org/a](https://example.org/a)--never click.",
+                "Open example.org--never click.",
+            ),
+            (
+                "Open https://example.org/[never](https://example.org/a) here",
+                "Open example.org never here",
+            ),
+            (
+                "Open _https://example.org/a_b_--never [https://example.org/a]--click.",
+                "Open example.org--never [example.org]--click.",
+            ),
+            (
+                "Open 'https://example.org/a'--never, https://example.org/~~a~~-click",
+                "Open 'example.org'--never, example.org-click",
+            ),
             ("A www. or https:// alone", "A www. or https:// alone"),
         ];
         for (text, sentence) in cases {
