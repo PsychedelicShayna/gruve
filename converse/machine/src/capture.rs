@@ -122,16 +122,22 @@ pub(crate) enum Whole {
     Text(String),
 }
 
-/// One answer about the recording as it was at some moment. When more is said it is no longer the
-/// text, but it still tells whether a piece has lost words.
+/// One time that the whole recording was to be recognised.
 #[derive(Debug)]
-struct Pass {
+struct Request {
     /// The event for which it was asked.
     asked: u64,
-    /// How many segments there were.
+    /// How many segments there were. An answer is about those.
     segments: usize,
     is_answered: bool,
-    /// Without words until the answer has come.
+}
+
+/// One answer to that. When more is said it is no longer the text, but it still tells whether a
+/// piece has lost words.
+#[derive(Debug)]
+struct Pass {
+    asked: u64,
+    segments: usize,
     words: Vec<String>,
 }
 
@@ -147,6 +153,7 @@ struct Reply {
 pub(crate) struct Spoken {
     from: u64,
     segments: Vec<Segment>,
+    requests: Vec<Request>,
     passes: Vec<Pass>,
 
     /// The words that the judge was asked about last.
@@ -186,6 +193,7 @@ impl Spoken {
         Spoken {
             from,
             segments: Vec::new(),
+            requests: Vec::new(),
             passes: Vec::new(),
             asked_about: None,
             complete: None,
@@ -335,7 +343,7 @@ impl Spoken {
     /// Whether an answer about any part of the recording can still come in time.
     pub(crate) fn is_any_answer_awaited(&self) -> bool {
         let is_piece_missing = self.segments.iter().any(|it| !it.awaited.is_empty());
-        let is_pass_missing = self.passes.iter().any(|it| !it.is_answered);
+        let is_pass_missing = self.requests.iter().any(|it| !it.is_answered);
         !self.has_given_up && (is_piece_missing || is_pass_missing)
     }
 
@@ -381,19 +389,12 @@ impl Spoken {
         place.map(|it| it.began_seq)
     }
 
-    /// The whole recording is being recognised. Of the answers so far only those stay that say
-    /// something else than the pieces.
+    /// The whole recording is being recognised.
     pub(crate) fn await_whole(&mut self, asked: u64) {
-        let segments = &self.segments;
-        let says_more = |it: &Pass| {
-            it.words.is_empty() || it.words != list_final_words(&segments[..it.segments])
-        };
-        self.passes.retain(says_more);
-        self.passes.push(Pass {
+        self.requests.push(Request {
             asked,
             segments: self.segments.len(),
             is_answered: false,
-            words: Vec::new(),
         });
         self.whole = Whole::Asked(asked);
         self.has_given_up = false;
@@ -402,19 +403,18 @@ impl Spoken {
     /// Any answer is worth remembering, however late it is. A second one to the same request does not
     /// take back the first.
     pub(crate) fn note_pass(&mut self, asked: u64, text: &str) {
-        let words = list_words(text);
-        let Some(pass) = self.passes.iter_mut().find(|it| it.asked == asked) else {
+        let mut requests = self.requests.iter_mut();
+        let Some(request) = requests.find(|it| it.asked == asked) else {
             return;
         };
-        pass.is_answered = true;
-        if pass.words.is_empty() {
-            pass.words = words;
-        } else if !words.is_empty() && pass.words != words {
-            let segments = pass.segments;
+        request.is_answered = true;
+        let segments = request.segments;
+        let words = list_words(text);
+        let is_known = |it: &Pass| it.asked == asked && it.words == words;
+        if !words.is_empty() && !self.passes.iter().any(is_known) {
             self.passes.push(Pass {
                 asked,
                 segments,
-                is_answered: true,
                 words,
             });
         }
@@ -425,7 +425,10 @@ impl Spoken {
     pub(crate) fn takes_whole(&self, asked: Option<u64>) -> bool {
         match self.whole {
             Whole::Asked(awaited) => asked == Some(awaited),
-            Whole::Missing => self.passes.last().is_some_and(|it| Some(it.asked) == asked),
+            Whole::Missing => self
+                .requests
+                .last()
+                .is_some_and(|it| Some(it.asked) == asked),
             Whole::Text(_) => false,
         }
     }
