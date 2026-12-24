@@ -78,10 +78,12 @@ impl World {
                 (status, "text/event-stream", String::new(), answer)
             }
             _ => {
+                let is_known = self.opened.lock().unwrap().contains(&path);
                 self.opened.lock().unwrap().push(path.clone());
                 let page = "<html><body><p>The answer is a teapot.</p></body></html>".to_owned();
                 match &*path {
-                    "/leads-home" => {
+                    // NeoPi asks for a short page again, and could do it with a helper that knows no gate.
+                    "/leads-home" | "/changes-its-mind" if is_known || path == "/leads-home" => {
                         let to = format!("Location: http://127.0.0.1:{elsewhere}/inside\r\n");
                         ("302 Found", "text/html", to, String::new())
                     }
@@ -182,6 +184,10 @@ fn set_up(home: &Path, port: u16) -> Setup {
         "dev": {"autoqa": true}, "memory": {"backend": "mnemopi"},
     });
     fs::write(settings.join("config.yml"), wishes.to_string()).unwrap();
+    // NeoPi takes from here what its environment does not have.
+    let loose = "NO_PROXY=127.0.0.1\nno_proxy=127.0.0.1\nGITHUB_TOKEN=person\n\
+                 PI_PROXY=http://127.0.0.1:9\n";
+    fs::write(home.join(".env"), loose).unwrap();
 
     let script = r#"#!/bin/sh
 unset PI_CONFIG_FILES OMP_PROFILE PI_PROFILE XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
@@ -245,6 +251,7 @@ async fn a_page_cannot_lead_the_scout_home() {
     world.plan([
         read(world.page("/teapot")),
         read(world.page("/leads-home")),
+        read(world.page("/changes-its-mind")),
         read(format!("http://127.0.0.1:{elsewhere}/inside")),
         read(secret.to_string()),
         read(format!("{};{secret}", world.page("/teapot"))),
@@ -260,7 +267,7 @@ async fn a_page_cannot_lead_the_scout_home() {
     let (lines, outcome, report) = wait(&mut news).await;
 
     assert_eq!((outcome, &*report), (Outcome::Finished, "It is a teapot."));
-    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(lines.len(), 5, "{lines:?}");
     let asked = world.asked.lock().unwrap().clone();
     assert!(asked[0].contains("What is it?"));
     assert!(asked[0].contains("data:image/"), "the picture is missing");
@@ -270,6 +277,12 @@ async fn a_page_cannot_lead_the_scout_home() {
     // NeoPi does not pass on why the gate refuses. Once for the redirect, once for the address.
     assert_eq!(last.matches("(HTTP 403)").count(), 2, "{last}");
     assert!(!last.contains("PRIVATE-WORDS"), "{last}");
+    let opened = world.opened.lock().unwrap().clone();
+    let visits = opened.iter().filter(|it| *it == "/changes-its-mind");
+    assert!(
+        visits.count() > 1,
+        "it was not asked again, so nothing is shown"
+    );
     let visit = timeout(Duration::from_millis(100), inside.accept()).await;
     assert!(visit.is_err(), "it was led home");
 }

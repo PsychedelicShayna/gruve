@@ -1,10 +1,13 @@
 //! The scout: a NeoPi of its own that can search the Internet and read pages, and nothing else.
 //!
 //! Three walls stand around it, because a page can say anything to it and it believes a lot. It has
-//! only two tools. GRUVE decides every call. And all of its connections go through a gate that lets
-//! none back to this PC or into the network at home, not even one that a page redirects.
+//! only two tools. GRUVE decides every call. And it lives in a network of its own, whose only door
+//! is a gate that lets nothing back to this PC or into the network at home.
 
-use std::path::PathBuf;
+use std::env;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -28,13 +31,16 @@ const TO_START: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// NeoPi asks before every call, although it is told to ask for nothing. Files are closed a second
-/// time.
+/// time. NeoPi turns pages into text itself first. If that is too little, it asks others after all:
+/// programs, which it does not find, and a service that reads pages.
 const SETTINGS: &str = "\
 tools:
   approval:
     read: prompt
     web_search: prompt
   restrictedFolders: ['/']
+providers:
+  fetch: native
 ";
 
 /// How scouts are started.
@@ -50,7 +56,8 @@ pub struct Setup {
     pub model_at_home: Option<Target>,
 }
 
-/// Works until it is dropped.
+/// Works until it is dropped. The runtime has to go on for a moment after that, because it ends
+/// NeoPi.
 pub struct Scout {
     jobs: mpsc::UnboundedSender<Job>,
     working: JoinHandle<()>,
@@ -87,10 +94,14 @@ struct Running {
 
 impl Running {
     async fn start(setup: &Setup) -> anyhow::Result<Running> {
-        let gate = Gate::open(setup.model_at_home.clone()).await?;
         let folder = tempfile::tempdir().context("making an empty folder")?;
-        let command = command(setup, &gate, &folder);
-        let mut neopi = NeoPi::run(command, SETTINGS)?;
+        let mut command = command(setup, &folder);
+        let door = Gate::enclose(command.as_std_mut(), setup.model_at_home.clone())?;
+        // NeoPi asks this one first, and would also fill it from the person's files.
+        command.env("PI_PROXY", format!("http://{}", door.address()));
+        let mut neopi = NeoPi::run(command, SETTINGS)
+            .context("it needs a network of its own, which this system may not allow")?;
+        let gate = door.open().await?;
         greet(&mut neopi).await?;
         Ok(Running {
             neopi,
@@ -100,8 +111,19 @@ impl Running {
     }
 }
 
-fn command(setup: &Setup, gate: &Gate, folder: &TempDir) -> Command {
-    let mut command = Command::new(&setup.program);
+/// Where a program without a folder in its name is.
+fn find_program(program: &Path) -> PathBuf {
+    let folders = env::var_os("PATH").unwrap_or_default();
+    let mut places = env::split_paths(&folders).map(|it| it.join(program));
+    let is_program = |it: &PathBuf| {
+        fs::metadata(it).is_ok_and(|it| it.is_file() && it.permissions().mode() & 0o111 != 0)
+    };
+    let found = places.find(is_program);
+    found.unwrap_or_else(|| program.to_owned())
+}
+
+fn command(setup: &Setup, folder: &TempDir) -> Command {
+    let mut command = Command::new(find_program(&setup.program));
     command.arg(format!("--tools={}", TOOLS.join(",")));
     command.args(["--approval-mode", "yolo", "--no-session"]);
     if let Some(model) = &setup.model {
@@ -111,9 +133,11 @@ fn command(setup: &Setup, gate: &Gate, folder: &TempDir) -> Command {
     command.args(["--system-prompt", INSTRUCTIONS]);
     command.current_dir(folder.path());
 
-    gate.guard(command.as_std_mut());
-    // With one of these, NeoPi would sign in as the person to read pages of GitHub.
-    command.env_remove("GITHUB_TOKEN").env_remove("GH_TOKEN");
+    // It finds no other program, so a page cannot make it start or install one.
+    command.env("PATH", folder.path());
+    // NeoPi fills what is empty from the person's files. With a real token it would sign in as the
+    // person to read pages of GitHub.
+    command.env("GITHUB_TOKEN", "none").env("GH_TOKEN", "none");
     command
 }
 
@@ -125,7 +149,7 @@ async fn work_off(
     let mut running = None;
     // What a new process has to be told, because it was not there.
     let mut earlier = String::new();
-    loop {
+    for number in 1.. {
         let next = match running {
             None => given.recv().await,
             Some(_) => match timeout(IDLE, given.recv()).await {
@@ -145,7 +169,7 @@ async fn work_off(
         }
 
         let ended = match begin(&setup, &mut running).await {
-            Ok(neopi) => work(neopi, &job, &tell).await,
+            Ok(neopi) => work(neopi, number, &job, &tell).await,
             Err(why) => Err(why.into()),
         };
         let (outcome, report) = match ended {

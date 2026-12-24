@@ -7,7 +7,7 @@ use base64::prelude::BASE64_STANDARD;
 use gruve_events::Outcome;
 use gruve_neopi::NeoPi;
 use serde_json::{Value, json};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 use crate::rules::{TOOLS, decide};
 
@@ -15,6 +15,10 @@ use crate::rules::{TOOLS, decide};
 const WITHOUT_PROGRESS: Duration = Duration::from_secs(15 * 60);
 /// A scout that finds nothing could go on for ever, and somebody pays for it.
 const MOST_CALLS: usize = 100;
+/// So long it can write its report after that.
+const TO_REPORT: Duration = Duration::from_secs(5 * 60);
+/// NeoPi reads at once, unless it hangs.
+const TO_SEND: Duration = Duration::from_secs(60);
 const ENOUGH: &str = "You have looked at enough. Write your report now, with what you have.";
 
 /// What one worker is asked to do.
@@ -29,7 +33,8 @@ pub struct Job {
 pub enum News {
     /// What it does right now, in one line.
     Progress(String),
-    /// Comes once for every job, in their order.
+    /// Comes once for every job, in their order. When the scout is dropped, it does not come any
+    /// more for the jobs that are left.
     Ended { outcome: Outcome, report: String },
 }
 
@@ -61,32 +66,64 @@ pub async fn greet(neopi: &mut NeoPi) -> anyhow::Result<()> {
         .await
 }
 
-/// Returns the report. After a failure, NeoPi can still be busy with the job.
-pub async fn work(neopi: &mut NeoPi, job: &Job, tell: &impl Fn(News)) -> Result<String, Failure> {
+fn give_up(why: &str) -> Failure {
+    Failure {
+        outcome: Outcome::TimedOut,
+        why: why.to_owned(),
+    }
+}
+
+async fn send(neopi: &mut NeoPi, command: &Value, until: Instant) -> Result<(), Failure> {
+    match timeout_at(until, neopi.send(command)).await {
+        Ok(sent) => Ok(sent?),
+        Err(_) => Err(give_up("The scout does not listen any more.")),
+    }
+}
+
+/// Returns the report. After a failure, NeoPi can still be busy with the job. Each job of a NeoPi
+/// needs a number of its own, so that nothing late is taken for its end.
+pub async fn work(
+    neopi: &mut NeoPi,
+    number: usize,
+    job: &Job,
+    tell: &impl Fn(News),
+) -> Result<String, Failure> {
+    let id = format!("job-{number}");
     let pictures = job.pictures.iter().map(|jpeg| {
         json!({"type": "image", "mimeType": "image/jpeg", "data": BASE64_STANDARD.encode(jpeg)})
     });
     let prompt = json!({
-        "id": "job", "type": "prompt",
+        "id": id, "type": "prompt",
         "message": job.task, "images": pictures.collect::<Vec<_>>(),
     });
-    neopi.send(&prompt).await?;
+    send(neopi, &prompt, Instant::now() + TO_SEND).await?;
 
     let mut calls = 0;
+    let mut last_moment = None;
     let mut report = String::new();
     loop {
-        let Ok(frame) = timeout(WITHOUT_PROGRESS, neopi.next_frame()).await else {
-            return Err(Failure {
-                outcome: Outcome::TimedOut,
-                why: "The scout made no progress for 15 minutes.".to_owned(),
-            });
+        let silent = Instant::now() + WITHOUT_PROGRESS;
+        let until = last_moment.map_or(silent, |it| silent.min(it));
+        // A frame that is there already would come before the end of the time.
+        let next = match Instant::now() < until {
+            true => timeout_at(until, neopi.next_frame()).await.ok(),
+            false => None,
+        };
+        let Some(frame) = next else {
+            return Err(give_up(match last_moment {
+                None => "The scout made no progress for 15 minutes.",
+                Some(_) => "The scout looked at a hundred things and wrote no report.",
+            }));
         };
         let frame = frame?;
-        let is_ours = frame["id"] == "job";
+        let is_ours = frame["id"] == id;
 
         match frame["type"].as_str().unwrap_or_default() {
             "tool_approval_request" => {
                 calls += 1;
+                if calls == MOST_CALLS {
+                    last_moment = Some(Instant::now() + TO_REPORT);
+                }
                 let tool = frame["toolName"].as_str().unwrap_or_default();
                 let decided = match calls > MOST_CALLS {
                     true => Err(ENOUGH),
@@ -103,13 +140,21 @@ pub async fn work(neopi: &mut NeoPi, job: &Job, tell: &impl Fn(News)) -> Result<
                         answer["reason"] = json!(why);
                     }
                 }
-                neopi.send(&answer).await?;
+                let in_time = Instant::now() + TO_SEND;
+                let until = last_moment.map_or(in_time, |it| in_time.min(it));
+                send(neopi, &answer, until).await?;
             }
             "message_end" if frame["message"]["role"] == "assistant" => {
                 report = read_text(&frame["message"]);
             }
             "response" if is_ours && frame["success"] != true => {
                 return Err(name_failure(&frame["error"]));
+            }
+            // Whatever was said before that belongs to an earlier job.
+            "response" if is_ours && frame["data"]["agentInvoked"] != false => report.clear(),
+            // Then no result follows.
+            "response" if is_ours => {
+                return Err(name_failure(&json!("it did not begin")));
             }
             "prompt_result" if is_ours => {
                 return match frame["status"] == "completed" {
