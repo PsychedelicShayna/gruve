@@ -11,6 +11,7 @@
 //! assistant is sent, its turn and its reports. So far orders are typed. Workers, questions about
 //! the desktop, speech and listening come later.
 
+mod attempts;
 mod limits;
 mod machine;
 mod notices;
