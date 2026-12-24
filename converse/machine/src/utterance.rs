@@ -112,6 +112,7 @@ impl Utterance {
         spoken.is_last_try = false;
         spoken.shaping = None;
         spoken.opens_fresh = None;
+        spoken.begin_wait_anew();
         self.raw.clear();
         self.cleaned = None;
         self.is_ready = false;

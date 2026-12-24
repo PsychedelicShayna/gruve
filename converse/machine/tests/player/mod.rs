@@ -178,6 +178,12 @@ impl Player {
         !self.timers.is_empty()
     }
 
+    /// Whether the settling of this recording ends by itself, even if no answer ever comes.
+    pub fn is_settling_limited(&self, utt: UttId) -> bool {
+        let limits = [Timer::Settle(utt), Timer::Whole(utt)];
+        self.timers.iter().any(|it| limits.contains(&it.timer))
+    }
+
     pub fn play_event(&mut self, at_ms: u64, cause: Option<u64>, event: Event) -> Vec<Effect> {
         let named_cause = cause.map(|number| format!("\"cause\":{number},"));
         let input = format!(

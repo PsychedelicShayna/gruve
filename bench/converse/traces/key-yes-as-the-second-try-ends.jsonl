@@ -16,6 +16,6 @@
 {"at":9000,"cause":10,"event":{"type":"text.whole_failed","utt":2,"problem":"network"},"rows":[],"effects":[]}
 {"at":9050,"cause":10,"event":{"type":"text.failed","seg":1,"problem":"network"},"rows":[],"effects":[]}
 {"at":18000,"cause":14,"event":{"type":"text.segment","seg":1,"rev":2,"text":"Computer, yes.","last":true,"witness":"clear"},"rows":["U4","U15"],"effects":[{"effect":"emit","type":"utt.text","utt":2,"seg":1,"text":"Computer, yes."},{"effect":"set","timer":{"whole":2},"clock":"mono","after_ms":2000}]}
-{"at":18860,"fires":{"settle":2},"rows":[],"effects":[]}
-{"at":19000,"cause":14,"event":{"type":"text.whole","utt":2,"text":"Computer, no."},"rows":["U16","ask.answered","E15"],"effects":[{"effect":"clear","timer":{"whole":2}},{"effect":"emit","type":"utt.rest","utt":2,"rest":"done"},{"effect":"answer_ask","ask":1,"allow":false},{"effect":"cue","cue":"say.cancelled","trim_db":0},{"effect":"emit","type":"ear","state":"asleep","until_ms":null}]}
+{"at":18860,"fires":{"settle":2},"rows":[],"effects":[{"effect":"set","timer":{"settle":2},"clock":"mono","after_ms":2000}]}
+{"at":19000,"cause":14,"event":{"type":"text.whole","utt":2,"text":"Computer, no."},"rows":["U16","ask.answered","E15"],"effects":[{"effect":"clear","timer":{"whole":2}},{"effect":"clear","timer":{"settle":2}},{"effect":"emit","type":"utt.rest","utt":2,"rest":"done"},{"effect":"answer_ask","ask":1,"allow":false},{"effect":"cue","cue":"say.cancelled","trim_db":0},{"effect":"emit","type":"ear","state":"asleep","until_ms":null}]}
 {"until":20000}

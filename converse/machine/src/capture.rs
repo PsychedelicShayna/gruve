@@ -17,9 +17,9 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, fits_into, has_content,
-    has_other_number, has_word_of, is_command, is_denial, is_lead_in, is_unnamed, list_words,
-    needs_every_answer, understand,
+    Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, find_waiting_command,
+    fits_into, has_content, has_other_number, has_word_of, is_command, is_denial, is_lead_in,
+    is_unnamed, list_words, needs_every_answer, understand,
 };
 use crate::places::count_changes;
 use crate::repeated::{Answer, Evidence, Piece};
@@ -324,11 +324,11 @@ pub(crate) struct Spoken {
     pub(crate) whole: Whole,
     /// Why recognition failed last.
     pub(crate) problem: Problem,
-    /// When a command in it began to wait for missing answers. Each of them gets its time from then
-    /// on, or from when it was asked if that was later. The first words of the person in a piece begin a
-    /// new wait, and so does a piece that nobody recognised. A noise does not, and neither do other
-    /// answers about the same piece. They could make the wait last for ever.
-    pub(crate) waits_since_ms: Option<u64>,
+    /// The command that the words mean, if it has to wait for missing answers, and since when they
+    /// mean it. Each answer gets its time from then on, or from when it was asked if that was later.
+    /// The first words of the person in a piece begin a new wait. A noise does not, and neither does
+    /// an answer that changes nothing. They could make the wait last for ever.
+    meaning: Option<(Command, u64)>,
     /// When the last of these answers is too late.
     pub(crate) waits_until_ms: Option<u64>,
     /// Nobody waits for the missing answers any more. Once something new is asked, they can still
@@ -363,7 +363,7 @@ impl Spoken {
             is_too_long: false,
             whole: Whole::Missing,
             problem: Problem::Recognition,
-            waits_since_ms: None,
+            meaning: None,
             waits_until_ms: None,
             has_given_up: false,
             is_sent_again: false,
@@ -731,15 +731,46 @@ impl Spoken {
             .flat_map(|it| it.awaited.iter().copied());
         let of_passes = self.requests.iter().filter(|it| !it.is_answered);
         let asked = of_pieces.chain(of_passes.map(|it| it.asked));
-        let since_ms = self.waits_since_ms.unwrap_or(now_ms);
+        let since_ms = self.meaning.map_or(now_ms, |(_, since_ms)| since_ms);
         let last = asked.map(|it| it.ms.max(since_ms)).max()?;
         let until_ms = last + time.as_millis() as u64;
         (until_ms > now_ms).then_some(until_ms)
     }
 
-    /// A command in it has to wait.
-    pub(crate) fn begin_to_wait(&mut self, now_ms: u64) {
-        self.waits_since_ms.get_or_insert(now_ms);
+    /// What the words mean by now, if that is a command that has to wait. While the person can still
+    /// go on, the pieces tell it, and afterwards rather the whole recording. None if a piece has no
+    /// text yet and nothing else tells it.
+    fn read_meaning(&self, is_captured: bool) -> Option<Option<Command>> {
+        let is_awaited = self.is_text_awaited();
+        let is_gap = is_awaited || self.is_text_missing() || self.is_piece_incomplete();
+        let pieces = (!is_gap).then(|| find_waiting_command(&self.join_text()));
+        let whole = self.find_usable_whole().map(find_waiting_command);
+        let meaning = match is_captured {
+            true => pieces.or(whole),
+            false => whole.or(pieces),
+        };
+        meaning.or((!is_awaited).then_some(None))
+    }
+
+    /// Returns whether they mean something else than before.
+    fn note_meaning(&mut self, now_ms: u64, is_captured: bool) -> bool {
+        let known = self.meaning.map(|(command, _)| command);
+        let Some(command) = self.read_meaning(is_captured).filter(|it| *it != known) else {
+            return false;
+        };
+        self.begin_wait_anew();
+        self.meaning = command.map(|command| (command, now_ms));
+        true
+    }
+
+    pub(crate) fn is_waiting_command(&self) -> bool {
+        self.meaning.is_some()
+    }
+
+    /// Whatever is decided now is a new decision. The time of an earlier one is not taken from it.
+    pub(crate) fn begin_wait_anew(&mut self) {
+        self.meaning = None;
+        self.has_given_up = false;
     }
 
     /// Whatever has no text by now gets none.
@@ -1328,12 +1359,20 @@ impl Machine {
         self.text_changed(utt);
     }
 
-    /// If the words are a command that waits for missing answers, their time begins as soon as it is
-    /// the command's turn. What is left of any time before that must not end it, also if only the
-    /// text of a noise was waited for.
+    /// Every command gets its own time from the moment at which the words mean it. What is left of any
+    /// time before that must not end it.
+    pub(crate) fn note_meaning(&mut self, utt: UttId) {
+        let (now_ms, is_captured) = (self.now_ms, self.find_captured() == Some(utt));
+        let spoken = self.find_spoken(utt);
+        if spoken.is_some_and(|it| it.note_meaning(now_ms, is_captured)) {
+            self.clear_timer(Timer::Whole(utt));
+        }
+    }
+
+    /// Whoever says something more wants every answer about that to count too.
     fn renew_wait(&mut self, utt: UttId) {
         if let Some(spoken) = self.find_spoken(utt) {
-            spoken.waits_since_ms = None;
+            spoken.begin_wait_anew();
         }
         self.clear_timer(Timer::Whole(utt));
     }
@@ -1368,7 +1407,6 @@ impl Machine {
 
         self.row("U6");
         self.clear_timer(Timer::Segment(seg));
-        self.renew_wait(utt);
         self.text_changed(utt);
     }
 
@@ -1390,6 +1428,7 @@ impl Machine {
     /// Looks at everything known, and ends the utterance if it is over. Otherwise it makes sure
     /// that it is looked at again after the next silence that counts.
     pub(crate) fn consider_ending(&mut self, utt: UttId) {
+        self.note_meaning(utt);
         let now = self.sample;
         let Some(spoken) = self.find_spoken(utt) else {
             return;
