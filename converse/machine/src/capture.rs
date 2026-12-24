@@ -60,6 +60,8 @@ struct Segment {
     is_cut: bool,
     /// Who said it, once its text is final. Before that, only what speaks against the person.
     witness: Option<Witness>,
+    /// The same from the newest final answer, also if another one has the better text.
+    newest_witness: Option<(u32, Witness)>,
     /// This PC made sound meanwhile.
     is_over_sound: bool,
     /// The question that was the newest one when it began.
@@ -75,14 +77,22 @@ impl Segment {
         self.witness == Some(Witness::Echo)
     }
 
+    /// Whether the newest answer has a doubt that the person said it.
+    fn is_newly_doubted(&self) -> bool {
+        let newest = self.newest_witness;
+        newest.is_some_and(|(_, witness)| witness != Witness::Clear)
+    }
+
     /// Whether the person said it, and surely not this PC.
     fn is_surely_theirs(&self) -> bool {
-        self.witness == Some(Witness::Clear) && !self.is_over_sound
+        self.witness == Some(Witness::Clear) && !self.is_doubtful()
     }
 
     /// Whether this PC may have said it.
     fn is_doubtful(&self) -> bool {
-        self.is_over_sound || self.witness.is_some_and(|it| it != Witness::Clear)
+        self.is_over_sound
+            || self.is_newly_doubted()
+            || self.witness.is_some_and(|it| it != Witness::Clear)
     }
 
     /// Nobody waits any more for the answer to this request. Returns whether anybody did.
@@ -223,6 +233,7 @@ impl Spoken {
             awaited: Vec::new(),
             is_cut: false,
             witness: None,
+            newest_witness: None,
             is_over_sound: speech.is_over_sound,
             question: speech.asked,
             began_seq: speech.seq,
@@ -786,6 +797,9 @@ impl Machine {
         let words = list_words(text);
         if witness != Witness::Echo {
             segment.answers.push(words.clone());
+        }
+        if segment.newest_witness.is_none_or(|(known, _)| known <= rev) {
+            segment.newest_witness = Some((rev, witness));
         }
         let is_better = segment.is_improved_by(rev, &words, witness);
         if !is_better {
