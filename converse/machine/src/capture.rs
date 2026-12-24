@@ -54,16 +54,19 @@ struct Final {
     witness: Witness,
 }
 
+/// If two answers claim to be equally old, the one with the greater doubt counts as the newer one.
+fn measure_doubt(witness: Witness) -> u8 {
+    match witness {
+        Witness::Clear => 0,
+        Witness::Unknown => 1,
+        Witness::Echo => 2,
+    }
+}
+
 impl Final {
-    /// For the order in which the answers count, whenever they came. If two claim to be equally old,
-    /// the one with the greater doubt counts as the newer one.
+    /// For the order in which the answers count, whenever they came.
     fn age(&self) -> (u32, u8, &str) {
-        let doubt = match self.witness {
-            Witness::Clear => 0,
-            Witness::Unknown => 1,
-            Witness::Echo => 2,
-        };
-        (self.rev, doubt, &self.text)
+        (self.rev, measure_doubt(self.witness), &self.text)
     }
 }
 
@@ -909,8 +912,8 @@ impl Machine {
         };
         if !is_last {
             if witness != Witness::Clear {
-                let is_newer = segment.doubt.is_none_or(|(known, _)| known < rev);
-                segment.doubt = segment.doubt.filter(|_| !is_newer).or(Some((rev, witness)));
+                let doubts = segment.doubt.into_iter().chain([(rev, witness)]);
+                segment.doubt = doubts.max_by_key(|(rev, witness)| (*rev, measure_doubt(*witness)));
             }
             // A draft of a second try is no better than what is known.
             let is_newer = segment.rev.is_none_or(|known| known < rev);
