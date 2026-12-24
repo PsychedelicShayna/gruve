@@ -19,7 +19,7 @@ Typed orders: they reach the assistant one after the other, and its reports beco
 
 Workers: the assistant sends helpers, gives them more to do and stops them. Their results wake it, or travel with the next order.
 
-Questions about the desktop: a step that needs the person's word is heard, and "yes" or "no" answers the newest one. A serious step needs GRUVE's name with it.
+Questions about the desktop: a step that needs the person's word is heard, and "yes" or "no" answers the newest one. A serious step needs GRUVE's name with it, so a key or a command from outside cannot allow it. The assistant can ask for itself too. Then the question ends with its turn.
 
 Still to come, each in its own part: speech and music, orders that are spoken, restoring everything after a restart. Until then, what the assistant wants to say aloud is shown on the screen. GRUVE cannot explain its own failures aloud either; the notice on the screen says why.
 
@@ -68,7 +68,7 @@ The assistant never says for which order it sends a worker. So each job remember
 - "A worker is still busy with it" is only said when the job can be for no other order. Otherwise GRUVE says "may".
 - "Yes" makes an order as fresh as if it had just been given, but only if the step surely belongs to it.
 
-In doubt GRUVE asks once more or refuses a step. It never does in silence what somebody has stopped.
+In doubt GRUVE asks once more or refuses a step. So as long as confirmations arrive, nothing goes on that somebody has stopped.
 
 ## Random conversations
 
@@ -84,4 +84,4 @@ The machine relies on two things that the assistant's program has to keep, and t
 - An order that is read in the middle of a turn is reported as done before the next turn begins.
 - "Aborted" means that somebody stopped the order. It is not said about a turn that failed by itself.
 
-When confirmations are lost or come minutes late, nobody can always tell whose turn is running. About three of a million such conversations still break a rule.
+When confirmations are lost or come minutes late, nobody can always tell whose turn is running. About 25 of a million such conversations still break a rule. Mostly an order is called missing although work for it has begun, a step is refused for no reason, or a worker is sent for something that was stopped.
