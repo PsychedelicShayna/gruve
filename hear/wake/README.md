@@ -31,6 +31,14 @@ match listen_again(spotted.phrase, sentence, |samples| recogniser.recognise(samp
 - Once the sentence has ended and its text is known, `complete` gives all the words after the phrase.
 - Asking twice left 7 false wakes in 23.6 hours of recorded speech, 5 of them in 6.5 hours of meetings. Whoever talks about a computer still wakes it: the words are there, and only you can decide what counts as a call.
 
+## Did the PC say it?
+
+A video can say "computer" too. `judge_wake` compares words, not sound waves, so the delay of a wireless microphone does not matter. It needs what the PC played, as text; `listen_to_playback` gets that from the monitor of the output.
+
+- If the PC said the phrase, the answer is `Echo`. If it was silent or said something else, `Clear`. If nobody knows, `Unknown`.
+- When the person and a video say the phrase at the same time, that is an `Echo` too, and the person is not heard.
+- `judge_segment` and `remove_playback` do the same for a whole sentence.
+
 ## The model
 
 [`sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`](https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models), Apache 2.0, runs on one thread of the processor. It is not in this repository:

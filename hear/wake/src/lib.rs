@@ -4,11 +4,13 @@
 
 mod second_listen;
 mod spotter;
+mod witness;
 mod words;
 
-pub use gruve_events::Phrase;
+pub use gruve_events::{Phrase, Witness};
 pub use second_listen::{AGAIN_AFTER, Dropped, complete, listen_again};
 pub use spotter::{CannotLoad, Model, Sound, Spotted, Spotter};
+pub use witness::{judge_segment, judge_wake, listen_to_playback, remove_playback};
 pub use words::Around;
 
 /// Everything is heard at this rate, in one channel.
