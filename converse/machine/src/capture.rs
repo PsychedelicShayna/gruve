@@ -171,13 +171,29 @@ impl Spoken {
             && matches!(meaning, Meaning::Command { command, .. } if command == wanted)
     }
 
+    /// The first pieces with words that together mean this. A "thank you" after them says nothing
+    /// new.
+    fn find_places(&self, is_meant: impl Fn(Meaning) -> bool) -> Option<Vec<&Segment>> {
+        let mut text = String::new();
+        let mut places = Vec::new();
+        for segment in self.segments.iter().filter(|it| it.heard == Heard::Words) {
+            text.push_str(&segment.text);
+            text.push(' ');
+            places.push(segment);
+            if is_meant(understand(&text)) {
+                return Some(places);
+            }
+        }
+        None
+    }
+
     /// The pieces in which this command was said. If only the whole text contains it, it can have
     /// been any of them, also one that seemed to have no words.
-    fn list_places_of(&self, command: Command) -> Vec<&Segment> {
-        let is_heard = self.is_exactly(command);
-        let segments = self.segments.iter();
-        let places = segments.filter(|it| !is_heard || it.heard == Heard::Words);
-        places.collect()
+    fn list_places_of(&self, wanted: Command) -> Vec<&Segment> {
+        let is_meant = |meaning: Meaning| matches!(meaning, Meaning::Command { command, .. } if command == wanted);
+        let is_heard = self.is_exactly(wanted);
+        let places = self.find_places(is_meant).filter(|_| is_heard);
+        places.unwrap_or_else(|| self.segments.iter().collect())
     }
 
     /// Whether this question was the open one all the while the command was said.
