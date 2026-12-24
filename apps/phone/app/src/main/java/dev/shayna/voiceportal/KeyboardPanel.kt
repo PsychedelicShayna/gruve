@@ -120,6 +120,8 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
         onPanelVisible(visibility == VISIBLE)
     }
 
+    fun openPanel() { if (!panelOpen) togglePanel() }
+
     fun togglePanel() {
         panelOpen = !panelOpen
         preferences.edit().putBoolean("panel_open", panelOpen).apply()

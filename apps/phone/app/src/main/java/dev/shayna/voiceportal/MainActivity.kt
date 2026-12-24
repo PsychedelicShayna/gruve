@@ -1067,11 +1067,20 @@ class MainActivity : Activity() {
             val steps = bindingLibrary.expand(slot.steps)
             val commands = ArrayList<InputConnection.Command>()
             var armed = modifiers
-            var keyboardToggles = 0
+            val local = mutableListOf<() -> Unit>()
             for (step in steps) {
                 when (step) {
                     is BindingStep.Modifier -> armed = armed xor step.mask
-                    BindingStep.Keyboard -> keyboardToggles++
+                    BindingStep.Keyboard -> local.add { keyboardPanel.toggleKeyboard() }
+                    is BindingStep.Local -> local.add {
+                        when (step) {
+                            BindingStep.Local.AUX -> setAux(true)
+                            BindingStep.Local.MENU -> showMenu()
+                            BindingStep.Local.PANEL -> keyboardPanel.openPanel()
+                            BindingStep.Local.MUTE -> toggleMute()
+                            BindingStep.Local.TYPE -> keyboardPanel.showKeyboard()
+                        }
+                    }
                     is BindingStep.Key -> {
                         commands += InputConnection.Command(PortalProtocol.KEY,
                             PortalProtocol.chord(step.key, step.mods or armed, step.mode.wire))
@@ -1103,7 +1112,7 @@ class MainActivity : Activity() {
             }
             modifiers = armed
             updateModifiers()
-            repeat(keyboardToggles) { keyboardPanel.toggleKeyboard() }
+            local.forEach { it() }
         } catch (e: Exception) {
             Toast.makeText(this, e.message ?: "Invalid binding", Toast.LENGTH_LONG).show()
         }
@@ -1178,34 +1187,50 @@ class MainActivity : Activity() {
         handler.removeCallbacks(repeat)
     }
 
-    private fun hintFixed() = Toast.makeText(this, R.string.hint_fixed, Toast.LENGTH_SHORT).show()
-
     private fun bindDeck() {
-        for ((id, key) in listOf(R.id.arrow_left to KEY_LEFT, R.id.arrow_down to KEY_DOWN, R.id.arrow_up to KEY_UP, R.id.arrow_right to KEY_RIGHT)) {
-            onPress(findViewById(id)) {
-                when {
-                    editing -> { hintFixed(); null }
-                    input?.connected != true -> { hintDisconnected(); null }
-                    else -> {
-                        // The repeat keeps the modifiers the first press had (Shift+arrow selects).
-                        val chord = listOf(PortalProtocol.chord(key, modifiers))
-                        modifiers = 0; updateModifiers()
-                        sendChords(chord)
-                        val again: () -> Unit = { if (input?.connected == true) sendChords(chord) else stopRepeat() }
-                        again
-                    }
+        fun bind(button: Button, default: Slot, action: (() -> Unit)? = null) {
+            val key = "dock_" + resources.getResourceEntryName(button.id)
+            var slot = prefs.getString(key, null)?.let { SlotCodec.decode(org.json.JSONObject(it)) }
+            fun edit() {
+                BindingEditor.show(this, slot ?: default, bindingLibrary, "Edit dock key", reset = default) {
+                    slot = it
+                    button.text = it.label
+                    button.contentDescription = it.label
+                    prefs.edit().putString(key, SlotCodec.encode(it).toString()).apply()
                 }
             }
+            slot?.let { button.text = it.label; button.contentDescription = it.label }
+            button.setOnClickListener {
+                if (editing) edit()
+                else if (slot == null && action != null) action()
+                else fire(slot ?: default)
+            }
+            button.setOnLongClickListener {
+                if (editing) edit() else { setEditing(true); button.isSelected = true }
+                true
+            }
         }
-        onPress(prefixButton) { if (editing) editSlot(PREFIX_SLOT, 0) else fire(prefixSlot()); null }
-        onPress(panePrevious) { if (editing) editSlot(PANE_SLOTS, 0) else fire(paneSlots()[0]); null }
-        onPress(paneNext) { if (editing) editSlot(PANE_SLOTS, 1) else fire(paneSlots()[1]); null }
-        auxToggle.setOnClickListener { setAux(!auxOpen) }
+        for ((id, key) in listOf(R.id.arrow_left to KEY_LEFT, R.id.arrow_down to KEY_DOWN,
+            R.id.arrow_up to KEY_UP, R.id.arrow_right to KEY_RIGHT)) {
+            val button = findViewById<Button>(id)
+            bind(button, Slot(button.text.toString(), listOf(BindingStep.Key(key))))
+        }
+        fun preset(button: Button, pref: String, index: Int, value: () -> Slot) {
+            button.setOnClickListener { if (editing) editSlot(pref, index) else fire(value()) }
+            button.setOnLongClickListener {
+                if (editing) editSlot(pref, index) else setEditing(true)
+                true
+            }
+        }
+        preset(prefixButton, PREFIX_SLOT, 0) { prefixSlot() }
+        preset(panePrevious, PANE_SLOTS, 0) { paneSlots()[0] }
+        preset(paneNext, PANE_SLOTS, 1) { paneSlots()[1] }
+        bind(auxToggle, Slot("Aux", listOf(BindingStep.Local.AUX))) { setAux(!auxOpen) }
         menuButton.setOnClickListener { if (editing) setEditing(false) else showMenu() }
         for ((id, bit) in listOf(R.id.mod_ctrl to 1, R.id.mod_alt to 2, R.id.mod_shift to 4, R.id.mod_super to 8)) {
-            val b = findViewById<Button>(id)
-            b.setOnClickListener { if (editing) hintFixed() else { modifiers = modifiers xor bit; updateModifiers() } }
-            modifierButtons += b to bit
+            val button = findViewById<Button>(id)
+            bind(button, Slot(button.text.toString(), listOf(BindingStep.Modifier(bit))))
+            modifierButtons += button to bit
         }
     }
 

@@ -12,11 +12,11 @@ import android.widget.*
 
 /** A bounded sequence workspace. Numbers denote execution order, never key identities. */
 object BindingEditor {
-    private const val BASE = 0xff243449.toInt()
-    private const val PANEL = 0xff34495f.toInt()
-    private const val BORDER = 0xff68829a.toInt()
-    private const val INK = 0xffedf4fa.toInt()
-    private const val ACCENT = 0xff80d2e4.toInt()
+    private const val BASE = 0xff17221e.toInt()
+    private const val PANEL = 0xff22332b.toInt()
+    private const val BORDER = 0xff628574.toInt()
+    private const val INK = 0xffedf4ef.toInt()
+    private const val ACCENT = 0xff8ccfa3.toInt()
 
     private class Surface(val context: Context) {
         fun dp(n: Int) = (n * context.resources.displayMetrics.density).toInt()
@@ -214,6 +214,7 @@ object BindingEditor {
         is BindingStep.Preset -> "Preset: ${step.name}"
         is BindingStep.Modifier -> "Toggle ${modifierLabel(step.mask)}"
         is BindingStep.Pointer -> "${listOf("Left", "Middle", "Right")[step.button - 1]} pointer · ${step.mode.name.lowercase()}"
+        is BindingStep.Local -> step.label
         BindingStep.Keyboard -> "Show / hide keyboard"
     }
 
@@ -222,11 +223,12 @@ object BindingEditor {
 
     private fun choose(s: Surface, initial: BindingStep?, library: BindingLibrary, keyOnly: Boolean, done: (BindingStep) -> Unit) {
         if (keyOnly) { edit(s, initial as? BindingStep.Key, "Actual key", library, done); return }
-        val kinds = listOf("Actual key", "Saved preset", "Text", "Named host action", "Pointer button", "Sticky modifiers", "Keyboard", "System speech-to-text")
+        val kinds = listOf("Actual key", "Saved preset", "Text", "Named host action", "Pointer button", "Sticky modifiers", "Keyboard", "System speech-to-text") + BindingStep.Local.entries.map { it.label }
         val dialog = AlertDialog.Builder(s.context).setTitle("Choose action").setItems(kinds.toTypedArray()) { _, index ->
             when (index) {
                 6 -> done(BindingStep.Keyboard)
                 7 -> done(BindingStep.Action("stt"))
+                in 8 until kinds.size -> done(BindingStep.Local.entries[index - 8])
                 else -> edit(s, initial, kinds[index], library, done)
             }
         }.setNegativeButton("Cancel", null).create()
@@ -240,26 +242,19 @@ object BindingEditor {
         when (kind) {
             "Actual key" -> {
                 val key = initial as? BindingStep.Key
-                val groups = KeyCatalog.keys.map { it.group }.distinct()
-                val group = s.picker(groups)
-                val keys = s.picker(emptyList())
-                var choices = emptyList<KeyCatalog.Key>()
-                fun update(groupName: String) {
-                    choices = KeyCatalog.keys.filter { it.group == groupName }
-                    keys.adapter = s.picker(choices.map { it.label }).adapter
-                    keys.setSelection(choices.indexOfFirst { it.id == key?.key }.coerceAtLeast(0))
+                var selected = KeyCatalog.keys.firstOrNull { it.id == key?.key } ?: KeyCatalog.keys.first()
+                val pick = s.button("${selected.label} · ${selected.keysym} · #${selected.id}")
+                pick.setOnClickListener {
+                    showKeyPicker(s.context) {
+                        selected = it
+                        pick.text = "${it.label} · ${it.keysym} · #${it.id}"
+                    }
                 }
-                group.setSelection(groups.indexOfFirst { name -> KeyCatalog.keys.any { it.id == key?.key && it.group == name } }.coerceAtLeast(0))
-                update(groups[group.selectedItemPosition])
-                group.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) { update(groups[position]) }
-                    override fun onNothingSelected(parent: AdapterView<*>?) {}
-                }
-                body.addView(group); body.addView(keys)
+                body.addView(pick)
                 val mode = s.picker(listOf("Tap", "Press / hold", "Release")).apply { setSelection(key?.mode?.ordinal ?: 0) }
                 body.addView(mode)
                 val mask = maskPicker(s, body, key?.mods ?: 0)
-                result = { BindingStep.Key(choices[keys.selectedItemPosition].id, mask(), KeyMode.entries[mode.selectedItemPosition]) }
+                result = { BindingStep.Key(selected.id, mask(), KeyMode.entries[mode.selectedItemPosition]) }
             }
             "Saved preset" -> {
                 val entries = try { library.entries() } catch (e: Exception) { error.text = e.message; emptyList() }
@@ -270,7 +265,7 @@ object BindingEditor {
                 body.addView(s.button("Edit selected definition").apply { setOnClickListener {
                     val entry = entries.getOrNull(picker.selectedItemPosition)
                     if (entry == null) error.text = "No saved presets yet. Save a button with a preset name first."
-                    else if (entry.builtIn) error.text = "Built-in presets follow the current tmux prefix. Edit the prefix in settings."
+                    else if (entry.builtIn) error.text = "Built-in presets follow the current tmux prefix. Hold the prefix in the dock to edit it."
                     else show(s.context, Slot(entry.name, listOf(BindingStep.Preset(entry.name))), library, "Edit ${entry.name}", save = {})
                 } })
                 result = { BindingStep.Preset(entries.getOrNull(picker.selectedItemPosition)?.name
