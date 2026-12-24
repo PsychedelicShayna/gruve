@@ -40,8 +40,8 @@ def list_sentences(clips):
 def excuse_hits(hits, sentences, phrase):
     """Gives each time the phrase was written down to the first hit that fits. Returns the rest."""
     left = sorted(hits)
-    # A short sentence says more about the time than a long one, so it goes first.
-    for begin, end, words in sorted(sentences, key=lambda sentence: sentence[1] - sentence[0]):
+    # Whatever ends first has the fewest hits to choose from. Then as many as possible fit.
+    for begin, end, words in sorted(sentences, key=lambda sentence: sentence[1]):
         for _ in WORDS[phrase].findall(words):
             fitting = next((hit for hit in left if begin <= hit <= end + LATE), None)
             if fitting is not None:
