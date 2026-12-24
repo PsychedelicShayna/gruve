@@ -7,6 +7,9 @@ const LONGEST: usize = 300;
 /// A cut leaves at least so many characters before it, if it can.
 const SHORTEST_PART: usize = 100;
 
+/// Longer ones are no addresses, so nobody looks for their end.
+const LONGEST_ADDRESS: usize = 2_000;
+
 const CLOSERS: &[char] = &[')', ']', '"', '\'', '”', '’', '»'];
 
 /// A full stop after these ends no sentence.
@@ -227,18 +230,24 @@ fn leave_out_emphasis(signs: &[Sign]) -> Vec<Sign> {
 /// Of `[text](address)`, only the text is read. The address can have brackets in pairs.
 fn keep_link_texts(signs: &[Sign]) -> Vec<Sign> {
     let mut kept: Vec<Sign> = Vec::new();
+    // Where a link may have begun in what is kept.
+    let mut begins = Vec::new();
     let mut at = 0;
     while at < signs.len() {
         let is_middle = signs[at].is(']') && signs.get(at + 1).is_some_and(|it| it.is('('));
-        let begin = kept.iter().rposition(|it| it.is('['));
-        let end = find_closing(&signs[at + 1..]);
-        if let (true, Some(begin), Some(end)) = (is_middle, begin, end) {
+        let begin = begins.last().filter(|_| is_middle).copied();
+        let end = begin.and_then(|_| find_closing(&signs[at + 1..]));
+        if let (Some(begin), Some(end)) = (begin, end) {
+            begins.pop();
             kept.remove(begin);
             at += 1 + end + 1;
-        } else {
-            kept.push(signs[at]);
-            at += 1;
+            continue;
         }
+        if signs[at].is('[') {
+            begins.push(kept.len());
+        }
+        kept.push(signs[at]);
+        at += 1;
     }
     kept
 }
@@ -246,7 +255,7 @@ fn keep_link_texts(signs: &[Sign]) -> Vec<Sign> {
 /// The bracket that closes the first one.
 fn find_closing(signs: &[Sign]) -> Option<usize> {
     let mut depth = 0;
-    signs.iter().position(|it| {
+    signs.iter().take(LONGEST_ADDRESS).position(|it| {
         depth += i32::from(it.is('(')) - i32::from(it.is(')'));
         depth == 0
     })
@@ -294,16 +303,20 @@ fn is_number(word: &str) -> bool {
 /// Cuts after a comma or the like, or else between two words, or else anywhere.
 fn cut_long(sentence: &str) -> Vec<String> {
     let mut parts = Vec::new();
-    let mut rest: Vec<char> = sentence.chars().collect();
+    let signs: Vec<char> = sentence.chars().collect();
+    let mut rest = &signs[..];
     while rest.len() > LONGEST {
         let places = SHORTEST_PART..LONGEST;
         let is_pause = |at: &usize| matches!(rest[at - 1], ',' | ';' | ':') && rest[*at] == ' ';
         let is_space = |at: &usize| rest[*at] == ' ';
         let place = places.clone().rfind(is_pause);
         let place = place.or(places.clone().rfind(is_space));
-        let after = rest.split_off(place.unwrap_or(LONGEST));
-        parts.push(rest.iter().collect());
-        rest = after.into_iter().skip_while(|it| *it == ' ').collect();
+        let (part, after) = rest.split_at(place.unwrap_or(LONGEST));
+        parts.push(part.iter().collect());
+        rest = after;
+        while let [' ', others @ ..] = rest {
+            rest = others;
+        }
     }
     parts.push(rest.iter().collect());
     parts
@@ -397,6 +410,15 @@ mod tests {
             split_into_sentences(code),
             ["Do this:", "# a * b", "- x", "Done"]
         );
+    }
+
+    #[test]
+    fn a_long_line_takes_no_longer_than_many_short_ones() {
+        // Whoever looks through the whole line at every sign needs minutes for these.
+        for part in ["It is split. ", "](", "[a](", "[a](b) ", "2*3 ` "] {
+            let text = part.repeat(200_000 / part.len());
+            assert!(!split_into_sentences(&text).is_empty() || part == "](");
+        }
     }
 
     #[test]
