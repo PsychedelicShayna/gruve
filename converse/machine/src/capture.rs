@@ -12,7 +12,9 @@ use gruve_events::{
 
 use crate::Machine;
 use crate::ear::NewSpeech;
-use crate::phrases::{Meaning, find_end_phrase, has_content, list_words, understand};
+use crate::phrases::{
+    Meaning, begins_fresh_call, find_end_phrase, has_content, list_words, understand,
+};
 use crate::utterance::Utterance;
 
 /// The microphone's samples per millisecond.
@@ -318,7 +320,7 @@ impl Spoken {
     }
 
     /// The same for a fresh conversation whose first order follows at once. If no piece has the
-    /// call, it was at the beginning.
+    /// call, it was in the first one that has a part of it, or else at the beginning.
     pub(crate) fn find_beginning_of_fresh(&self) -> Option<u64> {
         let fresh = Command::Fresh;
         let places = self.find_places(|meaning| match meaning {
@@ -328,7 +330,11 @@ impl Spoken {
         });
         let place = match &places {
             Some(places) => places.last().copied(),
-            None => self.segments.first(),
+            None => {
+                let mut pieces = self.segments.iter();
+                let begins_it = |it: &&Segment| begins_fresh_call(&it.text);
+                pieces.find(begins_it).or(self.segments.first())
+            }
         };
         place.map(|it| it.began_seq)
     }
