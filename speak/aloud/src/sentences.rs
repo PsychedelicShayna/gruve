@@ -348,8 +348,11 @@ fn leave_out_crossed_out(signs: &[Sign]) -> Vec<Sign> {
 /// Of a bare address, only the name of the place is read: "example.org" for
 /// `https://www.example.org/a?b=1`. In code as well, because nobody can follow the rest.
 fn shorten_addresses(signs: &[Sign]) -> Vec<Sign> {
-    let emphasis = pair_emphasis(signs, '_');
-    let crossed_out = pair_emphasis(signs, '~');
+    let marks = ['_', '~'].map(|mark| {
+        let partners = pair_emphasis(signs, mark);
+        let is_open = list_open(signs, &partners, mark);
+        (mark, partners, is_open)
+    });
     let quotes = pair_quotes(signs);
     let mut kept: Vec<Sign> = Vec::new();
     let mut at = 0;
@@ -359,11 +362,17 @@ fn shorten_addresses(signs: &[Sign]) -> Vec<Sign> {
             true => None,
             false => begin_address(&signs[at..]),
         };
-        // What began before the address and ends in it, ends it.
+        // What began before the address and ends in it, ends it. If the address has such marks too,
+        // as in "_https://example.org/_a_", nobody can tell which one that is. Then it is the first.
         let is_end = |place: usize| {
             let place = at + place;
-            let begins = [emphasis[place], crossed_out[place], quotes[place]];
-            begins.into_iter().flatten().any(|it| it < at)
+            let is_before = |it: Option<usize>| it.is_some_and(|it| it < at);
+            let ends = |(mark, partners, is_open): &(char, Vec<Option<usize>>, Vec<bool>)| {
+                let may_end =
+                    is_open[at] && signs[place].is(*mark) && !goes_on(&signs[place + 1..]);
+                may_end || is_before(partners[place])
+            };
+            marks.iter().any(ends) || is_before(quotes[place])
         };
         let address = address.map(|begin| (begin, cut_address(&signs[at..], is_end)));
         let Some((begin, address)) = address.filter(|(_, it)| !it.is_empty()) else {
@@ -393,6 +402,37 @@ fn shorten_addresses(signs: &[Sign]) -> Vec<Sign> {
         }
     }
     kept
+}
+
+/// Whether an address goes on with these signs, as in "a_b", "_a_/b" or "_a_.html".
+fn goes_on(signs: &[Sign]) -> bool {
+    let mut signs = signs.iter().map(|it| it.sign);
+    let first = signs.next().unwrap_or(' ');
+    let second = signs.next().unwrap_or(' ');
+    match first {
+        '/' => !second.is_whitespace(),
+        '.' | '?' | '=' | '&' | '#' | '%' => second.is_alphanumeric(),
+        _ => first.is_alphanumeric(),
+    }
+}
+
+/// For every place, whether such a mark stands before it that nothing has closed until then.
+fn list_open(signs: &[Sign], partners: &[Option<usize>], mark: char) -> Vec<bool> {
+    let mut is_unclosed = false;
+    let mut end = 0;
+    let mut all = Vec::new();
+    for (at, sign) in signs.iter().enumerate() {
+        all.push(is_unclosed || end > at);
+        let is_before_word = signs.get(at + 1).is_some_and(|it| !it.sign.is_whitespace());
+        let before = at.checked_sub(1).map(|it| signs[it].sign);
+        if sign.is(mark) && is_before_word && !before.is_some_and(char::is_alphanumeric) {
+            match partners[at] {
+                Some(partner) => end = end.max(partner),
+                None => is_unclosed = true,
+            }
+        }
+    }
+    all
 }
 
 /// The length of the "https://" or the like, if there is an address.
@@ -760,8 +800,12 @@ mod tests {
                 "Open example.org--never [example.org]--click.",
             ),
             (
-                "_Review https://example.org/a_b_--don't, __see https://example.org/_a___--click.",
+                "_Review https://example.org/a_b_--don't, __see https://example.org/_a__--click.",
                 "Review example.org--don't, see example.org--click.",
+            ),
+            (
+                "Review _https://example.org/_a_/_b.html_--don't, or _see https://example.org/?q=_a_--no",
+                "Review example.org--don't, or see example.org--no",
             ),
             (
                 "Open 'the https://example.org/a'--don't, or https://example.org/?q='a'&b=1",
@@ -775,6 +819,45 @@ mod tests {
         ];
         for (text, sentence) in cases {
             assert_eq!(split_into_sentences(text), [sentence], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_word_behind_an_address_is_never_lost() {
+        let paths = [
+            "a_(b)",
+            "a_b",
+            "_a.html",
+            "_a_/_b",
+            "(_a)_b",
+            "?a='b'&c=_d",
+            "#_a_",
+            "~a~",
+            "~a/_b",
+        ];
+        let marks = ["_", "__", "*", "**", "***", "~", "'", "\"", "`"];
+        let same = marks.map(|it| (it.to_owned(), it));
+        let earlier = marks.map(|it| (format!("{it}Read "), it));
+        let others = [
+            ("(", ")"),
+            ("(_", "_)"),
+            ("[", "]"),
+            ("<", ">"),
+            ("**_", "_**"),
+        ];
+        let others = others.map(|(begin, end)| (begin.to_owned(), end));
+        let around: Vec<_> = [&same[..], &earlier, &others].concat();
+
+        for (path, (begin, end)) in paths
+            .iter()
+            .flat_map(|it| around.iter().map(move |by| (it, by)))
+        {
+            for before in ["Open", "Use _x and", "See _this_, 'that' and"] {
+                let text = format!("{before} {begin}https://example.org/{path}{end}--never click");
+                let read = split_into_sentences(&text).concat();
+                let is_there = read.contains("example.org") && read.ends_with("never click");
+                assert!(is_there, "{text:?} is read as {read:?}");
+            }
         }
     }
 
