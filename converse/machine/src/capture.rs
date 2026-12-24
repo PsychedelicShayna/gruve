@@ -602,7 +602,10 @@ impl Spoken {
             } else {
                 1
             };
-            begun.max(list_places_of(&self.join_text(), command).len())
+            let pieces = self.list_pieces_with_words().into_iter();
+            let until_then = pieces.filter(|it| it.began_seq <= last.began_seq);
+            let texts: Vec<_> = until_then.map(|it| it.text.as_str()).collect();
+            begun.max(list_places_of(&texts.join(" "), command).len())
         });
         let said_more = self.find_pass_with_more(command, known);
         let said_more = said_more.and_then(|it| self.segments[..it.segments].last());

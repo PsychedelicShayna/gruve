@@ -496,8 +496,8 @@ impl Hearing<'_> {
     }
 
     /// The beginning of the last piece in which somebody can have said the command once more, because
-    /// an answer has it more often than the pieces have it.
-    fn find_last_repetition(&self, command: Command) -> u64 {
+    /// an answer has it more often than the pieces until then have it.
+    fn find_last_repetition(&self, command: Command, known_until: u64) -> u64 {
         let phrase: &[&str] = match command {
             Command::Stop => &["stop"],
             Command::NeverMind => &["never", "mind"],
@@ -510,6 +510,7 @@ impl Hearing<'_> {
             phrase.iter().map(of).min().unwrap_or(0)
         };
         let theirs = self.pieces.iter().filter(|it| !it.is_known_echo());
+        let theirs = theirs.filter(|it| it.began <= known_until);
         let known: Vec<_> = theirs.filter_map(|it| it.heard.clone()).collect();
         let known = count(&known.concat());
         let passes = self.passes.iter().filter(|it| {
@@ -558,7 +559,7 @@ impl Hearing<'_> {
                 began: last.began.max(self.given),
                 began_first: first.began.max(self.given),
                 said_last: self
-                    .find_last_repetition(command)
+                    .find_last_repetition(command, last.began)
                     .max(last.began.max(self.given)),
                 is_certain: others.all(|it| it == Some(command)),
             })
