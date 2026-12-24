@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail};
+use gruve_aloud::LocalVoice;
 use gruve_desk::{Desk, X11Desk};
 use gruve_journal::Journal;
 use gruve_neopi::{Assistant, Conversation as Session, Launch};
@@ -20,6 +21,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::earlier::read_earlier_orders;
 use crate::folders::Folders;
+use crate::programs::find_program;
 use crate::settings::{Model, load};
 use crate::{
     Conversation, Handle, Helpers, Launcher, Repairer, Speaker, launch_listener, launch_scouts,
@@ -27,6 +29,7 @@ use crate::{
 };
 
 const PROGRAM: &str = "npi-nightly";
+const VOICE_PROGRAM: &str = "gruve-phonon";
 const WELCOME: &str = "Conversations are on. Speak an order after this, in another terminal:
 
     gruve-converse talk
@@ -95,6 +98,20 @@ fn prepare_repairs(model: String) -> anyhow::Result<Repairer> {
     Ok(repair_with(shaper))
 }
 
+/// Fails if the person wants a voice and there is none, because they would only learn it when the
+/// first words are to be read.
+fn prepare_voice(model: PathBuf) -> anyhow::Result<LocalVoice> {
+    if !model.is_dir() {
+        bail!(
+            "voice_model is \"{}\", but there is no such folder.",
+            model.display()
+        );
+    }
+    let program = find_program(VOICE_PROGRAM);
+    let program = program.with_context(|| format!("voice_model needs {VOICE_PROGRAM}"))?;
+    Ok(LocalVoice::new(program, model))
+}
+
 /// The desktop on which the service was started, if there is one.
 fn find_desktop(folders: &Folders) -> Option<OpenDesk> {
     let display = std::env::var("DISPLAY").ok().filter(|it| !it.is_empty())?;
@@ -121,6 +138,7 @@ async fn end_on_signal(handle: Handle) -> anyhow::Result<()> {
 pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     let choices = load(&folders.settings)?;
     let repairer = choices.repair_model.map(prepare_repairs).transpose()?;
+    let voice = choices.voice_model.map(prepare_voice).transpose()?;
     folders.create()?;
     let _lock = take_lock(folders)?;
     folders.clear_pictures()?;
@@ -142,6 +160,10 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     let launcher = launch_neopi(describe_launch(choices.model, session, folders));
     let microphone = launch_listener(folders.listener(), Vec::new());
     let speaker = Speaker::aloud(Pack::built_in());
+    let speaker = match voice {
+        Some(voice) => speaker.with_voice(Box::new(voice)),
+        None => speaker,
+    };
     let helpers = Helpers {
         desktop: find_desktop(folders),
         scouts: Some(scouts),
