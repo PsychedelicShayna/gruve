@@ -473,9 +473,15 @@ fn only_eight_speeches_are_admitted_at_once() {
 #[test]
 fn a_voice_that_says_nothing_is_not_reported() {
     let room = open_room();
-    room.say(SPEECH, &[]);
-    room.wait(ms(100));
-    assert_eq!(room.heard(), []);
+    for has_sentence in [false, true] {
+        let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);
+        let progress = feed.progress();
+        assert!(!has_sentence || feed.end_sentence());
+        feed.end();
+        room.wait(ms(100));
+        assert_eq!(room.heard(), []);
+        assert!(progress.is_over() && !progress.will_be_reported());
+    }
 
     // An empty sentence at the beginning is not the beginning.
     let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);
@@ -484,7 +490,7 @@ fn a_voice_that_says_nothing_is_not_reported() {
     assert!(feed.push(&tone(100)));
     feed.end();
     room.wait(ms(200));
-    assert_eq!(room.heard(), [(Heard::Speech(SPEECH), 200, 300)]);
+    assert_eq!(room.heard(), [(Heard::Speech(SPEECH), 300, 400)]);
 }
 
 #[test]

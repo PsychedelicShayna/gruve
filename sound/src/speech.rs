@@ -231,7 +231,8 @@ impl Speaking {
                 0.0
             }
             Ok(Piece::SpeechEnd) => {
-                self.is_complete.store(!self.is_fading(), Ordering::Relaxed);
+                let is_complete = self.has_begun() && !self.is_fading();
+                self.is_complete.store(is_complete, Ordering::Relaxed);
                 self.is_over = true;
                 0.0
             }
@@ -292,7 +293,7 @@ impl Progress {
 
     /// Whether the speech has gone to the speaker up to its end. Then
     /// [`Sound::events`](crate::Sound::events) reports it as soon as the end is heard, however long
-    /// that takes. Never true once the speaker is lost.
+    /// that takes. Never true once the speaker is lost, or if the voice gave no sound at all.
     pub fn will_be_reported(&self) -> bool {
         self.is_complete.load(Ordering::Relaxed) && self.mixer.strong_count() > 0
     }
