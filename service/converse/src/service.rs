@@ -5,17 +5,21 @@ use std::io::{ErrorKind, Write, stdout};
 use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use gruve_journal::Journal;
 use gruve_neopi::{Assistant, Conversation as Session, Launch};
+use gruve_openrouter::Key;
 use gruve_sound::Pack;
+use gruve_spoken_order::{Service, Shaper};
 use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::earlier::read_earlier_orders;
 use crate::folders::Folders;
 use crate::settings::{Model, load};
-use crate::{Conversation, Handle, Launcher, Speaker, launch_listener, serve};
+use crate::{
+    Conversation, Handle, Launcher, Repairer, Speaker, launch_listener, repair_with, serve,
+};
 
 const PROGRAM: &str = "npi-nightly";
 const WELCOME: &str = "Conversations are on. Speak an order after this, in another terminal:
@@ -77,6 +81,15 @@ fn describe_launch(model: Model, session: Session, folders: &Folders) -> Launch 
     }
 }
 
+/// Fails if the person wants repairs and they cannot work, because they would never learn why
+/// their orders stay as they were heard.
+fn prepare_repairs(model: String) -> anyhow::Result<Repairer> {
+    let key = Key::load().context("repair_model needs OpenRouter")?;
+    let shaper = Shaper::new(Service::new(model, key));
+    let shaper = shaper.map_err(|_| anyhow!("The connection to OpenRouter cannot be set up."))?;
+    Ok(repair_with(shaper))
+}
+
 /// Ctrl+C and the end of a systemd unit are the same as switching it off.
 async fn end_on_signal(handle: Handle) -> anyhow::Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -90,7 +103,8 @@ async fn end_on_signal(handle: Handle) -> anyhow::Result<()> {
 }
 
 pub async fn run(folders: &Folders) -> anyhow::Result<()> {
-    let model = load(&folders.settings)?;
+    let choices = load(&folders.settings)?;
+    let repairer = choices.repair_model.map(prepare_repairs).transpose()?;
     folders.create()?;
     let _lock = take_lock(folders)?;
 
@@ -98,10 +112,11 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     let start = folders.begin_start()?;
     let journal = Journal::open(&start.disk, &start.undecided).context("opening the journal")?;
     let session = Session::in_folder(start.disk.join("session"))?;
-    let launcher = launch_neopi(describe_launch(model, session, folders));
+    let launcher = launch_neopi(describe_launch(choices.model, session, folders));
     let microphone = launch_listener(folders.listener(), Vec::new());
     let speaker = Speaker::aloud(Pack::built_in());
-    let (conversation, handle) = Conversation::new(journal, launcher, microphone, speaker, earlier);
+    let (conversation, handle) =
+        Conversation::new(journal, launcher, microphone, repairer, speaker, earlier);
 
     let listener = listen(folders.socket())?;
     tokio::spawn(serve(listener, handle.clone()));

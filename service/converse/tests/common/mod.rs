@@ -7,7 +7,9 @@ pub mod room;
 
 use std::time::Duration;
 
-use gruve_converse::{Conversation, Handle, Launcher, ListenerLauncher, Speaker, Subscription};
+use gruve_converse::{
+    Conversation, Handle, Launcher, ListenerLauncher, Repairer, Speaker, Subscription,
+};
 use gruve_events::{Cue, Envelope, Event, Line, Snapshot};
 use gruve_journal::Journal;
 use gruve_sound::{Pack, Tape};
@@ -47,17 +49,18 @@ pub fn without_a_listener() -> ListenerLauncher {
 
 /// A conversation that does not run yet.
 pub fn prepare(folder: &TempDir, launcher: Launcher) -> (Conversation, Handle) {
-    prepare_with(folder, launcher, without_a_listener())
+    prepare_with(folder, launcher, without_a_listener(), None)
 }
 
 pub fn prepare_with(
     folder: &TempDir,
     launcher: Launcher,
     listener: ListenerLauncher,
+    repairer: Option<Repairer>,
 ) -> (Conversation, Handle) {
     let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
     let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-    Conversation::new(journal, launcher, listener, speaker, Vec::new())
+    Conversation::new(journal, launcher, listener, repairer, speaker, Vec::new())
 }
 
 pub async fn begin_with(launcher: Launcher) -> World {
@@ -65,8 +68,16 @@ pub async fn begin_with(launcher: Launcher) -> World {
 }
 
 pub async fn begin_listening(launcher: Launcher, listener: ListenerLauncher) -> World {
+    begin_repairing(launcher, listener, None).await
+}
+
+pub async fn begin_repairing(
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    repairer: Option<Repairer>,
+) -> World {
     let folder = tempfile::tempdir().unwrap();
-    let (conversation, handle) = prepare_with(&folder, launcher, listener);
+    let (conversation, handle) = prepare_with(&folder, launcher, listener, repairer);
     tokio::spawn(conversation.run());
 
     let mut events = handle.subscribe(None).await.unwrap();

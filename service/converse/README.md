@@ -20,6 +20,14 @@ install -Dm755 target/release/gruve-converse ~/.local/bin/gruve-converse
 gruve-converse on
 ```
 
+If the recogniser often mishears you, a model at OpenRouter can [repair your spoken orders](../../shape/orders) before the assistant gets them. How well that works has not been measured yet. It is off unless you name a model, because your words then go to OpenRouter and to whoever runs that model:
+
+```toml
+repair_model = "…"    # under [converse], as OpenRouter names it. Take one that answers without thinking first
+```
+
+It uses the key with which GRUVE signs in to OpenRouter. The assistant also gets what was heard. If the repair changes more than misheard words, fails, or takes too long, only that goes out, with a sound that tells you.
+
 To speak, it also needs [`gruve-listen`](../../hear/listener) and its models. It takes the program that lies beside `gruve-converse`, or the one in `PATH`. Without it, typed orders still work.
 
 It stays in that terminal. In another one:
@@ -41,7 +49,6 @@ It stays in that terminal. In another one:
 - It does not wake up when you call it. The talk key does that.
 - Nobody judges yet whether a sentence is complete, so an order ends with the key, an end phrase such as "thank you", or ten seconds without words.
 - It cannot tell your voice from what your PC plays. To be safe, an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. "Yes" counts only together with GRUVE's name.
-- Orders go out as the recogniser heard them. Nothing cleans them up.
 
 Every part that does not exist answers at once and says so, so that nothing waits for it.
 
@@ -70,6 +77,7 @@ an event ─► number ─► journal ─► everyone who follows ─► machine
 | `hearing.rs` | makes the listener's events ready for the machine, and knows what has to be recognised |
 | `own_sounds.rs` | tells GRUVE's own sounds from speech, by the time at which they were heard |
 | `recordings.rs` | what was heard for each order, so that it can be recognised as a whole and again |
+| `repairs.rs` | spoken orders whose mistakes are being repaired |
 | `speaker.rs` | plays the sounds, and says when each has been heard |
 | `timers.rs`, `clock.rs` | timers on the wall clock, and on the microphone's clock, which stands still while nobody listens |
 | `stream.rs`, `handle.rs` | the numbered events, and how to follow them |

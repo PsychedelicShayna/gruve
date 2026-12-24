@@ -31,6 +31,11 @@ pub enum Input {
     },
     Agent(Report),
     Listener(listener::Report),
+    /// The words of an order were repaired, or could not be. `cause` is the event that asked.
+    Repaired {
+        event: Event,
+        cause: u64,
+    },
     Status {
         status: oneshot::Sender<Status>,
     },

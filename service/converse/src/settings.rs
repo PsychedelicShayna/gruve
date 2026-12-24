@@ -15,6 +15,7 @@ struct Settings {
     enabled: bool,
     model: Option<String>,
     thinking: Option<String>,
+    repair_model: Option<String>,
 }
 
 /// The rest of the file belongs to other parts of GRUVE.
@@ -31,6 +32,15 @@ pub struct Model {
     pub thinking: String,
 }
 
+/// What a conversation begins with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choices {
+    pub model: Model,
+    /// The model at OpenRouter that repairs what the recogniser got wrong. Without it, the words
+    /// go to nobody but the assistant.
+    pub repair_model: Option<String>,
+}
+
 fn read(path: &Path) -> anyhow::Result<Settings> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
@@ -43,11 +53,12 @@ fn read(path: &Path) -> anyhow::Result<Settings> {
 }
 
 /// The settings with which a conversation can begin, or everything that is still missing.
-pub fn load(path: &Path) -> anyhow::Result<Model> {
+pub fn load(path: &Path) -> anyhow::Result<Choices> {
     let settings = read(path)?;
     let is_chosen = |choice: &String| !choice.trim().is_empty();
     let name = settings.model.filter(is_chosen);
     let thinking = settings.thinking.filter(is_chosen);
+    let repair_model = settings.repair_model.filter(is_chosen);
 
     let mut missing = Vec::new();
     if !settings.enabled {
@@ -61,7 +72,10 @@ pub fn load(path: &Path) -> anyhow::Result<Model> {
     }
 
     match (name, thinking) {
-        (Some(name), Some(thinking)) if missing.is_empty() => Ok(Model { name, thinking }),
+        (Some(name), Some(thinking)) if missing.is_empty() => Ok(Choices {
+            model: Model { name, thinking },
+            repair_model,
+        }),
         _ => bail!(
             "Conversations are not set up yet. In {}, under [converse], this is missing:\n\n    {}\n",
             path.display(),
@@ -74,7 +88,7 @@ pub fn load(path: &Path) -> anyhow::Result<Model> {
 mod tests {
     use super::*;
 
-    fn load_text(content: &str) -> anyhow::Result<Model> {
+    fn load_text(content: &str) -> anyhow::Result<Choices> {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("config.toml");
         fs::write(&path, content).unwrap();
@@ -111,14 +125,21 @@ mod tests {
 
     #[test]
     fn a_complete_table_beside_other_settings_is_enough() {
-        let model = load_text(
-            "[sounds]\nstart = [\"true\"]\n\n[converse]\nenabled = true\nmodel = \"some/model\"\nthinking = \"low\"\n",
-        );
-        let expected = Model {
-            name: "some/model".to_owned(),
-            thinking: "low".to_owned(),
+        let content = "[sounds]\nstart = [\"true\"]\n\n[converse]\nenabled = true\nmodel = \"some/model\"\nthinking = \"low\"\n";
+        let mut expected = Choices {
+            model: Model {
+                name: "some/model".to_owned(),
+                thinking: "low".to_owned(),
+            },
+            repair_model: None,
         };
-        assert_eq!(model.unwrap(), expected);
+        assert_eq!(load_text(content).unwrap(), expected);
+        let empty = format!("{content}repair_model = \"\"\n");
+        assert_eq!(load_text(&empty).unwrap(), expected);
+
+        let with_repairs = format!("{content}repair_model = \"other/model\"\n");
+        expected.repair_model = Some("other/model".to_owned());
+        assert_eq!(load_text(&with_repairs).unwrap(), expected);
     }
 
     #[test]

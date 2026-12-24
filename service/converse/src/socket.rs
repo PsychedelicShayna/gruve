@@ -153,8 +153,14 @@ mod tests {
         let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
         let listener = Box::new(|| Box::pin(async { anyhow::bail!("there is none") }) as _);
         let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-        let (conversation, handle) =
-            Conversation::new(journal.unwrap(), launcher, listener, speaker, Vec::new());
+        let (conversation, handle) = Conversation::new(
+            journal.unwrap(),
+            launcher,
+            listener,
+            None,
+            speaker,
+            Vec::new(),
+        );
         tokio::spawn(conversation.run());
 
         let (mut client, server) = UnixStream::pair().unwrap();

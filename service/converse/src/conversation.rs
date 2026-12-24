@@ -26,6 +26,7 @@ use crate::complain::complain;
 use crate::handle::{Arrived, Input, NotKept, Start};
 use crate::hearing::{Caused, Hearing};
 use crate::listener::{self, Listener, ListenerLauncher};
+use crate::repairs::{Repairer, Repairs};
 use crate::speaker::{self, HeardCue, Speaker};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
@@ -98,6 +99,7 @@ pub struct Conversation {
     agent: Agent,
     listener: Listener,
     hearing: Hearing,
+    repairs: Repairs,
     /// The listener's program runs.
     is_listener_ready: bool,
     /// The person knows that it does not.
@@ -124,6 +126,7 @@ impl Conversation {
         journal: Journal,
         launcher: Launcher,
         listener: ListenerLauncher,
+        repairer: Option<Repairer>,
         speaker: Speaker,
         earlier: Vec<EarlierOrder>,
     ) -> (Conversation, Handle) {
@@ -131,6 +134,7 @@ impl Conversation {
         let clock = Clock::start();
         let agent = Agent::new(launcher, sender.downgrade(), clock);
         let listener = Listener::new(listener, sender.downgrade(), clock);
+        let repairs = Repairs::new(repairer, sender.downgrade(), clock);
         let end = Arc::default();
         let handle = Handle::new(sender, clock, Arc::clone(&end));
         let conversation = Conversation {
@@ -138,6 +142,7 @@ impl Conversation {
             agent,
             listener,
             hearing: Hearing::default(),
+            repairs,
             is_listener_ready: false,
             is_listener_problem_told: false,
             speaker,
@@ -228,6 +233,9 @@ impl Conversation {
 
     /// Opens and closes the microphone, and records what belongs to an utterance.
     fn follow_utterances(&mut self, event: &Event, cause: u64) {
+        if let Event::UttRest { utt, .. } = event {
+            self.repairs.stop(*utt);
+        }
         match event {
             Event::Ear { state, .. } => {
                 let is_wanted = needs_microphone(*state);
@@ -345,8 +353,10 @@ impl Conversation {
                 }
                 self.answer_all(failed);
             }
-            // Nothing cleans it up yet, so it stays as it was said.
-            Effect::Shape { utt, raw } => self.answer(Event::Shaped { utt, text: raw }, cause),
+            Effect::Shape { utt, raw } => {
+                let known = self.repairs.begin(utt, raw, cause);
+                self.answer_all(known.map(|event| (event, cause)));
+            }
             // These end or answer something that has never begun.
             Effect::CancelJudge { .. }
             | Effect::StopWorker { .. }
@@ -518,6 +528,9 @@ impl Conversation {
                 }
             }
             Input::Listener(report) => self.take_report(report),
+            Input::Repaired { event, cause } => {
+                self.take(event, Some(cause));
+            }
             Input::Subscribe { after, start } => {
                 let missed = after.map(|after| self.stream.find_missed(after));
                 let _ = start.send(Start {
@@ -604,7 +617,7 @@ mod tests {
         let listener = Box::new(|| Box::pin(async { anyhow::bail!("there is none") }) as _);
         let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
         let (mut conversation, _handle) =
-            Conversation::new(journal, launcher, listener, speaker, Vec::new());
+            Conversation::new(journal, launcher, listener, None, speaker, Vec::new());
         let asked_by = conversation.publish(Event::AgentAlive, None);
 
         let (worker, speech) = (WorkerId(1), SpeechId(1));
