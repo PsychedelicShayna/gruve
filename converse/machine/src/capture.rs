@@ -120,7 +120,8 @@ impl Segment {
     }
 
     fn is_newly_doubted(&self) -> bool {
-        self.has_final_text() && self.find_newest_witness() != Some(Witness::Clear)
+        let newest = self.find_newest_witness();
+        newest.is_some_and(|it| it != Witness::Clear)
     }
 
     /// Whether the person said it, and surely not this PC.
@@ -420,7 +421,7 @@ impl Spoken {
         let mut heard = passes.filter(|it| !it.words.is_empty());
         let are_pieces_known = !self.is_text_missing();
         let is_from_pc = |it: &Segment| {
-            it.heard == Heard::Words && it.find_newest_witness() == Some(Witness::Echo)
+            it.heard != Heard::Nothing && it.find_newest_witness() == Some(Witness::Echo)
         };
         !self.segments.iter().any(is_from_pc)
             && heard.all(|it| is_named_yes(&it.text))
@@ -933,10 +934,13 @@ impl Machine {
             if is_newer && !segment.has_final_text() {
                 segment.rev = Some(rev);
                 segment.text = text.to_owned();
-                // The final text may never come. Then a doubt remains, and good news proves nothing.
-                if witness != Witness::Clear {
-                    segment.witness = Some(witness);
-                }
+            }
+            // The final text may never come. Then a doubt remains, and good news proves nothing.
+            if !segment.has_final_text() {
+                segment.witness = segment.doubt.map(|(_, witness)| witness);
+            }
+            if is_kept || is_final {
+                self.check_final_text(utt);
             }
             return;
         }
