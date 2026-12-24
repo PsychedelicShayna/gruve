@@ -669,6 +669,15 @@ impl Conversation {
             }
     }
 
+    /// "Try again" means the last order that had failed by then, whichever possible time counts.
+    fn is_retry_of(&self, order: &Order, said: &Said) -> bool {
+        let is_newer = |other: &Order| {
+            let is_kept = matches!(other.rest, Some(Rest::Kept(_)));
+            is_kept && other.kept > order.kept && other.kept <= said.began
+        };
+        order.kept <= said.began_first && !self.orders.values().any(is_newer)
+    }
+
     /// A "yes" or "no" has to be about the question that was open when it was said.
     fn check_answer(&self, ask: AskId, allow: bool, spoken: Option<UttId>) {
         let Some(utt) = spoken else {
@@ -805,7 +814,7 @@ impl Conversation {
                 let order = &self.orders[utt];
                 let was_kept = matches!(order.rest, Some(Rest::Kept(_)));
                 let is_wanted =
-                    |it: &Said| it.command == Command::TryAgain && order.kept <= it.began;
+                    |it: &Said| it.command == Command::TryAgain && self.is_retry_of(order, it);
                 self.demand(
                     !was_kept
                         || *stage == Stage::Sent

@@ -250,17 +250,12 @@ impl Machine {
             return;
         };
         let (first, last) = utterance.find_possible_beginnings_of(command);
-        let said_seq = match command {
-            // In doubt it stops too much.
-            Command::Stop | Command::Fresh => last,
-            _ => first,
-        };
-
         match command {
             Command::NeverMind => self.never_mind_between(first, last),
-            Command::TryAgain => self.try_again(said_seq),
+            Command::TryAgain => self.try_again_between(first, last),
+            // In doubt it stops too much.
             Command::Stop | Command::Fresh => {
-                let later = self.utterances.take_ordered_since(said_seq);
+                let later = self.utterances.take_ordered_since(last);
                 self.obey(command);
                 self.utterances.open.extend(later);
             }
