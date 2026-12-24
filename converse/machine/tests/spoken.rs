@@ -680,8 +680,7 @@ impl Conversation {
     fn is_meant(&self, order: &Order, said: &Said) -> bool {
         // Also one that went out or was dropped since then, because it was the one that was meant.
         let is_newer = |other: &Order| {
-            let mut times = [said.began_first, said.began].into_iter();
-            times.any(|it| other.find_waiting_since(it) > Some(order.given))
+            other.find_waiting_since(said.began_first, said.began) > Some(order.given)
         };
         order.given <= said.said_last
             && match said.command {
@@ -697,10 +696,8 @@ impl Conversation {
 
     /// "Try again" means the last order that had failed by then, whichever possible time counts.
     fn is_retry_of(&self, order: &Order, said: &Said) -> bool {
-        let is_newer = |other: &Order| {
-            let mut times = [said.began_first, said.began].into_iter();
-            times.any(|it| other.find_kept_since(it) > Some(order.kept))
-        };
+        let is_newer =
+            |other: &Order| other.find_kept_since(said.began_first, said.began) > Some(order.kept);
         !said.is_denied && order.kept <= said.began_first && !self.orders.values().any(is_newer)
     }
 

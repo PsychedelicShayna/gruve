@@ -102,10 +102,10 @@ pub struct Order {
     pub resting: Vec<(u64, u64)>,
 }
 
-/// Since when it was so at the time of this event.
-fn find_since(times: &[(u64, u64)], seq: u64) -> Option<u64> {
+/// The last time that it began and was still so with one of these events or in between.
+fn find_since(times: &[(u64, u64)], first: u64, last: u64) -> Option<u64> {
     let mut times = times.iter();
-    let time = times.rfind(|(from, until)| *from <= seq && seq < *until)?;
+    let time = times.rfind(|(from, until)| *from <= last && first < *until)?;
     Some(time.0)
 }
 
@@ -141,13 +141,14 @@ impl Order {
         }
     }
 
-    pub fn find_waiting_since(&self, seq: u64) -> Option<u64> {
-        let since = find_since(&self.waiting, seq);
+    /// The last time that it began to wait and still waited with one of these events or in between.
+    pub fn find_waiting_since(&self, first: u64, last: u64) -> Option<u64> {
+        let since = find_since(&self.waiting, first, last);
         since.filter(|_| !self.is_no_order())
     }
 
-    pub fn find_kept_since(&self, seq: u64) -> Option<u64> {
-        find_since(&self.resting, seq)
+    pub fn find_kept_since(&self, first: u64, last: u64) -> Option<u64> {
+        find_since(&self.resting, first, last)
     }
 }
 
