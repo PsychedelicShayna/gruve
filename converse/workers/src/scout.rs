@@ -31,7 +31,8 @@ const TO_START: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// NeoPi asks before every call, although it is told to ask for nothing. Files are closed a second
-/// time. NeoPi turns pages into text itself, and not with other programs or services.
+/// time. NeoPi turns pages into text itself first. If that is too little, it asks others after all:
+/// programs, which it does not find, and a service that reads pages.
 const SETTINGS: &str = "\
 tools:
   approval:
