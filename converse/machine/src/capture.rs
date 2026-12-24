@@ -607,7 +607,6 @@ impl Spoken {
             command,
             pieces: &heard.collect::<Vec<_>>(),
             answers: &answers.collect::<Vec<_>>(),
-            text: &list_words(&self.choose_text().unwrap_or_default()),
         };
         evidence.find_piece().map(|it| pieces[it])
     }
