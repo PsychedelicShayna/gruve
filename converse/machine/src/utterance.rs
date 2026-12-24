@@ -13,6 +13,7 @@ use gruve_events::{
 
 use crate::Machine;
 use crate::capture::Spoken;
+use crate::notices::TRY_AGAIN;
 use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
 
@@ -80,6 +81,11 @@ impl Utterance {
         (self.ordered_seq.max(first), self.ordered_seq.max(last))
     }
 
+    pub(crate) fn is_denied(&self, command: Command) -> bool {
+        let mut spoken = self.spoken.iter();
+        spoken.any(|it| it.is_denied(command))
+    }
+
     /// The final text, or as much of it as is known.
     pub(crate) fn text(&self) -> String {
         match &self.spoken {
@@ -87,6 +93,14 @@ impl Utterance {
             _ => self.raw.clone(),
         }
     }
+}
+
+/// Something that "try again" can mean.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Failed {
+    /// Its place among the kept ones.
+    Order(usize),
+    News,
 }
 
 /// An order that was not carried out. It waits for "try again".
@@ -311,6 +325,10 @@ impl Machine {
         if self.find_unconfirmed_order(first) == self.find_unconfirmed_order(last) {
             return self.never_mind(first);
         }
+        self.decline_never_mind();
+    }
+
+    pub(crate) fn decline_never_mind(&mut self) {
         self.play(Cue::Say(State::No));
         self.notify_with_hint("It is not clear which order you mean.", "stop");
     }
@@ -632,9 +650,8 @@ impl Machine {
         }
     }
 
-    /// Sends the newest thing that did not get through: an order, or news. Whatever failed after
-    /// `said_seq` is not meant.
-    pub(crate) fn try_again(&mut self, said_seq: u64) {
+    /// The newest thing that did not get through. Whatever failed after `said_seq` is not meant.
+    fn find_failed(&self, said_seq: u64) -> Option<Failed> {
         let newest = self
             .utterances
             .kept
@@ -648,10 +665,32 @@ impl Machine {
 
         match (newest, news_failed_seq) {
             (Some((kept_seq, place)), news_seq) if news_seq.is_none_or(|seq| seq <= kept_seq) => {
-                self.send_again(place)
+                Some(Failed::Order(place))
             }
-            (_, Some(_)) => self.send_news_again(),
-            _ => self.play(Cue::Say(State::No)),
+            (_, news_seq) => news_seq.map(|_| Failed::News),
+        }
+    }
+
+    /// It was said with one of these events or in between.
+    pub(crate) fn try_again_between(&mut self, first: u64, last: u64) {
+        if self.find_failed(first) == self.find_failed(last) {
+            return self.try_again(first);
+        }
+        self.decline_try_again();
+    }
+
+    /// Said once more, it means what has failed by then.
+    pub(crate) fn decline_try_again(&mut self) {
+        self.play(Cue::Say(State::No));
+        self.notify_with_hint("It is not clear what to try again.", TRY_AGAIN);
+    }
+
+    /// `said_seq` is the event with which it was said.
+    pub(crate) fn try_again(&mut self, said_seq: u64) {
+        match self.find_failed(said_seq) {
+            Some(Failed::Order(place)) => self.send_again(place),
+            Some(Failed::News) => self.send_news_again(),
+            None => self.play(Cue::Say(State::No)),
         }
     }
 }

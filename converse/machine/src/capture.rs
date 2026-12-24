@@ -18,7 +18,8 @@ use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
     Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, fits_into, has_content,
-    has_other_number, has_word_of, is_command, is_lead_in, is_unnamed, list_words, understand,
+    has_other_number, has_word_of, is_command, is_denial, is_lead_in, is_unnamed, list_words,
+    understand,
 };
 use crate::places::count_changes;
 use crate::repeated::{Answer, Evidence, Piece};
@@ -607,9 +608,19 @@ impl Spoken {
             command,
             pieces: &heard.collect::<Vec<_>>(),
             answers: &answers.collect::<Vec<_>>(),
-            text: &list_words(&self.choose_text().unwrap_or_default()),
         };
         evidence.find_piece().map(|it| pieces[it])
+    }
+
+    /// Whether any answer has a "don't", wherever it stands. The recogniser can have lost it in the
+    /// final text, and then the person meant the opposite.
+    pub(crate) fn is_denied(&self, command: Command) -> bool {
+        let in_pieces = self.list_theirs().flat_map(Segment::list_counting);
+        let in_pieces = in_pieces.map(|it| it.words.clone());
+        let passes = self.passes.iter();
+        let in_passes = passes.map(|it| list_words(&self.list_own_parts(it).join(" ")));
+        let mut words = in_pieces.chain(in_passes).flatten();
+        words.any(|it| is_denial(&it, command))
     }
 
     /// The events with which the command can have begun, the first and the last possible one.

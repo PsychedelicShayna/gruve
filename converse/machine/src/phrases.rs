@@ -340,16 +340,20 @@ pub(crate) fn begins_command(text: &str, wanted: Command) -> bool {
     commands.any(|(phrase, _)| is_begun(phrase))
 }
 
-/// How often this command begins in the text, whatever else is there. The last time can go on behind
-/// the end of it.
-pub(crate) fn count_beginnings(text: &str, wanted: Command) -> usize {
+/// Every place where this command begins in the text, whatever else is there. The last time can go on
+/// behind the end of it.
+pub(crate) fn find_first_words(text: &str, wanted: Command) -> Vec<usize> {
     let words = split_into_words(text);
-    let is_begun = |rest: &[Word]| {
+    let is_begun = |at: &usize| {
+        let rest = &words[*at..];
         let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
         commands.any(|(phrase, _)| starts_with(rest, &phrase[..phrase.len().min(rest.len())]))
     };
-    let places = 0..words.len();
-    places.filter(|at| is_begun(&words[*at..])).count()
+    (0..words.len()).filter(is_begun).collect()
+}
+
+pub(crate) fn count_beginnings(text: &str, wanted: Command) -> usize {
+    find_first_words(text, wanted).len()
 }
 
 /// Every place where this command begins and is said to its end.
