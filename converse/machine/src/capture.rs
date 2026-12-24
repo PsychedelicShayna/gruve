@@ -701,13 +701,11 @@ impl Spoken {
         self.choose_text().as_ref() == Some(&self.settled) && !self.is_stop_in_any_answer()
     }
 
-    /// The text of the whole recording, if nothing speaks against it. A "stop" in any usable answer
-    /// about everything that was said is worth more than what the others say.
+    /// The text of the whole recording, if nothing speaks against it.
     pub(crate) fn find_usable_whole(&self) -> Option<&str> {
-        let is_about_everything = |it: &&Pass| it.segments == self.segments.len();
-        let passes = self.passes.iter().filter(is_about_everything);
         let is_newest = |it: &&Pass| self.whole == Whole::Text(it.asked);
-        let texts = passes.filter(is_newest).map(|it| it.text.as_str());
+        let passes = self.passes.iter().filter(is_newest);
+        let texts = passes.map(|it| it.text.as_str());
         let usable = texts.filter(|text| self.is_usable(text));
         // If two answers to one request differ, it is always the same one, whichever came first.
         usable.max()
@@ -1456,11 +1454,9 @@ impl Machine {
                 segment.is_cut |= segment.to.is_none();
             }
         }
-        let is_stop = |it: &mut Spoken| {
-            !it.segments.iter().any(|segment| segment.is_cut) && it.is_stop_in_any_answer()
-        };
+        let is_stop = |it: &mut Spoken| it.is_stop_in_any_answer();
         if self.find_spoken(utt).is_some_and(is_stop) {
-            // All of it was heard, so it is no half order.
+            // All of it was heard, because a piece that was cut off has no text and leaves a gap.
             self.row("U7");
             if self.utterances.is_collecting(utt) {
                 let ending = Ending::Command(Command::Stop);
