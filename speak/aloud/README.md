@@ -2,7 +2,7 @@
 
 Reads the text of an assistant aloud, sentence by sentence, and tells how far it is.
 
-**Nothing uses it yet.** The conversation service will.
+The [conversation service](../../service/converse) uses it.
 
 ```rust
 let voice = Box::new(LocalVoice::new(program, model));      // gruve-phonon and its model folder
