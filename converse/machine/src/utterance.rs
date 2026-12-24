@@ -14,7 +14,7 @@ use gruve_events::{
 
 use crate::Machine;
 use crate::capture::Spoken;
-use crate::moments::{Failed, Meant, Newest, Unconfirmed};
+use crate::moments::{Failed, Meant, Newest, Unclear, Unconfirmed};
 use crate::notices::TRY_AGAIN;
 use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
@@ -361,12 +361,10 @@ impl Machine {
 
     /// It was said with one of these events or in between. An order that may not be meant stays.
     pub(crate) fn never_mind_between(&mut self, first: u64, last: u64) {
-        let find_meant = |seq| self.moments.find(seq).find_newest();
-        let meant = find_meant(first);
-        if meant != find_meant(last) {
-            return self.decline_never_mind();
+        match self.moments.find_between(first, last, Meant::find_newest) {
+            Ok(meant) => self.take_back_what_was_meant(meant),
+            Err(Unclear) => self.decline_never_mind(),
         }
-        self.take_back_what_was_meant(meant);
     }
 
     pub(crate) fn decline_never_mind(&mut self) {
@@ -700,17 +698,16 @@ impl Machine {
             (Some((since_seq, utt)), news_seq) if news_seq.is_none_or(|seq| seq <= since_seq) => {
                 Some(Failed::Order { utt, since_seq })
             }
-            (_, news_seq) => news_seq.map(|_| Failed::News),
+            (_, news_seq) => news_seq.map(|since_seq| Failed::News { since_seq }),
         }
     }
 
     /// It was said with one of these events or in between.
     pub(crate) fn try_again_between(&mut self, first: u64, last: u64) {
-        let meant = self.moments.find(first).failed;
-        if meant != self.moments.find(last).failed {
-            return self.decline_try_again();
+        match self.moments.find_between(first, last, |it| it.failed) {
+            Ok(meant) => self.send_failed(meant),
+            Err(Unclear) => self.decline_try_again(),
         }
-        self.send_failed(meant);
     }
 
     /// Said once more, it means what has failed by then.
@@ -726,14 +723,16 @@ impl Machine {
 
     /// If what was meant is gone by now, nothing else goes out in its place.
     fn send_failed(&mut self, meant: Option<Failed>) {
-        let has_failed_news = self.turn.find_failed_news().is_some();
+        let failed_news = self.turn.find_failed_news();
         match meant {
             Some(Failed::Order { utt, since_seq })
                 if self.utterances.has_failed(utt, since_seq) =>
             {
                 self.send_again(utt);
             }
-            Some(Failed::News) if has_failed_news => self.send_news_again(),
+            Some(Failed::News { since_seq }) if failed_news == Some(since_seq) => {
+                self.send_news_again()
+            }
             _ => self.play(Cue::Say(State::No)),
         }
     }

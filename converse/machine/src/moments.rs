@@ -14,7 +14,10 @@ pub(crate) enum Failed {
         /// The event with which it failed. If it fails once more, that is another failure.
         since_seq: u64,
     },
-    News,
+    News {
+        /// The event with which the assistant could not be told. Other news can fail later.
+        since_seq: u64,
+    },
 }
 
 /// An order that is sent again is another order, although it keeps its number.
@@ -57,6 +60,10 @@ impl Meant {
     }
 }
 
+/// Nobody can tell which of several things was meant.
+#[derive(Debug)]
+pub(crate) struct Unclear;
+
 #[derive(Debug, Default)]
 pub(crate) struct Moments {
     /// With the event since which it was so.
@@ -84,9 +91,21 @@ impl Moments {
         self.changes.extend(last);
     }
 
-    /// How it was after this event.
-    pub(crate) fn find(&self, seq: u64) -> Meant {
-        let known = self.changes.iter().rfind(|(since, _)| *since <= seq);
-        known.map_or_else(Meant::default, |(_, meant)| meant.clone())
+    /// What a command meant that began with one of these events or in between. An error if that
+    /// changed meanwhile, even if it was the same again at the end.
+    pub(crate) fn find_between<T: PartialEq>(
+        &self,
+        first: u64,
+        last: u64,
+        find: impl Fn(&Meant) -> T,
+    ) -> Result<T, Unclear> {
+        let before = self.changes.iter().rfind(|(since, _)| *since <= first);
+        let meant = before.map_or_else(|| find(&Meant::default()), |(_, meant)| find(meant));
+        let is_later = |since: &u64| (first + 1..=last).contains(since);
+        let mut later = self.changes.iter().filter(|(since, _)| is_later(since));
+        match later.all(|(_, it)| find(it) == meant) {
+            true => Ok(meant),
+            false => Err(Unclear),
+        }
     }
 }

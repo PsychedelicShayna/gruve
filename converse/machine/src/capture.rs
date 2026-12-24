@@ -158,6 +158,12 @@ impl Segment {
         self.awaited.len() < before
     }
 
+    /// Whether any final answer heard words of the person in it.
+    fn has_ever_had_words(&self) -> bool {
+        let mut finals = self.finals.iter();
+        finals.any(|it| it.witness != Witness::Echo && !it.words.is_empty())
+    }
+
     fn has_final_text(&self) -> bool {
         matches!(self.heard, Heard::Words | Heard::Nothing)
     }
@@ -260,8 +266,9 @@ pub(crate) struct Spoken {
     /// Why recognition failed last.
     pub(crate) problem: Problem,
     /// When a command in it began to wait for missing answers. Each of them gets its time from then
-    /// on, or from when it was asked if that was later. New words of the person begin a new wait, and
-    /// so does a piece that nobody recognised, but a noise does not. It could make the wait last for ever.
+    /// on, or from when it was asked if that was later. The first words of the person in a piece begin a
+    /// new wait, and so does a piece that nobody recognised. A noise does not, and neither do other
+    /// answers about the same piece. They could make the wait last for ever.
     pub(crate) waits_since_ms: Option<u64>,
     /// When the last of these answers is too late.
     pub(crate) waits_until_ms: Option<u64>,
@@ -1150,6 +1157,7 @@ impl Machine {
         }
 
         segment.note_answered(cause);
+        let had_words = segment.has_ever_had_words();
         segment.note_final(Final {
             rev,
             text: text.to_owned(),
@@ -1189,7 +1197,7 @@ impl Machine {
         if has_words {
             spoken.is_ended_by_key = false;
         }
-        if has_words && is_new {
+        if has_words && !had_words {
             spoken.waits_since_ms = None;
         }
         let trim_db = match spoken.is_talking() {
