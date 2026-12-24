@@ -52,61 +52,35 @@ impl Machine {
             self.row("U7");
             return self.obey_spoken(utt, Command::Stop);
         }
-        if !spoken.has_words() {
-            return self.consider_only_whole(utt);
-        }
-
-        // The whole text would bring back what this PC said itself.
-        let whole = match &spoken.whole {
-            Whole::Text(_) if spoken.may_have_echo() => &Whole::Missing,
-            whole => whole,
-        };
-        let is_text_missing = spoken.is_text_missing();
-        match whole {
-            Whole::Text(text) => {
-                let text = text.clone();
-                self.finish_text(utt, &text);
-            }
-            Whole::Missing if is_text_missing => self.recognition_failed(utt),
-            Whole::Missing => {
-                let text = spoken.join_text();
-                self.finish_text(utt, &text);
-            }
-            // A gap can wait for the whole text as long as anything can.
-            Whole::Asked(_) if is_text_missing => {}
-            Whole::Asked(_) => self.wait_for_whole(utt),
-        }
-    }
-
-    fn wait_for_whole(&mut self, utt: UttId) {
-        if !self.timers.is_running(Timer::Whole(utt)) {
-            self.row("U15");
-            self.start_timer(Timer::Whole(utt), self.limits.whole);
-        }
-    }
-
-    /// No piece has words. The whole recording is the last to say whether there were any.
-    fn consider_only_whole(&mut self, utt: UttId) {
-        let Some(spoken) = self.find_spoken(utt) else {
-            return;
-        };
-        if spoken.is_whole_awaited() {
+        if spoken.is_whole_awaited() && !spoken.is_piece_incomplete() {
             return self.wait_for_whole(utt);
         }
-        if !spoken.has_words_only_in_whole() {
+        if !spoken.has_words() && !spoken.is_piece_incomplete() {
             self.row("U17");
             return self.rest_empty(utt);
         }
 
-        match &spoken.whole {
-            Whole::Text(text) if spoken.is_surely_theirs() => {
-                let text = text.clone();
+        if let Some(text) = spoken.find_usable_whole() {
+            let text = text.to_owned();
+            return self.finish_text(utt, &text);
+        }
+        let is_whole_asked = matches!(spoken.whole, Whole::Asked(_));
+        match spoken.is_text_missing() || spoken.is_piece_incomplete() {
+            // A gap can wait for the whole text as long as anything can.
+            true if is_whole_asked => {}
+            true => self.recognition_failed(utt),
+            false if is_whole_asked => self.wait_for_whole(utt),
+            false => {
+                let text = spoken.join_text();
                 self.finish_text(utt, &text);
             }
-            _ => {
-                self.row("U18");
-                self.keep_unrecognised(utt, Problem::Recognition);
-            }
+        }
+    }
+
+    pub(crate) fn wait_for_whole(&mut self, utt: UttId) {
+        if !self.timers.is_running(Timer::Whole(utt)) {
+            self.row("U15");
+            self.start_timer(Timer::Whole(utt), self.limits.whole);
         }
     }
 
@@ -118,12 +92,16 @@ impl Machine {
     }
 
     pub(crate) fn whole_recognised(&mut self, utt: UttId, text: &str) {
+        if let Some(cause) = self.cause {
+            let spoken = self.utterances.find_unsent_speech(utt);
+            spoken.into_iter().for_each(|it| it.note_pass(cause, text));
+        }
         if let Some(spoken) = self.find_awaited_whole(utt) {
             spoken.whole = match list_words(text).is_empty() {
                 true => Whole::Missing,
                 false => Whole::Text(text.trim().to_owned()),
             };
-            self.consider_settled(utt);
+            self.whole_changed(utt);
         }
     }
 
@@ -131,15 +109,22 @@ impl Machine {
         if let Some(spoken) = self.find_awaited_whole(utt) {
             spoken.whole = Whole::Missing;
             spoken.problem = problem;
-            self.consider_settled(utt);
+            self.whole_changed(utt);
         }
     }
 
     pub(crate) fn whole_took_too_long(&mut self, utt: UttId) {
         if let Some(spoken) = self.find_spoken(utt) {
             spoken.whole = Whole::Missing;
-            self.consider_settled(utt);
+            self.whole_changed(utt);
         }
+    }
+
+    fn whole_changed(&mut self, utt: UttId) {
+        if self.find_captured() == Some(utt) {
+            self.clear_timer(Timer::Whole(utt));
+        }
+        self.text_changed(utt);
     }
 
     /// Asks for everything that is missing.
@@ -149,7 +134,7 @@ impl Machine {
             return;
         };
         spoken.is_last_try = is_last_try;
-        spoken.whole = Whole::Asked(seq);
+        spoken.await_whole(seq);
 
         let local = is_last_try;
         for seg in spoken.await_missing_text(seq) {

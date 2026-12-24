@@ -73,6 +73,12 @@ impl Segment {
     fn is_surely_theirs(&self) -> bool {
         self.witness == Some(Witness::Clear) && !self.is_over_sound
     }
+
+    /// Whether this PC may have said it.
+    fn is_doubtful(&self) -> bool {
+        self.is_over_sound || self.witness.is_some_and(|it| it != Witness::Clear)
+    }
+
     fn has_final_text(&self) -> bool {
         matches!(self.heard, Heard::Words | Heard::Nothing)
     }
@@ -88,11 +94,24 @@ pub(crate) enum Whole {
     Text(String),
 }
 
+/// One answer about the recording as it was at some moment. When more is said it is no longer the
+/// text, but it still tells whether a piece has lost words.
+#[derive(Debug)]
+struct Pass {
+    /// The event for which it was asked.
+    asked: u64,
+    /// How many segments there were.
+    segments: usize,
+    /// Without words until the answer has come.
+    words: Vec<String>,
+}
+
 /// What only a spoken utterance has.
 #[derive(Debug)]
 pub(crate) struct Spoken {
     from: u64,
     segments: Vec<Segment>,
+    passes: Vec<Pass>,
 
     /// The words that the judge was asked about last.
     asked_about: Option<Vec<String>>,
@@ -124,6 +143,7 @@ impl Spoken {
         Spoken {
             from,
             segments: Vec::new(),
+            passes: Vec::new(),
             asked_about: None,
             complete: None,
             is_asked_again: false,
@@ -246,21 +266,68 @@ impl Spoken {
         }
     }
 
+    /// The whole recording is being recognised. Of the answers so far only those stay that say
+    /// something else than the pieces.
+    pub(crate) fn await_whole(&mut self, asked: u64) {
+        let segments = &self.segments;
+        let says_more = |it: &Pass| {
+            it.words.is_empty() || it.words != list_final_words(&segments[..it.segments])
+        };
+        self.passes.retain(says_more);
+        self.passes.push(Pass {
+            asked,
+            segments: self.segments.len(),
+            words: Vec::new(),
+        });
+        self.whole = Whole::Asked(asked);
+    }
+
+    /// Any answer is worth remembering, however late it is.
+    pub(crate) fn note_pass(&mut self, asked: u64, text: &str) {
+        if let Some(pass) = self.passes.iter_mut().find(|it| it.asked == asked) {
+            pass.words = list_words(text);
+        }
+    }
+
+    /// Whether some answer has words that the pieces do not have.
+    pub(crate) fn is_piece_incomplete(&self) -> bool {
+        let mut passes = self.passes.iter();
+        passes.any(|it| has_more_words(&it.words, &self.segments[..it.segments]))
+    }
+
+    /// Whether nothing that was heard is missing from the text.
+    pub(crate) fn is_text_complete(&self) -> bool {
+        let is_gap = self.is_text_missing() || self.is_piece_incomplete();
+        !is_gap || self.find_usable_whole().is_some()
+    }
+
+    /// The text of the whole recording, if nothing speaks against it. It must not bring back what
+    /// this PC may have said, and it must not leave out what another answer had.
+    pub(crate) fn find_usable_whole(&self) -> Option<&str> {
+        let Whole::Text(text) = &self.whole else {
+            return None;
+        };
+        let words = list_words(text);
+        let is_echoed = self.segments.iter().any(Segment::is_echo);
+        let is_doubtful = has_more_words(&words, &self.segments)
+            && self.segments.iter().any(Segment::is_doubtful);
+
+        let leaves_out = |pass: &Pass| {
+            let (before, after) = self.segments.split_at(pass.segments);
+            has_more_words(&pass.words, before)
+                && words.len() < pass.words.len() + list_final_words(after).len()
+        };
+        let is_shorter = words.len() < list_final_words(&self.segments).len()
+            || self.passes.iter().any(leaves_out);
+        (!is_echoed && !is_doubtful && !is_shorter).then_some(text)
+    }
+
     pub(crate) fn is_text_awaited(&self) -> bool {
         self.any(Heard::Awaited)
     }
 
     pub(crate) fn is_text_missing(&self) -> bool {
         self.any(Heard::Failed)
-    }
-
-    /// Whether the recording can contain words that this PC said itself. If a piece was not
-    /// recognised, nobody knows whose words are in it.
-    pub(crate) fn may_have_echo(&self) -> bool {
-        let is_doubtful = |it: &Segment| it.is_over_sound || it.witness == Some(Witness::Unknown);
-        let is_unknown = |it: &Segment| it.heard == Heard::Failed && is_doubtful(it);
-        let mut segments = self.segments.iter();
-        segments.any(|it| it.is_echo() || is_unknown(it))
     }
 
     pub(crate) fn join_text(&self) -> String {
@@ -278,20 +345,10 @@ impl Spoken {
         self.is_text_missing() || has_content(&self.join_text())
     }
 
-    /// Whether the whole text has words although the pieces have none.
-    pub(crate) fn has_words_only_in_whole(&self) -> bool {
-        let has_content = matches!(&self.whole, Whole::Text(text) if has_content(text));
-        has_content && !self.has_words() && !self.may_have_echo()
-    }
-
-    /// Whether the whole text can still turn out to have words although the pieces have none.
+    /// Whether the recording can still turn out to have words although the pieces have none.
     pub(crate) fn is_whole_awaited(&self) -> bool {
-        matches!(self.whole, Whole::Asked(_)) && !self.has_words() && !self.may_have_echo()
-    }
-
-    /// Whether the person said everything in the recording, and surely nobody else.
-    pub(crate) fn is_surely_theirs(&self) -> bool {
-        self.segments.iter().all(Segment::is_surely_theirs)
+        let is_all_echo = self.segments.iter().all(Segment::is_echo);
+        matches!(self.whole, Whole::Asked(_)) && !self.has_words() && !is_all_echo
     }
 
     fn is_end_unknown(&self) -> bool {
@@ -362,6 +419,22 @@ impl Spoken {
             }
         }
     }
+}
+
+/// The words of these pieces as far as they are known, also those that this PC said itself.
+fn list_final_words(segments: &[Segment]) -> Vec<String> {
+    let known = segments.iter().filter(|it| it.has_final_text());
+    known.flat_map(|it| list_words(&it.text)).collect()
+}
+
+/// Whether this answer about these pieces has more words than they have by themselves. "Cannot"
+/// has no more than "can not", and GRUVE's name alone is as good as nothing.
+fn has_more_words(words: &[String], segments: &[Segment]) -> bool {
+    let known = list_final_words(segments);
+    let is_all_echo = segments.iter().all(Segment::is_echo);
+    let is_longer = words.len() > known.len() && words.concat() != known.concat();
+    let has_first_content = has_content(&words.join(" ")) && !has_content(&known.join(" "));
+    !is_all_echo && (is_longer || has_first_content)
 }
 
 /// How many words would have to be changed, as a share of the longer text.
@@ -464,6 +537,7 @@ impl Machine {
         for timer in SILENCES {
             self.clear_timer(timer);
         }
+        self.clear_timer(Timer::Whole(utt));
         self.cancel_question(utt);
 
         if let Some(spoken) = self.find_spoken(utt) {
@@ -483,7 +557,7 @@ impl Machine {
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
-        spoken.whole = Whole::Asked(seq);
+        spoken.await_whole(seq);
         if let Some(segment) = spoken.find_segment(seg) {
             segment.to = Some(to);
             segment.asked = Some(seq);
@@ -597,7 +671,7 @@ impl Machine {
         self.text_changed(utt);
     }
 
-    fn text_changed(&mut self, utt: UttId) {
+    pub(crate) fn text_changed(&mut self, utt: UttId) {
         if self.find_captured() == Some(utt) {
             self.consider_ending(utt);
         } else {
@@ -626,6 +700,7 @@ impl Machine {
         let silence = spoken.measure_silence(now);
         let text = spoken.join_text();
         let is_text_missing = spoken.is_text_missing();
+        let is_incomplete = spoken.is_piece_incomplete();
         let is_end_unknown = spoken.is_end_unknown();
         let has_words = spoken.has_words();
         if spoken.is_ended_by_key {
@@ -633,7 +708,7 @@ impl Machine {
         }
 
         if !has_words {
-            let may_have_words = spoken.is_whole_awaited() || spoken.has_words_only_in_whole();
+            let may_have_words = spoken.is_whole_awaited() || is_incomplete;
             if silence < self.limits.no_words {
                 self.wait_for_silence(Timer::NoWords, self.limits.no_words, silence);
             } else if may_have_words {
@@ -648,6 +723,7 @@ impl Machine {
 
         if !is_text_missing
             && let Meaning::Command { command, by_name } = understand(&text)
+            && (command == Command::Stop || !is_incomplete)
             && (self.is_spoken_command_now(utt, command, by_name) || command == Command::Explain)
         {
             return self.consider_command(utt, command, silence);
@@ -869,7 +945,7 @@ impl Machine {
         is_any_kept
     }
 
-    /// Returns whether it had words and is kept.
+    /// Returns whether it had words, or may have had some, and is kept.
     fn lose_speech(&mut self, utt: UttId) -> bool {
         if let Some(spoken) = self.find_spoken(utt) {
             spoken.give_up_awaited_text();
@@ -878,7 +954,9 @@ impl Machine {
             }
         }
         let spoken = self.find_spoken(utt);
-        let has_words = spoken.is_some_and(|it| it.has_words() || it.has_words_only_in_whole());
+        let may_have_words =
+            |it: &mut Spoken| it.has_words() || it.is_piece_incomplete() || it.is_whole_awaited();
+        let has_words = spoken.is_some_and(may_have_words);
 
         if self.utterances.is_collecting(utt) {
             let ending = Ending::MicLost;

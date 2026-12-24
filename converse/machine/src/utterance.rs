@@ -115,6 +115,13 @@ impl Utterances {
         self.open.iter_mut().find(|open| open.utt == utt)
     }
 
+    /// How it was heard, also if it is kept.
+    pub(crate) fn find_unsent_speech(&mut self, utt: UttId) -> Option<&mut Spoken> {
+        let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
+        let mut unsent = self.open.iter_mut().chain(kept);
+        unsent.find(|it| it.utt == utt)?.spoken.as_mut()
+    }
+
     /// Whether it is still being recorded. Afterwards somebody has already said how it ended.
     pub(crate) fn is_collecting(&self, utt: UttId) -> bool {
         self.open
@@ -558,7 +565,12 @@ impl Machine {
         let mut is_unfinished = false;
         if let Some(spoken) = &mut utterance.spoken {
             spoken.is_too_long = false;
-            is_unfinished = !spoken.is_final;
+            // An answer that came meanwhile can show that words are missing.
+            is_unfinished = !spoken.is_final || !spoken.is_text_complete();
+            spoken.is_final = !is_unfinished;
+        }
+        if is_unfinished {
+            utterance.cleaned = None;
         }
         utterance.is_ready = !is_unfinished;
         self.utterances.open.push(utterance);
