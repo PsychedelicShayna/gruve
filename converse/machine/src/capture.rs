@@ -1198,15 +1198,15 @@ impl Machine {
         if has_words {
             spoken.is_ended_by_key = false;
         }
-        if is_wait_renewed {
-            spoken.waits_since_ms = None;
-        }
         let trim_db = match spoken.is_talking() {
             true => QUIETER_OVER_SPEECH_DB,
             false => QUIETER_DB,
         };
 
         self.clear_timer(Timer::Segment(seg));
+        if is_wait_renewed {
+            self.renew_wait(utt);
+        }
         if !has_words {
             self.row("U5");
         } else if is_new {
@@ -1217,6 +1217,15 @@ impl Machine {
             self.emit(Event::UttText { utt, seg, text });
         }
         self.text_changed(utt);
+    }
+
+    /// If a command waits for missing answers, their time begins again as soon as it is the command's
+    /// turn. What is left of the time before that must not end it.
+    fn renew_wait(&mut self, utt: UttId) {
+        let spoken = self.find_spoken(utt);
+        if spoken.is_some_and(|it| it.waits_since_ms.take().is_some()) {
+            self.clear_timer(Timer::Whole(utt));
+        }
     }
 
     /// Nobody knows what was said there. Only the whole text can still tell.
@@ -1246,10 +1255,10 @@ impl Machine {
         }
         segment.heard = Heard::Failed;
         spoken.problem = problem;
-        spoken.waits_since_ms = None;
 
         self.row("U6");
         self.clear_timer(Timer::Segment(seg));
+        self.renew_wait(utt);
         self.text_changed(utt);
     }
 
