@@ -268,6 +268,8 @@ pub(crate) struct Spoken {
     /// Nobody waits for the missing answers any more. Once something new is asked, they can still
     /// come together with that.
     has_given_up: bool,
+    /// It was kept, and somebody wants it to be sent after all.
+    pub(crate) is_sent_again: bool,
     /// The local recogniser has the last try.
     pub(crate) is_last_try: bool,
     /// All words are known, and the utterance has its final text.
@@ -298,6 +300,7 @@ impl Spoken {
             waits_since_ms: None,
             waits_until_ms: None,
             has_given_up: false,
+            is_sent_again: false,
             is_last_try: false,
             is_final: false,
             settled: String::new(),
@@ -850,6 +853,13 @@ impl Spoken {
     /// What could not be recognised counts as words, so that nothing is thrown away.
     pub(crate) fn has_words(&self) -> bool {
         self.is_text_missing() || has_content(&self.join_text())
+    }
+
+    /// Whether nobody ever recognised all of a recording that somebody wants to be sent. Then it
+    /// is not thrown away, although the pieces have no words.
+    pub(crate) fn is_wanted_but_unheard(&self) -> bool {
+        let mut passes = self.passes.iter();
+        self.is_sent_again && !passes.any(|it| it.segments == self.segments.len())
     }
 
     /// Whether the recording can still turn out to have words although the pieces have none.

@@ -352,8 +352,9 @@ impl Machine {
     /// Somebody can begin to say a command at any moment, and it is only understood later.
     pub(crate) fn note_what_commands_mean(&mut self) {
         self.moments.note(self.seq, self.find_what_is_meant());
+        // Words before the talk key count from the key on.
         let mut open = self.utterances.open.iter();
-        if !self.is_overhearing() && open.all(|it| it.spoken.is_none()) {
+        if open.all(|it| it.spoken.is_none()) {
             self.moments.forget_earlier();
         }
     }
@@ -365,7 +366,7 @@ impl Machine {
         if meant != find_meant(last) {
             return self.decline_never_mind();
         }
-        self.take_back_what_was_meant(meant, first);
+        self.take_back_what_was_meant(meant);
     }
 
     pub(crate) fn decline_never_mind(&mut self) {
@@ -376,12 +377,11 @@ impl Machine {
     /// It is said now, by hand.
     pub(crate) fn never_mind(&mut self) {
         let meant = self.find_what_is_meant().find_newest();
-        self.take_back_what_was_meant(meant, self.seq);
+        self.take_back_what_was_meant(meant);
     }
 
-    /// If what was meant is over by now, nothing else takes its place. `said_seq` is the event with
-    /// which it was said.
-    fn take_back_what_was_meant(&mut self, meant: Option<Newest>, said_seq: u64) {
+    /// If what was meant is over by now, nothing else takes its place.
+    fn take_back_what_was_meant(&mut self, meant: Option<Newest>) {
         match meant {
             Some(Newest::Order(order)) if self.utterances.is_waiting(order) => {
                 self.cancel_order(order.utt);
@@ -392,7 +392,8 @@ impl Machine {
         }
         self.play(Cue::Say(State::No));
         let mut open = self.utterances.open.iter();
-        if open.any(|open| open.stage == Stage::Sent && open.ordered_seq <= said_seq) {
+        let is_speech = matches!(meant, Some(Newest::Speech { .. }));
+        if !is_speech && open.any(|open| open.stage == Stage::Sent) {
             self.notify_with_hint("The assistant already has it.", "stop");
         }
     }
@@ -656,6 +657,7 @@ impl Machine {
         let mut is_unfinished = false;
         if let Some(spoken) = &mut utterance.spoken {
             spoken.is_too_long = false;
+            spoken.is_sent_again = true;
             // An answer that came meanwhile can show that words are missing.
             is_unfinished = !spoken.is_final || !spoken.does_text_hold();
             spoken.is_final = !is_unfinished;

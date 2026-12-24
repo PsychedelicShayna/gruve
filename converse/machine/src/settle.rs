@@ -66,6 +66,9 @@ impl Machine {
             return self.wait_for_whole(utt);
         }
         if !spoken.has_words() && !spoken.is_piece_incomplete() {
+            if spoken.is_wanted_but_unheard() {
+                return self.recognition_failed(utt);
+            }
             self.row("U17");
             return self.rest_empty(utt);
         }

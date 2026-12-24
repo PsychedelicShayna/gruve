@@ -47,7 +47,7 @@ pub struct Piece {
 }
 
 impl Piece {
-    fn is_known_echo(&self) -> bool {
+    pub fn is_known_echo(&self) -> bool {
         self.heard.is_some() && self.witness == Witness::Echo
     }
 

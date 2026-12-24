@@ -54,11 +54,6 @@ impl Machine {
         }
     }
 
-    /// Somebody speaks, and the talk key can still make it an order.
-    pub(crate) fn is_overhearing(&self) -> bool {
-        self.ear.overheard.is_some()
-    }
-
     fn turn_ear(&mut self, mode: Mode) {
         self.clear_timer(Timer::Tail);
         let before = self.ear_state();
