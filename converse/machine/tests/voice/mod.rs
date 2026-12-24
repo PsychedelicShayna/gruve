@@ -142,6 +142,7 @@ impl Voice {
     ) -> Result<(), Broken> {
         self.has_new = false;
         self.note_wish(event, rows, effects);
+        let is_by_key = matches!(event, Some(Event::KeyTalk { .. }));
         let mut stopped = None;
         for effect in effects {
             match effect {
@@ -174,7 +175,7 @@ impl Voice {
                     // The other voice goes on with this text, or the next one begins.
                     let failed = stopped.take_if(|_| *fallback);
                     if let Some(stopped) = stopped.take() {
-                        self.check_stopped(&stopped, effects)?;
+                        self.check_stopped(&stopped, is_by_key, effects)?;
                     }
                     self.begin(begun, failed)?;
                 }
@@ -185,7 +186,7 @@ impl Voice {
         if rows.contains(&"M9") {
             self.waiting.clear();
         } else if let Some(stopped) = stopped {
-            self.check_stopped(&stopped, effects)?;
+            self.check_stopped(&stopped, is_by_key, effects)?;
         }
 
         if self.reading.as_ref().is_some_and(|it| !it.is_paused) && is_listening {
@@ -261,7 +262,12 @@ impl Voice {
     }
 
     /// A text is over before its end. What waits behind it is only over if it is shown.
-    fn check_stopped(&mut self, stopped: &Reading, effects: &[Effect]) -> Result<(), Broken> {
+    fn check_stopped(
+        &mut self,
+        stopped: &Reading,
+        is_by_key: bool,
+        effects: &[Effect],
+    ) -> Result<(), Broken> {
         let mut notices = effects.iter().filter_map(|it| match it {
             Effect::Emit(Event::Notice { text, .. }) => Some(text),
             _ => None,
@@ -280,7 +286,7 @@ impl Voice {
             });
         }
         let is_unwanted = has_cue(effects, State::Cancelled);
-        let is_answered = stopped.is_paused && stopped.is_heard;
+        let is_answered = (stopped.is_paused || is_by_key) && stopped.is_heard;
         match is_shown || is_unwanted || is_answered {
             true => Ok(()),
             false => Err("an answer is dropped that nobody has heard"),

@@ -149,6 +149,7 @@ impl Machine {
         match self.ear.mode {
             Mode::Capturing(utt) => self.end_by_key(utt),
             Mode::Off => {
+                self.end_speech_by_key();
                 let text = "Nothing can be heard, because the microphone is off.".to_owned();
                 self.complain(Cue::ErrorEngine, Problem::NoMicrophone, text, None);
             }

@@ -225,6 +225,14 @@ impl Machine {
         }
     }
 
+    /// Without a microphone, the key can still silence the voice.
+    pub(crate) fn end_speech_by_key(&mut self) {
+        if self.find_heard_speech().is_some() {
+            self.row("M8");
+            self.end_this_text();
+        }
+    }
+
     /// Nobody wants to hear more of it. Other texts still wait, because nobody has heard them.
     fn end_this_text(&mut self) {
         self.note_where_it_stopped();
