@@ -298,8 +298,12 @@ fn samples_that_the_header_misses_are_found_again() {
     content.extend([5, 0].repeat(1000));
     fs::write(&recording, content).unwrap();
 
-    let recording = places.open().recording(UTT).unwrap().unwrap();
+    let mut journal = places.open();
+    let recording = journal.recording(UTT).unwrap().unwrap();
     assert_eq!(samples_in(&recording), [5; 2000]);
+    assert_eq!(journal.samples(UTT).unwrap(), Some(vec![5; 2000]));
+
+    assert_eq!(journal.samples(UttId(2)).unwrap(), None);
 }
 
 #[test]

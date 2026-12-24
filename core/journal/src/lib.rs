@@ -28,6 +28,7 @@ use gruve_events::{Ending, Envelope, Event, SegId, UttId};
 
 use folders::Folders;
 use log::Log;
+use recording::read_samples;
 use words::without_words;
 
 pub use folders::Order;
@@ -182,6 +183,12 @@ impl Journal {
     /// The recording so far as a WAV file, if anything was recorded.
     pub fn recording(&mut self, utt: UttId) -> io::Result<Option<PathBuf>> {
         self.folders.recording(utt)
+    }
+
+    /// The samples of the recording so far, if anything was recorded.
+    pub fn samples(&mut self, utt: UttId) -> io::Result<Option<Vec<i16>>> {
+        let path = self.recording(utt)?;
+        path.map(|path| read_samples(&path)).transpose()
     }
 
     /// Removes what is old. Orders that were not carried out always stay. An order that
