@@ -66,6 +66,8 @@ scout_model_at = "…"    # only for a model that runs on this PC or at home, li
 
 Without the second line, a scout cannot reach a model at home.
 
+It has a network of its own with one guarded way out. A system that allows no unprivileged user namespaces cannot start it, and the assistant is told so. YouTube is closed to it, and posts on X are read with your own account if NeoPi is signed in there.
+
 ## What is missing
 
 - There is no voice. What the assistant wants to say aloud is shown as text.
