@@ -4,7 +4,7 @@
 
 mod player;
 
-use gruve_events::{Effect, Event, Rest, SegId, Stage, UttId, Witness};
+use gruve_events::{Command, Effect, Event, Rest, SegId, Stage, UttId, Witness};
 use player::Player;
 
 /// An order was kept because the microphone was lost, and another one waits for the assistant.
@@ -71,7 +71,7 @@ struct Talk {
     player: Player,
     /// The events with which the first piece and everything was over.
     asked: (u64, u64),
-    done: Vec<Effect>,
+    done: Vec<(u64, Effect)>,
 }
 
 impl Talk {
@@ -90,15 +90,15 @@ impl Talk {
     }
 
     fn wait(&mut self, until_ms: u64) {
-        while let Some((_, effects)) = self.player.fire_next(until_ms) {
-            self.done.extend(effects);
+        while let Some((at_ms, effects)) = self.player.fire_next(until_ms) {
+            self.done.extend(effects.into_iter().map(|it| (at_ms, it)));
         }
     }
 
     fn play(&mut self, at_ms: u64, cause: Option<u64>, event: Event) {
         self.wait(at_ms);
-        self.done
-            .extend(self.player.play_event(at_ms, cause, event));
+        let effects = self.player.play_event(at_ms, cause, event);
+        self.done.extend(effects.into_iter().map(|it| (at_ms, it)));
     }
 
     fn answer(&mut self, at_ms: u64, answer: Answer) {
@@ -125,14 +125,29 @@ impl Talk {
         self.play(at_ms, None, Event::KeyTalk { down: true });
     }
 
-    fn is_allowed(&self) -> bool {
+    fn find_time(&self, fits: impl Fn(&Effect) -> bool) -> Option<u64> {
         let mut done = self.done.iter();
-        done.any(|it| matches!(it, Effect::AnswerAsk { allow: true, .. }))
+        done.find(|(_, it)| fits(it)).map(|(at_ms, _)| *at_ms)
     }
 
-    fn is_published(&self, wanted: &Event) -> bool {
-        let mut done = self.done.iter();
-        done.any(|it| matches!(it, Effect::Emit(event) if event == wanted))
+    /// When this command did what it is for.
+    fn find_time_of(&self, command: Command) -> Option<u64> {
+        self.find_time(|effect| match (command, effect) {
+            (Command::Approve, Effect::AnswerAsk { allow, .. }) => *allow,
+            (Command::NeverMind, Effect::Emit(Event::UttRest { utt, rest })) => {
+                (*utt, *rest) == (WAITING, Rest::Dropped)
+            }
+            (Command::TryAgain, Effect::Emit(Event::UttStage { utt, stage })) => {
+                (*utt, *stage) == (KEPT, Stage::Settling)
+            }
+            _ => false,
+        })
+    }
+
+    fn is_undecided(&self) -> bool {
+        let utterances = self.player.snapshot().utterances;
+        let mut recordings = utterances.iter().filter(|it| it.utt == RECORDING);
+        recordings.any(|it| matches!(it.stage, Stage::Collecting | Stage::Settling))
     }
 
     fn show(&self, about: &str) -> String {
@@ -223,7 +238,8 @@ fn a_serious_yes_does_not_depend_on_the_order_of_the_answers() {
             }
             talk.release(at_ms + 50);
             talk.wait(at_ms + 20_000);
-            assert_eq!(talk.is_allowed(), *is_allowed, "{}", talk.show(about));
+            let is_done = talk.find_time_of(Command::Approve).is_some();
+            assert_eq!(is_done, *is_allowed, "{}", talk.show(about));
         }
     }
 }
@@ -233,30 +249,25 @@ fn a_serious_yes_does_not_depend_on_the_order_of_the_answers() {
 /// being checked as an order. It always gets its whole time from then on.
 #[test]
 fn a_command_waits_its_whole_time_for_a_denial() {
-    let is_dropped = Event::UttRest {
-        utt: WAITING,
-        rest: Rest::Dropped,
-    };
-    let is_sent_again = Event::UttStage {
-        utt: KEPT,
-        stage: Stage::Settling,
-    };
-    type IsDone<'a> = &'a dyn Fn(&Talk) -> bool;
-    let commands: [([&str; 3], &[&str], IsDone); 3] = [
+    let commands: [(Command, [&str; 3], &[&str]); 3] = [
         (
+            Command::Approve,
             ["Computer, do it.", "Computer, do", "it."],
             &[ORDERS, QUESTION],
-            &Talk::is_allowed,
         ),
-        (["Never mind.", "Never", "mind."], &[ORDERS], &|it| {
-            it.is_published(&is_dropped)
-        }),
-        (["Try again.", "Try", "again."], &[ORDERS], &|it| {
-            it.is_published(&is_sent_again)
-        }),
+        (
+            Command::NeverMind,
+            ["Never mind.", "Never", "mind."],
+            &[ORDERS],
+        ),
+        (
+            Command::TryAgain,
+            ["Try again.", "Try", "again."],
+            &[ORDERS],
+        ),
     ];
 
-    for ([command, first, rest], before, is_done) in commands {
+    for (meaning, [command, first, rest], before) in commands {
         // What is heard at first, and what completes it.
         let ways: [(&str, &[Answer], Answer); 5] = [
             (SPEECH, &[], Piece(2, command, Clear)),
@@ -273,7 +284,7 @@ fn a_command_waits_its_whole_time_for_a_denial() {
                 Next(2, rest, Clear),
             ),
         ];
-        let needs_name = command.starts_with("Computer");
+        let needs_name = meaning == Command::Approve;
         for (way, (speech, heard, completes)) in ways.into_iter().enumerate() {
             let is_noise = matches!(heard, [Piece(_, "", _)]);
             // An answer about the same words that is no yes is enough to doubt a serious one.
@@ -296,14 +307,102 @@ fn a_command_waits_its_whole_time_for_a_denial() {
                     let about = format!(
                         "{command} way {way}, complete after {later_ms}, denied after {denied_ms}"
                     );
-                    assert_eq!(
-                        is_done(&talk),
-                        wanted && !is_doubted,
-                        "{}",
-                        talk.show(&about)
-                    );
+                    let is_done = talk.find_time_of(meaning).is_some();
+                    assert_eq!(is_done, wanted && !is_doubted, "{}", talk.show(&about));
                 }
             }
         }
+    }
+}
+
+/// What the recogniser can take the same words for, one after the other.
+const READINGS: [(&str, Witness, Option<Command>); 5] = [
+    ("Computer, yes.", Clear, Some(Command::Approve)),
+    ("Never mind.", Clear, Some(Command::NeverMind)),
+    ("Try again.", Clear, Some(Command::TryAgain)),
+    ("Open it.", Clear, None),
+    ("Never mind.", Echo, None),
+];
+
+/// What has to happen, and when, if these readings come at these times and the whole recording is
+/// never answered: a command counts once the words have meant it for two seconds.
+fn foretell(
+    answers: &[(u64, usize)],
+    has_question: bool,
+    is_released: bool,
+) -> Option<(Command, u64)> {
+    let mut meaning: Option<(Command, u64)> = None;
+    let (mut is_yes_doubted, mut has_never) = (false, false);
+    let ends = answers[1..]
+        .iter()
+        .map(|(at_ms, _)| *at_ms)
+        .chain([u64::MAX]);
+    for ((at_ms, reading), next_ms) in answers.iter().zip(ends) {
+        let (_, witness, command) = READINGS[*reading];
+        if witness == Echo && is_released {
+            // Only this PC has spoken.
+            return None;
+        }
+        is_yes_doubted |= witness == Clear && command != Some(Command::Approve);
+        has_never |= command == Some(Command::NeverMind);
+        if command != meaning.map(|(command, _)| command) {
+            meaning = command.map(|command| (command, *at_ms));
+        }
+        let Some((command, since_ms)) = meaning.filter(|it| it.1 + WAIT_MS < next_ms) else {
+            continue;
+        };
+        match command {
+            Command::Approve if !has_question || is_yes_doubted => {}
+            // The assistant already has the order.
+            Command::NeverMind if has_question => return None,
+            // It can have been "never try again".
+            Command::TryAgain if has_never => return None,
+            _ => return Some((command, since_ms + WAIT_MS)),
+        }
+    }
+    None
+}
+
+#[test]
+fn a_command_counts_exactly_when_the_words_have_meant_it_for_its_time() {
+    let steps = [900, WAIT_MS - 1, WAIT_MS + 1];
+    let count = READINGS.len();
+    for number in 0..count * count * count * steps.len() * steps.len() * 4 {
+        let mut rest = number;
+        let mut draw = |end: usize| {
+            let drawn = rest % end;
+            rest /= end;
+            drawn
+        };
+        let (has_question, is_released) = (draw(2) == 1, draw(2) == 1);
+        let mut at_ms = ENDED_MS + 100;
+        let mut answers = vec![(at_ms, draw(count))];
+        for _ in 0..2 {
+            at_ms += steps[draw(steps.len())];
+            answers.push((at_ms, draw(count)));
+        }
+
+        let before: &[&str] = match has_question {
+            true => &[ORDERS, QUESTION],
+            false => &[ORDERS],
+        };
+        let mut talk = Talk::begin(before, SPEECH);
+        if is_released {
+            talk.release(ENDED_MS + 10);
+        }
+        for (rev, (at_ms, reading)) in (1..).zip(&answers) {
+            let (text, witness, _) = READINGS[*reading];
+            talk.answer(*at_ms, Piece(rev, text, witness));
+        }
+        talk.wait(at_ms + 60_000);
+
+        let about = format!("{answers:?}, question {has_question}, released {is_released}");
+        let wanted = foretell(&answers, has_question, is_released);
+        for command in [Command::Approve, Command::NeverMind, Command::TryAgain] {
+            let wanted_ms = wanted.filter(|it| it.0 == command).map(|it| it.1);
+            let done_ms = talk.find_time_of(command);
+            assert_eq!(done_ms, wanted_ms, "{command:?} {}", talk.show(&about));
+        }
+        assert!(!talk.is_undecided(), "{}", talk.show(&about));
     }
 }

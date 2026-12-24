@@ -1091,7 +1091,18 @@ impl Conversation {
         }
         self.check_ended(&said);
         self.check_stop();
+        self.check_settling();
         self.follow_questions();
+    }
+
+    /// Answers can be lost, so nothing may depend on them alone.
+    fn check_settling(&self) {
+        let utterances = self.player.snapshot().utterances;
+        let mut settling = utterances.iter().filter(|it| it.stage == Stage::Settling);
+        self.demand(
+            settling.all(|it| self.player.is_settling_limited(it.utt)),
+            "an order waits for an answer without a time limit",
+        );
     }
 
     /// The order that opens a fresh conversation goes out in this step.
