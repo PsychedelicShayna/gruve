@@ -34,6 +34,9 @@ const SILENCES: [Timer; 4] = [
 const QUIETER_DB: i8 = -6;
 const QUIETER_OVER_SPEECH_DB: i8 = -10;
 
+/// Three answers about each of five pieces.
+const MOST_COMBINATIONS: usize = 243;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Heard {
     /// It still goes on, or its text has not come yet.
@@ -386,6 +389,28 @@ impl Spoken {
         [self.join_text()].into_iter().chain(others).collect()
     }
 
+    /// Every text that comes out if each piece is taken from any answer about it. None if there are
+    /// too many. That does not happen with the few words that a command has.
+    fn list_combinations(&self) -> Option<Vec<String>> {
+        let mut texts = vec![String::new()];
+        for piece in self.segments.iter().filter(|it| it.heard == Heard::Words) {
+            let mut answers: Vec<_> = piece.list_counting();
+            answers.retain(|it| !it.words.is_empty());
+            answers.sort_by_key(|it| &it.text);
+            answers.dedup_by_key(|it| &it.text);
+            if texts.len() * answers.len() > MOST_COMBINATIONS {
+                return None;
+            }
+            let add = |text: &String| {
+                let text = text.clone();
+                let longer = answers.iter().map(move |it| format!("{text} {}", it.text));
+                longer.collect::<Vec<_>>()
+            };
+            texts = texts.iter().flat_map(add).collect();
+        }
+        Some(texts)
+    }
+
     /// Whether GRUVE's name is in this "yes" however anybody heard it. The name stands for a proof
     /// that the person meant it, so one answer without it is enough to doubt that. Whoever is not
     /// believed can say it again.
@@ -409,7 +434,10 @@ impl Spoken {
         };
         !self.segments.iter().any(is_from_pc)
             && heard.all(|it| is_named_yes(&it.text))
-            && (!are_pieces_known || self.list_readings().iter().all(|it| is_named_yes(it)))
+            && (!are_pieces_known
+                || self
+                    .list_combinations()
+                    .is_some_and(|texts| texts.iter().all(|it| is_named_yes(it))))
     }
 
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
