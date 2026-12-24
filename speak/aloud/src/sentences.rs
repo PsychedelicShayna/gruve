@@ -57,7 +57,7 @@ fn clean_line(line: &str) -> String {
         .find_map(|sign| content.strip_prefix(sign))
         .unwrap_or(content);
 
-    let signs = keep_link_texts(&mark_code(content));
+    let signs = shorten_addresses(&keep_link_texts(&mark_code(content)));
     let signs = leave_out_emphasis(&leave_out_crossed_out(&signs), '*');
     let signs = leave_out_emphasis(&signs, '_');
     let is_space = |it: &Sign| it.sign.is_whitespace() || it.sign.is_control();
@@ -289,6 +289,74 @@ fn leave_out_crossed_out(signs: &[Sign]) -> Vec<Sign> {
     kept
 }
 
+/// Of a bare address, only the name of the place is read: "example.org" for
+/// `https://www.example.org/a?b=1`. In code as well, because nobody can follow the rest.
+fn shorten_addresses(signs: &[Sign]) -> Vec<Sign> {
+    let mut kept: Vec<Sign> = Vec::new();
+    let mut at = 0;
+    while at < signs.len() {
+        let before = kept.last().map_or(' ', |it| it.sign);
+        let address = match before.is_alphanumeric() {
+            true => None,
+            false => begin_address(&signs[at..]),
+        };
+        let address = address.map(|begin| (begin, cut_address(&signs[at..], before)));
+        let place = address.map(|(begin, address)| find_place(address.get(begin..).unwrap_or(&[])));
+        let (Some((_, address)), Some(place @ [_, ..])) = (address, place) else {
+            kept.push(signs[at]);
+            at += 1;
+            continue;
+        };
+        at += address.len();
+        if before == '<' && signs.get(at).is_some_and(|it| it.is('>')) {
+            kept.pop();
+            at += 1;
+        }
+        kept.extend(place);
+    }
+    kept
+}
+
+/// The length of the "https://" or the like, if there is an address.
+fn begin_address(signs: &[Sign]) -> Option<usize> {
+    let begins_with = |begin: &&str| {
+        let mut wanted = begin.chars().zip(signs);
+        signs.len() > begin.len() && wanted.all(|(it, sign)| sign.sign.eq_ignore_ascii_case(&it))
+    };
+    let mut begins = ["https://", "http://", "www."].iter();
+    begins.find(|it| begins_with(it)).map(|it| it.len())
+}
+
+/// The address at the beginning, without the signs behind it that belong to the sentence.
+fn cut_address(signs: &[Sign], before: char) -> &[Sign] {
+    let ends_it = |it: &Sign| it.sign.is_whitespace() || "<>\"`*|".contains(it.sign);
+    let length = signs.iter().position(ends_it).unwrap_or(signs.len());
+    let address = &signs[..length];
+
+    let count = |sign| address.iter().filter(|it| it.sign == sign).count();
+    let mut closing = count(')').saturating_sub(count('('));
+    let belongs_to_it = |it: &Sign| {
+        let is_closing = it.sign == ')' && closing > 0;
+        closing -= usize::from(is_closing);
+        // As in "_https://example.org_".
+        let is_mark = matches!(it.sign, '_' | '~') && it.sign == before;
+        !is_closing && !is_mark && !".,;:!?']}’”".contains(it.sign)
+    };
+    let last = address.iter().rposition(belongs_to_it);
+    &address[..last.map_or(0, |it| it + 1)]
+}
+
+/// The name of the place in an address without its "https://".
+fn find_place(address: &[Sign]) -> &[Sign] {
+    let mut parts = address.split(|it| "/?#".contains(it.sign));
+    let place = parts.next().unwrap_or_default();
+    // A name or a password can stand before it.
+    let account = place.iter().rposition(|it| it.sign == '@');
+    let place = &place[account.map_or(0, |it| it + 1)..];
+    let is_www = place.iter().map(|it| it.sign).take(4).eq("www.".chars());
+    &place[if is_www { 4 } else { 0 }..]
+}
+
 /// Of `[text](address)`, only the text is read. The address can have brackets in pairs.
 fn keep_link_texts(signs: &[Sign]) -> Vec<Sign> {
     let ends = list_closing(signs);
@@ -514,6 +582,40 @@ mod tests {
     }
 
     #[test]
+    fn of_an_address_only_the_place_is_read() {
+        let cases = [
+            (
+                "See https://example.org/docs/a/b?x=1&y=2 for more.",
+                "See example.org for more.",
+            ),
+            ("See <https://www.example.org/a>.", "See example.org."),
+            (
+                "Open http://localhost:3000/_a_, *now*",
+                "Open localhost:3000, now",
+            ),
+            ("(HTTPS://example.org/a_(b))", "(example.org)"),
+            (
+                "(www.example.org), **https://example.org/a**!",
+                "(example.org), example.org!",
+            ),
+            (
+                "Run `curl https://example.org/a?b`.",
+                "Run curl example.org.",
+            ),
+            (
+                "[https://example.org/a](https://example.org/a)",
+                "example.org",
+            ),
+            ("It is _https://example.org/a_ now", "It is example.org now"),
+            ("Not https://name:secret@example.org/a", "Not example.org"),
+            ("A www. or https:// alone", "A www. or https:// alone"),
+        ];
+        for (text, sentence) in cases {
+            assert_eq!(split_into_sentences(text), [sentence], "{text:?}");
+        }
+    }
+
+    #[test]
     fn the_address_of_a_link_can_be_long() {
         let long = format!(
             "See [the chart](https://example.org/{}) now.",
@@ -534,6 +636,7 @@ mod tests {
             "2*3 ` ",
             "~~a ",
             "_a ",
+            "www.a(",
         ] {
             let text = part.repeat(200_000 / part.len());
             assert!(!split_into_sentences(&text).is_empty() || part == "](");
