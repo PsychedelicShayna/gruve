@@ -239,7 +239,11 @@ impl Machine {
     fn take(&mut self, event: &Event) {
         match event {
             Event::Typed { text } => self.typed(text),
-            Event::User { command } => self.obey(*command),
+            Event::User { command } => {
+                if self.is_command_now(*command, false) {
+                    self.obey(*command);
+                }
+            }
             Event::KeptChosen { utt, send } => self.choose_kept(*utt, *send),
             Event::TimerFired { timer, generation } => self.timer_fired(*timer, *generation),
 

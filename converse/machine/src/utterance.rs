@@ -267,9 +267,10 @@ impl Machine {
     }
 
     /// "Yes" and "no" are commands only while a question about the desktop is open. What cannot
-    /// be undone also needs GRUVE's name, so that no stray word allows it. So far only the
+    /// be undone also needs GRUVE's name, so that no stray word allows it. A command from a key or
+    /// the command line has no name, and cannot say which question it means. So far only the
     /// assistant explains anything.
-    fn is_command_now(&mut self, command: Command, by_name: bool) -> bool {
+    pub(crate) fn is_command_now(&mut self, command: Command, by_name: bool) -> bool {
         let is_serious = self.asks.open.last().map(|newest| newest.serious);
         match (command, is_serious) {
             (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
