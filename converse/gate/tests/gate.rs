@@ -193,6 +193,18 @@ async fn a_server_that_is_down_is_not_called_closed() {
     assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
 }
 
+/// `unshare -rn` makes such a place. Its own address has to be up: `ip link set lo up`.
+#[tokio::test]
+#[ignore = "needs a place without any network"]
+async fn an_address_that_nobody_can_reach_from_here_is_not_called_closed() {
+    let gate = Gate::open(None).await.unwrap();
+    for address in ["9.9.9.9:443", "[2620:fe::fe]:443"] {
+        let answer = hear_refusal(&gate, &format!("CONNECT {address} HTTP/1.1\r\n\r\n")).await;
+        assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
+        assert!(answer.contains("There is no way to"), "{answer}");
+    }
+}
+
 #[tokio::test]
 async fn a_guarded_program_has_no_way_around() {
     let gate = Gate::open(None).await.unwrap();
