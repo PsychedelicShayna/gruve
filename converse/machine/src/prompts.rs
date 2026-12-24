@@ -351,6 +351,7 @@ impl Machine {
         let is_still_needed = prompted.is_still_needed();
         let missing = std::mem::take(&mut prompted.missing);
 
+        self.settle_whose_turn_it_is(prompt);
         // The assistant takes them in the order in which it accepted them.
         if let Some(accepted) = self.take_prompt(prompt) {
             self.turn.prompts.push(accepted);

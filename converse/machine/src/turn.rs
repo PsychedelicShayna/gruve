@@ -93,6 +93,9 @@ pub(crate) struct Turn {
     /// Nobody had confirmed anything when the running turn began, so it can be that of any of
     /// these.
     may_have_begun: BTreeSet<PromptId>,
+    /// The assistant said that the turn began. Otherwise a late call of an earlier one can have
+    /// looked like that.
+    is_announced: bool,
     /// The prompt that the running turn is taken for may be over already. Then the turn is that of
     /// the one behind it, which can also arrive in the middle.
     pub(crate) is_doubtful: bool,
@@ -448,6 +451,7 @@ impl Machine {
         if !std::mem::take(&mut self.turn.keeps_calls) {
             self.turn.calls.clear();
         }
+        self.turn.is_announced = is_announced;
         self.turn.receipt_call = None;
         self.turn.is_retry_heard = false;
         self.turn.silence = Silence::NotNoticed;
@@ -871,6 +875,18 @@ impl Machine {
         self.clear_timer(Timer::First(prompt));
         if self.turn.agent == AgentState::Asked {
             self.look_for_another_turn();
+        }
+    }
+
+    /// The prompt arrived. If the running turn can only have been its own, there is no doubt left
+    /// about whose it is.
+    pub(crate) fn settle_whose_turn_it_is(&mut self, accepted: PromptId) {
+        let is_its_own = self.turn.agent == AgentState::Running
+            && self.turn.is_announced
+            && self.turn.may_have_begun.iter().eq([&accepted]);
+        if is_its_own && let Some(prompted) = self.find_prompt(accepted) {
+            prompted.is_taken_in = true;
+            prompted.may_be_over = false;
         }
     }
 
