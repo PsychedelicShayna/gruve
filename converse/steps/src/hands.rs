@@ -89,8 +89,10 @@ pub struct Hands {
 }
 
 impl Hands {
-    /// `tell` gets the end of every job, also of a stopped one, and must not panic. It comes from
-    /// the thread that does the work. While the display does not answer, no job ends.
+    /// `tell` gets the end of every job, also of a stopped one. It comes from the thread that does
+    /// the work, or from inside `begin` if that thread is gone. So it must return at once, must not
+    /// wait for whoever calls `begin`, and must not panic. While the display does not answer, no job
+    /// ends.
     pub fn new(open: OpenDesk, tell: impl Fn(Ended) + Send + Sync + 'static) -> Hands {
         let (looks, to_look) = channel();
         let (jobs, to_do) = channel();
@@ -106,7 +108,8 @@ impl Hands {
         }
     }
 
-    /// An order begins. Whatever it wants done is meant for the window that is in front now.
+    /// An order begins. Whatever it wants done is meant for the window that is in front now, or that
+    /// comes to the front before the display answers, which counts for 0.2 s.
     pub fn note_window(&mut self, order: UttId) {
         let seen = Seen {
             asked_at: Instant::now(),
@@ -250,6 +253,17 @@ fn check(desk: &dyn Desk, meant: &Aim, job: &Job) -> Result<Aim, NotDone> {
     }
 }
 
+/// Whether nobody could notice that this step was done.
+fn does_nothing(step: &Step) -> bool {
+    match step {
+        Step::Wait { .. } => true,
+        Step::Key { times, .. } => *times == 0,
+        Step::Scroll { lines } => *lines == 0,
+        Step::Text { text } => text.is_empty(),
+        Step::Picture | Step::Click { .. } => false,
+    }
+}
+
 fn carry_out(
     desk: &mut Option<Box<dyn Desk>>,
     open: &OpenDesk,
@@ -265,12 +279,12 @@ fn carry_out(
         None => open().map_err(|why| decline(&format!("It failed: {why}.")))?,
     };
     let mut now = check(&*desk_now, &meant, job)?;
+    // Both parts together have to be possible, before anything is done.
+    desk_now.check(&job.steps)?;
 
     // A wait can be long enough for the window to become something else.
-    let is_wait = |step: &&Step| matches!(step, Step::Wait { .. });
-    let (waits, others) = job
-        .steps
-        .split_at(job.steps.iter().take_while(is_wait).count());
+    let waits = job.steps.iter().take_while(|it| does_nothing(it)).count();
+    let (waits, others) = job.steps.split_at(waits);
     if !waits.is_empty() {
         desk_now.run(&now, waits, &job.stop)?;
         now = check(&*desk_now, &meant, job)?;

@@ -31,6 +31,8 @@ struct Played {
     /// The next series breaks the thread.
     panics: bool,
     is_unreachable: bool,
+    /// What the desk says about a series before anything is done.
+    refuses: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -41,6 +43,11 @@ impl Desk for Desktop {
         let look = self.0.lock().unwrap().look;
         sleep(look);
         self.0.lock().unwrap().in_front.clone()
+    }
+
+    fn check(&self, _: &[Step]) -> Result<(), DeskStop> {
+        let refuses = self.0.lock().unwrap().refuses.clone();
+        refuses.map_or(Ok(()), |why| Err(DeskStop::Refused(why)))
     }
 
     fn run(
@@ -220,21 +227,41 @@ fn what_was_seen_too_late_does_not_count() {
 
 #[test]
 fn a_window_is_judged_again_behind_a_wait() {
+    // Steps that do nothing do not hide the wait.
+    for wait in [
+        r#"{"do":"wait","ms":900}"#,
+        r#"{"do":"scroll","lines":0},{"do":"key","key":"Left","times":0},{"do":"wait","ms":900}"#,
+    ] {
+        let (desktop, mut hands, ends) = begin(Some(window(1)));
+        note(&mut hands, 1);
+        let runs_terminal = true;
+        let becomes = Some(Aim {
+            runs_terminal,
+            ..window(1)
+        });
+        desktop.change(|it| it.becomes = becomes);
+        let steps = format!(r#"[{wait},{{"do":"key","key":"Left"}}]"#);
+        hands.begin(WorkerId(1), UttId(1), read(&steps));
+        let (_, outcome, report) = next(&ends);
+        assert_eq!(outcome, Outcome::Failed);
+        assert!(report.contains("needs the person's permission"), "{report}");
+        let waited = (1, read(&format!("[{wait}]")));
+        assert_eq!(desktop.0.lock().unwrap().done, [waited]);
+    }
+}
+
+#[test]
+fn an_impossible_series_is_not_even_begun() {
     let (desktop, mut hands, ends) = begin(Some(window(1)));
     note(&mut hands, 1);
-    let runs_terminal = true;
-    let becomes = Some(Aim {
-        runs_terminal,
-        ..window(1)
-    });
-    desktop.change(|it| it.becomes = becomes);
-    let wait = r#"[{"do":"wait","ms":900}]"#;
+    let too_long = "the series would take 70 s".to_owned();
+    desktop.change(|it| it.refuses = Some(too_long));
     let steps = r#"[{"do":"wait","ms":900},{"do":"key","key":"Left"}]"#;
     hands.begin(WorkerId(1), UttId(1), read(steps));
     let (_, outcome, report) = next(&ends);
     assert_eq!(outcome, Outcome::Failed);
-    assert!(report.contains("needs the person's permission"), "{report}");
-    assert_eq!(desktop.0.lock().unwrap().done, [(1, read(wait))]);
+    assert!(report.contains("would take 70 s"), "{report}");
+    assert_eq!(desktop.count_series(), 0);
 }
 
 #[test]
