@@ -1,0 +1,729 @@
+//! What really happens on the assistant's side.
+//!
+//! The machine only sees messages, and some of them get lost. So it can only say what may be.
+//! Here the dice decide what is so: whether a prompt arrived, and for which order the assistant
+//! does something. What the machine allows and says has to agree with that, although it cannot
+//! know it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use gruve_events::{
+    AskId, Effect, Event, News, Problem, PromptId, Prompting, Rest, State, Tool, UttId, WorkerId,
+};
+
+/// Exact steps need an order that is not older than this.
+const ORDER_LIVES_MS: u64 = 10 * 60 * 1000;
+
+/// A broken rule.
+pub type Broken = &'static str;
+
+#[derive(Debug)]
+struct Sent {
+    arrives: bool,
+    /// The attempts to send an order that somebody who reads it can have in mind.
+    about: Vec<PromptId>,
+    /// It is also about something that the assistant did for no order.
+    is_unclear: bool,
+    /// It says that somebody ended without a report, but not who.
+    is_reminder: bool,
+    /// A turn has begun with it.
+    is_begun: bool,
+    is_accepted: bool,
+    is_refused: bool,
+    /// Its result has come.
+    is_reported: bool,
+    /// The assistant said how things stand while it had this in mind.
+    is_told: bool,
+    is_over: bool,
+    /// Over, but the turn that read it still goes on.
+    is_remembered: bool,
+    /// The running turn began with it.
+    is_taken_in: bool,
+    /// That was before anybody confirmed it.
+    is_begun_early: bool,
+    /// It ended with a turn that had begun with it before anybody confirmed it. So nobody can
+    /// tell that it is over until its result comes.
+    is_lost: bool,
+    /// It failed, or stopping the assistant ended it. What it still answers is about that.
+    is_settled: bool,
+    /// The assistant has read it in the middle of a turn, so it gets no turn of its own.
+    is_read: bool,
+}
+
+impl Sent {
+    fn is_in_mind(&self) -> bool {
+        self.arrives && (!self.is_over || self.is_remembered)
+    }
+
+    fn end(&mut self, is_remembered: bool) {
+        self.is_over = true;
+        self.is_remembered = is_remembered;
+    }
+}
+
+#[derive(Debug)]
+struct Job {
+    worker: WorkerId,
+    /// The event that gave it.
+    seq: u64,
+    owner: Option<PromptId>,
+}
+
+#[derive(Debug, Default)]
+struct KnownWorker {
+    /// Whom its latest job was really for.
+    last_owner: Option<PromptId>,
+    /// Everything that the assistant had in mind when it gave the jobs that are not finished. A
+    /// result reminds the assistant of all of it.
+    given_with: Vec<PromptId>,
+    /// There was also something that the assistant did for no order.
+    is_unclear: bool,
+    is_from_before: bool,
+}
+
+/// What a result was about when it came. Its worker may have been given more since.
+#[derive(Debug)]
+struct Found {
+    may_be_for: Vec<PromptId>,
+    is_unclear: bool,
+}
+
+#[derive(Debug)]
+struct Asked {
+    worker: Option<WorkerId>,
+    /// Whom the step is really for.
+    owner: Option<PromptId>,
+    /// Whom somebody who only knows the worker can take it to be for.
+    may_be_for: Vec<PromptId>,
+    is_unclear: bool,
+}
+
+#[derive(Default)]
+pub struct Truth {
+    orders: BTreeMap<PromptId, UttId>,
+    renewed_ms: BTreeMap<PromptId, u64>,
+    taken_back: BTreeSet<PromptId>,
+    /// Somebody stopped these, perhaps too late to matter.
+    aborted: BTreeSet<PromptId>,
+    /// The assistant had these before anybody confirmed it, so nobody can tell which turn was
+    /// theirs.
+    unplaced: BTreeSet<PromptId>,
+    worked: BTreeSet<PromptId>,
+    /// Read in the middle of a turn, and the next turn began before their result came. The machine
+    /// relies on the opposite order, so it takes that turn for theirs.
+    overtaken: BTreeSet<PromptId>,
+    sent: BTreeMap<PromptId, Sent>,
+    accepted: Vec<PromptId>,
+    is_turn_running: bool,
+    /// What has ended since the assistant last reported how something stands.
+    just_ended: Vec<PromptId>,
+    jobs: Vec<Job>,
+    workers: BTreeMap<WorkerId, KnownWorker>,
+    /// By what the report says.
+    found: BTreeMap<String, Found>,
+    asks: BTreeMap<AskId, Asked>,
+    /// Reports that have come. A repeated one says nothing new.
+    reports: BTreeSet<String>,
+    /// Whom the tool call of this moment is for.
+    intent: Option<PromptId>,
+}
+
+/// The question that a text is about. Every question of the test asks for something else.
+fn read_ask(what: &str) -> Option<AskId> {
+    what.rsplit(' ').next()?.parse().ok().map(AskId)
+}
+
+fn demand(holds: bool, rule: Broken) -> Result<(), Broken> {
+    match holds {
+        true => Ok(()),
+        false => Err(rule),
+    }
+}
+
+impl Truth {
+    // What may happen
+
+    pub fn arrives(&self, prompt: PromptId) -> bool {
+        self.sent.get(&prompt).is_some_and(|sent| sent.arrives)
+    }
+
+    pub fn is_accepted(&self, prompt: PromptId) -> bool {
+        self.sent.get(&prompt).is_some_and(|sent| sent.is_accepted)
+    }
+
+    /// Only a turn that has read it can carry it out.
+    pub fn can_be_done(&self, prompt: PromptId) -> bool {
+        let sent = self.sent.get(&prompt);
+        sent.is_none_or(|sent| sent.is_over || (sent.is_accepted && self.is_turn_running))
+    }
+
+    pub fn is_turn_running(&self) -> bool {
+        self.is_turn_running
+    }
+
+    /// An order that was read in the middle of a turn is reported as done before the next begins.
+    pub fn find_overdue(&self) -> Option<PromptId> {
+        self.sent
+            .iter()
+            .find(|(_, sent)| sent.is_read && !sent.is_over)
+            .map(|(prompt, _)| *prompt)
+    }
+
+    /// Whom the assistant can be doing something for.
+    pub fn list_intents(&self) -> Vec<PromptId> {
+        self.sent
+            .values()
+            .filter(|sent| sent.is_in_mind())
+            .flat_map(|sent| sent.about.iter().copied())
+            .collect()
+    }
+
+    fn is_anything_unclear(&self) -> bool {
+        let mut sent = self.sent.values();
+        sent.any(|sent| sent.is_in_mind() && sent.is_unclear)
+    }
+
+    /// Nobody can know whether something arrived before it is confirmed or refused.
+    fn may_anything_have_arrived(&self) -> bool {
+        self.sent.values().any(|sent| {
+            let is_unknown = !sent.is_accepted && !sent.is_refused && !sent.is_settled;
+            let is_open = is_unknown || sent.is_lost;
+            let mut about = sent.about.iter();
+            is_open && about.any(|prompt| !self.taken_back.contains(prompt))
+        })
+    }
+
+    /// Whom a step of the worker can be for.
+    pub fn list_owners(&self, worker: WorkerId) -> Vec<Option<PromptId>> {
+        self.jobs
+            .iter()
+            .filter(|job| job.worker == worker)
+            .map(|job| job.owner)
+            .collect()
+    }
+
+    // What happens
+
+    pub fn intend(&mut self, intent: Option<PromptId>) {
+        self.intent = intent;
+        let Some(sent) = intent.and_then(|prompt| self.sent.get_mut(&prompt)) else {
+            return;
+        };
+        sent.is_read |= self.is_turn_running && !sent.is_taken_in;
+    }
+
+    pub fn note_ask(&mut self, ask: AskId, worker: WorkerId, owner: Option<PromptId>) {
+        let known = self.workers.get(&worker);
+        let may_be_for = known.map_or(Vec::new(), |known| known.given_with.clone());
+        let is_unclear = known.is_some_and(|known| known.is_unclear);
+        self.asks.entry(ask).or_insert(Asked {
+            worker: Some(worker),
+            owner,
+            may_be_for,
+            is_unclear,
+        });
+    }
+
+    /// Whom a reminder can be about.
+    fn list_unreported(&self) -> Vec<PromptId> {
+        let ended = self.just_ended.iter().map(|prompt| &self.sent[prompt]);
+        ended.flat_map(|sent| sent.about.clone()).collect()
+    }
+
+    fn note_overtaken(&mut self) {
+        let sent = self.sent.iter();
+        let overtaken = sent.filter(|(_, sent)| sent.is_read && !sent.is_reported);
+        self.overtaken.extend(overtaken.map(|(prompt, _)| *prompt));
+    }
+
+    fn begin_turn(&mut self) {
+        if self.is_turn_running || !self.sent.values().any(Sent::is_in_mind) {
+            return;
+        }
+        self.note_overtaken();
+        self.is_turn_running = true;
+        // They are taken in the order in which they were accepted.
+        let waiting = self
+            .sent
+            .iter()
+            .filter(|(_, sent)| sent.arrives && !sent.is_over);
+        let place = |prompt: &PromptId| self.accepted.iter().position(|it| it == prompt);
+        let first = waiting
+            .min_by_key(|(prompt, _)| place(prompt).unwrap_or(usize::MAX))
+            .map(|(prompt, _)| *prompt);
+        // Who reads a reminder thinks of everything that has ended until then.
+        let ended = self.list_unreported();
+        for (prompt, sent) in &mut self.sent {
+            sent.is_remembered = false;
+            sent.is_taken_in = Some(*prompt) == first;
+            sent.is_begun |= sent.is_taken_in;
+            sent.is_begun_early |= sent.is_taken_in && !sent.is_accepted;
+            if sent.is_reminder && !sent.is_over {
+                sent.about.extend(&ended);
+            }
+        }
+    }
+
+    fn end_turn(&mut self, has_failed: bool) {
+        if !self.is_turn_running {
+            return;
+        }
+        self.is_turn_running = false;
+        for (prompt, sent) in &mut self.sent {
+            sent.is_remembered = false;
+            if sent.is_taken_in && !sent.is_over {
+                sent.end(false);
+                sent.is_settled = has_failed;
+                // What failed asks for nothing until it is sent again.
+                if !has_failed && !sent.is_told {
+                    self.just_ended.push(*prompt);
+                }
+                sent.is_lost = !sent.is_accepted || sent.is_begun_early;
+                if sent.is_lost {
+                    self.unplaced.insert(*prompt);
+                }
+            }
+        }
+    }
+
+    /// The assistant is stopped, or its program died. Nothing that was sent goes on.
+    fn end_everything(&mut self) {
+        self.is_turn_running = false;
+        for sent in self.sent.values_mut() {
+            sent.end(false);
+            sent.is_lost = false;
+            sent.is_settled = true;
+        }
+    }
+
+    fn is_newest_attempt(&self, prompt: PromptId) -> bool {
+        let order = self.orders.get(&prompt);
+        let newest = self.orders.iter().rfind(|(_, utt)| Some(*utt) == order);
+        newest.is_some_and(|(newest, _)| *newest == prompt)
+    }
+
+    /// What an event means, before the machine has seen it.
+    pub fn follow_event(&mut self, now_ms: u64, cause: Option<u64>, event: &Event) {
+        match event {
+            Event::PromptAccepted { prompt } => {
+                self.renewed_ms.insert(*prompt, now_ms);
+                if let Some(sent) = self.sent.get_mut(prompt) {
+                    // Only now anybody can tell that a turn has read it.
+                    if !sent.is_accepted && sent.is_over && !sent.is_settled && !sent.is_told {
+                        self.just_ended.push(*prompt);
+                    }
+                    sent.is_accepted = true;
+                    if !self.accepted.contains(prompt) {
+                        self.accepted.push(*prompt);
+                    }
+                }
+            }
+            Event::PromptRefused { prompt, .. } => {
+                if let Some(sent) = self.sent.get_mut(prompt) {
+                    sent.is_refused = true;
+                }
+            }
+            Event::PromptDone {
+                prompt,
+                error,
+                aborted,
+            } => {
+                if *aborted {
+                    self.aborted.insert(*prompt);
+                }
+                let is_newest = self.is_newest_attempt(*prompt);
+                let is_running = self.is_turn_running;
+                let Some(sent) = self.sent.get_mut(prompt).filter(|sent| !sent.is_reported) else {
+                    return;
+                };
+                sent.is_reported = true;
+                sent.is_lost = false;
+                let is_stopped = *aborted && is_newest && !sent.is_settled;
+                if !sent.is_over {
+                    sent.end(is_running && error.is_none() && !aborted);
+                    if !sent.is_told {
+                        self.just_ended.push(*prompt);
+                    }
+                }
+                if let Some(order) = self.orders.get(prompt).filter(|_| is_stopped) {
+                    self.take_back(*order);
+                }
+            }
+            Event::TurnStarted => {
+                self.note_overtaken();
+                self.begin_turn();
+            }
+            Event::ToolCall { call, tool } => {
+                self.begin_turn();
+                if let Tool::Report(report) = tool
+                    && !matches!(report.state, State::Received | State::Progress)
+                    && self.reports.insert(call.0.clone())
+                {
+                    self.just_ended.clear();
+                    for sent in self.sent.values_mut().filter(|sent| sent.is_in_mind()) {
+                        sent.is_told = true;
+                    }
+                }
+            }
+            Event::TurnEnded { error, .. } => self.end_turn(error.is_some()),
+            Event::AgentDown { .. } => self.end_everything(),
+            Event::WorkerDone { worker, report, .. } => {
+                let is_known = |job: &Job| job.worker == *worker && Some(job.seq) == cause;
+                if self.jobs.iter().any(is_known) {
+                    let known = &self.workers[worker];
+                    let found = Found {
+                        may_be_for: known.given_with.clone(),
+                        is_unclear: known.is_unclear,
+                    };
+                    self.found.insert(report.clone(), found);
+                    self.jobs
+                        .retain(|job| job.worker != *worker || Some(job.seq) > cause);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn find_owners(&self, news: &News) -> Vec<PromptId> {
+        let ask = match news {
+            News::Worker {
+                report,
+                from_before: false,
+                ..
+            } => {
+                let found = self.found.get(report);
+                return found.map_or(Vec::new(), |found| found.may_be_for.clone());
+            }
+            News::Asked { ask, .. } => Some(*ask),
+            News::Refused { what, .. } => read_ask(what),
+            News::Unreported => return self.list_unreported(),
+            _ => None,
+        };
+        let asked = ask.and_then(|ask| self.asks.get(&ask));
+        asked.map_or(Vec::new(), |asked| asked.may_be_for.clone())
+    }
+
+    pub fn send(&mut self, now_ms: u64, prompt: PromptId, body: &Prompting, arrives: bool) {
+        let news = match body {
+            Prompting::Order(facts) => {
+                self.orders.insert(prompt, facts.utt);
+                self.renewed_ms.insert(prompt, now_ms);
+                &facts.news
+            }
+            Prompting::News(news) => news,
+        };
+
+        let is_order = self.orders.contains_key(&prompt);
+        let mut about: Vec<_> = is_order.then_some(prompt).into_iter().collect();
+        let owners: Vec<_> = news.iter().map(|item| self.find_owners(item)).collect();
+        let is_of_unclear_worker = |item: &News| match item {
+            News::Worker { report, .. } => {
+                let found = self.found.get(report);
+                found.is_some_and(|found| found.is_unclear)
+            }
+            News::Asked { ask, .. } => self.asks.get(ask).is_some_and(|asked| asked.is_unclear),
+            News::Refused { what, .. } => {
+                let asked = read_ask(what).and_then(|ask| self.asks.get(&ask));
+                asked.is_some_and(|asked| asked.is_unclear)
+            }
+            _ => false,
+        };
+        let is_unclear = owners.iter().any(Vec::is_empty) || news.iter().any(is_of_unclear_worker);
+        about.extend(owners.into_iter().flatten());
+        let is_reminder = news.contains(&News::Unreported);
+        if is_reminder {
+            // One that was never read is told again, but not the order that it came with.
+            let unread = self.sent.iter();
+            let unread = unread.filter(|(_, it)| it.is_reminder && !it.is_begun);
+            about.extend(unread.flat_map(|(own, it)| {
+                let others = it.about.iter().filter(move |about| *about != own);
+                others.copied()
+            }));
+        }
+        self.sent.insert(
+            prompt,
+            Sent {
+                arrives,
+                about,
+                is_unclear,
+                is_reminder,
+                is_begun: false,
+                is_accepted: false,
+                is_refused: false,
+                is_reported: false,
+                is_told: false,
+                is_over: false,
+                is_remembered: false,
+                is_taken_in: false,
+                is_begun_early: false,
+                is_lost: false,
+                is_settled: false,
+                is_read: false,
+            },
+        );
+    }
+
+    fn take_back(&mut self, order: UttId) {
+        let attempts = self.orders.iter().filter(|(_, utt)| **utt == order);
+        self.taken_back.extend(attempts.map(|(prompt, _)| *prompt));
+    }
+
+    pub fn note_work(&mut self) {
+        self.worked.extend(self.intent);
+        let early = |sent: &Sent| !sent.is_accepted || sent.is_begun_early;
+        let sent = self.sent.iter();
+        let sent = sent.filter(|(_, sent)| sent.is_in_mind() && early(sent));
+        self.unplaced.extend(sent.map(|(prompt, _)| *prompt));
+    }
+
+    pub fn leave_workers_behind(&mut self) {
+        for known in self.workers.values_mut() {
+            known.is_from_before = true;
+        }
+    }
+
+    // What has to agree with it
+
+    fn check_job(
+        &mut self,
+        now_ms: u64,
+        order: UttId,
+        has_exact_steps: bool,
+    ) -> Result<(), Broken> {
+        let is_live = |prompt: &PromptId| !self.taken_back.contains(prompt);
+        let mut attempts = self.orders.iter().filter(|(_, utt)| **utt == order);
+        demand(
+            attempts.any(|(prompt, _)| is_live(prompt)),
+            "work is given for an order that was taken back",
+        )?;
+
+        // The machine may send a reminder of an order that the assistant did report on, if that was
+        // before its confirmation or its own turn. It does not say of which.
+        let mut intents = self.list_intents();
+        let mut sent = self.sent.values();
+        if sent.any(|sent| sent.is_in_mind() && sent.is_reminder) {
+            let ended = self.sent.iter();
+            let ended = ended.filter(|(_, sent)| sent.is_over);
+            let ended = ended.map(|(prompt, _)| *prompt);
+            intents.extend(ended.filter(|prompt| self.orders.contains_key(prompt)));
+        }
+        if intents.is_empty() || self.is_anything_unclear() || self.may_anything_have_arrived() {
+            return Ok(());
+        }
+        demand(
+            intents.iter().any(is_live),
+            "work is given although everything in mind was taken back",
+        )?;
+        let is_fresh = |prompt: &PromptId| now_ms - self.renewed_ms[prompt] <= ORDER_LIVES_MS;
+        demand(
+            !has_exact_steps || intents.iter().any(|it| is_live(it) && is_fresh(it)),
+            "an old order allows exact steps",
+        )
+    }
+
+    fn add_job(&mut self, worker: WorkerId, seq: u64) {
+        // The assistant knows what was taken back. It gave this for something else that it has.
+        let is_live = |prompt: &PromptId| !self.taken_back.contains(prompt);
+        let owner = self
+            .intent
+            .filter(is_live)
+            .or_else(|| self.list_intents().into_iter().rfind(is_live));
+        let given_with = self.list_intents();
+        let is_unclear = self.is_anything_unclear() || self.may_anything_have_arrived();
+        let known = self.workers.entry(worker).or_default();
+        known.last_owner = owner;
+        if !self.jobs.iter().any(|job| job.worker == worker) {
+            known.given_with.clear();
+            known.is_unclear = false;
+        }
+        known.is_unclear |= is_unclear || given_with.is_empty();
+        known.given_with.extend(given_with);
+        self.jobs.push(Job { worker, seq, owner });
+        self.note_work();
+    }
+
+    fn check_order(&self, prompt: PromptId, body: &Prompting) -> Result<(), Broken> {
+        let Prompting::Order(facts) = body else {
+            return Ok(());
+        };
+        let has_worked = |utt: UttId| {
+            let mut attempts = self.orders.iter().filter(|(_, order)| **order == utt);
+            attempts.any(|(attempt, _)| {
+                let is_known = self.worked.contains(attempt) && !self.overtaken.contains(attempt);
+                *attempt != prompt && is_known
+            })
+        };
+        demand(
+            facts.resend || !has_worked(facts.utt),
+            "an order that has been worked on is sent as if it was new",
+        )?;
+        demand(
+            !facts.missing.iter().any(|utt| has_worked(*utt)),
+            "an order that has been worked on is called missing",
+        )
+    }
+
+    pub fn follow_effect(&mut self, now_ms: u64, seq: u64, effect: &Effect) -> Result<(), Broken> {
+        match effect {
+            Effect::Prompt { prompt, body } => self.check_order(*prompt, body)?,
+            Effect::StopAgent | Effect::NewSession | Effect::StartAgent => self.end_everything(),
+            // A program that stays silent is as good as dead.
+            Effect::Emit(Event::Notice {
+                problem: Some(Problem::Agent),
+                ..
+            }) => self.end_everything(),
+            Effect::ReleaseDesk => self.taken_back.extend(self.orders.keys()),
+            Effect::StartWorker {
+                worker,
+                order,
+                steps,
+                ..
+            } => {
+                self.check_job(now_ms, *order, !steps.is_empty())?;
+                self.add_job(*worker, seq);
+            }
+            Effect::TellWorker {
+                worker,
+                order,
+                steps,
+                ..
+            } => {
+                self.check_job(now_ms, *order, !steps.is_empty())?;
+                let known = self.workers.get(worker).ok_or("nobody knows the worker")?;
+                demand(
+                    !known.is_from_before,
+                    "a worker from before is given more work",
+                )?;
+                let owner = known.last_owner;
+                let is_live = |owner| !self.taken_back.contains(&owner);
+                demand(
+                    owner.is_none_or(|owner| is_live(owner) || self.unplaced.contains(&owner)),
+                    "a worker goes on for an order that was taken back",
+                )?;
+                self.add_job(*worker, seq);
+            }
+            Effect::StopWorker { worker } => self.jobs.retain(|job| job.worker != *worker),
+            Effect::AnswerAsk { ask, allow: true } => {
+                let owner = self.asks[ask].owner;
+                demand(
+                    owner.is_none_or(|owner| !self.taken_back.contains(&owner)),
+                    "a step is allowed for an order that was taken back",
+                )?;
+                if let Some(owner) = owner {
+                    self.renewed_ms.insert(owner, now_ms);
+                }
+            }
+            Effect::Emit(Event::UttRest {
+                utt,
+                rest: Rest::Dropped,
+            }) => self.take_back(*utt),
+            // It asks for nothing until it is sent again.
+            Effect::Emit(Event::UttRest {
+                utt,
+                rest: Rest::Kept(_),
+            }) => {
+                let orders = &self.orders;
+                self.just_ended
+                    .retain(|ended| orders.get(ended) != Some(utt));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// GRUVE said "cancelled" about the order.
+    pub fn check_cancelled(&self, order: UttId) -> Result<(), Broken> {
+        let is_its_own = |prompt: &PromptId| {
+            self.orders.get(prompt) == Some(&order) && !self.unplaced.contains(prompt)
+        };
+        demand(
+            !self
+                .jobs
+                .iter()
+                .any(|job| job.owner.as_ref().is_some_and(is_its_own)),
+            "an order is cancelled while a worker is busy with it",
+        )?;
+        demand(
+            !self
+                .sent
+                .iter()
+                .any(|(prompt, sent)| is_its_own(prompt) && sent.is_in_mind()),
+            "an order is cancelled that the assistant may still begin with",
+        )
+    }
+
+    /// GRUVE said that a worker is busy with the order, or only that it may be.
+    pub fn check_busy(&self, order: Option<UttId>, is_certain: bool) -> Result<(), Broken> {
+        let is_its_own = |job: &Job| {
+            let owner = job.owner.and_then(|owner| self.orders.get(&owner));
+            owner.is_none() || order.is_none() || owner == order.as_ref()
+        };
+        let is_true = match is_certain {
+            true => self.jobs.iter().any(is_its_own),
+            false => !self.jobs.is_empty(),
+        };
+        demand(is_true, "GRUVE says that a worker is busy, and it is not")
+    }
+
+    pub fn check_complete(&self) -> Result<(), Broken> {
+        let is_ours = |job: &Job| !self.workers[&job.worker].is_from_before;
+        demand(
+            !self.jobs.iter().any(is_ours),
+            "complete is heard while a worker is running",
+        )
+    }
+
+    pub fn check_open_asks(&self, open: impl Iterator<Item = AskId>) -> Result<(), Broken> {
+        for ask in open {
+            let Asked { worker, owner, .. } = self.asks[&ask];
+            let is_live = |owner| !self.taken_back.contains(&owner);
+            demand(
+                owner.is_none_or(|owner| is_live(owner) || self.unplaced.contains(&owner)),
+                "a question for an order that was taken back stays open",
+            )?;
+            demand(
+                self.jobs.iter().any(|job| Some(job.worker) == worker),
+                "a question stays open although nobody waits for it",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Being careful must not mean refusing everything.
+    pub fn check_refused_ask(&self, ask: AskId) -> Result<(), Broken> {
+        // Whether these were stopped in time is not known.
+        let mut unclear = self.aborted.intersection(&self.unplaced);
+        let is_clear = self.asks[&ask].owner.is_some()
+            && self.taken_back.is_empty()
+            && unclear.next().is_none();
+        demand(!is_clear, "a question is refused for no reason")
+    }
+
+    /// Whether the assistant has the same order twice. Then nobody can tell which of the two a
+    /// turn is for.
+    fn has_come_twice(&self, order: UttId) -> bool {
+        let attempts = self.accepted.iter();
+        let attempts = attempts.filter(|prompt| self.orders.get(prompt) == Some(&order));
+        attempts.count() > 1
+    }
+
+    pub fn check_refused_work(&self, answer: &str) -> Result<(), Broken> {
+        let own = |(prompt, sent): (&PromptId, &Sent)| {
+            let is_running = sent.is_in_mind() && sent.is_accepted && !sent.is_over;
+            let order = self.orders.get(prompt);
+            is_running
+                && order.is_some_and(|order| !self.has_come_twice(*order))
+                && !self.taken_back.contains(prompt)
+        };
+        demand(
+            !answer.starts_with("There is no order") || !self.sent.iter().any(own),
+            "an order is told that nobody asks for it",
+        )?;
+        demand(
+            !answer.contains("taken back")
+                || !self.aborted.is_empty()
+                || !self.taken_back.is_empty(),
+            "an order is called taken back, and none was",
+        )
+    }
+}
