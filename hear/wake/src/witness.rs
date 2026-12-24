@@ -10,7 +10,7 @@ use gruve_events::{Phrase, Witness};
 
 use crate::{
     SAMPLE_RATE,
-    words::{find_phrase, split_into_words},
+    words::{find_phrase, split_into_words, unify_spelling},
 };
 
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
@@ -54,12 +54,14 @@ pub fn judge_wake(phrase: Phrase, playback: Option<&str>) -> Witness {
     }
 }
 
-/// Whether a segment is what the PC said.
+/// Whether a segment is what the PC said. A person who repeats a part of it word for word counts as
+/// the PC too, even if that part means something else: "open the door" is in "do not open the
+/// door". Recognisers miss words, so nobody could tell that from a video that was heard in part.
 pub fn judge_segment(text: &str, playback: Option<&str>) -> Witness {
     let Some(playback) = playback else {
         return Witness::Unknown;
     };
-    let words = split_into_words(text);
+    let words = unify_spelling(&split_into_words(text));
     let echoed = words.len() - remove_playback(&words, playback).len();
 
     if !words.is_empty() && echoed as f32 >= ECHO_SHARE * words.len() as f32 {
@@ -72,7 +74,8 @@ pub fn judge_segment(text: &str, playback: Option<&str>) -> Witness {
 /// Leaves only the words that the PC did not say. Words count as said by the PC if they occur
 /// there in the same order.
 pub fn remove_playback(words: &[String], playback: &str) -> Vec<String> {
-    let said = split_into_words(playback);
+    let words = &unify_spelling(words);
+    let said = unify_spelling(&split_into_words(playback));
 
     // The longest common sequence: how much of it is left from each pair of places on.
     let mut left = vec![vec![0u32; said.len() + 1]; words.len() + 1];
@@ -145,6 +148,7 @@ mod tests {
         assert_eq!(judge("towns seven through runs it"), Witness::Clear);
         assert_eq!(judge(""), Witness::Clear);
         assert_eq!(judge_segment("the river", None), Witness::Unknown);
+        assert_eq!(judge_segment("number one", Some("No. 1")), Witness::Echo);
     }
 
     #[test]

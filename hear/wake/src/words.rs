@@ -56,6 +56,29 @@ pub(crate) fn split_into_words(text: &str) -> Vec<String> {
     words.map(String::from).collect()
 }
 
+/// Writes "number one" always in the same way, so that two texts can be compared.
+pub(crate) fn unify_spelling(words: &[String]) -> Vec<String> {
+    let mut unified = Vec::new();
+    let mut left = words;
+    while let Some((word, others)) = left.split_first() {
+        let is_next = |spelling: &&&[&str]| {
+            left.len() >= spelling.len() && spelling.iter().zip(left).all(|(a, b)| a == b)
+        };
+        let spellings = list_spellings(Phrase::NumberOne);
+        left = match spellings.iter().find(is_next) {
+            Some(spelling) => {
+                unified.extend(["number", "one"].map(String::from));
+                &left[spelling.len()..]
+            }
+            None => {
+                unified.push(word.clone());
+                others
+            }
+        };
+    }
+    unified
+}
+
 /// Every place where the phrase was said, in order.
 pub(crate) fn find_phrase(text: &str, phrase: Phrase) -> Vec<Around> {
     let words = split_into_words(text);
