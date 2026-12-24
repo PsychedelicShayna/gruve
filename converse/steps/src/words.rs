@@ -87,11 +87,15 @@ pub fn describe_end<T>(steps: &[Step], end: &Result<T, DeskStop>) -> (Outcome, S
                 name(pictures, "picture", "pictures"),
             ];
             let parts: Vec<String> = parts.into_iter().flatten().collect();
-            let what = match parts.is_empty() {
-                true => "The wait is".to_owned(),
-                false => parts.join(", "),
+            let has_waited = steps
+                .iter()
+                .any(|step| matches!(step, Step::Wait { ms: 1.. }));
+            let report = match parts.is_empty() {
+                true if has_waited => "The wait is done.".to_owned(),
+                true => "There was nothing to do.".to_owned(),
+                false => format!("{} done.", parts.join(", ")),
             };
-            return (Outcome::Finished, format!("{what} done."));
+            return (Outcome::Finished, report);
         }
         Err(stop) => stop,
     };
@@ -100,10 +104,15 @@ pub fn describe_end<T>(steps: &[Step], end: &Result<T, DeskStop>) -> (Outcome, S
         DeskStop::FocusChanged { done } => ("Another window took the keyboard", *done),
         DeskStop::PersonActed { done } => ("The person used the keyboard or the mouse", *done),
         DeskStop::Stopped { done } => ("It was stopped", *done),
-        // The desk says how far it came.
-        DeskStop::Refused(why) | DeskStop::Failed(why) => {
+        DeskStop::Refused(why) => {
             return (Outcome::Failed, format!("It could not be done: {why}."));
         }
+        // Pictures are saved last, so this can come after every press.
+        DeskStop::Failed(why) if keys + turns > 0 => {
+            let doubt = "Some or all of the keys may have been pressed already.";
+            return (Outcome::Failed, format!("It failed: {why}. {doubt}"));
+        }
+        DeskStop::Failed(why) => return (Outcome::Failed, format!("It failed: {why}.")),
     };
     let outcome = match stop {
         DeskStop::Stopped { .. } => Outcome::Stopped,
@@ -201,6 +210,8 @@ mod tests {
                 "1 key press, 2 turns of the wheel done.",
             ),
             (r#"[{"do":"wait","ms":50}]"#, "The wait is done."),
+            (r#"[{"do":"scroll","lines":0}]"#, "There was nothing to do."),
+            ("[]", "There was nothing to do."),
         ] {
             let end = describe_end(&read(steps), &Ok(()));
             assert_eq!(end, (Outcome::Finished, report.to_owned()));
@@ -219,6 +230,10 @@ mod tests {
         );
         assert_eq!(end(DeskStop::PersonActed { done: 0 }).0, Outcome::Failed);
         assert_eq!(end(DeskStop::Stopped { done: 2 }).0, Outcome::Stopped);
+        let failed = end(DeskStop::Failed("the disk is full".to_owned()));
+        let report = "It failed: the disk is full. Some or all of the keys may have been pressed \
+                      already.";
+        assert_eq!(failed, (Outcome::Failed, report.to_owned()));
         assert_eq!(
             end(DeskStop::Refused("no such key".to_owned())),
             (
