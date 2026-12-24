@@ -135,8 +135,9 @@ fn split_into_words(text: &str) -> Vec<Word> {
     let mut before = 0;
     for (word, next) in words.iter_mut().zip(ends) {
         let after = &text[word.end..next];
-        // In 1' and 1" the sign says what is counted.
-        let is_sign = after.starts_with(APOSTROPHES) || after.starts_with(DOUBLE_QUOTES);
+        // In 1' and 1" the sign says what is counted, also with a space before it.
+        let sign = after.trim_start();
+        let is_sign = sign.starts_with(APOSTROPHES) || sign.starts_with(DOUBLE_QUOTES);
         let is_measure = word.plain.ends_with(char::is_numeric) && is_sign;
         word.stands_alone =
             is_plain_gap(&text[before..word.begin]) && ends_plainly(after) && !is_measure;
@@ -541,6 +542,9 @@ mod tests {
             "No. 1'', do it.",
             "No. 1\", do it.",
             "No. 1”, do it.",
+            "No. 1 ', do it.",
+            "No. 1 \", do it.",
+            "No. 1\u{202f}′, do it.",
             "No. 1′, do it.",
             "Number 1’, do it.",
         ];
