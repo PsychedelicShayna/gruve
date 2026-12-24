@@ -18,7 +18,7 @@ A page can say anything to a scout, and a model believes a lot. So three walls s
 
 1. **Two tools.** It has NeoPi's `web_search` and `read`. If NeoPi gives it any other one, it is not started.
 2. **GRUVE decides every call.** `read` also opens files, archives and databases, and several of them at once. A scout may only read one plain web address per call.
-3. **A gate.** All connections go through [`converse/gate`](../gate/README.md), which lets none back to this PC or into your network, not even one that a page redirects.
+3. **A network of its own.** Its only way out is [`converse/gate`](../gate/README.md), which lets nothing back to this PC or into your network, not even a page that redirects. That also holds for every program that NeoPi starts.
 
 What stays open:
 
@@ -26,6 +26,8 @@ What stays open:
 - If a page cannot be shown well, NeoPi also sends its address to `r.jina.ai`, which reads pages for others.
 - Your own NeoPi settings count where GRUVE's say nothing, for example which search engine is used.
 - A model that runs on this PC or at home has to be named in the setup. Pages can then lead the scout to that one address.
+
+It needs a system that allows unprivileged user namespaces, as most do. Elsewhere a job fails and says so. A proxy of your own, as in `PI_PROXY`, is not used. Whether every provider of models can be reached through the gate has not been tried.
 
 ## Limits
 

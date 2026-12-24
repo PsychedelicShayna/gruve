@@ -1,8 +1,8 @@
 //! The scout: a NeoPi of its own that can search the Internet and read pages, and nothing else.
 //!
 //! Three walls stand around it, because a page can say anything to it and it believes a lot. It has
-//! only two tools. GRUVE decides every call. And all of its connections go through a gate that lets
-//! none back to this PC or into the network at home, not even one that a page redirects.
+//! only two tools. GRUVE decides every call. And it lives in a network of its own, whose only door
+//! is a gate that lets nothing back to this PC or into the network at home.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -88,9 +88,11 @@ struct Running {
 
 impl Running {
     async fn start(setup: &Setup) -> anyhow::Result<Running> {
-        let gate = Gate::open(setup.model_at_home.clone()).await?;
         let folder = tempfile::tempdir().context("making an empty folder")?;
-        let command = command(setup, &gate, &folder);
+        let mut command = command(setup, &folder);
+        let gate = Gate::enclose(command.as_std_mut(), setup.model_at_home.clone())?;
+        // NeoPi asks this one first, and would also fill it from the person's files.
+        command.env("PI_PROXY", format!("http://{}", gate.address()));
         let mut neopi = NeoPi::run(command, SETTINGS)?;
         greet(&mut neopi).await?;
         Ok(Running {
@@ -101,7 +103,7 @@ impl Running {
     }
 }
 
-fn command(setup: &Setup, gate: &Gate, folder: &TempDir) -> Command {
+fn command(setup: &Setup, folder: &TempDir) -> Command {
     let mut command = Command::new(&setup.program);
     command.arg(format!("--tools={}", TOOLS.join(",")));
     command.args(["--approval-mode", "yolo", "--no-session"]);
@@ -112,7 +114,6 @@ fn command(setup: &Setup, gate: &Gate, folder: &TempDir) -> Command {
     command.args(["--system-prompt", INSTRUCTIONS]);
     command.current_dir(folder.path());
 
-    gate.guard(command.as_std_mut());
     // With one of these, NeoPi would sign in as the person to read pages of GitHub.
     command.env_remove("GITHUB_TOKEN").env_remove("GH_TOKEN");
     command
