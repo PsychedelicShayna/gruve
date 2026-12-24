@@ -110,7 +110,9 @@ impl Segment {
     /// Whether this final text is better than what is known. Answers can come in any order, and one
     /// that hears less does not take back what another one heard.
     fn is_improved_by(&self, rev: u32, words: &[String], witness: Witness) -> bool {
-        let is_newer = self.rev.is_none_or(|known| known < rev);
+        // The better text can be from an older answer than the newest one.
+        let newest = self.newest_witness.map(|(known, _)| known).max(self.rev);
+        let is_newer = newest.is_none_or(|known| known < rev);
         if !self.has_final_text() {
             return true;
         }
@@ -803,13 +805,13 @@ impl Machine {
 
         segment.note_answered(cause);
         let words = list_words(text);
+        let is_better = segment.is_improved_by(rev, &words, witness);
         if witness != Witness::Echo {
             segment.answers.push(words.clone());
         }
         if segment.newest_witness.is_none_or(|(known, _)| known <= rev) {
             segment.newest_witness = Some((rev, witness));
         }
-        let is_better = segment.is_improved_by(rev, &words, witness);
         if !is_better {
             // It still counts as evidence, and somebody may have waited for it.
             return self.weigh_earlier_answer(utt);
