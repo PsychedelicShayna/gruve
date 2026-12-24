@@ -427,7 +427,7 @@ impl Spoken {
         let segments = request.segments;
         let words = list_words(text);
         let is_known = |it: &Pass| it.asked == asked && it.words == words;
-        if !words.is_empty() && !self.passes.iter().any(is_known) {
+        if !self.passes.iter().any(is_known) {
             self.passes.push(Pass {
                 asked,
                 segments,
