@@ -1,0 +1,20 @@
+[package]
+name = "gruve-wake-bench"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Measures the wake words on files"
+publish = false
+
+[features]
+# Writes GRUVE's own sounds to a file. Needs PipeWire and clang to build, though it plays nothing.
+cues = ["dep:gruve-sound"]
+
+[dependencies]
+gruve-sound = { path = "../../../sound", optional = true }
+gruve-wake = { path = "../../../hear/wake" }
+# Speaks the test phrases.
+sherpa-onnx = "=2.0.4"
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]
