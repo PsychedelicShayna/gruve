@@ -15,10 +15,14 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::earlier::read_earlier_orders;
 use crate::folders::Folders;
 use crate::settings::{Model, load};
-use crate::{Conversation, Handle, Launcher, Speaker, serve};
+use crate::{Conversation, Handle, Launcher, Speaker, launch_listener, serve};
 
 const PROGRAM: &str = "npi-nightly";
-const WELCOME: &str = "Conversations are on. Type an order in another terminal:
+const WELCOME: &str = "Conversations are on. Speak an order after this, in another terminal:
+
+    gruve-converse talk
+
+Or type one:
 
     gruve-converse say \"what can you do?\"
 
@@ -95,8 +99,9 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     let journal = Journal::open(&start.disk, &start.undecided).context("opening the journal")?;
     let session = Session::in_folder(start.disk.join("session"))?;
     let launcher = launch_neopi(describe_launch(model, session, folders));
+    let microphone = launch_listener(folders.listener(), Vec::new());
     let speaker = Speaker::aloud(Pack::built_in());
-    let (conversation, handle) = Conversation::new(journal, launcher, speaker, earlier);
+    let (conversation, handle) = Conversation::new(journal, launcher, microphone, speaker, earlier);
 
     let listener = listen(folders.socket())?;
     tokio::spawn(serve(listener, handle.clone()));

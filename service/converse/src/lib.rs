@@ -12,14 +12,10 @@ mod conversation;
 mod earlier;
 mod folders;
 mod handle;
-#[allow(dead_code, reason = "joined to the conversation in a later commit")]
 mod hearing;
-#[allow(dead_code, reason = "joined to the conversation in a later commit")]
 mod listener;
 mod listener_program;
-#[allow(dead_code, reason = "joined to the conversation in a later commit")]
 mod own_sounds;
-#[allow(dead_code, reason = "joined to the conversation in a later commit")]
 mod recordings;
 mod service;
 mod settings;

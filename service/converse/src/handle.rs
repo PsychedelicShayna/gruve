@@ -30,7 +30,6 @@ pub enum Input {
         start: oneshot::Sender<Start>,
     },
     Agent(Report),
-    #[allow(dead_code, reason = "joined to the conversation in a later commit")]
     Listener(listener::Report),
     Status {
         status: oneshot::Sender<Status>,
