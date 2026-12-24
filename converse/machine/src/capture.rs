@@ -45,6 +45,15 @@ enum Heard {
     Failed,
 }
 
+/// A final answer about one piece.
+#[derive(Debug, PartialEq)]
+struct Final {
+    rev: u32,
+    text: String,
+    words: Vec<String>,
+    witness: Witness,
+}
+
 /// One stretch of speech between two pauses.
 #[derive(Debug)]
 struct Segment {
@@ -61,16 +70,14 @@ struct Segment {
     is_cut: bool,
     /// Who said it, once its text is final. Before that, only what speaks against the person.
     witness: Option<Witness>,
-    /// The same from the newest final answer, also if another one has the better text.
-    newest_witness: Option<(u32, Witness)>,
     /// This PC made sound meanwhile.
     is_over_sound: bool,
     /// The question that was the newest one when it began.
     question: Option<NewestAsk>,
     /// The event with which it began.
     began_seq: u64,
-    /// Every final text it was given, except for what this PC said.
-    answers: Vec<Vec<String>>,
+    /// Every final answer it was given.
+    finals: Vec<Final>,
 }
 
 impl Segment {
@@ -80,8 +87,8 @@ impl Segment {
 
     /// Whether the newest answer has a doubt that the person said it.
     fn is_newly_doubted(&self) -> bool {
-        let newest = self.newest_witness;
-        newest.is_some_and(|(_, witness)| witness != Witness::Clear)
+        let newest = self.finals.iter().max_by_key(|it| it.rev);
+        newest.is_some_and(|it| it.witness != Witness::Clear)
     }
 
     /// Whether the person said it, and surely not this PC.
@@ -108,20 +115,26 @@ impl Segment {
         matches!(self.heard, Heard::Words | Heard::Nothing)
     }
 
-    /// Whether this final text is better than what is known. Answers can come in any order, and one
-    /// that hears less does not take back what another one heard.
-    fn is_improved_by(&self, rev: u32, words: &[String], witness: Witness) -> bool {
-        // The better text can be from an older answer than the newest one.
-        let newest = self.newest_witness.map(|(known, _)| known).max(self.rev);
-        let is_newer = newest.is_none_or(|known| known < rev);
-        if !self.has_final_text() {
-            return true;
+    fn note_final(&mut self, answer: Final) {
+        if !self.finals.contains(&answer) {
+            self.finals.push(answer);
         }
-        if self.is_echo() || witness == Witness::Echo {
-            return is_newer;
-        }
-        let known = list_words(&self.text);
-        has_fewer_words(&known, words) || is_newer && !has_fewer_words(words, &known)
+    }
+
+    /// The answer that has the text. The answers can come in any order, so all of them decide: if one
+    /// says that this PC spoke, no older one counts, and of the others none takes back words that
+    /// another one heard.
+    fn find_best(&self) -> Option<&Final> {
+        let mut finals: Vec<_> = self.finals.iter().collect();
+        finals.sort_by_key(|it| it.rev);
+        let last_echo = finals.iter().rposition(|it| it.witness == Witness::Echo);
+        let counting = finals.into_iter().skip(last_echo.unwrap_or(0));
+        counting.reduce(|best, newer| {
+            let is_better = best.witness == Witness::Echo
+                || has_fewer_words(&best.words, &newer.words)
+                || best.rev < newer.rev && !has_fewer_words(&newer.words, &best.words);
+            if is_better { newer } else { best }
+        })
     }
 }
 
@@ -236,11 +249,10 @@ impl Spoken {
             awaited: Vec::new(),
             is_cut: false,
             witness: None,
-            newest_witness: None,
             is_over_sound: speech.is_over_sound,
             question: speech.asked,
             began_seq: speech.seq,
-            answers: Vec::new(),
+            finals: Vec::new(),
         });
     }
 
@@ -341,21 +353,19 @@ impl Spoken {
     fn is_yes_disputed(&self, text: &str) -> bool {
         let yes = list_words(text);
         let is_part = |words: &[String]| yes.windows(words.len()).any(|part| part == words);
-        let disputes = |words: &Vec<String>| {
-            let answer = words.join(" ");
-            match understand(&answer) {
-                Meaning::Command { command, .. } => command != Command::Approve,
-                _ => has_content(&answer) && !is_part(words),
-            }
+        let disputes = |answer: &str| match understand(answer) {
+            Meaning::Command { command, .. } => command != Command::Approve,
+            _ => has_content(answer) && !is_part(&list_words(answer)),
         };
         // Whoever records everything also records what this PC says.
         let is_with_echo = |pass: &&Pass| {
             let pieces = &self.segments[..pass.segments];
             pieces.iter().any(Segment::is_echo) && pass.words == list_final_words(pieces)
         };
-        let mut in_pieces = self.segments.iter().flat_map(|it| &it.answers);
+        let in_pieces = self.segments.iter().flat_map(|it| &it.finals);
+        let mut in_pieces = in_pieces.filter(|it| it.witness != Witness::Echo);
         let mut passes = self.passes.iter().filter(|it| !is_with_echo(it));
-        in_pieces.any(disputes) || passes.any(|it| disputes(&it.words))
+        in_pieces.any(|it| disputes(&it.text)) || passes.any(|it| disputes(&it.text))
     }
 
     /// Whether an answer about any part of the recording can still come in time.
@@ -805,24 +815,30 @@ impl Machine {
         }
 
         segment.note_answered(cause);
-        let words = list_words(text);
-        let is_better = segment.is_improved_by(rev, &words, witness);
-        if witness != Witness::Echo {
-            segment.answers.push(words.clone());
-        }
-        if segment.newest_witness.is_none_or(|(known, _)| known <= rev) {
-            segment.newest_witness = Some((rev, witness));
-        }
-        if !is_better {
+        segment.note_final(Final {
+            rev,
+            text: text.to_owned(),
+            words: list_words(text),
+            witness,
+        });
+        let Some(best) = segment.find_best() else {
+            return;
+        };
+        let has_words = best.witness != Witness::Echo && !best.words.is_empty();
+        let (rev, text, witness) = (best.rev, best.text.clone(), best.witness);
+        let is_known = segment.has_final_text()
+            && segment.rev == Some(rev)
+            && segment.text == text
+            && segment.witness == Some(witness);
+        if is_known {
             // It still counts as evidence, and somebody may have waited for it.
             return self.weigh_earlier_answer(utt);
         }
 
         let is_new = segment.heard != Heard::Words || segment.text != text;
         segment.rev = Some(rev);
-        segment.text = text.to_owned();
+        segment.text = text.clone();
         segment.witness = Some(witness);
-        let has_words = !segment.is_echo() && !words.is_empty();
         segment.heard = match has_words {
             true => Heard::Words,
             false => Heard::Nothing,
@@ -851,7 +867,6 @@ impl Machine {
             if self.find_captured() == Some(utt) {
                 self.play_trimmed(Cue::Transcribed, trim_db);
             }
-            let text = text.to_owned();
             self.emit(Event::UttText { utt, seg, text });
         }
         self.text_changed(utt);
@@ -1225,5 +1240,72 @@ mod tests {
         assert_eq!(differ_in("open the door", "open a door now"), 0.5);
         assert_eq!(differ_in("", "open"), 1.0);
         assert_eq!(differ_in("", ""), 0.0);
+    }
+
+    fn segment() -> Segment {
+        let mut spoken = Spoken::new(0);
+        spoken.add_segment(NewSpeech {
+            seg: SegId(1),
+            seq: 1,
+            from: 0,
+            asked: None,
+            is_over_sound: false,
+        });
+        spoken.segments.remove(0)
+    }
+
+    /// Every order in which these can come.
+    fn shuffle(numbers: &[usize]) -> Vec<Vec<usize>> {
+        if numbers.is_empty() {
+            return vec![Vec::new()];
+        }
+        let first = |place: usize| {
+            let mut others = numbers.to_vec();
+            let first = others.remove(place);
+            let rest = shuffle(&others).into_iter();
+            rest.map(move |rest| [vec![first], rest].concat())
+        };
+        (0..numbers.len()).flat_map(first).collect()
+    }
+
+    #[test]
+    fn answers_mean_the_same_in_any_order() {
+        let texts = [
+            "",
+            "Yes.",
+            "Pay Bob.",
+            "Pay Ann.",
+            "Computer, yes.",
+            "Can not",
+            "Cannot",
+        ];
+        let witnesses = [Witness::Clear, Witness::Unknown, Witness::Echo];
+        let kinds = texts.len() * witnesses.len();
+        for number in 0..kinds.pow(3) {
+            let say = |rev: usize| {
+                let kind = number / kinds.pow(rev as u32) % kinds;
+                let text = texts[kind % texts.len()];
+                Final {
+                    rev: rev as u32,
+                    text: text.to_owned(),
+                    words: list_words(text),
+                    witness: witnesses[kind / texts.len()],
+                }
+            };
+            let mut results = shuffle(&[0, 1, 2]).into_iter().map(|revs| {
+                let mut segment = segment();
+                for rev in revs {
+                    segment.note_final(say(rev));
+                }
+                let best = segment.find_best().map(|it| (it.rev, it.witness));
+                (best, segment.is_newly_doubted())
+            });
+            let first = results.next();
+            assert!(
+                results.all(|it| Some(it) == first),
+                "{:?}",
+                [say(0), say(1), say(2)]
+            );
+        }
     }
 }
