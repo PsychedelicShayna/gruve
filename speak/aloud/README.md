@@ -25,7 +25,7 @@ Every event comes with the number of the event that asked for the speech. After 
 
 **After `voice.failed`,** whoever goes on with `with_local` begins with the sentence that was told last. That is the one in which the sound ended, or the next one if all of it was heard. If nothing was heard, none was told.
 
-**Sentences** do not depend on the voice, so a second voice counts them the same way. Every line ends one. Signs of Markdown and the addresses of links are not read, while code and sums stay as they are. A sentence of more than 300 characters is cut at a comma or between two words.
+**Sentences** do not depend on the voice, so a second voice counts them the same way. Every line ends one. Signs of Markdown, the addresses of links and what is crossed out are not read, while code and sums stay as they are. A sentence of more than 300 characters is cut at a comma or between two words.
 
 **The local voice** is [`gruve-phonon`](../phonon), a program that keeps its model in memory (about 200 MB). It reads English only. To interrupt it, the program is ended and started again right away. If it gives nothing for ten seconds, it counts as stuck.
 

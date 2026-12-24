@@ -57,7 +57,9 @@ fn clean_line(line: &str) -> String {
         .find_map(|sign| content.strip_prefix(sign))
         .unwrap_or(content);
 
-    let signs = leave_out_emphasis(&keep_link_texts(&mark_code(content)));
+    let signs = keep_link_texts(&mark_code(content));
+    let signs = leave_out_emphasis(&leave_out_crossed_out(&signs), '*');
+    let signs = leave_out_emphasis(&signs, '_');
     let is_space = |it: &Sign| it.sign.is_whitespace() || it.sign.is_control();
     let words: Vec<_> = signs.split(is_space).filter(|it| !it.is_empty()).collect();
     let is_number_at = |place: Option<usize>| {
@@ -142,7 +144,7 @@ fn split_at_ticks<'a>(text: &'a str, ticks: &str) -> Option<(&'a str, &'a str)> 
     }
 }
 
-/// Stars next to each other.
+/// Stars or underscores next to each other.
 struct Stars {
     places: Range<usize>,
     is_behind_word: bool,
@@ -154,11 +156,14 @@ struct Stars {
     is_between_numbers: bool,
 }
 
-fn list_stars(signs: &[Sign]) -> Vec<Stars> {
+/// `mark` is a star or an underscore. The latter is a part of any word that goes on around it, as in
+/// "snake_case".
+fn list_stars(signs: &[Sign], mark: char) -> Vec<Stars> {
+    let is_star = mark == '*';
     let mut all = Vec::new();
     let mut at = 0;
     while at < signs.len() {
-        let count = signs[at..].iter().take_while(|it| it.is('*')).count();
+        let count = signs[at..].iter().take_while(|it| it.is(mark)).count();
         if count == 0 {
             at += 1;
             continue;
@@ -169,9 +174,9 @@ fn list_stars(signs: &[Sign]) -> Vec<Stars> {
         let ends_something = before.is_alphanumeric() || matches!(before, ')' | ']' | '%');
         all.push(Stars {
             places: at..at + count,
-            is_behind_word: !before.is_whitespace(),
-            is_before_word: !after.is_whitespace(),
-            is_between: ends_something && begins_value(&signs[at + count..]),
+            is_behind_word: !before.is_whitespace() && (is_star || !after.is_alphanumeric()),
+            is_before_word: !after.is_whitespace() && (is_star || !before.is_alphanumeric()),
+            is_between: is_star && ends_something && begins_value(&signs[at + count..]),
             is_between_numbers: before.is_ascii_digit() && after.is_ascii_digit(),
         });
         at += count;
@@ -208,30 +213,27 @@ fn count_next_closing(later: &[Stars]) -> usize {
     0
 }
 
-/// Leaves out the stars around words. All others stay, as in "2*3".
-fn leave_out_emphasis(signs: &[Sign]) -> Vec<Sign> {
-    let all = list_stars(signs);
+/// Leaves out these marks around words. All others stay, as in "2*3".
+fn leave_out_emphasis(signs: &[Sign], mark: char) -> Vec<Sign> {
+    let all = list_stars(signs, mark);
     let mut is_left_out = vec![false; signs.len()];
     // Those that can still be closed.
     let mut open: Vec<Range<usize>> = Vec::new();
 
     for (index, stars) in all.iter().enumerate() {
         let mut places = stars.places.clone();
-        let closes = if stars.is_between {
-            // As in "**un**believable". It is a calculation if what is open is closed behind it.
-            let opened = open.last().filter(|_| !stars.is_between_numbers);
-            opened.is_some_and(|it| {
-                let closing = count_next_closing(&all[index + 1..]);
-                match it.len().checked_sub(places.len()) {
-                    None => false,
-                    Some(0) => closing != it.len(),
-                    // As in "***un**believable*".
-                    Some(rest) => closing == rest,
-                }
-            })
-        } else {
-            stars.is_behind_word
-        };
+        let may_close = stars.is_behind_word && !stars.is_between_numbers;
+        let closes = open.last().filter(|_| may_close).is_some_and(|it| {
+            // It is a calculation if all that is open is closed behind it, as in "**2* -3**".
+            let closing = || count_next_closing(&all[index + 1..]);
+            match it.len().checked_sub(places.len()) {
+                // As in "***un**believable*".
+                Some(rest @ 1..) => (1..=rest).contains(&closing()),
+                // As in "**un**believable".
+                _ if stars.is_between => it.len() == places.len() && closing() != it.len(),
+                _ => true,
+            }
+        });
 
         while closes && !places.is_empty() {
             let Some(mut opened) = open.pop() else {
@@ -255,6 +257,36 @@ fn leave_out_emphasis(signs: &[Sign]) -> Vec<Sign> {
     kept.filter(|(_, is_left_out)| !is_left_out)
         .map(|(it, _)| *it)
         .collect()
+}
+
+/// Leaves out what is crossed out, as in "~~this~~". Read aloud, it would say the opposite.
+fn leave_out_crossed_out(signs: &[Sign]) -> Vec<Sign> {
+    let is_space = |at: Option<usize>| {
+        let sign = at.and_then(|it| signs.get(it));
+        sign.is_none_or(|it| it.sign.is_whitespace())
+    };
+    let mut kept: Vec<Sign> = Vec::new();
+    // Where it begins in what is kept.
+    let mut begin = None;
+    let mut at = 0;
+    while at < signs.len() {
+        let count = signs[at..].iter().take_while(|it| it.is('~')).count();
+        let end = at + count.max(1);
+        match begin {
+            Some(begun) if count == 2 && !is_space(at.checked_sub(1)) => {
+                kept.truncate(begun);
+                begin = None;
+            }
+            _ => {
+                if count == 2 && !is_space(Some(end)) {
+                    begin = Some(kept.len());
+                }
+                kept.extend(&signs[at..end]);
+            }
+        }
+        at = end;
+    }
+    kept
 }
 
 /// Of `[text](address)`, only the text is read. The address can have brackets in pairs.
@@ -455,6 +487,19 @@ mod tests {
                 "See guide now",
             ),
             ("[`main.rs`](main.rs) is *new*", "main.rs is new"),
+            ("The result is **3* -2**.", "The result is 3* -2."),
+            (
+                "It is _very_ important, __so__ (_really_) use snake_case or _x",
+                "It is very important, so (really) use snake_case or _x",
+            ),
+            (
+                "**_Both_** and _**both**_ of `__init__`",
+                "Both and both of __init__",
+            ),
+            (
+                "It is ~~not~~ so, in ~/a or ~5 ~~ 6",
+                "It is so, in ~/a or ~5 ~~ 6",
+            ),
             ("```foo``` is *good*.", "foo is good."),
             ("Take No. 5 or no. 6.", "Take No. 5 or no. 6."),
         ];
@@ -469,6 +514,15 @@ mod tests {
     }
 
     #[test]
+    fn the_address_of_a_link_can_be_long() {
+        let long = format!(
+            "See [the chart](https://example.org/{}) now.",
+            "a".repeat(5_000)
+        );
+        assert_eq!(split_into_sentences(&long), ["See the chart now."]);
+    }
+
+    #[test]
     fn a_long_line_takes_no_longer_than_many_short_ones() {
         // Whoever looks through the whole line at every sign needs minutes for these.
         for part in [
@@ -478,19 +532,12 @@ mod tests {
             "*a a*b ",
             "[a](b) ",
             "2*3 ` ",
+            "~~a ",
+            "_a ",
         ] {
             let text = part.repeat(200_000 / part.len());
             assert!(!split_into_sentences(&text).is_empty() || part == "](");
         }
-    }
-
-    #[test]
-    fn the_address_of_a_link_can_be_long() {
-        let long = format!(
-            "See [the chart](https://example.org/{}) now.",
-            "a".repeat(5_000)
-        );
-        assert_eq!(split_into_sentences(&long), ["See the chart now."]);
     }
 
     #[test]
