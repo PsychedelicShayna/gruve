@@ -23,7 +23,10 @@ pub struct Limits {
     pub segment: Duration,
     /// All text that is missing after the end.
     pub settle: Duration,
-    /// The same from the local recogniser, which has the last try.
+    /// The end of the last word, if the key was pressed before it. The listener cuts speech long
+    /// before that, so after this time something is broken.
+    pub last_word: Duration,
+    /// All missing text from the local recogniser, which has the last try.
     pub settle_locally: Duration,
     /// The better text of the whole utterance, when the segments already have one.
     pub whole: Duration,
@@ -80,6 +83,7 @@ impl Default for Limits {
             tail: Duration::from_secs(3),
             segment: Duration::from_secs(8),
             settle: Duration::from_secs(8),
+            last_word: Duration::from_secs(MINUTE),
             settle_locally: Duration::from_secs(10),
             whole: Duration::from_secs(2),
             check: Duration::from_secs(4),

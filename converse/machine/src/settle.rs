@@ -34,10 +34,13 @@ impl Machine {
         self.enter_stage(utt, Stage::Settling);
         self.listen_for_more(utt);
 
-        // The key can be pressed before the last word is over. The time runs from its end.
-        if self.find_spoken(utt).is_some_and(|it| !it.is_talking()) {
-            self.start_timer(Timer::Settle(utt), self.limits.settle);
-        }
+        // The key can be pressed before the last word is over. The time runs anew from its end. If
+        // nobody ever tells that end, this order must not hold up all later ones.
+        let limit = match self.find_spoken(utt).is_some_and(|it| it.is_talking()) {
+            true => self.limits.last_word,
+            false => self.limits.settle,
+        };
+        self.start_timer(Timer::Settle(utt), limit);
         self.consider_settled(utt);
     }
 

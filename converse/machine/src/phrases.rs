@@ -73,8 +73,11 @@ impl Meaning<'_> {
 struct Word {
     /// Lower case, without punctuation.
     plain: String,
-    /// Where it ends in the original text.
+    /// Where it begins and ends in the original text.
+    begin: usize,
     end: usize,
+    /// It is no part of a larger number, an amount or a sum, as the "1" in "-1", "$1" or "1.5" is.
+    stands_alone: bool,
 }
 
 /// Everything that is no letter, digit or apostrophe separates words, with or without a space.
@@ -93,7 +96,9 @@ fn split_into_words(text: &str) -> Vec<Word> {
             is_inside = true;
             words.push(Word {
                 plain: String::new(),
+                begin: place,
                 end: place,
+                stands_alone: true,
             });
         }
         if let Some(word) = words.last_mut() {
@@ -105,15 +110,43 @@ fn split_into_words(text: &str) -> Vec<Word> {
         }
     }
 
+    let begins: Vec<_> = words.iter().map(|word| word.begin).skip(1).collect();
+    let ends = begins.into_iter().chain([text.len()]);
+    let mut before = 0;
+    for (word, next) in words.iter_mut().zip(ends) {
+        word.stands_alone =
+            is_plain_gap(&text[before..word.begin]) && ends_plainly(&text[word.end..next]);
+        before = word.end;
+    }
     words
 }
 
+/// Whether nothing but a space, a full stop or a hyphen leads to the next word, as in "No. 1" and
+/// "number-one".
+fn is_plain_gap(gap: &str) -> bool {
+    gap == "-" || gap.strip_prefix('.').unwrap_or(gap).trim().is_empty()
+}
+
+/// Whether a number is over before this, as "1." is, but not "1%" or "1/2". In "1.5" the "5" is a
+/// word of its own, and no command has it.
+fn ends_plainly(gap: &str) -> bool {
+    let is_plain =
+        |it: char| it.is_whitespace() || SEPARATORS.contains(&it) || matches!(it, '-' | '\'' | '(');
+    gap.chars().all(is_plain)
+}
+
+/// Whether a "1" in it belongs to another number, so that it can be no part of GRUVE's name.
+pub(crate) fn has_other_number(text: &str) -> bool {
+    let mut words = split_into_words(text).into_iter();
+    words.any(|word| word.plain == "1" && !word.stands_alone)
+}
+
+/// "One" is only looked for in GRUVE's name.
 fn starts_with(words: &[Word], phrase: &[&str]) -> bool {
-    words.len() >= phrase.len()
-        && phrase
-            .iter()
-            .zip(words)
-            .all(|(expected, word)| word.plain == *expected)
+    let is_expected = |(expected, word): (&&str, &Word)| {
+        word.plain == *expected && (word.stands_alone || !matches!(*expected, "one" | "1"))
+    };
+    words.len() >= phrase.len() && phrase.iter().zip(words).all(is_expected)
 }
 
 fn starts_with_wake_phrase(words: &[Word]) -> bool {
@@ -212,6 +245,15 @@ pub(crate) fn begins_command(text: &str, wanted: Command) -> bool {
     commands.any(|(phrase, _)| is_begun(phrase))
 }
 
+/// Whether the last word can be the first one of this command. The words before it can have been
+/// misheard.
+pub(crate) fn ends_with_beginning(text: &str, wanted: Command) -> bool {
+    let words = split_into_words(text);
+    let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
+    let is_begun = |phrase: &[&str]| phrase.len() > 1 && ends_with(&words, &phrase[..1]);
+    commands.any(|(phrase, _)| is_begun(phrase))
+}
+
 /// Whether this only leads in to something, as in "Yes. Computer," or in silence.
 pub(crate) fn is_lead_in(text: &str) -> bool {
     let words = split_into_words(text);
@@ -292,6 +334,48 @@ mod tests {
         for (text, command, by_name) in commands {
             let meaning = Meaning::Command { command, by_name };
             assert_eq!(understand(text), meaning, "{text}");
+        }
+    }
+
+    #[test]
+    fn another_number_is_no_name() {
+        let texts = [
+            "Number -1, do it.",
+            "Number −1, do it.",
+            "Number +1, do it.",
+            "No − 1, yes.",
+            "No, $1. Do it.",
+            "No, 1. Do it.",
+            "Number 1.5, do it.",
+            "Number 1,5, do it.",
+            "Number 1 - 5, do it.",
+            "Number .1, do it.",
+            "Number ,1, do it.",
+            "Number 1%, do it.",
+            "Number 1 €, do it.",
+            "Number 1/2, do it.",
+            "Do it, number 1%",
+            "Number 1,- €, do it.",
+            "Number 1.– €, do it.",
+            "Number 1 (%), do it.",
+            "Number, one. Do it.",
+        ];
+        for text in texts {
+            let is_named = matches!(understand(text), Meaning::Command { by_name: true, .. });
+            assert!(!is_named, "{text}");
+        }
+        for text in [
+            "Number-1, do it.",
+            "No.1, do it.",
+            "Number 1. Do it.",
+            "Number one: do it.",
+            "Number one - do it.",
+        ] {
+            let by_name = Meaning::Command {
+                command: Command::Approve,
+                by_name: true,
+            };
+            assert_eq!(understand(text), by_name, "{text}");
         }
     }
 

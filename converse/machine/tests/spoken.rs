@@ -368,7 +368,18 @@ impl Conversation {
         };
         if self.dice.one_in(10) {
             let again_ms = after_ms + self.dice.below(5_000);
-            self.expect(again_ms, source, cause, event.clone());
+            let mut again = event.clone();
+            if let Event::TextWhole { text, .. } = &mut again
+                && self.dice.one_in(2)
+            {
+                let mut words = list_words(text);
+                match self.dice.one_in(2) && !words.is_empty() {
+                    true => mishear(&mut words),
+                    false => words = self.think_of_words(),
+                }
+                *text = write_text(&words);
+            }
+            self.expect(again_ms, source, cause, again);
         }
         self.expect(after_ms, source, cause, event);
     }
@@ -559,14 +570,22 @@ impl Conversation {
             let order = find_first_order(text).unwrap_or(text);
             order == list_words(raw)
         };
-        let is_misheard = order.typed.is_none() && hearing.is_as_good(&list_words(raw));
+        // The call for a fresh conversation stands in the pieces too, but not in the order.
+        let calls = texts.iter().filter_map(|text| {
+            let order = find_first_order(text)?;
+            Some(&text[..text.len() - order.len()])
+        });
+        let calls = calls.chain([[].as_slice()]);
+        let raw_words = list_words(raw);
+        let misheard = calls
+            .map(|call| [call, &raw_words].concat())
+            .find(|words| order.typed.is_none() && hearing.is_as_good(words));
         self.demand(
-            is_misheard || texts.iter().any(is_sent_as),
+            misheard.is_some() || texts.iter().any(is_sent_as),
             "an order is sent with other words than were said",
         );
-        let sent = list_words(raw);
-        let is_it =
-            |text: &&Vec<String>| is_sent_as(text) || is_misheard && text.len() == sent.len();
+        let is_as_long = |text: &Vec<String>| misheard.as_ref().map(Vec::len) == Some(text.len());
+        let is_it = |text: &&Vec<String>| is_sent_as(text) || is_as_long(text);
         let mut texts = texts.iter().filter(is_it);
         self.demand(
             order.typed.is_some() || texts.any(|text| !hearing.loses_words(text)),
@@ -636,10 +655,12 @@ impl Conversation {
             let is_waiting = other.rest.is_none() && !other.is_sent;
             is_waiting && other.given > order.given && other.given <= said.began
         };
-        order.given <= said.began
+        order.given <= said.said_last
             && match said.command {
                 Command::Stop | Command::Fresh => true,
-                Command::NeverMind => !self.orders.values().any(is_newer),
+                Command::NeverMind => {
+                    order.given <= said.began_first && !self.orders.values().any(is_newer)
+                }
                 _ => false,
             }
     }
@@ -875,7 +896,29 @@ impl Conversation {
 
     fn find_pass(&mut self, utt: UttId, asked: u64) -> Option<&mut Pass> {
         let passes = &mut self.orders.get_mut(&utt)?.passes;
-        passes.iter_mut().find(|it| it.asked == asked)
+        passes.iter_mut().rfind(|it| it.asked == asked)
+    }
+
+    fn note_whole(&mut self, utt: UttId, asked: u64, words: Vec<String>) {
+        let Some(pass) = self.find_pass(utt, asked) else {
+            return;
+        };
+        if pass.heard.is_none() {
+            pass.heard = Some(words);
+            return;
+        }
+        let mut other = pass.clone();
+        other.heard = Some(words);
+        // Nobody said these words, or fewer of them.
+        other.is_made_up = true;
+        let passes = self.orders.get_mut(&utt).map(|it| &mut it.passes);
+        if let Some(passes) = passes
+            && let Some(place) = passes.iter().rposition(|it| it.asked == asked)
+        {
+            // An answer without words is no text yet.
+            let is_first_text = passes[place].heard.as_ref().is_some_and(Vec::is_empty);
+            passes.insert(place + usize::from(is_first_text), other);
+        }
     }
 
     /// What GRUVE hears now. However late an answer is, it counts.
@@ -927,9 +970,7 @@ impl Conversation {
                 }
             }
             Event::TextWhole { utt, text } => {
-                if let Some(pass) = self.find_pass(*utt, cause) {
-                    pass.heard = Some(list_words(text));
-                }
+                self.note_whole(*utt, cause, list_words(text));
             }
             Event::TextWholeFailed { utt, .. } => {
                 if let Some(pass) = self.find_pass(*utt, cause) {
