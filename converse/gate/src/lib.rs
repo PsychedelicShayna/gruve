@@ -94,7 +94,7 @@ impl Door {
     }
 
     /// To be called once the program has started. What it asks for before that waits. If it did not
-    /// start, this fails as soon as the command is dropped.
+    /// start, this can still succeed, but nobody will come through.
     pub async fn open(self) -> anyhow::Result<Gate> {
         let listener = self.listener.receive().await;
         let listener = listener.context("opening the only way out of a network")?;

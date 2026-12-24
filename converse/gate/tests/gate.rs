@@ -158,8 +158,9 @@ async fn a_closed_gate_ends_what_goes_through_it() {
 async fn a_server_that_is_down_is_not_called_closed() {
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
-    drop(socket);
+    // Later, so that the gate does not get the same port.
     let gate = Gate::open(Some(local(port))).await.unwrap();
+    drop(socket);
     let request = format!("GET http://127.0.0.1:{port}/ HTTP/1.1\r\n\r\n");
     let answer = hear_refusal(&gate, &request).await;
     assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
