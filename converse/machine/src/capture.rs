@@ -118,6 +118,10 @@ struct Segment {
 }
 
 impl Segment {
+    fn is_going_on(&self) -> bool {
+        self.to.is_none() && !self.is_cut
+    }
+
     fn is_echo(&self) -> bool {
         self.witness == Some(Witness::Echo)
     }
@@ -340,8 +344,7 @@ impl Spoken {
     }
 
     pub(crate) fn is_talking(&self) -> bool {
-        let is_going_on = |segment: &Segment| segment.to.is_none() && !segment.is_cut;
-        self.segments.iter().any(is_going_on)
+        self.segments.iter().any(Segment::is_going_on)
     }
 
     /// Whether the pieces are all known and are exactly this command.
@@ -1010,7 +1013,7 @@ impl Machine {
         let spoken = self.utterances.open.iter_mut();
         let spoken = spoken.filter_map(|open| open.spoken.as_mut());
         for segment in spoken.flat_map(|it| &mut it.segments) {
-            segment.is_over_sound |= segment.to.is_none();
+            segment.is_over_sound |= segment.is_going_on();
         }
     }
 
