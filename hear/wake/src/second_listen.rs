@@ -20,6 +20,10 @@ pub const AGAIN_AFTER: Duration = Duration::from_millis(300);
 /// Long enough for both phrases, spoken slowly.
 const CLOSE: usize = SAMPLE_RATE as usize * 3 / 2;
 
+/// The spotter notices a phrase so soon that rarely more words follow it. With more, it can be an
+/// earlier call that the text has, and not the one that was noticed.
+const MOST_WORDS_AFTER: usize = 3;
+
 /// Why something that sounded like a wake phrase is none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dropped {
@@ -47,7 +51,9 @@ pub fn listen_again(
     let started = Instant::now();
     let sentence = recognise(heard).ok_or(Dropped::NoAnswer)?;
     // The spotter noticed what was said last.
-    let mut around = find_phrase(&sentence, phrase).pop();
+    let mut around = find_phrase(&sentence, phrase)
+        .pop()
+        .filter(|around| around.after.len() <= MOST_WORDS_AFTER);
 
     // Recognisers tend to stop at the end of a sentence, and then leave out a name after it.
     if around.is_none() && heard.len() > CLOSE {
@@ -118,6 +124,15 @@ mod tests {
         let around = hear("Turn off.", "Computer, turn off").unwrap();
         assert!(around.before.is_empty());
         assert_eq!(around.after, ["turn", "off"]);
+    }
+
+    #[test]
+    fn an_earlier_call_does_not_confirm_a_later_one() {
+        let earlier = "Computer, read me the last line.";
+        assert_eq!(hear(earlier, "again, compute"), Err(Dropped::NotSaid));
+        assert!(hear(earlier, "try again, computer").is_ok());
+        // This much can follow before the spotter notices it.
+        assert!(hear("Computer, read me the", "").is_ok());
     }
 
     #[test]
