@@ -10,7 +10,7 @@ Recordings are 16-bit, 16 kHz, one channel, without a header. The settings are t
 
 ## Results
 
-Measured on 2026-12-23 with `sherpa-onnx` 2.0.4. [All figures](results/2026-12-23-spotter.md).
+Measured on 2026-12-23 and 24 with `sherpa-onnx` 2.0.4. [All figures](results/2026-12-23-spotter.md).
 
 | | |
 |---|---|
@@ -20,7 +20,7 @@ Measured on 2026-12-23 with `sherpa-onnx` 2.0.4. [All figures](results/2026-12-2
 | with noise 5 dB below, or a quiet voice | 75.6%, 71.4% |
 | Median delay after the phrase | 0.26 s |
 | Noticed although nobody said it | 316 times in 8 hours of speech |
-| Processor | 1.2 to 1.3% of one thread |
+| Processor | 1.1 to 1.3% of one thread |
 
 The spotter alone is far too eager. It is only the first of two steps: whatever it notices has to be recognised again before GRUVE wakes up.
 

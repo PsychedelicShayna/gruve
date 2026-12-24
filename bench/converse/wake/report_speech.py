@@ -58,6 +58,7 @@ def count_part(clips_path, hits_path, show):
     for phrase in WORDS:
         noticed = [int(hit[1]) for hit in hits if hit[0] == phrase]
         false = excuse_hits(noticed, sentences, phrase)
+        # Only what each clip's own speaker says. What others say meanwhile is in several clips.
         counts[phrase, "in transcript"] = sum(len(WORDS[phrase].findall(clip[3])) for clip in clips)
         counts[phrase, "said"] = len(noticed) - len(false)
         counts[phrase, "not said"] = len(false)
@@ -75,7 +76,7 @@ def report(sets_folder, hits_folder, prefix, show):
         totals[name] += counts
         totals["all"] += counts
 
-    print("set\thours\tphrase\tin transcripts\tnoticed, said\tnoticed, not said\tnot said, per 8 h")
+    print("set\thours\tphrase\tmentions in the clips\tnoticed, said\tnoticed, not said\tnot said, per 8 h")
     for name, counts in totals.items():
         hours = counts["seconds"] / 3600
         rows = [(phrase, [counts[phrase, kind] for kind in ("in transcript", "said", "not said")]) for phrase in WORDS]
