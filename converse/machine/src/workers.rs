@@ -1,7 +1,7 @@
 //! The workers that the assistant sends, and what they bring back.
 
 use gruve_events::{
-    Aloud, CallId, Effect, Kind, News, Outcome, PromptId, Step, Tool, UttId, WorkerId,
+    Aloud, CallId, Effect, Event, Kind, News, Outcome, PromptId, Step, Tool, UttId, WorkerId,
 };
 
 use crate::Machine;
@@ -139,6 +139,16 @@ impl Machine {
         ))
     }
 
+    /// The journal has to know of a job before anybody begins with it. Otherwise nobody notices
+    /// that it was lost when GRUVE restarts.
+    fn announce_job(&mut self, worker: WorkerId, kind: Kind, order: UttId) {
+        self.emit(Event::WorkerBegan {
+            worker,
+            kind,
+            order,
+        });
+    }
+
     /// Gives a worker of this conversation more to do.
     fn tell_worker(
         &mut self,
@@ -171,6 +181,8 @@ impl Machine {
 
         self.workers[known].last_origin = job.origin.clone();
         self.workers[known].jobs.push(job);
+        let kind = self.workers[known].kind;
+        self.announce_job(id, kind, order);
         self.act(Effect::TellWorker {
             worker: id,
             task: task.to_owned(),
@@ -204,6 +216,7 @@ impl Machine {
             finished_ms: 0,
             is_from_before: false,
         });
+        self.announce_job(id, kind, order);
         self.act(Effect::StartWorker {
             worker: id,
             kind,
