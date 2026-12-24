@@ -52,7 +52,7 @@ python calls.py DATA/calls                      # needs espeak-ng
 cargo run --release -- say piper DATA/voices/vctk DATA/calls/final/vctk.list DATA/spoken/final   # and the other lists
 python background.py DATA                       # takes its speech from final-libri and choose-libri
 mkdir -p DATA/sounds
-cargo run --release --features cues -- cues DATA/sounds/cues.s16   # GRUVE's own sounds; needs the headers of ALSA
+cargo run --release --features cues -- cues DATA/sounds/cues.s16   # GRUVE's own sounds; needs PipeWire and clang
 python sounds.py DATA
 python mix.py DATA final
 sh run.sh DATA target/release/gruve-wake-bench zh-en:0.02:1.5:32:0 DATA/sets/final-*.s16 DATA/calls/final/*.s16 DATA/sounds/*.s16
