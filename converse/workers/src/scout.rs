@@ -5,6 +5,8 @@
 //! is a gate that lets nothing back to this PC or into the network at home.
 
 use std::env;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -112,7 +114,10 @@ impl Running {
 fn find_program(program: &Path) -> PathBuf {
     let folders = env::var_os("PATH").unwrap_or_default();
     let mut places = env::split_paths(&folders).map(|it| it.join(program));
-    let found = places.find(|it| it.is_file());
+    let is_program = |it: &PathBuf| {
+        fs::metadata(it).is_ok_and(|it| it.is_file() && it.permissions().mode() & 0o111 != 0)
+    };
+    let found = places.find(is_program);
     found.unwrap_or_else(|| program.to_owned())
 }
 
