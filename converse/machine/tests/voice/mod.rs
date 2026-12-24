@@ -171,7 +171,12 @@ impl Voice {
                         is_playing: true,
                         is_paused: false,
                     };
-                    self.begin(begun, stopped.take())?;
+                    // The other voice goes on with this text, or the next one begins.
+                    let failed = stopped.take_if(|_| *fallback);
+                    if let Some(stopped) = stopped.take() {
+                        self.check_stopped(&stopped, effects)?;
+                    }
+                    self.begin(begun, failed)?;
                 }
                 _ => {}
             }
@@ -255,20 +260,20 @@ impl Voice {
         Ok(())
     }
 
-    /// Nothing is read any more, and nothing that waited will be.
+    /// A text is over before its end. What waits behind it is only over if it is shown.
     fn check_stopped(&mut self, stopped: &Reading, effects: &[Effect]) -> Result<(), Broken> {
-        let waited = std::mem::take(&mut self.waiting);
         let mut notices = effects.iter().filter_map(|it| match it {
             Effect::Emit(Event::Notice { text, .. }) => Some(text),
             _ => None,
         });
         let is_shown = notices.any(|it| {
-            let waited = waited.iter().map(|(_, text)| text);
+            let waited = self.waiting.iter().map(|(_, text)| text);
             let mut texts = waited.chain([&stopped.text]);
             it.starts_with("The voice failed") && texts.all(|text| it.contains(text))
         });
         if is_shown {
-            let waited = waited.iter().map(|(number, _)| *number);
+            let waited = std::mem::take(&mut self.waiting).into_iter();
+            let waited = waited.map(|(number, _)| number);
             self.over.push(Over {
                 texts: waited.chain([stopped.number]).collect(),
                 has_failed: true,

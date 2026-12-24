@@ -221,9 +221,14 @@ impl Machine {
         if open.any(|it| interrupts(it) && it.is_ready) || kept.any(|it| interrupts(&it.utterance))
         {
             self.row("M8");
-            self.note_where_it_stopped();
-            self.stop_speaking();
+            self.end_this_text();
         }
+    }
+
+    /// Nobody wants to hear more of it. Other texts still wait, because nobody has heard them.
+    fn end_this_text(&mut self) {
+        self.note_where_it_stopped();
+        self.stop_voice();
     }
 
     /// The assistant learns it with the next order.
@@ -243,8 +248,7 @@ impl Machine {
         if self.find_heard_speech() != Some(heard_seq) {
             return false;
         }
-        self.note_where_it_stopped();
-        self.stop_speaking();
+        self.end_this_text();
         self.play(Cue::Say(State::Cancelled));
         true
     }
@@ -390,13 +394,12 @@ impl Machine {
         if self.is_speaking() {
             self.row("M9");
         }
-        self.stop_speaking();
+        self.mouth.waiting.clear();
+        self.stop_voice();
         self.mouth.stopped = None;
     }
 
-    /// Nothing more is read, also of what waits.
-    fn stop_speaking(&mut self) {
-        self.mouth.waiting.clear();
+    fn stop_voice(&mut self) {
         let speech = self.mouth.current.as_ref().map(|current| current.speech);
         if let Some(speech) = speech {
             self.take_speech(speech);
