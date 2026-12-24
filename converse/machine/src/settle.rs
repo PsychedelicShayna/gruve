@@ -110,7 +110,11 @@ impl Machine {
     pub(crate) fn weigh_earlier_answer(&mut self, utt: UttId) {
         if self.find_spoken(utt).is_some_and(|it| it.is_final) {
             self.check_final_text(utt);
-        } else if self.timers.is_running(Timer::Whole(utt)) {
+            return;
+        }
+        // "Stop" cannot wait.
+        let is_stop = |it: &mut Spoken| it.is_stop_in_whole();
+        if self.timers.is_running(Timer::Whole(utt)) || self.find_spoken(utt).is_some_and(is_stop) {
             self.text_changed(utt);
         }
     }
@@ -242,10 +246,15 @@ impl Machine {
         let Some(utterance) = self.take_to_rest(utt, Rest::Done) else {
             return;
         };
-        let said_seq = utterance.find_order_since(|it| it.find_beginning_of(command));
+        let (first, last) = utterance.find_possible_beginnings_of(command);
+        let said_seq = match command {
+            // In doubt it stops too much.
+            Command::Stop | Command::Fresh => last,
+            _ => first,
+        };
 
         match command {
-            Command::NeverMind => self.never_mind(said_seq),
+            Command::NeverMind => self.never_mind_between(first, last),
             Command::TryAgain => self.try_again(said_seq),
             Command::Stop | Command::Fresh => {
                 let later = self.utterances.take_ordered_since(said_seq);
