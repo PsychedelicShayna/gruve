@@ -14,7 +14,8 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, find_end_phrase, has_content, is_lead_in, list_words, understand,
+    Meaning, begins_command, ends_with_beginning, find_end_phrase, has_content, is_lead_in,
+    list_words, understand,
 };
 use crate::utterance::Utterance;
 
@@ -292,7 +293,7 @@ impl Spoken {
         let pieces = self.list_pieces_with_words();
         let mut endings = (0..pieces.len()).map(|begin| &pieces[begin..]);
         let place = endings.find_map(|ending| Self::find_beginning(ending, is_meant));
-        let begins_it = |it: &&&Segment| begins_command(&it.text, wanted);
+        let begins_it = |it: &&&Segment| ends_with_beginning(&it.text, wanted);
         let mut begun = pieces.iter().filter(begins_it).copied();
         let first_begun = begun.next();
         let last_begun = begun.next_back().or(first_begun);
