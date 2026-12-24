@@ -121,13 +121,6 @@ impl Piece {
         !self.is_known_echo() && self.heard.as_ref().is_some_and(|heard| !heard.is_empty())
     }
 
-    /// Whether an answer about it is still in time. The later try gives the first one more time too.
-    fn is_awaited(&self, now_ms: u64) -> bool {
-        let is_in_time = |it: &Request| now_ms < it.asked_ms + IN_TIME_MS;
-        self.requests.iter().any(|it| !it.is_answered)
-            && self.requests.last().is_some_and(is_in_time)
-    }
-
     fn is_surely_theirs(&self) -> bool {
         self.heard.is_some() && !self.is_doubted && !self.is_over_sound
     }
@@ -958,30 +951,20 @@ impl Hearing<'_> {
             && passes.all(|it| agrees(&self.leave_out_echo(it).unwrap_or_default()))
     }
 
-    /// Whether any answer is missing that could still come in time for this command.
+    /// Whether any answer is missing that could still come in time for this command. Each has its time
+    /// from when it was asked for. It gets it anew when the words can first mean the command, and when
+    /// somebody says more.
     pub fn is_answer_awaited(&self, command: Command, now_ms: u64) -> bool {
-        // A later request gives the earlier ones more time too, unless it was for a noise.
-        let is_for_words = |(nth, pass): &(usize, &Pass)| {
-            let is_retry = *nth > 0 && self.passes[nth - 1].pieces == pass.pieces;
-            let last = pass.pieces.checked_sub(1).map(|it| self.pieces[it]);
-            is_retry || last.is_none_or(|it| it.heard.is_none() || it.has_own_words())
-        };
-        let last = self.passes.iter().enumerate().rfind(is_for_words);
-        let is_any_in_time = last.is_some_and(|(_, it)| now_ms < it.asked_ms + IN_TIME_MS);
-        // Whoever says more gives every missing answer its time anew.
         let first_words = self.pieces.iter().filter_map(|it| it.first_words_ms);
-        // The time of a command begins when the words can first mean it.
         let mut meanings = self.meanings.iter();
         let since_ms = meanings.find(|(known, _)| *known == command);
         let renewed_ms = first_words.chain(since_ms.map(|(_, it)| *it)).max();
-        let is_renewed = renewed_ms.is_some_and(|it| now_ms < it + IN_TIME_MS);
-        let mut requests = self.pieces.iter().flat_map(|it| &it.requests);
-        let is_any_missing =
-            requests.any(|it| !it.is_answered) || self.passes.iter().any(Pass::is_unanswered);
-        is_renewed && is_any_missing
-            || self.pieces.iter().any(|it| it.is_awaited(now_ms))
-            || self.passes.iter().any(|it| it.is_awaited(now_ms))
-            || is_any_in_time && self.passes.iter().any(Pass::is_unanswered)
+
+        let of_pieces = self.pieces.iter().flat_map(|it| &it.requests);
+        let of_pieces = of_pieces.filter(|it| !it.is_answered).map(|it| it.asked_ms);
+        let of_passes = self.passes.iter().filter(|it| it.is_unanswered());
+        let mut asked = of_pieces.chain(of_passes.map(|it| it.asked_ms));
+        asked.any(|it| now_ms < it.max(renewed_ms.unwrap_or(it)) + IN_TIME_MS)
     }
 
     /// Whether GRUVE's name is in the yes in every way in which the recording was ever understood.
