@@ -1,0 +1,972 @@
+//! Thousands of random conversations with a microphone. The person speaks, goes on, presses the key
+//! at any moment and loses the microphone, while the recogniser fails, is late or answers twice.
+//! The recogniser also misses words and makes some up. The test knows what was really said and by
+//! whom, and what GRUVE got to hear of it.
+//!
+//! The assistant is well-behaved here, because `random.rs` is about the other kind. A failure
+//! prints the conversation as a trace. `CONVERSATION` and `CONVERSATIONS` work as there.
+
+mod dice;
+mod hearing;
+mod player;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dice::{Dice, play_all};
+use gruve_events::{
+    AskId, Began, CallId, Command, EarState, Effect, Event, KeptWhy, Kind, Outcome, Problem,
+    PromptId, Prompting, Report, Rest, SegId, Stage, State, Tool, UttId, Witness, WorkerId,
+};
+use hearing::{Hearing, Order, Piece, Said, find_first_order, list_words, read_command};
+use player::Player;
+
+const SAMPLES_PER_MS: u64 = 16;
+/// The end of speech is only noticed after a short silence.
+const SILENCE_MS: u64 = 400;
+/// A conversation that is still busy after so many steps never comes to rest.
+const PATIENCE: usize = 4_000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Person,
+    Recogniser,
+    Assistant,
+    Worker(WorkerId),
+}
+
+struct Due {
+    at_ms: u64,
+    source: Source,
+    cause: u64,
+    event: Event,
+}
+
+struct Conversation {
+    number: u64,
+    /// Everything is recognised, judged and confirmed, and in good time.
+    is_smooth: bool,
+    dice: Dice,
+    player: Player,
+    now_ms: u64,
+    due: Vec<Due>,
+
+    is_mic_up: bool,
+    is_dictating: bool,
+    is_pc_playing: bool,
+    is_media_paused: bool,
+    pieces: BTreeMap<SegId, Piece>,
+    revisions: BTreeMap<SegId, u32>,
+    orders: BTreeMap<UttId, Order>,
+    /// The order that was spoken last.
+    capturing: Option<UttId>,
+    words: u64,
+    calls: u64,
+    questions: u64,
+    serious_questions: BTreeSet<AskId>,
+    /// Those that still work, with the event that gave the job.
+    workers: BTreeMap<WorkerId, u64>,
+    /// When the assistant is free again.
+    free_ms: u64,
+}
+
+fn write_text(words: &[String]) -> String {
+    match words.is_empty() {
+        true => String::new(),
+        false => format!("{}.", words.join(" ")),
+    }
+}
+
+impl Conversation {
+    fn new(number: u64, is_smooth: bool) -> Conversation {
+        Conversation {
+            number,
+            is_smooth,
+            dice: Dice::new(number),
+            player: Player::new(),
+            now_ms: 0,
+            due: Vec::new(),
+            is_mic_up: false,
+            is_dictating: false,
+            is_pc_playing: false,
+            is_media_paused: false,
+            pieces: BTreeMap::new(),
+            revisions: BTreeMap::new(),
+            orders: BTreeMap::new(),
+            capturing: None,
+            words: 0,
+            calls: 0,
+            questions: 0,
+            serious_questions: BTreeSet::new(),
+            workers: BTreeMap::new(),
+            free_ms: 0,
+        }
+    }
+
+    fn demand(&self, holds: bool, rule: &str) {
+        assert!(
+            holds,
+            "conversation {}: {rule}{}\n{}\n{{\"until\":{}}}",
+            self.number,
+            if self.is_smooth { " (smooth)" } else { "" },
+            self.player.lines.join("\n"),
+            self.now_ms
+        );
+    }
+
+    fn expect(&mut self, after_ms: u64, source: Source, cause: u64, event: Event) {
+        let at_ms = self.now_ms + after_ms;
+        self.due.push(Due {
+            at_ms,
+            source,
+            cause,
+            event,
+        });
+    }
+
+    // What was really said
+
+    /// What GRUVE knows about the words of a spoken order.
+    fn find_hearing(&self, utt: UttId) -> Hearing<'_> {
+        let order = &self.orders[&utt];
+        Hearing {
+            pieces: order.pieces.iter().map(|seg| &self.pieces[seg]).collect(),
+            whole: order.whole.as_deref(),
+            given: order.given,
+        }
+    }
+
+    /// Everything that the recording of an order contains by now.
+    fn list_recorded_words(&self, utt: UttId) -> Vec<String> {
+        let pieces = self.orders[&utt].pieces.iter().map(|seg| &self.pieces[seg]);
+        let over = pieces.filter(|piece| !piece.is_going_on);
+        over.flat_map(|piece| piece.words.clone()).collect()
+    }
+
+    fn think_of_words(&mut self) -> Vec<String> {
+        let phrases = [
+            "stop",
+            "never mind",
+            "try again",
+            "yes",
+            "yes",
+            "no",
+            "computer yes",
+            "computer yes",
+            "computer",
+            "fresh conversation",
+            "computer fresh conversation",
+        ];
+        if self.dice.one_in(4) {
+            return list_words(self.dice.pick(&phrases));
+        }
+        let mut words = Vec::new();
+        for _ in 0..=self.dice.below(3) {
+            self.words += 1;
+            words.push(format!("word{}", self.words));
+        }
+        if self.dice.one_in(6) {
+            words.extend(["thank".to_owned(), "you".to_owned()]);
+        }
+        words
+    }
+
+    // The person
+
+    fn begin_to_speak(&mut self) -> Event {
+        let seg = SegId(self.pieces.len() as u64 + 1);
+        let is_noise = self.dice.one_in(10);
+        // What GRUVE says itself is an echo too, and it is not announced as sound.
+        let rarely = match self.is_pc_playing {
+            true => 3,
+            false => 20,
+        };
+        let witness = match self.dice.below(rarely * 2) {
+            0 | 1 => Witness::Echo,
+            2 => Witness::Unknown,
+            _ => Witness::Clear,
+        };
+        let words = match is_noise {
+            true => Vec::new(),
+            false => self.think_of_words(),
+        };
+        let asks = self.player.snapshot().asks;
+        let piece = Piece {
+            words,
+            witness,
+            asked: asks.last().map(|ask| ask.ask),
+            began: self.player.count_events() + 1,
+            is_over_sound: self.is_pc_playing,
+            is_going_on: true,
+            order: None,
+            heard: None,
+            rev: None,
+            is_warned: false,
+        };
+        let length_ms = SILENCE_MS + 200 + self.dice.below(2_500);
+        let end = Event::SpeechEnd {
+            seg,
+            from: self.now_ms * SAMPLES_PER_MS,
+            to: (self.now_ms + length_ms - SILENCE_MS) * SAMPLES_PER_MS,
+        };
+        self.pieces.insert(seg, piece);
+        self.expect(length_ms, Source::Person, 0, end);
+        Event::SpeechStart {
+            seg,
+            sample: self.now_ms * SAMPLES_PER_MS,
+        }
+    }
+
+    fn is_anybody_speaking(&self) -> bool {
+        self.pieces.values().any(|piece| piece.is_going_on)
+    }
+
+    fn worker_asks(&mut self) -> Option<Event> {
+        let workers: Vec<_> = self.workers.keys().copied().collect();
+        let worker = self.dice.maybe_pick(&workers)?;
+        self.questions += 1;
+        let ask = AskId(self.questions);
+        let serious = self.dice.one_in(3);
+        if serious {
+            self.serious_questions.insert(ask);
+        }
+        Some(Event::DeskAsk {
+            ask,
+            worker: Some(worker),
+            what: format!("click {}", ask.0),
+            serious,
+        })
+    }
+
+    fn person_acts(&mut self) -> Option<Event> {
+        let is_silent = !self.is_anybody_speaking();
+        Some(match self.dice.below(24) {
+            0..=9 if is_silent && self.is_mic_up => self.begin_to_speak(),
+            10..=13 => Event::KeyTalk { down: true },
+            14 => Event::PcAudio {
+                playing: !self.is_pc_playing,
+            },
+            15 if self.dice.one_in(3) => match self.is_mic_up {
+                true => Event::MicDown {
+                    why: Problem::NoMicrophone,
+                },
+                false => Event::MicUp {
+                    source: "desk".to_owned(),
+                },
+            },
+            16 if self.dice.one_in(4) => Event::Dictation {
+                active: !self.is_dictating,
+            },
+            17 => {
+                self.words += 1;
+                let order = format!("word{}", self.words);
+                let command = self.dice.pick(&["never mind", "fresh conversation"]);
+                let text = match self.dice.one_in(6) {
+                    true => command.to_owned(),
+                    false => order,
+                };
+                Event::Typed { text }
+            }
+            18 => {
+                let commands = [
+                    Command::Stop,
+                    Command::NeverMind,
+                    Command::TryAgain,
+                    Command::Fresh,
+                ];
+                Event::User {
+                    command: self.dice.pick(&commands),
+                }
+            }
+            19 => {
+                let kept = self.player.snapshot().kept;
+                Event::KeptChosen {
+                    utt: self.dice.maybe_pick(&kept)?.utt,
+                    send: !self.dice.one_in(3),
+                }
+            }
+            20..=22 => self.worker_asks()?,
+            23 if !self.is_smooth && self.dice.one_in(8) => Event::AgentDown {
+                problem: Problem::Agent,
+            },
+            _ => return None,
+        })
+    }
+
+    // The parts around the machine
+
+    /// An answer in good time, or one that is late, comes twice or never comes.
+    fn answer(&mut self, source: Source, cause: u64, good: Event, bad: Event) {
+        let mut after_ms = 60 + self.dice.below(500);
+        if self.is_smooth {
+            return self.expect(after_ms, source, cause, good);
+        }
+        if self.dice.one_in(8) {
+            return;
+        }
+        if self.dice.one_in(6) {
+            after_ms = self.dice.below(14_000);
+        }
+        let event = match self.dice.one_in(6) {
+            true => bad,
+            false => good,
+        };
+        if self.dice.one_in(10) {
+            let again_ms = after_ms + self.dice.below(5_000);
+            self.expect(again_ms, source, cause, event.clone());
+        }
+        self.expect(after_ms, source, cause, event);
+    }
+
+    fn recognise_piece(&mut self, cause: u64, seg: SegId) {
+        let is_missed = !self.is_smooth && self.dice.one_in(12);
+        let piece = &self.pieces[&seg];
+        let witness = piece.witness;
+        let text = match is_missed {
+            true => String::new(),
+            false => write_text(&piece.words),
+        };
+        let rev = self.revisions.entry(seg).or_default();
+        *rev += 2;
+        let rev = *rev;
+        if self.dice.one_in(4) {
+            let draft = Event::TextSegment {
+                seg,
+                rev: rev - 1,
+                text: "draft".to_owned(),
+                last: false,
+                witness: self.dice.pick(&[witness, witness, Witness::Clear]),
+            };
+            self.expect(50, Source::Recogniser, cause, draft);
+        }
+        let good = Event::TextSegment {
+            seg,
+            rev,
+            text,
+            last: true,
+            witness,
+        };
+        let problem = Problem::Network;
+        let bad = Event::TextFailed { seg, problem };
+        self.answer(Source::Recogniser, cause, good, bad);
+    }
+
+    fn recognise_whole(&mut self, cause: u64, utt: UttId) {
+        let mut words = self.list_recorded_words(utt);
+        if !self.is_smooth && self.dice.one_in(12) {
+            words = Vec::new();
+        } else if !self.is_smooth && self.dice.one_in(12) {
+            words = self.think_of_words();
+        }
+        if let Some(order) = self.orders.get_mut(&utt) {
+            order.whole_asked = Some(cause);
+            order.whole = None;
+        }
+
+        let text = write_text(&words);
+        let problem = Problem::Network;
+        let good = Event::TextWhole { utt, text };
+        let bad = Event::TextWholeFailed { utt, problem };
+        self.answer(Source::Recogniser, cause, good, bad);
+    }
+
+    fn judge(&mut self, ask: AskId) {
+        let good = Event::JudgeAnswer {
+            ask,
+            complete: self.dice.pick(&[0.995, 0.995, 0.4]),
+            for_us: 1.0,
+            needs_speech: self.dice.below(11) as f32 / 10.0,
+        };
+        let problem = Problem::Network;
+        let bad = Event::JudgeFailed { ask, problem };
+        self.answer(Source::Recogniser, 0, good, bad);
+    }
+
+    fn call(&mut self, after_ms: u64, tool: Tool) {
+        self.calls += 1;
+        let call = CallId(format!("call_{}", self.calls));
+        self.expect(
+            after_ms,
+            Source::Assistant,
+            0,
+            Event::ToolCall { call, tool },
+        );
+    }
+
+    fn report(&mut self, after_ms: u64, state: State) {
+        let note = "So it is.".to_owned();
+        self.call(after_ms, Tool::Report(Report { state, note }));
+    }
+
+    /// One turn after the other, each with its reports.
+    fn assistant_takes(&mut self, prompt: PromptId) {
+        if !self.is_smooth && self.dice.one_in(10) {
+            let problem = Problem::Network;
+            let refused = Event::PromptRefused { prompt, problem };
+            return self.expect(100, Source::Assistant, 0, refused);
+        }
+        let accepted_ms = 50 + self.dice.below(300);
+        let accepted = Event::PromptAccepted { prompt };
+        self.expect(accepted_ms, Source::Assistant, 0, accepted);
+
+        let begin_ms = accepted_ms.max(self.free_ms.saturating_sub(self.now_ms)) + 50;
+        self.expect(begin_ms, Source::Assistant, 0, Event::TurnStarted);
+        self.report(begin_ms + 100, State::Received);
+        if self.workers.is_empty() && self.dice.one_in(2) {
+            let job = Tool::Delegate {
+                task: "look around".to_owned(),
+                kind: Some(Kind::Hands),
+                steps: Vec::new(),
+                worker: None,
+                folder: None,
+                stop: false,
+            };
+            self.call(begin_ms + 200, job);
+        }
+        let end_ms = begin_ms + 400 + self.dice.below(4_000);
+        let state = self.dice.pick(&[State::Complete, State::Yes]);
+        self.report(end_ms - 100, state);
+        let text = "Done.".to_owned();
+        let ended = Event::TurnEnded { text, error: None };
+        self.expect(end_ms, Source::Assistant, 0, ended);
+        let done = Event::PromptDone {
+            prompt,
+            error: None,
+            aborted: false,
+        };
+        self.expect(end_ms, Source::Assistant, 0, done);
+        self.free_ms = self.now_ms + end_ms;
+    }
+
+    fn worker_begins(&mut self, cause: u64, worker: WorkerId) {
+        self.workers.insert(worker, cause);
+        let done = Event::WorkerDone {
+            worker,
+            outcome: Outcome::Finished,
+            report: format!("found {cause}"),
+            aloud: None,
+        };
+        let after_ms = 3_000 + self.dice.below(60_000);
+        self.expect(after_ms, Source::Worker(worker), cause, done);
+    }
+
+    // What has to be true
+
+    fn check_order(&mut self, utt: UttId, raw: &str, cleaned: Option<&str>) {
+        let order = &self.orders[&utt];
+        let mut others = self.orders.range(..utt);
+        let is_waiting = |order: &Order| order.rest.is_none() && !order.is_sent && !order.was_kept;
+        self.demand(
+            order.was_kept || !others.any(|(_, order)| is_waiting(order)),
+            "a later order overtakes an earlier one",
+        );
+        self.demand(
+            order.times_sent == 0 || order.was_kept,
+            "an order is sent twice",
+        );
+        let hearing = self.find_hearing(utt);
+        self.demand(
+            !hearing.is_going_on(),
+            "an order is sent while somebody still speaks",
+        );
+        let texts = match &order.typed {
+            Some(typed) => vec![typed.clone()],
+            None => hearing.list_texts(),
+        };
+        let is_sent_as = |text: &Vec<String>| {
+            let order = find_first_order(text).unwrap_or(text);
+            order == list_words(raw)
+        };
+        self.demand(
+            texts.iter().any(is_sent_as),
+            "an order is sent with other words than were said",
+        );
+        let is_its_own = cleaned.is_none_or(|text| text == clean_up(raw));
+        self.demand(
+            is_its_own,
+            "an order is sent with the clean text of another",
+        );
+
+        if let Some(order) = self.orders.get_mut(&utt) {
+            order.times_sent += 1;
+        }
+    }
+
+    fn check_rest(&mut self, event: &Event, utt: UttId, rest: Rest, said: &[Said]) {
+        let order = &self.orders[&utt];
+        self.demand(
+            match order.rest {
+                None => true,
+                Some(Rest::Kept(_)) => rest == Rest::Dropped,
+                _ => false,
+            },
+            "an order comes to rest twice",
+        );
+        let hearing = self.find_hearing(utt);
+        self.demand(
+            rest == Rest::Dropped || !hearing.is_going_on(),
+            "an order comes to rest while somebody still speaks",
+        );
+
+        match rest {
+            Rest::Empty => self.demand(hearing.has_nothing(), "words are thrown away"),
+            Rest::Done => self.demand(
+                order.times_sent > 0
+                    || !hearing.list_commands().is_empty()
+                    || order.typed.as_deref().and_then(read_command).is_some(),
+                "an order is done that was never sent",
+            ),
+            Rest::Dropped => self.demand(
+                is_by_hand(event) || said.iter().any(|it| self.is_meant(order, it)),
+                "an order is dropped, and nobody said so",
+            ),
+            Rest::Kept(why) => self.demand(
+                !self.is_smooth || why == KeptWhy::MicLost || order.was_kept,
+                "an order is kept although everything went well",
+            ),
+            Rest::Parked => self.demand(false, "nothing can be parked yet"),
+        }
+        if let Some(order) = self.orders.get_mut(&utt) {
+            order.rest = Some(rest);
+            order.was_kept |= matches!(rest, Rest::Kept(_));
+        }
+    }
+
+    /// Whether the command can end this order. It cannot mean one that was given later, and "never
+    /// mind" means the last one.
+    fn is_meant(&self, order: &Order, said: &Said) -> bool {
+        let is_newer = |other: &Order| {
+            let is_waiting = other.rest.is_none() && !other.is_sent;
+            is_waiting && other.given > order.given && other.given <= said.began
+        };
+        order.given <= said.began
+            && match said.command {
+                Command::Stop | Command::Fresh => true,
+                Command::NeverMind => !self.orders.values().any(is_newer),
+                _ => false,
+            }
+    }
+
+    /// A "yes" or "no" has to be about the question that was open when it was said.
+    fn check_answer(&self, ask: AskId, allow: bool, spoken: Option<UttId>) {
+        let Some(utt) = spoken else {
+            return self.demand(!allow, "a step is allowed, and nobody said yes");
+        };
+        let hearing = self.find_hearing(utt);
+        let commands = hearing.list_commands();
+        let has = |command| commands.iter().any(|said| said.command == command);
+        if !allow && (has(Command::Stop) || has(Command::Fresh)) {
+            return;
+        }
+
+        let answer = match allow {
+            true => Command::Approve,
+            false => Command::Refuse,
+        };
+        self.demand(has(answer), "a step is answered, and nobody did");
+        self.demand(
+            hearing.is_about(answer, ask),
+            "the answer was for another question",
+        );
+        if allow && !hearing.is_named() {
+            self.demand(
+                !self.serious_questions.contains(&ask),
+                "a bare yes allows what cannot be undone",
+            );
+            self.demand(
+                hearing.is_sure_yes(),
+                "a yes counts without the name although it is not certain",
+            );
+        }
+    }
+
+    /// Whether somebody asked for a stop or a fresh conversation in this step.
+    fn is_stop_wanted(&self, event: &Event, effects: &[Effect], said: &[Said]) -> bool {
+        // The order that "never mind" takes back may already be on its way.
+        let is_dropped = |effect: &Effect| {
+            let rest = Rest::Dropped;
+            matches!(effect, Effect::Emit(Event::UttRest { rest: it, .. }) if *it == rest)
+        };
+        let is_taken_back = effects.iter().any(is_dropped);
+        let ends = |it: &Said| match it.command {
+            Command::Stop | Command::Fresh => true,
+            Command::NeverMind => is_taken_back,
+            _ => false,
+        };
+        let is_first = |effect: &Effect| match effect {
+            Effect::Emit(Event::UttStage {
+                utt,
+                stage: Stage::Sending,
+            }) => {
+                let texts = self.find_hearing(*utt).list_texts();
+                texts.iter().any(|text| find_first_order(text).is_some())
+            }
+            _ => false,
+        };
+        is_by_hand(event) || said.iter().any(ends) || effects.iter().any(is_first)
+    }
+
+    fn follow_effect(
+        &mut self,
+        event: &Event,
+        cause: u64,
+        effect: &Effect,
+        by: Option<UttId>,
+        said: &[Said],
+    ) {
+        match effect {
+            Effect::TranscribeSegment { utt, seg, .. } => {
+                let is_part = self.pieces[seg].order == Some(*utt);
+                self.demand(is_part, "speech is transcribed that belongs to no order");
+                self.recognise_piece(cause, *seg);
+            }
+            Effect::TranscribeWhole { utt, .. } => self.recognise_whole(cause, *utt),
+            Effect::AskJudge { ask, .. } => self.judge(*ask),
+            Effect::Shape { utt, raw } => {
+                let (utt, problem, text) = (*utt, Problem::Network, clean_up(raw));
+                let good = Event::Shaped { utt, text };
+                let bad = Event::ShapeFailed { utt, problem };
+                self.answer(Source::Recogniser, cause, good, bad);
+            }
+
+            Effect::StartAgent => {
+                let after_ms = 500 + self.dice.below(2_000);
+                let problem = Problem::Agent;
+                let event = match !self.is_smooth && self.dice.one_in(5) {
+                    true => Event::AgentDown { problem },
+                    false => Event::AgentUp,
+                };
+                self.expect(after_ms, Source::Assistant, 0, event);
+            }
+            Effect::NewSession => {
+                let good = Event::NewSessionDone { ok: true };
+                let bad = Event::NewSessionDone { ok: false };
+                self.answer(Source::Assistant, cause, good, bad);
+            }
+            Effect::Prompt { prompt, body } => {
+                if let Prompting::Order(facts) = body {
+                    self.check_order(facts.utt, &facts.raw, facts.cleaned.as_deref());
+                }
+                self.assistant_takes(*prompt);
+            }
+            Effect::StopAgent => {
+                self.due.retain(|due| due.source != Source::Assistant);
+                self.free_ms = self.now_ms;
+            }
+            Effect::ProbeAgent => self.expect(50, Source::Assistant, cause, Event::AgentAlive),
+            Effect::StartWorker { worker, .. } => self.worker_begins(cause, *worker),
+            Effect::StopWorker { worker } => {
+                self.workers.remove(worker);
+                self.due.retain(|due| due.source != Source::Worker(*worker));
+            }
+            Effect::AnswerAsk { ask, allow } => self.check_answer(*ask, *allow, by),
+
+            Effect::PauseMedia => {
+                self.demand(!self.is_media_paused, "the music is paused twice");
+                self.is_media_paused = true;
+            }
+            Effect::ResumeMedia => {
+                self.demand(self.is_media_paused, "music goes on that nobody paused");
+                let is_recording = self.player.snapshot().ear == EarState::Capturing;
+                self.demand(!is_recording, "music goes on over the person");
+                self.is_media_paused = false;
+            }
+
+            Effect::Emit(Event::UttBegan { utt, began, .. }) => {
+                let order = self.orders.entry(*utt).or_default();
+                order.given = cause;
+                if let Event::Typed { text } = event {
+                    order.typed = Some(list_words(text));
+                }
+                if *began == Began::Key {
+                    self.capturing = Some(*utt);
+                }
+            }
+            Effect::Emit(Event::UttStage { utt, stage }) => {
+                if let Some(order) = self.orders.get_mut(utt) {
+                    order.is_sent = *stage == Stage::Sent;
+                    if order.rest.take().is_some() && !order.is_sent {
+                        order.given = cause;
+                    }
+                }
+            }
+            Effect::Emit(Event::UttRest { utt, rest }) => {
+                self.check_rest(event, *utt, *rest, said);
+            }
+            _ => {}
+        }
+    }
+
+    /// The order that was spoken and turned out to be a command, if this step obeyed one.
+    fn find_obeyed(&self, effects: &[Effect]) -> Option<UttId> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::Emit(Event::UttRest {
+                utt,
+                rest: Rest::Done,
+            }) => {
+                let order = self.orders.get(utt)?;
+                let is_new = order.typed.is_none() && order.times_sent == 0;
+                is_new.then_some(*utt)
+            }
+            _ => None,
+        })
+    }
+
+    /// Which order the speech that has just begun is a part of.
+    fn place_speech(
+        &mut self,
+        event: &Event,
+        before: (EarState, Option<Stage>),
+        effects: &[Effect],
+    ) {
+        let is_reopened = effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Emit(Event::UttReopened { .. })));
+        match event {
+            Event::SpeechStart { seg, .. } => {
+                let (ear, stage) = before;
+                let is_open = matches!(stage, Some(Stage::Settling | Stage::Checking));
+                self.demand(
+                    ear != EarState::Tail || !is_open || is_reopened,
+                    "somebody goes on, and it is not noticed",
+                );
+                if ear == EarState::Capturing || is_reopened {
+                    self.join_speech(*seg);
+                }
+            }
+            Event::KeyTalk { down: true } => {
+                let began = effects.iter().find_map(|effect| match effect {
+                    Effect::Emit(Event::UttBegan { utt, .. }) => Some(*utt),
+                    _ => None,
+                });
+                let Some(utt) = began else {
+                    return;
+                };
+                self.demand(!self.is_dictating, "the key takes words from the dictation");
+                self.orders.entry(utt).or_default();
+                self.capturing = Some(utt);
+                // Whoever has just begun to speak means the whole sentence.
+                let speaking = self.pieces.iter();
+                let mut speaking = speaking.filter(|(_, it)| it.is_going_on && it.order.is_none());
+                if let Some(seg) = speaking.next().map(|(seg, _)| *seg) {
+                    self.join_speech(seg);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn join_speech(&mut self, seg: SegId) {
+        let order = self.capturing;
+        if let Some(piece) = self.pieces.get_mut(&seg) {
+            piece.order = order;
+        }
+        if let Some(order) = order.and_then(|utt| self.orders.get_mut(&utt)) {
+            order.pieces.push(seg);
+            order.whole_asked = None;
+            order.whole = None;
+        }
+    }
+
+    // How it goes
+
+    /// What GRUVE hears now. It listens to the recogniser until the words of an order are final.
+    fn note_heard(&mut self, event: &Event, cause: u64) {
+        let snapshot = self.player.snapshot();
+        let is_open = |utt: UttId| {
+            let is_unfinished = |stage| matches!(stage, Stage::Collecting | Stage::Settling);
+            let mut open = snapshot.utterances.iter();
+            open.any(|open| open.utt == utt && is_unfinished(open.stage))
+        };
+        match event {
+            Event::TextSegment {
+                seg,
+                rev,
+                text,
+                last,
+                witness,
+            } => {
+                let piece = self.pieces.get_mut(seg);
+                let Some(piece) = piece.filter(|it| it.order.is_some_and(is_open)) else {
+                    return;
+                };
+                let is_old = piece.rev.is_some_and(|known| known >= *rev);
+                if is_old || (!last && piece.heard.is_some()) {
+                    return;
+                }
+                piece.rev = Some(*rev);
+                match last {
+                    true => piece.heard = Some(list_words(text)),
+                    false => piece.is_warned |= *witness != Witness::Clear,
+                }
+            }
+            Event::TextWhole { utt, text } if is_open(*utt) => {
+                if let Some(order) = self.orders.get_mut(utt)
+                    && order.whole_asked == Some(cause)
+                {
+                    order.whole = Some(list_words(text));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What the event means for the world, before the machine has seen it.
+    fn follow_event(&mut self, event: &Event) {
+        match event {
+            Event::MicUp { .. } => self.is_mic_up = true,
+            Event::MicDown { .. } => {
+                self.is_mic_up = false;
+                for piece in self.pieces.values_mut() {
+                    piece.is_going_on = false;
+                }
+                let is_end = |due: &Due| matches!(due.event, Event::SpeechEnd { .. });
+                self.due.retain(|due| !is_end(due));
+            }
+            Event::SpeechEnd { seg, .. } => {
+                if let Some(piece) = self.pieces.get_mut(seg) {
+                    piece.is_going_on = false;
+                }
+            }
+            Event::PcAudio { playing } => {
+                self.is_pc_playing = *playing;
+                for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
+                    piece.is_over_sound |= playing;
+                }
+            }
+            Event::Dictation { active } => self.is_dictating = *active,
+            Event::AgentDown { .. } => {
+                self.due.retain(|due| due.source != Source::Assistant);
+                self.free_ms = self.now_ms;
+            }
+            Event::WorkerDone { worker, .. } => {
+                self.workers.remove(worker);
+            }
+            _ => {}
+        }
+    }
+
+    fn follow_effects(&mut self, event: &Event, effects: &[Effect]) {
+        let cause = self.player.count_events();
+        let by = self.find_obeyed(effects);
+        let said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
+        for effect in effects {
+            if matches!(effect, Effect::StopAgent) {
+                self.demand(
+                    self.is_stop_wanted(event, effects, &said)
+                        || matches!(event, Event::TimerFired { .. }),
+                    "the assistant is stopped, and nobody said so",
+                );
+            }
+            self.follow_effect(event, cause, effect, by, &said);
+        }
+    }
+
+    fn feed(&mut self, cause: u64, event: Event) {
+        self.follow_event(&event);
+        self.note_heard(&event, cause);
+        let snapshot = self.player.snapshot();
+        let mut open = snapshot.utterances.iter();
+        let current = open.find(|open| Some(open.utt) == self.capturing);
+        let before = (snapshot.ear, current.map(|open| open.stage));
+
+        let cause = (cause > 0).then_some(cause);
+        let effects = self.player.play_event(self.now_ms, cause, event.clone());
+        self.place_speech(&event, before, &effects);
+        self.follow_effects(&event, &effects);
+    }
+
+    /// Plays what is due next, an answer or a timer. Whether there was anything.
+    fn go_on(&mut self, until_ms: u64) -> bool {
+        let next = (0..self.due.len()).min_by_key(|place| self.due[*place].at_ms);
+        let next = next.filter(|place| self.due[*place].at_ms <= until_ms);
+        let due_ms = next.map_or(until_ms, |place| self.due[place].at_ms);
+        if let Some((at_ms, effects)) = self.player.fire_next(due_ms) {
+            self.now_ms = self.now_ms.max(at_ms);
+            let generation = 0;
+            let timer = gruve_events::Timer::Tail;
+            self.follow_effects(&Event::TimerFired { timer, generation }, &effects);
+            return true;
+        }
+        let Some(place) = next else {
+            return false;
+        };
+        let Due {
+            at_ms,
+            cause,
+            event,
+            ..
+        } = self.due.remove(place);
+        self.now_ms = self.now_ms.max(at_ms);
+        self.feed(cause, event);
+        true
+    }
+
+    fn wait(&mut self, length_ms: u64) {
+        let until_ms = self.now_ms + length_ms;
+        while self.go_on(until_ms) {}
+        self.now_ms = until_ms;
+    }
+
+    fn check_end(&mut self) {
+        let snapshot = self.player.snapshot();
+        self.demand(!self.player.is_timer_running(), "a timer never ends");
+        self.demand(snapshot.utterances.is_empty(), "an order never rests");
+        let mut orders = self.orders.values();
+        let is_every_rest_known = orders.all(|order| order.rest.is_some());
+        self.demand(is_every_rest_known, "nobody hears that an order rests");
+        let is_listening = matches!(snapshot.ear, EarState::Capturing | EarState::Tail);
+        self.demand(!is_listening, "GRUVE never stops listening");
+        self.demand(
+            !self.is_media_paused || snapshot.run_open,
+            "the music never goes on",
+        );
+    }
+
+    fn play(&mut self) {
+        let source = "desk".to_owned();
+        self.feed(0, Event::MicUp { source });
+
+        let length = 12 + (self.number / 50).min(60);
+        for _ in 0..length {
+            let longest_ms = match self.dice.one_in(8) {
+                true => 15_000,
+                false => 1_500,
+            };
+            let length_ms = self.dice.below(longest_ms);
+            self.wait(length_ms);
+            if let Some(event) = self.person_acts() {
+                self.feed(0, event);
+            }
+        }
+
+        for _ in 0..PATIENCE {
+            if !self.go_on(u64::MAX) {
+                break;
+            }
+        }
+        self.check_end();
+    }
+}
+
+/// Whether the person used the bar or the keyboard, where a command is about everything so far.
+fn is_by_hand(event: &Event) -> bool {
+    match event {
+        Event::User { .. } | Event::KeptChosen { .. } => true,
+        Event::Typed { text } => read_command(&list_words(text)).is_some(),
+        _ => false,
+    }
+}
+
+fn clean_up(raw: &str) -> String {
+    format!("Clean: {raw}")
+}
+
+#[test]
+fn no_spoken_conversation_breaks_a_rule() {
+    play_all(|number| Conversation::new(number, false).play());
+}
+
+#[test]
+fn no_smooth_spoken_conversation_breaks_a_rule() {
+    play_all(|number| Conversation::new(number, true).play());
+}

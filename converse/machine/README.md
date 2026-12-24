@@ -1,0 +1,106 @@
+# The conversation machine
+
+Decides everything that happens in a hands-free conversation: which sound is played, when an order is sent, what happens after a failure. It does none of it itself. One event goes in, and a list of things to do comes out.
+
+```rust
+let mut machine = Machine::new(Limits::default());
+for effect in machine.step(&envelope) {
+    // The service carries it out. What comes of it returns as another event.
+}
+```
+
+An answer carries the number of the event whose step asked for it as its `cause`. `worker.done`, `new_session.done`, `text.whole`, `shaped` and their failures count only with it, because a late answer to an earlier request looks the same otherwise.
+
+It has no clock, microphone, network or speaker. The same events always give the same effects, so every situation can be tested, ten minutes of silence included.
+
+## What works so far
+
+Orders that begin with the talk key: pressed once, GRUVE listens. The order ends when the judge finds it complete, with an end phrase such as "thank you", after ten seconds without words, or when the key is pressed again. Whoever goes on talking right away opens it again. The words are recognised piece by piece and once more as a whole, and cleaned up before they go out. Half an order is never sent: if the microphone goes away or nobody knows the words, the recording is kept for "try again".
+
+A spoken command can be understood late. It means what was ordered before it, so an order that was typed meanwhile stays, also after "stop". A spoken "yes" allows a step without GRUVE's name only if it is certain: the person said it and not this PC, every try to recognise it agrees, and the same question was open all the while.
+
+Typed orders: they reach the assistant one after the other, and its reports become sounds. Lost, late and repeated answers, a program that dies or falls silent, a provider out of usage, "stop", "never mind", "try again" and "fresh conversation" are covered. "Explain" goes to the assistant.
+
+Workers: the assistant sends helpers, gives them more to do and stops them. Their results wake it, or travel with the next order.
+
+Questions about the desktop: a step that needs the person's word is heard, and "yes" or "no" answers the newest one. A serious step needs GRUVE's name with it, so a key or a command from outside cannot allow it. The assistant can ask for itself too. Then the question ends with its turn.
+
+Still to come, each in its own part: speech and music, waking up by voice, listening for an answer without the key, being talked over, restoring everything after a restart. Until then, what the assistant wants to say aloud is shown on the screen. GRUVE cannot explain its own failures aloud either; the notice on the screen says why.
+
+## Where things are
+
+| File | What it decides |
+|---|---|
+| `capture.rs` | an order while it is being spoken, and when it is over |
+| `settle.rs` | its final text, and what happens when words are missing |
+| `utterance.rs` | an order, from checking it to a resting place |
+| `turn.rs` | the assistant: starting it, and the beginning and end of its turn |
+| `prompts.rs` | what it is sent, and what becomes of what does not arrive |
+| `workers.rs` | who may be sent, and what becomes of a result |
+| `asks.rs` | questions about a desktop step, and who may still ask |
+| `attempts.rs` | for which order something is done, and whether that is still allowed |
+| `restart.rs` | "stop" and "fresh conversation" |
+| `reports.rs` | what each report sounds like and leads to |
+| `run.rs` | when a matter is over, and the soft sign that work goes on |
+| `phrases.rs`, `limits.rs` | what GRUVE understands by itself, and how long it waits for what |
+
+The rules are tables with numbered rows. `self.row("U22")` stands where row U22 is carried out, and `Machine::rows()` tells which rows a step used.
+
+## Traces
+
+A trace in [`bench/converse/traces`](../../bench/converse/traces) is a conversation written down: every event, the rows it went through, and every effect. The tests play all of them on a virtual clock, and fail if one goes differently or a row has none.
+
+To add one, write only what happens, with the time in milliseconds:
+
+```json
+{"about":"A typed question gets its answer as a single sound."}
+{"at":0,"event":{"type":"typed","text":"Is the library open on Sundays?"}}
+{"until":30000}
+```
+
+Then let the machine fill in the rest, and read whether it is what should happen:
+
+```sh
+RECORD_TRACES=1 cargo test
+git diff ../../bench/converse/traces
+cargo test
+```
+
+## For whom something is done
+
+The assistant never says for which order it sends a worker. So each job remembers every order that the assistant may have had in mind, and GRUVE says and allows only what is true for all of them:
+
+- A step is refused if any of those orders was taken back.
+- "A worker is still busy with it" is only said when the job can be for no other order. Otherwise GRUVE says "may".
+- An order can be over before GRUVE learns it, if its turn began before it was confirmed. Work that may be for it is not followed up once somebody has stopped the other order that it may be for.
+- "Yes" makes an order as fresh as if it had just been given, but only if the step surely belongs to it.
+
+In doubt GRUVE asks once more or refuses a step. So as long as confirmations arrive, nothing goes on that somebody has stopped.
+
+## Random conversations
+
+`tests/random.rs` plays thousands of conversations in which answers are lost, doubled or late. `tests/truth` keeps its own record of what really happened, and the test fails when GRUVE says or does something that does not fit. A failure prints the whole conversation, so it can become a trace.
+
+```sh
+CONVERSATIONS=100000 cargo test --release --test random
+CONVERSATION=4711 cargo test --release --test random
+```
+
+The machine relies on two things that the assistant's program has to keep, and the test keeps them too:
+
+- An order that is read in the middle of a turn is reported as done before the next turn begins.
+- "Aborted" means that somebody stopped the order. It is not said about a turn that failed by itself.
+
+There are two such tests. In one, every order is confirmed or refused within a moment, as it usually is, while results are still doubled or late. No rule may be broken there, and in 2.5 million conversations none is.
+
+In the other, confirmations also get lost or come late. Then nobody can always tell whose turn is running, and 28 of a million conversations still break a rule. In each of them a confirmation never came or took nine seconds or more. Work is given for something that was stopped (11), work is refused for a valid order (8), an order is called missing or unsent although work for it has begun (4), a step is refused for no reason (2), a worker is called busy although it is not (2), or an order is called cancelled while a worker is busy with it (1).
+
+`tests/spoken.rs` does the same with a microphone. The recogniser fails, is late, misses words and makes some up, and the assistant's program sometimes does not start. `tests/hearing` keeps a record of what was really said and by whom, and of what GRUVE got to hear. The test fails when:
+
+- a word that GRUVE heard gets lost, or an order goes out with words that nobody heard,
+- words that are known to be from the PC reach the assistant,
+- a "yes" allows a step that it was not said for, or that it was not certain enough for,
+- a command ends an order that was given after it, or "never mind" takes back another one than the last,
+- somebody is interrupted while speaking.
+
+In a million conversations where everything is recognised in time, and in a million where it is not, no rule is broken. Words can still be wrong: if the recogniser hears "stop" and nobody said it, GRUVE stops. The recogniser, the listener and the judge are only played, so this says nothing about how well they hear.

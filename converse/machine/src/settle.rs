@@ -1,0 +1,358 @@
+//! An utterance after its end: its final text, cleaning it up, and what happens when words are
+//! missing.
+//!
+//! A gap is never papered over. The whole recording is recognised once more in one pass, and if
+//! nothing knows the missing words, the order is kept instead of sent.
+
+use gruve_events::{
+    Command, Cue, Effect, Ending, Event, KeptWhy, Problem, Rest, Stage, Timer, UttId,
+};
+
+use crate::Machine;
+use crate::capture::{Spoken, Whole};
+use crate::notices::{TRY_AGAIN, describe};
+use crate::phrases::{Meaning, list_words, understand, wants_words};
+
+/// The person believes that an order went out, so its sound has to be noticed.
+const LOUDER_DB: i8 = 6;
+
+impl Machine {
+    pub(crate) fn end_speech(&mut self, utt: UttId, ending: Ending) {
+        self.emit(Event::UttEnded { utt, ending });
+        self.settle(utt);
+    }
+
+    /// Nothing more is recorded. What is missing now is text.
+    pub(crate) fn settle(&mut self, utt: UttId) {
+        self.clear_capture_timers();
+        self.enter_stage(utt, Stage::Settling);
+        self.listen_for_more(utt);
+
+        // The key can be pressed before the last word is over. The time runs from its end.
+        if self.find_spoken(utt).is_some_and(|it| !it.is_talking()) {
+            self.start_timer(Timer::Settle(utt), self.limits.settle);
+        }
+        self.consider_settled(utt);
+    }
+
+    /// Goes on as soon as every word is known.
+    pub(crate) fn consider_settled(&mut self, utt: UttId) {
+        let is_settling = self
+            .utterances
+            .find_open(utt)
+            .is_some_and(|open| open.stage == Stage::Settling);
+        let Some(spoken) = self.find_spoken(utt).filter(|_| is_settling) else {
+            return;
+        };
+        if spoken.is_text_awaited() {
+            return;
+        }
+        if spoken.is_exactly(Command::Stop) {
+            // It cannot wait for a better text.
+            self.row("U7");
+            return self.obey_spoken(utt, Command::Stop);
+        }
+        if !spoken.has_words() {
+            return self.consider_only_whole(utt);
+        }
+
+        // The whole text would bring back what this PC said itself.
+        let whole = match &spoken.whole {
+            Whole::Text(_) if spoken.may_have_echo() => &Whole::Missing,
+            whole => whole,
+        };
+        let is_text_missing = spoken.is_text_missing();
+        match whole {
+            Whole::Text(text) => {
+                let text = text.clone();
+                self.finish_text(utt, &text);
+            }
+            Whole::Missing if is_text_missing => self.recognition_failed(utt),
+            Whole::Missing => {
+                let text = spoken.join_text();
+                self.finish_text(utt, &text);
+            }
+            // A gap can wait for the whole text as long as anything can.
+            Whole::Asked(_) if is_text_missing => {}
+            Whole::Asked(_) => self.wait_for_whole(utt),
+        }
+    }
+
+    fn wait_for_whole(&mut self, utt: UttId) {
+        if !self.timers.is_running(Timer::Whole(utt)) {
+            self.row("U15");
+            self.start_timer(Timer::Whole(utt), self.limits.whole);
+        }
+    }
+
+    /// No piece has words. The whole recording is the last to say whether there were any.
+    fn consider_only_whole(&mut self, utt: UttId) {
+        let Some(spoken) = self.find_spoken(utt) else {
+            return;
+        };
+        if spoken.is_whole_awaited() {
+            return self.wait_for_whole(utt);
+        }
+        if !spoken.has_words_only_in_whole() {
+            self.row("U17");
+            return self.rest_empty(utt);
+        }
+
+        match &spoken.whole {
+            Whole::Text(text) if spoken.is_surely_theirs() => {
+                let text = text.clone();
+                self.finish_text(utt, &text);
+            }
+            _ => {
+                self.row("U18");
+                self.keep_unrecognised(utt, Problem::Recognition);
+            }
+        }
+    }
+
+    /// An answer about a shorter utterance is not this one's text.
+    fn find_awaited_whole(&mut self, utt: UttId) -> Option<&mut Spoken> {
+        let cause = self.cause?;
+        self.find_spoken(utt)
+            .filter(|spoken| spoken.whole == Whole::Asked(cause))
+    }
+
+    pub(crate) fn whole_recognised(&mut self, utt: UttId, text: &str) {
+        if let Some(spoken) = self.find_awaited_whole(utt) {
+            spoken.whole = match list_words(text).is_empty() {
+                true => Whole::Missing,
+                false => Whole::Text(text.trim().to_owned()),
+            };
+            self.consider_settled(utt);
+        }
+    }
+
+    pub(crate) fn whole_failed(&mut self, utt: UttId, problem: Problem) {
+        if let Some(spoken) = self.find_awaited_whole(utt) {
+            spoken.whole = Whole::Missing;
+            spoken.problem = problem;
+            self.consider_settled(utt);
+        }
+    }
+
+    pub(crate) fn whole_took_too_long(&mut self, utt: UttId) {
+        if let Some(spoken) = self.find_spoken(utt) {
+            spoken.whole = Whole::Missing;
+            self.consider_settled(utt);
+        }
+    }
+
+    /// Asks for everything that is missing.
+    pub(crate) fn recognise_again(&mut self, utt: UttId, is_last_try: bool) {
+        let seq = self.seq;
+        let Some(spoken) = self.find_spoken(utt) else {
+            return;
+        };
+        spoken.is_last_try = is_last_try;
+        spoken.whole = Whole::Asked(seq);
+
+        let local = is_last_try;
+        for seg in spoken.await_missing_text(seq) {
+            self.clear_timer(Timer::Segment(seg));
+            self.act(Effect::TranscribeSegment { utt, seg, local });
+        }
+        self.act(Effect::TranscribeWhole { utt, local });
+
+        let limit = match is_last_try {
+            true => self.limits.settle_locally,
+            false => self.limits.settle,
+        };
+        self.start_timer(Timer::Settle(utt), limit);
+    }
+
+    /// Whatever has no text by now gets none. What has come can still be enough.
+    pub(crate) fn settling_took_too_long(&mut self, utt: UttId) {
+        if let Some(spoken) = self.find_spoken(utt) {
+            spoken.give_up_awaited_text();
+            if matches!(spoken.whole, Whole::Asked(_)) {
+                spoken.whole = Whole::Missing;
+            }
+            self.consider_settled(utt);
+        }
+    }
+
+    /// Words are missing, and nobody works on them any more or it takes too long.
+    pub(crate) fn recognition_failed(&mut self, utt: UttId) {
+        let Some(spoken) = self.find_spoken(utt) else {
+            return;
+        };
+        let problem = spoken.problem;
+        let is_last_try = spoken.is_last_try;
+
+        self.row("U18");
+        if !is_last_try {
+            return self.recognise_again(utt, true);
+        }
+
+        self.keep_unrecognised(utt, problem);
+    }
+
+    fn keep_unrecognised(&mut self, utt: UttId, problem: Problem) {
+        self.keep(utt, KeptWhy::Transcribe(problem));
+        let text = format!("{} The recording is kept.", describe(problem));
+        self.complain(Cue::ErrorTranscribe, problem, text, Some(TRY_AGAIN));
+    }
+
+    /// Its text can come late, and meanwhile the person may have ordered something else. Only what
+    /// was ordered before the command is meant by it. The key can also be pressed after the words
+    /// have begun. Then everything before the key counts.
+    pub(crate) fn obey_spoken(&mut self, utt: UttId, command: Command) {
+        let Some(utterance) = self.take_to_rest(utt, Rest::Done) else {
+            return;
+        };
+        let spoken = utterance.spoken.as_ref();
+        let began_seq = spoken.and_then(|it| it.find_beginning_of(command));
+        let said_seq = utterance.ordered_seq.max(began_seq.unwrap_or_default());
+
+        match command {
+            Command::NeverMind => self.never_mind(said_seq),
+            Command::Stop | Command::Fresh => {
+                let later = self.utterances.take_ordered_since(said_seq);
+                self.obey(command);
+                self.utterances.open.extend(later);
+            }
+            _ => self.obey(command),
+        }
+    }
+
+    fn finish_text(&mut self, utt: UttId, text: &str) {
+        self.row("U16");
+        self.clear_timer(Timer::Settle(utt));
+        self.clear_timer(Timer::Whole(utt));
+
+        let meaning = understand(text);
+        if let Meaning::Command { command, by_name } = meaning
+            && self.is_spoken_command_now(utt, command, by_name)
+        {
+            return self.obey_spoken(utt, command);
+        }
+        if meaning.is_unnamed_yes() {
+            self.explain_spoken_yes(utt);
+        }
+        let (raw, opens_fresh) = match meaning {
+            Meaning::FreshThen(first_order) => (first_order, true),
+            _ => (text, false),
+        };
+
+        let seq = self.seq;
+        if let Some(utterance) = self.utterances.find_open(utt) {
+            utterance.raw = raw.to_owned();
+        }
+        if let Some(spoken) = self.find_spoken(utt) {
+            spoken.is_final = true;
+            spoken.opens_fresh = opens_fresh;
+            spoken.shaping = Some(seq);
+        }
+
+        self.enter_stage(utt, Stage::Checking);
+        self.play(Cue::Transcribed);
+        self.act(Effect::Shape {
+            utt,
+            raw: raw.to_owned(),
+        });
+        self.start_timer(Timer::Check(utt), self.limits.check);
+
+        let tolerance = self.limits.same_words;
+        let spoken = self.find_spoken(utt);
+        if wants_words(raw) {
+            self.require_words(utt);
+        } else if spoken.is_some_and(|it| !it.is_judged(raw, tolerance)) {
+            self.ask_about_final_text(utt, raw);
+        }
+    }
+
+    pub(crate) fn shaped(&mut self, utt: UttId, text: &str) {
+        if self.end_shaping(utt) {
+            if let Some(utterance) = self.utterances.find_open(utt) {
+                utterance.cleaned = Some(text.to_owned());
+            }
+            self.consider_ready(utt);
+        }
+    }
+
+    pub(crate) fn shaping_failed(&mut self, utt: UttId, problem: Problem) {
+        if self.end_shaping(utt) {
+            self.row("U21");
+            self.go_on_with_raw_text(problem);
+            self.consider_ready(utt);
+        }
+    }
+
+    /// Whether this is the answer that was waited for.
+    fn end_shaping(&mut self, utt: UttId) -> bool {
+        let cause = self.cause;
+        let is_awaited = |spoken: &&mut Spoken| spoken.shaping.is_some() && spoken.shaping == cause;
+        match self.find_spoken(utt).filter(is_awaited) {
+            Some(spoken) => {
+                spoken.shaping = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn go_on_with_raw_text(&mut self, problem: Problem) {
+        let text = "The words could not be cleaned up. They go out as they were heard.";
+        self.complain(Cue::Raw, problem, text.to_owned(), None);
+    }
+
+    /// The utterance goes on, so everything that was concluded from its end is void.
+    pub(crate) fn reopen(&mut self, utt: UttId) {
+        self.cancel_question(utt);
+        for timer in [Timer::Settle(utt), Timer::Whole(utt), Timer::Check(utt)] {
+            self.clear_timer(timer);
+        }
+
+        if let Some(utterance) = self.utterances.find_open(utt) {
+            utterance.raw.clear();
+            utterance.cleaned = None;
+            utterance.is_ready = false;
+        }
+        if let Some(spoken) = self.find_spoken(utt) {
+            spoken.is_final = false;
+            spoken.is_last_try = false;
+            spoken.shaping = None;
+            spoken.opens_fresh = false;
+        }
+        self.emit(Event::UttReopened { utt });
+        self.wait_for_awaited_text(utt);
+        self.enter_stage(utt, Stage::Collecting);
+        self.limit_length(utt);
+    }
+
+    /// The time that everything had together ends with the reopening. So each piece gets its own.
+    fn wait_for_awaited_text(&mut self, utt: UttId) {
+        let awaited = self.find_spoken(utt).map(|it| it.list_awaited());
+        for seg in awaited.unwrap_or_default() {
+            if !self.timers.is_running(Timer::Segment(seg)) {
+                self.start_timer(Timer::Segment(seg), self.limits.segment);
+            }
+        }
+    }
+
+    pub(crate) fn can_reopen(&self, utt: UttId) -> bool {
+        self.utterances
+            .open
+            .iter()
+            .any(|open| open.utt == utt && matches!(open.stage, Stage::Settling | Stage::Checking))
+    }
+
+    pub(crate) fn rest_empty(&mut self, utt: UttId) {
+        self.take_to_rest(utt, Rest::Empty);
+        self.act(Effect::DropAudio { utt });
+        self.stop_listening_to_nothing(utt);
+    }
+
+    /// What took more than ten minutes to say is not sent without a last word.
+    pub(crate) fn keep_long_order(&mut self, utt: UttId) {
+        self.row("U13");
+        self.keep(utt, KeptWhy::TooLong);
+        self.play_trimmed(Cue::Kept, LOUDER_DB);
+        self.notify_with_hint("That was very long, so it is kept and not sent.", TRY_AGAIN);
+    }
+}
