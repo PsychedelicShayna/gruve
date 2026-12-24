@@ -19,7 +19,7 @@ hands.stop(worker);                    // or stop_all()
 - one of the steps needs permission: `Return`, typing, clicks, or anything in a terminal. The space bar does too, because it presses the button that has the focus, and that can be "Send". GRUVE cannot ask for that yet, so the whole series is declined, also its harmless steps,
 - somebody stopped it while it waited for another series.
 
-It ends in the middle if another window comes to the front, if you press a key or move the mouse, or if somebody stops it. The report then says how many presses were done. Pictures that were taken before are thrown away, and it says that too.
+It ends in the middle if another window comes to the front, if you press a key or move the mouse, or if somebody stops it. The report then says how many presses were done. Pictures that were taken before are deleted, and it says that none came back. If one cannot be deleted, it names the file.
 
 [`gruve-permit`](../permit) decides what is allowed, and [`gruve-desk`](../../deliver/desk) presses the keys. The window is judged right before the first press and after a wait at the beginning, not again before each press: a password field that appears in the same window during a series is not noticed.
 

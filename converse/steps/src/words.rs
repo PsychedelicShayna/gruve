@@ -103,17 +103,20 @@ pub fn describe_end<T>(steps: &[Step], end: &Result<T, DeskStop>) -> (Outcome, S
         Err(stop) => stop,
     };
 
-    // Some can have been taken before the end, and nobody gets them.
+    // Some can have been taken before the end, but nobody gets them. If a file could not be deleted,
+    // `why` names it.
     let about_pictures = match pictures {
         0 => "",
-        _ => " No picture was kept.",
+        _ => " No picture came back.",
     };
     let (why, done) = match stop {
         DeskStop::FocusChanged { done } => ("Another window took the keyboard", *done),
         DeskStop::PersonActed { done } => ("The person used the keyboard or the mouse", *done),
         DeskStop::Stopped { done } => ("It was stopped", *done),
         DeskStop::Refused(why) => {
-            return (Outcome::Failed, format!("It could not be done: {why}."));
+            // This can also come in the middle, if something covers the place to scroll.
+            let report = format!("It could not be done: {why}.{about_pictures}");
+            return (Outcome::Failed, report);
         }
         // Pictures are saved last, so this can come after every press.
         DeskStop::Failed(why) if keys + turns > 0 => {
@@ -242,13 +245,13 @@ mod tests {
             end(DeskStop::FocusChanged { done: 1 }),
             (
                 Outcome::Partly,
-                "Another window took the keyboard after 1 of 3 key presses. No picture was kept."
+                "Another window took the keyboard after 1 of 3 key presses. No picture came back."
                     .to_owned()
             )
         );
         let only_pictures = read(r#"[{"do":"picture"},{"do":"wait","ms":9},{"do":"picture"}]"#);
         let stopped = Err::<(), _>(DeskStop::Stopped { done: 0 });
-        let report = "It was stopped before it was over. No picture was kept.";
+        let report = "It was stopped before it was over. No picture came back.";
         assert_eq!(describe_end(&only_pictures, &stopped).1, report);
         let presses = read(r#"[{"do":"key","key":"Left","times":2}]"#);
         let report = "It was stopped after 0 of 2 key presses.";
@@ -257,13 +260,13 @@ mod tests {
         assert_eq!(end(DeskStop::Stopped { done: 2 }).0, Outcome::Stopped);
         let failed = end(DeskStop::Failed("the disk is full".to_owned()));
         let report = "It failed: the disk is full. Some or all of the keys may have been pressed \
-                      already. No picture was kept.";
+                      already. No picture came back.";
         assert_eq!(failed, (Outcome::Failed, report.to_owned()));
         assert_eq!(
             end(DeskStop::Refused("no such key".to_owned())),
             (
                 Outcome::Failed,
-                "It could not be done: no such key.".to_owned()
+                "It could not be done: no such key. No picture came back.".to_owned()
             )
         );
     }

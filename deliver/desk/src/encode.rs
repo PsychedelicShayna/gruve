@@ -10,8 +10,8 @@ use image::codecs::png::PngEncoder;
 use image::imageops::{self, FilterType};
 use image::{ImageError, RgbImage};
 
-use crate::Picture;
 use crate::capture::Shot;
+use crate::{DeskStop, Picture};
 
 /// A message to the assistant's process has to stay under 1 MiB, and base64 adds a third.
 const LARGEST_JPEG: usize = 700_000;
@@ -59,26 +59,19 @@ fn make_small_jpeg(pixels: &RgbImage) -> Result<(Vec<u8>, u32), ImageError> {
     }
 }
 
-/// Nobody learns of a file if saving fails, and it can show anything that was on the screen.
-fn delete(png: &Path) {
-    // It failed already, and that is what the caller hears.
-    let _ = std::fs::remove_file(png);
-}
-
-/// The file is gone if it could not be written as a whole.
-fn write_png(pixels: &RgbImage, png: &Path, file: File) -> Result<(), ImageError> {
+fn write_png(pixels: &RgbImage, file: File) -> Result<(), ImageError> {
     let mut writer = BufWriter::new(file);
-    let encoder = PngEncoder::new(&mut writer);
-    let written = pixels.write_with_encoder(encoder);
-    let written = written.and_then(|()| Ok(writer.flush()?));
-    written.inspect_err(|_| delete(png))
+    pixels.write_with_encoder(PngEncoder::new(&mut writer))?;
+    Ok(writer.flush()?)
 }
 
-fn save(shot: &Shot, folder: &Path) -> Result<Picture, ImageError> {
+/// `files` gets the file as soon as it exists.
+fn save(shot: &Shot, folder: &Path, files: &mut Vec<PathBuf>) -> Result<Picture, ImageError> {
     let pixels = shot.develop();
     let (jpeg, jpeg_shrunk) = make_small_jpeg(&pixels)?;
     let (png, file) = create_next_file(folder)?;
-    write_png(&pixels, &png, file)?;
+    files.push(png.clone());
+    write_png(&pixels, file)?;
 
     let (width, height) = pixels.dimensions();
     Ok(Picture {
@@ -91,23 +84,36 @@ fn save(shot: &Shot, folder: &Path) -> Result<Picture, ImageError> {
     })
 }
 
+/// Deletes the files, because nobody else learns of them, and they can show anything that was on
+/// the screen. The error names those that cannot be deleted.
+fn roll_back(files: &[PathBuf], why: &ImageError) -> DeskStop {
+    let is_still_there = |file: &&PathBuf| {
+        let deleted = std::fs::remove_file(file);
+        deleted.is_err_and(|it| it.kind() != ErrorKind::NotFound)
+    };
+    let left = files.iter().filter(is_still_there);
+    let left: Vec<_> = left.map(|it| it.display().to_string()).collect();
+    DeskStop::Failed(match left.is_empty() {
+        true => why.to_string(),
+        false => format!(
+            "{why}. These pictures of the screen could not be deleted: {}",
+            left.join(", ")
+        ),
+    })
+}
+
 /// Saves all of them or none.
-pub(crate) fn save_all(shots: &[Shot], folder: &Path) -> Result<Vec<Picture>, ImageError> {
-    let mut pictures: Vec<Picture> = Vec::new();
-    for shot in shots {
-        match save(shot, folder) {
-            Ok(picture) => pictures.push(picture),
-            Err(why) => {
-                pictures.iter().for_each(|it| delete(&it.png));
-                return Err(why);
-            }
-        }
-    }
-    Ok(pictures)
+pub(crate) fn save_all(shots: &[Shot], folder: &Path) -> Result<Vec<Picture>, DeskStop> {
+    let mut files = Vec::new();
+    let pictures = shots.iter().map(|shot| save(shot, folder, &mut files));
+    let pictures: Result<Vec<_>, _> = pictures.collect();
+    pictures.map_err(|why| roll_back(&files, &why))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     /// A new empty folder that is gone at the end.
@@ -146,13 +152,28 @@ mod tests {
     }
 
     #[test]
-    fn half_a_file_does_not_stay() {
-        let folder = Folder::create("half");
-        let png = folder.0.join("picture-1.png");
-        std::fs::write(&png, "").unwrap();
-        let only_to_read = File::open(&png).unwrap();
+    fn a_file_that_cannot_be_deleted_is_named() {
+        let folder = Folder::create("locked");
+        let allow = |mode| {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&folder.0, permissions).unwrap();
+        };
+        let (kept, gone) = (folder.0.join("picture-1.png"), folder.0.join("gone.png"));
+        std::fs::write(&kept, "half a pic").unwrap();
+        let why = ImageError::IoError(ErrorKind::StorageFull.into());
+        let files = [kept.clone(), gone];
 
-        assert!(write_png(&RgbImage::new(4, 3), &png, only_to_read).is_err());
+        allow(0o500);
+        let locked = roll_back(&files, &why).to_string();
+        allow(0o700);
+        let open = roll_back(&files, &why).to_string();
+
+        let name = kept.display().to_string();
+        assert!(
+            locked.ends_with(&format!("could not be deleted: {name}")),
+            "{locked}"
+        );
+        assert_eq!(open, why.to_string());
         assert_eq!(folder.count(), 0);
     }
 
