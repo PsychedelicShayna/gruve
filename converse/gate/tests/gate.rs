@@ -177,6 +177,23 @@ async fn a_closed_gate_ends_what_goes_through_it() {
 }
 
 #[tokio::test]
+async fn a_server_that_is_down_is_not_called_closed() {
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    drop(socket);
+    let gate = Gate::open(Some(local(port))).await.unwrap();
+    let request = format!("GET http://127.0.0.1:{port}/ HTTP/1.1\r\n\r\n");
+    let answer = hear_refusal(&gate, &request).await;
+    assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
+
+    let port = serve_with("SSH-2.0-OpenSSH\r\n\r\n").await;
+    let gate = Gate::open(Some(local(port))).await.unwrap();
+    let request = format!("GET http://127.0.0.1:{port}/ HTTP/1.1\r\n\r\n");
+    let answer = hear(&mut send(&gate, &request).await).await;
+    assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
+}
+
+#[tokio::test]
 async fn a_guarded_program_has_no_way_around() {
     let gate = Gate::open(None).await.unwrap();
     let mut program = Command::new("env");

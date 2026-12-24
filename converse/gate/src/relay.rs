@@ -9,17 +9,27 @@ use tokio::net::TcpStream;
 use tokio::net::tcp::{ReadHalf, WriteHalf};
 use tokio::time::{Instant, sleep};
 
+use crate::refuse;
 use crate::request::{encode, read_answer};
 
 /// The head of a request or an answer. Programs and servers send far less.
 const LONGEST_HEAD: usize = 64 * 1024;
-const END_OF_HEAD: &[u8] = b"\r\n\r\n";
 
 /// A model can think for minutes before it says something.
 const QUIET: Duration = Duration::from_secs(15 * 60);
-/// The same once one side has nothing more to say. Without it, a server that never hangs up would
+/// The same once one side has hung up. What is on its way may still arrive. Without it, a server that never hangs up would
 /// keep its connection when the program is long gone.
 const QUIET_AT_THE_END: Duration = Duration::from_secs(30);
+
+/// Where the empty line is that ends a head: the place before it and the one behind it.
+fn find_end(read: &[u8]) -> Option<(usize, usize)> {
+    let mut breaks = (0..read.len()).filter(|it| read[*it] == b'\n');
+    breaks.find_map(|at| match &read[at + 1..] {
+        [b'\n', ..] => Some((at, at + 2)),
+        [b'\r', b'\n', ..] => Some((at, at + 3)),
+        _ => None,
+    })
+}
 
 /// Reads up to the empty line. `read` is what has arrived already. Returns what came before the line
 /// and what came behind it.
@@ -28,9 +38,8 @@ pub async fn read_head(
     mut read: Vec<u8>,
 ) -> Option<(String, Vec<u8>)> {
     loop {
-        let mut places = read.windows(END_OF_HEAD.len());
-        if let Some(end) = places.position(|it| it == END_OF_HEAD) {
-            let rest = read.split_off(end + END_OF_HEAD.len());
+        if let Some((end, begin)) = find_end(&read) {
+            let rest = read.split_off(begin);
             read.truncate(end);
             // Every byte is one letter here, whatever it means, so nothing gets lost.
             return Some((read.into_iter().map(char::from).collect(), rest));
@@ -81,13 +90,20 @@ async fn copy(from: &mut ReadHalf<'_>, to: &mut WriteHalf<'_>, watch: &Watch) ->
 
 /// A server can keep the connection open although it was asked not to. The program would then send
 /// its next request here as well, also one for somebody else.
-async fn answer_once(from: &mut ReadHalf<'_>, to: &mut WriteHalf<'_>) -> io::Result<()> {
+async fn answer_once(
+    from: &mut ReadHalf<'_>,
+    to: &mut WriteHalf<'_>,
+    watch: &Watch,
+) -> io::Result<()> {
     let mut early = Vec::new();
     loop {
         let head = read_head(from, early).await;
-        let (head, rest) = head.ok_or(io::ErrorKind::InvalidData)?;
-        let (head, is_last) = read_answer(&head).ok_or(io::ErrorKind::InvalidData)?;
+        let answer = head.and_then(|(head, rest)| Some((read_answer(&head)?, rest)));
+        let Some(((head, is_last), rest)) = answer else {
+            return refuse(to, "502 Bad Gateway", "The server's answer makes no sense.").await;
+        };
         to.write_all(&encode(&head)).await?;
+        watch.note();
         if is_last {
             return to.write_all(&rest).await;
         }
@@ -107,7 +123,7 @@ pub async fn relay(
 
     let answer = async {
         if !is_tunnel {
-            answer_once(&mut from_server, &mut to_program).await?;
+            answer_once(&mut from_server, &mut to_program, &watch).await?;
         }
         copy(&mut from_server, &mut to_program, &watch).await
     };

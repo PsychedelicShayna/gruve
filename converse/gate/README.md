@@ -17,9 +17,11 @@ gate.guard(&mut command);   // sets the variables for a proxy, and removes those
 
 **Not closed:** your router under its own public address. A page's server knows that address, because you came from there, and many routers answer to it from inside. The gate cannot tell it from any other address. What it lets through there is a request without your sign-ins.
 
+The answer is `403` for an address at home and `502` if a server cannot be reached.
+
 It is a wall only for a program that uses its proxy. It does not stop one that wants to get around it.
 
-A connection ends after 15 minutes in which nothing goes through, or 30 seconds after one side hangs up. An unencrypted request gets one answer and then a new connection.
+A connection ends after 15 minutes in which nothing goes through. Once one side has hung up, 30 such seconds are enough. An unencrypted request gets one answer and then a new connection.
 
 Other programs on this PC can use the gate as well while it is open. It gives them nothing that they could not reach themselves.
 

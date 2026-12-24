@@ -42,38 +42,49 @@ fn read_target(authority: &str, usual_port: Option<u16>) -> Option<Target> {
     })
 }
 
+fn split_lines(head: &str) -> impl Iterator<Item = &str> {
+    // Old servers end a line with less than they should.
+    head.split('\n').map(|line| line.trim_end_matches('\r'))
+}
+
 fn name_of(line: &str) -> Option<String> {
     let (name, _) = line.split_once(':')?;
     Some(name.trim().to_ascii_lowercase())
 }
 
-/// Copies the lines that are for the other end, and ends the head. The others are about the
-/// connection to the gate, or say who the program is to it. A `Connection` line can name more of
-/// them.
-///
-/// Each connection is for one request, because a second one could want to go somewhere else.
-fn finish_head(mut head: String, lines: Vec<&str>) -> Option<String> {
+/// Copies the lines that are for the other end. The others are about the connection to the gate, or
+/// say who the program is to it. A `Connection` line can name more of them. What makes no sense is
+/// left to the other end.
+fn copy_lines<'a>(head: &mut String, lines: impl Iterator<Item = &'a str>, also_ours: &[&str]) {
+    let lines: Vec<_> = lines.collect();
     let mut ours = vec!["connection".to_owned(), "keep-alive".to_owned()];
-    for line in &lines {
-        if name_of(line)? == "connection" {
-            let (_, names) = line.split_once(':')?;
+    ours.extend(also_ours.iter().map(|&it| it.to_owned()));
+    for (name, names) in lines.iter().filter_map(|line| line.split_once(':')) {
+        if name.trim().eq_ignore_ascii_case("connection") {
             ours.extend(names.split(',').map(|it| it.trim().to_ascii_lowercase()));
         }
     }
+
+    let is_ours = |name: String| name.starts_with("proxy-") || ours.contains(&name);
+    let mut is_kept = true;
     for line in lines {
-        let name = name_of(line)?;
-        if !name.starts_with("proxy-") && !ours.contains(&name) {
+        // A line that begins with a space goes on with the one before.
+        if !line.starts_with([' ', '\t']) {
+            is_kept = !name_of(line).is_some_and(is_ours);
+        }
+        if is_kept {
             head.push_str(line);
             head.push_str("\r\n");
         }
     }
-    head.push_str("Connection: close\r\n\r\n");
-    Some(head)
 }
+
+/// Each connection is for one request, because a second one could want to go somewhere else.
+const LAST: &str = "Connection: close\r\n\r\n";
 
 /// Reads everything up to the empty line, without it.
 pub fn read_request(head: &str) -> Option<Request> {
-    let mut lines = head.split("\r\n");
+    let mut lines = split_lines(head);
     let mut words = lines.next()?.split(' ');
     let (method, address, version) = (words.next()?, words.next()?, words.next()?);
     if words.next().is_some() || !version.starts_with("HTTP/1.") {
@@ -92,23 +103,24 @@ pub fn read_request(head: &str) -> Option<Request> {
     let target = read_target(authority, Some(80))?;
 
     let slash = if path.starts_with('/') { "" } else { "/" };
-    let head = format!("{method} {slash}{path} {version}\r\nHost: {authority}\r\n");
-    let lines = lines.filter(|line| name_of(line).is_none_or(|name| name != "host"));
-    let head = finish_head(head, lines.collect())?;
+    let mut head = format!("{method} {slash}{path} {version}\r\nHost: {authority}\r\n");
+    copy_lines(&mut head, lines, &["host"]);
+    head.push_str(LAST);
     Some(Request::Plain { target, head })
 }
 
 /// Reads the head of an answer. Returns what the program gets, and whether it is the last head. A
 /// server can say first that it will answer soon.
 pub fn read_answer(head: &str) -> Option<(String, bool)> {
-    let mut lines = head.split("\r\n");
+    let mut lines = split_lines(head);
     let status = lines.next()?;
     let code = status.strip_prefix("HTTP/1.")?.split(' ').nth(1)?;
-    if code.starts_with('1') {
-        return Some((format!("{head}\r\n\r\n"), false));
-    }
-    let head = finish_head(format!("{status}\r\n"), lines.collect())?;
-    Some((head, true))
+    let is_last = !code.starts_with('1');
+
+    let mut head = format!("{status}\r\n");
+    copy_lines(&mut head, lines, &[]);
+    head.push_str(if is_last { LAST } else { "\r\n" });
+    Some((head, is_last))
 }
 
 /// The bytes of a head that was read byte by byte.
@@ -165,10 +177,18 @@ mod tests {
         let head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
         assert_eq!(answer, Some((head.to_owned(), true)));
 
-        let answer = read_answer("HTTP/1.1 100 Continue");
-        let head = "HTTP/1.1 100 Continue\r\n\r\n";
-        assert_eq!(answer, Some((head.to_owned(), false)));
+        let early = "HTTP/1.1 103 Early Hints\r\nLink: x\r\nConnection: X-Own\r\nX-Own: 1";
+        let head = "HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n";
+        assert_eq!(read_answer(early), Some((head.to_owned(), false)));
         assert_eq!(read_answer("SSH-2.0-OpenSSH"), None);
+    }
+
+    #[test]
+    fn an_old_server_is_understood() {
+        let answer = "HTTP/1.0 200 OK\nX-Long: a\n\tb\nKeep-Alive: 5\n 6\nwhat is this\nX-Last: c";
+        let head = "HTTP/1.0 200 OK\r\nX-Long: a\r\n\tb\r\nwhat is this\r\nX-Last: c\r\n\
+                    Connection: close\r\n\r\n";
+        assert_eq!(read_answer(answer), Some((head.to_owned(), true)));
     }
 
     #[test]
@@ -181,7 +201,6 @@ mod tests {
             "GET http://me@example.org/ HTTP/1.1",
             "GET http://example.org/a b HTTP/1.1",
             "GET http://example.org/ HTTP/2",
-            "GET http://example.org/ HTTP/1.1\r\nno name",
         ] {
             assert_eq!(read_request(head), None, "{head}");
         }

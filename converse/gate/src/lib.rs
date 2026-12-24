@@ -32,6 +32,10 @@ const TO_CONNECT: Duration = Duration::from_secs(10);
 /// All of them, and finding out which there are.
 const TO_FIND: Duration = Duration::from_secs(30);
 
+/// Many programs show their person only the status, so it tells the two apart.
+const CLOSED: &str = "403 Forbidden";
+const UNREACHABLE: &str = "502 Bad Gateway";
+
 /// Open until it is dropped. That also ends every connection that goes through it.
 pub struct Gate {
     address: SocketAddr,
@@ -105,26 +109,31 @@ async fn is_outside(address: IpAddr) -> bool {
     is_public(address) && own.is_ok_and(|own| !is_at_home(own, address))
 }
 
-async fn connect(target: &Target, is_admitted: bool) -> Result<TcpStream, String> {
+/// Otherwise returns the status and the reason for the program.
+async fn connect(target: &Target, is_admitted: bool) -> Result<TcpStream, (&'static str, String)> {
     let host = &target.host;
     let found = lookup_host((host.as_str(), target.port)).await;
-    let found = found.map_err(|why| format!("{host} was not found: {why}"))?;
+    let found = found.map_err(|why| (UNREACHABLE, format!("{host} was not found: {why}")))?;
 
-    let mut why = format!("{host} is not on the public Internet");
+    let mut why = (CLOSED, format!("{host} is not on the public Internet"));
     for address in found {
         if !is_admitted && !is_outside(address.ip()).await {
             continue;
         }
         match timeout(TO_CONNECT, TcpStream::connect(address)).await {
             Ok(Ok(server)) => return Ok(server),
-            Ok(Err(error)) => why = format!("{host} does not answer: {error}"),
-            Err(_) => why = format!("{host} does not answer"),
+            Ok(Err(error)) => why = (UNREACHABLE, format!("{host} does not answer: {error}")),
+            Err(_) => why = (UNREACHABLE, format!("{host} does not answer")),
         }
     }
     Err(why)
 }
 
-async fn refuse(program: &mut TcpStream, status: &str, why: &str) -> io::Result<()> {
+async fn refuse(
+    program: &mut (impl AsyncWriteExt + Unpin),
+    status: &str,
+    why: &str,
+) -> io::Result<()> {
     let length = why.len();
     let answer = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\n\
@@ -146,10 +155,11 @@ async fn serve(mut program: TcpStream, admitted: Option<Target>) -> io::Result<(
     let target = request.target();
     let is_admitted = admitted.as_ref() == Some(target);
     let connected = timeout(TO_FIND, connect(target, is_admitted)).await;
-    let connected = connected.unwrap_or_else(|_| Err(format!("{} takes too long", target.host)));
+    let connected =
+        connected.unwrap_or_else(|_| Err((UNREACHABLE, format!("{} takes too long", target.host))));
     let mut server = match connected {
         Ok(server) => server,
-        Err(why) => return refuse(&mut program, "403 Forbidden", &why).await,
+        Err((status, why)) => return refuse(&mut program, status, &why).await,
     };
     match &request {
         Request::Tunnel(_) => program.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?,
