@@ -39,7 +39,7 @@ impl Machine {
 
     /// Only what workers brought back is worth telling after the matter itself is over.
     fn quieten_news(&mut self) {
-        self.turn.unreported.clear();
+        self.turn.note_all_reported();
         let is_result = |item: &Untold| matches!(item.news, News::Worker { .. });
         self.turn.unsent_news.retain(is_result);
         for item in &mut self.turn.unsent_news {

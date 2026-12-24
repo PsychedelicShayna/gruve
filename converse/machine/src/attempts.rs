@@ -22,7 +22,8 @@ pub(crate) struct Origin(BTreeMap<PromptId, Bond>);
 /// How likely it is about one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Bond {
-    /// That one was done before, or in the turn before. Nobody can tell which.
+    /// Most likely it is about something else. That one was done before, or in the turn before, and
+    /// nobody can tell which.
     Weak,
     Plain,
 }
@@ -36,6 +37,13 @@ impl Origin {
     pub(crate) fn join(&mut self, other: &Origin) {
         for (attempt, bond) in &other.0 {
             self.add(*attempt, *bond);
+        }
+    }
+
+    /// It is hardly about any of them, but it can be.
+    pub(crate) fn join_weakly(&mut self, other: &Origin) {
+        for attempt in other.0.keys() {
+            self.add(*attempt, Bond::Weak);
         }
     }
 
@@ -162,11 +170,11 @@ impl Attempts {
                 .all(|attempt| attempt.order == order)
     }
 
-    /// The newest order behind it.
+    /// The newest order behind it, if possible one that it is likely about.
     pub(crate) fn find_newest_order(&self, origin: &Origin) -> Option<UttId> {
-        self.find_attempts(origin)
-            .last()
-            .map(|attempt| attempt.order)
+        let known = origin.0.iter().filter(|(id, _)| self.0.contains_key(id));
+        let (newest, _) = known.max_by_key(|(id, bond)| (**bond, **id))?;
+        self.find_order(*newest)
     }
 
     /// The part that is still allowed. New work can only be for that. If somebody stopped the rest,

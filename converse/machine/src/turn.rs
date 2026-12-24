@@ -110,6 +110,9 @@ pub(crate) struct Turn {
     /// What is done although the person never heard how it went. The reminder is about all of it,
     /// so nobody needs one when this is empty.
     pub(crate) unreported: Vec<Unreported>,
+    /// What ended without a report but needs no reminder, because a worker goes on or a failure was
+    /// heard. The next reminder can be taken to be about that too.
+    quietly_done: Origin,
     /// What the assistant wrote at the end of its last turn.
     last_words: String,
     /// The event for which the assistant's program was last asked whether it lives, because of a
@@ -152,6 +155,7 @@ impl Turn {
         for missing in &self.unreported {
             origin.join(&missing.origin);
         }
+        origin.join_weakly(&self.quietly_done);
         origin
     }
 
@@ -196,6 +200,12 @@ impl Turn {
         self.agent == AgentState::Running && attempts.may_be_for(&self.failed, utt)
     }
 
+    /// The person knows where everything stands.
+    pub(crate) fn note_all_reported(&mut self) {
+        self.unreported.clear();
+        self.quietly_done = Origin::default();
+    }
+
     /// The turn is over, and with it what only this turn still had in mind.
     fn forget_what_was_read(&mut self) {
         self.failed = Origin::default();
@@ -232,7 +242,7 @@ impl Machine {
         for prompted in &mut self.turn.prompts {
             prompted.is_answered |= prompted.accepted || !is_beginning_known;
         }
-        self.turn.unreported.clear();
+        self.turn.note_all_reported();
         self.withdraw_reminder();
     }
 
@@ -619,6 +629,14 @@ impl Machine {
         for prompted in &mut self.turn.prompts {
             if prompted.accepted && !was_over(prompted) {
                 prompted.heard_failure = Some(problem);
+                if self
+                    .turn
+                    .unreported
+                    .iter()
+                    .any(|it| it.prompt == prompted.prompt)
+                {
+                    self.turn.quietly_done.join(&prompted.find_origin());
+                }
                 let is_other = |missing: &Unreported| missing.prompt != prompted.prompt;
                 self.turn.unreported.retain(is_other);
             }
@@ -751,7 +769,7 @@ impl Machine {
             self.tell_unreported();
         } else {
             self.row("T18");
-            self.turn.unreported.clear();
+            self.turn.note_all_reported();
             self.hold(Some(Report {
                 state: State::NeedsInput,
                 note: self.turn.last_words.clone(),
@@ -781,18 +799,21 @@ impl Machine {
             return;
         };
         prompted.is_done = true;
-        let is_known = prompted.is_answered || prompted.heard_failure.is_some();
         // A reminder is about earlier ones, and those are still on the list.
-        let needs_a_report = !is_known && prompted.is_still_needed() && !prompted.is_reminder();
+        let can_be_reported = prompted.is_still_needed() && !prompted.is_reminder();
+        let is_unreported = can_be_reported && !prompted.is_answered;
+        let needs_a_report = is_unreported && prompted.heard_failure.is_none();
         let order = prompted.order;
         let origin = prompted.find_origin();
         let was_reminded = prompted.is_reminder();
-        if self.is_work_going_on() {
-            if was_reminded {
-                self.turn.unreported.clear();
-            }
-        } else if needs_a_report {
+        let is_work_going_on = self.is_work_going_on();
+        if is_work_going_on && was_reminded {
+            self.turn.unreported.clear();
+        }
+        if needs_a_report && !is_work_going_on {
             self.turn.unreported.push(Unreported { prompt, origin });
+        } else if is_unreported {
+            self.turn.quietly_done.join(&origin);
         }
         if let Some(utt) = order {
             self.row("U25");
