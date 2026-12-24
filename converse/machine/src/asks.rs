@@ -17,6 +17,15 @@ pub(crate) struct Ask {
     origin: Origin,
 }
 
+/// The question that a "yes" would be about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NewestAsk {
+    pub(crate) ask: AskId,
+    /// The event since which no other question was newer. When a newer one has come and gone, it is
+    /// not the same any more, because whoever spoke in between may have meant that one.
+    since: u64,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Asks {
     pub(crate) open: Vec<Ask>,
@@ -24,6 +33,7 @@ pub(crate) struct Asks {
     allowed: Vec<Ask>,
     /// Every question that has ever come, so that a repeated one is not asked again.
     known: BTreeSet<AskId>,
+    newest: Option<NewestAsk>,
 }
 
 impl Asks {
@@ -97,8 +107,18 @@ impl Machine {
         });
     }
 
-    pub(crate) fn find_newest_ask(&self) -> Option<AskId> {
-        self.asks.open.last().map(|newest| newest.ask)
+    /// After every event, so that no question comes and goes unnoticed.
+    pub(crate) fn note_newest_ask(&mut self) {
+        let newest = self.asks.open.last().map(|it| it.ask);
+        if newest != self.asks.newest.map(|it| it.ask) {
+            let since = self.seq;
+            self.asks.newest = newest.map(|ask| NewestAsk { ask, since });
+        }
+    }
+
+    pub(crate) fn find_newest_ask(&mut self) -> Option<NewestAsk> {
+        self.note_newest_ask();
+        self.asks.newest
     }
 
     fn tell_refused(&mut self, ask: Ask, why: &str) {

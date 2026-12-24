@@ -107,7 +107,7 @@ impl Machine {
 
     /// An answer that is not the text itself can still speak against a "yes" that waits for it, or
     /// against a text that seemed to be final.
-    fn weigh_earlier_answer(&mut self, utt: UttId) {
+    pub(crate) fn weigh_earlier_answer(&mut self, utt: UttId) {
         if self.find_spoken(utt).is_some_and(|it| it.is_final) {
             self.check_final_text(utt);
         } else if self.timers.is_running(Timer::Whole(utt)) {
@@ -132,14 +132,18 @@ impl Machine {
 
     pub(crate) fn whole_recognised(&mut self, utt: UttId, text: &str) {
         self.note_pass(utt, text);
-        if let Some(spoken) = self.find_awaited_whole(utt) {
-            spoken.whole = match list_words(text).is_empty() {
-                true => Whole::Missing,
-                false => Whole::Text(text.trim().to_owned()),
-            };
-            self.whole_changed(utt);
-        } else {
-            self.weigh_earlier_answer(utt);
+        let cause = self.cause;
+        let spoken = self.find_spoken(utt).filter(|it| it.takes_whole(cause));
+        let Some(spoken) = spoken else {
+            return self.weigh_earlier_answer(utt);
+        };
+        spoken.whole = match list_words(text).is_empty() {
+            true => Whole::Missing,
+            false => Whole::Text(text.trim().to_owned()),
+        };
+        match spoken.is_final {
+            true => self.check_final_text(utt),
+            false => self.whole_changed(utt),
         }
     }
 
@@ -156,13 +160,13 @@ impl Machine {
 
     pub(crate) fn whole_took_too_long(&mut self, utt: UttId) {
         if let Some(spoken) = self.find_spoken(utt) {
-            spoken.give_up_passes();
+            spoken.give_up_other_answers();
             self.whole_changed(utt);
         }
     }
 
     fn whole_changed(&mut self, utt: UttId) {
-        let is_all_there = |it: &mut Spoken| !it.is_any_pass_awaited();
+        let is_all_there = |it: &mut Spoken| !it.is_any_answer_awaited();
         if self.find_captured() == Some(utt) && self.find_spoken(utt).is_some_and(is_all_there) {
             self.clear_timer(Timer::Whole(utt));
         }
@@ -204,7 +208,7 @@ impl Machine {
                 return;
             }
             spoken.give_up_awaited_text();
-            spoken.give_up_passes();
+            spoken.give_up_other_answers();
             self.consider_settled(utt);
         }
     }
@@ -260,7 +264,7 @@ impl Machine {
                 .then_some(command),
             _ => None,
         };
-        let is_any_awaited = |it: &mut Spoken| it.is_any_pass_awaited();
+        let is_any_awaited = |it: &mut Spoken| it.is_any_answer_awaited();
         if command == Some(Command::Approve) && self.find_spoken(utt).is_some_and(is_any_awaited) {
             // It allows something, so nothing that is still to come may say otherwise.
             return self.wait_for_whole(utt);

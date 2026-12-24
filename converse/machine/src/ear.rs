@@ -2,11 +2,10 @@
 //!
 //! So far only the talk key starts one. Nothing else that is said is transcribed or kept.
 
-use gruve_events::{
-    AskId, Began, Cue, EarState, Event, Problem, SegId, Stage, State, Timer, UttId,
-};
+use gruve_events::{Began, Cue, EarState, Event, Problem, SegId, Stage, State, Timer, UttId};
 
 use crate::Machine;
+use crate::asks::NewestAsk;
 use crate::notices::{TRY_AGAIN, describe};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -39,19 +38,10 @@ pub(crate) struct NewSpeech {
     pub(crate) seq: u64,
     /// Its first sample.
     pub(crate) from: u64,
-    /// The question that was the open one since it began.
-    pub(crate) asked: Option<AskId>,
+    /// The question that was the newest one when it began.
+    pub(crate) asked: Option<NewestAsk>,
     /// This PC made sound meanwhile.
     pub(crate) is_over_sound: bool,
-}
-
-impl Ear {
-    /// Another question is the newest one now.
-    pub(crate) fn follow_question(&mut self, newest: Option<AskId>) {
-        if let Some(speech) = &mut self.overheard {
-            speech.asked = speech.asked.filter(|it| Some(*it) == newest);
-        }
-    }
 }
 
 impl Machine {
@@ -156,11 +146,12 @@ impl Machine {
     }
 
     pub(crate) fn speech_started(&mut self, seg: SegId, sample: u64) {
+        let asked = self.find_newest_ask();
         let speech = NewSpeech {
             seg,
             seq: self.seq,
             from: sample,
-            asked: self.find_newest_ask(),
+            asked,
             is_over_sound: self.ear.is_pc_playing,
         };
         match self.ear.mode {

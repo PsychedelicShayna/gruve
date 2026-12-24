@@ -17,7 +17,9 @@ use gruve_events::{
     AskId, Began, CallId, Command, EarState, Effect, Event, KeptWhy, Kind, Outcome, Problem,
     PromptId, Prompting, Report, Rest, SegId, Stage, State, Tool, UttId, Witness, WorkerId,
 };
-use hearing::{Hearing, Order, Pass, Piece, Said, find_first_order, list_words, read_command};
+use hearing::{
+    Hearing, Newest, Order, Pass, Piece, Request, Said, find_first_order, list_words, read_command,
+};
 use player::Player;
 
 const SAMPLES_PER_MS: u64 = 16;
@@ -62,11 +64,29 @@ struct Conversation {
     words: u64,
     calls: u64,
     questions: u64,
+    /// How many times another question became the newest one.
+    question_turns: u64,
+    newest_question: Option<AskId>,
+    /// The second half of a phrase, when the person paused in the middle of it.
+    rest_of_phrase: Option<&'static str>,
     serious_questions: BTreeSet<AskId>,
     /// Those that still work, with the event that gave the job.
     workers: BTreeMap<WorkerId, u64>,
     /// When the assistant is free again.
     free_ms: u64,
+}
+
+/// The last word is taken for another one that could be a command, or for none.
+fn mishear(words: &mut [String]) {
+    let count = words.len();
+    if let Some(last) = words.last_mut() {
+        *last = match last.as_str() {
+            "yes" => "no".to_owned(),
+            "no" => "yes".to_owned(),
+            _ if count == 1 => "shop".to_owned(),
+            _ => return,
+        };
+    }
 }
 
 fn write_text(words: &[String]) -> String {
@@ -96,6 +116,9 @@ impl Conversation {
             words: 0,
             calls: 0,
             questions: 0,
+            question_turns: 0,
+            newest_question: None,
+            rest_of_phrase: None,
             serious_questions: BTreeSet::new(),
             workers: BTreeMap::new(),
             free_ms: 0,
@@ -140,6 +163,34 @@ impl Conversation {
         let pieces = self.orders[&utt].pieces.iter().map(|seg| &self.pieces[seg]);
         let over = pieces.filter(|piece| !piece.is_going_on);
         over.flat_map(|piece| piece.words.clone()).collect()
+    }
+
+    /// What the person says next. Now and then they pause in the middle of a command.
+    fn say_words(&mut self) -> Vec<String> {
+        if let Some(rest) = self.rest_of_phrase.take()
+            && !self.dice.one_in(6)
+        {
+            let mut words = list_words(rest);
+            if rest == "conversation" && self.dice.one_in(2) {
+                self.words += 1;
+                words.push(format!("word{}", self.words));
+            }
+            return words;
+        }
+        if self.dice.one_in(10) {
+            let halves = [
+                ("go", "ahead"),
+                ("go", "ahead"),
+                ("computer go", "ahead"),
+                ("never", "mind"),
+                ("fresh", "conversation"),
+                ("computer fresh", "conversation"),
+            ];
+            let (first, rest) = self.dice.pick(&halves);
+            self.rest_of_phrase = Some(rest);
+            return list_words(first);
+        }
+        self.think_of_words()
     }
 
     fn think_of_words(&mut self) -> Vec<String> {
@@ -188,20 +239,23 @@ impl Conversation {
         };
         let words = match is_noise {
             true => Vec::new(),
-            false => self.think_of_words(),
+            false => self.say_words(),
         };
-        let asks = self.player.snapshot().asks;
+        let turn = self.question_turns;
+        let asked = self.newest_question.map(|ask| Newest { ask, turn });
         let piece = Piece {
             words,
             witness,
-            asked: asks.last().map(|ask| ask.ask),
+            asked,
             began: self.player.count_events() + 1,
             is_over_sound: self.is_pc_playing,
             is_going_on: true,
             order: None,
             heard: None,
             answers: Vec::new(),
+            requests: Vec::new(),
             rev: None,
+            is_heard_as_echo: false,
             is_draft_warned: false,
         };
         let length_ms = SILENCE_MS + 200 + self.dice.below(2_500);
@@ -326,11 +380,21 @@ impl Conversation {
     }
 
     fn recognise_piece(&mut self, cause: u64, seg: SegId) {
+        if let Some(piece) = self.pieces.get_mut(&seg) {
+            piece.requests.push(Request {
+                asked: cause,
+                asked_ms: self.now_ms,
+                is_answered: false,
+            });
+        }
         let is_missed = !self.is_smooth && self.dice.one_in(12);
         let piece = &self.pieces[&seg];
         let witness = piece.witness;
         let mut words = piece.words.clone();
         self.miss_a_word(&mut words);
+        if !self.is_smooth && self.dice.one_in(12) {
+            mishear(&mut words);
+        }
         let text = match is_missed {
             true => String::new(),
             false => write_text(&words),
@@ -495,11 +559,15 @@ impl Conversation {
             let order = find_first_order(text).unwrap_or(text);
             order == list_words(raw)
         };
+        let is_misheard = order.typed.is_none() && hearing.is_as_good(&list_words(raw));
         self.demand(
-            texts.iter().any(is_sent_as),
+            is_misheard || texts.iter().any(is_sent_as),
             "an order is sent with other words than were said",
         );
-        let mut texts = texts.iter().filter(|text| is_sent_as(text));
+        let sent = list_words(raw);
+        let is_it =
+            |text: &&Vec<String>| is_sent_as(text) || is_misheard && text.len() == sent.len();
+        let mut texts = texts.iter().filter(is_it);
         self.demand(
             order.typed.is_some() || texts.any(|text| !hearing.loses_words(text)),
             "an order is sent without words that GRUVE knows",
@@ -824,22 +892,38 @@ impl Conversation {
                 let Some(piece) = piece.filter(|it| it.order.is_some()) else {
                     return;
                 };
-                let is_old = piece.rev.is_some_and(|known| known >= *rev);
-                if is_old || (!last && piece.heard.is_some()) {
+                let is_newer = piece.rev.is_none_or(|known| known < *rev);
+                if !last {
+                    if is_newer && piece.heard.is_none() {
+                        piece.rev = Some(*rev);
+                        piece.is_draft_warned |= *witness != Witness::Clear;
+                    }
                     return;
                 }
-                piece.rev = Some(*rev);
-                // An answer with fewer words does not take back what was heard before.
+                note_answered(piece, cause);
                 let words = list_words(text);
                 let is_echo = *witness == Witness::Echo;
-                if *last && !is_echo {
+                if !is_echo {
                     piece.answers.push(words.clone());
                 }
-                let known = piece.heard.as_ref().map_or(0, Vec::len);
-                match last {
-                    true if !is_echo && words.len() < known => {}
-                    true => piece.heard = Some(words),
-                    false => piece.is_draft_warned |= *witness != Witness::Clear,
+                // In whatever order the answers come, one with fewer words does not take back what
+                // another one had.
+                let is_better = match &piece.heard {
+                    Some(known) if !is_echo && !piece.is_heard_as_echo => {
+                        words.len() > known.len() || is_newer && words.len() == known.len()
+                    }
+                    Some(_) => is_newer,
+                    None => true,
+                };
+                piece.rev = piece.rev.max(Some(*rev));
+                if is_better {
+                    piece.is_heard_as_echo = is_echo;
+                    piece.heard = Some(words);
+                }
+            }
+            Event::TextFailed { seg, .. } => {
+                if let Some(piece) = self.pieces.get_mut(seg) {
+                    note_answered(piece, cause);
                 }
             }
             Event::TextWhole { utt, text } => {
@@ -959,8 +1043,10 @@ impl Conversation {
     fn follow_questions(&mut self) {
         let asks = self.player.snapshot().asks;
         let newest = asks.last().map(|ask| ask.ask);
+        self.question_turns += u64::from(newest != self.newest_question);
+        self.newest_question = newest;
         for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
-            piece.asked = piece.asked.filter(|asked| Some(*asked) == newest);
+            piece.asked = piece.asked.filter(|asked| Some(asked.ask) == newest);
         }
     }
 
@@ -1057,6 +1143,13 @@ fn is_by_hand(event: &Event) -> bool {
         Event::User { .. } | Event::KeptChosen { .. } => true,
         Event::Typed { text } => read_command(&list_words(text)).is_some(),
         _ => false,
+    }
+}
+
+fn note_answered(piece: &mut Piece, cause: u64) {
+    let mut requests = piece.requests.iter_mut();
+    if let Some(request) = requests.find(|it| it.asked == cause) {
+        request.is_answered = true;
     }
 }
 
