@@ -59,7 +59,6 @@ class MainActivity : Activity() {
     private lateinit var inputPort: EditText
     private lateinit var inputToken: EditText
     private lateinit var setupNote: TextView
-    private lateinit var setupPrefix: Button
     // AUDIO
     private lateinit var micAction: Button
     private lateinit var micTitle: TextView
@@ -208,7 +207,6 @@ class MainActivity : Activity() {
         inputPort = findViewById(R.id.input_port)
         inputToken = findViewById(R.id.input_token)
         setupNote = findViewById(R.id.setup_note)
-        setupPrefix = findViewById(R.id.setup_prefix)
         micAction = findViewById(R.id.mic_action)
         micTitle = findViewById(R.id.mic_title)
         micDetail = findViewById(R.id.mic_detail)
@@ -375,8 +373,6 @@ class MainActivity : Activity() {
                 inputHost.error = null
             }
         }
-        setupPrefix.setOnClickListener { editSlot(PREFIX_SLOT, 0) }
-        findViewById<Button>(R.id.setup_edit_keys).setOnClickListener { showScreen(Screen.INPUT); setEditing(true) }
 
         bindDeck()
         buildAux()
@@ -764,21 +760,19 @@ class MainActivity : Activity() {
             pairingOpen = true
             startActivityForResult(Intent(this, PairActivity::class.java), REQUEST_PAIR)
         }
-        if (!hasProfile()) return scan()
-        val previous = prefs.savedPhoneId()
-        val notice = if (previous == null) "" else getString(R.string.phone_replace, previous)
-        AlertDialog.Builder(this)
-            .setTitle("Replace this PC?")
-            .setMessage(getString(R.string.phone_replace_intro) + notice)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Scan code") { _, _ -> scan() }
-            .show()
+        Computers(prefs).remember()
+        scan()
     }
 
     @Deprecated("Framework activity result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQUEST_PAIR || resultCode != RESULT_OK) return
+        val computers = Computers(prefs)
+        var name = savedHost()
+        var index = 2
+        while (name in computers.names) name = "${savedHost()} ${index++}"
+        computers.remember(name)
         disconnectInput()
         healthGeneration++
         results = emptyList(); checkedAt = 0; nextHealth = 0
@@ -787,6 +781,30 @@ class MainActivity : Activity() {
 
     /** Refill on entry. A rotation restores the in-memory draft after this step. */
     private fun fillSetupFields() {
+        val computers = Computers(prefs)
+        computers.remember()
+        findViewById<EditText>(R.id.computer_name).setText(computers.current)
+        val list = findViewById<LinearLayout>(R.id.computers)
+        list.removeAllViews()
+        for (name in computers.names) list.addView(Button(this).apply {
+            text = if (name == computers.current) "✓  $name" else name
+            isAllCaps = false
+            minHeight = dp(48)
+            setOnClickListener {
+                if (StreamService.streamers.isNotEmpty()) {
+                    Toast.makeText(context, "Stop the mic before switching computers.", Toast.LENGTH_SHORT).show()
+                } else {
+                    disconnectInput()
+                    computers.select(name)
+                    healthGeneration++
+                    results = emptyList()
+                    checkedAt = 0
+                    nextHealth = 0
+                    showScreen(Screen.INPUT)
+                    connectInput()
+                }
+            }
+        })
         val phoneId = prefs.savedPhoneId()
         findViewById<TextView>(R.id.setup_phone_id).apply {
             visibility = if (phoneId == null) View.GONE else View.VISIBLE
@@ -857,7 +875,15 @@ class MainActivity : Activity() {
             return
         }
         if (ip in 1..65535) changes.putInt("input_port", ip)
+        val name = findViewById<EditText>(R.id.computer_name).text.toString().trim()
+            .ifBlank { host.text.toString().trim() }
+        val computers = Computers(prefs)
+        if (name != computers.current && name in computers.names) {
+            findViewById<EditText>(R.id.computer_name).error = "Choose a different name"
+            return
+        }
         changes.putString("input_host", ih).putString("input_token", remote).apply()
+        computers.remember(name)
         healthGeneration++
         results = emptyList(); checkedAt = 0; nextHealth = 0
         disconnectInput()
@@ -1243,7 +1269,6 @@ class MainActivity : Activity() {
     private fun renderKeys() {
         val prefix = prefixSlot()
         prefixButton.text = prefix.label
-        setupPrefix.text = getString(R.string.tmux_prefix_change, prefix.label)
         val panes = paneSlots()
         panePrevious.text = panes[0].label
         paneNext.text = panes[1].label

@@ -25,7 +25,7 @@
     <string name="viz_none">View: —</string>
 
     <string name="clip_focus_hint">Clipboard state appears when this app has focus.</string>
-    <string name="clip_empty">Phone clipboard is empty.</string>
+    <string name="clip_empty">Copy text on your phone, then come back here to send it.</string>
     <string name="clip_preview">Phone clipboard (%1$d chars): %2$s</string>
     <string name="clip_pc_off"> · PC reports clipboard=off, a send would be refused</string>
     <string name="paste_method_label">PC paste method (clipboard bridge)</string>
