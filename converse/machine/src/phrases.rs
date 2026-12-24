@@ -73,31 +73,21 @@ impl Meaning<'_> {
 struct Word {
     /// Lower case, without punctuation.
     plain: String,
-    /// Where it ends in the original text.
+    /// Where it begins and ends in the original text.
+    begin: usize,
     end: usize,
+    /// It is no part of a larger number, an amount or a sum, as the "1" in "-1", "$1" or "1.5" is.
+    stands_alone: bool,
 }
 
-/// Everything that is no letter, digit or apostrophe separates words, with or without a space, but
-/// a sign can belong to a number: "number -1" and "number 1.5" do not call GRUVE.
+/// Everything that is no letter, digit or apostrophe separates words, with or without a space.
 fn split_into_words(text: &str) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
     let mut is_inside = false;
 
-    let mut characters = text.char_indices().peekable();
-    let mut before = ' ';
-    while let Some((place, character)) = characters.next() {
-        let last = std::mem::replace(&mut before, character);
+    for (place, character) in text.char_indices() {
         let is_apostrophe = matches!(character, '\'' | '’');
-        let is_before_digit = characters.peek().is_some_and(|(_, it)| it.is_numeric());
-        // In "number-1" it is a hyphen, but no other sign is one.
-        let is_in_number = is_before_digit
-            && match character {
-                '.' | ',' if last.is_numeric() => true,
-                '.' | '-' => !last.is_alphanumeric(),
-                '+' | '−' => true,
-                _ => false,
-            };
-        if !character.is_alphanumeric() && !is_apostrophe && !is_in_number {
+        if !character.is_alphanumeric() && !is_apostrophe {
             is_inside = false;
             continue;
         }
@@ -106,7 +96,9 @@ fn split_into_words(text: &str) -> Vec<Word> {
             is_inside = true;
             words.push(Word {
                 plain: String::new(),
+                begin: place,
                 end: place,
+                stands_alone: true,
             });
         }
         if let Some(word) = words.last_mut() {
@@ -118,15 +110,35 @@ fn split_into_words(text: &str) -> Vec<Word> {
         }
     }
 
+    let mut before = 0;
+    for word in &mut words {
+        word.stands_alone =
+            is_plain_gap(&text[before..word.begin]) && ends_plainly(&text[word.end..]);
+        before = word.end;
+    }
     words
 }
 
+/// Whether nothing but a space, a full stop or a hyphen leads to the next word, as in "No. 1" and
+/// "number-one".
+fn is_plain_gap(gap: &str) -> bool {
+    gap == "-" || gap.strip_prefix('.').unwrap_or(gap).trim().is_empty()
+}
+
+/// Whether a number is over before this, as "1." is, but not "1%" or "1/2". In "1.5" the "5" is a
+/// word of its own, and no command has it.
+fn ends_plainly(rest: &str) -> bool {
+    let is_punctuation = |it: char| SEPARATORS.contains(&it) || matches!(it, '-' | '\'' | '(');
+    let next = rest.trim_start().chars().next();
+    next.is_none_or(|it| it.is_alphanumeric() || is_punctuation(it))
+}
+
+/// "One" is only looked for in GRUVE's name.
 fn starts_with(words: &[Word], phrase: &[&str]) -> bool {
-    words.len() >= phrase.len()
-        && phrase
-            .iter()
-            .zip(words)
-            .all(|(expected, word)| word.plain == *expected)
+    let is_expected = |(expected, word): (&&str, &Word)| {
+        word.plain == *expected && (word.stands_alone || !matches!(*expected, "one" | "1"))
+    };
+    words.len() >= phrase.len() && phrase.iter().zip(words).all(is_expected)
 }
 
 fn starts_with_wake_phrase(words: &[Word]) -> bool {
@@ -318,29 +330,41 @@ mod tests {
     }
 
     #[test]
-    fn a_number_with_a_sign_or_a_decimal_point_is_no_name() {
+    fn another_number_is_no_name() {
         let texts = [
             "Number -1, do it.",
             "Number −1, do it.",
             "Number +1, do it.",
-            "No +1, yes",
+            "No − 1, yes.",
+            "No, $1. Do it.",
+            "No, 1. Do it.",
             "Number 1.5, do it.",
             "Number 1,5, do it.",
+            "Number 1 - 5, do it.",
             "Number .1, do it.",
+            "Number ,1, do it.",
+            "Number 1%, do it.",
+            "Number 1 €, do it.",
+            "Number 1/2, do it.",
+            "Do it, number 1%",
+            "Number, one. Do it.",
         ];
         for text in texts {
-            assert_eq!(understand(text), Meaning::Order, "{text}");
+            let is_named = matches!(understand(text), Meaning::Command { by_name: true, .. });
+            assert!(!is_named, "{text}");
         }
-        let by_name = Meaning::Command {
-            command: Command::Approve,
-            by_name: true,
-        };
-        for text in ["Number-1, do it.", "No.1, do it.", "Number 1. Do it."] {
+        for text in [
+            "Number-1, do it.",
+            "No.1, do it.",
+            "Number 1. Do it.",
+            "Number one: do it.",
+            "Number one - do it.",
+        ] {
+            let by_name = Meaning::Command {
+                command: Command::Approve,
+                by_name: true,
+            };
             assert_eq!(understand(text), by_name, "{text}");
-        }
-        // Otherwise "1500" would lack a word that "1,500" has.
-        for text in ["Pay 1500", "Pay 1,500", "Pay 1.500"] {
-            assert_eq!(list_words(text).len(), 2, "{text}");
         }
     }
 
