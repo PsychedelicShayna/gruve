@@ -396,7 +396,7 @@ impl Spoken {
             }
             if piece.heard == Heard::Words {
                 let answers = piece.list_counting().into_iter();
-                let answers = answers.filter(|it| !it.words.is_empty() && wants(&it.text));
+                let answers = answers.filter(|it| wants(&it.text));
                 let answers: Vec<_> = answers.collect();
                 if texts.len() * answers.len() > MOST_COMBINATIONS {
                     return None;
@@ -410,7 +410,7 @@ impl Spoken {
             }
 
             let passes = self.passes.iter().filter(|it| it.segments == place + 1);
-            let passes = passes.filter(|it| !it.words.is_empty() && wants(&it.text));
+            let passes = passes.filter(|it| wants(&it.text));
             texts.extend(passes.filter(|it| wants_pass(it)).map(|it| it.text.clone()));
             texts.sort();
             texts.dedup();
@@ -436,7 +436,11 @@ impl Spoken {
         !self.segments.iter().any(is_from_pc)
             && self
                 .list_combinations(|_| true, |_| true)
-                .is_some_and(|texts| texts.iter().all(|it| is_named_yes(it)))
+                .is_some_and(|texts| {
+                    // A try that heard nothing at all says nothing about the others.
+                    let mut texts = texts.iter().filter(|it| !list_words(it).is_empty());
+                    texts.all(|it| is_named_yes(it))
+                })
     }
 
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
@@ -614,7 +618,8 @@ impl Spoken {
     pub(crate) fn is_stop_in_any_answer(&self) -> bool {
         let command = Command::Stop;
         let can_count = |pass: &Pass| self.is_from_person(&pass.words, pass.segments);
-        let texts = self.list_combinations(|it| fits_into(it, command), can_count);
+        let can_fit = |text: &str| !list_words(text).is_empty() && fits_into(text, command);
+        let texts = self.list_combinations(can_fit, can_count);
         // So many answers that could all be a part of it. In doubt, it was said.
         let is_said = || {
             let answers = self.segments.iter().flat_map(|it| it.list_counting());
@@ -684,7 +689,10 @@ impl Spoken {
         let words = list_words(text);
         let leaves_out = |pass: &Pass| {
             let (before, after) = self.segments.split_at(pass.segments);
-            let known = [&pass.words[..], &list_final_words(after)].concat();
+            // What this PC said is not missed.
+            let theirs = after.iter().filter(|it| !it.is_echo());
+            let theirs = theirs.flat_map(|it| list_final_words(slice::from_ref(it)));
+            let known: Vec<_> = pass.words.iter().cloned().chain(theirs).collect();
             has_more_words(&pass.words, before) && has_fewer_words(&words, &known)
         };
         let mut readings = self.list_readings().into_iter();
@@ -1360,6 +1368,10 @@ impl Machine {
 
         let mut is_any_kept = false;
         for utt in unfinished {
+            // A stop in the one before can have ended this one too.
+            if self.find_spoken(utt).is_none() {
+                continue;
+            }
             self.row("U14");
             is_any_kept |= self.lose_speech(utt);
         }
@@ -1373,6 +1385,19 @@ impl Machine {
             for segment in &mut spoken.segments {
                 segment.is_cut |= segment.to.is_none();
             }
+        }
+        let is_stop = |it: &mut Spoken| {
+            !it.segments.iter().any(|segment| segment.is_cut) && it.is_stop_in_any_answer()
+        };
+        if self.find_spoken(utt).is_some_and(is_stop) {
+            // All of it was heard, so it is no half order.
+            self.row("U7");
+            if self.utterances.is_collecting(utt) {
+                let ending = Ending::Command(Command::Stop);
+                self.emit(Event::UttEnded { utt, ending });
+            }
+            self.obey_spoken(utt, Command::Stop);
+            return false;
         }
         let spoken = self.find_spoken(utt);
         let may_have_words =

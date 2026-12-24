@@ -255,7 +255,6 @@ impl Hearing<'_> {
         let passes = self.passes.iter().filter(|it| it.pieces == count);
         let passes = passes.filter(|it| counts(it));
         let mut texts: Vec<_> = passes.filter_map(|it| it.heard.clone()).collect();
-        texts.retain(|it| !it.is_empty());
 
         let piece = self.pieces[last];
         if piece.heard.is_none() {
@@ -266,7 +265,7 @@ impl Hearing<'_> {
                 texts.push(before);
                 continue;
             }
-            let answers = piece.answers.iter().filter(|it| !it.is_empty());
+            let answers = piece.answers.iter();
             texts.extend(answers.map(|it| [&before[..], it].concat()));
         }
         texts
@@ -555,7 +554,9 @@ impl Hearing<'_> {
         let is_named_yes =
             |words: &[String]| is_named(words) && read_command(words) == Some(Command::Approve);
         let texts = self.combine_answers(self.pieces.len(), &|_| true);
-        texts.iter().all(|it| is_named_yes(it))
+        // Whoever heard nothing at all knows nothing about it.
+        let mut texts = texts.iter().filter(|it| !it.is_empty());
+        texts.all(|it| is_named_yes(it))
     }
 
     /// Whether the person said yes to this question. What cannot be undone needs GRUVE's name, and
