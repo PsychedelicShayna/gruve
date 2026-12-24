@@ -31,8 +31,10 @@ pub(crate) struct Prompted {
     /// The turn began with it. An order that arrives in the middle of a turn may be read by it or
     /// left for the next one, and only the assistant's program knows which.
     pub(crate) is_taken_in: bool,
-    /// A turn began before anybody had confirmed it, or followed one of which that is true. That
-    /// can have been its own, and then it is over although nobody says so.
+    /// The running turn can be its own although it is not taken for that: nobody had confirmed it
+    /// when the turn began, or the turn is taken for one of which that is true.
+    pub(crate) may_be_running: bool,
+    /// The same was true of a turn that has ended. So it can be over although nobody says so.
     pub(crate) may_be_over: bool,
     /// It was accepted when the turn began, and waits for its own.
     pub(crate) is_waiting: bool,
@@ -57,17 +59,17 @@ impl Prompted {
         self.order.is_none() && self.news.iter().any(|it| it.news == News::Unreported)
     }
 
-    /// What a step may be about if the assistant has this prompt in mind.
+    /// What a step may be about if the assistant has this prompt in mind. Whether it was over by
+    /// then can show later, so in doubt it counts for little from the start.
     pub(crate) fn find_origin(&self) -> Origin {
         let mut origin = self.news_origin.clone();
         if self.order.is_some() {
-            let bond = match self.may_be_over && self.is_done {
-                true => Bond::Weak,
-                false => Bond::Plain,
-            };
-            origin.add(self.prompt, bond);
+            origin.add(self.prompt, Bond::Plain);
         }
-        origin
+        match self.may_be_over {
+            true => origin.weaken(),
+            false => origin,
+        }
     }
 
     /// News can be over before its turn. Then nobody waits for that, and nothing is left that
@@ -193,6 +195,7 @@ impl Machine {
             is_late: false,
             is_given_up: false,
             is_taken_in: false,
+            may_be_running: false,
             may_be_over: false,
             is_waiting: false,
             is_receipt_played: false,
@@ -345,7 +348,7 @@ impl Machine {
             return;
         }
         prompted.accepted = true;
-        prompted.may_be_over |= is_doubtful;
+        prompted.may_be_running |= is_doubtful;
         let was_given_up = std::mem::take(&mut prompted.is_given_up);
         let order = prompted.order;
         let is_still_needed = prompted.is_still_needed();

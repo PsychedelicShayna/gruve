@@ -419,13 +419,13 @@ impl Machine {
         }
 
         for prompted in &mut self.turn.prompts {
-            prompted.may_be_over |= !is_begun && !prompted.accepted;
+            prompted.may_be_running = !is_begun && !prompted.accepted;
         }
         let mut begun = self.turn.prompts.iter().filter(|it| it.is_taken_in);
         self.turn.is_doubtful = begun.any(|it| it.may_be_over);
         let next = self.turn.prompts.iter_mut().find(|it| it.is_waiting);
         if let Some(next) = next.filter(|_| self.turn.is_doubtful) {
-            next.may_be_over = true;
+            next.may_be_running = true;
         }
 
         let sent = self.turn.prompts.iter().filter(|it| !it.is_done);
@@ -886,7 +886,7 @@ impl Machine {
             && self.turn.may_have_begun.iter().eq([&accepted]);
         if is_its_own && let Some(prompted) = self.find_prompt(accepted) {
             prompted.is_taken_in = true;
-            prompted.may_be_over = false;
+            prompted.may_be_running = false;
         }
     }
 
@@ -926,6 +926,9 @@ impl Machine {
         }
         self.clear_timer(Timer::Silent);
         self.turn.last_words = text.trim().to_owned();
+        for prompted in &mut self.turn.prompts {
+            prompted.may_be_over |= std::mem::take(&mut prompted.may_be_running);
+        }
 
         if let Some(problem) = error {
             let prompts = std::mem::take(&mut self.turn.prompts);

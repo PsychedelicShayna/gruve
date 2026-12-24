@@ -47,6 +47,12 @@ impl Origin {
         }
     }
 
+    pub(crate) fn weaken(&self) -> Origin {
+        let mut weak = Origin::default();
+        weak.join_weakly(self);
+        weak
+    }
+
     pub(crate) fn has(&self, attempt: PromptId) -> bool {
         self.0.contains_key(&attempt)
     }
