@@ -1,66 +1,139 @@
-//! The jobs that the assistant gives away. There are no workers yet, so only jobs that consist of
-//! exact steps are done: GRUVE presses the keys itself.
+//! The jobs that the assistant gives away. A job can begin with exact steps, which GRUVE does itself,
+//! and then have a task for a worker, which gets the pictures that the steps took. So far there is
+//! one kind of worker, the scout.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
+use std::mem::take;
 
-use gruve_events::{Event, Outcome, Step, UttId, WorkerId};
+use gruve_desk::Picture;
+use gruve_events::{Event, Kind, Outcome, Step, UttId, WorkerId};
 use gruve_steps::{Ended, Hands, OpenDesk};
+use gruve_workers::{Job as Task, News, Scout, Setup};
 use tokio::sync::mpsc;
 
 use crate::clock::Clock;
 use crate::complain::complain;
 use crate::handle::{Arrived, Input};
 
-pub const NO_WORKERS: &str = "There are no workers yet. Nothing was done. GRUVE can only do exact steps, with an empty task.";
+pub const NO_SCOUTS: &str = "There are no scouts here. Nothing was done.";
+const ONLY_SCOUTS: &str = "Only a `scout` can do a task so far. The other kinds can only do exact steps, with an empty task. Nothing was done.";
 const NO_DESKTOP: &str = "GRUVE has no desktop here to press keys on. Nothing was done.";
+const NOTHING_TO_DO: &str = "There was neither a task nor a step. Nothing was done.";
+const NOBODY_LOOKED: &str = " It was only taken, and nobody has seen it.";
+
+/// A scout that works until it is dropped.
+pub trait Worker: Send {
+    fn give(&self, task: Task);
+}
+
+impl Worker for Scout {
+    fn give(&self, task: Task) {
+        Scout::give(self, task);
+    }
+}
+
+/// How a scout tells its news.
+pub type Tell = Box<dyn Fn(News) + Send + Sync>;
+/// Starts a scout that tells its news to the given function.
+pub type ScoutLauncher = Box<dyn Fn(Tell) -> Box<dyn Worker> + Send>;
+
+pub fn launch_scouts(setup: Setup) -> ScoutLauncher {
+    Box::new(move |tell| Box::new(Scout::new(setup.clone(), tell)))
+}
+
+/// What jobs can be done with. Nothing of it has to be there.
+#[derive(Default)]
+pub struct Helpers {
+    pub desktop: Option<OpenDesk>,
+    pub scouts: Option<ScoutLauncher>,
+}
+
+/// What a scout tells. After a stop, news of the one before can still arrive.
+pub struct Scouted {
+    worker: WorkerId,
+    scout: u64,
+    news: News,
+}
+
+enum Stage {
+    /// Its steps are being done.
+    Steps,
+    /// Only the task is left. `done` is what there is to say about the steps.
+    Task {
+        done: String,
+        pictures: Vec<Vec<u8>>,
+    },
+    WithScout {
+        done: String,
+    },
+    Ended {
+        outcome: Outcome,
+        report: String,
+    },
+}
+
+struct Job {
+    /// The event that led to it.
+    cause: u64,
+    /// Empty if there are only steps.
+    task: String,
+    stage: Stage,
+}
+
+/// Everything that one worker still has to do. The machine takes the end of a job for the end of all
+/// jobs before it, so they end in their order.
+struct Known {
+    kind: Kind,
+    /// The scout and its number.
+    scout: Option<(u64, Box<dyn Worker>)>,
+    jobs: VecDeque<Job>,
+    is_stopped: bool,
+}
 
 pub struct Work {
     /// Nothing where there is no desktop.
     hands: Option<Hands>,
-    /// The events that led to the jobs of each worker, oldest first. Its jobs end in this order.
-    begun: HashMap<WorkerId, VecDeque<u64>>,
+    scouts: Option<ScoutLauncher>,
+    scouts_started: u64,
+    workers: HashMap<WorkerId, Known>,
+    inputs: mpsc::WeakUnboundedSender<Arrived>,
+    clock: Clock,
 }
 
-fn fail(worker: WorkerId, why: &str) -> Event {
-    Event::WorkerDone {
-        worker,
-        outcome: Outcome::Failed,
-        report: why.to_owned(),
-        aloud: None,
-    }
-}
+type Caused = (Event, u64);
 
-/// Nobody can look at them yet, and they can show anything that was on the screen.
-fn delete_pictures(ended: &Ended) -> &'static str {
-    for picture in &ended.pictures {
+/// The pictures for the scout. Their files are deleted, because they can show anything that was on
+/// the screen.
+fn take_pictures(ended: Ended) -> Vec<Vec<u8>> {
+    let read = |picture: Picture| {
         if let Err(why) = fs::remove_file(&picture.png) {
             complain("deleting a picture", why);
         }
-    }
-    match ended.pictures.is_empty() {
-        true => "",
-        false => " There is no worker yet who could look at the picture, so nobody has seen it.",
+        picture.jpeg
+    };
+    ended.pictures.into_iter().map(read).collect()
+}
+
+fn send(inputs: &mpsc::WeakUnboundedSender<Arrived>, clock: Clock, input: Input) {
+    if let Some(inputs) = inputs.upgrade() {
+        let at_ms = clock.now_ms();
+        // If this fails, the conversation has ended.
+        let _ = inputs.send(Arrived { input, at_ms });
     }
 }
 
 impl Work {
-    pub fn new(
-        desktop: Option<OpenDesk>,
-        inputs: mpsc::WeakUnboundedSender<Arrived>,
-        clock: Clock,
-    ) -> Work {
-        let tell = move |ended| {
-            if let Some(inputs) = inputs.upgrade() {
-                let at_ms = clock.now_ms();
-                let input = Input::Worked(ended);
-                // If this fails, the conversation has ended.
-                let _ = inputs.send(Arrived { input, at_ms });
-            }
-        };
+    pub fn new(helpers: Helpers, inputs: mpsc::WeakUnboundedSender<Arrived>, clock: Clock) -> Work {
+        let to = inputs.clone();
+        let tell = move |ended| send(&to, clock, Input::Worked(ended));
         Work {
-            hands: desktop.map(|open| Hands::new(open, tell)),
-            begun: HashMap::new(),
+            hands: helpers.desktop.map(|open| Hands::new(open, tell)),
+            scouts: helpers.scouts,
+            scouts_started: 0,
+            workers: HashMap::new(),
+            inputs,
+            clock,
         }
     }
 
@@ -71,57 +144,201 @@ impl Work {
         }
     }
 
-    /// Returns the end of the job if it is known at once. Otherwise it arrives as an input.
-    pub fn begin(
-        &mut self,
-        worker: WorkerId,
-        order: UttId,
-        task: &str,
-        steps: Vec<Step>,
-        cause: u64,
-    ) -> Option<Event> {
-        // The steps only prepare the task. Without somebody to do it, they would be for nothing.
-        if !task.trim().is_empty() || steps.is_empty() {
-            return Some(fail(worker, NO_WORKERS));
-        }
-        let Some(hands) = &mut self.hands else {
-            return Some(fail(worker, NO_DESKTOP));
+    /// The first job of a worker.
+    pub fn start(&mut self, worker: WorkerId, kind: Kind, job: NewJob) -> Vec<Caused> {
+        let known = Known {
+            kind,
+            scout: None,
+            jobs: VecDeque::new(),
+            is_stopped: false,
         };
-        hands.begin(worker, order, steps);
-        self.begun.entry(worker).or_default().push_back(cause);
-        None
+        self.workers.insert(worker, known);
+        self.begin(worker, job)
     }
 
+    /// One more. Steps are done at once, but a task waits for the ones before it.
+    pub fn begin(&mut self, worker: WorkerId, job: NewJob) -> Vec<Caused> {
+        let NewJob {
+            order,
+            task,
+            steps,
+            cause,
+        } = job;
+        let Some(known) = self.workers.get_mut(&worker) else {
+            return Vec::new();
+        };
+        let is_task = !task.trim().is_empty();
+        let refuse = |why: &str| Stage::Ended {
+            outcome: Outcome::Failed,
+            report: why.to_owned(),
+        };
+        let stage = match &mut self.hands {
+            _ if !is_task && steps.is_empty() => refuse(NOTHING_TO_DO),
+            _ if is_task && known.kind != Kind::Scout => refuse(ONLY_SCOUTS),
+            _ if is_task && self.scouts.is_none() => refuse(NO_SCOUTS),
+            _ if steps.is_empty() => Stage::Task {
+                done: String::new(),
+                pictures: Vec::new(),
+            },
+            None => refuse(NO_DESKTOP),
+            Some(hands) => {
+                hands.begin(worker, order, steps);
+                Stage::Steps
+            }
+        };
+        known.jobs.push_back(Job { cause, task, stage });
+        self.go_on(worker)
+    }
+
+    /// Nobody waits for what it still says. Only the hands tell when they are done, so that nothing
+    /// ends while a key may still be pressed.
     pub fn stop(&mut self, worker: WorkerId) {
         if let Some(hands) = &mut self.hands {
             hands.stop(worker);
         }
+        if let Some(known) = self.workers.get_mut(&worker) {
+            known.scout = None;
+            known.jobs.retain(|it| matches!(it.stage, Stage::Steps));
+            known.is_stopped = true;
+        }
+        self.forget_stopped(worker);
     }
 
-    pub fn stop_all(&mut self) {
+    /// Lets go of every key. Whoever only reads goes on.
+    pub fn stop_steps(&mut self) {
         if let Some(hands) = &mut self.hands {
             hands.stop_all();
         }
     }
 
-    /// Returns what the machine has to know, with the event that led to the job.
-    pub fn note_end(&mut self, ended: Ended) -> Option<(Event, u64)> {
-        let about_pictures = delete_pictures(&ended);
-        let begun = self.begun.get_mut(&ended.worker)?;
-        let cause = begun.pop_front()?;
-        if begun.is_empty() {
-            self.begun.remove(&ended.worker);
-        }
-        let event = Event::WorkerDone {
-            worker: ended.worker,
-            outcome: ended.outcome,
-            report: ended.report + about_pictures,
-            aloud: None,
+    /// Returns what the machine has to know, each with the event that led to the job.
+    pub fn note_steps(&mut self, ended: Ended) -> Vec<Caused> {
+        let (worker, outcome, report) = (ended.worker, ended.outcome, ended.report.clone());
+        let pictures = take_pictures(ended);
+        let Some(known) = self.workers.get_mut(&worker) else {
+            return Vec::new();
         };
-        Some((event, cause))
+        let is_with_hands = |it: &&mut Job| matches!(it.stage, Stage::Steps);
+        let Some(job) = known.jobs.iter_mut().find(is_with_hands) else {
+            return Vec::new();
+        };
+
+        job.stage = match (outcome, job.task.trim().is_empty()) {
+            // The steps can end just before the hands hear of the stop.
+            (Outcome::Finished, false) if !known.is_stopped => Stage::Task {
+                done: report,
+                pictures,
+            },
+            (Outcome::Finished, true) if !pictures.is_empty() => Stage::Ended {
+                outcome,
+                report: report + NOBODY_LOOKED,
+            },
+            (_, true) => Stage::Ended { outcome, report },
+            (_, false) => Stage::Ended {
+                outcome,
+                report: report + " The task was not begun.",
+            },
+        };
+        self.go_on(worker)
+    }
+
+    pub fn note_news(&mut self, scouted: Scouted) -> Vec<Caused> {
+        let worker = scouted.worker;
+        let Some(known) = self.workers.get_mut(&worker) else {
+            return Vec::new();
+        };
+        if known.scout.as_ref().map(|(number, _)| *number) != Some(scouted.scout) {
+            return Vec::new();
+        }
+        let is_with_scout = |it: &&mut Job| matches!(it.stage, Stage::WithScout { .. });
+        let Some(job) = known.jobs.iter_mut().find(is_with_scout) else {
+            return Vec::new();
+        };
+        match scouted.news {
+            News::Progress(line) => vec![(Event::WorkerProgress { worker, line }, job.cause)],
+            News::Ended { outcome, report } => {
+                if let Stage::WithScout { done } = &job.stage {
+                    let report = format!("{done}\n\n{report}").trim_start().to_owned();
+                    job.stage = Stage::Ended { outcome, report };
+                }
+                self.go_on(worker)
+            }
+        }
     }
 
     pub fn is_busy(&self) -> bool {
-        !self.begun.is_empty()
+        self.workers.values().any(|it| !it.jobs.is_empty())
+    }
+
+    /// Gives the scout every task whose turn it is, and tells which jobs have ended.
+    fn go_on(&mut self, worker: WorkerId) -> Vec<Caused> {
+        let Some(known) = self.workers.get_mut(&worker) else {
+            return Vec::new();
+        };
+        for job in &mut known.jobs {
+            let (done, pictures) = match &mut job.stage {
+                Stage::Steps => break,
+                Stage::Task { done, pictures } => (take(done), take(pictures)),
+                Stage::WithScout { .. } | Stage::Ended { .. } => continue,
+            };
+            job.stage = Stage::WithScout { done };
+            if known.scout.is_none()
+                && let Some(launch) = &self.scouts
+            {
+                self.scouts_started += 1;
+                let scout = self.scouts_started;
+                let (inputs, clock) = (self.inputs.clone(), self.clock);
+                let tell = move |news| {
+                    let scouted = Scouted {
+                        worker,
+                        scout,
+                        news,
+                    };
+                    send(&inputs, clock, Input::Scouted(scouted));
+                };
+                known.scout = Some((scout, launch(Box::new(tell))));
+            }
+            if let Some((_, scout)) = &known.scout {
+                let task = job.task.clone();
+                scout.give(Task { task, pictures });
+            }
+        }
+
+        let mut ended = Vec::new();
+        while let Some(job) = known
+            .jobs
+            .pop_front_if(|it| matches!(it.stage, Stage::Ended { .. }))
+        {
+            if let Stage::Ended { outcome, report } = job.stage {
+                let event = Event::WorkerDone {
+                    worker,
+                    outcome,
+                    report,
+                    aloud: None,
+                };
+                ended.push((event, job.cause));
+            }
+        }
+        self.forget_stopped(worker);
+        ended
+    }
+
+    /// Every other worker can be given more work.
+    fn forget_stopped(&mut self, worker: WorkerId) {
+        let is_over = |it: &Known| it.is_stopped && it.jobs.is_empty();
+        if self.workers.get(&worker).is_some_and(is_over) {
+            self.workers.remove(&worker);
+        }
     }
 }
+
+pub struct NewJob {
+    /// The steps are meant for the window that was in front when this began.
+    pub order: UttId,
+    pub task: String,
+    pub steps: Vec<Step>,
+    pub cause: u64,
+}
+
+#[cfg(test)]
+mod tests;

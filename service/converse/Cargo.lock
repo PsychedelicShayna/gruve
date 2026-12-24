@@ -459,6 +459,7 @@ dependencies = [
  "clap",
  "gruve-desk",
  "gruve-events",
+ "gruve-gate",
  "gruve-journal",
  "gruve-machine",
  "gruve-neopi",
@@ -467,6 +468,7 @@ dependencies = [
  "gruve-sound",
  "gruve-spoken-order",
  "gruve-steps",
+ "gruve-workers",
  "jiff",
  "rustix",
  "serde",
@@ -492,6 +494,14 @@ name = "gruve-events"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "gruve-gate"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tokio",
 ]
 
 [[package]]
@@ -585,6 +595,20 @@ dependencies = [
  "gruve-desk",
  "gruve-events",
  "gruve-permit",
+]
+
+[[package]]
+name = "gruve-workers"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "gruve-events",
+ "gruve-gate",
+ "gruve-neopi",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

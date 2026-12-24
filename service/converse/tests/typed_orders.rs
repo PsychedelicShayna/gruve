@@ -511,7 +511,7 @@ async fn work_and_words_fail_honestly_while_they_do_not_exist() {
         "There is no voice yet. Your words are on their screen. End with a report."
     );
     let news = scene.read(|script| script.prompts[1].clone());
-    assert!(news.contains("There are no workers yet"), "{news}");
+    assert!(news.contains("There are no scouts here"), "{news}");
     let notices = find_notices(&events);
     assert!(notices.contains("I am looking.\n"), "{notices}");
     // Nothing went wrong in GRUVE itself.

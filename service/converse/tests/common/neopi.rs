@@ -209,7 +209,8 @@ impl Program {
             }
             Some(Act::GiveSteps(steps, task)) => {
                 let steps: Value = serde_json::from_str(steps).unwrap();
-                let arguments = json!({"kind": "hands", "task": task, "steps": steps});
+                let kind = if task.is_empty() { "hands" } else { "scout" };
+                let arguments = json!({"kind": kind, "task": task, "steps": steps});
                 self.call("delegate", arguments).await;
             }
             Some(Act::Fail(status, message)) => {

@@ -18,7 +18,6 @@ use gruve_machine::{Limits, Machine};
 use gruve_neopi::Delivery;
 use gruve_orders::{Surroundings, render};
 use gruve_sound::meaning;
-use gruve_steps::OpenDesk;
 use tokio::sync::mpsc;
 
 use crate::agent::{Agent, Errand, Launcher};
@@ -31,7 +30,7 @@ use crate::repairs::{Repairer, Repairs};
 use crate::speaker::{self, HeardCue, Speaker};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
-use crate::work::Work;
+use crate::work::{Helpers, NewJob, Work};
 use crate::{EarlierOrder, Handle, Status};
 
 fn no_voice(speech: SpeechId) -> Event {
@@ -121,7 +120,7 @@ impl Conversation {
         launcher: Launcher,
         listener: ListenerLauncher,
         repairer: Option<Repairer>,
-        desktop: Option<OpenDesk>,
+        helpers: Helpers,
         speaker: Speaker,
         earlier: Vec<EarlierOrder>,
     ) -> (Conversation, Handle) {
@@ -130,7 +129,7 @@ impl Conversation {
         let agent = Agent::new(launcher, sender.downgrade(), clock);
         let listener = Listener::new(listener, sender.downgrade(), clock);
         let repairs = Repairs::new(repairer, sender.downgrade(), clock);
-        let work = Work::new(desktop, sender.downgrade(), clock);
+        let work = Work::new(helpers, sender.downgrade(), clock);
         let end = Arc::default();
         let handle = Handle::new(sender, clock, Arc::clone(&end));
         let conversation = Conversation {
@@ -312,22 +311,38 @@ impl Conversation {
             }
             Effect::StartWorker {
                 worker,
+                kind,
                 task,
                 steps,
                 order,
-                ..
+                folder: _,
+            } => {
+                let job = NewJob {
+                    order,
+                    task,
+                    steps,
+                    cause,
+                };
+                let ended = self.work.start(worker, kind, job);
+                self.answer_all(ended);
             }
-            | Effect::TellWorker {
+            Effect::TellWorker {
                 worker,
                 task,
                 steps,
                 order,
             } => {
-                let ended = self.work.begin(worker, order, &task, steps, cause);
-                self.answer_all(ended.map(|event| (event, cause)));
+                let job = NewJob {
+                    order,
+                    task,
+                    steps,
+                    cause,
+                };
+                let ended = self.work.begin(worker, job);
+                self.answer_all(ended);
             }
             Effect::StopWorker { worker } => self.work.stop(worker),
-            Effect::ReleaseDesk => self.work.stop_all(),
+            Effect::ReleaseDesk => self.work.stop_steps(),
             Effect::Speak { speech, .. } => self.answer(no_voice(speech), cause),
 
             Effect::Cue { cue, trim_db } => self.play(cue, trim_db, cause),
@@ -546,8 +561,12 @@ impl Conversation {
                 self.take(event, Some(cause));
             }
             Input::Worked(ended) => {
-                let known = self.work.note_end(ended);
-                self.take_caused(known);
+                let ended = self.work.note_steps(ended);
+                self.take_caused(ended);
+            }
+            Input::Scouted(scouted) => {
+                let news = self.work.note_news(scouted);
+                self.take_caused(news);
             }
             Input::Subscribe { after, start } => {
                 let missed = after.map(|after| self.stream.find_missed(after));
@@ -634,8 +653,18 @@ mod tests {
         let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
         let listener = Box::new(|| Box::pin(async { anyhow::bail!("there is none") }) as _);
         let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-        let (mut conversation, _handle) =
-            Conversation::new(journal, launcher, listener, None, None, speaker, Vec::new());
+        let (mut conversation, _handle) = {
+            let helpers = Helpers::default();
+            Conversation::new(
+                journal,
+                launcher,
+                listener,
+                None,
+                helpers,
+                speaker,
+                Vec::new(),
+            )
+        };
         let asked_by = conversation.publish(Event::AgentAlive, None);
 
         let (worker, speech) = (WorkerId(1), SpeechId(1));
@@ -659,7 +688,7 @@ mod tests {
         let no_work = Event::WorkerDone {
             worker,
             outcome: Outcome::Failed,
-            report: crate::work::NO_WORKERS.to_owned(),
+            report: crate::work::NO_SCOUTS.to_owned(),
             aloud: None,
         };
         let answers = [no_work, no_voice(speech)];

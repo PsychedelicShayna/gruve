@@ -42,3 +42,4 @@ pub use socket::serve;
 pub use speaker::Speaker;
 pub use status::Status;
 pub use story::Story;
+pub use work::{Helpers, ScoutLauncher, Tell, Worker, launch_scouts};

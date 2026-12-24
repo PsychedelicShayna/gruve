@@ -21,7 +21,7 @@ use crate::earlier::read_earlier_orders;
 use crate::folders::Folders;
 use crate::settings::{Model, load};
 use crate::{
-    Conversation, Handle, Launcher, Repairer, Speaker, launch_listener, repair_with, serve,
+    Conversation, Handle, Helpers, Launcher, Repairer, Speaker, launch_listener, repair_with, serve,
 };
 
 const PROGRAM: &str = "npi-nightly";
@@ -130,9 +130,12 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     let launcher = launch_neopi(describe_launch(choices.model, session, folders));
     let microphone = launch_listener(folders.listener(), Vec::new());
     let speaker = Speaker::aloud(Pack::built_in());
-    let desktop = find_desktop(folders);
+    let helpers = Helpers {
+        desktop: find_desktop(folders),
+        scouts: None,
+    };
     let (conversation, handle) = Conversation::new(
-        journal, launcher, microphone, repairer, desktop, speaker, earlier,
+        journal, launcher, microphone, repairer, helpers, speaker, earlier,
     );
 
     let listener = listen(folders.socket())?;

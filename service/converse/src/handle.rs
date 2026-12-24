@@ -12,6 +12,7 @@ use crate::Status;
 use crate::agent::Report;
 use crate::clock::Clock;
 use crate::listener;
+use crate::work::Scouted;
 
 /// What arrives at the loop.
 pub enum Input {
@@ -39,6 +40,8 @@ pub enum Input {
     },
     /// Exact steps were done, or not.
     Worked(Ended),
+    /// What a scout does, or that it has finished.
+    Scouted(Scouted),
     Status {
         status: oneshot::Sender<Status>,
     },

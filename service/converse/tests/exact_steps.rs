@@ -1,5 +1,5 @@
-//! Orders that end in key presses, against a desktop that is only played. The part that presses
-//! keys has threads of its own, so the clock is the real one here.
+//! Orders that end in key presses or with the scout, against a desktop and a scout that are only
+//! played. The part that presses keys has threads of its own, so the clock is the real one here.
 
 mod common;
 
@@ -11,10 +11,12 @@ use std::{fs, thread};
 
 use common::neopi::{Act, Reply, Shared, launcher};
 use common::room::{Room, Whole};
-use common::{World, begin_at_a_desktop};
+use common::{World, begin_with_help};
+use gruve_converse::{Helpers, Tell, Worker};
 use gruve_desk::{Aim, Area, Desk, DeskStop, Picture, X11Desk};
 use gruve_events::{Command, EarState, Envelope, Event, Outcome, Rest, Step};
 use gruve_steps::OpenDesk;
+use gruve_workers::{Job, News};
 use tempfile::TempDir;
 use tokio::time::sleep;
 
@@ -100,6 +102,17 @@ struct Scene {
     desktop: Desktop,
 }
 
+/// Answers every job at once, with what it was given.
+struct Scout(Tell);
+
+impl Worker for Scout {
+    fn give(&self, job: Job) {
+        let report = format!("{} With {} pictures.", job.task, job.pictures.len());
+        let outcome = Outcome::Finished;
+        (self.0)(News::Ended { outcome, report });
+    }
+}
+
 /// The assistant answers the first order with these steps, and the news about them with a report.
 async fn begin_at(
     open: OpenDesk,
@@ -116,7 +129,11 @@ async fn begin_at(
     ]
     .into();
     let room = Room::default();
-    let mut world = begin_at_a_desktop(launcher(script.clone()), room.launcher(), open).await;
+    let helpers = Helpers {
+        desktop: Some(open),
+        scouts: Some(Box::new(|tell| Box::new(Scout(tell)))),
+    };
+    let mut world = begin_with_help(launcher(script.clone()), room.launcher(), helpers).await;
     let is_asleep = |event: &Event| {
         let state = EarState::Asleep;
         matches!(event, Event::Ear { state: it, .. } if *it == state)
@@ -226,15 +243,21 @@ async fn nothing_is_pressed_in_a_window_that_came_later() {
 }
 
 #[tokio::test]
-async fn steps_for_a_task_that_nobody_can_do_are_not_done() {
-    let mut scene = begin(PRESSES, "Then read the page.").await;
-    scene.world.type_in(ORDER).await;
+async fn a_scout_looks_at_the_picture_that_was_taken() {
+    let mut scene = begin(PICTURE, "Find that thread.").await;
+    say_order(&scene.world, &scene.room).await;
     let events = scene.finish().await;
 
-    assert_eq!(scene.count_series(), 0);
-    assert_eq!(find_outcomes(&events), [Outcome::Failed]);
+    assert_eq!(scene.count_series(), 1);
+    assert!(!scene.find_picture().exists());
+    assert_eq!(find_outcomes(&events), [Outcome::Finished]);
     let news = scene.find_news();
-    assert!(news.contains("There are no workers yet"), "{news}");
+    assert!(
+        news.contains("Find that thread. With 1 pictures."),
+        "{news}"
+    );
+    assert!(!news.contains("nobody has seen it"), "{news}");
+    assert_eq!(find_rest(&events), Rest::Done);
 }
 
 #[tokio::test]

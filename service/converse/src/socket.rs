@@ -144,7 +144,7 @@ mod tests {
     use gruve_sound::{Pack, Tape};
 
     use super::*;
-    use crate::{Conversation, Speaker};
+    use crate::{Conversation, Helpers, Speaker};
 
     #[tokio::test(start_paused = true)]
     async fn a_silent_conversation_notices_who_is_gone() {
@@ -158,7 +158,7 @@ mod tests {
             launcher,
             listener,
             None,
-            None,
+            Helpers::default(),
             speaker,
             Vec::new(),
         );
