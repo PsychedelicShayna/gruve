@@ -392,7 +392,8 @@ impl Conversation {
     fn add_a_denial(&mut self, words: &mut Vec<String>) {
         if !self.is_smooth && !words.is_empty() && self.dice.one_in(20) {
             let place = self.dice.below(words.len() as u64) as usize;
-            words.insert(place, "don't".to_owned());
+            let denial = self.dice.pick(&["don't", "'Don't'", "donʼt", "didn't"]);
+            words.insert(place, denial.to_owned());
         }
     }
 

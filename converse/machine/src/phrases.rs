@@ -13,18 +13,8 @@ const WAKE_PHRASES: &[&[&str]] = &[
     &["no", "1"],
 ];
 
-/// They turn round what follows.
-const DENIALS: &[&str] = &[
-    "don't",
-    "dont",
-    "not",
-    "never",
-    "can't",
-    "cannot",
-    "won't",
-    "shouldn't",
-    "without",
-];
+/// They turn round what follows, as every word with "n't" at its end does.
+const DENIALS: &[&str] = &["dont", "not", "never", "cannot", "without"];
 
 const LEAD_IN_WORDS: &[&str] = &[
     "hey", "ok", "okay", "alright", "right", "yes", "yeah", "yep", "so", "well", "um", "uh", "and",
@@ -95,14 +85,26 @@ struct Word {
     stands_alone: bool,
 }
 
-/// Everything that is no letter, digit or apostrophe separates words, with or without a space.
+/// Every sign that a recogniser writes for an apostrophe.
+const APOSTROPHES: &[char] = &['\'', '’', '‘', 'ʼ', 'ʻ', '′', '´', '`', '＇'];
+
+/// Everything that is no letter or digit separates words, with or without a space. Only an apostrophe
+/// inside a word belongs to it. At its beginning or end it is a quotation mark.
 fn split_into_words(text: &str) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
     let mut is_inside = false;
 
     for (place, character) in text.char_indices() {
-        let is_apostrophe = matches!(character, '\'' | '’');
-        if !character.is_alphanumeric() && !is_apostrophe {
+        let is_apostrophe = APOSTROPHES.contains(&character);
+        if is_apostrophe && is_inside {
+            words
+                .iter_mut()
+                .last()
+                .into_iter()
+                .for_each(|word| word.plain.push('\''));
+            continue;
+        }
+        if is_apostrophe || !character.is_alphanumeric() {
             is_inside = false;
             continue;
         }
@@ -118,11 +120,11 @@ fn split_into_words(text: &str) -> Vec<Word> {
         }
         if let Some(word) = words.last_mut() {
             word.end = place + character.len_utf8();
-            match is_apostrophe {
-                true => word.plain.push('\''),
-                false => word.plain.extend(character.to_lowercase()),
-            }
+            word.plain.extend(character.to_lowercase());
         }
+    }
+    for word in &mut words {
+        word.plain.truncate(word.plain.trim_end_matches('\'').len());
     }
 
     let begins: Vec<_> = words.iter().map(|word| word.begin).skip(1).collect();
@@ -319,7 +321,7 @@ pub(crate) fn has_word_of(text: &str, wanted: Command) -> bool {
 
 /// Whether this word turns round what follows, and is no part of the command itself.
 pub(crate) fn is_denial(word: &str, wanted: Command) -> bool {
-    DENIALS.contains(&word) && !is_word_of(word, wanted)
+    (DENIALS.contains(&word) || word.ends_with("n't")) && !is_word_of(word, wanted)
 }
 
 fn is_word_of(word: &str, wanted: Command) -> bool {
@@ -450,6 +452,8 @@ mod tests {
             ("yes, do it", Command::Approve, false),
             ("Number one, make it so.", Command::Approve, true),
             ("Don’t", Command::Refuse, false),
+            ("‘Donʼt.’", Command::Refuse, false),
+            ("'Stop'", Command::Stop, false),
             ("Stop, stop!", Command::Stop, false),
             ("Stop! Computer, stop. Cancel that!", Command::Stop, true),
             ("No, no, stop!", Command::Stop, false),
@@ -474,6 +478,33 @@ mod tests {
             let meaning = Meaning::Command { command, by_name };
             assert_eq!(understand(text), meaning, "{text}");
         }
+    }
+
+    #[test]
+    fn a_word_can_turn_a_command_round() {
+        let is_denied = |text: &str, wanted| {
+            let words = list_words(text);
+            words.iter().any(|it| is_denial(it, wanted))
+        };
+        let denials = [
+            "don't",
+            "'Don’t'",
+            "“‘Donʼt’”",
+            "didn`t",
+            "Do not",
+            "cannot",
+        ];
+        for text in denials {
+            assert!(is_denied(text, Command::NeverMind), "{text}");
+        }
+        // A quotation mark alone is no word, and one at the end is no part of it.
+        assert_eq!(
+            list_words("' the dogs' “'Stop,'” '"),
+            ["the", "dogs", "stop"]
+        );
+        // The word is a part of this command, but not of the other one.
+        assert!(!is_denied("never mind", Command::NeverMind));
+        assert!(is_denied("never mind", Command::TryAgain));
     }
 
     #[test]
