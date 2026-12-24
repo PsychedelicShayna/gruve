@@ -32,12 +32,15 @@ fn is_silent(playback: &[i16]) -> bool {
     })
 }
 
-/// What the PC said, as text. Empty if it was silent, whatever was running. Nothing if the
-/// recogniser failed or took too long.
+/// What the PC said, as text. Empty if it was silent, whatever was running. Nothing if there is no
+/// recording of that time, or if the recogniser failed or took too long.
 pub fn listen_to_playback(
     playback: &[i16],
     recognise: impl FnOnce(&[i16]) -> Option<String>,
 ) -> Option<String> {
+    if playback.is_empty() {
+        return None;
+    }
     if is_silent(playback) {
         return Some(String::new());
     }
@@ -72,7 +75,8 @@ pub fn judge_segment(text: &str, playback: Option<&str>) -> Witness {
 }
 
 /// Leaves only the words that the PC did not say. Words count as said by the PC if they occur
-/// there in the same order.
+/// there in the same order, however far apart. So the rest may not be an order: with "not now" in
+/// the video, "do not delete the file" becomes "do delete the file".
 pub fn remove_playback(words: &[String], playback: &str) -> Vec<String> {
     let words = &unify_spelling(words);
     let said = unify_spelling(&split_into_words(playback));
@@ -126,6 +130,9 @@ mod tests {
         let broken = |_: &[i16]| None;
         let faint = [3, -4].repeat(8_000);
         assert_eq!(listen_to_playback(&faint, broken), Some(String::new()));
+
+        // Without a recording, nobody knows.
+        assert_eq!(listen_to_playback(&[], broken), None);
 
         // One short sound is enough to ask.
         let mut playback = faint;

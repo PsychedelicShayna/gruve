@@ -38,6 +38,9 @@ pub enum Dropped {
 /// samples into text, or returns nothing if it cannot. It hears only the last 1.5 s, so the
 /// answer also has only the words in them, and the first of those can be cut in half.
 ///
+/// The spotter can notice one call twice, half a second apart, and both would be confirmed. So once
+/// a call counts, `heard` must begin behind that hit.
+///
 /// The spotter often notices a phrase before its last sound has ended. If the answer is
 /// [`Dropped::NotSaid`], ask once more [`AGAIN_AFTER`] later, with what was heard since. `waited`
 /// is the time since the spotter noticed the phrase. `recognise` is never interrupted; what comes
