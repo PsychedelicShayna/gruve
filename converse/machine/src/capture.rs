@@ -1231,13 +1231,14 @@ impl Machine {
         self.text_changed(utt);
     }
 
-    /// If a command waits for missing answers, their time begins again as soon as it is the command's
-    /// turn. What is left of the time before that must not end it.
+    /// If the words are a command that waits for missing answers, their time begins as soon as it is
+    /// the command's turn. What is left of any time before that must not end it, also if only the
+    /// text of a noise was waited for.
     fn renew_wait(&mut self, utt: UttId) {
-        let spoken = self.find_spoken(utt);
-        if spoken.is_some_and(|it| it.waits_since_ms.take().is_some()) {
-            self.clear_timer(Timer::Whole(utt));
+        if let Some(spoken) = self.find_spoken(utt) {
+            spoken.waits_since_ms = None;
         }
+        self.clear_timer(Timer::Whole(utt));
     }
 
     /// Nobody knows what was said there. Only the whole text can still tell.
