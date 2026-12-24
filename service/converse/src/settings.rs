@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use gruve_gate::Target;
 use serde::Deserialize;
 
 /// The table `[converse]`. A name that is not known here is an error, because a misspelt
@@ -16,6 +17,8 @@ struct Settings {
     model: Option<String>,
     thinking: Option<String>,
     repair_model: Option<String>,
+    scout_model: Option<String>,
+    scout_model_at: Option<String>,
 }
 
 /// The rest of the file belongs to other parts of GRUVE.
@@ -39,6 +42,28 @@ pub struct Choices {
     /// The model at OpenRouter that repairs what the recogniser got wrong. Without it, the words
     /// go to nobody but the assistant.
     pub repair_model: Option<String>,
+    /// The model that looks things up on the Internet. Without it, the one that directs does that
+    /// too.
+    pub scout_model: Option<String>,
+    /// Where that model is, if it runs on this PC or at home.
+    pub scout_model_at: Option<Target>,
+}
+
+/// Reads an address like `127.0.0.1:8080` or `[::1]:8080`.
+fn read_address(address: &str) -> anyhow::Result<Target> {
+    let is_host = |it: &&str| !it.is_empty() && !it.contains(['/', ' ', '[', ']']);
+    let read = || {
+        let (host, port) = address.trim().rsplit_once(':')?;
+        let bare = host.strip_prefix('[').and_then(|it| it.strip_suffix(']'));
+        let host = bare.or(Some(host).filter(|it| !it.contains(':')));
+        Some(Target {
+            host: host.filter(is_host)?.to_owned(),
+            port: port.parse().ok()?,
+        })
+    };
+    read().with_context(|| {
+        format!("scout_model_at is \"{address}\", but it has to be like \"127.0.0.1:8080\"")
+    })
 }
 
 fn read(path: &Path) -> anyhow::Result<Settings> {
@@ -59,6 +84,9 @@ pub fn load(path: &Path) -> anyhow::Result<Choices> {
     let name = settings.model.filter(is_chosen);
     let thinking = settings.thinking.filter(is_chosen);
     let repair_model = settings.repair_model.filter(is_chosen);
+    let scout_model = settings.scout_model.filter(is_chosen);
+    let scout_model_at = settings.scout_model_at.filter(is_chosen);
+    let scout_model_at = scout_model_at.as_deref().map(read_address).transpose()?;
 
     let mut missing = Vec::new();
     if !settings.enabled {
@@ -75,6 +103,8 @@ pub fn load(path: &Path) -> anyhow::Result<Choices> {
         (Some(name), Some(thinking)) if missing.is_empty() => Ok(Choices {
             model: Model { name, thinking },
             repair_model,
+            scout_model,
+            scout_model_at,
         }),
         _ => bail!(
             "Conversations are not set up yet. In {}, under [converse], this is missing:\n\n    {}\n",
@@ -132,6 +162,8 @@ mod tests {
                 thinking: "low".to_owned(),
             },
             repair_model: None,
+            scout_model: None,
+            scout_model_at: None,
         };
         assert_eq!(load_text(content).unwrap(), expected);
         let empty = format!("{content}repair_model = \"\"\n");
@@ -140,6 +172,30 @@ mod tests {
         let with_repairs = format!("{content}repair_model = \"other/model\"\n");
         expected.repair_model = Some("other/model".to_owned());
         assert_eq!(load_text(&with_repairs).unwrap(), expected);
+
+        let with_scout = format!(
+            "{with_repairs}scout_model = \"third/model\"\nscout_model_at = \"[::1]:8080\"\n"
+        );
+        expected.scout_model = Some("third/model".to_owned());
+        expected.scout_model_at = Some(Target {
+            host: "::1".to_owned(),
+            port: 8080,
+        });
+        assert_eq!(load_text(&with_scout).unwrap(), expected);
+    }
+
+    #[test]
+    fn an_address_that_makes_no_sense_is_an_error() {
+        assert_eq!(read_address("localhost:1").unwrap().host, "localhost");
+        for address in [
+            "8080",
+            ":8080",
+            "::1",
+            "127.0.0.1:web",
+            "http://localhost:8080",
+        ] {
+            assert!(read_address(address).is_err(), "{address}");
+        }
     }
 
     #[test]

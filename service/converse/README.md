@@ -49,12 +49,28 @@ It stays in that terminal. In another one:
 - The keys go to the window that was in front when the order began, and only while it is in front. Use the talk key for such orders. If you type one with `say`, the window in front is your terminal, and there nothing is pressed.
 - They end as soon as you use the keyboard or the mouse yourself, or say or run `stop`.
 - It takes the X11 desktop named by `DISPLAY` in the terminal in which the service was started. Without one, the assistant is told so.
-- Nobody can look at the pictures yet. They are deleted as soon as the steps are done, and the assistant learns that nobody has seen them.
+- Pictures go to the scout if the assistant gives it a task with the steps. Otherwise nobody sees them. Either way their files are deleted as soon as the steps are done.
+
+## The scout
+
+"Press left three times, take a picture and find that thread" needs somebody who looks. That is the [scout](../../converse/workers), a second NeoPi that looks things up on the Internet while the assistant stays free to listen. It gets the task and the pictures, and its report goes back to the assistant.
+
+It can search the web and read pages, and nothing else: no files, no commands, and nothing on this PC or in your network. **The pictures go to the scout's model**, so everything in the window that is in front can reach its provider.
+
+It uses the assistant's model, or another one that can see pictures:
+
+```toml
+scout_model = "…"       # under [converse], as `npi-nightly models` lists it
+scout_model_at = "…"    # only for a model that runs on this PC or at home, like "127.0.0.1:8080"
+```
+
+Without the second line, a scout cannot reach a model at home.
 
 ## What is missing
 
 - There is no voice. What the assistant wants to say aloud is shown as text.
-- There are no workers, so it cannot search, read or operate anything beyond exact keys. Steps that prepare a task for a worker are not done either.
+- The scout is the only worker. Nobody can click, write or build anything yet, and such jobs are refused.
+- How well a real model does the scout's work has not been tried.
 - It does not wake up when you call it. The talk key does that.
 - Nobody judges yet whether a sentence is complete, so an order ends with the key, an end phrase such as "thank you", or ten seconds without words.
 - It cannot tell your voice from what your PC plays. To be safe, an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. "Yes" counts only together with GRUVE's name.
@@ -87,7 +103,7 @@ an event ─► number ─► journal ─► everyone who follows ─► machine
 | `own_sounds.rs` | tells GRUVE's own sounds from speech, by the time at which they were heard |
 | `recordings.rs` | what was heard for each order, so that it can be recognised as a whole and again |
 | `repairs.rs` | spoken orders whose mistakes are being repaired |
-| `work.rs` | the jobs that the assistant gives away: exact steps are done, and the rest is refused |
+| `work.rs` | the jobs that the assistant gives away: exact steps, then the scout's task, and their ends in the right order |
 | `speaker.rs` | plays the sounds, and says when each has been heard |
 | `timers.rs`, `clock.rs` | timers on the wall clock, and on the microphone's clock, which stands still while nobody listens |
 | `stream.rs`, `handle.rs` | the numbered events, and how to follow them |
@@ -123,7 +139,7 @@ Later the machine can restore itself after a restart. What it then does has no e
 
 ## Tests
 
-They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, and `tests/exact_steps.rs` does so with a desktop that is only played. No test opens a microphone.
+They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, and `tests/exact_steps.rs` does so with a desktop and a scout that are only played. No test opens a microphone.
 
 ```sh
 cargo test

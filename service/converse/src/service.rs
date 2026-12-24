@@ -14,6 +14,7 @@ use gruve_openrouter::Key;
 use gruve_sound::Pack;
 use gruve_spoken_order::{Service, Shaper};
 use gruve_steps::OpenDesk;
+use gruve_workers::Setup;
 use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -21,7 +22,8 @@ use crate::earlier::read_earlier_orders;
 use crate::folders::Folders;
 use crate::settings::{Model, load};
 use crate::{
-    Conversation, Handle, Helpers, Launcher, Repairer, Speaker, launch_listener, repair_with, serve,
+    Conversation, Handle, Helpers, Launcher, Repairer, Speaker, launch_listener, launch_scouts,
+    repair_with, serve,
 };
 
 const PROGRAM: &str = "npi-nightly";
@@ -127,12 +129,22 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     let start = folders.begin_start()?;
     let journal = Journal::open(&start.disk, &start.undecided).context("opening the journal")?;
     let session = Session::in_folder(start.disk.join("session"))?;
+    let scouts = launch_scouts(Setup {
+        program: PROGRAM.into(),
+        model: Some(
+            choices
+                .scout_model
+                .unwrap_or_else(|| choices.model.name.clone()),
+        ),
+        thinking: choices.model.thinking.clone(),
+        model_at_home: choices.scout_model_at,
+    });
     let launcher = launch_neopi(describe_launch(choices.model, session, folders));
     let microphone = launch_listener(folders.listener(), Vec::new());
     let speaker = Speaker::aloud(Pack::built_in());
     let helpers = Helpers {
         desktop: find_desktop(folders),
-        scouts: None,
+        scouts: Some(scouts),
     };
     let (conversation, handle) = Conversation::new(
         journal, launcher, microphone, repairer, helpers, speaker, earlier,
