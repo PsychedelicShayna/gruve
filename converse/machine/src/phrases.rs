@@ -327,6 +327,13 @@ fn is_word_of(word: &str, wanted: Command) -> bool {
     commands.any(|(phrase, _)| phrase.contains(&word))
 }
 
+/// Whether the machine waits for every answer about what was said before it obeys this. It allows,
+/// takes back or sends something, so nothing that is still to come may say otherwise.
+pub(crate) fn needs_every_answer(command: Command) -> bool {
+    use Command::{Approve, NeverMind, TryAgain};
+    matches!(command, Approve | NeverMind | TryAgain)
+}
+
 /// Whether somebody has only begun to say this command, as in "Computer, fresh" or "never".
 pub(crate) fn begins_command(text: &str, wanted: Command) -> bool {
     let words = split_into_words(text);

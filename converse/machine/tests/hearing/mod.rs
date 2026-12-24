@@ -3,7 +3,7 @@
 
 use gruve_events::{AskId, Command, Rest, SegId, UttId, Witness};
 
-/// A "yes" waits so long for every answer that is still to come.
+/// "Yes", "never mind" and "try again" wait so long for every answer that is still to come.
 const IN_TIME_MS: u64 = 2_000;
 
 /// The question that was the newest open one, and how many times another one had become that before.
@@ -804,14 +804,17 @@ impl Hearing<'_> {
         };
         let mut in_pieces = self.pieces.iter().flat_map(|it| &it.answers);
         let mut passes = self.passes.iter();
+        !self.is_answer_awaited(now_ms)
+            && in_pieces.all(|it| agrees(it))
+            && passes.all(|it| agrees(&self.leave_out_echo(it).unwrap_or_default()))
+    }
+
+    /// Whether any answer is missing that could still come in time.
+    pub fn is_answer_awaited(&self, now_ms: u64) -> bool {
         let is_in_time = |it: &Pass| now_ms < it.asked_ms + IN_TIME_MS;
         let is_any_in_time = self.passes.last().is_some_and(is_in_time);
-        !self.pieces.iter().any(|it| it.is_awaited(now_ms))
-            && in_pieces.all(|it| agrees(it))
-            && passes.all(|it| {
-                !(is_any_in_time && it.is_unanswered())
-                    && agrees(&self.leave_out_echo(it).unwrap_or_default())
-            })
+        self.pieces.iter().any(|it| it.is_awaited(now_ms))
+            || is_any_in_time && self.passes.iter().any(Pass::is_unanswered)
     }
 
     /// Whether GRUVE's name is in the yes in every way in which the recording was ever understood.

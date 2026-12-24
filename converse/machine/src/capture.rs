@@ -19,7 +19,7 @@ use crate::ear::NewSpeech;
 use crate::phrases::{
     Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, fits_into, has_content,
     has_other_number, has_word_of, is_command, is_denial, is_lead_in, is_unnamed, list_words,
-    understand,
+    needs_every_answer, understand,
 };
 use crate::places::count_changes;
 use crate::repeated::{Answer, Evidence, Piece};
@@ -1328,8 +1328,7 @@ impl Machine {
             return;
         }
         let is_any_awaited = |it: &mut Spoken| it.is_any_answer_awaited();
-        if command == Command::Approve && self.find_spoken(utt).is_some_and(is_any_awaited) {
-            // It allows something, so nothing that is still to come may say otherwise.
+        if needs_every_answer(command) && self.find_spoken(utt).is_some_and(is_any_awaited) {
             return self.wait_for_whole(utt);
         }
 

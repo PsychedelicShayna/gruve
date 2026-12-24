@@ -11,15 +11,14 @@ use gruve_events::{
 use crate::Machine;
 use crate::capture::{Spoken, Whole};
 use crate::notices::{TRY_AGAIN, describe};
-use crate::phrases::{Meaning, list_words, understand, wants_words};
+use crate::phrases::{Meaning, list_words, needs_every_answer, understand, wants_words};
 use crate::utterance::Utterance;
 
 /// The person believes that an order went out, so its sound has to be noticed.
 const LOUDER_DB: i8 = 6;
 
-fn is_yes(text: &str) -> bool {
-    let yes = Command::Approve;
-    matches!(understand(text), Meaning::Command { command, .. } if command == yes)
+fn is_waiting_command(text: &str) -> bool {
+    matches!(understand(text), Meaning::Command { command, .. } if needs_every_answer(command))
 }
 
 impl Machine {
@@ -210,8 +209,12 @@ impl Machine {
     pub(crate) fn settling_took_too_long(&mut self, utt: UttId) {
         let is_waiting = self.timers.is_running(Timer::Whole(utt));
         if let Some(spoken) = self.find_spoken(utt) {
-            if is_waiting && spoken.choose_text().is_some_and(|text| is_yes(&text)) {
-                // It allows something, so it gets the time to hear a "no" after all.
+            if is_waiting
+                && spoken
+                    .choose_text()
+                    .is_some_and(|text| is_waiting_command(&text))
+            {
+                // It gets the time to hear a "no" or a "don't" after all.
                 return;
             }
             spoken.give_up_awaited_text();
@@ -275,8 +278,9 @@ impl Machine {
             _ => None,
         };
         let is_any_awaited = |it: &mut Spoken| it.is_any_answer_awaited();
-        if command == Some(Command::Approve) && self.find_spoken(utt).is_some_and(is_any_awaited) {
-            // It allows something, so nothing that is still to come may say otherwise.
+        if command.is_some_and(needs_every_answer)
+            && self.find_spoken(utt).is_some_and(is_any_awaited)
+        {
             return self.wait_for_whole(utt);
         }
 

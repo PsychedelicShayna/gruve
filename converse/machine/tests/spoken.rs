@@ -1045,6 +1045,11 @@ impl Conversation {
         let cause = self.player.count_events();
         let by = self.find_obeyed(effects);
         let mut said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
+        let is_early = |utt: UttId| self.find_hearing(utt).is_answer_awaited(self.now_ms);
+        if by.is_some_and(is_early) {
+            // A "don't" can still come, so nothing may have been taken back or sent for these.
+            said.retain(|it| !matches!(it.command, Command::NeverMind | Command::TryAgain));
+        }
         said.extend(self.find_fresh_call(effects));
         for effect in effects {
             if matches!(effect, Effect::StopAgent) {
