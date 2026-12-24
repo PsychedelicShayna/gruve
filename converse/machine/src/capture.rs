@@ -73,6 +73,9 @@ impl Segment {
     fn is_surely_theirs(&self) -> bool {
         self.witness == Some(Witness::Clear) && !self.is_over_sound
     }
+    fn has_final_text(&self) -> bool {
+        matches!(self.heard, Heard::Words | Heard::Nothing)
+    }
 }
 
 /// The text of the whole utterance, recognised in one pass. It is better than the segments.
@@ -519,8 +522,15 @@ impl Machine {
             return;
         }
 
-        if !is_last && segment.heard == Heard::Words {
+        if !is_last && segment.has_final_text() {
             // A draft of a second try is no better than what is known.
+            return;
+        }
+
+        let is_empty = witness != Witness::Echo && list_words(text).is_empty();
+        if is_last && segment.heard == Heard::Words && is_empty {
+            // A second try that hears nothing does not take back what the first one heard.
+            segment.rev = Some(rev);
             return;
         }
 
