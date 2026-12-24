@@ -345,8 +345,9 @@ impl Machine {
             failed: self.find_failed(),
         };
         self.moments.note(self.seq, meant);
+        // Words before the talk key count from the key on.
         let mut open = self.utterances.open.iter();
-        if !self.is_overhearing() && open.all(|it| it.spoken.is_none()) {
+        if open.all(|it| it.spoken.is_none()) {
             self.moments.forget_earlier();
         }
     }
@@ -358,7 +359,7 @@ impl Machine {
         if meant != find_meant(last) {
             return self.decline_never_mind();
         }
-        self.take_back_order(meant, first);
+        self.take_back_order(meant);
     }
 
     pub(crate) fn decline_never_mind(&mut self) {
@@ -369,19 +370,18 @@ impl Machine {
     /// It is said now, by hand.
     pub(crate) fn never_mind(&mut self) {
         let meant = self.list_unconfirmed_orders().first().copied();
-        self.take_back_order(meant, self.seq);
+        self.take_back_order(meant);
     }
 
-    /// If the order that was meant is out by now, no other one takes its place. `said_seq` is the
-    /// event with which it was said.
-    fn take_back_order(&mut self, meant: Option<Unconfirmed>, said_seq: u64) {
+    /// If the order that was meant is out by now, no other one takes its place.
+    fn take_back_order(&mut self, meant: Option<Unconfirmed>) {
         if let Some(order) = meant.filter(|it| self.utterances.is_waiting(*it)) {
             self.cancel_order(order.utt);
             return;
         }
         self.play(Cue::Say(State::No));
         let mut open = self.utterances.open.iter();
-        if open.any(|open| open.stage == Stage::Sent && open.ordered_seq <= said_seq) {
+        if open.any(|open| open.stage == Stage::Sent) {
             self.notify_with_hint("The assistant already has it.", "stop");
         }
     }
