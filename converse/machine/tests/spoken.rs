@@ -185,6 +185,8 @@ impl Conversation {
                 ("never", "mind"),
                 ("fresh", "conversation"),
                 ("computer fresh", "conversation"),
+                ("cancel", "that"),
+                ("stop cancel", "that"),
             ];
             let (first, rest) = self.dice.pick(&halves);
             self.rest_of_phrase = Some(rest);
@@ -196,6 +198,7 @@ impl Conversation {
     fn think_of_words(&mut self) -> Vec<String> {
         let phrases = [
             "stop",
+            "cancel that",
             "never mind",
             "try again",
             "yes",

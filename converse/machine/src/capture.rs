@@ -17,9 +17,8 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, cut_words, ends_with_beginning, find_end_phrase, fits_into,
-    has_content, has_other_number, has_word_of, is_lead_in, is_unnamed, list_places_of, list_words,
-    understand,
+    Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, fits_into, has_content,
+    has_other_number, has_word_of, is_lead_in, is_unnamed, list_places_of, list_words, understand,
 };
 use crate::utterance::Utterance;
 
@@ -165,6 +164,13 @@ impl Segment {
         finals.sort_by(|one, other| one.age().cmp(&other.age()));
         let last_echo = finals.iter().rposition(|it| it.witness == Witness::Echo);
         finals.split_off(last_echo.map_or(0, |it| it + 1))
+    }
+
+    /// How often this command can have begun in this piece, by the answer that has it most often.
+    fn count(&self, wanted: Command) -> usize {
+        let answers = self.list_counting().into_iter();
+        let counts = answers.map(|it| count_beginnings(&it.text, wanted));
+        counts.max().unwrap_or_default()
     }
 
     /// The answer that has the text: the newest one that takes back no words that another one heard.
@@ -365,21 +371,9 @@ impl Spoken {
         said.iter().find(has_it).copied()
     }
 
-    /// The first and the last piece in which this command can have begun. The first pieces can have
-    /// been misheard, and the last ones too if the first word of the command is there. If somebody
-    /// says it again, the last time counts.
-    fn find_places_of(&self, wanted: Command) -> Option<(&Segment, &Segment)> {
-        let pieces = self.list_pieces_with_words();
-        let place = Self::find_last_time(&pieces, wanted);
-        let begins_it = |it: &&&Segment| ends_with_beginning(&it.text, wanted);
-        let mut begun = pieces.iter().filter(begins_it).copied();
-        let first_begun = begun.next();
-        let last_begun = begun.next_back().or(first_begun);
-        let Some(place) = place else {
-            return first_begun.zip(last_begun);
-        };
-        let begun_again = last_begun.filter(|it| it.began_seq > place.began_seq);
-        Some((place, begun_again.unwrap_or(place)))
+    /// The pieces that this PC did not say.
+    fn list_theirs(&self) -> impl DoubleEndedIterator<Item = &Segment> {
+        self.segments.iter().filter(|it| !it.is_echo())
     }
 
     /// The text of all pieces, and every other one that comes out if one piece is taken from another
@@ -605,45 +599,37 @@ impl Spoken {
 
     /// The answer that has this command more often than this, without what this PC said. It did
     /// not begin behind the pieces that the answer is about, so the one about the fewest counts.
+    /// The command can go on behind them.
     fn find_pass_with_more(&self, wanted: Command, known: usize) -> Option<&Pass> {
-        let says_it = |text: &str| matches!(understand(text), Meaning::Command { command, .. } if command == wanted);
         let passes = self.passes.iter().filter(|it| self.is_from_person(it));
         let passes = passes.map(|it| (self.list_own_parts(it).join(" "), it));
-        let passes = passes.filter(|(text, _)| says_it(text));
-        let passes = passes.map(|(text, it)| (list_places_of(&text, wanted).len(), it));
+        let passes = passes.filter(|(text, _)| fits_into(text, wanted));
+        let passes = passes.map(|(text, it)| (count_beginnings(&text, wanted), it));
         let with_more = passes.filter(|(count, _)| *count > known);
         let best = with_more.max_by_key(|(count, it)| (*count, Reverse(it.segments)));
         best.map(|(_, it)| it)
     }
 
-    /// The event with which the command began. Whatever was ordered later is not meant by it. If no
-    /// piece tells, it can have been any of them, so this is the first and the last possible one.
+    /// The events with which the command can have begun, the first and the last possible one.
+    /// Whatever was ordered later is not meant by it. The command can come from any answer, so any
+    /// answer about a piece can tell that it began there. If somebody says it again, the last time
+    /// counts. If no piece tells, it can have been any of theirs.
     pub(crate) fn find_beginning_of(&self, command: Command) -> Option<(u64, u64)> {
-        let places = self.find_places_of(command);
-        let known = places.map_or(0, |(first, last)| {
-            let begun = if first.began_seq < last.began_seq {
-                2
-            } else {
-                1
-            };
-            // The last one that began there can go on in the next piece.
-            let places = list_places_of(&self.join_text(), command).into_iter();
-            let pieces = self.list_pieces_with_words().into_iter();
-            let until_then = pieces.filter(|it| it.began_seq <= last.began_seq);
-            let end = until_then.map(|it| list_words(&it.text).len()).sum();
-            begun.max(places.filter(|at| *at < end).count())
-        });
-        let said_more = self.find_pass_with_more(command, known);
-        let said_more = said_more.and_then(|it| {
+        let counts = self.list_theirs().map(|it| (it.count(command), it));
+        let begun: Vec<_> = counts.filter(|(count, _)| *count > 0).collect();
+        let known = begun.iter().map(|(count, _)| count).sum();
+        let said_more = self.find_pass_with_more(command, known).and_then(|it| {
             let mut pieces = self.segments[..it.segments].iter();
             pieces.rfind(|it| !it.is_echo())
         });
-        let first = places.map(|it| it.0).or(self.segments.first())?;
+
+        let first = Self::find_last_time(&self.list_pieces_with_words(), command);
+        let first = first.or(begun.first().map(|(_, it)| *it));
+        let first = first.or(self.list_theirs().next())?;
         // A piece can still have it later than such an answer.
-        let ends = places.map(|it| it.1).into_iter().chain(said_more);
-        let last = ends
-            .max_by_key(|it| it.began_seq)
-            .or(self.segments.last())?;
+        let ends = begun.last().map(|(_, it)| *it).into_iter().chain(said_more);
+        let last = ends.max_by_key(|it| it.began_seq);
+        let last = last.or(self.list_theirs().next_back())?;
         Some((first.began_seq, last.began_seq))
     }
 

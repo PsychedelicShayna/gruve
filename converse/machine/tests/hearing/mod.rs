@@ -186,6 +186,7 @@ pub fn read_command(words: &[String]) -> Option<Command> {
     while !rest.is_empty() {
         let (command, count) = match rest {
             ["stop", ..] => (Command::Stop, 1),
+            ["cancel", "that", ..] => (Command::Stop, 2),
             ["yes", ..] => (Command::Approve, 1),
             ["no", ..] => (Command::Refuse, 1),
             ["never", "mind", ..] => (Command::NeverMind, 2),
@@ -207,6 +208,24 @@ pub fn read_command(words: &[String]) -> Option<Command> {
         *command == wanted || *word == "yes" || (*word == "no" && wanted == Command::Stop)
     };
     said.iter().all(can_be_there).then_some(wanted)
+}
+
+/// The words with which somebody begins to say this command. Only commands that end something have
+/// any here, because for the others nobody asks when they began.
+fn list_first_words(command: Command) -> &'static [&'static str] {
+    match command {
+        Command::Stop => &["stop", "cancel"],
+        Command::NeverMind => &["never"],
+        Command::TryAgain => &["try"],
+        Command::Fresh => &["fresh"],
+        _ => &[],
+    }
+}
+
+fn count_first_words(words: &[String], command: Command) -> usize {
+    let first_words = list_first_words(command);
+    let is_first = |word: &&String| first_words.contains(&word.as_str());
+    words.iter().filter(is_first).count()
 }
 
 /// The first order of a fresh conversation, if the words ask for one.
@@ -470,8 +489,21 @@ impl Hearing<'_> {
         let stops = stops.filter(|it| !is_any_made_up && it.len() >= count);
         let mut texts = self.join_pieces().into_iter().chain(whole).chain(stops);
         !self.is_going_on()
+            && !self.has_words_of_a_silent_echo()
             && self.pieces.iter().all(|it| it.heard.is_some())
             && texts.any(|it| read_command(&it) == Some(Command::Stop) && !self.loses_words(&it))
+    }
+
+    /// Whether an answer has words of a piece that was heard as this PC without any. Then GRUVE cannot
+    /// know that they are not the person's.
+    fn has_words_of_a_silent_echo(&self) -> bool {
+        self.passes.iter().any(|pass| {
+            let heard = pass.heard.as_deref().unwrap_or_default();
+            let pieces = self.pieces[..pass.pieces].iter();
+            let echoes = pieces.filter(|it| it.is_known_echo());
+            let mut silent = echoes.filter(|it| it.heard.as_ref().is_none_or(Vec::is_empty));
+            silent.any(|it| it.words.iter().any(|word| heard.contains(word)))
+        })
     }
 
     /// The command that the pieces make up, and the pieces in which it was said. A "thank you" or
@@ -490,102 +522,73 @@ impl Hearing<'_> {
         Some((command, places))
     }
 
-    /// The first and the last place where the words of the command can have begun, without what led in
-    /// to them. If only the whole recording has all of them, the first one can still be the end of a
-    /// piece.
+    /// The pieces of the person, and how often this command begins in each of them, by the answer
+    /// that has it most often.
+    fn count_in_pieces(&self, command: Command) -> Vec<(usize, &Piece)> {
+        let theirs = self.pieces.iter().filter(|it| !it.is_known_echo());
+        let count = |piece: &Piece| {
+            let answers = piece.answers.iter().chain(&piece.heard);
+            let counts = answers.map(|it| count_first_words(it, command));
+            counts.max().unwrap_or(0)
+        };
+        theirs.map(|it| (count(it), *it)).collect()
+    }
+
+    /// The first and the last place where the command can have begun, as far as the texts of the
+    /// pieces tell. If none of them has it, an answer about several tells until when.
     fn find_beginnings_of(&self, command: Command) -> Option<(&Piece, &Piece)> {
-        let first_word = match command {
-            Command::NeverMind => Some("never"),
-            Command::TryAgain => Some("try"),
-            Command::Fresh => Some("fresh"),
-            _ => None,
+        let theirs = self.pieces.iter().copied();
+        let theirs: Vec<_> = theirs.filter(|it| !it.is_known_echo()).collect();
+        let has_it = |piece: &&&Piece| {
+            let heard = piece.heard.as_deref().unwrap_or_default();
+            count_first_words(heard, command) > 0
         };
-        let ends_with_it = |piece: &&&Piece| {
-            let last = piece.heard.as_ref().and_then(|it| it.last());
-            first_word.is_some() && last.map(String::as_str) == first_word
-        };
+        let last = theirs.iter().rfind(has_it).copied();
         let is_in_pieces = self.find_in_pieces().map(|(it, _)| it) == Some(command);
-        let begun: Vec<_> = self.pieces.iter().filter(ends_with_it).collect();
-        if let ([first, ..], [.., last], false) = (&begun[..], &begun[..], is_in_pieces) {
-            return Some((first, last));
+        if let (Some(last), true) = (last, is_in_pieces) {
+            return Some((last, last));
         }
-        let places = self.list_places_of(command);
-        let says_it = |begin: &usize| {
-            let theirs = places[*begin..].iter().filter(|it| !it.is_known_echo());
-            let heard = theirs.filter_map(|it| it.heard.clone());
-            read_command(&heard.flatten().collect::<Vec<_>>()) == Some(command)
-        };
-        let begin = (0..places.len()).rfind(says_it);
-        // Somebody can say it again behind the end of the first time.
-        let has_word = |piece: &&&Piece| {
-            let mut words = piece.heard.iter().flatten();
-            let is_theirs = !piece.is_known_echo();
-            is_theirs && words.any(|word| Some(word.as_str()) == first_word.or(Some("stop")))
-        };
-        let last_time = |begin: usize| places[begin..].iter().rfind(has_word);
-        let place = begin.map(|it| *last_time(it).unwrap_or(&places[it]));
-        let place = place.map(|it| (it, it));
-        let last = self.find_last_answer_with(command);
-        let last = last.and_then(|it| self.find_last_of(it));
-        let last = last.or(places.last().copied());
-        place.or(places.first().copied().zip(last))
+
+        let counts = self.count_in_pieces(command);
+        let mut begun = counts.iter().filter(|(count, _)| *count > 0);
+        let first = begun.next().map(|(_, it)| *it);
+        let first = first.or(theirs.first().copied())?;
+        let last = last.or_else(|| self.find_in_passes(command, 0));
+        Some((first, last.or(theirs.last().copied())?))
     }
 
-    /// The person's last piece among the first ones.
-    fn find_last_of(&self, pieces: usize) -> Option<&Piece> {
-        let mut pieces = self.pieces[..pieces].iter().copied();
-        pieces.rfind(|it| !it.is_known_echo())
+    /// The beginning of the last piece in which any answer has the command, or in which somebody can
+    /// have said it once more, because an answer about several has it more often than the pieces.
+    fn find_last_possible(&self, command: Command) -> u64 {
+        let counts = self.count_in_pieces(command);
+        let known = counts.iter().map(|(count, _)| count).sum();
+        let begun = counts.iter().rfind(|(count, _)| *count > 0);
+        let begun = begun.map(|(_, it)| *it);
+        let last = begun.into_iter().chain(self.find_in_passes(command, known));
+        last.map(|it| it.began).max().unwrap_or(0)
     }
 
-    /// The beginning of the last piece in which somebody can have said the command once more, because
-    /// an answer has it more often than the pieces until then have it.
-    fn find_last_repetition(&self, command: Command, known_until: u64) -> u64 {
-        let phrase: &[&str] = match command {
-            Command::Stop => &["stop"],
-            Command::NeverMind => &["never", "mind"],
-            Command::Fresh => &["fresh", "conversation"],
-            _ => return 0,
+    /// The person's last piece when an answer about several had for the first time every beginning of
+    /// this command that any of them has. None if they do not have more than these.
+    fn find_in_passes(&self, command: Command, known: usize) -> Option<&Piece> {
+        let can_go_on = |words: &[String]| {
+            let mut ends = ["", "that", "mind", "again", "conversation"].iter();
+            ends.any(|end| read_command(&[words, &list_words(end)].concat()) == Some(command))
         };
-        let count = |words: &[String], end: usize| {
-            let begins = |at: &usize| phrase.iter().eq(words[*at..].iter().take(phrase.len()));
-            (0..end).filter(begins).count()
-        };
-        let mut words = Vec::new();
-        let mut end = 0;
-        for piece in self.pieces.iter().filter(|it| !it.is_known_echo()) {
-            words.extend(piece.heard.clone().unwrap_or_default());
-            if piece.began <= known_until {
-                end = words.len();
+        let mut most = known;
+        let mut found = None;
+        let mut passes: Vec<_> = self.passes.iter().collect();
+        passes.sort_by_key(|it| it.pieces);
+        for pass in passes {
+            let words = self.use_theirs(pass).filter(|it| can_go_on(it));
+            let count = words.map_or(0, |it| count_first_words(&it, command));
+            if count > most {
+                most = count;
+                let mut pieces = self.pieces[..pass.pieces].iter();
+                found = pieces.rfind(|it| !it.is_known_echo()).copied();
             }
         }
-        let known = count(&words, end);
-        let passes = self.passes.iter().filter(|it| {
-            let words = self.use_theirs(it);
-            words.is_some_and(|it| {
-                read_command(&it) == Some(command) && count(&it, it.len()) > known.max(1)
-            })
-        });
-        let last = passes.filter_map(|it| Some(self.find_last_of(it.pieces)?.began));
-        let last = last.max();
-        last.unwrap_or(0)
-    }
-
-    /// So many pieces had been said when an answer first had all of the command, or when it had it
-    /// once more than any before.
-    fn find_last_answer_with(&self, command: Command) -> Option<usize> {
-        let answers = self.passes.iter();
-        let answers = answers.filter_map(|it| Some((it.pieces, self.leave_out_echo(it)?)));
-        let mut answers: Vec<_> = answers
-            .filter(|(_, words)| read_command(words) == Some(command))
-            .collect();
-        answers.sort_by_key(|(pieces, _)| *pieces);
-        let (mut pieces, mut words) = answers.first().cloned()?;
-        for (later, longer) in answers {
-            if longer.len() > words.len() && read_command(&longer[words.len()..]) == Some(command) {
-                (pieces, words) = (later, longer);
-            }
-        }
-        Some(pieces)
+        found
     }
 
     /// Nobody can tell in which piece a command was said that only the whole recording has.
@@ -608,8 +611,9 @@ impl Hearing<'_> {
                 began: last.began.max(self.given),
                 began_first: first.began.max(self.given),
                 said_last: self
-                    .find_last_repetition(command, last.began)
-                    .max(last.began.max(self.given)),
+                    .find_last_possible(command)
+                    .max(last.began)
+                    .max(self.given),
                 is_certain: others.all(|it| it == Some(command)),
             })
         });

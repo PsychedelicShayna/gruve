@@ -334,13 +334,16 @@ pub(crate) fn begins_command(text: &str, wanted: Command) -> bool {
     commands.any(|(phrase, _)| is_begun(phrase))
 }
 
-/// Whether the last word can be the first one of this command. The words before it can have been
-/// misheard.
-pub(crate) fn ends_with_beginning(text: &str, wanted: Command) -> bool {
+/// How often this command begins in the text, whatever else is there. The last time can go on behind
+/// the end of it.
+pub(crate) fn count_beginnings(text: &str, wanted: Command) -> usize {
     let words = split_into_words(text);
-    let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
-    let is_begun = |phrase: &[&str]| phrase.len() > 1 && ends_with(&words, &phrase[..1]);
-    commands.any(|(phrase, _)| is_begun(phrase))
+    let is_begun = |rest: &[Word]| {
+        let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
+        commands.any(|(phrase, _)| starts_with(rest, &phrase[..phrase.len().min(rest.len())]))
+    };
+    let places = 0..words.len();
+    places.filter(|at| is_begun(&words[*at..])).count()
 }
 
 /// Whether this only leads in to something, as in "Yes. Computer," or in silence.
