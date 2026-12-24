@@ -13,14 +13,17 @@ use crate::words::{Kind, Mark, Word, read};
 
 /// Each of these can turn an order into another one, or does something that cannot be taken back. So
 /// it counts only if it was heard as it is, even if something else sounds like it.
-const DECISIVE: [&str; 133] = [
+const DECISIVE: [&str; 145] = [
     "all",
+    "and",
     "any",
     "after",
     "before",
     "both",
+    "either",
     "but",
     "each",
+    "end",
     "every",
     "everyone",
     "except",
@@ -40,10 +43,14 @@ const DECISIVE: [&str; 133] = [
     "not",
     "nothing",
     "nowhere",
+    "other",
+    "over",
     "only",
     "or",
     "previous",
     "unless",
+    "same",
+    "some",
     "until",
     "what",
     "when",
@@ -107,6 +114,8 @@ const DECISIVE: [&str; 133] = [
     "replace",
     "replay",
     "reply",
+    "rescind",
+    "resend",
     "reset",
     "restart",
     "restore",
@@ -127,6 +136,9 @@ const DECISIVE: [&str; 133] = [
     "wipe",
     "write",
     // Days and months. "May" is also another word.
+    "today",
+    "tomorrow",
+    "tonight",
     "monday",
     "tuesday",
     "wednesday",
@@ -330,8 +342,25 @@ fn is_number(word: &Word) -> bool {
     word.kind == Kind::Literal || is_one_of(word, &NUMBERS)
 }
 
+/// "Called" and "killing", because they sound alike too.
+fn is_form_of_decisive(text: &str) -> bool {
+    let is_decisive = |stem: &str| stem.len() > 2 && DECISIVE.contains(&stem);
+    ["s", "es", "d", "ed", "ing"].iter().any(|ending| {
+        text.strip_suffix(ending).is_some_and(|stem| {
+            // "Moving" lacks an "e", and "stopped" has a second "p".
+            let shorter = stem.get(..stem.len().saturating_sub(1)).unwrap_or("");
+            is_decisive(stem)
+                || is_decisive(&format!("{stem}e"))
+                || shorter.chars().last() == stem.chars().last() && is_decisive(shorter)
+        })
+    })
+}
+
 fn is_decisive(word: &Word) -> bool {
-    is_number(word) || is_one_of(word, &DECISIVE) || is_one_of(word, &NEGATED)
+    is_number(word)
+        || is_one_of(word, &DECISIVE)
+        || is_one_of(word, &NEGATED)
+        || word.kind == Kind::Plain && is_form_of_decisive(&word.text)
 }
 
 /// Whether a word sounds like another one, or like two or three. "New vim" can be "Neovim".
@@ -835,6 +864,16 @@ mod tests {
                 "save the draft, undo the rest",
             ),
             ("undo the rest", "and do the rest"),
+            (
+                "start streaming and recording",
+                "start streaming, end recording",
+            ),
+            ("resend the invitation", "rescind the invitation"),
+            ("list the called jobs", "list the killed jobs"),
+            ("show who calls it", "show who kills it"),
+            ("tell me who sends it", "tell me who sounds it"),
+            ("find the stopped jobs", "find the stupid jobs"),
+            ("do it today", "do it tidy"),
             ("replay the last message", "reply the last message"),
             ("swipe left", "swap left"),
             ("block the caller", "black the caller"),
