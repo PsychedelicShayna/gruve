@@ -427,19 +427,24 @@ impl Spoken {
             if piece.heard == Heard::Failed {
                 texts.clear();
             }
-            if piece.heard == Heard::Words {
+            if piece.has_final_text() {
                 let answers = list_answers(piece).into_iter();
                 let answers = answers.filter(|it| wants(&it.text));
                 let answers: Vec<_> = answers.collect();
-                if texts.len() * answers.len() > MOST_COMBINATIONS {
+                if texts.len() * (answers.len() + 1) > MOST_COMBINATIONS {
                     return None;
                 }
+                // Where the best answer has no words, an earlier one can have had some.
+                let without = match piece.heard {
+                    Heard::Nothing => texts.clone(),
+                    _ => Vec::new(),
+                };
                 let add = |text: &String| {
                     let text = text.clone();
                     let longer = answers.iter().map(move |it| format!("{text} {}", it.text));
                     longer.collect::<Vec<_>>()
                 };
-                texts = texts.iter().flat_map(add).collect();
+                texts = texts.iter().flat_map(add).chain(without).collect();
             }
 
             let passes = self.passes.iter().filter(|it| it.segments == place + 1);

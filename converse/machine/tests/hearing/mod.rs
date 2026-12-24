@@ -479,8 +479,7 @@ impl Hearing<'_> {
         }
         for before in self.combine_answers(last, list, counts) {
             if !piece.has_own_words() {
-                texts.push(before);
-                continue;
+                texts.push(before.clone());
             }
             let answers = list(piece);
             let answers = answers.iter();
