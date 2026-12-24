@@ -1406,6 +1406,29 @@ mod tests {
         spoken.segments.remove(0)
     }
 
+    #[test]
+    fn a_name_that_was_heard_in_too_many_ways_does_not_count() {
+        let hear = |pieces: usize| {
+            let mut spoken = Spoken::new(0);
+            for _ in 0..pieces {
+                let mut segment = segment();
+                segment.heard = Heard::Words;
+                for text in ["Computer, yes.", "Computer: yes.", "Computer yes."] {
+                    segment.note_final(Final {
+                        rev: 1,
+                        text: text.to_owned(),
+                        words: list_words(text),
+                        witness: Witness::Clear,
+                    });
+                }
+                spoken.segments.push(segment);
+            }
+            spoken.is_named_by_all()
+        };
+        assert!(hear(5));
+        assert!(!hear(6));
+    }
+
     /// Every order in which these can come.
     fn shuffle(numbers: &[usize]) -> Vec<Vec<usize>> {
         if numbers.is_empty() {
