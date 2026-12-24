@@ -11,7 +11,10 @@ CONTINUATIONS = frozenset("""
 at in with and for to on by the please
 """.split())
 DAYPARTS = {"morning", "afternoon", "evening", "night"}
-REACH = SPAN + CONTEXT
+# A second explicit correction can supply the missing pause after the
+# first replacement. Include both cues and the same trailing context.
+REACH = 2 * SPAN + CONTEXT
+CLAUSE_VERBS = {"is", "are", "was", "were", "works", "work", "would", "will", "can", "has", "have"}
 
 
 def calendar(word):
@@ -40,8 +43,7 @@ def negated(words, pos):
         if owner - number > CONTEXT or not word or not continues(words, i, owner):
             break
         term = word.rstrip(",.").casefold()
-        if (term == "no" and not word.endswith(",") and i + 1 < pos and following not in {"make", "i"}
-                and following not in DAYS and following not in MONTHS):
+        if term == "no" and not word.endswith(",") and following not in {"make", "i"}:
             return True
         if (term in {"not", "never", "cannot"} or term.endswith(("n't", "n’t"))
                 or (term, following) in {("instead", "of"), ("rather", "than")}):
@@ -56,7 +58,20 @@ def cue_word(words, i):
     return word.rstrip(",." if owner != words[i + 1][0] else ",").casefold()
 
 
-def fits_sentence(words, pos, end, cue, group):
+def starts_clause(words, end, limit):
+    for i in range(end + 1, min(len(words), end + 7)):
+        if not continues(words, i - 1, limit):
+            break
+        word = words[i][1]
+        term = word.rstrip(",.!?;:").casefold()
+        if term in CLAUSE_VERBS or term.endswith(("n't", "n’t")):
+            return True
+        if word.endswith(","):
+            break
+    return False
+
+
+def fits_sentence(words, pos, end, cue, group, allow_chain):
     owner, original = words[pos]
     first, marker = words[pos + 1]
     number, replacement = words[end]
@@ -72,9 +87,15 @@ def fits_sentence(words, pos, end, cue, group):
     if bare_no and original.endswith("."):
         return False
     limit = number + CONTEXT
-    if replacement.endswith(",") or not continues(words, end, limit):
+    if not continues(words, end, limit):
         return True
-    if bare_no or (original.endswith(".") and first == owner):
+    if bare_no:
+        return False
+    if replacement.endswith(","):
+        return True
+    if allow_chain and replacement_at(words, end, allow_chain=False) is not None:
+        return True
+    if (original.endswith(".") and first == owner) or starts_clause(words, end, limit):
         return False
     following = words[end + 1][1].rstrip(",.").casefold()
     if following in DAYPARTS:
@@ -83,7 +104,7 @@ def fits_sentence(words, pos, end, cue, group):
     return following in CONTINUATIONS or (group == MONTHS and following[:1].isdigit())
 
 
-def replacement_at(words, pos):
+def replacement_at(words, pos, *, allow_chain=True):
     owner, original = words[pos]
     old = original.rstrip(",.")
     group = calendar(old)
@@ -97,7 +118,7 @@ def replacement_at(words, pos):
             continue
         new = words[end][1].rstrip(",.!?;:")
         if (calendar(new) == group and new.casefold() != old.casefold()
-                and fits_sentence(words, pos, end, cue, group)):
+                and fits_sentence(words, pos, end, cue, group, allow_chain)):
             return end
     return None
 
