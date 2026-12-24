@@ -609,15 +609,21 @@ impl Spoken {
     /// go on, the pieces tell it, and afterwards rather the whole recording. None if a piece has no
     /// text yet and nothing else tells it.
     fn read_meaning(&self, is_captured: bool) -> Option<Option<Command>> {
+        let in_pieces = find_waiting_command(&self.join_text());
         let is_awaited = self.is_text_awaited();
         let is_gap = is_awaited || self.is_text_missing() || self.is_piece_incomplete();
-        let pieces = (!is_gap).then(|| find_waiting_command(&self.join_text()));
+        let pieces = (!is_gap).then_some(in_pieces);
         let whole = self.find_usable_whole().map(find_waiting_command);
         let meaning = match is_captured {
             true => pieces.or(whole),
             false => whole.or(pieces),
         };
-        meaning.or((!is_awaited).then_some(None))
+
+        // What is still to come can be a noise, so the command stays. But that does not bring one
+        // back that is gone from the words before it.
+        let known = self.meaning.map(|(command, _)| command);
+        let can_stay = is_awaited && in_pieces == known;
+        meaning.or((!can_stay).then_some(None))
     }
 
     /// Returns whether they mean something else than before.
