@@ -37,6 +37,10 @@ const LONGEST_RECORDING: u64 = 60 * 60 * 16_000;
 /// is longer is cut where nobody speaks, or after 20 s if somebody speaks without a pause.
 const LONGEST_PIECE: usize = 21 * 16_000;
 
+/// One second. The recogniser makes up a word, such as "Yeah", for sound without words that is
+/// shorter, so silence is added.
+const SHORTEST_PIECE: usize = 16_000;
+
 /// One line from the other program.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -204,7 +208,8 @@ fn recognise(
     };
     let mut texts = Vec::new();
     for piece in pieces {
-        let pcm = pcm[piece].to_vec();
+        let mut pcm = pcm[piece].to_vec();
+        pcm.resize(pcm.len().max(SHORTEST_PIECE), 0);
         let (answer, answered) = mpsc::channel();
         let asker = asker.try_clone()?;
         inputs.send(Input::Recognise(Piece {

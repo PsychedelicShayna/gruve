@@ -558,7 +558,7 @@ fn another_program_has_recordings_recognised() {
     let running = listen(true, stalling_recorder, move |pcm| {
         recognised.send(pcm.to_vec())?;
         match pcm {
-            [] => Err(anyhow!("broken")),
+            [i16::MIN, ..] => Err(anyhow!("broken")),
             pcm if pcm.iter().all(|sample| *sample == 0) => Ok(String::new()),
             _ => Ok("words".into()),
         }
@@ -584,10 +584,17 @@ fn another_program_has_recordings_recognised() {
         r#"{"text":""}"#
     );
     assert_eq!(
-        have_recognised(&mut connection, &[]),
+        have_recognised(&mut connection, &[i16::MIN; 16_000]),
         r#"{"error":"broken"}"#
     );
     heard.try_iter().for_each(drop);
+
+    // A second is the least that the recogniser gets.
+    have_recognised(&mut connection, &[5; 800]);
+    assert_eq!(
+        heard.recv().unwrap(),
+        [vec![5; 800], vec![0; 15_200]].concat()
+    );
 
     // Longer than speech can get, so it is cut where nobody speaks, as seldom as possible.
     let long = [sentence.as_slice(), &[0; 5 * 16_000], &sentence].concat();
@@ -722,13 +729,13 @@ fn nothing_is_recognised_for_a_program_that_left() {
     assert!(first > 0 && first < long.len());
 
     // This one waits, and leaves before its turn.
-    let waiting = held.send(3, &[0; 6]);
+    let waiting = held.send(16_003, &[0; 32_006]);
     drop((leaving, waiting));
     // This one has only said that nothing more will come.
-    let staying = held.send(5, &[0; 10]);
+    let staying = held.send(16_005, &[0; 32_010]);
     staying.shutdown(std::net::Shutdown::Write).unwrap();
     held.go_on.send(()).unwrap();
-    assert_eq!(held.next_given(), 5);
+    assert_eq!(held.next_given(), 16_005);
     held.go_on.send(()).unwrap();
     let mut answer = String::new();
     BufReader::new(staying).read_line(&mut answer).unwrap();
