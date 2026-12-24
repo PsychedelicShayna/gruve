@@ -136,7 +136,7 @@ impl Machine {
             held,
             workers,
             closed_unanswered: false,
-            speech_stopped: None,
+            speech_stopped: utterance.speech_stopped,
             missing,
             resend: utterance.resend,
             news,

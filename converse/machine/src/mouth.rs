@@ -3,13 +3,14 @@
 use std::collections::VecDeque;
 
 use gruve_events::{
-    CallId, Cue, Effect, News, Problem, Purpose, Report, Speaking, SpeechId, State, Timer,
+    CallId, Cue, Effect, News, Problem, Purpose, Report, Speaking, SpeechId, State, Timer, UttId,
     WorkerId,
 };
 
 use crate::Machine;
 use crate::attempts::Origin;
 use crate::notices::describe;
+use crate::utterance::Utterance;
 use crate::workers::worker_name;
 
 /// How many characters the voice speaks in a second, for a rough estimate.
@@ -28,8 +29,10 @@ struct Passage {
 enum Phase {
     Preparing,
     Playing,
-    /// Somebody talks.
-    Paused,
+    /// Somebody talks, to GRUVE if this has a number.
+    Paused {
+        by: Option<UttId>,
+    },
 }
 
 /// What is read now.
@@ -40,6 +43,8 @@ struct Speech {
     /// The first voice has failed, so this is the one of the computer.
     is_fallback: bool,
     phase: Phase,
+    /// The event with which the first word was heard.
+    heard_seq: Option<u64>,
     /// The sentence that is being read, counted from 1.
     sentence: u16,
     /// Not known before the voice has said its first sentence.
@@ -50,6 +55,9 @@ struct Speech {
 pub(crate) struct Mouth {
     current: Option<Speech>,
     waiting: VecDeque<Passage>,
+    /// An order interrupted a speech at this sentence of so many. The assistant learns it with that
+    /// order.
+    pub(crate) stopped: Option<(u16, u16)>,
 }
 
 impl Machine {
@@ -162,6 +170,7 @@ impl Machine {
             words,
             is_fallback,
             phase: Phase::Preparing,
+            heard_seq: None,
             sentence: from,
             of: 0,
         });
@@ -176,18 +185,63 @@ impl Machine {
 
     /// Nobody may talk into an open microphone.
     pub(crate) fn pause_voice(&mut self) {
+        let by = self.find_captured();
         let Some(current) = &mut self.mouth.current else {
             return;
         };
-        if current.phase == Phase::Paused {
+        if matches!(current.phase, Phase::Paused { .. }) {
             return;
         }
-        current.phase = Phase::Paused;
+        current.phase = Phase::Paused { by };
         let speech = current.speech;
 
         self.row("M6");
         self.clear_voice_timers(speech);
         self.act(Effect::PauseSpeech { speech });
+    }
+
+    /// Whoever interrupts a speech with an order has heard enough of it. One that was not heard yet is
+    /// read later, because nobody can have interrupted it.
+    pub(crate) fn end_interrupted_speech(&mut self) {
+        let Some(current) = &self.mouth.current else {
+            return;
+        };
+        let (Phase::Paused { by: Some(by) }, Some(_)) = (current.phase, current.heard_seq) else {
+            return;
+        };
+        let interrupts = |it: &Utterance| it.spoken.is_some() && it.utt >= by;
+        let mut open = self.utterances.open.iter();
+        let mut kept = self.utterances.kept.iter();
+        if open.any(|it| interrupts(it) && it.is_ready) || kept.any(|it| interrupts(&it.utterance))
+        {
+            self.row("M8");
+            self.note_where_it_stopped();
+            self.stop_speaking();
+        }
+    }
+
+    /// The assistant learns it with the next order.
+    fn note_where_it_stopped(&mut self) {
+        let current = self.mouth.current.as_ref();
+        let place = current.map(|it| (it.sentence, it.of));
+        self.mouth.stopped = place.filter(|(_, of)| *of > 0);
+    }
+
+    /// "Never mind" means what is read now, unless something was ordered since. Returns whether it
+    /// does.
+    pub(crate) fn never_mind_speech(&mut self, ordered_seq: Option<u64>) -> bool {
+        let heard_seq = self.mouth.current.as_ref().and_then(|it| it.heard_seq);
+        let Some(heard_seq) = heard_seq else {
+            return false;
+        };
+        if ordered_seq.is_some_and(|it| it > heard_seq) {
+            return false;
+        }
+
+        self.note_where_it_stopped();
+        self.stop_speaking();
+        self.play(Cue::Say(State::Cancelled));
+        true
     }
 
     /// After every event: whoever talks is not talked over, and what waits is read once it can
@@ -203,14 +257,14 @@ impl Machine {
             }
             return;
         };
-        if current.phase == Phase::Paused
+        if matches!(current.phase, Phase::Paused { .. })
             && let Some(paused) = self.mouth.current.take()
         {
             self.row("M7");
-            let of = paused.of;
+            let (heard_seq, of) = (paused.heard_seq, paused.of);
             self.start_voice(paused.words, paused.is_fallback, paused.sentence);
             if let Some(resumed) = &mut self.mouth.current {
-                resumed.of = of;
+                (resumed.heard_seq, resumed.of) = (heard_seq, of);
             }
         }
     }
@@ -228,11 +282,13 @@ impl Machine {
     }
 
     pub(crate) fn voice_began(&mut self, speech: SpeechId) {
+        let seq = self.seq;
         let current = self.find_speech(speech);
         let Some(current) = current.filter(|it| it.phase == Phase::Preparing) else {
             return;
         };
         current.phase = Phase::Playing;
+        current.heard_seq.get_or_insert(seq);
 
         self.row("M3");
         self.clear_timer(Timer::FirstAudio(speech));
@@ -282,7 +338,7 @@ impl Machine {
     pub(crate) fn voice_failed(&mut self, speech: SpeechId, problem: Problem) {
         // While somebody speaks, nobody needs it. It begins again afterwards.
         let current = self.find_speech(speech);
-        if current.is_none_or(|it| it.phase == Phase::Paused) {
+        if current.is_none_or(|it| matches!(it.phase, Phase::Paused { .. })) {
             return;
         }
         let Some(failed) = self.take_speech(speech) else {
@@ -292,9 +348,10 @@ impl Machine {
         self.row("M4");
         self.act(Effect::StopSpeech { speech });
         if !failed.is_fallback {
+            let heard_seq = failed.heard_seq;
             self.start_voice(failed.words, true, failed.sentence);
             if let Some(current) = &mut self.mouth.current {
-                current.of = failed.of;
+                (current.heard_seq, current.of) = (heard_seq, failed.of);
             }
             return;
         }
@@ -319,12 +376,13 @@ impl Machine {
         self.tell(News::SpeechFailed, &origin);
     }
 
-    /// The whole matter is over.
+    /// The whole matter is over, and the assistant need not know where the speech was.
     pub(crate) fn forget_speech(&mut self) {
         if self.is_speaking() {
             self.row("M9");
         }
         self.stop_speaking();
+        self.mouth.stopped = None;
     }
 
     /// Nothing more is read, also of what waits.

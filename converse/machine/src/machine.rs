@@ -380,6 +380,7 @@ impl Machine {
 
         self.take(&envelope.event);
         self.note_newest_ask();
+        self.end_interrupted_speech();
         self.send_what_is_ready();
         self.let_voice_follow();
         self.fall_asleep_when_done();
