@@ -17,6 +17,8 @@ It has no clock, microphone, network or speaker. The same events always give the
 
 Orders that begin with the talk key: pressed once, GRUVE listens. The order ends when the judge finds it complete, with an end phrase such as "thank you", after ten seconds without words, or when the key is pressed again. Whoever goes on talking right away opens it again. The words are recognised piece by piece and once more as a whole, and cleaned up before they go out. Half an order is never sent: if the microphone goes away or nobody knows the words, the recording is kept for "try again".
 
+A spoken command can be understood late. It means what was ordered before it, so an order that was typed meanwhile stays, also after "stop". A spoken "yes" allows a step without GRUVE's name only if it is certain: the person said it and not this PC, every try to recognise it agrees, and the same question was open all the while.
+
 Typed orders: they reach the assistant one after the other, and its reports become sounds. Lost, late and repeated answers, a program that dies or falls silent, a provider out of usage, "stop", "never mind", "try again" and "fresh conversation" are covered. "Explain" goes to the assistant.
 
 Workers: the assistant sends helpers, gives them more to do and stops them. Their results wake it, or travel with the next order.
@@ -93,4 +95,12 @@ There are two such tests. In one, every order is confirmed or refused within a m
 
 In the other, confirmations also get lost or come late. Then nobody can always tell whose turn is running, and 28 of a million conversations still break a rule. In each of them a confirmation never came or took nine seconds or more. Work is given for something that was stopped (11), work is refused for a valid order (8), an order is called missing or unsent although work for it has begun (4), a step is refused for no reason (2), a worker is called busy although it is not (2), or an order is called cancelled while a worker is busy with it (1).
 
-`tests/spoken.rs` does the same with a microphone. It knows every word that was said, and whether the person or a video said it. It fails when a word gets lost, when one of the video reaches the assistant, or when a "yes" allows a step that it was not said for. The assistant is well-behaved there. In a million conversations where everything is recognised in time, and in a million where that fails, comes late or comes twice, no rule is broken. The recogniser, the listener and the judge are only played, so this says nothing about how well they hear.
+`tests/spoken.rs` does the same with a microphone. The recogniser fails, is late, misses words and makes some up, and the assistant's program sometimes does not start. `tests/hearing` keeps a record of what was really said and by whom, and of what GRUVE got to hear. The test fails when:
+
+- a word that GRUVE heard gets lost, or an order goes out with words that nobody heard,
+- words that are known to be from the PC reach the assistant,
+- a "yes" allows a step that it was not said for, or that it was not certain enough for,
+- a command ends an order that was given after it, or "never mind" takes back another one than the last,
+- somebody is interrupted while speaking.
+
+In a million conversations where everything is recognised in time, and in a million where it is not, no rule is broken. Words can still be wrong: if the recogniser hears "stop" and nobody said it, GRUVE stops. The recogniser, the listener and the judge are only played, so this says nothing about how well they hear.
