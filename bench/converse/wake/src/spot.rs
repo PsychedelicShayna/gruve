@@ -30,7 +30,8 @@ fn read_peak_memory() -> f64 {
         .unwrap()
         .parse()
         .expect("a size");
-    kilobytes / 1024.0
+    // The kernel counts 1024 bytes as 1 kB.
+    kilobytes * 1024.0 / 1e6
 }
 
 /// Prints each phrase and the sample at which it was noticed. At the end, what it cost.

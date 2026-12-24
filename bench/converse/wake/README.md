@@ -19,7 +19,7 @@ Measured on 2026-12-23 and 24 with `sherpa-onnx` 2.0.4. [All figures](results/20
 | with music or other speech 15 dB below | 97.6% |
 | with noise 5 dB below, or a quiet voice | 75.6%, 71.4% |
 | Median delay after the phrase | 0.26 s |
-| Noticed although nobody said it | 316 times in 8 hours of speech |
+| Noticed although no transcript has it | 316 times in 8 hours of speech |
 | Processor | 1.1 to 1.3% of one thread |
 
 The spotter alone is far too eager. It is only the first of two steps: whatever it notices has to be recognised again before GRUVE wakes up.
@@ -51,8 +51,11 @@ python prepare.py DATA/speech DATA/sets choose-libri final-libri final-ami final
 python calls.py DATA/calls                      # needs espeak-ng
 cargo run --release -- say piper DATA/voices/vctk DATA/calls/final/vctk.list DATA/spoken/final   # and the other lists
 python background.py DATA                       # takes its speech from final-libri and choose-libri
+mkdir -p DATA/sounds
+cargo run --release --features cues -- cues DATA/sounds/cues.s16   # GRUVE's own sounds; needs the headers of ALSA
+python sounds.py DATA
 python mix.py DATA final
-sh run.sh DATA target/release/gruve-wake-bench zh-en:0.02:1.5:32:0 DATA/sets/final-*.s16 DATA/calls/final/*.s16
+sh run.sh DATA target/release/gruve-wake-bench zh-en:0.02:1.5:32:0 DATA/sets/final-*.s16 DATA/calls/final/*.s16 DATA/sounds/*.s16
 python report_calls.py DATA/calls/final DATA/hits/zh-en:0.02:1.5:32:0/final
 python report_speech.py DATA/sets DATA/hits/zh-en:0.02:1.5:32:0/sets final
 ```
