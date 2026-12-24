@@ -688,11 +688,11 @@ impl Machine {
     }
 
     /// Whether something else will bring the assistant back to it: a worker's result, or the
-    /// person's word. The report is due then.
+    /// person's word for a worker. The report is due then.
     fn is_work_going_on(&self) -> bool {
         let mut unsent = self.turn.unsent_news.iter();
         self.is_a_worker_running()
-            || !self.asks.open.is_empty()
+            || self.asks.is_a_worker_asking()
             || self.turn.news_is_due
                 && unsent.any(|item| item.wakes && item.news != News::Unreported)
     }

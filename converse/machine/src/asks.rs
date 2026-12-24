@@ -26,6 +26,12 @@ pub(crate) struct Asks {
     known: BTreeSet<AskId>,
 }
 
+impl Asks {
+    pub(crate) fn is_a_worker_asking(&self) -> bool {
+        self.open.iter().any(|ask| ask.worker.is_some())
+    }
+}
+
 fn take(asks: &mut Vec<Ask>, ask: AskId) -> Option<Ask> {
     let place = asks.iter().position(|known| known.ask == ask)?;
     Some(asks.remove(place))
