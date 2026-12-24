@@ -10,7 +10,7 @@ use gruve_events::{
 };
 
 use crate::Machine;
-use crate::attempts::{Attempts, Bond, Origin};
+use crate::attempts::{Attempts, Origin};
 use crate::notices::{TRY_AGAIN, describe};
 use crate::prompts::Prompted;
 use crate::restart::Fresh;
@@ -830,10 +830,11 @@ impl Machine {
 
         if let Some(problem) = error.filter(|_| !aborted) {
             // Between two turns nobody has it in mind any more.
-            if order.is_some() && self.turn.agent == AgentState::Running {
-                self.turn.failed.add(prompt, Bond::Plain);
+            let is_read = self.turn.agent == AgentState::Running;
+            let failed: Vec<_> = self.take_prompt(prompt).into_iter().collect();
+            for prompted in failed.iter().filter(|_| is_read) {
+                self.turn.failed.join(&prompted.find_origin());
             }
-            let failed = self.take_prompt(prompt).into_iter().collect();
             self.fail_in_turn(failed, problem);
         } else if aborted {
             self.take_prompt(prompt);
