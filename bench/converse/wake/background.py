@@ -30,7 +30,7 @@ def read_speech(data, name):
     clips = [line.split("\t") for line in open(data / "sets" / f"{name}.tsv")]
     return numpy.concatenate([
         samples[int(begin) : int(end)]
-        for begin, end, _, text in clips[:: len(clips) // SPEECH_CLIPS]
+        for begin, end, _, text, *_ in clips[:: len(clips) // SPEECH_CLIPS]
         if "COMPUTER" not in text and "NUMBER ONE" not in text
     ]) / 32768
 
