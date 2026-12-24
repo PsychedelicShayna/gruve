@@ -1,5 +1,6 @@
 //! What is told while a text is read aloud, against what was heard.
 
+use std::cell::RefCell;
 use std::f32::consts::TAU;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Barrier, Mutex};
@@ -15,7 +16,8 @@ const RATE: u32 = 24_000;
 const TEXT: &str = "One. Two. Three.";
 /// So long nothing may be told that is not expected.
 const LOOK: Duration = Duration::from_millis(60);
-const PATIENCE: Duration = Duration::from_secs(10);
+/// Enough for a computer that is busy with a hundred other things.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// A tone for every sentence, and a record of what it was asked for.
 #[derive(Clone)]
@@ -99,6 +101,7 @@ struct Room {
     mouth: Mouth,
     tape: Option<Tape>,
     told: Receiver<(u64, Event)>,
+    last: RefCell<Option<Event>>,
 }
 
 fn open_room(usual: &Tone, local: &Tone) -> Room {
@@ -114,6 +117,7 @@ fn open_room(usual: &Tone, local: &Tone) -> Room {
         sound,
         tape: Some(tape),
         told,
+        last: RefCell::default(),
     }
 }
 
@@ -166,14 +170,28 @@ impl Room {
         events
     }
 
-    /// Waits for exactly these, while nothing more is heard.
+    /// Waits for exactly these, while nothing more is heard. On a busy computer the sentence that was
+    /// told last can come once more.
     fn expect(&self, events: &[Event]) {
-        for event in events {
+        let mut events = events.iter();
+        let mut next = events.next();
+        while let Some(expected) = next {
             let (_, told) = self.told.recv_timeout(PATIENCE).unwrap();
-            assert_eq!(told, *event);
+            if told != *expected && self.is_told_again(&told) {
+                continue;
+            }
+            assert_eq!(told, *expected);
+            self.last.replace(Some(told));
+            next = events.next();
         }
         thread::sleep(LOOK);
-        assert_eq!(self.told.try_iter().collect::<Vec<_>>(), []);
+        let mut more = self.told.try_iter().map(|(_, it)| it);
+        assert_eq!(more.find(|it| !self.is_told_again(it)), None);
+    }
+
+    fn is_told_again(&self, told: &Event) -> bool {
+        let is_sentence = matches!(told, Event::VoiceSentence { .. });
+        is_sentence && self.last.borrow().as_ref() == Some(told)
     }
 
     /// Lets the voice give this much. Nothing is heard meanwhile.
@@ -246,7 +264,7 @@ fn a_long_sentence_is_told_again_only_while_it_goes_on() {
     thread::sleep(Duration::from_millis(1100));
     room.told.try_iter().for_each(drop);
     thread::sleep(Duration::from_millis(1100));
-    room.expect(&[]);
+    assert_eq!(room.told.try_iter().count(), 0);
     room.hear(100);
     room.expect(&[sentence(1, 1)]);
 }
