@@ -5,6 +5,8 @@
 //! heard.
 
 mod check;
+mod sound;
+mod words;
 
 use std::time::Duration;
 
