@@ -16,6 +16,8 @@ command.env("HTTP_PROXY", format!("http://{}", gate.address()));
 - **Open:** every public address, on every port. The gate does not judge pages and cannot look into encrypted ones.
 - **One exception** can be named when it opens, for a model that runs on this PC. A page could then send the worker there too.
 
+**Not closed:** your router under its own public address. A page's server knows that address, because you came from there, and many routers answer to it from inside. The gate cannot tell it from any other address. What it lets through there is a request without your sign-ins.
+
 It is a wall only for a program that uses its proxy. It does not stop one that wants to get around it.
 
 Other programs on this PC can use the gate as well while it is open. It gives them nothing that they could not reach themselves.
