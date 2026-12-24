@@ -9,6 +9,8 @@ mod truth;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
+use std::panic::catch_unwind;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 use gruve_events::{
@@ -294,6 +296,9 @@ impl Conversation {
     }
 
     fn work_goes_on(&mut self) -> Option<(u64, Event)> {
+        if self.truth.is_turn_running() && self.dice.one_in(6) {
+            return Some((0, self.ask_for(None)));
+        }
         let recent: Vec<_> = self.asked.jobs.iter().rev().take(3).copied().collect();
         let (cause, worker) = self.dice.maybe_pick(&recent)?;
         Some(match self.dice.below(5) {
@@ -305,11 +310,12 @@ impl Conversation {
                     line: "page 3".to_owned(),
                 },
             ),
-            _ => (0, self.ask_for(worker)),
+            _ => (0, self.ask_for(Some(worker))),
         })
     }
 
-    fn ask_for(&mut self, worker: WorkerId) -> Event {
+    /// A question of a worker, or of the assistant itself.
+    fn ask_for(&mut self, worker: Option<WorkerId>) -> Event {
         self.questions += 1;
         let ask = AskId(self.questions);
         let serious = self.dice.one_in(2);
@@ -318,7 +324,7 @@ impl Conversation {
         }
         Event::DeskAsk {
             ask,
-            worker: Some(worker),
+            worker,
             what: format!("click {}", ask.0),
             serious,
         }
@@ -429,7 +435,7 @@ impl Conversation {
             Effect::StartWorker { worker, .. } | Effect::TellWorker { worker, .. } => {
                 self.asked.jobs.push((cause, *worker));
                 if self.dice.one_in(3) {
-                    let question = self.ask_for(*worker);
+                    let question = self.ask_for(Some(*worker));
                     self.asked.expect(0, [question]);
                 }
                 let result = finish_job(*worker, cause, Outcome::Finished);
@@ -642,11 +648,13 @@ impl Conversation {
         }
 
         let owner = match &event {
-            Event::DeskAsk {
-                ask,
-                worker: Some(worker),
-                ..
-            } => Some((*ask, *worker, self.truth.list_owners(*worker))),
+            Event::DeskAsk { ask, worker, .. } => {
+                let owners = match worker {
+                    Some(worker) => self.truth.list_owners(*worker),
+                    None => self.truth.list_askers(),
+                };
+                Some((*ask, *worker, owners))
+            }
             _ => None,
         };
         self.truth.follow_event(self.now_ms, cause, &event);
@@ -769,13 +777,20 @@ fn no_conversation_breaks_a_rule() {
     }
 
     let count = read_number("CONVERSATIONS").unwrap_or(CONVERSATIONS);
+    // One that breaks a rule does not hide the others.
+    let broken = AtomicU64::new(0);
     thread::scope(|scope| {
         for part in 0..THREADS {
+            let broken = &broken;
             scope.spawn(move || {
                 for number in (part..count).step_by(THREADS as usize) {
-                    Conversation::new(number).play();
+                    if catch_unwind(|| Conversation::new(number).play()).is_err() {
+                        broken.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             });
         }
     });
+    let broken = broken.into_inner();
+    assert_eq!(broken, 0, "{broken} of {count} conversations break a rule");
 }

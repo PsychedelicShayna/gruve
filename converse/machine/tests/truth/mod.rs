@@ -67,21 +67,21 @@ struct Job {
     /// The event that gave it.
     seq: u64,
     owner: Option<PromptId>,
+    /// Everything that the assistant had in mind when it gave the job. The result reminds the
+    /// assistant of all of it.
+    given_with: Vec<PromptId>,
+    /// There was also something that the assistant did for no order.
+    is_unclear: bool,
 }
 
 #[derive(Debug, Default)]
 struct KnownWorker {
     /// Whom its latest job was really for.
     last_owner: Option<PromptId>,
-    /// Everything that the assistant had in mind when it gave the jobs that are not finished. A
-    /// result reminds the assistant of all of it.
-    given_with: Vec<PromptId>,
-    /// There was also something that the assistant did for no order.
-    is_unclear: bool,
     is_from_before: bool,
 }
 
-/// What a result was about when it came. Its worker may have been given more since.
+/// What a result was about. It covers the jobs that were given until then.
 #[derive(Debug)]
 struct Found {
     may_be_for: Vec<PromptId>,
@@ -178,6 +178,20 @@ impl Truth {
             .collect()
     }
 
+    /// Whom the assistant itself can ask for. It knows what was taken back, and only asks for that
+    /// if there can be nothing else.
+    pub fn list_askers(&self) -> Vec<Option<PromptId>> {
+        let intents = self.list_intents();
+        let is_live = |prompt: &&PromptId| !self.taken_back.contains(prompt);
+        let live: Vec<_> = intents.iter().filter(is_live).copied().map(Some).collect();
+        let is_unclear = self.is_anything_unclear() || self.may_anything_have_arrived();
+        match live.is_empty() {
+            true if is_unclear => vec![None],
+            true => intents.into_iter().map(Some).collect(),
+            false => live,
+        }
+    }
+
     fn is_anything_unclear(&self) -> bool {
         let mut sent = self.sent.values();
         sent.any(|sent| sent.is_in_mind() && sent.is_unclear)
@@ -212,16 +226,45 @@ impl Truth {
         sent.is_read |= self.is_turn_running && !sent.is_taken_in;
     }
 
-    pub fn note_ask(&mut self, ask: AskId, worker: WorkerId, owner: Option<PromptId>) {
-        let known = self.workers.get(&worker);
-        let may_be_for = known.map_or(Vec::new(), |known| known.given_with.clone());
-        let is_unclear = known.is_some_and(|known| known.is_unclear);
-        self.asks.entry(ask).or_insert(Asked {
-            worker: Some(worker),
+    /// What the jobs of a worker up to this one are about.
+    fn find_jobs(&self, worker: WorkerId, until: u64) -> Found {
+        let jobs = self.jobs.iter();
+        let jobs = jobs.filter(|job| job.worker == worker && job.seq <= until);
+        Found {
+            may_be_for: jobs
+                .clone()
+                .flat_map(|job| job.given_with.clone())
+                .collect(),
+            is_unclear: jobs.clone().any(|job| job.is_unclear),
+        }
+    }
+
+    pub fn note_ask(&mut self, ask: AskId, worker: Option<WorkerId>, owner: Option<PromptId>) {
+        if self.asks.contains_key(&ask) {
+            return;
+        }
+        let Found {
+            may_be_for,
+            is_unclear,
+        } = match worker {
+            Some(worker) => self.find_jobs(worker, u64::MAX),
+            None => Found {
+                may_be_for: self.list_intents(),
+                is_unclear: self.is_anything_unclear() || self.may_anything_have_arrived(),
+            },
+        };
+        let asked = Asked {
+            worker,
             owner,
             may_be_for,
             is_unclear,
-        });
+        };
+        self.asks.insert(ask, asked);
+        // Who asks for a step has begun with the order.
+        if worker.is_none() {
+            self.intend(owner);
+            self.note_work();
+        }
     }
 
     /// Whom a reminder can be about.
@@ -324,9 +367,7 @@ impl Truth {
                 }
             }
             Event::PromptDone {
-                prompt,
-                error,
-                aborted,
+                prompt, aborted, ..
             } => {
                 if *aborted {
                     self.aborted.insert(*prompt);
@@ -340,7 +381,7 @@ impl Truth {
                 sent.is_lost = false;
                 let is_stopped = *aborted && is_newest && !sent.is_settled;
                 if !sent.is_over {
-                    sent.end(is_running && error.is_none() && !aborted);
+                    sent.end(is_running && !aborted);
                     if !sent.is_told {
                         self.just_ended.push(*prompt);
                     }
@@ -370,11 +411,7 @@ impl Truth {
             Event::WorkerDone { worker, report, .. } => {
                 let is_known = |job: &Job| job.worker == *worker && Some(job.seq) == cause;
                 if self.jobs.iter().any(is_known) {
-                    let known = &self.workers[worker];
-                    let found = Found {
-                        may_be_for: known.given_with.clone(),
-                        is_unclear: known.is_unclear,
-                    };
+                    let found = self.find_jobs(*worker, cause.unwrap_or(u64::MAX));
                     self.found.insert(report.clone(), found);
                     self.jobs
                         .retain(|job| job.worker != *worker || Some(job.seq) > cause);
@@ -529,16 +566,16 @@ impl Truth {
             .filter(is_live)
             .or_else(|| self.list_intents().into_iter().rfind(is_live));
         let given_with = self.list_intents();
-        let is_unclear = self.is_anything_unclear() || self.may_anything_have_arrived();
-        let known = self.workers.entry(worker).or_default();
-        known.last_owner = owner;
-        if !self.jobs.iter().any(|job| job.worker == worker) {
-            known.given_with.clear();
-            known.is_unclear = false;
-        }
-        known.is_unclear |= is_unclear || given_with.is_empty();
-        known.given_with.extend(given_with);
-        self.jobs.push(Job { worker, seq, owner });
+        let is_unclear =
+            given_with.is_empty() || self.is_anything_unclear() || self.may_anything_have_arrived();
+        self.workers.entry(worker).or_default().last_owner = owner;
+        self.jobs.push(Job {
+            worker,
+            seq,
+            owner,
+            given_with,
+            is_unclear,
+        });
         self.note_work();
     }
 
@@ -682,7 +719,7 @@ impl Truth {
                 "a question for an order that was taken back stays open",
             )?;
             demand(
-                self.jobs.iter().any(|job| Some(job.worker) == worker),
+                worker.is_none() || self.jobs.iter().any(|job| Some(job.worker) == worker),
                 "a question stays open although nobody waits for it",
             )?;
         }
@@ -693,7 +730,9 @@ impl Truth {
     pub fn check_refused_ask(&self, ask: AskId) -> Result<(), Broken> {
         // Whether these were stopped in time is not known.
         let mut unclear = self.aborted.intersection(&self.unplaced);
-        let is_clear = self.asks[&ask].owner.is_some()
+        let asked = &self.asks[&ask];
+        let is_clear = asked.owner.is_some()
+            && asked.worker.is_some()
             && self.taken_back.is_empty()
             && unclear.next().is_none();
         demand(!is_clear, "a question is refused for no reason")
