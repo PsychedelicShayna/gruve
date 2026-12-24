@@ -17,7 +17,9 @@ It has no clock, microphone, network or speaker. The same events always give the
 
 Orders that begin with the talk key: pressed once, GRUVE listens. The order ends when the judge finds it complete, with an end phrase such as "thank you", after ten seconds without words, or when the key is pressed again. Whoever goes on talking right away opens it again. The words are recognised piece by piece and once more as a whole, and cleaned up before they go out. Half an order is never sent: if the microphone goes away or nobody knows the words, the recording is kept for "try again".
 
-A spoken command can be understood late. It means what was ordered before it, so an order that was typed meanwhile stays, also after "stop". A spoken "yes" allows a step without GRUVE's name only if it is certain: the person said it and not this PC, every try to recognise it agrees, and the same question was open all the while.
+GRUVE remembers every answer of the recogniser. If one of them had words that the text lacks, the text is not complete, and the order is not sent like that. This also holds for an answer that comes when the text seemed to be final, until the order goes out. If the recording as a whole has more words than its pieces and this PC may have said them, the recording is kept too.
+
+A spoken command can be understood late. It means what was ordered before it, so an order that was typed meanwhile stays, also after "stop". "Try again" means the last thing that had failed by then. A spoken "yes" allows a step only if every answer of the recogniser agrees, also the earlier ones. It waits up to two seconds for those that are still missing. All of it must be said while the same question was the newest one, GRUVE's name too. Without the name, the person must also surely have said it and not this PC.
 
 Typed orders: they reach the assistant one after the other, and its reports become sounds. Lost, late and repeated answers, a program that dies or falls silent, a provider out of usage, "stop", "never mind", "try again" and "fresh conversation" are covered. "Explain" goes to the assistant.
 
@@ -97,10 +99,12 @@ In the other, confirmations also get lost or come late. Then nobody can always t
 
 `tests/spoken.rs` does the same with a microphone. The recogniser fails, is late, misses words and makes some up, and the assistant's program sometimes does not start. `tests/hearing` keeps a record of what was really said and by whom, and of what GRUVE got to hear. The test fails when:
 
-- a word that GRUVE heard gets lost, or an order goes out with words that nobody heard,
+- a word that GRUVE heard gets lost, an order goes out without it, or an order goes out with words that nobody heard,
 - words that are known to be from the PC reach the assistant,
-- a "yes" allows a step that it was not said for, or that it was not certain enough for,
+- a "yes" allows a step that it was not said for, or although any answer said something else or was still missing,
+- somebody says "stop", and GRUVE waits once it knows that,
 - a command ends an order that was given after it, or "never mind" takes back another one than the last,
+- an order goes on that was stopped, or one is sent again that nobody meant,
 - somebody is interrupted while speaking.
 
-In a million conversations where everything is recognised in time, and in a million where it is not, no rule is broken. Words can still be wrong: if the recogniser hears "stop" and nobody said it, GRUVE stops. The recogniser, the listener and the judge are only played, so this says nothing about how well they hear.
+In a million conversations where everything is recognised in time, and in a million where it is not, no rule is broken. Words can still be wrong: if the recogniser hears "stop" and nobody said it, GRUVE stops. If two answers have different words but the same number of them, GRUVE cannot tell that one is incomplete, and the later or whole one counts, except for a "yes". The test's recogniser drops a word from every twelfth answer, and then this leaves out a word in 9 of 1000 conversations. The recogniser, the listener and the judge are only played, so this says nothing about how well they hear.

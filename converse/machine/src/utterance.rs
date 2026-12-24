@@ -62,6 +62,13 @@ impl Utterance {
         self.stage == Stage::Collecting || is_talking
     }
 
+    /// The event from which on orders are later than a command in this one. The key can also be
+    /// pressed after the words have begun. Then everything before the key counts.
+    pub(crate) fn find_order_since(&self, find_beginning: impl Fn(&Spoken) -> Option<u64>) -> u64 {
+        let began_seq = self.spoken.as_ref().and_then(find_beginning);
+        self.ordered_seq.max(began_seq.unwrap_or_default())
+    }
+
     /// The final text, or as much of it as is known.
     pub(crate) fn text(&self) -> String {
         match &self.spoken {
@@ -106,6 +113,13 @@ impl Utterances {
 
     pub(crate) fn find_open(&mut self, utt: UttId) -> Option<&mut Utterance> {
         self.open.iter_mut().find(|open| open.utt == utt)
+    }
+
+    /// How it was heard, also if it is kept.
+    pub(crate) fn find_unsent_speech(&mut self, utt: UttId) -> Option<&mut Spoken> {
+        let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
+        let mut unsent = self.open.iter_mut().chain(kept);
+        unsent.find(|it| it.utt == utt)?.spoken.as_mut()
     }
 
     /// Whether it is still being recorded. Afterwards somebody has already said how it ended.
@@ -448,12 +462,12 @@ impl Machine {
         self.consider_ready(utt);
     }
 
-    /// A fresh conversation begins with this order. Those that came after it go there too.
-    fn open_fresh_conversation_for(&mut self, utt: UttId) {
-        let place = self.utterances.open.iter().position(|it| it.utt == utt);
-        let later = self.utterances.open.split_off(place.unwrap_or_default());
+    /// A fresh conversation begins with this order. Those that came after `said_seq` go there too.
+    fn open_fresh_conversation_for(&mut self, utt: UttId, said_seq: u64) {
+        let first = self.utterances.take_open(utt);
+        let later = self.utterances.take_ordered_since(said_seq);
         self.start_fresh_conversation();
-        self.utterances.open.extend(later);
+        self.utterances.open.extend(first.into_iter().chain(later));
     }
 
     /// Takes the last step before the assistant. Whether the order goes there.
@@ -463,8 +477,8 @@ impl Machine {
                 self.keep_long_order(utt);
                 return false;
             }
-            if std::mem::take(&mut spoken.opens_fresh) {
-                self.open_fresh_conversation_for(utt);
+            if let Some(said_seq) = spoken.opens_fresh.take() {
+                self.open_fresh_conversation_for(utt, said_seq);
             }
         }
 
@@ -551,7 +565,12 @@ impl Machine {
         let mut is_unfinished = false;
         if let Some(spoken) = &mut utterance.spoken {
             spoken.is_too_long = false;
-            is_unfinished = !spoken.is_final;
+            // An answer that came meanwhile can show that words are missing.
+            is_unfinished = !spoken.is_final || !spoken.does_text_hold();
+            spoken.is_final = !is_unfinished;
+        }
+        if is_unfinished {
+            utterance.cleaned = None;
         }
         utterance.is_ready = !is_unfinished;
         self.utterances.open.push(utterance);
@@ -584,16 +603,19 @@ impl Machine {
         }
     }
 
-    /// Sends the newest thing that did not get through: an order, or news.
-    pub(crate) fn try_again(&mut self) {
+    /// Sends the newest thing that did not get through: an order, or news. Whatever failed after
+    /// `said_seq` is not meant.
+    pub(crate) fn try_again(&mut self, said_seq: u64) {
         let newest = self
             .utterances
             .kept
             .iter()
             .enumerate()
+            .filter(|(_, kept)| kept.since_seq <= said_seq)
             .max_by_key(|(_, kept)| kept.since_seq)
             .map(|(place, kept)| (kept.since_seq, place));
         let news_failed_seq = self.turn.find_failed_news();
+        let news_failed_seq = news_failed_seq.filter(|seq| *seq <= said_seq);
 
         match (newest, news_failed_seq) {
             (Some((kept_seq, place)), news_seq) if news_seq.is_none_or(|seq| seq <= kept_seq) => {

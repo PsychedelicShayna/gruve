@@ -213,7 +213,7 @@ impl Machine {
         match command {
             Command::Stop => self.stop_everything(),
             Command::NeverMind => self.never_mind(self.seq),
-            Command::TryAgain => self.try_again(),
+            Command::TryAgain => self.try_again(self.seq),
             Command::Fresh => {
                 self.start_fresh_conversation();
                 self.confirm_fresh_conversation();
@@ -358,6 +358,7 @@ impl Machine {
         self.rows.clear();
 
         self.take(&envelope.event);
+        self.follow_newest_question();
         self.send_what_is_ready();
         self.fall_asleep_when_done();
         self.resume_media_when_done();
