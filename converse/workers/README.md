@@ -9,7 +9,7 @@ So far there is one kind, the **scout**. It looks things up on the Internet: "ta
 ```rust
 let scout = Scout::new(setup, move |news| /* Progress(line) or Ended { outcome, report } */);
 scout.give(Job { task, pictures });   // more jobs wait, and know what the earlier ones found
-drop(scout);                          // stops it at once
+drop(scout);                          // stops it at once, if the runtime goes on
 ```
 
 ## What it can reach
@@ -29,7 +29,7 @@ What stays open:
 
 ## Limits
 
-- 15 minutes without a sign of life end a job. So does the 100th call, but gently: the scout is told to write its report.
+- 15 minutes without a sign of life end a job. So does the 100th call, but gently: the scout is told to write its report, and has five minutes for that.
 - After ten minutes without a job its NeoPi ends. With the next job a new one starts and is given the earlier jobs and reports to read. The pictures are not kept.
 
 ## Tests

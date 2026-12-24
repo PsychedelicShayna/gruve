@@ -58,7 +58,7 @@ impl Script {
     async fn end(&mut self, result: Value) {
         let mut frame = result;
         frame["type"] = json!("prompt_result");
-        frame["id"] = json!("job");
+        frame["id"] = json!("job-1");
         self.say(frame).await;
     }
 }
@@ -90,7 +90,7 @@ where
     let job = job();
     let script = script(theirs);
     // The script comes back, so that NeoPi seems to live until the job has ended.
-    let (ended, _script) = tokio::join!(work(&mut neopi, &job, &tell), script);
+    let (ended, _script) = tokio::join!(work(&mut neopi, 1, &job, &tell), script);
     (ended, news.into_inner())
 }
 
@@ -183,7 +183,7 @@ async fn a_failure_says_why() {
     let (ended, _) = play(|mut script| async {
         script.hear().await;
         script
-            .say(json!({"type": "response", "id": "job", "success": false, "error": "No model"}))
+            .say(json!({"type": "response", "id": "job-1", "success": false, "error": "No model"}))
             .await;
         script
     })
@@ -191,6 +191,20 @@ async fn a_failure_says_why() {
     assert_eq!(
         ended.err().unwrap().why,
         "The scout did not finish: No model"
+    );
+
+    let (ended, _) = play(|mut script| async {
+        script.hear().await;
+        let data = json!({"agentInvoked": false});
+        script
+            .say(json!({"type": "response", "id": "job-1", "success": true, "data": data}))
+            .await;
+        script
+    })
+    .await;
+    assert_eq!(
+        ended.err().unwrap().why,
+        "The scout did not finish: it did not begin"
     );
 }
 
@@ -208,6 +222,54 @@ async fn only_silence_ends_a_long_job() {
     .await;
     assert_eq!(ended.err().unwrap().outcome, Outcome::TimedOut);
     assert_eq!(began.elapsed().as_secs(), (3 * 14 + 15) * 60);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scout_that_never_listens_is_given_up() {
+    let (mut neopi, _script) = open();
+    let job = Job {
+        pictures: vec![vec![0; 1 << 20]],
+        ..job()
+    };
+    let began = Instant::now();
+    let ended = work(&mut neopi, 1, &job, &|_| ()).await;
+    assert_eq!(ended.err().unwrap().outcome, Outcome::TimedOut);
+    assert_eq!(began.elapsed(), TO_SEND);
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_has_to_write_once_it_has_looked_at_enough() {
+    let (ended, _) = play(|mut script| async {
+        script.hear().await;
+        for _ in 0..=MOST_CALLS {
+            script.ask("web_search", json!({"query": "more"})).await;
+        }
+        // It goes on asking, and every question is a sign of life.
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            script.ask("web_search", json!({"query": "more"})).await;
+        }
+        script
+    })
+    .await;
+    let failure = ended.err().unwrap();
+    assert_eq!(failure.outcome, Outcome::TimedOut);
+    assert!(failure.why.contains("wrote no report"), "{}", failure.why);
+}
+
+#[tokio::test]
+async fn only_its_own_end_counts() {
+    let (ended, _) = play(|mut script| async {
+        script.hear().await;
+        script
+            .say(json!({"type": "prompt_result", "id": "job-0", "status": "error"}))
+            .await;
+        script.write("Here it is.").await;
+        script.end(json!({"status": "completed"})).await;
+        script
+    })
+    .await;
+    assert_eq!(ended.ok().unwrap(), "Here it is.");
 }
 
 #[tokio::test]

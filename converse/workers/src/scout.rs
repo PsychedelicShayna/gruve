@@ -50,7 +50,8 @@ pub struct Setup {
     pub model_at_home: Option<Target>,
 }
 
-/// Works until it is dropped.
+/// Works until it is dropped. The runtime has to go on for a moment after that, because it ends
+/// NeoPi.
 pub struct Scout {
     jobs: mpsc::UnboundedSender<Job>,
     working: JoinHandle<()>,
@@ -125,7 +126,7 @@ async fn work_off(
     let mut running = None;
     // What a new process has to be told, because it was not there.
     let mut earlier = String::new();
-    loop {
+    for number in 1.. {
         let next = match running {
             None => given.recv().await,
             Some(_) => match timeout(IDLE, given.recv()).await {
@@ -145,7 +146,7 @@ async fn work_off(
         }
 
         let ended = match begin(&setup, &mut running).await {
-            Ok(neopi) => work(neopi, &job, &tell).await,
+            Ok(neopi) => work(neopi, number, &job, &tell).await,
             Err(why) => Err(why.into()),
         };
         let (outcome, report) = match ended {
