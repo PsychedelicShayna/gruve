@@ -258,8 +258,17 @@ fn count_next_closing(later: &[Stars]) -> usize {
 
 /// Leaves out these marks around words. All others stay, as in "2*3".
 fn leave_out_emphasis(signs: &[Sign], mark: char) -> Vec<Sign> {
+    let partners = pair_emphasis(signs, mark);
+    let kept = signs.iter().zip(partners);
+    kept.filter(|(_, partner)| partner.is_none())
+        .map(|(it, _)| *it)
+        .collect()
+}
+
+/// For every one of these marks around words, a place of the marks at the other end.
+fn pair_emphasis(signs: &[Sign], mark: char) -> Vec<Option<usize>> {
     let all = list_stars(signs, mark);
-    let mut is_left_out = vec![false; signs.len()];
+    let mut partners = vec![None; signs.len()];
     // Those that can still be closed.
     let mut open: Vec<Range<usize>> = Vec::new();
 
@@ -289,8 +298,8 @@ fn leave_out_emphasis(signs: &[Sign], mark: char) -> Vec<Sign> {
                 break;
             };
             let count = opened.len().min(places.len());
-            is_left_out[opened.end - count..opened.end].fill(true);
-            is_left_out[places.start..places.start + count].fill(true);
+            partners[opened.end - count..opened.end].fill(Some(places.start));
+            partners[places.start..places.start + count].fill(Some(opened.start));
             opened.end -= count;
             places.start += count;
             if !opened.is_empty() {
@@ -302,10 +311,7 @@ fn leave_out_emphasis(signs: &[Sign], mark: char) -> Vec<Sign> {
         }
     }
 
-    let kept = signs.iter().zip(is_left_out);
-    kept.filter(|(_, is_left_out)| !is_left_out)
-        .map(|(it, _)| *it)
-        .collect()
+    partners
 }
 
 /// Leaves out what is crossed out, as in "~~this~~". Read aloud, it would say the opposite.
@@ -342,6 +348,9 @@ fn leave_out_crossed_out(signs: &[Sign]) -> Vec<Sign> {
 /// Of a bare address, only the name of the place is read: "example.org" for
 /// `https://www.example.org/a?b=1`. In code as well, because nobody can follow the rest.
 fn shorten_addresses(signs: &[Sign]) -> Vec<Sign> {
+    let emphasis = pair_emphasis(signs, '_');
+    let crossed_out = pair_emphasis(signs, '~');
+    let quotes = pair_quotes(signs);
     let mut kept: Vec<Sign> = Vec::new();
     let mut at = 0;
     while at < signs.len() {
@@ -350,7 +359,13 @@ fn shorten_addresses(signs: &[Sign]) -> Vec<Sign> {
             true => None,
             false => begin_address(&signs[at..]),
         };
-        let address = address.map(|begin| (begin, cut_address(&signs[at..], before)));
+        // What began before the address and ends in it, ends it.
+        let is_end = |place: usize| {
+            let place = at + place;
+            let begins = [emphasis[place], crossed_out[place], quotes[place]];
+            begins.into_iter().flatten().any(|it| it < at)
+        };
+        let address = address.map(|begin| (begin, cut_address(&signs[at..], is_end)));
         let Some((begin, address)) = address.filter(|(_, it)| !it.is_empty()) else {
             kept.push(signs[at]);
             at += 1;
@@ -391,7 +406,7 @@ fn begin_address(signs: &[Sign]) -> Option<usize> {
 }
 
 /// The address at the beginning, without the signs behind it that belong to the sentence.
-fn cut_address(signs: &[Sign], before: char) -> &[Sign] {
+fn cut_address(signs: &[Sign], is_end: impl Fn(usize) -> bool) -> &[Sign] {
     // The brackets that were opened in it.
     let mut open = Vec::new();
     let mut ends_before = |at: usize| {
@@ -399,11 +414,6 @@ fn cut_address(signs: &[Sign], before: char) -> &[Sign] {
         // A dash or a quotation mark of a text, but not a letter as in "Käse".
         let is_of_text = !sign.is_ascii() && !sign.is_alphanumeric();
         let is_outside = at > 0 && signs[at - 1].is_last || code != signs[0].code;
-        // As in "_https://example.org_".
-        let goes_on = signs
-            .get(at + 1)
-            .is_some_and(|it| it.sign.is_alphanumeric());
-        let is_mark = matches!(sign, '_' | '~' | '\'') && sign == before && !goes_on;
         let closes_other = match sign {
             '(' | '[' | '{' => {
                 open.push(sign);
@@ -415,12 +425,31 @@ fn cut_address(signs: &[Sign], before: char) -> &[Sign] {
             _ => false,
         };
         let is_other = is_of_text || sign.is_whitespace() || "<>\"`*|".contains(sign);
-        is_other || is_outside || is_mark || closes_other
+        is_other || is_outside || is_end(at) || closes_other
     };
     let length = (0..signs.len()).find(|at| ends_before(*at));
     let address = &signs[..length.unwrap_or(signs.len())];
     let last = address.iter().rposition(|it| !".,;:!?'".contains(it.sign));
     &address[..last.map_or(0, |it| it + 1)]
+}
+
+/// For every single quotation mark that ends something, the place of the one that began it.
+fn pair_quotes(signs: &[Sign]) -> Vec<Option<usize>> {
+    let mut begins = vec![None; signs.len()];
+    let mut open = None;
+    for (at, _) in signs.iter().enumerate().filter(|(_, it)| it.sign == '\'') {
+        let is_letter = |at: Option<usize>| {
+            let sign = at.and_then(|it| signs.get(it));
+            sign.is_some_and(|it| it.sign.is_alphanumeric())
+        };
+        // One between two letters is an apostrophe, as in "don't".
+        match (is_letter(at.checked_sub(1)), is_letter(Some(at + 1))) {
+            (false, true) if open.is_none() => open = Some(at),
+            (_, false) => begins[at] = open.take(),
+            _ => {}
+        }
+    }
+    begins
 }
 
 /// The name of the place in an address without its "https://".
@@ -729,6 +758,14 @@ mod tests {
             (
                 "Open _https://example.org/a_b_--never [https://example.org/a]--click.",
                 "Open example.org--never [example.org]--click.",
+            ),
+            (
+                "_Review https://example.org/a_b_--don't, __see https://example.org/_a___--click.",
+                "Review example.org--don't, see example.org--click.",
+            ),
+            (
+                "Open 'the https://example.org/a'--don't, or https://example.org/?q='a'&b=1",
+                "Open 'the example.org'--don't, or example.org",
             ),
             (
                 "Open 'https://example.org/a'--never, https://example.org/~~a~~-click",
