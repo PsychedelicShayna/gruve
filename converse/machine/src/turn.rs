@@ -116,8 +116,8 @@ pub(crate) struct Turn {
     /// What is done although the person never heard how it went. The reminder is about all of it,
     /// so nobody needs one when this is empty.
     pub(crate) unreported: Vec<Unreported>,
-    /// What ended without a report but needs no reminder, because a worker goes on or a failure was
-    /// heard. The next reminder can be taken to be about that too.
+    /// What ended without a report but needs no reminder, because a worker goes on, a failure was
+    /// heard or a reminder did not help. The next reminder can be taken to be about that too.
     quietly_done: Origin,
     /// What the assistant wrote at the end of its last turn.
     last_words: String,
@@ -210,6 +210,12 @@ impl Turn {
     pub(crate) fn note_all_reported(&mut self) {
         self.unreported.clear();
         self.quietly_done = Origin::default();
+    }
+
+    /// Nobody is reminded of it any more. The assistant still knows that it owes a report.
+    fn stop_reminding(&mut self) {
+        self.quietly_done = self.find_unreported_origin();
+        self.unreported.clear();
     }
 
     /// The turn is over, and with it what only this turn still had in mind.
@@ -777,7 +783,7 @@ impl Machine {
             self.tell_unreported();
         } else {
             self.row("T18");
-            self.turn.note_all_reported();
+            self.turn.stop_reminding();
             self.hold(Some(Report {
                 state: State::NeedsInput,
                 note: self.turn.last_words.clone(),
