@@ -396,7 +396,7 @@ impl Spoken {
             }
             if piece.heard == Heard::Words {
                 let answers = piece.list_counting().into_iter();
-                let answers = answers.filter(|it| !it.words.is_empty() && wants(&it.text));
+                let answers = answers.filter(|it| wants(&it.text));
                 let answers: Vec<_> = answers.collect();
                 if texts.len() * answers.len() > MOST_COMBINATIONS {
                     return None;
@@ -410,7 +410,7 @@ impl Spoken {
             }
 
             let passes = self.passes.iter().filter(|it| it.segments == place + 1);
-            let passes = passes.filter(|it| !it.words.is_empty() && wants(&it.text));
+            let passes = passes.filter(|it| wants(&it.text));
             texts.extend(passes.filter(|it| wants_pass(it)).map(|it| it.text.clone()));
             texts.sort();
             texts.dedup();
@@ -436,7 +436,11 @@ impl Spoken {
         !self.segments.iter().any(is_from_pc)
             && self
                 .list_combinations(|_| true, |_| true)
-                .is_some_and(|texts| texts.iter().all(|it| is_named_yes(it)))
+                .is_some_and(|texts| {
+                    // A try that heard nothing at all says nothing about the others.
+                    let mut texts = texts.iter().filter(|it| !list_words(it).is_empty());
+                    texts.all(|it| is_named_yes(it))
+                })
     }
 
     /// Every way to read this text as this "yes" or "no" to the question that is open now. All of it
@@ -614,7 +618,8 @@ impl Spoken {
     pub(crate) fn is_stop_in_any_answer(&self) -> bool {
         let command = Command::Stop;
         let can_count = |pass: &Pass| self.is_from_person(&pass.words, pass.segments);
-        let texts = self.list_combinations(|it| fits_into(it, command), can_count);
+        let can_fit = |text: &str| !list_words(text).is_empty() && fits_into(text, command);
+        let texts = self.list_combinations(can_fit, can_count);
         // So many answers that could all be a part of it. In doubt, it was said.
         let is_said = || {
             let answers = self.segments.iter().flat_map(|it| it.list_counting());
