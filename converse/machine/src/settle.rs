@@ -205,12 +205,11 @@ impl Machine {
         let Some(utterance) = self.take_to_rest(utt, Rest::Done) else {
             return;
         };
-        let spoken = utterance.spoken.as_ref();
-        let began_seq = spoken.and_then(|it| it.find_beginning_of(command));
-        let said_seq = utterance.ordered_seq.max(began_seq.unwrap_or_default());
+        let said_seq = utterance.find_order_since(|it| it.find_beginning_of(command));
 
         match command {
             Command::NeverMind => self.never_mind(said_seq),
+            Command::TryAgain => self.try_again(said_seq),
             Command::Stop | Command::Fresh => {
                 let later = self.utterances.take_ordered_since(said_seq);
                 self.obey(command);

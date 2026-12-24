@@ -62,6 +62,13 @@ impl Utterance {
         self.stage == Stage::Collecting || is_talking
     }
 
+    /// The event from which on orders are later than a command in this one. The key can also be
+    /// pressed after the words have begun. Then everything before the key counts.
+    pub(crate) fn find_order_since(&self, find_beginning: impl Fn(&Spoken) -> Option<u64>) -> u64 {
+        let began_seq = self.spoken.as_ref().and_then(find_beginning);
+        self.ordered_seq.max(began_seq.unwrap_or_default())
+    }
+
     /// The final text, or as much of it as is known.
     pub(crate) fn text(&self) -> String {
         match &self.spoken {
@@ -584,16 +591,19 @@ impl Machine {
         }
     }
 
-    /// Sends the newest thing that did not get through: an order, or news.
-    pub(crate) fn try_again(&mut self) {
+    /// Sends the newest thing that did not get through: an order, or news. Whatever failed after
+    /// `said_seq` is not meant.
+    pub(crate) fn try_again(&mut self, said_seq: u64) {
         let newest = self
             .utterances
             .kept
             .iter()
             .enumerate()
+            .filter(|(_, kept)| kept.since_seq <= said_seq)
             .max_by_key(|(_, kept)| kept.since_seq)
             .map(|(place, kept)| (kept.since_seq, place));
         let news_failed_seq = self.turn.find_failed_news();
+        let news_failed_seq = news_failed_seq.filter(|seq| *seq <= said_seq);
 
         match (newest, news_failed_seq) {
             (Some((kept_seq, place)), news_seq) if news_seq.is_none_or(|seq| seq <= kept_seq) => {
