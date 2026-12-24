@@ -570,14 +570,22 @@ impl Conversation {
             let order = find_first_order(text).unwrap_or(text);
             order == list_words(raw)
         };
-        let is_misheard = order.typed.is_none() && hearing.is_as_good(&list_words(raw));
+        // The call for a fresh conversation stands in the pieces too, but not in the order.
+        let calls = texts.iter().filter_map(|text| {
+            let order = find_first_order(text)?;
+            Some(&text[..text.len() - order.len()])
+        });
+        let calls = calls.chain([[].as_slice()]);
+        let raw_words = list_words(raw);
+        let misheard = calls
+            .map(|call| [call, &raw_words].concat())
+            .find(|words| order.typed.is_none() && hearing.is_as_good(words));
         self.demand(
-            is_misheard || texts.iter().any(is_sent_as),
+            misheard.is_some() || texts.iter().any(is_sent_as),
             "an order is sent with other words than were said",
         );
-        let sent = list_words(raw);
-        let is_it =
-            |text: &&Vec<String>| is_sent_as(text) || is_misheard && text.len() == sent.len();
+        let is_as_long = |text: &Vec<String>| misheard.as_ref().map(Vec::len) == Some(text.len());
+        let is_it = |text: &&Vec<String>| is_sent_as(text) || is_as_long(text);
         let mut texts = texts.iter().filter(is_it);
         self.demand(
             order.typed.is_some() || texts.any(|text| !hearing.loses_words(text)),
@@ -647,7 +655,7 @@ impl Conversation {
             let is_waiting = other.rest.is_none() && !other.is_sent;
             is_waiting && other.given > order.given && other.given <= said.began
         };
-        order.given <= said.began
+        order.given <= said.said_last
             && match said.command {
                 Command::Stop | Command::Fresh => true,
                 Command::NeverMind => {

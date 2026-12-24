@@ -128,6 +128,8 @@ pub struct Said {
     pub began: u64,
     /// The first possible one.
     pub began_first: u64,
+    /// Whatever was ordered before this may end with it. That is `began`, unless it was said again.
+    pub said_last: u64,
     /// Every answer of the recogniser says so.
     pub is_certain: bool,
 }
@@ -445,13 +447,15 @@ impl Hearing<'_> {
                 command,
                 began: last.began.max(self.given),
                 began_first: first.began.max(self.given),
+                said_last: last.began.max(self.given),
                 is_certain: others.all(|it| it == Some(command)),
             })
         });
         said.collect()
     }
 
-    /// The call for a fresh conversation in front of the first order in it.
+    /// The call for a fresh conversation in front of the first order in it. Somebody can say it once
+    /// more, and then everything before that is over.
     pub fn find_fresh_call(&self) -> Option<Said> {
         let texts = self.list_texts();
         let has_order = |text: &Vec<String>| find_first_order(text).is_some();
@@ -463,10 +467,16 @@ impl Hearing<'_> {
         let has_call = |piece: &&&Piece| piece.heard.iter().flatten().any(|word| word == "fresh");
         let first = self.pieces.iter().find(is_word_of_order);
         let place = first.filter(has_call).or(self.pieces.first())?;
+        let is_call = |piece: &&&Piece| {
+            let heard = piece.heard.as_deref();
+            heard.and_then(read_command) == Some(Command::Fresh)
+        };
+        let last_call = self.pieces.iter().rfind(is_call).map(|it| it.began);
         Some(Said {
             command: Command::Fresh,
             began: place.began.max(self.given),
             began_first: place.began.max(self.given),
+            said_last: place.began.max(last_call.unwrap_or(0)).max(self.given),
             is_certain: texts.iter().all(has_order),
         })
     }
