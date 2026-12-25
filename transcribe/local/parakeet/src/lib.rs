@@ -10,6 +10,9 @@ use anyhow::{Context, Result, anyhow};
 use parakeet_rs::{ExecutionConfig, ParakeetUnified};
 use serde::Deserialize;
 
+/// Whatever the settings say. Parakeet holds two models, and each gets this many threads.
+const MOST_THREADS: usize = 4;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct AsrConfig {
@@ -36,17 +39,18 @@ pub struct Parakeet {
 impl Parakeet {
     pub fn start_loading(models_dir: &Path, config: &AsrConfig) -> Result<Self> {
         let model_dir = models_dir.join("parakeet");
-        let (intra, inter) = (config.intra_threads, config.inter_threads);
-        eprintln!(
-            "loading Parakeet from {}",
-            model_dir.display()
-        );
+        // Zero would mean a thread for every core.
+        let intra = config.intra_threads.clamp(1, MOST_THREADS);
+        let inter = config.inter_threads.clamp(1, MOST_THREADS);
+        eprintln!("loading Parakeet from {}", model_dir.display());
         let loading = thread::Builder::new()
             .name("load-parakeet".into())
             .spawn(move || {
                 let exec = ExecutionConfig::new()
                     .with_intra_threads(intra)
-                    .with_inter_threads(inter);
+                    .with_inter_threads(inter)
+                    // Threads that wait for work sleep. By default they spin.
+                    .with_custom_configure(|session| Ok(session.with_intra_op_spinning(false)?));
                 Ok(ParakeetUnified::from_pretrained(&model_dir, Some(exec))?)
             })
             .context("starting the thread that loads Parakeet")?;

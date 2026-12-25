@@ -3,6 +3,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::path;
+
 /// Palette names the painter knows in every theme.
 pub const COLORS: &[&str] = &["ink", "rose", "coral", "amber", "leaf", "teal", "sky", "violet", "orchid"];
 
@@ -18,6 +20,25 @@ pub enum Type {
     Choice(&'static [&'static str]),
     /// A point, or a place described by its neighbours.
     Place,
+    Number,
+    /// A point in space, or a place there described by its neighbours.
+    Spot,
+    /// A thing, or a point in space. Removing the thing removes this one.
+    End,
+    /// At least two points in space.
+    Points,
+    /// A width, a height and a depth, or one number for all three.
+    Extent,
+    /// A width and a height.
+    Size,
+    /// SVG path data.
+    Outline,
+    /// How many of something.
+    Count,
+    /// A list of words that are not ids. One word may stand alone.
+    Texts,
+    /// Numbers by label, in the order given. Given again, it changes the labels it names, and `null` removes one.
+    Values,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -94,8 +115,20 @@ pub fn merge(
         if value.is_null() {
             into.shift_remove(name);
         } else {
-            let value = check(field.kind, value)
+            let mut value = check(field.kind, value)
                 .map_err(|expected| format!("`{name}` of {owner} must be {expected}, not {value}"))?;
+            if let (Type::Values, Value::Object(changes)) = (field.kind, &mut value) {
+                let mut all = into.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
+                all.append(changes);
+                all.retain(|_, v| !v.is_null());
+                if all.len() > MAX_VALUES {
+                    return Err(format!(
+                        "`{name}` of {owner} would have {} values; it can have {MAX_VALUES}",
+                        all.len()
+                    ));
+                }
+                value = Value::Object(all);
+            }
             into.insert(name.clone(), value);
         }
     }
@@ -131,11 +164,65 @@ fn check(kind: Type, value: &Value) -> Result<Value, String> {
             Some(name) if names.contains(&name) => Ok(value.clone()),
             _ => Err(format!("one of {}", names.join(", "))),
         },
+        Type::Number => amount(value).ok_or_else(|| "a number between -1e15 and 1e15".into()),
+        Type::Size => {
+            let sides = value.as_array().filter(|s| s.len() == 2);
+            let fits = |s: &Value| s.as_f64().is_some_and(|n| (1.0..=10_000.0).contains(&n));
+            sides
+                .filter(|s| s.iter().all(fits))
+                .map(|s| json!(s))
+                .ok_or_else(|| "[width, height], each from 1 to 10000".into())
+        }
+        Type::Extent => {
+            extent(Some(value)).map(|_| value.clone()).ok_or_else(|| "a size above 0, or [width, height, depth]".into())
+        }
+        Type::Spot => Spot::parse(value).map(|_| value.clone()).ok_or_else(|| Spot::EXPECTED.into()),
+        Type::End if value.is_string() => Ok(value.clone()),
+        Type::End => point(value).map(|_| value.clone()).ok_or_else(|| "the id of a thing or [x, y, z]".into()),
+        Type::Points => points(value)
+            .map(|_| value.clone())
+            .ok_or_else(|| format!("a list of 2 to {MAX_VALUES} points such as [[0, 0, 0], [1, 2, 0]]")),
+        Type::Outline => match value.as_str().and_then(path::parse) {
+            Some(_) => Ok(value.clone()),
+            None => Err("SVG path data such as \"M10 80 L60 20 Q90 0 120 80 Z\"".into()),
+        },
+        Type::Count => amount(value)
+            .filter(|n| n.as_u64().is_some_and(|n| n < 1000))
+            .ok_or_else(|| "a whole number from 0 to 999".into()),
+        Type::Texts => match value {
+            Value::String(_) => Ok(json!([value])),
+            Value::Array(items) if items.iter().all(Value::is_string) => Ok(value.clone()),
+            _ => Err("a list of texts".into()),
+        },
+        Type::Values => {
+            let values = value.as_object().filter(|v| v.len() <= MAX_VALUES).map(|values| {
+                let checked = values.iter().map(|(label, v)| match v {
+                    Value::Null => Some((label.clone(), Value::Null)),
+                    v => amount(v).map(|n| (label.clone(), n)),
+                });
+                checked.collect::<Option<Map<_, _>>>()
+            });
+            let expected = || {
+                format!(
+                    "an object such as {{\"Jan\": 12, \"Feb\": 8.5}} with at most {MAX_VALUES} numbers between -1e15 and 1e15"
+                )
+            };
+            values.flatten().map(Value::Object).ok_or_else(expected)
+        }
         Type::Place => match Place::parse(value) {
             Some(_) => Ok(value.clone()),
             None => Err(Place::EXPECTED.into()),
         },
     }
+}
+
+/// More than this cannot be told apart on a screen.
+pub const MAX_VALUES: usize = 400;
+
+/// A number, also if it was written as text. Whole numbers stay whole, so they read the same everywhere.
+fn amount(value: &Value) -> Option<Value> {
+    let number = value.as_f64().or_else(|| value.as_str()?.trim().parse().ok()).filter(|n| n.abs() <= 1e15)?;
+    Some(if number.fract() == 0.0 { json!(number as i64) } else { json!(number) })
 }
 
 /// Where something should go.
@@ -176,6 +263,96 @@ impl Place {
             Place::Between(a, b) => vec![a, b],
         }
     }
+}
+
+/// Where something should go in space.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Spot {
+    Point([f64; 3]),
+    Beside(String, Direction),
+    Between(String, String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Direction {
+    words: &'static str,
+    pub way: [f64; 3],
+    /// Whether there is a gap between the two.
+    pub air: bool,
+}
+
+const fn direction(words: &'static str, way: [f64; 3], air: bool) -> Direction {
+    Direction { words, way, air }
+}
+
+const DIRECTIONS: &[Direction] = &[
+    direction("on", [0.0, 1.0, 0.0], false),
+    direction("above", [0.0, 1.0, 0.0], true),
+    direction("below", [0.0, -1.0, 0.0], true),
+    direction("under", [0.0, -1.0, 0.0], false),
+    direction("right of", [1.0, 0.0, 0.0], true),
+    direction("left of", [-1.0, 0.0, 0.0], true),
+    direction("behind", [0.0, 0.0, -1.0], true),
+    direction("in front of", [0.0, 0.0, 1.0], true),
+    direction("inside", [0.0, 0.0, 0.0], false),
+];
+
+impl Spot {
+    const EXPECTED: &str = "[x, y, z] or a place such as \"on a\", \"above a\", \"below a\", \"left of a\", \"right of a\", \"behind a\", \"in front of a\", \"inside a\" or \"between a and b\"";
+
+    pub fn parse(value: &Value) -> Option<Self> {
+        let Some(words) = value.as_str() else { return point(value).map(Spot::Point) };
+        let words: Vec<_> = words.split_whitespace().collect();
+        if let ["between", a, "and", b] = words.as_slice() {
+            return Some(Spot::Between((*a).to_owned(), (*b).to_owned()));
+        }
+        let (id, way) = words.split_last()?;
+        let way = way.join(" ");
+        DIRECTIONS.iter().find(|d| d.words == way).map(|d| Spot::Beside((*id).to_owned(), *d))
+    }
+
+    /// The things this place is described by.
+    pub fn neighbours(&self) -> Vec<&str> {
+        match self {
+            Spot::Point(_) => vec![],
+            Spot::Beside(id, _) => vec![id],
+            Spot::Between(a, b) => vec![a, b],
+        }
+    }
+
+    /// The same place with other names for its neighbours.
+    pub fn renamed(&self, name: impl Fn(&str) -> Result<String, String>) -> Result<Value, String> {
+        Ok(match self {
+            Spot::Point(point) => json!(point),
+            Spot::Beside(id, direction) => json!(format!("{} {}", direction.words, name(id)?)),
+            Spot::Between(a, b) => json!(format!("between {} and {}", name(a)?, name(b)?)),
+        })
+    }
+}
+
+/// How far from the origin things in space can be. This is far more than a picture shows at once, so that a model can keep
+/// the unit of its subject.
+pub const FAR: f64 = 1e6;
+/// The smallest size in space.
+pub const TINY: f64 = 1e-4;
+
+/// A point in space.
+pub fn point(value: &Value) -> Option<[f64; 3]> {
+    let coordinate = |value: &Value| value.as_f64().filter(|n| n.abs() <= FAR);
+    let [x, y, z] = value.as_array()?.as_slice() else { return None };
+    Some([coordinate(x)?, coordinate(y)?, coordinate(z)?])
+}
+
+pub fn points(value: &Value) -> Option<Vec<[f64; 3]>> {
+    let points = value.as_array().filter(|p| (2..=MAX_VALUES).contains(&p.len()))?;
+    points.iter().map(point).collect()
+}
+
+/// A size in space.
+pub fn extent(value: Option<&Value>) -> Option<[f64; 3]> {
+    let value = value?;
+    let size = point(value).or_else(|| value.as_f64().map(|n| [n; 3]))?;
+    size.iter().all(|n| (TINY..=FAR).contains(n)).then_some(size)
 }
 
 /// A coordinate that is finite and small enough to stay meaningful as `f32`.
@@ -224,6 +401,20 @@ mod tests {
         merge("card `a`", FIELDS, json!({"color": null}).as_object().unwrap(), &mut props).unwrap();
         assert!(!props.contains_key("color"));
         assert!(merge("card `a`", FIELDS, json!({"title": null}).as_object().unwrap(), &mut props).is_err());
+    }
+
+    #[test]
+    fn values_change_label_by_label() {
+        const FIELDS: &[Field] = &[Field::new("values", Type::Values)];
+        let mut props = Map::new();
+        let mut set = |values: Value| {
+            merge("series `s`", FIELDS, json!({"values": values}).as_object().unwrap(), &mut props)?;
+            Ok::<_, String>(props["values"].to_string())
+        };
+        assert_eq!(set(json!({"Jan": 1, "Feb": "2.5", "Mar": 3.0})).unwrap(), r#"{"Jan":1,"Feb":2.5,"Mar":3}"#);
+        assert_eq!(set(json!({"Feb": 4, "Jan": null, "Apr": 5})).unwrap(), r#"{"Feb":4,"Mar":3,"Apr":5}"#);
+        assert!(set(json!({"Jan": "many"})).unwrap_err().contains("must be an object such as"));
+        assert!(set(json!([1, 2])).is_err());
     }
 
     #[test]

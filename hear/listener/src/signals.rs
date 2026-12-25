@@ -44,7 +44,14 @@ impl SignalsState {
         Ok(Self { stop, muted })
     }
 
-    #[cfg(test)]
+    /// Its own stop, but muted together with `other`.
+    pub fn muted_with(&self, other: &Self) -> Self {
+        Self {
+            stop: Arc::clone(&self.stop),
+            muted: Arc::clone(&other.muted),
+        }
+    }
+
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
     }

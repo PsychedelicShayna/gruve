@@ -10,6 +10,7 @@ from unittest.mock import patch
 from . import controller as controller_module
 from .controller import Controller
 from .pipeline import Home
+from ..core.process import birth
 from ..hear import stuck
 
 ENGINE = '''import json,socket,sys,time,pathlib,os,threading
@@ -1072,8 +1073,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
             await self.call('start')
         await self.observed('error')
         pid = int((self.root/'recorder').read_text())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(pid, 0)
+        self.assertIsNone(birth(pid))
         self.assertFalse(self.controller.capture_active)
 
     async def test_commands_during_shutdown(self):

@@ -49,6 +49,7 @@ impl Player {
         while let Some((time, line)) = self.lines.pop_front_if(|(time, _)| *time <= self.now) {
             self.view.follow(&line, time);
         }
+        self.view.pass_time(self.now);
         !self.lines.is_empty()
     }
 

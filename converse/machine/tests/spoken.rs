@@ -1300,9 +1300,14 @@ impl Conversation {
         before: (EarState, Option<Stage>),
         effects: &[Effect],
     ) {
-        let is_reopened = effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Emit(Event::UttReopened { .. })));
+        let reopened = effects.iter().find_map(|effect| match effect {
+            Effect::Emit(Event::UttReopened { utt }) => Some(*utt),
+            _ => None,
+        });
+        if let Some(order) = reopened.and_then(|utt| self.orders.get_mut(&utt)) {
+            order.is_over_sound |= order.is_sound_behind_it;
+        }
+        let is_reopened = reopened.is_some();
         match event {
             Event::SpeechStart { seg, .. } => {
                 let (ear, stage) = before;
@@ -1740,6 +1745,9 @@ impl Conversation {
         let ended = self.ended_by_key.iter();
         let ended = ended.filter(|(_, ms, seq)| known_ms < self.find_latest(*ms, *seq));
         let recorded: Vec<_> = ended.map(|it| it.0).chain(captured).collect();
+        for order in self.orders.values_mut() {
+            order.is_sound_behind_it = true;
+        }
         for utt in recorded {
             self.orders.entry(utt).or_default().is_over_sound = true;
         }

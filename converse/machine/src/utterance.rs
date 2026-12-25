@@ -15,7 +15,7 @@ use gruve_events::{
 use crate::Machine;
 use crate::capture::Spoken;
 use crate::moments::{Failed, Meant, Newest, Unclear, Unconfirmed};
-use crate::notices::TRY_AGAIN;
+use crate::notices::{SURE_YES, TRY_AGAIN};
 use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
 
@@ -228,10 +228,20 @@ impl Utterances {
 
     /// This recording is gone now, but some of its words can still be the end of an earlier one.
     fn note_lost_ends(&mut self, gone: &Utterance) {
-        let earlier = self.open.iter_mut().filter(|it| it.utt < gone.utt);
+        let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
+        let earlier = self.open.iter_mut().chain(kept);
+        let earlier = earlier.filter(|it| it.utt < gone.utt);
         for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
             let later = gone.spoken.as_ref();
             spoken.has_lost_end |= later.is_some_and(|it| spoken.may_have_end_in(it));
+        }
+    }
+
+    /// Words that nobody was told of can have been the end of any earlier recording that is not over.
+    pub(crate) fn note_lost_words(&mut self, gone: UttId) {
+        let earlier = self.open.iter_mut().filter(|it| it.utt < gone);
+        for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
+            spoken.has_lost_end = true;
         }
     }
 
@@ -566,23 +576,32 @@ impl Machine {
     /// the command line has no name, and cannot say which question it means. So far only the
     /// assistant explains anything.
     pub(crate) fn is_command_now(&self, command: Command, by_name: bool) -> bool {
-        let is_serious = self.asks.open.last().map(|newest| newest.serious);
-        match (command, is_serious) {
+        match (command, self.is_newest_serious()) {
             (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
+            (Command::Approve | Command::Refuse, _) if self.has_assistant_asked_since() => by_name,
             (Command::Approve, Some(true)) => by_name,
             _ => true,
         }
     }
 
-    /// Says why a "yes" did not count. The question stays open.
+    /// Whether the step cannot be undone that the newest question is about. None if no question is open.
+    pub(crate) fn is_newest_serious(&self) -> Option<bool> {
+        self.asks.open.last().map(|newest| newest.serious)
+    }
+
+    /// Says why a "yes" or "no" without GRUVE's name did not count. The question stays open.
     pub(crate) fn explain_missing_name(&mut self) {
-        if let Some(newest) = self.asks.open.last() {
-            let text = match newest.serious {
-                true => "This cannot be undone.",
-                false => "It is not certain enough that you said that.",
-            };
-            self.notify_with_hint(text, "number one, do it");
+        if self.has_assistant_asked_since() {
+            let text =
+                "The assistant has asked something since. The step on the desktop still waits.";
+            self.notify_with_hint(text, SURE_YES);
+        } else if self.is_newest_serious() == Some(true) {
+            self.notify_with_hint("This cannot be undone.", SURE_YES);
         }
+    }
+
+    pub(crate) fn explain_doubtful_yes(&mut self) {
+        self.notify_with_hint("It is not certain enough that you said that.", SURE_YES);
     }
 
     pub(crate) fn typed(&mut self, text: &str) {
@@ -613,7 +632,7 @@ impl Machine {
                 self.check_typed(utt, first_order);
             }
             meaning => {
-                if meaning.is_unnamed_yes() {
+                if meaning.is_unnamed_reply() {
                     self.explain_missing_name();
                 }
                 self.check_typed(utt, text.trim());

@@ -16,6 +16,7 @@ from unittest.mock import patch
 from . import load, locked_store, save
 from .test_xai_wire import isolated_transport
 from .xai import access_token
+from ..process import Started
 
 
 class RefreshCancellationTests(unittest.TestCase):
@@ -54,7 +55,7 @@ class RefreshCancellationTests(unittest.TestCase):
                     survivor = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     callers.append(survivor)
                     if process_group:
-                        os.killpg(caller.pid, signal.SIGKILL)
+                        Started(caller.pid).send_group(signal.SIGKILL)
                     else:
                         caller.kill()  # subprocess.run(timeout=...) kills this caller only.
                     caller.wait(timeout=3)
@@ -70,7 +71,7 @@ class RefreshCancellationTests(unittest.TestCase):
                     release.set()
                     for process in callers:
                         if process.poll() is None:
-                            os.killpg(process.pid, signal.SIGKILL)
+                            Started(process.pid).send_group(signal.SIGKILL)
                             process.wait(timeout=3)
                     server_thread.join(timeout=5)
                     # Do not delete the fixture store while its surviving helper saves.

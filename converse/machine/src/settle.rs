@@ -86,10 +86,11 @@ impl Machine {
             true if is_whole_asked => {}
             true => self.recognition_failed(utt),
             false if is_whole_asked => self.wait_for_whole(utt),
-            false => {
-                let text = spoken.join_text();
-                self.finish_text(utt, &text);
-            }
+            // The pieces are complete, but another answer can have a "don't" that they lack.
+            false => match spoken.choose_text() {
+                Some(text) => self.finish_text(utt, &text),
+                None => self.recognition_failed(utt),
+            },
         }
     }
 
@@ -379,7 +380,7 @@ impl Machine {
         if let Some(command) = command {
             return self.obey_spoken(utt, command);
         }
-        self.explain_spoken_yes(utt, text);
+        self.explain_spoken_reply(utt, text);
         let raw = match meaning {
             Meaning::FreshThen(first_order) => first_order,
             _ => text,
@@ -456,6 +457,9 @@ impl Machine {
     /// The utterance goes on after all.
     pub(crate) fn reopen(&mut self, utt: UttId) {
         self.forget_final_text(utt);
+        if let Some(spoken) = self.find_spoken(utt) {
+            spoken.take_back_end();
+        }
         self.emit(Event::UttReopened { utt });
         self.wait_for_awaited_text(utt);
         self.enter_stage(utt, Stage::Collecting);

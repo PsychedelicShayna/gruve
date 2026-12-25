@@ -7,6 +7,9 @@ pub enum Action {
     Redo,
     /// Something each viewport does by itself.
     Viewport(&'static str),
+    /// Begins or ends a live conversation, in the viewport where that was said.
+    Call,
+    HangUp,
 }
 
 pub fn find(text: &str) -> Option<Action> {
@@ -23,7 +26,11 @@ pub fn find(text: &str) -> Option<Action> {
         "hide numbers" | "hide the numbers" | "no numbers" => Action::Viewport("no-numbers"),
         "fit" | "show everything" | "show me everything" | "zoom out" => Action::Viewport("fit"),
         "light" | "light mode" | "lights on" => Action::Viewport("light"),
+        "voice off" | "mute" => Action::Viewport("silent"),
+        "voice on" | "unmute" => Action::Viewport("aloud"),
         "dark" | "dark mode" | "lights off" => Action::Viewport("dark"),
+        "talk to me" | "talk with me" | "start listening" | "go live" => Action::Call,
+        "hang up" | "stop listening" | "stop talking to me" => Action::HangUp,
         _ => return None,
     })
 }

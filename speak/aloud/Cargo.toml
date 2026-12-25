@@ -1,0 +1,18 @@
+[package]
+name = "gruve-aloud"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Reads a text aloud, sentence by sentence, and tells how far it is"
+publish = false
+
+[dependencies]
+gruve-events = { path = "../../core/events" }
+gruve-sound = { path = "../../sound" }
+
+[dev-dependencies]
+hound = "3.5"
+tempfile = "3"
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]

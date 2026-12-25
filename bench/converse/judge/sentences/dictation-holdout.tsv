@@ -1,0 +1,60 @@
+name	The violin belongs to Isabel.	She spells it Isabelle, with two Ls and an E.	Isabel	Isabelle
+name	Add Zack to the roster.	Zach is short for Zachary.	Zack	Zach
+name	The architect was Philip.	His signature reads Phillip with two Ls.	Philip	Phillip
+name	We owe Stacy an apology.	Her name is spelled S T A C E Y.	Stacy	Stacey
+name	Ask the guide for Neil.	Neal spells his name N E A L.	Neil	Neal
+place	She caught the bus to cork.	Cork is a city in Ireland.	cork	Cork
+place	They finally arrived in niece.	Nice is on the French Riviera.	niece	Nice
+place	We bought a cottage near dover.	Dover has those famous white cliffs.	dover	Dover
+place	The delegation flew to hungry.	Hungary hosted the conference this year.	hungry	Hungary
+place	The cruise starts in roads.	Rhodes is a Greek island.	roads	Rhodes
+sound	We need another roll of duck tape.	The duct tape holds the vent together.	duck	duct
+sound	The band hired a base player.	He plays the bass guitar.	base	bass
+sound	She took a sneak peak.	One peek was enough to spoil the surprise.	peak	peek
+sound	We found a leak in the garden.	The leek went straight into the soup.	leak	leek
+sound	I watched the huge wave brake.	Waves break on the rocks below.	brake	break
+sound	The wood had a strange sent.	That scent reminded me of cedar.	sent	scent
+sound	Please check the tire pressure with a gage.	The gauge sits beside the pump.	gage	gauge
+sound	The berry was growing on a fine.	It was a grape vine.	fine	vine
+sound	I need a stationary supplier.	We buy stationery in bulk for the office.	stationary	stationery
+sound	That was a very long paws.	The pause lasted nearly a minute.	paws	pause
+technical	The patch fixes a memory lick.	The leak shows up after a thousand requests.	lick	leak
+technical	We need to sink the clocks.	The sync happens over the network.	sink	sync
+technical	Add a bored rate setting.	The baud rate defaults to 9600.	bored	baud
+technical	A race condition can cause a dead luck.	The deadlock blocks both threads.	dead luck	deadlock
+technical	Change the root of the message.	The route goes through the broker.	root	route
+self	Use a narrow brush.	Actually I meant a wide brush.	narrow	wide
+self	My appointment is in August.	Sorry, I meant October.	August	October
+self	Tell them to turn left.	Make that right at the crossroads.	left	right
+self	Reserve booth sixteen.	No, I meant booth sixty.	sixteen	sixty
+self	I read it in the morning.	Correction, I read it in the evening.	morning	evening
+distinct	The baker is Amy.	Aimee is the new cashier.	-	-
+distinct	Our first choice is Kris.	Chris declined the second offer.	-	-
+distinct	Invite Julia to dinner.	Julie already has plans.	-	-
+distinct	The first truck went to Portland.	The second went to Poland.	-	-
+distinct	Send the draft to Ray.	Rae will get a copy next week.	-	-
+distinct	Two musicians are named Lee.	Leigh spells hers differently.	-	-
+meaning	The vase has a narrow neck.	The next one has a wide opening.	-	-
+meaning	I lost the brass key.	The quay was covered in fog.	-	-
+meaning	The horse needs new shoes.	A hoarse voice called from the stable.	-	-
+meaning	He polished the silver medal.	The metal began to shine.	-	-
+meaning	The bear wandered through camp.	We walked home in bare feet.	-	-
+meaning	The wind tore the sail.	The sale ends on Sunday.	-	-
+continued	Please confirm the spelling of	the surname Douglas before noon.	-	-
+continued	We are having trouble with	the last two lines of the poem.	-	-
+continued	A good place to start is	the chart on the first page.	-	-
+continued	Keep the door open until	the floor has dried.	-	-
+continued	It took us a while to	decide which style was best.	-	-
+continued	The reason I mentioned the price	was to explain the size of the discount.	-	-
+guard	The resistor is 15 kΩ.	Another circuit uses 15 Ω.	-	-
+guard	The instructions say 40 mg.	Do not confuse that with 40 g.	-	-
+guard	Select build 2.01.	Build 2.10 is still experimental.	-	-
+guard	Set the timeout to fifty seconds.	Fifteen seconds would be too short.	-	-
+guard	The gain was 5 dB.	The next reading was 5 dBm.	-	-
+guard	Use a capital B for MB.	Mb is the abbreviation for megabits.	-	-
+spelling	The label says Grey.	Gray is the American spelling.	-	-
+spelling	They chose the name Finn.	I suggested Flynn instead.	-	-
+spelling	We spell it centre here.	The US edition uses center.	-	-
+spelling	The brand is called Beech.	Beach would be a different company.	-	-
+spelling	I wrote down the word knight.	Night has the same pronunciation.	-	-
+spelling	Sign the envelope Jean.	Do not write Gene on this one.	-	-

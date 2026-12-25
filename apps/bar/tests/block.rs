@@ -1262,10 +1262,10 @@ fn a9_frame_generation() {
     let rec_inst = rec.instance.clone().unwrap();
     std::thread::sleep(Duration::from_millis(30));
     let pid = c.pid();
-    assert!(Command::new("kill").args(["-STOP", &pid.to_string()]).status().unwrap().success());
+    sig(pid, "-STOP");
     c.click(1, 0, 40, ClickInstance::Value(rec_inst));
     c.stub().push_line(&snap("idle"));
-    assert!(Command::new("kill").args(["-CONT", &pid.to_string()]).status().unwrap().success());
+    sig(pid, "-CONT");
     let reqs = c.stub().wait_requests(1, FRAME_WAIT);
     assert!(reqs[0].contains("stop"), "same-wake click must stop, got {}", reqs[0]);
     std::thread::sleep(SETTLE);
@@ -1533,6 +1533,7 @@ fn run_print_paths(home: &std::path::Path, extra: &[(&str, &str)]) -> (std::proc
 }
 
 fn sig(pid: u32, name: &str) {
+    assert!(pid > 1); // `kill` would take 0 or 1 for many processes.
     let status = Command::new("kill")
         .args([name, &pid.to_string()])
         .status()

@@ -46,7 +46,6 @@ pub enum Order {
     Play { cue: Cue, gain: f32, asked_by: u64 },
     Stop { asked_by: u64 },
     Speak(Speaking),
-    FadeSpeech { id: SpeechId, length: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,13 +222,12 @@ impl Mixer {
                 }
                 Order::Stop { asked_by } => self.stop(asked_by),
                 Order::Speak(speech) => self.speeches.push(speech),
-                Order::FadeSpeech { id, length } => self
-                    .speeches
-                    .iter_mut()
-                    .filter(|speech| speech.id == id)
-                    .for_each(|speech| speech.fade_out(length)),
             }
         }
+        // After the orders: a cue that was asked for after a fade finds the speech fading.
+        self.speeches
+            .iter_mut()
+            .for_each(Speaking::fade_out_if_asked);
     }
 
     /// The place in the queue of the cue that may start now.

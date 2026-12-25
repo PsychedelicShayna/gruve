@@ -372,6 +372,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gruve-events"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "gruve-listen"
 version = "0.1.0"
 dependencies = [
@@ -379,8 +386,10 @@ dependencies = [
  "clap",
  "clap_complete",
  "firered-vad",
+ "gruve-events",
  "gruve-parakeet",
  "hound",
+ "libc",
  "ndarray",
  "ort",
  "serde",

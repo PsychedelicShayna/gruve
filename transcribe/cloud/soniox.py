@@ -22,7 +22,7 @@ def connect() -> remote.Link:
 
 
 def transcribe_recording(path: Path, timeout: float, key: str | None,
-                         cleanup: contextlib.ExitStack, language: str) -> str:
+                         cleanup: contextlib.ExitStack, language: str, *, poll_minimum=0.25) -> str:
     if remote.duration(path, "Soniox") > 300 * 60:
         raise RuntimeError("Soniox recording exceeds 300 minutes")
     authorization = f"Bearer {key}"
@@ -40,7 +40,7 @@ def transcribe_recording(path: Path, timeout: float, key: str | None,
         cleanup.callback(remote.delete, HOST, authorization, file)
         raise
     job = "/v1/transcriptions/" + remote.identifier(result, "Soniox submission")
-    remote.poll(HOST, authorization, job, timeout, 0.5, cleanup, file=file)
+    remote.poll(HOST, authorization, job, timeout, 0.5, cleanup, file=file, minimum=poll_minimum)
     result = remote.request(HOST, authorization, "GET", job + "/transcript", timeout=timeout)
     return remote.text(result, "Soniox")
 

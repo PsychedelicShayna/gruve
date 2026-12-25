@@ -1,0 +1,15 @@
+[package]
+name = "gruve-segments"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Cut GRUVE dictation into bounded, overlapping WAV files while recording"
+publish = false
+
+[dependencies]
+gruve-dictation = { path = "../../transcribe/dictation" }
+gruve-voice = { path = "../voice" }
+hound = "=3.5.1"
+serde_json = "1"
+
+[workspace]

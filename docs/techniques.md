@@ -16,7 +16,7 @@ Proven in `transcribe/local`.
 **4. Do not send dead air.** Silences of 1.2 s or more shrink to 0.5 s in the copy that is uploaded. Shorter pauses stay, because they help recognition. An all-silent recording is not sent.
 Proven in `transcribe/cloud` for AssemblyAI, Soniox and OpenAI.
 
-**5. Do the work while the user is speaking.** Anything that waits for stop is felt as delay. Nemotron and Parakeet recognise speech during recording. AssemblyAI, Soniox, OpenAI, Parakeet v3 and Whisper only detect silence then, and do the rest after stop. xAI dictation does nothing until stop.
+**5. Do the work while the user is speaking.** Anything that waits for stop is felt as delay. Nemotron and Parakeet recognise speech during recording. Parakeet v3 and Whisper transcribe at each pause what the recording would be if it ended there, and use that text only if the audio is exactly the same at stop, so a wrong guess costs time but never changes the text. AssemblyAI, Soniox and OpenAI only detect silence then, and do the rest after stop. xAI dictation does nothing until stop.
 Proven only in part. See [improvements](improvements.md).
 
 ## Reliability
@@ -40,5 +40,5 @@ Not followed by xAI dictation, which retries after any error.
 | AssemblyAI, Soniox, OpenAI | n/a | n/a | **no**, silence detector loads first | yes | **silence detection only** |
 | xAI dictation | n/a | n/a | n/a | **no** | **no** |
 | Nemotron | n/a | yes | yes | n/a, runs locally | yes |
-| Parakeet v3, Whisper | n/a | yes | partly, silence detector loads first | n/a, runs locally | **silence detection only** |
+| Parakeet v3, Whisper | n/a | yes | partly, silence detector loads first | n/a, runs locally | yes, Whisper up to 28 s of speech |
 | Parakeet, Parakeet Live | n/a | **no**, loads every session | partly, silence detector loads first | n/a, runs locally | yes |

@@ -9,11 +9,11 @@ use anyhow::{Context, anyhow, bail, ensure};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::Child;
+use tokio::process::{Child, Command};
 use tokio::time::Instant;
 
 use crate::frames::Frames;
-use crate::launch::{Launch, SETTINGS};
+use crate::launch::{Launch, SETTINGS, complete};
 use crate::stderr::LastWords;
 
 struct Process {
@@ -48,14 +48,23 @@ impl NeoPi {
             "there is no folder {}",
             launch.working_folder.display()
         );
-        let settings = tempfile::tempdir().context("making room for the settings")?;
-        let settings_file = settings.path().join("settings.yml");
-        fs::write(&settings_file, SETTINGS).context("writing the settings")?;
+        Self::run(launch.command()?, "")
+    }
 
-        let mut child = launch
-            .command(&settings_file)?
+    /// Starts any NeoPi, not just the assistant's. The command brings what is special about it, and
+    /// `settings` are added to GRUVE's own. They come before the person's and count for this
+    /// process alone.
+    pub fn run(mut command: Command, settings: &str) -> anyhow::Result<Self> {
+        let folder = tempfile::tempdir().context("making room for the settings")?;
+        let settings_file = folder.path().join("settings.yml");
+        fs::write(&settings_file, format!("{SETTINGS}{settings}"))
+            .context("writing the settings")?;
+
+        complete(&mut command, &settings_file);
+        let program = command.as_std().get_program().display().to_string();
+        let mut child = command
             .spawn()
-            .with_context(|| format!("starting {}", launch.program.display()))?;
+            .with_context(|| format!("starting {program}"))?;
         let output = child.stdout.take().context("no output")?;
         let input = child.stdin.take().context("no input")?;
         let errors = child.stderr.take().context("no error output")?;
@@ -64,7 +73,7 @@ impl NeoPi {
         neopi.process = Some(Process {
             last_words: LastWords::listen(errors),
             child,
-            _settings: settings,
+            _settings: folder,
         });
         Ok(neopi)
     }
@@ -86,6 +95,26 @@ impl NeoPi {
     /// Waits until NeoPi is ready, hands it the tools, and says which events are wanted. Fails if
     /// the assistant would have any other tool. Returns NeoPi's state.
     pub async fn greet(&mut self, tools: Vec<Value>, events: &[&str]) -> anyhow::Result<Value> {
+        self.begin().await?;
+
+        // An essential tool is in every request. Others may have to be discovered first.
+        let tools: Vec<_> = tools
+            .into_iter()
+            .map(|mut tool| {
+                tool["loadMode"] = json!("essential");
+                tool
+            })
+            .collect();
+        self.request(json!({"type": "set_host_tools", "tools": tools}))
+            .await?;
+
+        let state = self.check_tools(name_tools(&tools)).await?;
+        self.choose_events(events).await?;
+        Ok(state)
+    }
+
+    /// Waits until NeoPi is ready. The first thing to do with one that has just been started.
+    pub async fn begin(&mut self) -> anyhow::Result<()> {
         let ready = loop {
             let frame = self.next_frame().await?;
             if frame["type"] == "ready" {
@@ -100,36 +129,33 @@ impl NeoPi {
         // From here on, large frames arrive in chunks instead of being cut.
         self.request(json!({"type": "negotiate_protocol", "protocolVersion": 2}))
             .await?;
+        Ok(())
+    }
 
-        // An essential tool is in every request. Others may have to be discovered first.
-        let tools: Vec<_> = tools
-            .into_iter()
-            .map(|mut tool| {
-                tool["loadMode"] = json!("essential");
-                tool
-            })
-            .collect();
-        self.request(json!({"type": "set_host_tools", "tools": tools}))
-            .await?;
-
-        // NeoPi can add tools of its own in spite of `--no-tools`, and nobody checks what those do.
+    /// Fails unless NeoPi gives the model exactly these tools. It can add some of its own whatever
+    /// it was told, and nobody checks what those do. Returns NeoPi's state.
+    pub async fn check_tools(&mut self, wanted: BTreeSet<&str>) -> anyhow::Result<Value> {
         let state = self
             .request(json!({"type": "get_state", "includeDump": true}))
             .await?;
         let given = state["dumpTools"]
             .as_array()
             .context("this NeoPi does not say which tools the assistant has")?;
-        let (ours, given) = (name_tools(&tools), name_tools(given));
+        let given = name_tools(given);
         ensure!(
-            ours == given,
-            "the assistant should have the tools {ours:?}, but NeoPi gives it {given:?}"
+            wanted == given,
+            "the assistant should have the tools {wanted:?}, but NeoPi gives it {given:?}"
         );
+        Ok(state)
+    }
 
+    /// NeoPi sends no other events from now on, and of a growing message only what is new.
+    pub async fn choose_events(&mut self, events: &[&str]) -> anyhow::Result<()> {
         let filter = json!({
             "type": "set_event_filter", "events": events, "messageUpdates": "delta",
         });
         self.request(filter).await?;
-        Ok(state)
+        Ok(())
     }
 
     /// Whether it knows an optional command. Only after the greeting.
@@ -165,11 +191,15 @@ impl NeoPi {
     }
 
     /// Kills NeoPi and waits until it is gone. Dropping it only does the first, and then the next
-    /// one can still find its session held.
-    pub async fn end(self) {
-        if let Some(mut process) = self.process {
-            let _ = process.child.kill().await;
+    /// one can still find its session held. A script that starts NeoPi must hand over to it with
+    /// `exec`, or only the script is waited for.
+    pub async fn end(self) -> anyhow::Result<()> {
+        if let Some(mut process) = self.process
+            && process.child.try_wait()?.is_none()
+        {
+            process.child.kill().await?;
         }
+        Ok(())
     }
 
     /// The next frame, or the reason why there are no more. May be dropped halfway.

@@ -1,0 +1,33 @@
+[package]
+name = "gruve-converse"
+version = "0.1.0"
+edition = "2024"
+description = "Runs a conversation with the assistant: joins the machine, the journal and everyone who follows"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+gruve-events = { path = "../../core/events" }
+gruve-journal = { path = "../../core/journal" }
+gruve-machine = { path = "../../converse/machine" }
+gruve-neopi = { path = "../../converse/neopi" }
+gruve-orders = { path = "../../converse/orders" }
+gruve-sound = { path = "../../sound" }
+jiff = { version = "1", features = ["serde"] }
+rustix = { version = "1.1", features = ["event", "net", "process", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+
+# Rendering sound without optimization would take most of the time of every test.
+[profile.dev.package.gruve-sound]
+opt-level = 2
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]

@@ -86,9 +86,13 @@ def transcribe(path: Path, bearer: str, timeout: float = 120) -> str:
         result = json.loads(raw)
         if not isinstance(result, dict) or not isinstance(result.get("text"), str):
             raise RuntimeError("xAI STT response missing text")
+        if link and response.isclosed() and not response.will_close and not response.length:
+            link.keep(connection)
+            connection = None
         return result["text"].strip()
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
 
 
 def transcribe_with_retry(path: Path, bearer: str, timeout: float) -> str:

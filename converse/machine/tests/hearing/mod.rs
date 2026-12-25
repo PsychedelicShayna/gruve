@@ -156,6 +156,8 @@ pub struct Order {
     pub pressed_ms: u64,
     /// This PC made sound while it was recorded.
     pub is_over_sound: bool,
+    /// It made some after that. If the order goes on, that is in the recording too.
+    pub is_sound_behind_it: bool,
     pub pieces: Vec<SegId>,
     /// The event with which it was given, or given again.
     pub given: u64,
@@ -1116,9 +1118,15 @@ impl Hearing<'_> {
         let allows = |words: &[String], pieces: &[&Piece]| {
             let is_theirs = || pieces.iter().all(|it| it.is_surely_theirs());
             // With no words in any piece, they can also have been said before the question.
-            let can_have_it = |it: &&Piece| it.heard.as_ref().is_none_or(|heard| !heard.is_empty());
+            let can_have_it =
+                |it: &&Piece| it.heard.as_ref().is_none_or(|heard| !is_nothing(heard));
+            // If every piece has its text, this PC can have said what none of them has.
+            let known: Option<Vec<_>> = pieces.iter().map(|it| it.heard.as_ref()).collect();
+            let known = known.map(|it| it.into_iter().map(Vec::len).sum::<usize>());
+            let is_from_pc = self.is_over_sound && known.is_some_and(|it| it < words.len());
             read_command(words) == Some(Command::Approve)
                 && pieces.iter().any(can_have_it)
+                && !is_from_pc
                 && is_said_to(pieces, ask)
                 && (is_named(words) && self.is_named_everywhere() || !is_serious && is_theirs())
         };
