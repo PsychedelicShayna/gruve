@@ -86,10 +86,11 @@ impl Machine {
             true if is_whole_asked => {}
             true => self.recognition_failed(utt),
             false if is_whole_asked => self.wait_for_whole(utt),
-            false => {
-                let text = spoken.join_text();
-                self.finish_text(utt, &text);
-            }
+            // The pieces are complete, but another answer can have a "don't" that they lack.
+            false => match spoken.choose_text() {
+                Some(text) => self.finish_text(utt, &text),
+                None => self.recognition_failed(utt),
+            },
         }
     }
 
