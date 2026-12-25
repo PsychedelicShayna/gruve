@@ -18,7 +18,9 @@ const SAMPLES_PER_MS: u64 = SAMPLE_RATE as u64 / 1000;
 const SURELY_SPEECH: f32 = 0.6;
 
 /// The listener tells that somebody speaks only when it is sure, and counts a moment before as part
-/// of it. Whatever began longer ago than this has been told.
+/// of it: 20 ms of speech and 100 ms before that, 15 ms in which its last frame is heard, and one
+/// block of the microphone, 32 ms. With real recordings it was 138 to 166 ms. Whatever began longer
+/// ago than this has been told, as long as the blocks are not twice as long.
 const NOTICED_AFTER: u64 = 200 * SAMPLES_PER_MS;
 
 /// A piece of speech that may be one of GRUVE's own sounds. The conversation does not know of it
