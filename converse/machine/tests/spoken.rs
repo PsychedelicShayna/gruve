@@ -1240,8 +1240,9 @@ impl Conversation {
         let known_ms = self.player.find_sample(ended_ms) / SAMPLES_PER_MS;
         let latest = self.limit_by_next_key(known_ms + LAG_MS, seq);
         // A new microphone records nothing for an old recording.
+        // It is counted before its own event, and an ending after.
         let mut new = self.new_microphones.iter();
-        let new = new.find(|(_, event)| *event > seq);
+        let new = new.find(|(_, event)| *event >= seq);
         new.map_or(latest, |(ms, _)| {
             latest.min(self.player.find_sample(*ms) / SAMPLES_PER_MS)
         })
