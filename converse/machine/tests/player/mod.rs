@@ -155,6 +155,11 @@ impl Player {
         !self.timers.is_empty()
     }
 
+    /// Whether somebody can still tell of words that began before the end of this recording.
+    pub fn is_end_awaited(&self, utt: UttId) -> bool {
+        self.timers.iter().any(|it| it.timer == Timer::Heard(utt))
+    }
+
     /// Whether the settling of this recording ends by itself, even if no answer ever comes.
     pub fn is_settling_limited(&self, utt: UttId) -> bool {
         let limits = [Timer::Settle(utt), Timer::Whole(utt)];
