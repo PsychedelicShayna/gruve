@@ -1,0 +1,19 @@
+[package]
+name = "gruve-spoken-order"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Repairs the mistakes of the speech recogniser in a spoken order, and refuses repairs that change it"
+publish = false
+
+[dependencies]
+gruve-events = { path = "../../core/events" }
+gruve-openrouter = { path = "../../core/openrouter" }
+serde_json = "1"
+
+[dev-dependencies]
+gruve-openrouter = { path = "../../core/openrouter", features = ["stand-in"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]

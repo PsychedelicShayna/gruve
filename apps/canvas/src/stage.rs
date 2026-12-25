@@ -7,13 +7,13 @@ use serde_json::{Map, Value, json};
 
 use crate::modules::{self, Module};
 use crate::names::Names;
-use crate::schema::{self, Kind, Place, Type};
+use crate::schema::{self, Kind, Place, Spot, Type};
 
 const MAX_THINGS: usize = 1000;
 const MAX_SURFACES: usize = 40;
 
 /// Anything that can be pointed at and talked about.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Thing {
     pub id: String,
     /// The number a person sees and says: `#3`. It stays with the thing and is never reused on its surface.
@@ -25,20 +25,50 @@ pub struct Thing {
     pub props: Map<String, Value>,
 }
 
+impl PartialEq for Thing {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |(name, value)| other.props.get(name).is_some_and(|there| same(value, there));
+        (&self.id, self.n, &self.kind, self.pos) == (&other.id, other.n, &other.kind, other.pos)
+            && self.props.len() == other.props.len()
+            && self.props.iter().all(same)
+    }
+}
+
+/// Whether two fields say the same. To JSON, an object is the same in any order, but values are drawn in the order they
+/// were given.
+pub fn same(one: &Value, other: &Value) -> bool {
+    let keys = |value: &Value| value.as_object().map(|object| object.keys().cloned().collect::<Vec<_>>());
+    one == other && keys(one) == keys(other)
+}
+
 impl Thing {
     pub fn text(&self, field: &str) -> &str {
         self.props.get(field).and_then(Value::as_str).unwrap_or_default()
+    }
+
+    /// What a person would call it, if it says anything at all.
+    pub fn name(&self) -> &str {
+        ["title", "text", "label"]
+            .map(|field| self.text(field))
+            .into_iter()
+            .find(|name| !name.is_empty())
+            .unwrap_or_default()
+    }
+
+    /// Whether it only joins two others.
+    pub fn is_link(&self) -> bool {
+        self.props.contains_key("from")
     }
 
     pub fn list(&self, field: &str) -> impl Iterator<Item = &str> {
         self.props.get(field).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
     }
 
-    /// The things that `field` type `Ref` names, which this thing cannot exist without.
+    /// The things its `Ref` and `End` fields name, which this thing cannot exist without.
     fn anchors(&self, kind: &Kind) -> Vec<&str> {
         kind.fields
             .iter()
-            .filter(|f| matches!(f.kind, Type::Ref))
+            .filter(|f| matches!(f.kind, Type::Ref | Type::End))
             .map(|f| self.text(f.name))
             .filter(|id| !id.is_empty())
             .collect()
@@ -75,7 +105,7 @@ impl Surface {
     }
 
     /// The id behind an id or a call number.
-    fn resolve(&self, name: &str) -> Result<String, String> {
+    pub fn resolve(&self, name: &str) -> Result<String, String> {
         let found = match name.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) {
             Some(n) => self.things.iter().find(|t| t.n == n),
             None => self.thing(name),
@@ -85,6 +115,11 @@ impl Surface {
 
     /// Replaces call numbers by ids in every reference, and refuses references to nothing.
     fn link_up(&mut self) -> Result<(), String> {
+        self.link(true)
+    }
+
+    /// The same in the middle of a batch, where what a reference means may still be on its way if `all` is false.
+    fn link(&mut self, all: bool) -> Result<(), String> {
         for i in 0..self.things.len() {
             let kind = self.kind(&self.things[i].kind)?;
             for field in kind.fields {
@@ -93,12 +128,19 @@ impl Surface {
                     let owner = &self.things[i];
                     self.resolve(name).map_err(|e| format!("`{}` of {} `{}`: {e}", field.name, owner.kind, owner.id))
                 };
+                let known =
+                    |name: &str| if all { resolve(name) } else { resolve(name).or_else(|_| Ok(name.to_owned())) };
                 let linked = match field.kind {
-                    Type::Ref => json!(resolve(value.as_str().unwrap_or_default())?),
+                    Type::Ref => json!(known(value.as_str().unwrap_or_default())?),
+                    Type::End if value.is_string() => json!(known(value.as_str().unwrap_or_default())?),
+                    Type::Spot => match Spot::parse(value) {
+                        Some(spot) if value.is_string() => spot.renamed(known)?,
+                        _ => continue,
+                    },
                     Type::Refs => {
                         let mut ids: Vec<String> = Vec::new();
                         for name in self.things[i].list(field.name) {
-                            let id = resolve(name)?;
+                            let id = known(name)?;
                             if !ids.contains(&id) {
                                 ids.push(id);
                             }
@@ -108,9 +150,9 @@ impl Surface {
                     Type::Place => match Place::parse(value) {
                         Some(Place::Beside(id, _)) => {
                             let direction = value.as_str().unwrap_or_default().trim_end().trim_end_matches(&id);
-                            json!(format!("{direction}{}", resolve(&id)?))
+                            json!(format!("{direction}{}", known(&id)?))
                         }
-                        Some(Place::Between(a, b)) => json!(format!("between {} and {}", resolve(&a)?, resolve(&b)?)),
+                        Some(Place::Between(a, b)) => json!(format!("between {} and {}", known(&a)?, known(&b)?)),
                         _ => continue,
                     },
                     _ => continue,
@@ -121,13 +163,11 @@ impl Surface {
         Ok(())
     }
 
-    /// Removes a thing, everything anchored to it, and its name from lists.
+    /// Removes a thing, everything anchored to it, and its name from lists. References have to be linked before.
     fn remove(&mut self, id: &str) {
         let mut gone = vec![id.to_owned()];
         while let Some(id) = gone.pop() {
-            // References from the same batch may still use the number.
-            let number = self.thing(&id).map(|t| format!("#{}", t.n)).unwrap_or_default();
-            let named = |name: &str| name == id || name == number;
+            let named = |name: &str| name == id;
             self.things.retain(|t| t.id != id);
             let kinds = self.module().kinds();
             for thing in &mut self.things {
@@ -335,23 +375,29 @@ impl Stage {
                 for id in take_ids(&mut edit, "id")? {
                     let id = surface.resolve(&id)?;
                     let thing = surface.things.iter().position(|t| t.id == id).expect("resolved");
-                    let kind = surface.kind(&surface.things[thing].kind)?;
+                    let (kind, before) = (surface.kind(&surface.things[thing].kind)?, surface.things[thing].clone());
                     schema::merge(
                         &format!("{} `{id}`", kind.name),
                         kind.fields,
                         &edit,
                         &mut surface.things[thing].props,
                     )?;
+                    surface.module().edited(surface, &id, &edit, Some(&before));
                 }
             }
             "remove" => {
                 let ids = take_ids(&mut edit, "id")?;
                 no_more(&op, &edit)?;
                 let ids: Vec<_> = ids.iter().map(|id| surface.resolve(id)).collect::<Result<_, _>>()?;
+                surface.link(false)?;
+                surface.module().removing(surface, &ids)?;
                 ids.iter().for_each(|id| surface.remove(id));
             }
             "tidy" => {
                 no_more(&op, &edit)?;
+                if !surface.module().tidies() {
+                    return Err(format!("a {} has nothing to arrange; change its things instead", surface.module));
+                }
                 surface.things.iter_mut().for_each(|t| t.pos = None);
             }
             "close" => {
@@ -474,10 +520,11 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>, names: &mut Naming) 
     check_id(&id)?;
     let mut props = Map::new();
     schema::merge(&format!("{} `{id}`", kind.name), kind.fields, &edit, &mut props)?;
+    let before = existing.map(|i| surface.things[i].clone());
     match existing {
         Some(i) => {
             let pos = surface.things[i].pos;
-            surface.things[i] = Thing { id, n, kind: kind.name.into(), pos, props };
+            surface.things[i] = Thing { id: id.clone(), n, kind: kind.name.into(), pos, props };
         }
         None => {
             if surface.things.len() >= MAX_THINGS {
@@ -489,10 +536,10 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>, names: &mut Naming) 
             surface.next_n = surface.next_n.max(n + 1);
             names.new.give(&surface.id, &id, n);
             surface.things.push(Thing { id: id.clone(), n, kind: kind.name.into(), pos: None, props });
-            return Ok(nameless.then_some(id));
         }
     }
-    Ok(None)
+    surface.module().edited(surface, &id, &edit, before.as_ref());
+    Ok(nameless.then_some(id))
 }
 
 /// Ids appear inside spoken places and links, so they are single plain words.

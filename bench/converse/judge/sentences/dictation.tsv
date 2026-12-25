@@ -1,0 +1,120 @@
+name	Tell Sarah about the meeting.	Her name is Sara, spelled S A R A.	Sarah	Sara
+name	Please invite Stephen.	Steven spells his name S T E V E N.	Stephen	Steven
+name	My colleague is named John.	Jon spells his name J O N.	John	Jon
+name	Send the file to Shaun.	Sean is the only recipient. His name is spelled S E A N.	Shaun	Sean
+name	The package is for Catherine.	Her name on the label is Katherine with a K.	Catherine	Katherine
+name	Give this to Allen.	His first name is Alan with one L.	Allen	Alan
+name	Call Claire after lunch.	The directory spells her name Clare without the i.	Claire	Clare
+name	The chef was Lewis.	His name tag said Luis like the Spanish first name.	Lewis	Luis
+name	Contact Rachel tonight.	She signs her name Rachael with an extra a.	Rachel	Rachael
+name	Save it for Brian.	His name is Bryan with a Y.	Brian	Bryan
+place	We are flying to Sidney.	Sydney is the largest city in Australia.	Sidney	Sydney
+place	The train is going to leads.	Leeds is in Yorkshire.	leads	Leeds
+place	We spent a week in grease.	The islands of Greece are beautiful.	grease	Greece
+place	We live in whales.	Our capital here in Wales is Cardiff.	whales	Wales
+place	We drove to read ing.	The town is Reading in Berkshire.	read ing	Reading
+place	We just left nice.	Nice is on the French Riviera.	nice	Nice
+place	The ferry crosses the straight of Gibraltar.	The Strait connects the Atlantic to the Mediterranean.	straight	Strait
+place	I have a layover in sole.	Seoul is the capital of South Korea.	sole	Seoul
+place	They live in chilly.	Santiago is their capital in Chile.	chilly	Chile
+place	We met in main.	Portland is my favorite city in Maine.	main	Maine
+sound	The flower goes in the mixing bowl.	Add the flour to the dough.	flower	flour
+sound	The pilot landed the plain.	The plane taxied to the gate.	plain	plane
+sound	Please water the firms.	The ferns in the hanging baskets are dry.	firms	ferns
+sound	The breaks on the car failed.	The brakes need new pads.	breaks	brakes
+sound	Hang your coat by the stare.	The stair leads to the attic.	stare	stair
+sound	A dear crossed the road.	The deer had antlers.	dear	deer
+sound	The soup needs more time.	Sprinkle fresh thyme leaves from the herb garden into it.	time	thyme
+sound	I bought a new pear of socks.	Each pair comes in a box.	pear	pair
+sound	The boat is raising its sale.	The wind fills the sail.	sale	sail
+sound	She played a cord on the guitar.	That chord was A minor.	cord	chord
+sound	The knight was cold and dark.	There were no stars in the night sky.	knight	night
+sound	The dog wagged its tale.	Its tail knocked the cup over.	tale	tail
+sound	Let's meat by the fountain.	We can meet there at five.	meat	meet
+sound	The sun of the king arrived.	His son will inherit the throne.	sun	son
+sound	Open the male.	The mail is in the envelope.	male	mail
+technical	Clear the browser cash.	The cache contains stale images.	cash	cache
+technical	The server runs a colonel.	The Linux kernel controls the hardware.	colonel	kernel
+technical	Put this into the cue.	The message queue is first in first out.	cue	queue
+technical	The sequel query is slow.	The SQL query scans the whole table.	sequel	SQL
+technical	This code uses pie thon.	Python is the programming language for this project.	pie thon	Python
+technical	The cash key must be unique.	Each cache entry is indexed by that key.	cash	cache
+technical	We use a dock her container.	The Docker image is built from a Dockerfile.	dock her	Docker
+technical	The get repository is clean.	Git shows no uncommitted files.	get	Git
+technical	Choose the right branch in get.	Git manages all our commits.	get	Git
+technical	Check the cereal port.	The serial connection runs at 9600 baud.	cereal	serial
+spelling	Email Robin tonight.	Her name is spelled R O B Y N.	Robin	Robyn
+spelling	The designer is Eric.	His name is spelled E R I K.	Eric	Erik
+spelling	Please ask Mark.	He spells it M A R C.	Mark	Marc
+spelling	The author is Ann.	She spells it A N N E.	Ann	Anne
+spelling	The guest is Jessie.	The spelling is J E S S E.	Jessie	Jesse
+self	Book it for Tuesday.	No, Wednesday.	-	-
+self	Make it Monday.	No, Sunday works better.	-	-
+self	Invite Jon.	Actually invite John instead.	-	-
+self	I picked the blue folder.	Sorry, I mean the red folder.	-	-
+self	We should go to Spain.	On second thought, let's visit France.	-	-
+self	Schedule it for three.	No, make that four.	-	-
+self	I asked for coffee.	Actually I would prefer tea.	-	-
+self	Use the local branch.	Wait, use the remote branch instead.	-	-
+self	Order ten meters.	Correction, make that ten liters.	-	-
+self	Call Steven.	No, I meant Stephen from the other office.	-	-
+distinct	Sarah is on leave.	Sara is a different person who covers her desk.	-	-
+distinct	Jon will speak first.	John can take the second slot.	-	-
+distinct	Invite Stephen and his cousin.	Steven is the cousin.	-	-
+distinct	My friend Sidney lives abroad.	Sydney is the city he moved to.	-	-
+distinct	Catherine handles orders.	Katherine handles returns.	-	-
+distinct	Send Brian the bill.	Bryan is the one who ordered the tickets.	-	-
+distinct	The label reads Alan.	Allen is the surname.	-	-
+distinct	We compared Maine with Vermont.	The main difference is the coast.	-	-
+distinct	We visited Nice last year.	It was a nice vacation.	-	-
+distinct	The guest is Anne.	She spells her dog's name A N N.	-	-
+meaning	The flower is red.	The flour in the other bag is white.	-	-
+meaning	Pay in cash.	Then clear the browser cache.	-	-
+meaning	The pilot crossed a plain.	The plane landed at sunset.	-	-
+meaning	This is a children's tale.	The fox lost its tail in the story.	-	-
+meaning	The dear old man smiled.	A deer stood nearby.	-	-
+meaning	The knight stood guard.	It was a dark night.	-	-
+meaning	I saw a sale at the shop.	The sail was half price.	-	-
+meaning	I bruised my heel.	It will heal in time.	-	-
+meaning	The king has a son.	The sun is setting.	-	-
+meaning	Take short breaks.	The brakes on the car are squeaking.	-	-
+continued	The train leaves	at noon from platform four.	-	-
+continued	We should check the weather before	we decide whether to leave.	-	-
+continued	Carry the water	to the watering can by the fence.	-	-
+continued	We sang a song about	a sailor crossing the sea.	-	-
+continued	I can see	the sea from my window.	-	-
+continued	The committee decided that	their next meeting will be Thursday.	-	-
+continued	Open the window	and put the flowers on the windowsill.	-	-
+continued	Please bring the keys	when you come back upstairs.	-	-
+continued	A funny thing happened on the way	to the theater last week.	-	-
+continued	The report states	that the new reporting system works.	-	-
+guard	The invoice lists 1.50 dollars.	The next invoice lists 150 dollars.	-	-
+guard	The limit is ten million.	The other company has a billion.	-	-
+guard	Use 10 meters of cable.	The tank holds 10 liters.	-	-
+guard	Pin version 3.14.	The next release is 3.15.	-	-
+guard	The charger supplies 10 mW.	The generator supplies 10 MW.	-	-
+guard	We named the project Kernel.	The colonel attended the launch.	-	-
+guard	Rust is a programming language.	There is dust on the keyboard.	-	-
+guard	The server is down.	The service will resume later.	-	-
+guard	We should test each build.	The tests run on every commit.	-	-
+guard	They use the spelling Clare.	Claire is also a valid spelling.	-	-
+name	The artist is called Hanna.	Hannah signs her name with a final H.	Hanna	Hannah
+name	Make the booking for Phillip.	His passport says Philip with a single L.	Phillip	Philip
+name	Give my note to Carol.	She spells her name C A R O L E.	Carol	Carole
+place	We crossed the English channel on the way to cans.	Cannes hosts a film festival in France.	cans	Cannes
+place	I work in bath.	Bath is in Somerset in England.	bath	Bath
+sound	He pressed the peddle.	The pedal moved the bicycle chain.	peddle	pedal
+sound	Put this on the windows seal.	The sill is just below the glass.	seal	sill
+sound	I ordered a bowl of chilly.	The chili was full of beans.	chilly	chili
+technical	Try the new complier flag.	The compiler emits fewer warnings.	complier	compiler
+spelling	Pass the card to Janis.	Her name is spelt J-A-N-I-C-E.	Janis	Janice
+distinct	Alex is a chef.	Alexa runs the front desk.	-	-
+distinct	I met Olivia in Oslo.	Olive waited for us near the harbor.	-	-
+meaning	The lone sailor arrived.	His loan was approved yesterday.	-	-
+meaning	The red rose is blooming.	Ticket prices rose this week.	-	-
+meaning	The engineer wrote a letter.	She asked me to write another one.	-	-
+continued	The final train	will arrive at the station in a minute.	-	-
+continued	They left a note for us	underneath the office door.	-	-
+guard	The voltage is 20 mV.	The next reading is 20 MV.	-	-
+self	Remind me on Saturday.	No, make that Sunday.	-	-
+self	Send the report to Mia.	Wait, send it to Maya instead.	-	-

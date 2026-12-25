@@ -6,15 +6,23 @@
 //! way to answer: the overlay only watches.
 
 mod frame;
+mod lettering;
 mod line;
 mod matching;
 mod motion;
+mod paint;
+mod picture;
 mod status;
+mod stream;
 mod unknown;
 mod view;
+mod window;
 mod wrap;
 
 pub use frame::{Frame, GREEN, GREY, Glyph, Ink, Panel, ShownSound, ShownStatus, WHITE, frame};
+pub use lettering::load_font;
 pub use line::VISIBLE_ROWS;
 pub use status::{STATUS_SIZE, StatusLine, StatusRow, Tone, part_columns};
+pub use stream::{StreamClock, follow};
 pub use view::View;
+pub use window::{Surface, X11Window};

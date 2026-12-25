@@ -57,6 +57,12 @@ class RouteTests(unittest.TestCase):
         chosen, preset = routes.read_active_route()
         self.assertEqual((chosen.config_path, preset), (routes.BUILT_IN / 'rewrite.toml', 'narikiri'))
         (folder / 'active.toml').unlink()
+        own = folder / 'mine-too'
+        own.mkdir()
+        (own / 'route.toml').write_text('[route]\nid = "another-name"\nmodule = "json"\n')
+        (folder / 'active.toml').symlink_to('/an/old/routes/mine-too/route.toml')
+        self.assertEqual(routes.read_active_route()[0].route_id, 'another-name')
+        (folder / 'active.toml').unlink()
         (folder / 'active.toml').symlink_to('/an/old/routes/mine/route.toml')
         with redirect_stderr(io.StringIO()) as said:
             chosen, preset = routes.read_active_route()

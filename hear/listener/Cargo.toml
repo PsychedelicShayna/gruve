@@ -9,8 +9,10 @@ anyhow = "1.0"
 clap = { version = "=4.6.1", features = ["derive"] }
 clap_complete = "=4.6.5"
 firered-vad = { path = "vendor/firered-vad", default-features = false, features = ["_debug-features"] }
+gruve-events = { path = "../../core/events" }
 gruve-parakeet = { path = "../../transcribe/local/parakeet" }
 hound = "=3.5.1"
+libc = "0.2"
 ndarray = "=0.17.2"
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "api-24", "pkg-config"] }
 serde = { version = "=1.0.228", features = ["derive"] }

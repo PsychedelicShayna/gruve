@@ -13,8 +13,9 @@ use x11rb::rust_connection::RustConnection;
 
 use crate::aim::{self, Atoms};
 use crate::keyboard::Keyboard;
+use crate::plan::{self, TimedAct};
 use crate::series::Series;
-use crate::{Aim, Desk, DeskStop, Picture, encode, plan};
+use crate::{Aim, Desk, DeskStop, Picture, encode};
 
 pub struct X11Desk {
     connection: RustConnection,
@@ -82,6 +83,13 @@ impl X11Desk {
             pictures,
         })
     }
+
+    fn plan(&self, steps: &[Step]) -> Result<Vec<TimedAct>, DeskStop> {
+        let keyboard = Keyboard::read(&self.connection, self.root)?.ok_or_else(|| {
+            DeskStop::Refused("a third or fourth keyboard layout is active".to_owned())
+        })?;
+        plan::plan(steps, &keyboard)
+    }
 }
 
 impl Desk for X11Desk {
@@ -92,16 +100,17 @@ impl Desk for X11Desk {
             .flatten()
     }
 
+    fn check(&self, steps: &[Step]) -> Result<(), DeskStop> {
+        self.plan(steps).map(drop)
+    }
+
     fn run(
         &mut self,
         aim: &Aim,
         steps: &[Step],
         stop: &AtomicBool,
     ) -> Result<Vec<Picture>, DeskStop> {
-        let keyboard = Keyboard::read(&self.connection, self.root)?.ok_or_else(|| {
-            DeskStop::Refused("a third or fourth keyboard layout is active".to_owned())
-        })?;
-        let plan = plan::plan(steps, &keyboard)?;
+        let plan = self.plan(steps)?;
         let series = Series::start(
             &self.connection,
             self.root,
@@ -113,10 +122,7 @@ impl Desk for X11Desk {
         let shots = series.perform_all(&plan)?;
 
         // Encoding takes long, so it waits until the last key is pressed.
-        shots
-            .iter()
-            .map(|shot| Ok(encode::save(shot, &self.pictures)?))
-            .collect()
+        encode::save_all(&shots, &self.pictures)
     }
 }
 

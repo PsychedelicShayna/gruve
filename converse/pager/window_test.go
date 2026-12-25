@@ -2,8 +2,11 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -107,5 +110,39 @@ func TestPunctuationAloneGoesToTheOtherRoute(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Error("nothing arrived")
+	}
+}
+
+func TestOnlyOurViewerIsAskedToEnd(t *testing.T) {
+	var groups []int
+	kill = func(pid int, _ syscall.Signal) error { groups = append(groups, pid); return nil }
+	defer func() { kill = syscall.Kill }()
+	s := &Server{controlPath: "/run/control.sock"}
+	for _, pid := range []int{1, 0, -1, -4000, os.Getpid(), syscall.Getpgrp()} {
+		s.terminate(pid)
+	}
+	for _, c := range []struct {
+		arguments []string
+		ours      bool
+	}{
+		{[]string{"--viewer", "--control-socket", "/run/control.sock"}, true},
+		{[]string{"--viewer", "--control-socket", "/run/control.sock.old"}, false},
+		{[]string{"tail", "-f", "/run/control.sock"}, false},
+	} {
+		groups = nil
+		window := exec.Command("sh", append([]string{"-c", "read line", "alacritty"}, c.arguments...)...)
+		input, _ := window.StdinPipe()
+		if err := window.Start(); err != nil {
+			t.Fatal(err)
+		}
+		s.terminate(window.Process.Pid)
+		if asked := slices.Equal(groups, []int{-window.Process.Pid}); asked != c.ours || !asked && groups != nil {
+			t.Errorf("%v: signalled the groups %v", c.arguments, groups)
+		}
+		input.Close() // One that was not asked to end now ends by itself.
+		window.Wait()
+		if window.ProcessState.Sys().(syscall.WaitStatus).Signaled() != c.ours {
+			t.Errorf("%v: %v", c.arguments, window.ProcessState)
+		}
 	}
 }

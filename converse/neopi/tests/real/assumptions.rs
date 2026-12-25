@@ -62,7 +62,7 @@ async fn a_fresh_conversation_survives_a_restart() {
     let why = format!("{:#}", refused.expect("it is in use"));
     assert!(why.starts_with("another NeoPi, process "), "{why}");
 
-    assistant.end().await;
+    assistant.end().await.unwrap();
     let mut assistant = Assistant::launch(&launch, 1).await.unwrap();
     assert_eq!(current(&launch), second);
     wait_for(&mut assistant, Event::AgentUp).await;

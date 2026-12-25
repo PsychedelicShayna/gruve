@@ -1,0 +1,18 @@
+[package]
+name = "gruve-media"
+version = "0.1.0"
+edition = "2024"
+description = "Pauses music and video during a conversation, and tells whether the computer plays sound"
+publish = false
+
+[dependencies]
+dbus = "0.9.12"
+gruve-events = { path = "../../core/events" }
+pipewire = "0.10.1"
+rustix = { version = "1.1", features = ["event"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]

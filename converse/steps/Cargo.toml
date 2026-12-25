@@ -1,0 +1,18 @@
+[package]
+name = "gruve-steps"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Carries out the exact steps of an order in the window that was in front when it began"
+publish = false
+
+[dependencies]
+gruve-desk = { path = "../../deliver/desk" }
+gruve-events = { path = "../../core/events" }
+gruve-permit = { path = "../permit" }
+
+[dev-dependencies]
+serde_json = "1"
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]

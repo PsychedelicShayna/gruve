@@ -4,13 +4,17 @@
 //! and gestures are shared, so adding one means adding a file here and a line in [`ALL`].
 
 mod board;
+mod chart;
+mod kanban;
 mod layered;
+mod sketch;
+mod space;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::scene::Scene;
 use crate::schema::{Field, Kind};
-use crate::stage::Surface;
+use crate::stage::{Surface, Thing};
 
 /// Something a person did to a thing with a pointer.
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +46,24 @@ pub trait Module: Sync {
         Ok(())
     }
 
+    /// Whether `tidy` means anything here. If not, everything is where it is for a reason.
+    fn tidies(&self) -> bool {
+        true
+    }
+
+    /// Called right after `put` or `set` gave a thing these fields, with how it was until then.
+    fn edited(&self, _surface: &mut Surface, _id: &str, _given: &Map<String, Value>, _before: Option<&Thing>) {}
+
+    /// The things that are elsewhere only because others made room or left some. A person `held` some of the others.
+    fn shifted<'a>(&self, _before: &Surface, _now: &'a Surface, _held: &[&str]) -> Vec<&'a str> {
+        Vec::new()
+    }
+
+    /// Called before the things with these ids are removed, and with them what cannot exist without them.
+    fn removing(&self, _surface: &mut Surface, _ids: &[String]) -> Result<(), String> {
+        Ok(())
+    }
+
     fn paint(&self, surface: &Surface) -> Scene;
 
     /// The edits a gesture stands for. A gesture that means nothing here gives none.
@@ -52,7 +74,7 @@ pub trait Module: Sync {
     }
 }
 
-pub const ALL: &[&dyn Module] = &[&board::Board];
+pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban, &sketch::Sketch, &space::InSpace];
 
 pub fn find(name: &str) -> Option<&'static dyn Module> {
     ALL.iter().copied().find(|m| m.name() == name)
@@ -101,7 +123,10 @@ mod tests {
             let stage = Stage::default().apply(&edits).unwrap().stage;
             let surface = stage.current().unwrap();
             assert_eq!(surface.module, module.name());
-            assert_eq!(module.paint(surface).nodes.len(), surface.things.len());
+            let nodes = module.paint(surface).nodes;
+            for thing in &surface.things {
+                assert!(nodes.iter().any(|n| n.thing.as_ref() == Some(&thing.id)), "{} is not painted", thing.id);
+            }
         }
     }
 

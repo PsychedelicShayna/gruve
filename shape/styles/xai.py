@@ -18,12 +18,12 @@ def bearer() -> str:
 
 
 def whole_text(response: dict[str, Any]) -> str:
-    return "".join(
-        block["text"]
-        for item in response.get("output") or [] if isinstance(item, dict)
-        for block in item.get("content") or [] if isinstance(block, dict) and isinstance(block.get("text"), str)
-        and block.get("type", "output_text") == "output_text"  # Not the model's reasoning.
-    ).strip()
+    blocks = [block for item in response.get("output") or [] if isinstance(item, dict)
+              for block in item.get("content") or [] if isinstance(block, dict)
+              and block.get("type", "output_text") == "output_text"]  # Not the model's reasoning.
+    if not all(isinstance(block.get("text"), str) for block in blocks):
+        raise RuntimeError("a part of the answer has no text")
+    return "".join(block["text"] for block in blocks).strip()
 
 
 def read_stream(lines) -> tuple[str, str]:

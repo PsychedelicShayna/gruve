@@ -57,7 +57,7 @@ class FailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as cleanup:
             small = Path(directory) / "dictation.flac"
             small.write_bytes(b"fLaC")
-            sock = KeptSocket([reply({"text": " hello "})])
+            sock = KeptSocket([reply({"text": " hello "}), reply({"text":"again"})])
             with patch.object(xai.http.client.HTTPSConnection, "connect", autospec=True,
                               side_effect=lambda connection: setattr(connection, "sock", sock)) as connect, \
                     patch.object(compress, "flac", return_value=small), \
@@ -65,9 +65,10 @@ class FailureTests(unittest.TestCase):
                     patch.object(xai, "access_token", return_value="bearer"):
                 cleanup.enter_context(xai.connect())
                 text = xai.transcribe_recording(Path("unused.wav"), 17, None, cleanup, "en")
+                self.assertEqual(xai.transcribe(small, "bearer"), "again")
             self.assertEqual(text, "hello")
             connect.assert_called_once()
-            self.assertEqual(sock.requests(), [b"/v1/stt"])
+            self.assertEqual(sock.requests(), [b"/v1/stt", b"/v1/stt"])
             self.assertIn(b'filename="recording.flac"\r\nContent-Type: audio/flac\r\n\r\nfLaC\r\n--', sock.sent)
 
     def test_token_is_readied_while_recording_and_failure_waits_for_the_upload(self):

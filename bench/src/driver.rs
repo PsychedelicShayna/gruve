@@ -207,7 +207,14 @@ impl Controller {
 impl Drop for Controller {
     fn drop(&mut self) {
         // The daemon ends its engine on SIGTERM; killing it outright would leave the engine behind.
-        let _ = Command::new("kill").arg(self.daemon.id().to_string()).status();
-        let _ = self.daemon.wait();
+        end(&mut self.daemon);
     }
+}
+
+/// Asks our own child to end and waits for it. Until then its number cannot mean another process.
+pub fn end(child: &mut Child) {
+    let pid = child.id();
+    assert!(pid > 1); // `kill` would take 0 or 1 for many processes.
+    let _ = Command::new("kill").arg(pid.to_string()).status();
+    let _ = child.wait();
 }

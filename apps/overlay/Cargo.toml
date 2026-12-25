@@ -6,10 +6,11 @@ description = "Shows speech on screen while it is being recognised"
 publish = false
 
 [dependencies]
+ab_glyph = "0.2.33"
+dbus = { version = "0.9.12", features = ["vendored"] }
 gruve-events = { path = "../../core/events" }
-
-[dev-dependencies]
 serde_json = "1"
+x11rb = { version = "0.14.0", features = ["randr", "shape", "xfixes"] }
 
 # Self-contained until the root workspace resolves without private dependencies.
 [workspace]

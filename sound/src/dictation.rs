@@ -46,6 +46,11 @@ impl Status {
         self.pipeline == "error" && self.error.is_some()
     }
 
+    /// The person ended the dictation. The service puts that where it otherwise puts an error.
+    fn was_cancelled(&self) -> bool {
+        self.error.as_deref() == Some("cancelled")
+    }
+
     fn has_text_under_way(&self) -> bool {
         self.is_cleaning_up() || self.pipeline == "delivering"
     }
@@ -105,6 +110,10 @@ impl Dictation {
     }
 
     fn follow_text(&mut self, now: &Status) -> Vec<Cue> {
+        if now.was_cancelled() {
+            return Vec::new();
+        }
+
         let is_first_failure = self.last.pipeline != "error";
         // With a change of the state, or after it has failed, it is the recording that failed.
         // Two failures with the same message look like one state that is sent twice.
@@ -132,10 +141,16 @@ impl Dictation {
             return vec![Cue::Transcribed];
         }
         if now.pipeline == "idle" && self.last.has_text_under_way() {
-            // Delivered. An error beside it says that clean-up failed and the raw text went out.
-            return match now.error {
-                Some(_) => vec![Cue::Raw, Cue::Sent],
-                None => vec![Cue::Sent],
+            // Delivered. An error beside it says that clean-up failed and the raw text went out, or
+            // only that no copy of the text could be kept.
+            let is_raw = now
+                .error
+                .as_ref()
+                .is_some_and(|why| !why.starts_with("transcript backup failed:"));
+            return if is_raw {
+                vec![Cue::Raw, Cue::Sent]
+            } else {
+                vec![Cue::Sent]
             };
         }
         Vec::new()
@@ -152,7 +167,7 @@ impl Dictation {
             "idle" | "starting" => {
                 self.is_recognising = false;
                 self.told_failure = None;
-                None
+                now.was_cancelled().then_some(Cue::Closed)
             }
             "recording" | "connected" if !self.last.is_recording() => Some(Cue::Listening),
             "transcribing" => {
@@ -189,13 +204,17 @@ impl Dictation {
         begin.into_iter().chain(cues).chain(end).collect()
     }
 
-    /// The connection is gone. If a dictation was under way, it is lost.
+    /// The connection is gone. If a dictation was under way, it is lost, unless it was being
+    /// cancelled.
     fn lose(&self) -> Vec<Signal> {
-        if self.last.is_at_rest() {
-            Vec::new()
+        let was_active = !self.last.is_at_rest();
+        let cue = if self.last.was_cancelled() && self.last.state != "idle" {
+            Some(Cue::Closed)
         } else {
-            vec![Signal::Play(Cue::ErrorEngine), Signal::Rest]
-        }
+            was_active.then_some(Cue::ErrorEngine)
+        };
+        let end = was_active.then_some(Signal::Rest);
+        cue.map(Signal::Play).into_iter().chain(end).collect()
     }
 }
 
