@@ -12,6 +12,13 @@
 //! pressing the talk key. The assistant can send workers and read texts aloud, and a step on the
 //! desktop can ask for the person's word. Waking up by voice comes later.
 
+// The tests in here use the player of the other tests, which knows the crate by its name.
+#[cfg(test)]
+extern crate self as gruve_machine;
+#[cfg(test)]
+#[path = "../tests/player/mod.rs"]
+mod player;
+
 mod asks;
 mod attempts;
 mod capture;

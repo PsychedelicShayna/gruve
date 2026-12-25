@@ -134,6 +134,15 @@ impl Machine {
         orders: &[UttId],
         limits: Limits,
     ) -> (Machine, Vec<Effect>) {
+        let (mut machine, mut reading) = Machine::read(journal, orders, limits);
+        machine.take_stock(orders, &mut reading);
+        machine.note_what_commands_mean();
+        let effects = machine.take_effects();
+        (machine, effects)
+    }
+
+    /// The state before anything was made of the end of GRUVE.
+    fn read(journal: &[Envelope], orders: &[UttId], limits: Limits) -> (Machine, Reading) {
         let mut machine = Machine::new(limits);
         let mut reading = Reading::default();
 
@@ -148,11 +157,7 @@ impl Machine {
             machine.numbers.continue_after(&envelope.event);
             machine.remember(envelope, &mut reading);
         }
-
-        machine.take_stock(orders, &mut reading);
-        machine.note_what_commands_mean();
-        let effects = machine.take_effects();
-        (machine, effects)
+        (machine, reading)
     }
 
     /// Repeats what the event says that the machine did, without doing it again.
@@ -681,5 +686,65 @@ impl Machine {
             }
         }
         is_any_kept
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::player::Player;
+
+    const TRACES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/converse/traces");
+
+    /// What both must know about every recording that can still be sent.
+    fn describe(machine: &Machine, steps: &[u64]) -> Vec<String> {
+        let open = machine.utterances.open.iter();
+        let kept = machine.utterances.kept.iter().map(|it| &it.utterance);
+        let unsent = open.chain(kept).filter(|it| it.stage != Stage::Sent);
+        let spoken = unsent.filter_map(|it| Some((it.utt, it.spoken.as_ref()?)));
+        let facts = spoken.map(|(utt, it)| (utt, it.list_facts(steps)));
+        facts
+            .flat_map(|(utt, facts)| facts.into_iter().map(move |it| format!("{utt:?} {it}")))
+            .collect()
+    }
+
+    /// The machine publishes only what it decides. The rest of what it knew about the words has to
+    /// follow from the journal at any moment.
+    #[test]
+    fn the_journal_tells_what_the_machine_knew() {
+        let mut count = 0;
+        for entry in fs::read_dir(TRACES).unwrap() {
+            let path = entry.unwrap().path();
+            let trace = fs::read_to_string(&path).unwrap();
+            // There, the machine that read the journal goes on, and says less than one that never
+            // stopped.
+            if trace.contains("\"restarts\":") {
+                continue;
+            }
+            let Player { journal, asked, .. } = Player::play(&trace);
+            let steps: Vec<_> = asked.keys().copied().collect();
+            let mut machine = Machine::new(Limits::default());
+            for (number, seq) in steps.iter().enumerate() {
+                machine.step(&journal[*seq as usize - 1]);
+                let next = steps.get(number + 1).map(|it| *it as usize - 1);
+                let journal = &journal[..next.unwrap_or(journal.len())];
+                let (read, reading) = Machine::read(journal, &[], Limits::default());
+
+                let place = format!("{} after {} events", path.display(), journal.len());
+                let (known, read) = (describe(&machine, &steps), describe(&read, &steps));
+                assert_eq!(read, known, "{place}");
+                let last_words = reading.last_words.iter();
+                let last_words = last_words.map(|it| (it.utt, it.until, it.is_given_up));
+                assert_eq!(
+                    last_words.collect::<Vec<_>>(),
+                    machine.list_ended(),
+                    "{place}"
+                );
+                count += 1;
+            }
+        }
+        assert!(count > 1_000, "only {count} moments were compared");
     }
 }

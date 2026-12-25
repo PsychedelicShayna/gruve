@@ -173,9 +173,15 @@ impl Machine {
         // While the microphone is off, only the time goes on.
         let is_old = |it: &Passed| ms.saturating_sub(it.ms) > kept_ms || it.ms > ms;
         let passed = &mut self.ear.passed;
-        // The last one of them tells what came before the first one that is not old.
-        let old = passed.iter().take_while(|it| is_old(it)).count();
-        passed.drain(..old.saturating_sub(1));
+        // The last one of them tells what came before the first one that is not old. Whatever came at
+        // the same moment stays too: in the journal, what the machine published then stands behind it.
+        let old = passed.iter().take_while(|it| is_old(it));
+        let last_ms = old.last().map(|it| it.ms);
+        let gone = passed
+            .iter()
+            .take_while(|it| last_ms.is_some_and(|ms| it.ms < ms));
+        let gone = gone.count();
+        passed.drain(..gone);
         passed.push(Passed { ms, sample, seq });
     }
 
@@ -413,5 +419,14 @@ impl Machine {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+impl Machine {
+    /// Of which utterances the last words can still come: until when, and whether nobody waits.
+    pub(crate) fn list_ended(&self) -> Vec<(UttId, u64, bool)> {
+        let ended = self.ear.ended.iter();
+        ended.map(|it| (it.utt, it.until, it.is_given_up)).collect()
     }
 }

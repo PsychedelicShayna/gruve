@@ -1881,6 +1881,32 @@ impl Machine {
     }
 }
 
+/// Everything about the words that has to outlast a restart. What the machine publishes has numbers of
+/// its own in the journal, between those of the `steps` that made it do so.
+#[cfg(test)]
+impl Spoken {
+    pub(crate) fn list_facts(&self, steps: &[u64]) -> Vec<String> {
+        let find_step = |seq: u64| steps[..steps.partition_point(|it| *it <= seq)].last();
+        let find_next = |seq: u64| steps[steps.partition_point(|it| *it < seq)..].first();
+        let end = self.missing_end.map(|it| {
+            let (since, last) = (find_next(it.since_seq), find_step(it.last_seq));
+            format!("missing end {since:?} {last:?} {}", it.is_over_sound)
+        });
+        let segments = self.segments.iter().map(|it| {
+            let places = [it.began_seq, it.told_seq, it.noticed_seq].map(find_step);
+            let (seg, to, cut, over_sound) = (it.seg, it.to, it.is_cut, it.is_over_sound);
+            let (has_final, finals) = (it.has_final_text(), &it.finals);
+            let text = has_final.then_some((&it.text, it.witness));
+            format!("{seg:?} {to:?} {cut} {over_sound} {places:?} {text:?} {finals:?}")
+        });
+        let passes = self.passes.iter().map(|it| {
+            let asked = find_step(it.asked);
+            format!("pass {asked:?} {} {}", it.segments, it.text)
+        });
+        end.into_iter().chain(segments).chain(passes).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
