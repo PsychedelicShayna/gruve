@@ -373,8 +373,10 @@ impl Machine {
             seq: self
                 .find_event_before(sample)
                 .unwrap_or(oldest.saturating_sub(1)),
-            noticed_seq: self
-                .find_event_before(sample.saturating_sub(reaction))
+            // Before the first sample there is nothing that it could be about.
+            noticed_seq: sample
+                .checked_sub(reaction)
+                .and_then(|it| self.find_event_before(it))
                 .unwrap_or_default(),
             from: sample,
             asked,

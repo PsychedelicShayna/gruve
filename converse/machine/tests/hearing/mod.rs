@@ -185,6 +185,12 @@ fn end_last(times: &mut [(u64, u64)], seq: u64) {
 }
 
 impl Order {
+    /// Whether somebody listened to the whole recording again after it was kept.
+    pub fn is_heard_since_kept(&self) -> bool {
+        let is_heard = |it: &Pass| it.asked > self.kept && it.heard.is_some();
+        self.was_kept && self.passes.iter().any(is_heard)
+    }
+
     pub fn begin_to_wait(&mut self, seq: u64) {
         self.stop_all(seq);
         self.waiting.push((seq, u64::MAX));
