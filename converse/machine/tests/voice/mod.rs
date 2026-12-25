@@ -278,7 +278,12 @@ impl Voice {
                 self.wish(text);
             }
             // They wanted words, and the assistant only reports for the second time.
-            Tool::Report(Report { note, .. }) if rows.contains(&"T19") && rows.contains(&"T9") => {
+            Tool::Report(Report { note, state })
+                if rows.contains(&"T19") && rows.contains(&"T9") =>
+            {
+                if *state == State::Holding {
+                    self.questions.push(self.count);
+                }
                 self.wish(note);
             }
             _ => {}

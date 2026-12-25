@@ -136,7 +136,7 @@ The listener's program runs all the time, but its microphone is only open from t
 
 While the dictation service listens or delivers a text, the talk key says so and opens nothing. A dictation that begins during an order ends that order like the key does, so dictated words do not go to the assistant. That also holds for whoever dictates right behind their last word, without a pause. While somebody dictates, GRUVE records silence in place of their words. Whoever presses the talk key and goes on speaking right behind a dictation gives an order that begins there. Without the key, the rest of their sentence still belongs to the dictation. GRUVE only follows what the dictation service publishes, and changes nothing about it.
 
-GRUVE's own sounds reach the microphone too. Speech that lies between 0.15 s before such a sound and 0.3 s after it is dropped, and the recogniser gets silence in its place. Whoever keeps speaking after the sound is heard from their first word on.
+GRUVE's own sounds reach the microphone too. Speech that lies between 0.15 s before such a sound and 0.3 s after it is dropped, and the recogniser gets silence in its place. Whoever keeps speaking after the sound is heard from their first word on. A short word that ends with the sound is lost, so while somebody speaks an order, GRUVE does not play the sounds for "I recognise that" and "I have that". Its other sounds can still come then, about an earlier order for example.
 
 If the listener ends, it is started again after 1, 5, 20 and then every 60 seconds. An order that was being spoken is kept, and `kept send` recognises its recording again.
 
@@ -162,7 +162,7 @@ Later the machine can restore itself after a restart. What it then does has no e
 
 ## Tests
 
-They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, and `tests/aloud.rs` lets a tone speak in place of the voice, and `tests/exact_steps.rs` does so with a desktop and a scout that are only played. No test opens a microphone.
+They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, `tests/aloud.rs` lets a tone speak in place of the voice, and `tests/exact_steps.rs` does so with a desktop and a scout that are only played. No test opens a microphone.
 
 ```sh
 cargo test

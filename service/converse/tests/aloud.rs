@@ -4,7 +4,9 @@
 mod common;
 
 use std::f32::consts::TAU;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use common::neopi::{Act, Reply, Shared, launcher};
@@ -43,6 +45,36 @@ impl Voice for Tone {
         let tone = samples.map(|it| 0.3 * (TAU * 200.0 * it as f32 / RATE as f32).sin());
         let tone: Vec<_> = tone.collect();
         let _ = tone.chunks(1_000).all(sink);
+        Ok(())
+    }
+}
+
+/// It never gets to the first word.
+#[derive(Clone, Default)]
+struct Slow {
+    is_thinking: Arc<AtomicBool>,
+    /// Nobody has it any more.
+    is_gone: Arc<AtomicBool>,
+}
+
+struct Lent(Slow);
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        self.0.is_gone.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Voice for Lent {
+    fn rate(&self) -> u32 {
+        RATE
+    }
+
+    fn say(&mut self, _: &str, sink: &mut dyn FnMut(&[f32]) -> bool) -> Result<(), Problem> {
+        self.0.is_thinking.store(true, Ordering::Relaxed);
+        while sink(&[]) {
+            thread::sleep(Duration::from_millis(50));
+        }
         Ok(())
     }
 }
@@ -230,6 +262,21 @@ async fn stop_ends_the_voice() {
     assert_eq!(find_cues(&events), ["say.cancelled"]);
     assert!(!events.iter().any(|it| is_about_the_voice(&it.event)));
     assert!(!scene.world.handle.ask_status().await.unwrap().is_waiting);
+}
+
+/// Its program ends when nobody has it any more.
+#[tokio::test]
+async fn the_voice_ends_with_the_service() {
+    let slow = Slow::default();
+    let scene = begin_with(answer_aloud(), Box::new(Lent(slow.clone()))).await;
+    scene.world.type_in("When is the library open?").await;
+    while !slow.is_thinking.load(Ordering::Relaxed) {
+        sleep(Duration::from_millis(5)).await;
+    }
+
+    assert!(!slow.is_gone.load(Ordering::Relaxed));
+    scene.world.handle.end().await;
+    assert!(slow.is_gone.load(Ordering::Relaxed));
 }
 
 #[tokio::test]

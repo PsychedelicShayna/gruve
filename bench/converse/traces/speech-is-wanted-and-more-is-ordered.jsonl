@@ -15,8 +15,8 @@
 {"at":4700,"event":{"type":"voice.first","speech":1},"rows":["M3"],"effects":[{"effect":"clear","timer":{"first_audio":1}},{"effect":"set","timer":{"voice_stall":1},"clock":"mono","after_ms":3000}]}
 {"at":4700,"event":{"type":"voice.sentence","speech":1,"index":1,"of":1},"rows":[],"effects":[{"effect":"set","timer":{"voice_stall":1},"clock":"mono","after_ms":3000}]}
 {"at":4800,"event":{"type":"turn.started"},"rows":["T5"],"effects":[{"effect":"clear","timer":{"first":2}},{"effect":"set","timer":"silent","clock":"mono","after_ms":90000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000}]}
-{"at":5200,"event":{"type":"tool.call","call":"call_4","tool":{"report":{"state":"complete","note":"It is dimmed."}}},"rows":["T9"],"effects":[{"effect":"answer_tool","call":"call_4","text":"They are still listening to you. End your turn.","error":true}]}
-{"at":5400,"event":{"type":"turn.ended","text":"","error":null},"rows":["U25","T17"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"utt.rest","utt":2,"rest":"done"},{"effect":"prompt","prompt":3,"body":{"news":["unreported"]}},{"effect":"set","timer":{"accept":3},"clock":"mono","after_ms":5000}]}
+{"at":5200,"event":{"type":"tool.call","call":"call_4","tool":{"report":{"state":"complete","note":"It is dimmed."}}},"rows":["T9"],"effects":[{"effect":"answer_tool","call":"call_4","text":"They are still listening to you, and learn it afterwards. End your turn.","error":false}]}
+{"at":5400,"event":{"type":"turn.ended","text":"","error":null},"rows":["U25","T16"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"utt.rest","utt":2,"rest":"done"}]}
 {"at":5400,"event":{"type":"prompt.done","prompt":2,"error":null,"aborted":false},"rows":[],"effects":[]}
-{"at":6500,"event":{"type":"voice.ended","speech":1},"rows":["M5"],"effects":[{"effect":"clear","timer":{"voice_stall":1}},{"effect":"emit","type":"voice.audible","audible":false}]}
+{"at":6500,"event":{"type":"voice.ended","speech":1},"rows":["M5","report.complete","close.reported"],"effects":[{"effect":"clear","timer":{"voice_stall":1}},{"effect":"cue","cue":"say.complete","trim_db":0},{"effect":"emit","type":"run.open","open":false},{"effect":"clear","timer":"tick"},{"effect":"resume_media"},{"effect":"emit","type":"voice.audible","audible":false}]}
 {"until":9000}

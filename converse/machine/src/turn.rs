@@ -6,11 +6,12 @@
 use std::collections::BTreeSet;
 
 use gruve_events::{
-    CallId, Cue, Effect, Event, KeptWhy, News, Problem, PromptId, Report, Rest, State, Timer, UttId,
+    CallId, Cue, Effect, Event, KeptWhy, News, Problem, PromptId, Report, Rest, State, Timer,
+    UttId, Words,
 };
 
 use crate::Machine;
-use crate::attempts::{Attempts, Origin};
+use crate::attempts::{Attempts, Bond, Origin};
 use crate::notices::{TRY_AGAIN, describe};
 use crate::prompts::Prompted;
 use crate::restart::Fresh;
@@ -45,6 +46,12 @@ pub(crate) struct Untold {
     pub(crate) wakes: bool,
     /// The order that it was sent with, and that did not arrive.
     pub(crate) carried_by: Option<UttId>,
+}
+
+impl Untold {
+    pub(crate) fn is_result(&self) -> bool {
+        matches!(self.news, News::Worker { .. })
+    }
 }
 
 /// Something that is done although the person never heard how it went.
@@ -126,6 +133,9 @@ pub(crate) struct Turn {
     /// What ended without a report but needs no reminder, because a worker goes on, a failure was
     /// heard or a reminder did not help. The next reminder can be taken to be about that too.
     quietly_done: Origin,
+    /// The orders among these whose answer the person wants to hear. The result of a worker brings
+    /// it, also if they have ordered something else since.
+    pub(crate) owes_words: Origin,
     /// What the assistant wrote at the end of its last turn.
     last_words: String,
     /// The event for which the assistant's program was last asked whether it lives, because of a
@@ -140,6 +150,12 @@ impl Turn {
 
     pub(crate) fn is_open(&self) -> bool {
         matches!(self.agent, AgentState::Asked | AgentState::Running)
+    }
+
+    /// Whether the person has learned nothing yet about something that the assistant has now.
+    pub(crate) fn is_unanswered(&self) -> bool {
+        let mut prompts = self.prompts.iter();
+        prompts.any(|it| it.accepted && !it.is_answered && it.is_still_needed())
     }
 
     pub(crate) fn has_waking_news(&self) -> bool {
@@ -282,6 +298,9 @@ impl Machine {
         for prompted in &mut self.turn.prompts {
             prompted.is_answered |= prompted.accepted || !is_beginning_known;
         }
+        let mut answered = self.turn.find_origin();
+        answered.retain(|prompt| !self.is_result_to_come(prompt));
+        self.turn.owes_words.remove(&answered);
         self.turn.note_all_reported();
         self.withdraw_reminder();
     }
@@ -787,6 +806,22 @@ impl Machine {
                 && unsent.any(|item| item.wakes && item.news != News::Unreported)
     }
 
+    /// Whether a worker is busy with this, or the assistant has not read yet what came of it.
+    fn is_result_to_come(&self, prompt: PromptId) -> bool {
+        let mut is_wanted = Origin::default();
+        is_wanted.add(prompt, Bond::Plain);
+        let sent = self.turn.prompts.iter();
+        let unread = sent.filter(|it| !it.is_taken_in && !it.is_done);
+        let mut news = self
+            .turn
+            .unsent_news
+            .iter()
+            .chain(unread.flat_map(|it| &it.news));
+        self.list_running_origins()
+            .any(|it| it.is_about(&is_wanted))
+            || news.any(|it| it.is_result() && it.origin.is_about(&is_wanted))
+    }
+
     /// One reminder is about everything, so there is never a second beside it.
     fn tell_unreported(&mut self) {
         let origin = self.turn.find_unreported_origin();
@@ -856,10 +891,17 @@ impl Machine {
         if is_work_going_on && was_reminded {
             self.turn.unreported.clear();
         }
+        // Then something like "I am looking into it" was all that they have heard.
+        let mut is_answer_to_come = self.is_result_to_come(prompt);
         if needs_a_report && !is_work_going_on {
             self.turn.unreported.push(Unreported { prompt, origin });
         } else if is_unreported {
             self.turn.quietly_done.join(&origin);
+            is_answer_to_come = true;
+        }
+        let ordered = order.and_then(|utt| self.utterances.find_open(utt));
+        if is_answer_to_come && ordered.is_some_and(|it| it.words == Words::Required) {
+            self.turn.owes_words.add(prompt, Bond::Plain);
         }
         if let Some(utt) = order {
             self.row("U25");
