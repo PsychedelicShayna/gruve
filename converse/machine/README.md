@@ -68,6 +68,8 @@ To add one, write only what happens, with the time in milliseconds:
 {"until":30000}
 ```
 
+With `"chunk_ms":100` in the first line, the microphone brings its sound only every 0.1 seconds.
+
 Then let the machine fill in the rest, and read whether it is what should happen:
 
 ```sh
