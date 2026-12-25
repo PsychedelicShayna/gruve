@@ -139,6 +139,8 @@ pub struct Order {
     pub typed: Option<Vec<String>>,
     /// The newest sample when the key began it.
     pub pressed: u64,
+    /// When that really was.
+    pub pressed_ms: u64,
     pub pieces: Vec<SegId>,
     /// The event with which it was given, or given again.
     pub given: u64,
