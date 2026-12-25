@@ -926,7 +926,7 @@ impl Spoken {
                 .missing_end
                 .is_some_and(|end| it.asked >= end.since_seq);
             has_end && is_more(&it.words, &list_final_words(&self.segments))
-                || has_more_words(&it.words, &self.segments[..it.segments])
+                || has_more_words(&it.words, self.list_heard_by(it))
         })
     }
 
@@ -936,6 +936,15 @@ impl Spoken {
             let mut passes = self.passes.iter();
             !passes.any(|it| it.asked >= end.since_seq)
         })
+    }
+
+    /// The pieces that an answer is about.
+    fn list_heard_by(&self, pass: &Pass) -> &[Segment] {
+        // If nobody had told of any when it was asked for, it can be about each of them.
+        match pass.segments {
+            0 => &self.segments,
+            count => &self.segments[..count],
+        }
     }
 
     /// The best text for everything that was said. None if words are known to be missing.
@@ -1032,7 +1041,7 @@ impl Spoken {
     /// ever heard anything but this PC, it cannot.
     pub(crate) fn is_whole_awaited(&self) -> bool {
         let is_from_pc = |it: &Segment| it.is_echo() && it.list_theirs().is_empty();
-        let is_only_pc = self.segments.iter().all(is_from_pc);
+        let is_only_pc = !self.segments.is_empty() && self.segments.iter().all(is_from_pc);
         matches!(self.whole, Whole::Asked(_)) && !self.has_words() && !is_only_pc
     }
 
@@ -1155,7 +1164,8 @@ fn has_fewer_words(words: &[String], others: &[String]) -> bool {
 /// Whether this answer about these pieces has more words than they have by themselves. GRUVE's name
 /// alone is as good as nothing.
 fn has_more_words(words: &[String], segments: &[Segment]) -> bool {
-    !segments.iter().all(Segment::is_echo) && is_more(words, &list_final_words(segments))
+    let is_only_echo = !segments.is_empty() && segments.iter().all(Segment::is_echo);
+    !is_only_echo && is_more(words, &list_final_words(segments))
 }
 
 fn is_more(words: &[String], known: &[String]) -> bool {
