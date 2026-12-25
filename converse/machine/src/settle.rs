@@ -343,8 +343,12 @@ impl Machine {
             Command::TryAgain => self.try_again_between(first, last),
             // In doubt it stops too much.
             Command::Stop | Command::Fresh => {
-                let later = self.utterances.take_ordered_since(last);
+                let mut later = self.utterances.take_ordered_since(last);
                 self.obey(command);
+                // One that is on its way ends with everything else, and goes out again.
+                for order in &mut later {
+                    order.resend |= order.attempt.is_some();
+                }
                 self.utterances.open.extend(later);
             }
             _ => self.obey(command),
