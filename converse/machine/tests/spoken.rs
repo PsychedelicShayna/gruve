@@ -14,8 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dice::{Dice, play_all};
 use gruve_events::{
-    AskId, Began, CallId, Command, EarState, Effect, Event, KeptWhy, Kind, Outcome, Problem,
-    PromptId, Prompting, Report, Rest, SegId, Stage, State, Tool, UttId, Witness, WorkerId,
+    AskId, Began, CallId, Command, EarState, Effect, Ending, Event, KeptWhy, Kind, Outcome,
+    Problem, PromptId, Prompting, Report, Rest, SegId, Stage, State, Tool, UttId, Witness,
+    WorkerId,
 };
 use hearing::{
     Final, Hearing, Newest, Order, Pass, Piece, Request, Said, find_first_order, list_words,
@@ -70,8 +71,8 @@ struct Conversation {
     orders: BTreeMap<UttId, Order>,
     /// The order that was spoken last.
     capturing: Option<UttId>,
-    /// The order that the key ended last, when that was, and with which event.
-    ended_by_key: Option<(UttId, u64, u64)>,
+    /// The orders that the key ended, when that was, and with which event.
+    ended_by_key: Vec<(UttId, u64, u64)>,
     words: u64,
     calls: u64,
     questions: u64,
@@ -125,7 +126,7 @@ impl Conversation {
             revisions: BTreeMap::new(),
             orders: BTreeMap::new(),
             capturing: None,
-            ended_by_key: None,
+            ended_by_key: Vec::new(),
             words: 0,
             calls: 0,
             questions: 0,
@@ -169,14 +170,32 @@ impl Conversation {
             passes: &order.passes,
             meanings: &order.meanings,
             given: order.given,
+            ended: self.find_last_moment_of(utt),
         }
     }
 
-    /// Everything that the recording of an order contains by now.
+    /// The last event with which the recording of an order can still have gone on.
+    fn find_last_moment_of(&self, utt: UttId) -> u64 {
+        let mut ended = self.ended_by_key.iter();
+        let ended = ended.rfind(|(it, ..)| *it == utt);
+        ended.map_or_else(|| self.player.count_events(), |(_, _, seq)| *seq)
+    }
+
+    /// Everything that the recording of an order contains by now, also what nobody has told GRUVE.
     fn list_recorded_words(&self, utt: UttId) -> Vec<String> {
-        let pieces = self.orders[&utt].pieces.iter().map(|seg| &self.pieces[seg]);
+        let order = &self.orders[&utt];
+        let pieces = order.pieces.iter().map(|seg| &self.pieces[seg]);
         let over = pieces.filter(|piece| !piece.is_going_on);
-        over.flat_map(|piece| piece.words.clone()).collect()
+        let unnoticed = self.pieces.values().filter(|it| {
+            // Another recording can have been ended since they began.
+            let first = self.find_ended_before(it.began_ms, it.to);
+            let is_in_it = |(first, ended_ms, _): &(UttId, u64, u64)| {
+                *first == utt && it.began_ms < *ended_ms && it.to > order.from
+            };
+            !it.is_noticed && first.as_ref().is_some_and(is_in_it)
+        });
+        let all = over.chain(unnoticed);
+        all.flat_map(|piece| piece.words.clone()).collect()
     }
 
     /// What the person says next. Now and then they pause in the middle of a command.
@@ -325,7 +344,28 @@ impl Conversation {
         })
     }
 
+    /// What happens before the listener tells of the last words is the hardest, and it would be rare.
+    fn disturb_last_words(&mut self) -> Option<Event> {
+        let is_waiting = !self.is_smooth && !self.player.unnoticed.is_empty();
+        let (utt, ..) = *self.ended_by_key.last().filter(|_| is_waiting)?;
+        let order = &self.orders[&utt];
+        if order.rest.is_some() || order.times_sent > 0 || !self.dice.one_in(2) {
+            return None;
+        }
+        match self.dice.below(5) {
+            0..=2 if self.is_mic_up => Some(Event::MicDown {
+                why: Problem::NoMicrophone,
+            }),
+            3 => Some(Event::KeyTalk { down: true }),
+            _ => self.worker_asks(),
+        }
+    }
+
     fn person_acts(&mut self) -> Option<Event> {
+        let event = self.disturb_last_words();
+        if event.is_some() {
+            return event;
+        }
         let is_silent = !self.is_anybody_speaking();
         Some(match self.dice.below(24) {
             0..=9 if is_silent && self.is_mic_up => {
@@ -703,7 +743,10 @@ impl Conversation {
                 "an order is dropped, and nobody said so",
             ),
             Rest::Kept(why) => self.demand(
-                !self.is_smooth || why == KeptWhy::MicLost || order.was_kept,
+                !self.is_smooth
+                    || why == KeptWhy::MicLost
+                    || order.was_kept
+                    || self.has_untold_words(utt),
                 "an order is kept although everything went well",
             ),
             Rest::Parked => self.demand(false, "nothing can be parked yet"),
@@ -772,6 +815,10 @@ impl Conversation {
         self.demand(
             !allow || hearing.is_clear_yes(self.now_ms),
             "a yes counts although the recogniser is not sure of it",
+        );
+        self.demand(
+            !allow || !self.has_unnoticed_words(utt),
+            "a yes counts before everything that was said is known",
         );
     }
 
@@ -924,6 +971,62 @@ impl Conversation {
         })
     }
 
+    /// The first order that the key ended when this speech had already begun, as far as anybody knew
+    /// then, or else the one that it ended last.
+    fn find_ended_before(&self, began_ms: u64, to: u64) -> Option<(UttId, u64, u64)> {
+        let mut ended = self.ended_by_key.iter();
+        let first = ended.find(|(utt, ended_ms, _)| {
+            let order = &self.orders[utt];
+            let known_ms = self.player.find_sample(*ended_ms) / SAMPLES_PER_MS;
+            let is_open = order.rest.is_none() && order.times_sent == 0;
+            let has_begun = began_ms < *ended_ms || is_open && began_ms < known_ms + LAG_MS;
+            // Of what was dropped nothing is needed, so they may be meant for the next one.
+            let is_needed = is_open
+                || matches!(order.rest, Some(Rest::Empty | Rest::Kept(_)))
+                || order.times_sent > 0;
+            has_begun && to > order.from && is_needed
+        });
+        first.or(self.ended_by_key.last()).copied()
+    }
+
+    /// Whether the person said more before the key ended this recording than GRUVE can know: nobody has
+    /// told that it began, and nobody was asked for the whole recording since then.
+    fn has_unnoticed_words(&self, utt: UttId) -> bool {
+        let order = &self.orders[&utt];
+        let mut ended = self.ended_by_key.iter();
+        let Some((_, ended_ms, _)) = ended.rfind(|(it, ..)| *it == utt) else {
+            return false;
+        };
+        let heard = order.passes.iter().filter(|it| it.heard.is_some());
+        let asked_ms = heard.map(|it| it.asked_ms).max().unwrap_or(0);
+        self.pieces.values().any(|it| {
+            let is_in_it = it.began_ms < *ended_ms && it.to > order.from;
+            let is_unknown = !it.is_noticed && it.began_ms > asked_ms;
+            is_in_it && is_unknown && !it.words.is_empty()
+        })
+    }
+
+    /// If it was only a noise that went on, the order ends a second time, perhaps with a timer.
+    fn note_key_ends(&mut self, effects: &[Effect]) {
+        let seq = self.player.count_events();
+        let ended = effects.iter().filter_map(|effect| match effect {
+            Effect::Emit(Event::UttEnded {
+                utt,
+                ending: Ending::Key,
+            }) => Some((*utt, self.now_ms, seq)),
+            _ => None,
+        });
+        self.ended_by_key.extend(ended);
+    }
+
+    /// Whether nobody was told of the last words before the microphone was gone. Then nobody can tell
+    /// whether the words that the recording has at its end are from this PC.
+    fn has_untold_words(&self, utt: UttId) -> bool {
+        let from = self.orders[&utt].from;
+        let mut pieces = self.pieces.values();
+        pieces.any(|it| !it.is_noticed && it.to > from)
+    }
+
     /// Which order the speech that has just begun is a part of.
     fn place_speech(
         &mut self,
@@ -931,7 +1034,6 @@ impl Conversation {
         before: (EarState, Option<Stage>),
         effects: &[Effect],
     ) {
-        let seq = self.player.count_events();
         let is_reopened = effects
             .iter()
             .any(|effect| matches!(effect, Effect::Emit(Event::UttReopened { .. })));
@@ -940,7 +1042,7 @@ impl Conversation {
                 let (ear, stage) = before;
                 let is_stage_open = matches!(stage, Some(Stage::Settling | Stage::Checking));
                 let (began_ms, to) = (self.pieces[seg].began_ms, self.pieces[seg].to);
-                if let Some((utt, ended_ms, ended)) = self.ended_by_key {
+                if let Some((utt, ended_ms, ended)) = self.find_ended_before(began_ms, to) {
                     let order = &self.orders[&utt];
                     let is_before = began_ms < ended_ms && to > order.from;
                     // One that was kept since then does not wait for them any more.
@@ -964,6 +1066,18 @@ impl Conversation {
                     if is_open && to > order.from && (is_before || is_joined) {
                         return self.join_speech(utt, *seg);
                     }
+                    // It was put aside before anybody told of these words. They stay its own, unless the
+                    // whole recording has been heard since.
+                    let is_kept = matches!(order.rest, Some(Rest::Kept(_)));
+                    let is_unsent = order.rest.is_none() && order.times_sent == 0;
+                    let is_its_own = is_kept || is_unsent || order.times_sent > 0;
+                    let has_begun = is_before || began_ms < known_ms + LAG_MS;
+                    if is_its_own && !is_open && to > order.from && has_begun {
+                        if is_unsent || is_kept && !order.passes.iter().any(is_heard) {
+                            self.join_speech(utt, *seg);
+                        }
+                        return;
+                    }
                 }
                 let captured = self.capturing;
                 // Words that were over before are no part of it.
@@ -980,11 +1094,6 @@ impl Conversation {
                 }
             }
             Event::KeyTalk { down: true } => {
-                let ended = effects.iter().find_map(|effect| match effect {
-                    Effect::Emit(Event::UttEnded { utt, .. }) => Some((*utt, self.now_ms, seq)),
-                    _ => None,
-                });
-                self.ended_by_key = ended.or(self.ended_by_key);
                 let began = effects.iter().find_map(|effect| match effect {
                     Effect::Emit(Event::UttBegan { utt, from, .. }) => Some((*utt, *from)),
                     _ => None,
@@ -1265,6 +1374,7 @@ impl Conversation {
 
         let cause = (cause > 0).then_some(cause);
         let effects = self.player.play_event(self.now_ms, cause, event.clone());
+        self.note_key_ends(&effects);
         self.place_speech(&event, before, &effects);
         self.follow_effects(&event, &effects);
     }
@@ -1278,6 +1388,7 @@ impl Conversation {
             self.now_ms = self.now_ms.max(at_ms);
             let generation = 0;
             let timer = gruve_events::Timer::Tail;
+            self.note_key_ends(&effects);
             self.follow_effects(&Event::TimerFired { timer, generation }, &effects);
             return true;
         }

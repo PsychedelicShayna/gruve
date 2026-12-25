@@ -244,7 +244,7 @@ impl Machine {
             Timer::UttLong => self.speech_is_long(),
             Timer::UttMax => self.speech_is_too_long(),
             Timer::Segment(seg) => self.segment_failed(seg, Problem::Recognition),
-            Timer::Heard(utt) => self.consider_settled(utt),
+            Timer::Heard(utt) => self.last_words_are_known(utt),
             Timer::Settle(utt) => self.settling_took_too_long(utt),
             Timer::Whole(utt) => self.whole_took_too_long(utt),
             Timer::Check(utt) => self.checking_took_too_long(utt),

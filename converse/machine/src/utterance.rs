@@ -13,7 +13,7 @@ use gruve_events::{
 };
 
 use crate::Machine;
-use crate::capture::{MissingEnd, Spoken};
+use crate::capture::Spoken;
 use crate::moments::{Failed, Meant, Unclear, Unconfirmed};
 use crate::notices::TRY_AGAIN;
 use crate::phrases::{Meaning, understand, wants_words};
@@ -218,11 +218,19 @@ impl Machine {
         if let Some(spoken) = &mut utterance.spoken {
             // If it is sent after all, it goes out as it is.
             spoken.shaping = None;
-            if self.timers.is_running(Timer::Heard(utt)) {
-                spoken.missing_end = Some(MissingEnd {
-                    since_seq: self.seq,
-                    is_over_sound: self.is_over_sound(),
-                });
+            // Of a recording that nobody needs any more, nothing is missing.
+            let is_gone = match rest {
+                Rest::Done => utterance.stage != Stage::Sent,
+                Rest::Empty | Rest::Dropped => true,
+                _ => false,
+            };
+            if is_gone {
+                self.forget_end_of(utt);
+            } else {
+                // Whatever was asked for until now does not have it.
+                let known_until = spoken.known_until();
+                let missing_end = self.stop_waiting_for_last_words(utt, known_until, self.seq + 1);
+                spoken.missing_end = missing_end.or(spoken.missing_end);
             }
             self.forget_timers_of(utt, utterance.stage, spoken);
         }
