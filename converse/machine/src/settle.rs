@@ -96,7 +96,9 @@ impl Machine {
     /// Nobody will tell of the last words any more, so only the recording has them. An answer about all
     /// of it counts if it was asked for at this event or later. Returns whether anybody waited for them.
     fn give_up_last_words_of(&mut self, utt: UttId) -> bool {
-        let missing_end = self.find_missing_end(utt, self.seq);
+        let known_until = self.find_spoken(utt).map(|it| it.known_until());
+        let missing_end =
+            known_until.and_then(|it| self.stop_waiting_for_last_words(utt, it, self.seq));
         self.clear_timer(Timer::Heard(utt));
         if let Some(spoken) = self.find_spoken(utt)
             && missing_end.is_some()
@@ -198,9 +200,16 @@ impl Machine {
             |it: &&mut Utterance| matches!(it.stage, Stage::Checking | Stage::Sending) && !is_out;
         let spoken = checked.filter(is_waiting).and_then(|it| it.spoken.as_ref());
         if spoken.is_some_and(|it| it.is_final && !it.does_text_hold()) {
+            self.settle_again(utt);
+            self.consider_settled(utt);
+        }
+    }
+
+    /// If its text was final, it is not any more.
+    pub(crate) fn settle_again(&mut self, utt: UttId) {
+        if self.find_spoken(utt).is_some_and(|it| it.is_final) {
             self.forget_final_text(utt);
             self.enter_stage(utt, Stage::Settling);
-            self.consider_settled(utt);
         }
     }
 
