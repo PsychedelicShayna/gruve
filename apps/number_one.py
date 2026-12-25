@@ -5,6 +5,7 @@ import subprocess
 import time
 
 from . import menu
+from ..core.paths import listener_home
 from ..core.process import detach
 
 BIN = Path.home() / '.local/bin'
@@ -54,7 +55,9 @@ def turn_on(wait=8.0):
     subprocess.run(['systemctl', '--user', 'reset-failed', UNIT], capture_output=True, timeout=5)
     desktop = [f'--setenv={name}={os.environ[name]}' for name in ('DISPLAY', 'XAUTHORITY') if name in os.environ]
     path = f'--setenv=PATH={BIN}{os.pathsep}{os.environ.get("PATH", os.defpath)}'
-    started = subprocess.run(['systemd-run', '--user', '--quiet', f'--unit={UNIT}', path, *desktop, str(PROGRAM), 'on'],
+    # Its listener does not look into the older folder by itself.
+    models = f"--setenv=GRUVE_LISTENER_MODELS={os.environ.get('GRUVE_LISTENER_MODELS') or listener_home() / 'models'}"
+    started = subprocess.run(['systemd-run', '--user', '--quiet', f'--unit={UNIT}', path, models, *desktop, str(PROGRAM), 'on'],
                              capture_output=True, text=True, timeout=10)
     _demand(started)
     end = time.monotonic() + wait

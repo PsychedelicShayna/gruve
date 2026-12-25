@@ -69,6 +69,20 @@ class NumberOneTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Conversations are off'):
             number_one.turn_off()
 
+    def test_its_listener_gets_the_models_of_an_older_installation(self):
+        old = self.root / 'eva-ears'
+        old.mkdir()
+        commands = []
+
+        def run(args, **_):
+            commands.append(args)
+            return subprocess.CompletedProcess(args, 0, '', '')
+        environment = {'XDG_DATA_HOME': str(self.root), 'GRUVE_LISTENER_HOME': '', 'GRUVE_LISTENER_MODELS': ''}
+        with patch.object(number_one.subprocess, 'run', run), patch.dict(os.environ, environment):
+            number_one.turn_on()
+        start = next(command for command in commands if command[0] == 'systemd-run')
+        self.assertIn(f'--setenv=GRUVE_LISTENER_MODELS={old}/models', start)
+
     def test_it_says_why_it_did_not_start(self):
         def run(args, **_):
             answers = {'journalctl': 'Choose a model first.\n', 'is-active': 'failed\n'}
