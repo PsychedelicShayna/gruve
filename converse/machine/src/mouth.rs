@@ -197,8 +197,8 @@ impl Machine {
         self.note_sound();
     }
 
-    /// It goes on with the sentence that nobody has heard to its end. If they have heard any of it, it
-    /// is the same speech for them, and as old as before.
+    /// It goes on with the sentence that nobody has heard to its end. For them it is the same speech,
+    /// so it is as old as before, also if no report says that they have heard any of it.
     fn start_voice_again(&mut self, before: Speech, is_fallback: bool) {
         let is_fallback = is_fallback || before.is_fallback;
         self.start_voice(before.words, is_fallback, before.sentence);
@@ -206,9 +206,7 @@ impl Machine {
             return;
         };
         current.of = before.of;
-        if before.heard_seq.is_some() {
-            (current.asked_seq, current.heard_seq) = (before.asked_seq, before.heard_seq);
-        }
+        (current.asked_seq, current.heard_seq) = (before.asked_seq, before.heard_seq);
     }
 
     /// Whether the microphone is open, or an order that was spoken is not understood yet. GRUVE's own

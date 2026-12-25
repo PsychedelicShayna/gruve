@@ -70,6 +70,8 @@ struct Conversation {
     was_voice_playing: bool,
     /// The orders after which the first word of the voice can have been heard, before this event.
     perhaps_older_than_voice: BTreeSet<UttId>,
+    /// Something waits that can have been ordered after the voice was heard.
+    is_order_perhaps_newest: bool,
     /// Until when the microphone can hear a sound of the PC that is over.
     sound_until_ms: u64,
     is_media_paused: bool,
@@ -130,6 +132,7 @@ impl Conversation {
             voice: Voice::default(),
             was_voice_playing: false,
             perhaps_older_than_voice: BTreeSet::new(),
+            is_order_perhaps_newest: false,
             sound_until_ms: 0,
             is_media_paused: false,
             pieces: BTreeMap::new(),
@@ -1265,6 +1268,9 @@ impl Conversation {
         let is_older = |order: &Order| self.voice.can_be_newer_than(order.given);
         let older = orders.filter(|(_, order)| is_older(order));
         self.perhaps_older_than_voice = older.map(|(utt, _)| *utt).collect();
+        let is_waiting = |order: &&Order| order.rest.is_none() && !order.is_sent;
+        let mut waiting = self.orders.values().filter(is_waiting);
+        self.is_order_perhaps_newest = waiting.any(|it| self.voice.can_be_older_than(it.given));
         match event {
             Event::MicUp { .. } => self.is_mic_up = true,
             Event::MicDown { .. } => {
@@ -1327,6 +1333,13 @@ impl Conversation {
             .follow_effects(Some(event), &rows, effects, is_listening);
         self.demand(result.is_ok(), result.err().unwrap_or_default());
         self.follow_voice();
+        let is_voice_stopped = effects
+            .iter()
+            .any(|it| matches!(it, Effect::StopSpeech { .. }));
+        self.demand(
+            !is_never_mind(event) || !is_voice_stopped || !self.is_order_perhaps_newest,
+            "the voice is taken back, and an order may have been meant",
+        );
         let by = self.find_obeyed(effects);
         let mut said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
         if let Some(utt) = by {

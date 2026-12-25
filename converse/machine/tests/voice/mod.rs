@@ -22,6 +22,8 @@ struct Reading {
     /// The event by which it was surely heard, and the one with which it was paused.
     heard: Option<u64>,
     paused: Option<u64>,
+    /// The event with which it was wanted first, also before an interruption or a failure.
+    asked: u64,
     /// It may be heard at this moment. Nobody can rely on the report of its first word.
     is_playing: bool,
     is_paused: bool,
@@ -104,6 +106,12 @@ impl Voice {
         let is_before = |it: Option<u64>| it.is_some_and(|it| it <= seq);
         let mut reading = self.reading.iter();
         reading.any(|it| !is_before(it.heard) && !is_before(it.paused))
+    }
+
+    /// Whether what is read now can have been heard for the first time before this event.
+    #[allow(dead_code)]
+    pub fn can_be_older_than(&self, seq: u64) -> bool {
+        self.reading.as_ref().is_some_and(|it| it.asked < seq)
     }
 
     pub fn is_quiet(&self) -> bool {
@@ -194,6 +202,7 @@ impl Voice {
                         is_heard: false,
                         heard: None,
                         paused: None,
+                        asked: self.now,
                         is_playing: true,
                         is_paused: false,
                     };
@@ -291,7 +300,7 @@ impl Voice {
             return Err("a text does not go on where it stopped");
         }
         (begun.number, begun.is_heard) = (before.number, before.is_heard);
-        begun.heard = before.heard;
+        (begun.heard, begun.asked) = (before.heard, before.asked);
         self.reading = Some(begun);
         Ok(())
     }
