@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 
 use gruve_events::{
-    CallId, Cue, Effect, News, Problem, Purpose, Report, Speaking, SpeechId, State, Timer, UttId,
-    WorkerId,
+    CallId, Cue, Effect, Event, News, Problem, Purpose, Report, Speaking, SpeechId, State, Timer,
+    UttId, WorkerId,
 };
 
 use crate::Machine;
@@ -55,6 +55,8 @@ struct Speech {
 pub(crate) struct Mouth {
     current: Option<Speech>,
     waiting: VecDeque<Passage>,
+    /// What was published last about whether it can be heard.
+    is_audible: bool,
     /// An order interrupted a speech at this sentence of so many. The assistant learns it with that
     /// order.
     pub(crate) stopped: Option<(u16, u16)>,
@@ -66,10 +68,19 @@ impl Machine {
         self.mouth.current.is_some() || !self.mouth.waiting.is_empty()
     }
 
-    /// Whether GRUVE's own voice can be heard now, by the microphone too.
-    pub(crate) fn is_voice_playing(&self) -> bool {
+    /// Whether GRUVE's own voice can be heard now, by the microphone too. The report of its first word
+    /// comes late or never, so that is from when it was asked to speak.
+    pub(crate) fn is_voice_audible(&self) -> bool {
         let mut current = self.mouth.current.iter();
-        current.any(|it| it.phase == Phase::Playing)
+        current.any(|it| matches!(it.phase, Phase::Preparing | Phase::Playing))
+    }
+
+    /// After every event. The journal would not know it otherwise.
+    pub(crate) fn publish_voice(&mut self) {
+        let audible = self.is_voice_audible();
+        if std::mem::replace(&mut self.mouth.is_audible, audible) != audible {
+            self.emit(Event::VoiceAudible { audible });
+        }
     }
 
     pub(crate) fn describe_speech(&self) -> Option<Speaking> {
@@ -177,6 +188,7 @@ impl Machine {
             sentence: from,
             of: 0,
         });
+        self.note_sound();
     }
 
     /// Whether the microphone is open, or an order that was spoken is not understood yet. GRUVE's own
@@ -201,6 +213,7 @@ impl Machine {
         self.row("M6");
         self.clear_voice_timers(speech);
         self.act(Effect::PauseSpeech { speech });
+        self.note_silence();
     }
 
     /// Whoever interrupts a speech with an order has heard enough of it. One that was not heard yet is
@@ -218,9 +231,22 @@ impl Machine {
         if open.any(|it| interrupts(it) && it.is_ready) || kept.any(|it| interrupts(&it.utterance))
         {
             self.row("M8");
-            self.note_where_it_stopped();
-            self.stop_speaking();
+            self.end_this_text();
         }
+    }
+
+    /// Without a microphone, the key can still silence the voice.
+    pub(crate) fn end_speech_by_key(&mut self) {
+        if self.find_heard_speech().is_some() {
+            self.row("M8");
+            self.end_this_text();
+        }
+    }
+
+    /// Nobody wants to hear more of it. Other texts still wait, because nobody has heard them.
+    fn end_this_text(&mut self) {
+        self.note_where_it_stopped();
+        self.stop_voice();
     }
 
     /// The assistant learns it with the next order.
@@ -240,8 +266,7 @@ impl Machine {
         if self.find_heard_speech() != Some(heard_seq) {
             return false;
         }
-        self.note_where_it_stopped();
-        self.stop_speaking();
+        self.end_this_text();
         self.play(Cue::Say(State::Cancelled));
         true
     }
@@ -295,14 +320,15 @@ impl Machine {
         self.row("M3");
         self.clear_timer(Timer::FirstAudio(speech));
         self.start_timer(Timer::VoiceStall(speech), self.limits.voice_stall);
-        self.note_sound();
     }
 
+    /// These reports can be late or missing, also the one of the first word.
     pub(crate) fn voice_goes_on(&mut self, speech: SpeechId, sentence: u16, of: u16) {
+        self.voice_began(speech);
         let Some(current) = self.find_speech(speech) else {
             return;
         };
-        (current.sentence, current.of) = (sentence, of);
+        (current.sentence, current.of) = (current.sentence.max(sentence), of);
         if current.phase == Phase::Playing {
             self.note_activity();
             self.start_timer(Timer::VoiceStall(speech), self.limits.voice_stall);
@@ -314,6 +340,9 @@ impl Machine {
     fn take_speech(&mut self, speech: SpeechId) -> Option<Speech> {
         self.find_speech(speech)?;
         self.clear_voice_timers(speech);
+        if self.is_voice_audible() {
+            self.note_silence();
+        }
         self.mouth.current.take()
     }
 
@@ -383,13 +412,12 @@ impl Machine {
         if self.is_speaking() {
             self.row("M9");
         }
-        self.stop_speaking();
+        self.mouth.waiting.clear();
+        self.stop_voice();
         self.mouth.stopped = None;
     }
 
-    /// Nothing more is read, also of what waits.
-    fn stop_speaking(&mut self) {
-        self.mouth.waiting.clear();
+    fn stop_voice(&mut self) {
         let speech = self.mouth.current.as_ref().map(|current| current.speech);
         if let Some(speech) = speech {
             self.take_speech(speech);
