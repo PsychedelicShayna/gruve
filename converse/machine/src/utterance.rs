@@ -350,7 +350,7 @@ impl Machine {
     fn find_what_is_meant(&self) -> Meant {
         Meant {
             unconfirmed: self.list_unconfirmed_orders(),
-            speech: self.find_heard_speech(),
+            speech: self.find_reading(),
             failed: self.find_failed(),
         }
     }
