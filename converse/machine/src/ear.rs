@@ -53,6 +53,13 @@ struct Ended {
     is_given_up: bool,
 }
 
+impl Ended {
+    /// Whatever begins at this sample or later is no part of it.
+    fn find_end(&self) -> u64 {
+        self.next_from.unwrap_or(self.until).min(self.until)
+    }
+}
+
 #[derive(Debug)]
 struct Passed {
     ms: u64,
@@ -252,14 +259,29 @@ impl Machine {
         self.ear.ended.retain(|it| it.utt != utt);
     }
 
+    /// If somebody can have spoken in this recording without being told of, the sample where it ends.
+    /// Whoever is asked for all of it now hears everything up to there. Zero if everything was told.
+    pub(crate) fn find_untold_end(&mut self, utt: UttId) -> u64 {
+        let mut ended = self.ear.ended.iter();
+        let end = ended.find(|it| it.utt == utt).map(Ended::find_end);
+        let spoken = self.find_spoken(utt);
+        let is_missing = spoken.is_some_and(|it| it.missing_end.is_some());
+        // Nothing can be added any more if the microphone was lost before the key ended it.
+        end.unwrap_or(if is_missing { u64::MAX } else { 0 })
+    }
+
+    /// The recordings that the key has ended a moment ago, while what is heard now can still be in them.
+    pub(crate) fn list_still_recorded(&self) -> Vec<UttId> {
+        let ended = self.ear.ended.iter();
+        let ended = ended.filter(|it| self.sample < it.find_end());
+        ended.map(|it| it.utt).collect()
+    }
+
     /// The utterance that had just been ended when these words had already begun.
     fn find_just_ended(&self, sample: u64) -> Option<&Ended> {
         let is_waiting = |utt: UttId| self.timers.is_running(Timer::Heard(utt));
         let mut ended = self.ear.ended.iter();
-        ended.find(|it| {
-            sample < it.next_from.unwrap_or(it.until).min(it.until)
-                && (it.is_given_up || is_waiting(it.utt))
-        })
+        ended.find(|it| sample < it.find_end() && (it.is_given_up || is_waiting(it.utt)))
     }
 
     /// This piece is a part of a later utterance than these ones. But the key can have been pressed

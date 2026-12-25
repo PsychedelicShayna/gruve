@@ -605,8 +605,10 @@ impl Conversation {
         if is_made_up {
             words = self.think_of_words();
         }
+        let until_ms = self.find_end_of(utt);
         if let Some(order) = self.orders.get_mut(&utt) {
             order.passes.push(Pass {
+                until_ms,
                 asked: cause,
                 asked_ms: self.now_ms,
                 pieces: order.pieces.len(),
@@ -1343,12 +1345,27 @@ impl Conversation {
     }
 
     fn join_speech(&mut self, utt: UttId, seg: SegId) {
-        if let Some(piece) = self.pieces.get_mut(&seg) {
-            piece.order = Some(utt);
-        }
+        let Some(piece) = self.pieces.get_mut(&seg) else {
+            return;
+        };
+        piece.order = Some(utt);
         if let Some(order) = self.orders.get_mut(&utt) {
+            // Whoever was asked for all of it has heard this piece before anybody told of it.
+            for pass in &mut order.passes {
+                let is_next = pass.pieces == order.pieces.len();
+                pass.pieces += usize::from(is_next && piece.began_ms < pass.until_ms);
+            }
             order.pieces.push(seg);
         }
+    }
+
+    /// Whatever begins from then on is no part of this recording. Zero as long as it goes on, because
+    /// then nobody is asked for more than what was told.
+    fn find_end_of(&self, utt: UttId) -> u64 {
+        let mut ended = self.ended_by_key.iter();
+        let ended = ended.rfind(|(it, ..)| *it == utt);
+        let end = ended.map(|(_, ms, seq)| self.find_latest(*ms, *seq));
+        end.unwrap_or(if self.is_mic_up { 0 } else { u64::MAX })
     }
 
     // How it goes
