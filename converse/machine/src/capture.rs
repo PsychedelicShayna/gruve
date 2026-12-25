@@ -114,6 +114,8 @@ struct Segment {
     awaited: Vec<Asked>,
     /// The microphone went away before it ended.
     is_cut: bool,
+    /// The newest sample when nobody waited for its end any longer.
+    given_up_at: Option<u64>,
     /// Who said it, once its text is final. Before that, only what speaks against the person.
     witness: Option<Witness>,
     /// This PC made sound meanwhile.
@@ -146,6 +148,14 @@ struct Silence {
 }
 
 impl Segment {
+    /// Whether all of it was said by this sample, as far as anybody can know. If nobody ever told of its
+    /// end, that was when GRUVE stopped waiting for it.
+    fn was_over_by(&self, sample: u64) -> bool {
+        self.to
+            .or(self.given_up_at)
+            .is_some_and(|end| end <= sample)
+    }
+
     fn is_going_on(&self) -> bool {
         self.to.is_none() && !self.is_cut
     }
@@ -522,6 +532,7 @@ impl Spoken {
             heard: Heard::Awaited,
             awaited: Vec::new(),
             is_cut: false,
+            given_up_at: None,
             witness: None,
             is_over_sound: speech.is_over_sound,
             is_place_unclear: speech.is_place_unclear,
@@ -595,15 +606,23 @@ impl Spoken {
     }
 
     /// Nobody will tell when the last word was over.
-    pub(crate) fn cut_off(&mut self) {
+    pub(crate) fn cut_off(&mut self, sample: u64) {
+        self.stop_waiting_for_ends(sample);
         for segment in &mut self.segments {
             segment.is_cut |= segment.to.is_none();
         }
     }
 
+    /// Whoever is asked from now on hears all of a piece whose end nobody has told.
+    pub(crate) fn stop_waiting_for_ends(&mut self, sample: u64) {
+        for segment in &mut self.segments {
+            segment.given_up_at.get_or_insert(sample);
+        }
+    }
+
     /// Nobody knows whether anything else was said before GRUVE died. So only an answer about the
     /// whole recording can complete it, like after the microphone was lost.
-    pub(crate) fn expect_unknown_words(&mut self, utt: UttId, is_over_sound: bool) {
+    pub(crate) fn expect_unknown_words(&mut self, utt: UttId, is_over_sound: bool, sample: u64) {
         let began = self.segments.last().map_or(0, |it| it.began_seq);
         // No recogniser is ever asked about this piece, so its number only has to be unused.
         self.add_segment(NewSpeech {
@@ -618,6 +637,7 @@ impl Spoken {
         });
         if let Some(unknown) = self.segments.last_mut() {
             unknown.is_cut = true;
+            unknown.given_up_at = Some(sample);
             unknown.heard = Heard::Failed;
         }
     }
@@ -936,12 +956,13 @@ impl Spoken {
     }
 
     /// Whatever has no text by now gets none.
-    pub(crate) fn give_up_awaited_text(&mut self) {
+    pub(crate) fn give_up_awaited_text(&mut self, sample: u64) {
         for segment in &mut self.segments {
             if segment.heard == Heard::Awaited {
                 segment.heard = Heard::Failed;
             }
         }
+        self.stop_waiting_for_ends(sample);
     }
 
     /// The text is chosen without the missing answers. They can still speak against it.
@@ -1177,7 +1198,7 @@ impl Spoken {
     fn count_heard(&self, known: usize, until: u64, heard_until: u64) -> usize {
         let is_heard = |(place, it): &(usize, &Segment)| {
             let has_begun = *place < known || it.from < until;
-            has_begun && it.to.is_none_or(|to| to <= heard_until)
+            has_begun && it.was_over_by(heard_until)
         };
         let pieces = self.segments.iter().enumerate();
         pieces.take_while(is_heard).count()
@@ -2036,9 +2057,10 @@ impl Machine {
 
     /// Returns whether it had words, or may have had some, and is kept.
     fn lose_speech(&mut self, utt: UttId) -> bool {
+        let sample = self.sample;
         if let Some(spoken) = self.find_spoken(utt) {
-            spoken.give_up_awaited_text();
-            spoken.cut_off();
+            spoken.give_up_awaited_text(sample);
+            spoken.cut_off(sample);
         }
         let is_stop = |it: &mut Spoken| it.is_stop_in_any_answer();
         if self.find_spoken(utt).is_some_and(is_stop) {
@@ -2083,7 +2105,12 @@ impl Spoken {
         });
         let segments = self.segments.iter().map(|it| {
             let places = [it.began_seq, it.told_seq, it.noticed_seq].map(find_step);
-            let (seg, to, cut, over_sound) = (it.seg, it.to, it.is_cut, it.is_over_sound);
+            let (seg, to, cut, over_sound) = (
+                it.seg,
+                it.to.or(it.given_up_at),
+                it.is_cut,
+                it.is_over_sound,
+            );
             let (has_final, finals) = (it.has_final_text(), &it.finals);
             let text = has_final.then_some((&it.text, it.witness));
             format!(
