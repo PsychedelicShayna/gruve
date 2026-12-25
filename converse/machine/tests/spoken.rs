@@ -278,7 +278,7 @@ impl Conversation {
             words,
             witness,
             asked,
-            began: self.player.count_events() + 1,
+            began: self.player.count_events_until(began_ms),
             is_over_sound: self.is_pc_playing
                 || self.voice.is_playing()
                 || began_ms < self.sound_until_ms,
