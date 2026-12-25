@@ -464,7 +464,21 @@ impl Conversation {
                 effect => self.carry_out(effect, envelope.seq, from),
             }
         }
+        self.attach_speech(envelope.seq);
         envelope.seq
+    }
+
+    /// If GRUVE dies before somebody has finished a sentence, the journal has to know that it had
+    /// begun. Otherwise the order would seem complete without it.
+    fn attach_speech(&mut self, cause: u64) {
+        let going_on = self.hearing.find_going_on();
+        let Some(seg) = going_on.filter(|it| self.journal.owner_of(*it).is_none()) else {
+            return;
+        };
+        if let Some(utt) = self.machine.find_speaker_of(seg) {
+            let saved = self.journal.attach(seg, utt);
+            self.check_saved(saved, cause);
+        }
     }
 
     /// No event asked for this, so what everybody learns of it has no cause.
