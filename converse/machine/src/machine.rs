@@ -123,6 +123,8 @@ pub struct Machine {
     pub(crate) held: Option<Report>,
     /// An order has been sent since, so the next answer may let go of what is held.
     pub(crate) held_is_answered: bool,
+    /// The event with which the assistant last asked something, or said that it holds something.
+    pub(crate) held_seq: u64,
     /// Why the last bad sound was played, if it came from GRUVE and not from the assistant.
     pub(crate) last_bad: Option<Problem>,
 
@@ -151,6 +153,7 @@ impl Machine {
             asks: Asks::default(),
             held: None,
             held_is_answered: false,
+            held_seq: 0,
             last_bad: None,
             effects: Vec::new(),
             rows: Vec::new(),
@@ -247,6 +250,9 @@ impl Machine {
 
     pub(crate) fn hold(&mut self, report: Option<Report>) {
         self.held_is_answered = false;
+        if report.is_some() {
+            self.held_seq = self.seq;
+        }
         if self.held != report {
             self.held = report.clone();
             self.emit(Event::Held { report });
@@ -323,9 +329,11 @@ impl Machine {
         match event {
             Event::Typed { text } => self.typed(text),
             Event::User { command } => {
-                if self.is_command_now(*command, false) {
+                // A key for it is no answer to anything.
+                let is_retry = *command == Command::TryAgain;
+                if is_retry || self.is_command_now(*command, false) {
                     self.obey(*command);
-                } else if *command == Command::Approve {
+                } else if matches!(command, Command::Approve | Command::Refuse) {
                     self.explain_missing_name();
                 }
             }

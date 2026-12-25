@@ -9,6 +9,7 @@ mod client;
 mod clock;
 mod complain;
 mod conversation;
+mod dictation;
 mod earlier;
 mod earlier_life;
 mod folders;

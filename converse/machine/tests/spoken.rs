@@ -12,6 +12,7 @@ mod player;
 mod voice;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use dice::{Dice, play_all};
 use gruve_events::{
@@ -73,6 +74,8 @@ struct Conversation {
 
     is_mic_up: bool,
     is_dictating: bool,
+    /// When the last dictation began and ended, as the machine can know it.
+    dictated_ms: Range<u64>,
     is_pc_playing: bool,
     voice: Voice,
     was_voice_playing: bool,
@@ -107,6 +110,11 @@ struct Conversation {
     /// The second half of a phrase, when the person paused in the middle of it.
     rest_of_phrase: Option<&'static str>,
     serious_questions: BTreeSet<AskId>,
+    /// Counts the events, to tell who asked last.
+    events: u64,
+    questions_since: BTreeMap<AskId, u64>,
+    /// When the assistant last asked something itself, or stopped without saying where things stand.
+    assistant_asked: u64,
     /// Those that still work, with the event that gave the job.
     workers: BTreeMap<WorkerId, u64>,
     /// When the assistant is free again.
@@ -149,6 +157,7 @@ impl Conversation {
             due: Vec::new(),
             is_mic_up: false,
             is_dictating: false,
+            dictated_ms: 0..0,
             is_pc_playing: false,
             voice: Voice::default(),
             was_voice_playing: false,
@@ -172,6 +181,9 @@ impl Conversation {
             newest_question_ms: 0,
             rest_of_phrase: None,
             serious_questions: BTreeSet::new(),
+            events: 0,
+            questions_since: BTreeMap::new(),
+            assistant_asked: 0,
             workers: BTreeMap::new(),
             free_ms: 0,
             stopped: 0,
@@ -706,7 +718,8 @@ impl Conversation {
             };
             self.call(begin_ms + 300, speak);
         }
-        let state = self.dice.pick(&[State::Complete, State::Yes]);
+        let states = [State::Complete, State::Yes, State::NeedsInput];
+        let state = self.dice.pick(&states);
         self.report(end_ms - 100, state);
         let text = "Done.".to_owned();
         let ended = Event::TurnEnded { text, error: None };
@@ -935,10 +948,14 @@ impl Conversation {
         self.demand(has(answer), "a step is answered, and nobody did");
         self.demand(
             match allow {
-                true => hearing.is_yes_to(ask, self.serious_questions.contains(&ask)),
+                true => hearing.is_yes_to(ask, self.needs_name(ask)),
                 false => hearing.is_about(answer, ask),
             },
             "the answer was for another question, or lacks the name",
+        );
+        self.demand(
+            allow || !self.has_assistant_asked_since(ask) || hearing.has_name(),
+            "a no refuses a step, although the assistant has asked since",
         );
         self.demand(
             !allow || hearing.is_clear_yes(self.now_ms),
@@ -952,6 +969,40 @@ impl Conversation {
             !allow || !self.has_words_beyond(utt),
             "a yes counts although a key press divides the words",
         );
+    }
+
+    /// Without the name, a "yes" is not enough for what cannot be undone, and not if the assistant has
+    /// asked something itself since.
+    fn needs_name(&self, ask: AskId) -> bool {
+        self.serious_questions.contains(&ask) || self.has_assistant_asked_since(ask)
+    }
+
+    fn has_assistant_asked_since(&self, ask: AskId) -> bool {
+        self.questions_since[&ask] < self.assistant_asked
+    }
+
+    fn note_who_asks(&mut self, event: &Event, effects: &[Effect]) {
+        self.events += 1;
+        let is_question =
+            |state| matches!(state, State::Holding | State::NeedsInput | State::Unclear);
+        let is_taken = |it: &Effect| matches!(it, Effect::AnswerTool { error: false, .. });
+        let asks = match event {
+            Event::DeskAsk { ask, .. } => {
+                self.questions_since.insert(*ask, self.events);
+                false
+            }
+            Event::ToolCall {
+                tool: Tool::Report(report),
+                ..
+            } => is_question(report.state) && effects.iter().any(is_taken),
+            _ => false,
+        };
+        let is_held = |it: &Effect| matches!(it, Effect::Emit(Event::Held { report: Some(_) }));
+        // Many people answer before a question is read to its end.
+        let has_asked_aloud = self.voice.take_question();
+        if asks || has_asked_aloud || effects.iter().any(is_held) {
+            self.assistant_asked = self.events;
+        }
     }
 
     /// A recording that goes to the assistant is no answer. So nobody can have said yes in it clearly
@@ -969,7 +1020,7 @@ impl Conversation {
         let newest = Some(Newest { ask, turn });
         let since_ms = self.newest_question_ms + 2 * REACTION_MS;
         let is_in_time = |it: &&Piece| it.asked == newest && it.began_ms >= since_ms;
-        let is_clear = hearing.is_yes_to(ask, self.serious_questions.contains(&ask))
+        let is_clear = hearing.is_yes_to(ask, self.needs_name(ask))
             && hearing.is_clear_yes(self.now_ms)
             && hearing.pieces.iter().all(is_in_time)
             && !self.is_key_near_words(utt);
@@ -979,12 +1030,17 @@ impl Conversation {
         );
     }
 
-    /// Whether there can be words next to one of the keys around this recording.
+    /// Whether there can be words next to one of the keys around this recording, or to the dictation
+    /// that ended it.
     fn is_key_near_words(&self, utt: UttId) -> bool {
         let near_ms = 3 * LAG_MS;
         let order = &self.orders[&utt];
         let mut own = order.pieces.iter().map(|seg| &self.pieces[seg]);
-        let has_early = own.any(|it| it.to <= (order.pressed_ms + near_ms) * SAMPLES_PER_MS);
+        let dictated_ms = self.dictated_ms.start;
+        let is_early = |it: &Piece| it.to <= (order.pressed_ms + near_ms) * SAMPLES_PER_MS;
+        let is_at_dictation =
+            |it: &Piece| (it.began_ms..it.began_ms + near_ms).contains(&dictated_ms);
+        let has_early = own.any(|it| is_early(it) || is_at_dictation(it));
         let mut ended = self.ended_by_key.iter();
         let ended = ended.rfind(|(it, ..)| *it == utt);
         let is_late = |it: &Piece| ended.is_some_and(|(_, ms, _)| it.began_ms < ms + near_ms);
@@ -1203,8 +1259,9 @@ impl Conversation {
         let known_ms = self.player.find_sample(ended_ms) / SAMPLES_PER_MS;
         let latest = self.limit_by_next_key(known_ms + LAG_MS, seq);
         // A new microphone records nothing for an old recording.
+        // It is counted before its own event, and an ending after.
         let mut new = self.new_microphones.iter();
-        let new = new.find(|(_, event)| *event > seq);
+        let new = new.find(|(_, event)| *event >= seq);
         new.map_or(latest, |(ms, _)| {
             latest.min(self.player.find_sample(*ms) / SAMPLES_PER_MS)
         })
@@ -1300,17 +1357,34 @@ impl Conversation {
         before: (EarState, Option<Stage>),
         effects: &[Effect],
     ) {
-        let is_reopened = effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Emit(Event::UttReopened { .. })));
+        let reopened = effects.iter().find_map(|effect| match effect {
+            Effect::Emit(Event::UttReopened { utt }) => Some(*utt),
+            _ => None,
+        });
+        if let Some(order) = reopened.and_then(|utt| self.orders.get_mut(&utt)) {
+            order.is_over_sound |= order.is_sound_behind_it;
+        }
+        let is_reopened = reopened.is_some();
         match event {
             Event::SpeechStart { seg, .. } => {
                 let (ear, stage) = before;
                 let is_stage_open = matches!(stage, Some(Stage::Settling | Stage::Checking));
                 let (began_ms, to) = (self.pieces[seg].began_ms, self.pieces[seg].to);
-                if let Some((utt, ended_ms, ended)) =
-                    self.find_ended_before(began_ms, to, self.restarted)
-                {
+                let is_dictated = self.dictated_ms.contains(&began_ms);
+                self.demand(
+                    !is_dictated || !is_reopened,
+                    "dictated words open an order again",
+                );
+                if let Some(utt) = reopened.filter(|_| self.is_dictating) {
+                    let ear = self.player.snapshot().ear;
+                    self.demand(ear != EarState::Capturing, "an order takes dictated words");
+                    return self.join_speech(utt, *seg);
+                }
+                let dictated = self.dictated_ms.start.saturating_mul(SAMPLES_PER_MS);
+                let is_before_dictation = |utt: &UttId| self.orders[utt].pressed < dictated;
+                let ended = self.find_ended_before(began_ms, to, self.restarted);
+                let ended = ended.filter(|(utt, ..)| !is_dictated || !is_before_dictation(utt));
+                if let Some((utt, ended_ms, ended)) = ended {
                     let order = &self.orders[&utt];
                     let is_before = began_ms < self.limit_by_next_key(ended_ms, ended);
                     let is_before = is_before && to > order.pressed;
@@ -1326,7 +1400,8 @@ impl Conversation {
                     self.demand(!is_before || !is_reopened, "the key does not end the order");
                     // Right behind the key, nobody can tell whether it was before.
                     let is_right_behind = began_ms < ended_ms + 2 * LAG_MS && !is_reopened;
-                    let is_joined = is_stage_open && is_right_behind && ear == EarState::Tail;
+                    let is_joined =
+                        is_stage_open && is_right_behind && !is_dictated && ear == EarState::Tail;
                     let is_late = began_ms < self.find_latest(ended_ms, ended);
                     let is_just_behind = is_late && order.times_sent == 0;
                     let is_joined = is_joined || is_just_behind;
@@ -1352,7 +1427,7 @@ impl Conversation {
                     return;
                 }
                 self.demand(
-                    ear != EarState::Tail || !is_stage_open || is_reopened,
+                    ear != EarState::Tail || !is_stage_open || is_reopened || is_dictated,
                     "somebody goes on, and it is not noticed",
                 );
                 let captured = captured.filter(|_| ear == EarState::Capturing || is_reopened);
@@ -1592,7 +1667,14 @@ impl Conversation {
                     self.note_sound_over_speech();
                 }
             }
-            Event::Dictation { active } => self.is_dictating = *active,
+            Event::Dictation { active } => {
+                let known_ms = self.player.find_sample(self.now_ms) / SAMPLES_PER_MS;
+                match *active {
+                    true => self.dictated_ms = known_ms + LAG_MS..u64::MAX,
+                    false => self.dictated_ms.end = known_ms,
+                }
+                self.is_dictating = *active;
+            }
             Event::AgentDown { .. } => {
                 self.due.retain(|due| due.source != Source::Assistant);
                 self.free_ms = self.now_ms;
@@ -1605,6 +1687,7 @@ impl Conversation {
     }
 
     fn follow_effects(&mut self, event: &Event, effects: &[Effect]) {
+        self.note_who_asks(event, effects);
         let cause = self.player.count_events();
         self.voice.now = cause;
         let rows = self.player.list_last_rows();
@@ -1740,6 +1823,9 @@ impl Conversation {
         let ended = self.ended_by_key.iter();
         let ended = ended.filter(|(_, ms, seq)| known_ms < self.find_latest(*ms, *seq));
         let recorded: Vec<_> = ended.map(|it| it.0).chain(captured).collect();
+        for order in self.orders.values_mut() {
+            order.is_sound_behind_it = true;
+        }
         for utt in recorded {
             self.orders.entry(utt).or_default().is_over_sound = true;
         }

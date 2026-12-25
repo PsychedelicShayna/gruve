@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant as SystemInstant};
 
 use gruve_converse::{ListenerLauncher, Program, Running, Stream};
 use gruve_events::{Envelope, Event, Problem, SegId, VERSION, Witness};
@@ -38,7 +38,8 @@ struct Microphone {
 }
 
 struct State {
-    began: Instant,
+    /// The same moment on the system's clock, by which the service counts too.
+    began: SystemInstant,
     began_ms: u64,
     microphone: Microphone,
     /// Where the running program writes its events. Without a program there is none.
@@ -59,6 +60,16 @@ struct State {
     given_up: usize,
 }
 
+impl State {
+    /// A test's time can stand still while the computer works, so it can also be behind.
+    fn now_ms(&self) -> u64 {
+        let now = Instant::now().into_std();
+        let passed = now.saturating_duration_since(self.began);
+        let behind = self.began.saturating_duration_since(now);
+        self.began_ms + passed.as_millis() as u64 - behind.as_millis() as u64
+    }
+}
+
 #[derive(Clone)]
 pub struct Room(Arc<Mutex<State>>);
 
@@ -76,7 +87,7 @@ impl Default for Room {
         let now = clock_gettime(ClockId::Monotonic);
         let began_ms = Duration::new(now.tv_sec as u64, now.tv_nsec as u32).as_millis() as u64;
         Room(Arc::new(Mutex::new(State {
-            began: Instant::now(),
+            began: SystemInstant::now(),
             began_ms,
             microphone: Microphone {
                 is_open: false,
@@ -203,7 +214,7 @@ impl Room {
             let envelope = Envelope {
                 v: VERSION,
                 seq: state.seq,
-                mono_ms: state.began_ms + state.began.elapsed().as_millis() as u64,
+                mono_ms: state.now_ms(),
                 audio: state.microphone.samples.len() as u64,
                 cause: None,
                 event,

@@ -1,7 +1,7 @@
 //! A stand-in for the voices, and what has to be true about them: one speech at a time, nobody is
 //! talked over, and whatever the assistant wanted to say is heard, shown, or not wanted any more.
 
-use gruve_events::{Cue, Effect, Event, Problem, Report, SpeechId, State, Tool};
+use gruve_events::{Cue, Effect, Event, Problem, Purpose, Report, SpeechId, State, Tool};
 
 pub type Broken = &'static str;
 
@@ -40,6 +40,10 @@ pub struct Voice {
     waiting: Vec<(usize, String)>,
     /// How many texts there were.
     count: usize,
+    /// Those with which the assistant asks something.
+    questions: Vec<usize>,
+    /// One of them could be heard before the last step or after it, whether or not it goes on.
+    was_question_read: bool,
     /// The last step brought one of them.
     has_new: bool,
     /// Those that are over and that nobody has asked for yet. If the voices failed, all that were
@@ -129,6 +133,16 @@ impl Voice {
         std::mem::take(&mut self.over)
     }
 
+    /// Whether the person can have heard or seen something of a question since the last time that
+    /// somebody asked for what is over.
+    #[allow(dead_code)]
+    pub fn take_question(&mut self) -> bool {
+        let mut over = self.take_over().into_iter();
+        let is_question = |it: &usize| self.questions.contains(it);
+        let was_read = std::mem::take(&mut self.was_question_read);
+        was_read || over.any(|it| it.texts.iter().any(is_question))
+    }
+
     /// Before the machine has seen it.
     pub fn follow_event(&mut self, event: &Event) {
         let Some(reading) = &mut self.reading else {
@@ -176,6 +190,7 @@ impl Voice {
         self.note_wish(event, rows, effects);
         let is_by_key = matches!(event, Some(Event::KeyTalk { .. }));
         let mut stopped = None;
+        self.was_question_read |= self.is_question_read();
         for effect in effects {
             match effect {
                 Effect::PauseSpeech { speech } => {
@@ -225,6 +240,7 @@ impl Voice {
             self.check_stopped(&stopped, is_by_key, effects)?;
         }
 
+        self.was_question_read |= self.is_question_read();
         let is_playing = self.reading.as_ref().is_some_and(|it| it.is_playing);
         for effect in effects {
             if let Effect::Emit(Event::VoiceAudible { audible }) = effect {
@@ -244,13 +260,21 @@ impl Voice {
         }
     }
 
+    fn is_question_read(&self) -> bool {
+        let mut reading = self.reading.iter();
+        reading.any(|it| it.is_playing && self.questions.contains(&it.number))
+    }
+
     fn note_wish(&mut self, event: Option<&Event>, rows: &[&str], effects: &[Effect]) {
         let Some(Event::ToolCall { tool, .. }) = event else {
             return;
         };
         let is_taken = |it: &Effect| matches!(it, Effect::AnswerTool { text, error: false, .. } if text.contains(", about "));
         match tool {
-            Tool::Speak { text, .. } if effects.iter().any(is_taken) => {
+            Tool::Speak { text, purpose, .. } if effects.iter().any(is_taken) => {
+                if *purpose == Purpose::Question {
+                    self.questions.push(self.count);
+                }
                 self.wish(text);
             }
             // They wanted words, and the assistant only reports for the second time.
