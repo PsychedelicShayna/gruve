@@ -65,7 +65,9 @@ enum KeptAction {
 fn describe_problem(problem: Problem) -> &'static str {
     match problem {
         Problem::NoMicrophone => "there was no microphone",
-        Problem::SignIn => "the model provider did not accept the sign-in",
+        Problem::SignIn => {
+            "the model provider did not accept the sign-in, or does not know the model"
+        }
         Problem::Usage => "the model provider was out of usage",
         Problem::Network => "the network failed",
         Problem::Recognition => "the words could not be recognised",
