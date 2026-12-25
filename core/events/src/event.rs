@@ -245,6 +245,11 @@ pub enum Event {
     Held { report: Option<Report> },
     #[serde(rename = "run.open")]
     RunOpen { open: bool },
+    /// Whether GRUVE's own voice may be heard, by the microphone too. That is from when it is asked
+    /// to speak, because the report of its first word can be late or lost, until it has ended or
+    /// has to be silent. After a restart, the journal tells with it what was said over the voice.
+    #[serde(rename = "voice.audible")]
+    VoiceAudible { audible: bool },
     /// A plain sentence for the overlay, and what to say next.
     #[serde(rename = "notice")]
     Notice {

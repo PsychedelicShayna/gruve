@@ -27,6 +27,8 @@ use player::Player;
 use voice::Voice;
 
 const SAMPLES_PER_MS: u64 = 16;
+/// The microphone can hear a sound of this PC a little longer than it lasts.
+const LINGERS_MS: u64 = 200;
 /// The end of speech is only noticed after a short silence.
 const SILENCE_MS: u64 = 400;
 /// A conversation that is still busy after so many steps never comes to rest.
@@ -61,6 +63,12 @@ struct Conversation {
     is_dictating: bool,
     is_pc_playing: bool,
     voice: Voice,
+    was_voice_playing: bool,
+    /// Until when the microphone can hear a sound of the PC that is over.
+    sound_until_ms: u64,
+    /// When the newest question came, and since when nobody speaks.
+    asked_ms: u64,
+    quiet_ms: u64,
     is_media_paused: bool,
     pieces: BTreeMap<SegId, Piece>,
     revisions: BTreeMap<SegId, u32>,
@@ -115,6 +123,10 @@ impl Conversation {
             is_dictating: false,
             is_pc_playing: false,
             voice: Voice::default(),
+            was_voice_playing: false,
+            sound_until_ms: 0,
+            asked_ms: 0,
+            quiet_ms: 0,
             is_media_paused: false,
             pieces: BTreeMap::new(),
             revisions: BTreeMap::new(),
@@ -253,14 +265,23 @@ impl Conversation {
             true => Vec::new(),
             false => self.say_words(),
         };
+        // The listener needs a moment to notice it.
+        let late_ms = match self.dice.one_in(2) {
+            true => self.dice.below(400),
+            false => 0,
+        };
+        let began_ms = self.now_ms.saturating_sub(late_ms).max(self.quiet_ms);
         let turn = self.question_turns;
-        let asked = self.newest_question.map(|ask| Newest { ask, turn });
+        let asked = self.newest_question.filter(|_| self.asked_ms <= began_ms);
+        let asked = asked.map(|ask| Newest { ask, turn });
         let piece = Piece {
             words,
             witness,
             asked,
             began: self.player.count_events() + 1,
-            is_over_sound: self.is_pc_playing || self.voice.is_playing(),
+            is_over_sound: self.is_pc_playing
+                || self.voice.is_playing()
+                || began_ms < self.sound_until_ms,
             is_going_on: true,
             order: None,
             heard: None,
@@ -277,14 +298,14 @@ impl Conversation {
         let length_ms = SILENCE_MS + 200 + self.dice.below(2_500);
         let end = Event::SpeechEnd {
             seg,
-            from: self.now_ms * SAMPLES_PER_MS,
+            from: began_ms * SAMPLES_PER_MS,
             to: (self.now_ms + length_ms - SILENCE_MS) * SAMPLES_PER_MS,
         };
         self.pieces.insert(seg, piece);
         self.expect(length_ms, Source::Person, 0, end);
         Event::SpeechStart {
             seg,
-            sample: self.now_ms * SAMPLES_PER_MS,
+            sample: began_ms * SAMPLES_PER_MS,
         }
     }
 
@@ -589,7 +610,13 @@ impl Conversation {
                 return;
             }
             at_ms += after_ms;
-            self.expect(at_ms, Source::Voice, 0, event);
+            // A report can be missing, or come behind the next one.
+            let late_ms = match self.dice.below(12) {
+                0 if !self.is_smooth => continue,
+                1 if !self.is_smooth => self.dice.below(1_500),
+                _ => 0,
+            };
+            self.expect(at_ms + late_ms, Source::Voice, 0, event);
         }
     }
 
@@ -1070,7 +1097,7 @@ impl Conversation {
     fn follow_event(&mut self, event: &Event) {
         self.voice.follow_event(event);
         match event {
-            Event::MicUp { .. } => self.is_mic_up = true,
+            Event::MicUp { .. } => (self.is_mic_up, self.quiet_ms) = (true, self.now_ms),
             Event::MicDown { .. } => {
                 self.is_mic_up = false;
                 for piece in self.pieces.values_mut() {
@@ -1080,20 +1107,16 @@ impl Conversation {
                 self.due.retain(|due| !is_end(due));
             }
             Event::SpeechEnd { seg, .. } => {
+                self.quiet_ms = self.now_ms;
                 if let Some(piece) = self.pieces.get_mut(seg) {
                     piece.is_going_on = false;
                 }
             }
             Event::PcAudio { playing } => {
+                self.sound_until_ms = self.now_ms + LINGERS_MS;
                 self.is_pc_playing = *playing;
                 for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
                     piece.is_over_sound |= playing;
-                }
-            }
-            Event::VoiceFirst { .. } | Event::VoiceSentence { .. } => {
-                let is_playing = self.voice.is_playing();
-                for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
-                    piece.is_over_sound |= is_playing;
                 }
             }
             Event::Dictation { active } => self.is_dictating = *active,
@@ -1116,6 +1139,7 @@ impl Conversation {
             .voice
             .follow_effects(Some(event), &rows, effects, is_listening);
         self.demand(result.is_ok(), result.err().unwrap_or_default());
+        self.follow_voice();
         let by = self.find_obeyed(effects);
         let mut said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
         if let Some(utt) = by {
@@ -1142,6 +1166,18 @@ impl Conversation {
         self.check_stop();
         self.check_settling();
         self.follow_questions();
+    }
+
+    /// Whoever speaks while GRUVE does may be GRUVE.
+    fn follow_voice(&mut self) {
+        let is_playing = self.voice.is_playing();
+        if self.was_voice_playing {
+            self.sound_until_ms = self.now_ms + LINGERS_MS;
+        }
+        self.was_voice_playing = is_playing;
+        for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
+            piece.is_over_sound |= is_playing;
+        }
     }
 
     /// Answers can be lost, so nothing may depend on them alone.
@@ -1202,7 +1238,9 @@ impl Conversation {
     fn follow_questions(&mut self) {
         let asks = self.player.snapshot().asks;
         let newest = asks.last().map(|ask| ask.ask);
-        self.question_turns += u64::from(newest != self.newest_question);
+        if newest != self.newest_question {
+            (self.question_turns, self.asked_ms) = (self.question_turns + 1, self.now_ms);
+        }
         self.newest_question = newest;
         for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
             piece.asked = piece.asked.filter(|asked| Some(asked.ask) == newest);
