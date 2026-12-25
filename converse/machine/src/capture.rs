@@ -1307,6 +1307,10 @@ impl Machine {
         if let Some(segment) = spoken.find_segment(seg) {
             segment.to = Some(to);
             segment.awaited.push(asked);
+            if segment.heard == Heard::Failed {
+                // It had been given up. The new answer can still tell that this PC spoke.
+                segment.heard = Heard::Awaited;
+            }
         }
         spoken.await_whole(asked);
 
