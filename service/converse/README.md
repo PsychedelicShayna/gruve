@@ -71,6 +71,7 @@ an event ─► number ─► journal ─► everyone who follows ─► machine
 | `own_sounds.rs` | tells GRUVE's own sounds from speech, by the time at which they were heard |
 | `recordings.rs` | what was heard for each order, so that it can be recognised as a whole and again |
 | `speaker.rs` | plays the sounds, and says when each has been heard |
+| `dictation.rs` | learns from the dictation service when it is at work |
 | `timers.rs`, `clock.rs` | timers on the wall clock, and on the microphone's clock, which stands still while nobody listens |
 | `stream.rs`, `handle.rs` | the numbered events, and how to follow them |
 | `socket.rs` | the same for other programs |
@@ -78,6 +79,8 @@ an event ─► number ─► journal ─► everyone who follows ─► machine
 ## The microphone
 
 The listener's program runs all the time, but its microphone is only open from the talk key to the end of the order. What it hears goes to memory and into the order's folder on this computer.
+
+While the dictation service listens or delivers a text, the talk key says so and opens nothing. A dictation that begins during an order ends that order like the key does, so dictated words do not go to the assistant. GRUVE only follows what the dictation service publishes, and changes nothing about it.
 
 GRUVE's own sounds reach the microphone too. Speech that lies between 0.15 s before such a sound and 0.3 s after it is dropped, and the recogniser gets silence in its place. Whoever keeps speaking after the sound is heard from their first word on.
 

@@ -10,6 +10,8 @@ use anyhow::Context;
 
 /// GRUVE's settings are still in the folder that dictation had before it became part of GRUVE.
 const SETTINGS: &str = "bnuuy-stt/config.toml";
+/// So is the socket of the dictation service, below the runtime folder.
+const DICTATION: &str = "bnuuy-stt/control.sock";
 /// Below the runtime folder, with one folder per start.
 const UNDECIDED: &str = "converse";
 
@@ -30,6 +32,8 @@ pub struct Folders {
     state: PathBuf,
     /// In memory, and private to the person.
     runtime: PathBuf,
+    /// The control socket of the dictation service.
+    dictation: PathBuf,
 }
 
 fn find_folder(variable: &str, below_home: &str) -> anyhow::Result<PathBuf> {
@@ -54,7 +58,8 @@ impl Folders {
         Ok(Folders {
             settings: find_folder("XDG_CONFIG_HOME", ".config")?.join(SETTINGS),
             state: find_folder("XDG_STATE_HOME", ".local/state")?.join("gruve/converse"),
-            runtime: PathBuf::from(runtime).join("gruve"),
+            runtime: Path::new(&runtime).join("gruve"),
+            dictation: Path::new(&runtime).join(DICTATION),
         })
     }
 
@@ -71,6 +76,10 @@ impl Folders {
     /// Where the listener's program answers.
     pub fn listener(&self) -> PathBuf {
         self.runtime.join("converse-listener.sock")
+    }
+
+    pub fn dictation(&self) -> PathBuf {
+        self.dictation.clone()
     }
 
     /// Whoever holds the lock on this file is the only service.
@@ -129,6 +138,7 @@ impl Folders {
             settings: folder.join("config.toml"),
             state: folder.join("state"),
             runtime: folder.join("run"),
+            dictation: folder.join(DICTATION),
         };
         folders.create().unwrap();
         folders
