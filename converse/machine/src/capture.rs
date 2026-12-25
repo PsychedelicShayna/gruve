@@ -409,8 +409,8 @@ impl Spoken {
     }
 
     /// Whether everybody who was asked has heard no words in this piece. Every word that anybody heard
-    /// around it has to be in another piece. If one is not, it can be in this one, also if a word of
-    /// another piece is missing for that.
+    /// around it has to be in another piece, in the same order and as often. If one is not, it can be
+    /// in this one.
     fn is_noise(&self, piece: &Segment) -> bool {
         let is_silent = piece.heard == Heard::Nothing && piece.awaited.is_empty();
         let mut theirs = piece.list_theirs().into_iter();
@@ -419,15 +419,14 @@ impl Spoken {
         let is_about_it = |pieces: &[Segment]| pieces.iter().any(|it| it.seg == piece.seg);
         let passes: Vec<_> = passes.filter(|(_, pieces)| is_about_it(pieces)).collect();
         let is_explained = |(pass, pieces): &(&Pass, &[Segment])| {
-            let known = list_final_words(pieces);
-            pass.words.iter().all(|word| known.contains(word))
+            let mut known = list_final_words(pieces).into_iter();
+            pass.words.iter().all(|word| known.any(|it| it == *word))
         };
         is_silent
             && theirs.all(|it| it.words.is_empty())
             && self.requests.iter().all(|it| it.is_answered)
             && !passes.is_empty()
             && passes.iter().all(is_explained)
-            && !self.is_piece_incomplete()
     }
 
     /// Those of its pieces.
@@ -705,11 +704,7 @@ impl Spoken {
             .map(|it| list_final_words(slice::from_ref(it)))
             .collect();
         let has_place = echoes.is_empty() || known.iter().any(Vec::is_empty);
-        let is_doubtful = match self.segments.is_empty() {
-            true => self.is_over_sound,
-            false => theirs.iter().any(|it| it.is_doubtful()),
-        };
-        let can_have_more = has_place && !is_doubtful;
+        let can_have_more = has_place && !self.can_be_from_pc(&theirs);
         self.cut_out_echo(pass).is_some_and(|parts| {
             can_have_more || !is_more(&list_words(&parts.join(" ")), &known.concat())
         })
@@ -912,13 +907,14 @@ impl Spoken {
     /// Any answer is worth remembering, however late it is. A second one to the same request does not
     /// take back the first.
     /// Without a text the recognition failed. That is no silence, so it says nothing.
-    pub(crate) fn note_pass(&mut self, asked: u64, text: Option<&str>) {
+    /// It cannot be about what was said after the sample `until`.
+    pub(crate) fn note_pass(&mut self, asked: u64, text: Option<&str>, until: u64) {
         let mut requests = self.requests.iter_mut();
         let Some(request) = requests.find(|it| it.asked.seq == asked) else {
             return;
         };
         request.is_answered = true;
-        let (segments, until) = (request.segments, request.until);
+        let (segments, until) = (request.segments, request.until.min(until));
         let Some(text) = text.map(str::trim) else {
             return;
         };
@@ -1042,20 +1038,20 @@ impl Spoken {
     fn is_usable(&self, text: &str) -> bool {
         let is_echoed = self.segments.iter().any(Segment::is_echo);
         let words = list_words(text);
-        let is_doubtful = has_more_words(&words, &self.segments) && self.can_be_from_pc();
+        let is_doubtful = has_more_words(&words, &self.segments)
+            && self.can_be_from_pc(&self.segments.iter().collect::<Vec<_>>());
         let is_end_over_sound = self.missing_end.is_some_and(|it| it.is_over_sound);
         let is_doubtful =
             is_doubtful || is_end_over_sound && is_more(&words, &list_final_words(&self.segments));
         !is_echoed && !is_doubtful && !self.lacks_words(text)
     }
 
-    /// Whether words that no piece has can be from this PC. The pieces tell that. If the listener told
-    /// of none, nobody knows when they were said.
-    fn can_be_from_pc(&self) -> bool {
-        match self.segments.is_empty() {
-            true => self.is_over_sound,
-            false => self.segments.iter().any(Segment::is_doubtful),
-        }
+    /// Whether words that none of these pieces has can be from this PC. The pieces tell that. If none
+    /// of them has any words, nobody knows when they were said.
+    fn can_be_from_pc(&self, pieces: &[&Segment]) -> bool {
+        let mut known = pieces.iter().map(|it| slice::from_ref(*it));
+        let has_words = known.any(|it| !list_final_words(it).is_empty());
+        !has_words && self.is_over_sound || pieces.iter().any(|it| it.is_doubtful())
     }
 
     /// Whether this text leaves out what another answer had.

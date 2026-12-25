@@ -171,9 +171,12 @@ impl Machine {
 
     /// Any answer is evidence, also one about a shorter recording.
     fn note_pass(&mut self, utt: UttId, text: Option<&str>) {
+        let until = self.sample;
         if let Some(cause) = self.cause {
             let spoken = self.utterances.find_unsent_speech(utt);
-            spoken.into_iter().for_each(|it| it.note_pass(cause, text));
+            spoken
+                .into_iter()
+                .for_each(|it| it.note_pass(cause, text, until));
         }
     }
 
