@@ -12,7 +12,7 @@
 {"at":4600,"event":{"type":"voice.first","speech":1},"rows":["M3"],"effects":[{"effect":"clear","timer":{"first_audio":1}},{"effect":"set","timer":{"voice_stall":1},"clock":"mono","after_ms":3000}]}
 {"at":4600,"event":{"type":"voice.sentence","speech":1,"index":1,"of":2},"rows":[],"effects":[{"effect":"set","timer":{"voice_stall":1},"clock":"mono","after_ms":3000}]}
 {"at":5900,"event":{"type":"voice.sentence","speech":1,"index":2,"of":2},"rows":[],"effects":[{"effect":"set","timer":{"voice_stall":1},"clock":"mono","after_ms":3000}]}
-{"at":6100,"event":{"type":"voice.sentence","speech":1,"index":1,"of":2},"rows":[],"effects":[{"effect":"set","timer":{"voice_stall":1},"clock":"mono","after_ms":3000}]}
+{"at":6100,"event":{"type":"voice.sentence","speech":1,"index":1,"of":2},"rows":[],"effects":[]}
 {"at":6200,"event":{"type":"voice.failed","speech":1,"problem":"network"},"rows":["M4"],"effects":[{"effect":"clear","timer":{"voice_stall":1}},{"effect":"stop_speech","speech":1},{"effect":"speak","speech":2,"text":"It leaves at nine. It takes an hour.","fallback":true,"from":2},{"effect":"set","timer":{"first_audio":2},"clock":"mono","after_ms":5000}]}
 {"at":6500,"event":{"type":"voice.first","speech":2},"rows":["M3"],"effects":[{"effect":"clear","timer":{"first_audio":2}},{"effect":"set","timer":{"voice_stall":2},"clock":"mono","after_ms":3000}]}
 {"at":6500,"event":{"type":"voice.sentence","speech":2,"index":2,"of":2},"rows":[],"effects":[{"effect":"set","timer":{"voice_stall":2},"clock":"mono","after_ms":3000}]}

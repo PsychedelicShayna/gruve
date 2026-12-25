@@ -170,6 +170,13 @@ impl Player {
         self.machine.rows().to_vec()
     }
 
+    /// How many of them had come at this moment.
+    #[allow(dead_code)]
+    pub fn count_events_until(&self, at_ms: u64) -> u64 {
+        let has_come = |place: &u64| self.journal[*place as usize - 1].mono_ms <= at_ms;
+        self.places.partition_point(has_come) as u64
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         self.machine.snapshot()
     }

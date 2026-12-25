@@ -120,6 +120,7 @@ impl Machine {
             machine.seq = envelope.seq;
             machine.now_ms = envelope.mono_ms;
             machine.sample = envelope.audio;
+            machine.note_when_it_came();
             machine.numbers.continue_after(&envelope.event);
             machine.remember(envelope, &mut reading);
         }
@@ -273,7 +274,8 @@ impl Machine {
             Event::SpeechStart { seg, sample } => {
                 let speech = NewSpeech {
                     seg: *seg,
-                    seq: envelope.seq,
+                    seq: self.find_event_before(*sample),
+                    noticed_seq: envelope.seq,
                     from: *sample,
                     // Every question is gone.
                     asked: None,

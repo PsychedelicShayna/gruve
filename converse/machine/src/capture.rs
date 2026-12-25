@@ -118,6 +118,8 @@ struct Segment {
     question: Option<NewestAsk>,
     /// The event with which it began.
     began_seq: u64,
+    /// Every answer to an earlier request is about the recording without it.
+    noticed_seq: u64,
     /// Every final answer it was given.
     finals: Vec<Final>,
     /// The newest draft that had a doubt that the person said it.
@@ -394,6 +396,7 @@ impl Spoken {
             is_over_sound: speech.is_over_sound,
             question: speech.asked,
             began_seq: speech.seq,
+            noticed_seq: speech.noticed_seq,
             finals: Vec::new(),
             doubt: None,
             has_renewed_wait: false,
@@ -442,7 +445,7 @@ impl Spoken {
         let segments = self.segments.iter();
         let request = Request {
             asked: Asked { seq, ms: 0 },
-            segments: segments.filter(|it| it.began_seq < seq).count(),
+            segments: segments.filter(|it| it.noticed_seq < seq).count(),
             is_answered: true,
         };
         self.requests.insert(place, request);
@@ -470,6 +473,7 @@ impl Spoken {
         self.add_segment(NewSpeech {
             seg: SegId(u64::MAX - utt.0),
             seq: began,
+            noticed_seq: self.segments.last().map_or(0, |it| it.noticed_seq),
             from: self.from,
             asked: None,
             is_over_sound,
@@ -1778,6 +1782,7 @@ mod tests {
         spoken.add_segment(NewSpeech {
             seg: SegId(1),
             seq: 1,
+            noticed_seq: 1,
             from: 0,
             asked: None,
             is_over_sound: false,
