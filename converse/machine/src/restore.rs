@@ -26,11 +26,13 @@ const LOST: &str = "It was lost when GRUVE restarted.";
 /// What has to be known only while the journal is read.
 #[derive(Default)]
 struct Reading {
-    /// What was typed last, with the number of the event.
-    typed: Option<(u64, String)>,
-    /// What workers brought back, with the number of the event, as long as the assistant has not
-    /// received it.
-    untold: Vec<(u64, News)>,
+    /// What was typed last.
+    typed: Option<String>,
+    /// What workers brought back, as long as the assistant may not know it.
+    untold: Vec<News>,
+    /// The prompt that the assistant accepted last: the event that told it, and the event for which
+    /// it was sent.
+    accepted: Option<(u64, u64)>,
     /// Workers that the assistant wanted to stop. Whether the call was refused is not in the
     /// journal. Only the end of the worker tells it.
     unwanted: Vec<WorkerId>,
@@ -63,15 +65,10 @@ impl Reading {
         self.is_pc_playing || self.is_voice_audible
     }
 
-    /// The assistant knows what was told with a prompt that was sent for this event.
-    fn note_told(&mut self, sent_seq: u64) {
-        self.untold.retain(|(seq, _)| *seq > sent_seq);
-    }
-
     /// Only what workers brought back is worth telling after the matter itself is over.
     fn keep_results(&mut self) {
         let is_result = |news: &News| matches!(news, News::Worker { .. });
-        self.untold.retain(|(_, news)| is_result(news));
+        self.untold.retain(is_result);
     }
 }
 
@@ -138,7 +135,7 @@ impl Machine {
         self.remember_speech(envelope, reading);
 
         match &envelope.event {
-            Event::Typed { text } => reading.typed = Some((envelope.seq, text.clone())),
+            Event::Typed { text } => reading.typed = Some(text.clone()),
             Event::User {
                 command: Command::Stop,
             }
@@ -160,8 +157,8 @@ impl Machine {
             }
 
             Event::UttBegan { utt, began, from } => {
-                let typed = reading.typed.take().filter(|(seq, _)| *seq == asked_by);
-                self.remember_utterance(*utt, *began, *from, asked_by, typed);
+                let typed = reading.typed.take().unwrap_or_default();
+                self.remember_utterance(*utt, *began, *from, asked_by, &typed);
                 if *began != Began::Typed {
                     self.remember_speaker(*utt, reading);
                 }
@@ -175,7 +172,17 @@ impl Machine {
                     utterance.cleaned = Some(text.clone());
                 }
             }
-            Event::UttStage { utt, stage } => self.remember_stage(*utt, *stage, asked_by),
+            Event::UttStage { utt, stage } => {
+                self.remember_stage(*utt, *stage, asked_by);
+                // An order brings along which ones before it did not arrive. News does not.
+                let is_confirmed =
+                    |(seq, _): &(u64, u64)| *stage == Stage::Sent && *seq == asked_by;
+                if let Some((_, sent_seq)) = reading.accepted.filter(is_confirmed) {
+                    for kept in &mut self.utterances.kept {
+                        kept.is_mentioned |= kept.since_seq <= sent_seq;
+                    }
+                }
+            }
             Event::UttRest { utt, rest } => self.remember_rest(*utt, *rest, asked_by, reading),
             Event::RunOpen { open } => {
                 self.run.open = *open;
@@ -218,18 +225,16 @@ impl Machine {
                     // Only a restart ends a worker without a job.
                     None => self.remember_lost_worker(*worker),
                 };
-                reading.untold.extend(news.map(|news| (self.seq, news)));
+                reading.untold.extend(news);
             }
 
             Event::PromptAccepted { .. } => {
-                reading.note_told(asked_by);
+                reading.accepted = Some((envelope.seq, asked_by));
                 if reading.fresh_since.is_some_and(|seq| seq < asked_by) {
                     self.turn.fresh = Fresh::NotWanted;
                 }
-                for kept in &mut self.utterances.kept {
-                    kept.is_mentioned |= kept.since_seq <= asked_by;
-                }
             }
+            Event::ResultsTold => reading.untold.clear(),
             _ => {}
         }
     }
@@ -347,7 +352,7 @@ impl Machine {
             kept.is_mentioned = true;
         }
         reading.keep_results();
-        for (_, news) in &mut reading.untold {
+        for news in &mut reading.untold {
             if let News::Worker { from_before, .. } = news {
                 *from_before = true;
             }
@@ -362,14 +367,13 @@ impl Machine {
         began: Began,
         from: u64,
         ordered_seq: u64,
-        typed: Option<(u64, String)>,
+        typed: &str,
     ) {
         let mut utterance = Utterance::new(utt, began, ordered_seq);
         if began == Began::Typed {
-            let text = typed.map(|(_, text)| text).unwrap_or_default();
-            utterance.raw = match understand(&text) {
+            utterance.raw = match understand(typed) {
                 Meaning::FreshThen(first_order) => first_order.to_owned(),
-                _ => text.trim().to_owned(),
+                _ => typed.trim().to_owned(),
             };
         } else {
             utterance.stage = Stage::Collecting;
@@ -441,7 +445,6 @@ impl Machine {
             aloud: None,
             from_before: it.is_from_before,
         });
-        let news: Vec<_> = news.map(|news| (self.seq, news)).collect();
         reading.untold.extend(news);
         self.workers.retain(|it| !is_stopped(it));
     }
@@ -468,8 +471,7 @@ impl Machine {
                 report: LOST.to_owned(),
                 aloud: None,
             });
-            let news = News::LostInRestart { worker: *worker };
-            reading.untold.push((self.seq, news));
+            reading.untold.push(News::LostInRestart { worker: *worker });
         }
         !lost.is_empty()
     }
@@ -483,13 +485,14 @@ impl Machine {
         let is_any_kept = self.keep_orders(orders, reading.is_over_sound());
         let untold = std::mem::take(&mut reading.untold).into_iter();
         self.turn.unsent_news = untold
-            .map(|(_, news)| Untold {
+            .map(|news| Untold {
                 news,
                 origin: Origin::default(),
                 wakes: false,
                 carried_by: None,
             })
             .collect();
+        self.turn.owes_results = self.owes_results();
         if reading.is_voice_audible {
             self.emit(Event::VoiceAudible { audible: false });
         }

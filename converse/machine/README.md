@@ -68,6 +68,7 @@ The journal is every event that went in, and every one that the machine publishe
 - Whoever was still speaking may have said more. Then "try again" recognises the whole recording.
 - An order that may have reached the assistant is sent again with a note that says so.
 - Every worker died too. The assistant learns which ones with the next order.
+- What workers brought back is told again unless the assistant had surely finished a turn about it. Now and then it hears something twice, but nothing is lost.
 - A question that the assistant asked at the end of its turn is still open. Questions about the desktop, and what waited to be read aloud, are gone with the turn that they belonged to.
 
 The numbers of orders and workers go on where they were. Those of prompts, speeches and questions go on behind the highest one that the journal has, so one that nobody had answered can come again. Whatever still answers to a request from before the restart must therefore not be given to the new machine. If GRUVE had paused a player, the service has to let it go on, because the journal does not know about it.

@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use gruve_events::{Effect, Envelope, Event, Snapshot, Timer, UttId, VERSION, WorkerId};
+use gruve_events::{Effect, Envelope, Event, Report, Snapshot, Timer, UttId, VERSION, WorkerId};
 use gruve_machine::{Limits, Machine};
 use serde_json::Value;
 
@@ -37,6 +37,10 @@ pub struct Player {
     pub folders: BTreeSet<UttId>,
     /// The same, and the workers that were busy, when the journal had this many entries.
     pub known: BTreeMap<usize, (BTreeSet<UttId>, BTreeSet<WorkerId>)>,
+    /// What was held back when the journal had this many entries.
+    pub held: BTreeMap<usize, Option<Report>>,
+    /// What each step asked for, under the number of the event it was a step for.
+    pub asked: BTreeMap<u64, Vec<Effect>>,
     /// The trace as it really went.
     pub lines: Vec<String>,
     pub rows: Vec<&'static str>,
@@ -62,6 +66,8 @@ impl Player {
             places: Vec::new(),
             folders: BTreeSet::new(),
             known: BTreeMap::new(),
+            held: BTreeMap::new(),
+            asked: BTreeMap::new(),
             lines: Vec::new(),
             rows: Vec::new(),
         }
@@ -118,15 +124,34 @@ impl Player {
                 _ => {}
             }
         }
-        let workers = self.machine.snapshot().workers;
-        let busy = workers.iter().map(|worker| worker.worker).collect();
+        if let Some(seq) = cause {
+            self.asked.insert(seq, effects.to_vec());
+        }
+        let snapshot = self.machine.snapshot();
+        self.held.insert(self.journal.len(), snapshot.held);
+        let busy = snapshot.workers.iter().map(|it| it.worker).collect();
         self.known
             .insert(self.journal.len(), (self.folders.clone(), busy));
+    }
+
+    /// The assistant always tells what it accepts. The recordings leave that out.
+    fn find_accepted(&self, event: &Event) -> Option<u64> {
+        let Event::PromptAccepted { prompt: accepted } = event else {
+            return None;
+        };
+        let is_it = |effect: &Effect| match effect {
+            Effect::Prompt { prompt, .. } => prompt == accepted,
+            _ => false,
+        };
+        let mut asked = self.asked.iter().rev();
+        let (seq, _) = asked.find(|(_, effects)| effects.iter().any(is_it))?;
+        Some(*seq)
     }
 
     fn feed(&mut self, at_ms: u64, input: &str, cause: Option<u64>, event: Event) -> Vec<Effect> {
         let find_place = |number: u64| self.places.get((number as usize).checked_sub(1)?).copied();
         let cause = cause.and_then(find_place);
+        let cause = cause.or_else(|| self.find_accepted(&event));
         let envelope = self.write_down(at_ms, cause, event);
         self.places.push(envelope.seq);
         let effects = self.machine.step(&envelope);
