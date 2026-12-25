@@ -101,6 +101,7 @@ pub enum Effect {
     },
     AnswerAsk {
         ask: AskId,
+    /// It is not needed any more. It can have finished everything.
         allow: bool,
     },
     /// Let go of every key and button.

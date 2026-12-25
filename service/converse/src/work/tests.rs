@@ -283,6 +283,18 @@ async fn nobody_hears_of_a_scout_that_was_stopped() {
     assert_eq!(read(scene.take().await), [second]);
 }
 
+/// The machine stops a worker too when nobody can give it more work.
+#[tokio::test]
+async fn a_scout_that_rests_goes_when_it_is_not_needed() {
+    let mut scene = begin();
+    scene.start(1, "Look it up.", "[]");
+    scene.report(0, "It opens at nine.");
+    assert_eq!(scene.take().await.len(), 1);
+    assert_eq!(scene.scouts.lock().unwrap().dropped, 0);
+    scene.work.stop(ONE);
+    assert_eq!(scene.scouts.lock().unwrap().dropped, 1);
+}
+
 #[tokio::test]
 async fn no_scout_starts_for_a_worker_that_was_stopped() {
     let mut scene = begin();

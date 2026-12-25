@@ -91,9 +91,16 @@ impl Machine {
     fn forget_rested_workers(&mut self) {
         let now_ms = self.now_ms;
         let rests_ms = self.limits.worker_rests.as_millis() as u64;
-        self.workers.retain(|worker| {
-            worker.is_running() || now_ms.saturating_sub(worker.finished_ms) <= rests_ms
-        });
+        self.dismiss_idle_workers(|it| now_ms.saturating_sub(it.finished_ms) > rests_ms);
+    }
+
+    /// Nobody can give them more work, so nothing has to be kept ready for that.
+    fn dismiss_idle_workers(&mut self, is_over: impl Fn(&Worker) -> bool) {
+        let idle = self.workers.iter().filter(|it| !it.is_running());
+        let over: Vec<_> = idle.filter(|it| is_over(it)).map(|it| it.id).collect();
+        for worker in over {
+            self.stop_worker(worker);
+        }
     }
 
     /// A stopped worker is gone. It cannot be given more work, and what it still says is stale.
@@ -371,8 +378,7 @@ impl Machine {
             from_before,
         };
         self.tell(news, &origin);
-        self.workers
-            .retain(|worker| worker.id != id || worker.is_running() || !from_before);
+        self.dismiss_idle_workers(|it| it.id == id && from_before);
     }
 
     /// The person stopped them. The assistant learns it with the next order and is not woken.
@@ -403,7 +409,7 @@ impl Machine {
 
     /// A fresh conversation knows nothing of them, but nobody's work is thrown away.
     pub(crate) fn leave_workers_behind(&mut self) {
-        self.workers.retain(Worker::is_running);
+        self.dismiss_idle_workers(|_| true);
         for worker in &mut self.workers {
             worker.is_from_before = true;
         }
