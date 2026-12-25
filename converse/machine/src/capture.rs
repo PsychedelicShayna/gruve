@@ -363,9 +363,18 @@ impl Spoken {
         to <= self.pressed
     }
 
-    fn forget_early_words(&mut self, seg: SegId) {
-        self.segments.retain(|it| it.seg != seg);
+    /// Whoever was asked for the whole recording has heard them too, so no answer to that counts.
+    /// Returns whether anybody was asked.
+    fn forget_early_words(&mut self, seg: SegId) -> bool {
         self.from = self.pressed;
+        let Some(place) = self.segments.iter().position(|it| it.seg == seg) else {
+            return false;
+        };
+        self.segments.remove(place);
+        let known = self.requests.len();
+        self.requests.retain(|it| it.segments <= place);
+        self.passes.retain(|it| it.segments <= place);
+        self.requests.len() < known
     }
 
     fn add_segment(&mut self, speech: NewSpeech) {
@@ -1243,9 +1252,10 @@ impl Machine {
         };
         if spoken.was_over_before(to) {
             // Only now anybody tells that they were over before this began.
-            spoken.forget_early_words(seg);
+            let is_asked = spoken.forget_early_words(seg);
             return match self.find_captured() == Some(utt) {
                 true => self.consider_ending(utt),
+                false if is_asked => self.recognise_again(utt, false),
                 false => self.consider_settled(utt),
             };
         }
