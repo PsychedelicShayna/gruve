@@ -300,7 +300,9 @@ impl Machine {
         match event {
             Event::Typed { text } => self.typed(text),
             Event::User { command } => {
-                if self.is_command_now(*command, false) {
+                // A key for it is no answer to anything.
+                let is_retry = *command == Command::TryAgain;
+                if is_retry || self.is_command_now(*command, false) {
                     self.obey(*command);
                 } else if matches!(command, Command::Approve | Command::Refuse) {
                     self.explain_missing_name();

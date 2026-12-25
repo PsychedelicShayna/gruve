@@ -15,7 +15,7 @@ use gruve_events::{
 use crate::Machine;
 use crate::capture::Spoken;
 use crate::moments::{Failed, Meant, Newest, Unclear, Unconfirmed};
-use crate::notices::{SURE_YES, TRY_AGAIN};
+use crate::notices::{SURE_TRY_AGAIN, SURE_YES, TRY_AGAIN};
 use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
 
@@ -433,6 +433,7 @@ impl Machine {
             unconfirmed: self.list_unconfirmed_orders(),
             speech: self.find_reading(),
             failed: self.find_failed(),
+            is_answer: self.has_assistant_asked_since_failure(),
         }
     }
 
@@ -537,7 +538,37 @@ impl Machine {
             (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
             (Command::Approve | Command::Refuse, _) if self.has_assistant_asked_since() => by_name,
             (Command::Approve, Some(true)) => by_name,
+            // "Send it" is also what somebody answers who was asked whether to send something.
+            (Command::TryAgain, _) => by_name || !self.has_assistant_asked_since_failure(),
             _ => true,
+        }
+    }
+
+    fn has_assistant_asked_since_failure(&self) -> bool {
+        let failed_seq = self.find_failed().map_or(0, |it| it.since_seq());
+        failed_seq < self.held_seq
+    }
+
+    /// Whether the assistant had asked last when somebody began to say this. A question that comes a
+    /// moment later is not answered by it.
+    pub(crate) fn is_spoken_answer(&self, utt: UttId, command: Command) -> bool {
+        let mut open = self.utterances.open.iter();
+        let said = open.find(|it| it.utt == utt);
+        said.is_some_and(|said| {
+            let (first, last) = said.find_possible_beginnings_of(command);
+            matches!(
+                self.moments.find_between(first, last, |it| it.is_answer),
+                Ok(true)
+            )
+        })
+    }
+
+    /// Says how to send again what failed, if "try again" went to the assistant as an answer.
+    pub(crate) fn explain_unnamed_try_again(&mut self, text: &str) {
+        let is_meant = understand(text).is_command(Command::TryAgain);
+        if is_meant && self.find_failed().is_some() {
+            let text = "The assistant has asked something since, so it gets that as an answer.";
+            self.notify_with_hint(text, SURE_TRY_AGAIN);
         }
     }
 
@@ -592,6 +623,7 @@ impl Machine {
                 if meaning.is_unnamed_reply() {
                     self.explain_missing_name();
                 }
+                self.explain_unnamed_try_again(text);
                 self.check_typed(utt, text.trim());
             }
         }
