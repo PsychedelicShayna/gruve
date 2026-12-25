@@ -7,9 +7,10 @@ use gruve_events::{Envelope, Event, Line, Snapshot, VERSION};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::agent::Report;
 use crate::clock::Clock;
 
-/// What arrives at the loop from outside.
+/// What arrives at the loop.
 pub enum Input {
     /// Something happened. The number it gets goes back.
     Event {
@@ -20,6 +21,7 @@ pub enum Input {
         after: Option<u64>,
         start: oneshot::Sender<Start>,
     },
+    Agent(Report),
     End,
 }
 

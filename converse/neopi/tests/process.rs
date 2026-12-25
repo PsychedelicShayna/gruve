@@ -68,7 +68,7 @@ async fn it_is_gone_when_it_has_ended() {
     let process = Path::new("/proc").join(ready["pid"].to_string());
     assert!(process.exists());
 
-    neopi.end().await;
+    neopi.end().await.unwrap();
     assert!(!process.exists());
 }
 

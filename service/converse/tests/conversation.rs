@@ -6,8 +6,7 @@ mod common;
 use std::pin::pin;
 use std::time::Duration;
 
-use common::{begin, read_snapshot};
-use gruve_converse::Conversation;
+use common::{begin, find_cues, prepare, read_snapshot, without_a_program};
 use gruve_events::{
     CallId, Command, Envelope, Event, KeptWhy, Line, Problem, PromptId, Purpose, Report, Rest,
     State, Timer, Tool, UttId,
@@ -66,11 +65,11 @@ async fn every_event_has_a_number_and_a_cause() {
 
     assert!(events[1..].iter().all(|envelope| envelope.cause.is_some()));
 
-    // The journal says the same.
+    // The journal says the same, and may already be further.
     let state = world.folder.path().join("state");
     let journal = Journal::open(&state, &world.folder.path().join("run")).unwrap();
     let saved = journal.history().unwrap();
-    assert_eq!(saved, events);
+    assert_eq!(saved[..events.len()], events);
 
     let cause_of = |wanted: &str| {
         let is_wanted = |envelope: &&Envelope| {
@@ -150,8 +149,7 @@ async fn timers_fire_when_they_are_due() {
 /// the prompt, and some time before it looks again. Returns whether a timer came first.
 async fn accept_while_it_is_busy(before: Duration, after: Duration) -> bool {
     let folder = tempfile::tempdir().unwrap();
-    let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
-    let (conversation, handle) = Conversation::new(journal);
+    let (conversation, handle) = prepare(&folder, without_a_program());
     // Not a task of its own, so it only runs where this test waits for it.
     let mut running = pin!(conversation.run());
     let text = ORDER.to_owned();
@@ -244,6 +242,21 @@ async fn a_full_disk_is_told_once_per_order() {
         told += usize::from(line["event"]["problem"] == "disk");
     }
     assert_eq!(told, 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_is_heard_and_so_is_stop() {
+    let mut world = begin().await;
+    let typed = world.type_in(ORDER).await;
+    let events = world.settle().await;
+    assert_eq!(find_cues(&events), ["error.engine"]);
+    let heard = events.last().unwrap();
+    assert!(heard.cause.is_some_and(|cause| cause > typed));
+
+    world.type_in(ORDER).await;
+    let command = Command::Stop;
+    world.tell(Event::User { command }).await;
+    assert_eq!(find_cues(&world.settle().await), ["say.cancelled"]);
 }
 
 #[tokio::test(start_paused = true)]

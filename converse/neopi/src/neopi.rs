@@ -191,11 +191,15 @@ impl NeoPi {
     }
 
     /// Kills NeoPi and waits until it is gone. Dropping it only does the first, and then the next
-    /// one can still find its session held.
-    pub async fn end(self) {
-        if let Some(mut process) = self.process {
-            let _ = process.child.kill().await;
+    /// one can still find its session held. A script that starts NeoPi must hand over to it with
+    /// `exec`, or only the script is waited for.
+    pub async fn end(self) -> anyhow::Result<()> {
+        if let Some(mut process) = self.process
+            && process.child.try_wait()?.is_none()
+        {
+            process.child.kill().await?;
         }
+        Ok(())
     }
 
     /// The next frame, or the reason why there are no more. May be dropped halfway.

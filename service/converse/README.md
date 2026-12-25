@@ -6,11 +6,13 @@ Joins GRUVE's parts into a conversation: it takes what happened, asks the [machi
 an event ─► number ─► journal ─► everyone who follows ─► machine ─► effects ─► more events
 ```
 
-So far this is a library. A typed order goes in and is kept, because the assistant is not connected yet. Every part that does not exist answers at once and says so, so that nothing waits for it.
+So far this is a library. A typed order goes to the assistant, and its reports come back as sounds. There is no voice, there are no workers and there is no microphone. Every part that does not exist answers at once and says so, so that nothing waits for it.
 
 | File | What it does |
 |---|---|
 | `conversation.rs` | the loop, and what each effect leads to |
+| `agent.rs` | the assistant's program: starts it, stops it, and keeps what belongs to a stopped turn away from the machine |
+| `speaker.rs` | plays the sounds, and says when each has been heard |
 | `timers.rs`, `clock.rs` | timers on the wall clock, and on the microphone's clock, which stands still while nobody listens |
 | `stream.rs`, `handle.rs` | the numbered events, and how to follow them |
 | `socket.rs` | the same for other programs |
@@ -35,6 +37,10 @@ If the disk is full, orders go on and a notice says that they are not saved.
 The numbers of events and orders begin at 1, so every start needs an empty journal. This ends when the machine can restore itself.
 
 What the machine then does to restore itself has no event that asked for it, so it goes into the journal without a `cause`. A `worker.done` without a `cause` means that the worker was lost in the restart.
+
+## Tests
+
+They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/typed_orders.rs` runs whole orders against a scripted NeoPi that speaks the real protocol.
 
 ```sh
 cargo test

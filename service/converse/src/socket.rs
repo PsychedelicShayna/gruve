@@ -121,15 +121,18 @@ pub async fn serve(listener: UnixListener, handle: Handle) {
 #[cfg(test)]
 mod tests {
     use gruve_journal::Journal;
+    use gruve_sound::{Pack, Tape};
 
     use super::*;
-    use crate::Conversation;
+    use crate::{Conversation, Speaker};
 
     #[tokio::test(start_paused = true)]
     async fn a_silent_conversation_notices_who_is_gone() {
         let folder = tempfile::tempdir().unwrap();
         let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run"));
-        let (conversation, handle) = Conversation::new(journal.unwrap());
+        let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
+        let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
+        let (conversation, handle) = Conversation::new(journal.unwrap(), launcher, speaker);
         tokio::spawn(conversation.run());
 
         let (mut client, server) = UnixStream::pair().unwrap();

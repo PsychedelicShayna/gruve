@@ -6,9 +6,13 @@ description = "Runs a conversation with the assistant: joins the machine, the jo
 publish = false
 
 [dependencies]
+anyhow = "1"
 gruve-events = { path = "../../core/events" }
 gruve-journal = { path = "../../core/journal" }
 gruve-machine = { path = "../../converse/machine" }
+gruve-neopi = { path = "../../converse/neopi" }
+gruve-orders = { path = "../../converse/orders" }
+gruve-sound = { path = "../../sound" }
 rustix = { version = "1.1", features = ["time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -17,6 +21,10 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
+
+# Rendering sound without optimization would take most of the time of every test.
+[profile.dev.package.gruve-sound]
+opt-level = 2
 
 # Self-contained until the root workspace resolves without private dependencies.
 [workspace]
