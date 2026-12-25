@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::neopi::{Act, Reply, Shared, launcher};
 use common::room::{Room, Whole};
 use common::{World, begin_listening, find_cues};
-use gruve_events::{Cue, EarState, Envelope, Event, KeptWhy, Problem, Rest, UttId};
+use gruve_events::{Command, Cue, EarState, Envelope, Event, KeptWhy, Problem, Rest, UttId};
 use tokio::time::sleep;
 
 const ORDER: &str = "Is the library open on Sundays?";
@@ -176,6 +176,36 @@ async fn whoever_still_speaks_when_the_key_is_pressed_is_heard_to_the_end() {
     let prompts = script.lock().unwrap().prompts.clone();
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains(ORDER), "{}", prompts[0]);
+}
+
+/// The microphone stays open for a moment behind an order. The listener tells only after a while that
+/// somebody has finished, and the key can come before that.
+#[tokio::test(start_paused = true)]
+async fn words_that_were_over_before_the_key_are_not_recognised_again() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes([Whole::Text(ORDER)]);
+    world.press().await;
+    world.tell(Event::KeyTalk { down: true }).await;
+    let command = Command::NeverMind;
+    world.tell(Event::User { command }).await;
+    world.wait_for(is_rest).await;
+
+    let press = async {
+        sleep(Duration::from_millis(1_300)).await;
+        world.press().await;
+    };
+    tokio::join!(room.sound(Some("See you!"), Duration::from_secs(1)), press);
+    room.sound(Some(ORDER), Duration::from_secs(3)).await;
+    world.press().await;
+
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Done));
+    let prompts = script.lock().unwrap().prompts.clone();
+    assert!(prompts[0].contains(ORDER) && !prompts[0].contains("See you"));
+    for samples in room.list_asked() {
+        let loud = samples.iter().filter(|sample| **sample != 0).count();
+        assert!(loud.abs_diff(3 * 16_000) < 1_600, "{loud} samples");
+    }
 }
 
 #[tokio::test(start_paused = true)]

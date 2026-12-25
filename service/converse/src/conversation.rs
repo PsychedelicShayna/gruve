@@ -258,7 +258,7 @@ impl Conversation {
     }
 
     /// Opens and closes the microphone, and records what belongs to an utterance.
-    fn follow_utterances(&mut self, event: &Event, cause: u64) {
+    fn follow_utterances(&mut self, event: &Event, cause: u64, at: Moment) {
         if let Event::UttRest { utt, .. } = event {
             self.repairs.stop(*utt);
         }
@@ -274,7 +274,7 @@ impl Conversation {
                 }
             }
             Event::UttBegan { utt, began, from } if *began != Began::Typed => {
-                let samples = self.hearing.recordings.begin(*utt, *from);
+                let samples = self.hearing.recordings.begin(*utt, *from, at.sample);
                 self.save_samples(*utt, &samples, cause);
             }
             // One that is kept can be tried again.
@@ -305,7 +305,7 @@ impl Conversation {
                 // It came with that event. After a restart, nobody could tell which of the times
                 // the machine went by.
                 self.publish(event.clone(), Some(cause), from);
-                self.follow_utterances(&event, cause);
+                self.follow_utterances(&event, cause, from);
             }
             Effect::Set {
                 timer,
@@ -460,7 +460,7 @@ impl Conversation {
             match effect {
                 Effect::Emit(event) => {
                     self.publish(event.clone(), None, from);
-                    self.follow_utterances(&event, cause);
+                    self.follow_utterances(&event, cause, from);
                 }
                 effect => self.carry_out(effect, cause, from),
             }

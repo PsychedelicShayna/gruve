@@ -17,6 +17,8 @@ const SILENCE_AFTER: u64 = 3 * SAMPLE_RATE as u64 / 4;
 struct Recording {
     utt: UttId,
     first: u64,
+    /// Where the microphone was when the key began it.
+    pressed: u64,
     samples: Vec<i16>,
 }
 
@@ -58,13 +60,14 @@ impl Recordings {
         self.end = sample;
     }
 
-    /// Takes back an utterance from before a restart. `end` is how far the microphone was when it
-    /// began, because no more than what was recent then is in it.
-    pub fn restore(&mut self, utt: UttId, from: u64, end: u64, samples: Vec<i16>) {
-        let oldest = end.saturating_sub(RECENT as u64);
+    /// Takes back an utterance from before a restart. No more than what was recent when the key
+    /// was pressed is in it.
+    pub fn restore(&mut self, utt: UttId, from: u64, pressed: u64, samples: Vec<i16>) {
+        let oldest = pressed.saturating_sub(RECENT as u64);
         self.all.push(Recording {
             utt,
-            first: from.clamp(oldest, end),
+            first: from.clamp(oldest, pressed),
+            pressed,
             samples,
         });
     }
@@ -91,8 +94,9 @@ impl Recordings {
         Some((utt, new))
     }
 
-    /// Records the utterance from here on. Returns what was heard of it before.
-    pub fn begin(&mut self, utt: UttId, from: u64) -> Vec<i16> {
+    /// Records the utterance from here on. Returns what was heard of it before. Whoever was speaking
+    /// when the key was pressed had begun earlier.
+    pub fn begin(&mut self, utt: UttId, from: u64, pressed: u64) -> Vec<i16> {
         let oldest = self.end - self.recent.len() as u64;
         let first = from.clamp(oldest, self.end);
         let samples: Vec<i16> = self
@@ -103,6 +107,7 @@ impl Recordings {
         self.all.push(Recording {
             utt,
             first,
+            pressed,
             samples: samples.clone(),
         });
         self.running = Some(utt);
@@ -155,7 +160,8 @@ impl Recordings {
     }
 
     /// From the first piece of speech in the recording to the last. Everything, if nobody could
-    /// say where they are.
+    /// say where they are. What was over before the key was pressed is no part of it, also if nobody
+    /// knew that yet when the recording began.
     pub fn find_speech(&self, utt: UttId) -> Option<Range<u64>> {
         let recording = self.find(utt)?;
         let end = recording.end();
@@ -164,12 +170,13 @@ impl Recordings {
             Some(running) if running == utt => u64::MAX,
             _ => end,
         };
+        let pressed = recording.pressed + SILENCE_AFTER;
         let is_inside =
-            |piece: &&Piece| piece.from < last && piece.to.is_none_or(|to| to > recording.first);
+            |piece: &&Piece| piece.from < last && piece.to.is_none_or(|to| to > pressed);
         let pieces: Vec<&Piece> = self.pieces.iter().filter(is_inside).collect();
         let from = pieces.iter().map(|piece| piece.from).min();
         let to = pieces.iter().map(|piece| piece.to.unwrap_or(end)).max();
-        Some(from.unwrap_or(recording.first)..to.unwrap_or(end))
+        Some(from.unwrap_or(recording.pressed)..to.unwrap_or(end))
     }
 
     /// Whether all of this has been recorded, or never will be.
@@ -214,7 +221,7 @@ mod tests {
     fn an_utterance_can_begin_in_the_past() {
         let mut recordings = Recordings::default();
         assert_eq!(hear(&mut recordings, 0, 2 * SECOND), None);
-        let before = recordings.begin(UTT, SECOND);
+        let before = recordings.begin(UTT, SECOND, 2 * SECOND);
         assert_eq!((before.len() as u64, before[0]), (SECOND, 101));
 
         let (utt, new) = hear(&mut recordings, 2 * SECOND, 3 * SECOND).unwrap();
@@ -230,7 +237,7 @@ mod tests {
     #[test]
     fn positions_stay_right_when_samples_are_missing_or_come_twice() {
         let mut recordings = Recordings::default();
-        recordings.begin(UTT, 0);
+        recordings.begin(UTT, 0, 0);
         hear(&mut recordings, 0, SECOND);
         hear(&mut recordings, SECOND / 2, 2 * SECOND);
         let (_, new) = hear(&mut recordings, 3 * SECOND, 4 * SECOND).unwrap();
@@ -248,14 +255,14 @@ mod tests {
         hear(&mut recordings, 0, SECOND);
         hear(&mut recordings, 1_000_000 * SECOND, 1_000_001 * SECOND);
         assert_eq!(recordings.recent.len(), RECENT);
-        let before = recordings.begin(UTT, 1_000_000 * SECOND);
+        let before = recordings.begin(UTT, 1_000_000 * SECOND, 1_000_001 * SECOND);
         assert_eq!(before.len() as u64, SECOND);
     }
 
     #[test]
     fn the_whole_goes_from_the_first_piece_of_speech_to_the_last() {
         let mut recordings = Recordings::default();
-        recordings.begin(UTT, 0);
+        recordings.begin(UTT, 0, 0);
         hear(&mut recordings, 0, 10 * SECOND);
         assert_eq!(recordings.find_speech(UTT), Some(0..10 * SECOND));
 
@@ -281,9 +288,32 @@ mod tests {
     }
 
     #[test]
+    fn words_from_before_the_key_are_left_out() {
+        let mut recordings = Recordings::default();
+        hear(&mut recordings, 0, 5 * SECOND);
+        recordings.note_start(SegId(1), SECOND);
+        // They seem to go on, so the recording begins with them.
+        recordings.begin(UTT, SECOND, 5 * SECOND);
+        hear(&mut recordings, 5 * SECOND, 10 * SECOND);
+        assert_eq!(recordings.find_speech(UTT).unwrap().start, SECOND);
+
+        recordings.note_end(SegId(1), 5 * SECOND);
+        let nothing = 5 * SECOND..10 * SECOND;
+        assert_eq!(recordings.find_speech(UTT), Some(nothing));
+        recordings.note_start(SegId(2), 6 * SECOND);
+        recordings.note_end(SegId(2), 7 * SECOND);
+        let second = 6 * SECOND..7 * SECOND + SILENCE_AFTER;
+        assert_eq!(recordings.find_speech(UTT), Some(second));
+
+        // A moment longer, and the sentence went on.
+        recordings.note_end(SegId(1), 5 * SECOND + 1);
+        assert_eq!(recordings.find_speech(UTT).unwrap().start, SECOND);
+    }
+
+    #[test]
     fn own_sounds_are_silent_for_the_recogniser() {
         let mut recordings = Recordings::default();
-        recordings.begin(UTT, 0);
+        recordings.begin(UTT, 0, 0);
         hear(&mut recordings, 0, 3 * SECOND);
         recordings.note_own_sound(SECOND..2 * SECOND);
         let samples = recordings.copy(UTT, &(SECOND / 2..3 * SECOND)).unwrap();
@@ -294,7 +324,7 @@ mod tests {
     #[test]
     fn nothing_is_left_of_a_forgotten_utterance() {
         let mut recordings = Recordings::default();
-        recordings.begin(UTT, 0);
+        recordings.begin(UTT, 0, 0);
         hear(&mut recordings, 0, SECOND);
         recordings.note_start(SegId(1), 0);
         recordings.note_end(SegId(1), SECOND / 2);
@@ -313,19 +343,25 @@ mod tests {
         for from in [100, recent + 500] {
             let mut recordings = Recordings::default();
             recordings.add(0, &vec![1; RECENT + 1_000]);
-            let samples = recordings.begin(UttId(1), from);
+            let pressed = recent + 1_000;
+            let samples = recordings.begin(UttId(1), from, pressed);
             let everything = 0..2 * recent;
-            let known = recordings.find_speech(UttId(1));
 
             let mut restored = Recordings::default();
-            restored.restore(UttId(1), from, recent + 1_000, samples);
+            restored.restore(UttId(1), from, pressed, samples);
             assert_eq!(restored.copy(UttId(1), &everything).map(|it| it.len()), {
                 recordings.copy(UttId(1), &everything).map(|it| it.len())
             });
-            assert_eq!(
-                restored.find_speech(UttId(1)).unwrap().start,
-                known.unwrap().start
-            );
+            // The words that it began with seem to go on, and then they were over before the key.
+            let find_start = |it: &Recordings| it.find_speech(UttId(1)).unwrap().start;
+            for (to, start) in [(pressed + 1, from), (pressed, pressed)] {
+                for it in [&mut recordings, &mut restored] {
+                    it.note_start(SegId(1), from);
+                    it.note_end(SegId(1), to);
+                    assert_eq!(find_start(it), start);
+                    it.pieces.clear();
+                }
+            }
         }
     }
 }

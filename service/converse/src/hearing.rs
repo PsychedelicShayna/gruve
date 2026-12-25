@@ -572,7 +572,9 @@ mod tests {
         let spoken = [start(1_000, 1), end(1_000, 2_000, 1), text(3_000, 1)];
         follow(&mut hearing, &spoken);
 
-        hearing.recordings.begin(UTT, 1_000 * SAMPLES_PER_MS);
+        hearing
+            .recordings
+            .begin(UTT, 1_000 * SAMPLES_PER_MS, 4_000 * SAMPLES_PER_MS);
         assert!(hearing.ask_piece(UTT, SegId(1), 7).is_none());
         let (ready, failed) = hearing.take_ready();
         assert!(failed.is_empty());
@@ -590,7 +592,7 @@ mod tests {
         let mut hearing = Hearing::default();
         hearing.begin_program();
         hearing.add_samples(0, &[500; 16_000]);
-        hearing.recordings.begin(UTT, 0);
+        hearing.recordings.begin(UTT, 0, 0);
         assert_eq!(hearing.ask_whole(UTT, 5), (vec![], vec![]));
         let (ready, _) = hearing.take_ready();
 
