@@ -19,7 +19,7 @@ Typed orders: they reach the assistant one after the other, and its reports beco
 
 Workers: the assistant sends helpers, gives them more to do and stops them. Their results wake it, or travel with the next order.
 
-Questions about the desktop: a step that needs the person's word is heard, and "yes" or "no" answers the newest one. If the assistant has asked something itself since then, a plain "yes" or "no" goes to the assistant and the step still waits; with GRUVE's name it is for the step. A serious step needs GRUVE's name with it, so a key or a command from outside cannot allow it. The assistant can ask for itself too. Then the question ends with its turn.
+Questions about the desktop: a step that needs the person's word is heard, and "yes" or "no" answers the newest one. If the assistant has asked something itself since then, a plain "yes" or "no" goes to the assistant and the step still waits, also after an "explain" in between. With GRUVE's name it is for the step. A serious step needs GRUVE's name with it, so a key or a command from outside cannot allow it. The assistant can ask for itself too. Then the question ends with its turn.
 
 Still to come, each in its own part: speech and music, orders that are spoken, restoring everything after a restart. Until then, what the assistant wants to say aloud is shown on the screen. GRUVE cannot explain its own failures aloud either; the notice on the screen says why.
 

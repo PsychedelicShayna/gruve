@@ -167,12 +167,13 @@ impl Machine {
         }
     }
 
-    /// Whether the assistant has asked something itself since the newest question about the desktop,
-    /// and has no answer yet. Both sound the same, and the person answers what they heard last.
-    pub(crate) fn is_assistant_asking(&self) -> bool {
+    /// Whether the assistant has asked something itself since the newest question about the desktop.
+    /// Both sound the same, and the person answers what they heard last. It counts even if they have
+    /// said something since: that can have been "explain", and then the "yes" is still for the
+    /// assistant.
+    pub(crate) fn has_assistant_asked_since(&self) -> bool {
         let newest = self.asks.open.last();
-        let is_newer = newest.is_none_or(|ask| ask.asked_seq < self.held_seq);
-        self.held.is_some() && !self.held_is_answered && is_newer
+        newest.is_some_and(|ask| ask.asked_seq < self.held_seq)
     }
 
     /// The newest question is the one the person has just heard.
