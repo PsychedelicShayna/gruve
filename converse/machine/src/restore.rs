@@ -251,12 +251,7 @@ impl Machine {
                     self.remember_speaker(*utt, reading);
                 }
             }
-            Event::UttReopened { utt } => {
-                reading
-                    .last_words
-                    .retain(|it| it.utt != *utt || it.is_given_up);
-                self.remember_speaker(*utt, reading);
-            }
+            Event::UttReopened { utt } => self.remember_speaker(*utt, reading),
             Event::UttEnded {
                 utt,
                 ending: Ending::Key,
