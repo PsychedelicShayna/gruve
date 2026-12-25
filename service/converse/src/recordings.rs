@@ -76,6 +76,8 @@ pub struct Recordings {
     own_sounds: Vec<Range<u64>>,
     /// Where somebody dictated last. Nobody else needs to hear that, so silence takes its place.
     dictated: Range<u64>,
+    /// The microphone is wanted for an utterance.
+    is_hearing: bool,
 }
 
 impl Recordings {
@@ -124,6 +126,7 @@ impl Recordings {
             .range((first - oldest) as usize..)
             .copied()
             .collect();
+        self.is_hearing = true;
         for recording in &mut self.all {
             recording.next_pressed.get_or_insert(pressed);
         }
@@ -148,12 +151,27 @@ impl Recordings {
     }
 
     pub fn end_dictation(&mut self, newest: u64) {
-        self.dictated.end = newest + KEY_LAG;
+        // While the microphone is closed, the next sample is already that of the next utterance.
+        let lag = if self.is_hearing { KEY_LAG } else { 0 };
+        self.dictated.end = newest + lag;
     }
 
     /// Where the words begin that are being dictated now.
     pub fn find_dictation(&self) -> Option<u64> {
         (self.dictated.end == u64::MAX).then_some(self.dictated.start)
+    }
+
+    pub fn is_dictated(&self, sample: u64) -> bool {
+        self.dictated.contains(&sample)
+    }
+
+    /// Where the rest of a piece begins that goes on after a dictation, if somebody speaks at this
+    /// sample. It is for GRUVE only from the key press on. Before that it is the last word they
+    /// dictate.
+    pub fn find_rest(&self, sample: u64) -> Option<u64> {
+        let pressed = self.all.last()?.pressed;
+        let from = pressed.max(self.dictated.end);
+        (pressed >= self.dictated.start && sample >= from).then_some(from)
     }
 
     pub fn note_ended(&mut self, utt: UttId, at: u64) {
@@ -170,6 +188,10 @@ impl Recordings {
 
     /// The microphone is closed.
     pub fn stop(&mut self) {
+        self.is_hearing = false;
+        if self.find_dictation().is_none() {
+            self.dictated.end = self.dictated.end.min(self.end);
+        }
         for recording in &mut self.all {
             recording.is_open = false;
         }
@@ -688,6 +710,29 @@ mod tests {
         // An utterance that begins in the past does not get it either.
         let before = recordings.begin(SECOND_UTT, SECOND, 3 * SECOND);
         assert_eq!(before[SECOND as usize / 2], 0);
+    }
+
+    #[test]
+    fn a_dictation_takes_nothing_from_the_next_utterance() {
+        for is_dictating_longer in [true, false] {
+            let mut recordings = Recordings::default();
+            recordings.begin(UTT, 0, 0);
+            hear(&mut recordings, 0, SECOND);
+            recordings.begin_dictation(SECOND);
+            hear(&mut recordings, SECOND, 2 * SECOND);
+            if is_dictating_longer {
+                recordings.stop();
+                recordings.end_dictation(2 * SECOND);
+            } else {
+                recordings.end_dictation(2 * SECOND);
+                recordings.stop();
+            }
+            // Its microphone counts on where the last one was closed.
+            recordings.begin(SECOND_UTT, 2 * SECOND, 2 * SECOND);
+            hear(&mut recordings, 2 * SECOND, 3 * SECOND);
+            let samples = recordings.copy(SECOND_UTT, &(2 * SECOND..3 * SECOND));
+            assert!(samples.unwrap().iter().all(|sample| *sample != 0));
+        }
     }
 
     #[test]
