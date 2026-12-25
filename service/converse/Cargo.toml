@@ -8,12 +8,18 @@ publish = false
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
+gruve-desk = { path = "../../deliver/desk" }
 gruve-events = { path = "../../core/events" }
+gruve-gate = { path = "../../converse/gate" }
 gruve-journal = { path = "../../core/journal" }
 gruve-machine = { path = "../../converse/machine" }
 gruve-neopi = { path = "../../converse/neopi" }
+gruve-openrouter = { path = "../../core/openrouter" }
 gruve-orders = { path = "../../converse/orders" }
 gruve-sound = { path = "../../sound" }
+gruve-spoken-order = { path = "../../shape/orders" }
+gruve-steps = { path = "../../converse/steps" }
+gruve-workers = { path = "../../converse/workers" }
 jiff = { version = "1", features = ["serde"] }
 rustix = { version = "1.1", features = ["event", "net", "process", "time"] }
 serde = { version = "1", features = ["derive"] }
@@ -22,6 +28,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
+gruve-openrouter = { path = "../../core/openrouter", features = ["stand-in"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 

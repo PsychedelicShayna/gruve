@@ -144,7 +144,7 @@ mod tests {
     use gruve_sound::{Pack, Tape};
 
     use super::*;
-    use crate::{Conversation, Speaker};
+    use crate::{Conversation, Helpers, Speaker};
 
     #[tokio::test(start_paused = true)]
     async fn a_silent_conversation_notices_who_is_gone() {
@@ -153,8 +153,15 @@ mod tests {
         let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
         let listener = Box::new(|| Box::pin(async { anyhow::bail!("there is none") }) as _);
         let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-        let (conversation, handle) =
-            Conversation::new(journal.unwrap(), launcher, listener, speaker, Vec::new());
+        let (conversation, handle) = Conversation::new(
+            journal.unwrap(),
+            launcher,
+            listener,
+            None,
+            Helpers::default(),
+            speaker,
+            Vec::new(),
+        );
         tokio::spawn(conversation.run());
 
         let (mut client, server) = UnixStream::pair().unwrap();

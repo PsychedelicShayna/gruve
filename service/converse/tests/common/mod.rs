@@ -7,7 +7,9 @@ pub mod room;
 
 use std::time::Duration;
 
-use gruve_converse::{Conversation, Handle, Launcher, ListenerLauncher, Speaker, Subscription};
+use gruve_converse::{
+    Conversation, Handle, Helpers, Launcher, ListenerLauncher, Repairer, Speaker, Subscription,
+};
 use gruve_events::{Cue, Envelope, Event, Line, Snapshot};
 use gruve_journal::Journal;
 use gruve_sound::{Pack, Tape};
@@ -47,17 +49,33 @@ pub fn without_a_listener() -> ListenerLauncher {
 
 /// A conversation that does not run yet.
 pub fn prepare(folder: &TempDir, launcher: Launcher) -> (Conversation, Handle) {
-    prepare_with(folder, launcher, without_a_listener())
+    prepare_with(
+        folder,
+        launcher,
+        without_a_listener(),
+        None,
+        Helpers::default(),
+    )
 }
 
 pub fn prepare_with(
     folder: &TempDir,
     launcher: Launcher,
     listener: ListenerLauncher,
+    repairer: Option<Repairer>,
+    helpers: Helpers,
 ) -> (Conversation, Handle) {
     let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
     let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-    Conversation::new(journal, launcher, listener, speaker, Vec::new())
+    Conversation::new(
+        journal,
+        launcher,
+        listener,
+        repairer,
+        helpers,
+        speaker,
+        Vec::new(),
+    )
 }
 
 pub async fn begin_with(launcher: Launcher) -> World {
@@ -65,8 +83,33 @@ pub async fn begin_with(launcher: Launcher) -> World {
 }
 
 pub async fn begin_listening(launcher: Launcher, listener: ListenerLauncher) -> World {
+    begin_with_all(launcher, listener, None, Helpers::default()).await
+}
+
+pub async fn begin_repairing(
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    repairer: Option<Repairer>,
+) -> World {
+    begin_with_all(launcher, listener, repairer, Helpers::default()).await
+}
+
+pub async fn begin_with_help(
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    helpers: Helpers,
+) -> World {
+    begin_with_all(launcher, listener, None, helpers).await
+}
+
+async fn begin_with_all(
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    repairer: Option<Repairer>,
+    helpers: Helpers,
+) -> World {
     let folder = tempfile::tempdir().unwrap();
-    let (conversation, handle) = prepare_with(&folder, launcher, listener);
+    let (conversation, handle) = prepare_with(&folder, launcher, listener, repairer, helpers);
     tokio::spawn(conversation.run());
 
     let mut events = handle.subscribe(None).await.unwrap();

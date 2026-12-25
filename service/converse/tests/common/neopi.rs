@@ -22,6 +22,8 @@ pub enum Act {
     Report(&'static str, &'static str),
     Speak(&'static str),
     Delegate(&'static str),
+    /// Gives away exact steps, written as the tool takes them, and a task that can be empty.
+    GiveSteps(&'static str, &'static str),
     /// The provider refuses, with this status and message.
     Fail(u64, &'static str),
     /// The connection to the provider is lost. Only the result of the prompt says so clearly. If
@@ -204,6 +206,12 @@ impl Program {
             Some(Act::Delegate(task)) => {
                 self.call("delegate", json!({"task": task, "kind": "scout"}))
                     .await;
+            }
+            Some(Act::GiveSteps(steps, task)) => {
+                let steps: Value = serde_json::from_str(steps).unwrap();
+                let kind = if task.is_empty() { "hands" } else { "scout" };
+                let arguments = json!({"kind": kind, "task": task, "steps": steps});
+                self.call("delegate", arguments).await;
             }
             Some(Act::Fail(status, message)) => {
                 let error = json!({"message": message, "httpStatus": status, "retryable": false});

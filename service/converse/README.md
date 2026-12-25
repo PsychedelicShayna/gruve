@@ -20,6 +20,14 @@ install -Dm755 target/release/gruve-converse ~/.local/bin/gruve-converse
 gruve-converse on
 ```
 
+If the recogniser often mishears you, a model at OpenRouter can [repair your spoken orders](../../shape/orders) before the assistant gets them. How well that works has not been measured yet. It is off unless you name a model, because your words then go to OpenRouter and to whoever runs that model:
+
+```toml
+repair_model = "…"    # under [converse], as OpenRouter names it. Take one that answers without thinking first
+```
+
+It uses the key with which GRUVE signs in to OpenRouter. The assistant also gets what was heard. If the repair changes more than misheard words, fails, or takes too long, only that goes out, with a sound that tells you.
+
 To speak, it also needs [`gruve-listen`](../../hear/listener) and its models. It takes the program that lies beside `gruve-converse`, or the one in `PATH`. Without it, typed orders still work.
 
 It stays in that terminal. In another one:
@@ -34,14 +42,40 @@ It stays in that terminal. In another one:
 | `events` | prints everything that happens as JSON, one object per line |
 | `off` | ends it, as Ctrl+C does in the first terminal |
 
+## Exact keys
+
+"Press left three times" works: the assistant writes down the exact steps, and GRUVE [does them](../../converse/steps), with exact pauses and without a model between them. For now it only presses keys that look around, such as the arrows, scrolls, waits and takes pictures. Everything else is declined as a whole.
+
+- The keys go to the window that was in front when the order began, and only while it is in front. Use the talk key for such orders. If you type one with `say`, the window in front is your terminal, and there nothing is pressed.
+- They end as soon as you use the keyboard or the mouse yourself, or say or run `stop`.
+- It takes the X11 desktop named by `DISPLAY` in the terminal in which the service was started. Without one, the assistant is told so.
+- Pictures go to the scout if the assistant gives it a task with the steps. Otherwise nobody sees them. Either way their files are deleted as soon as the steps are done.
+
+## The scout
+
+"Press left three times, take a picture and find that thread" needs somebody who looks. That is the [scout](../../converse/workers), a second NeoPi that looks things up on the Internet while the assistant stays free to listen. It gets the task and the pictures, and its report goes back to the assistant.
+
+It can search the web and read pages, and nothing else: no files, no commands, and nothing on this PC or in your network. **The pictures go to the scout's model**, so everything in the window that is in front can reach its provider.
+
+It uses the assistant's model, or another one that can see pictures:
+
+```toml
+scout_model = "…"       # under [converse], as `npi-nightly models` lists it
+scout_model_at = "…"    # only for a model that runs on this PC or at home, like "127.0.0.1:8080"
+```
+
+Without the second line, a scout cannot reach a model at home.
+
+It has a network of its own with one guarded way out. A system that allows no unprivileged user namespaces cannot start it, and the assistant is told so. YouTube is closed to it, and posts on X are read with your own account if NeoPi is signed in there.
+
 ## What is missing
 
 - There is no voice. What the assistant wants to say aloud is shown as text.
-- There are no workers, so it cannot search, read or operate anything.
+- The scout is the only worker. Nobody can click, write or build anything yet, and such jobs are refused.
+- How well a real model does the scout's work has not been tried.
 - It does not wake up when you call it. The talk key does that.
 - Nobody judges yet whether a sentence is complete, so an order ends with the key, an end phrase such as "thank you", or ten seconds without words.
 - It cannot tell your voice from what your PC plays. To be safe, an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. "Yes" counts only together with GRUVE's name.
-- Orders go out as the recogniser heard them. Nothing cleans them up.
 
 Every part that does not exist answers at once and says so, so that nothing waits for it.
 
@@ -52,7 +86,7 @@ Every part that does not exist answers at once and says so, so that nothing wait
 | Place | What |
 |---|---|
 | `~/.local/state/gruve/converse/starts/` | one folder per start: the orders, a log, and the assistant's conversation |
-| `$XDG_RUNTIME_DIR/gruve/` | the socket, a lock so that only one service runs, what could not be saved yet, and an empty folder in which the assistant works |
+| `$XDG_RUNTIME_DIR/gruve/` | the socket, a lock so that only one service runs, what could not be saved yet, an empty folder in which the assistant works, and pictures for a moment |
 
 ## How it works
 
@@ -70,6 +104,8 @@ an event ─► number ─► journal ─► everyone who follows ─► machine
 | `hearing.rs` | makes the listener's events ready for the machine, and knows what has to be recognised |
 | `own_sounds.rs` | tells GRUVE's own sounds from speech, by the time at which they were heard |
 | `recordings.rs` | what was heard for each order, so that it can be recognised as a whole and again |
+| `repairs.rs` | spoken orders whose mistakes are being repaired |
+| `work.rs` | the jobs that the assistant gives away: exact steps, then the scout's task, and their ends in the right order |
 | `speaker.rs` | plays the sounds, and says when each has been heard |
 | `dictation.rs` | learns from the dictation service when it is at work |
 | `timers.rs`, `clock.rs` | timers on the wall clock, and on the microphone's clock, which stands still while nobody listens |
@@ -108,7 +144,7 @@ Later the machine can restore itself after a restart. What it then does has no e
 
 ## Tests
 
-They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols. No test opens a microphone.
+They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, and `tests/exact_steps.rs` does so with a desktop and a scout that are only played. No test opens a microphone.
 
 ```sh
 cargo test
@@ -120,6 +156,14 @@ This plays a recorded speech to the real `gruve-listen` in place of a microphone
 
 ```sh
 GRUVE_LISTENER_MODELS=~/.local/share/gruve/listener/models cargo test --test real_listener -- --ignored
+```
+
+### A real window
+
+This speaks an order to the scripted parts, and the keys go to a real window. Give it a private display with a window manager and one window, and never your own desktop: whatever is in front there gets the keys.
+
+```sh
+GRUVE_TEST_DISPLAY=:97 cargo test --test exact_steps -- --ignored
 ```
 
 ### The real NeoPi without a real model

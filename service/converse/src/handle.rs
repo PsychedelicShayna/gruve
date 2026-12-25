@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
 use gruve_events::{Envelope, Event, Line, Snapshot, UttId, VERSION};
+use gruve_steps::Ended;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{mpsc, oneshot};
 
@@ -11,6 +12,7 @@ use crate::Status;
 use crate::agent::Report;
 use crate::clock::Clock;
 use crate::listener;
+use crate::work::Scouted;
 
 /// What arrives at the loop.
 pub enum Input {
@@ -31,6 +33,15 @@ pub enum Input {
     },
     Agent(Report),
     Listener(listener::Report),
+    /// The words of an order were repaired, or could not be. `cause` is the event that asked.
+    Repaired {
+        event: Event,
+        cause: u64,
+    },
+    /// Exact steps were done, or not.
+    Worked(Ended),
+    /// What a scout does, or that it has finished.
+    Scouted(Scouted),
     Status {
         status: oneshot::Sender<Status>,
     },

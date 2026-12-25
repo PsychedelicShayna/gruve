@@ -511,7 +511,7 @@ async fn work_and_words_fail_honestly_while_they_do_not_exist() {
     let events = scene.order("Find out when the library opens.").await;
 
     let second = scene.read(|script| script.prompts[1].clone());
-    assert!(second.contains("There are no workers yet"), "{second}");
+    assert!(second.contains("There are no scouts here"), "{second}");
     let answers = scene.read(|script| script.answers.clone());
     let is_spoken = |it: &String| it.starts_with("Speaking, ");
     assert!(answers.iter().any(is_spoken), "{answers:?}");

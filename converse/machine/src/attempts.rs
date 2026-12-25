@@ -10,7 +10,7 @@
 //!
 //! An attempt that was refused never arrived, so it is forgotten and counts nowhere.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use gruve_events::{PromptId, UttId};
@@ -194,6 +194,14 @@ impl Attempts {
         let known = origin.0.iter().filter(|(id, _)| self.0.contains_key(id));
         let (newest, _) = known.max_by_key(|(id, bond)| (**bond, **id))?;
         self.find_order(*newest)
+    }
+
+    /// Which others it may be about just as well.
+    pub(crate) fn list_other_orders(&self, origin: &Origin, order: UttId) -> Vec<UttId> {
+        let plain = origin.0.iter().filter(|(_, bond)| **bond == Bond::Plain);
+        let orders = plain.filter_map(|(id, _)| self.find_order(*id));
+        let others: BTreeSet<_> = orders.filter(|it| *it != order).collect();
+        others.into_iter().collect()
     }
 
     /// The part that is still allowed. New work can only be for that. If somebody stopped the rest,
