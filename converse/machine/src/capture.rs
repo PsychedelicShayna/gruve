@@ -91,6 +91,8 @@ pub(crate) struct Asked {
 #[derive(Debug)]
 struct Segment {
     seg: SegId,
+    /// Its first sample.
+    from: u64,
     /// Its last sample, once it has ended.
     to: Option<u64>,
     rev: Option<u32>,
@@ -387,13 +389,15 @@ impl Spoken {
     /// Whether nobody can tell on which side of a key press some words were.
     fn is_place_unclear(&self) -> bool {
         let mut pieces = self.segments.iter();
-        let is_early = |it: &Segment| it.to.is_some_and(|to| to <= self.pressed_latest);
+        // Without an end, it can have been over as soon as it had begun.
+        let is_early = |it: &Segment| it.to.unwrap_or(it.from) <= self.pressed_latest;
         self.is_end_unclear || pieces.any(|it| it.heard != Heard::Nothing && is_early(it))
     }
 
     fn add_segment(&mut self, speech: NewSpeech) {
         self.segments.push(Segment {
             seg: speech.seg,
+            from: speech.from,
             to: None,
             rev: None,
             text: String::new(),
