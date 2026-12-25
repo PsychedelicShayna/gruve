@@ -216,6 +216,23 @@ impl Shot {
         ])
     }
 
+    #[cfg(test)]
+    pub(crate) fn blank(width: u32, height: u32) -> Shot {
+        let area = Area {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        Shot {
+            area,
+            copied: area,
+            colours: vec![0; (width * height * 4) as usize],
+            own: vec![area],
+            covers: Vec::new(),
+        }
+    }
+
     pub(crate) fn develop(&self) -> RgbImage {
         let mut pixels = RgbImage::from_pixel(self.area.width, self.area.height, HIDDEN);
         let mut paint = |part: Area, colour: &dyn Fn(i32, i32) -> Rgb<u8>| {

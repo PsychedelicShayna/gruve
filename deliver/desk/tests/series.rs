@@ -379,8 +379,13 @@ fn what_cannot_be_done_is_refused_before_the_first_press() {
         r#"[{"do":"key","key":"Left"},{"do":"click","x":1,"y":1,"button":9}]"#,
         r#"[{"do":"key","key":"Left"},{"do":"click","x":-1,"y":1}]"#,
     ] {
-        let stop = run(&mut desk, steps).unwrap_err();
-        assert!(matches!(stop, DeskStop::Refused(_)), "{steps}: {stop:?}");
+        let parsed: Vec<Step> = serde_json::from_str(steps).unwrap();
+        for stop in [
+            desk.check(&parsed).unwrap_err(),
+            run(&mut desk, steps).unwrap_err(),
+        ] {
+            assert!(matches!(stop, DeskStop::Refused(_)), "{steps}: {stop:?}");
+        }
     }
     assert!(window.collect().is_empty());
 }

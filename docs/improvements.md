@@ -40,7 +40,8 @@ From the table in [techniques](techniques.md):
 
 - **The listener loads its models for every session**, also when dictation uses it as the Parakeet engine. Keeping it resident would remove that wait, and the memory cost needs measuring.
 - **xAI dictation retries after any error**, even when the first request may have succeeded. It should only retry when the request is known to have failed.
-- **Whisper and Parakeet v3 recognise only after stop.** They could transcribe finished phrases during recording.
+- **Whisper does nothing early once a recording holds more than 28 s of speech.** Transcribing it in parts made slightly more mistakes. Parakeet v3 has no such limit.
+- **Whisper and Parakeet v3 read the whole recording again at each pause.** For very long recordings it would be cheaper to read only what is new.
 - **How text is cut into lines for speech** is fixed: punctuation first, then spaces. Different strategies have not been compared.
 
 ## 3. Structure
@@ -48,8 +49,7 @@ From the table in [techniques](techniques.md):
 - **Some jobs are still done in more than one way**, because the code is in different languages. Sound is played by a library in Go and by starting `mpv` in Python. Recording exists in Python and in Rust. The phone receiver has its own code for pasting. Each needs one owner, in Rust.
 - **Old names on disk have to change in one step.** Settings, sockets and stored sign-ins are in folders named after older projects. That needs a migration that moves them while nothing runs. The key that hides a stored sign-in contains such a name too, and must stay as it is.
 - **A second phrase can overtake the first.** Pasting replaces the clipboard, even if the application has not yet taken the phrase before. An owner of the clipboard that sees when text is taken could wait for that.
-- **The status bar cannot be built from a public clone.** It depends on `bnuuy-rustblocks`, which is private. Importing that as a crate would fix it.
 - **Engine names live in two places**, `core/engines.py` and `apps/bar`. A test checks that they agree. The service could send the label with the engine name.
-- **Tests do not run automatically.** There is no CI. It can start with everything except the status bar, which needs a private crate.
+- **Tests do not run automatically.** There is no CI. Nothing here needs a private repository any more, so it can cover everything.
 - **Go is being replaced by Rust.** The Go parts are the local voices with their player and clipboard reader, the phone receiver in `link/go`, whose Rust replacement has begun, and the agent pager.
 - **Three transcription models are due to shut down on 2027-02-26**, according to OpenAI's notice as recorded when they were added: `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1`. `gpt-transcribe` is the replacement already in the selector. Check the notice again before removing them.

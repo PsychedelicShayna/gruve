@@ -9,7 +9,7 @@ name = "gruve-bar"
 path = "src/main.rs"
 
 [dependencies]
-bnuuy-rustblocks = { git = "https://github.com/PsychedelicShayna/bnuuy-rustblocks", rev = "79e94f02bfe469815a7b900b000d4e8f9d08ff5b", default-features = false }
+bnuuy-rustblocks = { git = "https://github.com/PsychedelicShayna/bunny-i3blocks", rev = "1dc09324a0775d218d1e7d7556b77a54ffe0aeb0", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 libc = "0.2"

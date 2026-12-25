@@ -26,7 +26,7 @@ export function setTheme(name) {
   known = new Map();
   const root = document.documentElement;
   root.style.colorScheme = name;
-  for (const key of ['canvas', 'panel', 'ink', 'soft']) root.style.setProperty(`--${key}`, theme[key]);
+  for (const key of ['canvas', 'panel', 'ink', 'soft', 'rose']) root.style.setProperty(`--${key}`, theme[key]);
 }
 
 /** `rose/40` → [r, g, b, alpha] */

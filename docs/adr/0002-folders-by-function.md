@@ -12,7 +12,7 @@ The older voice projects are taken apart, and every piece goes into a folder nam
 
 - **A folder is a job, not a program or a language.** One job can hold Python, Rust and Go until it is ported.
 - **Python is one package, `gruve`.** `hear/vad.py` is `gruve.hear.vad`. Only `core/python` goes on `PYTHONPATH`, because names like `core` are too general to offer to every filter and agent that the service starts.
-- **Each Rust package has its own workspace.** `apps/bar` needs a private crate, and must not keep the others from being built.
+- **Each Rust package has its own workspace.** What one of them needs, such as the library of `apps/bar`, must not keep the others from being built.
 - **Tests are beside the code they test.**
 - **What someone runs or reads gets a new name. What an installation stores keeps its old one for now**: folders, sockets, stored sign-ins and engine ids. In Python the folders are in `core/paths.py`. The names of single files and programs are where they are used: search for `bnuuy`. The listener already has a new folder, `gruve/listener`; the older one is used while the new one has no models.
 

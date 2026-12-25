@@ -6,7 +6,7 @@ use ort::{session::Session, value::TensorRef};
 use crate::{
     config::{AedConfig, VadConfig},
     traits::{Aed as AedTrait, Label},
-    vad::int16_to_f32,
+    vad::{int16_to_f32, single_threaded_session, single_threaded_vad},
 };
 
 pub struct FireRedAed {
@@ -18,9 +18,7 @@ pub struct FireRedAed {
 
 impl FireRedAed {
     pub fn new(models_dir: &Path, aed: &AedConfig, vad: &VadConfig) -> Result<Self> {
-        let vad_model = models_dir.join("vad/fireredvad_stream_vad_with_cache.onnx");
         let aed_model = models_dir.join("vad/fireredvad_aed.onnx");
-        let cmvn = models_dir.join("vad/cmvn.ark");
         let options = firered_vad::VadOptions::new()
             .with_speech_threshold(vad.speech_threshold)
             .with_min_speech_duration(std::time::Duration::from_millis(
@@ -35,8 +33,8 @@ impl FireRedAed {
             .with_max_speech_duration(std::time::Duration::from_millis(
                 vad.max_speech_frames as u64 * 10,
             ));
-        let session = Session::builder()?.commit_from_file(aed_model)?;
-        let feature_vad = firered_vad::Vad::from_file_with_cmvn(vad_model, cmvn, options)?;
+        let session = single_threaded_session(&aed_model)?;
+        let feature_vad = single_threaded_vad(&models_dir.join("vad"), options)?;
         Ok(Self {
             enabled: aed.enabled,
             min_speech_prob: aed.min_speech_prob,
@@ -68,7 +66,7 @@ impl AedTrait for FireRedAed {
         }
 
         let mut avg = [0.0f32; 3];
-        for row in probs.chunks_exact(3) {
+        for row in probs.as_chunks::<3>().0 {
             avg[0] += row[0];
             avg[1] += row[1];
             avg[2] += row[2];

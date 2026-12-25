@@ -10,7 +10,7 @@ use gruve_events::{
 
 use crate::{
     line::Line,
-    motion::{GLIDE_MS, Motion},
+    motion::{GLIDE_MS, Motion, passed},
     status::{StatusLine, StatusRow, Tone, describe_sound, part_columns},
 };
 
@@ -35,6 +35,22 @@ const PARKED_OPACITY: f32 = 0.5;
 struct Notice {
     status: StatusLine,
     until: u64,
+}
+
+/// A status line, or none, from one moment until the next one begins.
+#[derive(Clone, Debug)]
+pub(crate) struct PlannedStatus {
+    pub begins: u64,
+    /// The line before has gone by then.
+    pub appears: u64,
+    pub line: Option<StatusLine>,
+}
+
+impl PlannedStatus {
+    /// How far it has appeared, if nothing replaces it.
+    pub fn opacity_at(&self, now: u64) -> f32 {
+        passed(now, self.appears, STATUS_FADES_MS)
+    }
 }
 
 /// The meaning of the sound that was just heard.
@@ -71,8 +87,8 @@ pub struct View {
     sounds_heard: u32,
     lines_begun: u32,
 
-    // The plan of what is seen: the status lines with their beginnings, and the panel.
-    statuses: Vec<(u64, Option<StatusLine>)>,
+    // The plan of what is seen: the status lines, and the panel.
+    statuses: Vec<PlannedStatus>,
     pub(crate) opacity: Motion,
     pub(crate) text_opacity: Motion,
     pub(crate) columns: Motion,
@@ -104,7 +120,11 @@ impl View {
             sound: None,
             sounds_heard: 0,
             lines_begun: 0,
-            statuses: vec![(0, None)],
+            statuses: vec![PlannedStatus {
+                begins: 0,
+                appears: 0,
+                line: None,
+            }],
             opacity: Motion::resting(0.0),
             text_opacity: Motion::resting(0.0),
             columns: Motion::resting(columns as f32),
@@ -115,11 +135,17 @@ impl View {
 
     /// Takes in the next line of the stream. `now_ms` is on the clock of the stream.
     pub fn follow(&mut self, line: &StreamLine, now_ms: u64) {
+        self.pass_time(now_ms);
         match line {
             StreamLine::Event(envelope) => self.take_in(envelope, now_ms),
             StreamLine::Snapshot { snapshot, .. } => self.start_over(snapshot, now_ms),
         }
         self.plan(now_ms);
+    }
+
+    /// Does what was planned for now. Call it before drawing a moment.
+    pub fn pass_time(&mut self, now_ms: u64) {
+        self.line.pass_time(now_ms);
     }
 
     /// How many lines have begun so far. With each, the picture goes to where the person is.
@@ -151,10 +177,12 @@ impl View {
     }
 
     fn next_status_change(&self, now: u64) -> Option<u64> {
-        let (_, begins, status) = self.status_at(now);
-        let is_changing = begins > 0 && now < begins + 2 * STATUS_FADES_MS;
-        let is_closing = status
-            .and_then(|status| status.closes)
+        let (_, present) = self.status_at(now);
+        let is_changing = present.begins > 0 && now < present.appears + STATUS_FADES_MS;
+        let is_closing = present
+            .line
+            .as_ref()
+            .and_then(|line| line.closes)
             .is_some_and(|(_, end)| now < end);
         if is_changing || is_closing {
             return Some(now);
@@ -162,7 +190,7 @@ impl View {
 
         self.statuses
             .iter()
-            .map(|(begins, _)| *begins)
+            .map(|status| status.begins)
             .find(|begins| *begins > now)
     }
 
@@ -173,21 +201,14 @@ impl View {
         Some(if stands { fades_from } else { now })
     }
 
-    /// The status line before this moment, when it changed, and the present one.
-    pub(crate) fn status_at(&self, now: u64) -> (Option<&StatusLine>, u64, Option<&StatusLine>) {
+    /// The status before the present one, and the present one.
+    pub(crate) fn status_at(&self, now: u64) -> (Option<&PlannedStatus>, &PlannedStatus) {
         let index = self
             .statuses
             .iter()
-            .rposition(|(begins, _)| *begins <= now)
+            .rposition(|status| status.begins <= now)
             .unwrap_or(0);
-        let (begins, present) = &self.statuses[index];
-        let before = self.statuses[..index].last();
-
-        (
-            before.and_then(|(_, status)| status.as_ref()),
-            *begins,
-            present.as_ref(),
-        )
+        (self.statuses[..index].last(), &self.statuses[index])
     }
 
     fn is_collecting(&self) -> bool {
@@ -212,10 +233,12 @@ impl View {
         })
     }
 
-    /// Begins a line with what was heard since the audio sample `from`.
+    /// Begins a line with what was heard since the audio sample `from`. A piece that still goes
+    /// on moves along, even if it was in the line before.
     fn begin_line(&mut self, from: u64, now: u64) {
         let newest = self.line.newest().max(self.unclaimed.newest());
         self.left_behind = self.left_behind.max(newest);
+        self.unclaimed.append(self.line.take_open(), now);
 
         let line = self.unclaimed.take_since(from, now);
         let before = std::mem::replace(&mut self.line, line);
@@ -274,8 +297,14 @@ impl View {
                     line.write(*seg, *rev, text, is_echo, now);
                 }
             }
+            Event::TextFailed { seg, .. } => {
+                if let Some(line) = self.line_of(*seg) {
+                    line.give_up(*seg, now);
+                }
+            }
             Event::Shaped { utt, text } if self.utt == Some(*utt) && self.is_current(envelope) => {
                 self.line.clean_up(text, now);
+                self.left_behind = self.left_behind.max(self.line.newest());
             }
             Event::Dictation { active } => self.dictate(*active, now),
 
@@ -341,11 +370,14 @@ impl View {
         self.dictating = active;
         if active {
             // Only a piece that still goes on belongs to the dictation.
+            self.line.presume_silent_over(now);
+            self.unclaimed.presume_silent_over(now);
             self.begin_line(u64::MAX, now);
             self.utt = None;
             self.stage = None;
         } else {
             self.line.give_up_unknown(now);
+            self.line.presume_over(now);
             self.end_line(FINISHED_MS, now);
         }
     }
@@ -484,7 +516,7 @@ impl View {
 
         // A plan for later is replaced. Of the past, two lines may still be seen: the present
         // one, and the one that is fading.
-        self.statuses.retain(|(begins, _)| *begins < now);
+        self.statuses.retain(|status| status.begins < now);
         let past = self.statuses.len().saturating_sub(2);
         self.statuses.drain(..past);
 
@@ -496,19 +528,23 @@ impl View {
         }
     }
 
-    fn plan_status(&mut self, status: Option<StatusLine>, moment: u64) {
+    fn plan_status(&mut self, line: Option<StatusLine>, moment: u64) {
+        let last = self.statuses.last_mut();
         // The one before goes first.
-        let last_appears = match &self.statuses[..] {
-            [.., (_, Some(_)), (begins, _)] => Some(begins + STATUS_FADES_MS),
-            [.., (_, None), (begins, _)] => Some(*begins),
-            _ => None,
+        let waits = match &last {
+            Some(PlannedStatus { line: Some(_), .. }) => STATUS_FADES_MS,
+            _ => 0,
         };
 
-        match self.statuses.last_mut() {
-            Some((_, last)) if *last == status => {}
+        match last {
+            Some(last) if last.line == line => {}
             // Nobody has seen the last one yet. It would only flash.
-            Some((_, last)) if last_appears >= Some(moment) => *last = status,
-            _ => self.statuses.push((moment, status)),
+            Some(last) if last.appears >= moment => last.line = line,
+            _ => self.statuses.push(PlannedStatus {
+                begins: moment,
+                appears: moment + waits,
+                line,
+            }),
         }
     }
 

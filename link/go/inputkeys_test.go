@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -232,28 +231,29 @@ func TestInputHeldKeysReleaseOnSessionExitRealX11(t *testing.T) {
 }
 
 // sessionInjector finds this test process's persistent "xdotool -" child.
-func sessionInjector(t *testing.T) int {
+func sessionInjector(t *testing.T) *os.Process {
 	t.Helper()
 	tasks, _ := filepath.Glob("/proc/self/task/*/children")
 	for _, task := range tasks {
 		children, _ := os.ReadFile(task)
 		for _, field := range strings.Fields(string(children)) {
+			pid, _ := strconv.Atoi(field)
+			injector, _ := os.FindProcess(pid) // Before the check, so that both mean the same process.
 			cmdline, _ := os.ReadFile("/proc/" + field + "/cmdline")
 			if args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00"); len(args) == 2 &&
 				filepath.Base(args[0]) == "xdotool" && args[1] == "-" {
-				pid, _ := strconv.Atoi(field)
-				return pid
+				return injector
 			}
 		}
 	}
 	t.Fatal("persistent xdotool child not found")
-	return 0
+	return nil
 }
 
 func TestInputSessionEndsWhenInjectorDiesRealX11(t *testing.T) {
 	s := startScratchInput(t)
 	s.key(t, "Control_L", 0, inputKeyPress)
-	if err := syscall.Kill(sessionInjector(t), syscall.SIGKILL); err != nil {
+	if err := sessionInjector(t).Kill(); err != nil {
 		t.Fatal(err)
 	}
 	// Keep heartbeating like the phone: a live connection must not pin a dead injector's keys.

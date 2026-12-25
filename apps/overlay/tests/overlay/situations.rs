@@ -164,6 +164,31 @@ fn a_status_line_that_is_replaced_at_once_does_not_flash() {
 }
 
 #[test]
+fn a_status_line_goes_from_where_it_had_come() {
+    let notice =
+        r#"{"type":"notice","text":"Your order is saved.","hint":null,"problem":"network"}"#;
+    let mut player = Player::over([
+        line(1000, r#"{"type":"dictation","active":true}"#),
+        line(2000, r#"{"type":"speech.start","seg":1,"sample":32000}"#),
+        line(4000, notice),
+        line(4030, &serious_ask("click “Send”")),
+        line(6000, r#"{"type":"agent.alive"}"#),
+    ]);
+
+    player.advance_to(3999);
+    assert_eq!(player.frame().status, None);
+    let mut brightest: f32 = 0.0;
+    while player.advance(4) && player.now < 4400 {
+        let status = player
+            .frame()
+            .status
+            .filter(|status| status.line.text == "Your order is saved.");
+        brightest = brightest.max(status.map_or(0.0, |status| status.opacity));
+    }
+    assert!(brightest > 0.1 && brightest < 0.3, "{brightest}");
+}
+
+#[test]
 fn a_problem_is_one_sentence_that_goes_after_a_while() {
     let notice = r#"{"type":"notice","text":"The network is down. Your order is saved.","hint":"try again","problem":"network"}"#;
     let nothing = r#"{"type":"agent.alive"}"#;
@@ -175,6 +200,56 @@ fn a_problem_is_one_sentence_that_goes_after_a_while() {
 
     events.extend([nothing; 9]);
     assert_eq!(status_after(&events), None);
+}
+
+#[test]
+fn the_example_for_other_programs_does_what_it_says() {
+    let example = include_str!("../../README.md")
+        .lines()
+        .filter(|line| line.starts_with("{\"v\""))
+        .map(|line| serde_json::from_str(line).expect("it is in the format of the stream"));
+    let next = r#"{"type":"dictation","active":true}"#;
+    let last = r#"{"type":"agent.alive"}"#;
+    let mut player = Player::over(example.chain([line(20_000, next), line(30_000, last)]));
+
+    player.advance_to(1500);
+    assert!(!player.frame().glyphs.is_empty());
+    player.advance_to(3500);
+    assert_eq!(rows(&player.frame()), ["Water the firms."]);
+    player.advance_to(3950);
+    assert_eq!(rows(&player.frame()), ["Water the ferns."]);
+    player.advance_to(5400);
+    assert!(rows(&player.frame())[0].len() > "Water the ferns.".len());
+    player.advance_to(6400);
+    assert_eq!(rows(&player.frame()), ["Water the ferns."]);
+    player.advance_to(6900);
+    assert!(rows(&player.frame())[0].len() > "Water the ferns.".len());
+    // The piece that was open does not come back with the next dictation.
+    for later in [8500, 21_000, 29_000] {
+        player.advance_to(later);
+        assert_eq!(player.frame().panel.opacity, 0.0, "at {later}");
+    }
+}
+
+#[test]
+fn restored_text_does_not_enter_the_next_line() {
+    let stored = include_str!("../../../../core/events/tests/examples/snapshot.jsonl");
+    let mut parked: serde_json::Value = serde_json::from_str(stored.trim()).expect("it is valid");
+    parked["snapshot"]["utterances"] = serde_json::json!([]);
+    let words = r#"{"type":"text.segment","seg":9,"rev":1,"text":"good night","last":true,"witness":"clear"}"#;
+
+    for snapshot in [stored.trim().to_owned(), parked.to_string()] {
+        let mut player = Player::over([
+            line(1100, r#"{"type":"dictation","active":true}"#),
+            line(1200, r#"{"type":"speech.start","seg":9,"sample":19200}"#),
+            line(2500, words),
+        ]);
+        let snapshot = serde_json::from_str(&snapshot).expect("it is a snapshot");
+        player.view.follow(&snapshot, 1000);
+
+        player.advance_to(4500);
+        assert_eq!(rows(&player.frame()), ["good night"]);
+    }
 }
 
 #[test]

@@ -12,7 +12,9 @@ pub(crate) const SURE_YES: &str = "number one, do it";
 pub(crate) fn describe(problem: Problem) -> &'static str {
     match problem {
         Problem::NoMicrophone => "The microphone is gone.",
-        Problem::SignIn => "The model provider does not accept the sign-in.",
+        Problem::SignIn => {
+            "The model provider does not accept the sign-in, or does not know the model."
+        }
         Problem::Usage => "The model provider is out of usage.",
         Problem::Network => "The network did not carry it.",
         Problem::Recognition => "The words could not be recognised.",

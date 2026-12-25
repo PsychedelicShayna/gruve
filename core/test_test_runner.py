@@ -14,10 +14,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from .process import installed, refuse_in_test
+if os.environ.get('GRUVE_TEST') != '1':
+    raise RuntimeError('this file tests core/python/run_tests.py; start it with that')
+
+from .process import installed, refuse_in_test, without_installed
 from ..service.controller import Controller
 from ..service.listen import session
-import run_tests
 
 CONTAIN = Path(__file__).with_name('python') / 'contain.py'
 OWN = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/bin'
@@ -28,7 +30,7 @@ LEAVES = 'import subprocess, sys; print(subprocess.Popen(["sleep", "60"], start_
 def running(pid):
     try:
         return Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0] != 'Z'
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # The second when it ends while this reads.
         return False
 
 
@@ -62,8 +64,8 @@ class SafeguardTests(unittest.TestCase):
             program.chmod(0o755)
             path = f"{folder}{os.pathsep}{os.environ['PATH']}"
             with patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=home)):
-                self.assertNotIn(str(folder), run_tests.without_installed(path))
-                self.assertEqual(run_tests.without_installed('/usr/bin'), '/usr/bin')
+                self.assertNotIn(str(folder), without_installed(path))
+                self.assertEqual(without_installed('/usr/bin'), '/usr/bin')
                 with patch.dict(os.environ, PATH=path, GRUVE_LISTENER_HOME=home), patch('subprocess.Popen') as popen:
                     for command in ['gruve-listen'], [str(program)], ['env', 'A=b', 'gruve-listen']:
                         with self.subTest(command), self.assertRaisesRegex(RuntimeError, 'may not use'):
@@ -80,6 +82,9 @@ class SafeguardTests(unittest.TestCase):
             self.assertFalse(Path(home, 'ran').exists())
         with self.assertRaisesRegex(RuntimeError, 'microphone'):
             refuse_in_test('/bin/false', '--source', 'mic')
+        with tempfile.TemporaryDirectory() as home, patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=home)), \
+                patch('sys.executable', f'{home}/.local/share/uv/python3'):
+            refuse_in_test(sys.executable, '-P', '-m', 'gruve.service.listen')
 
     def test_the_listener_starts_nothing_with_a_forgotten_setting(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, GRUVE_LISTENER_HOME=folder), \

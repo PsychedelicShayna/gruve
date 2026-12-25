@@ -720,7 +720,7 @@ impl Spoken {
         &self,
         text: &str,
         newest: Option<NewestAsk>,
-        is_serious: bool,
+        needs_name: bool,
         is_end_unclear: bool,
     ) -> Yes {
         let replies = self.list_replies(Command::Approve, text, newest);
@@ -737,7 +737,7 @@ impl Spoken {
 
         let is_named = replies.iter().any(|it| it.by_name);
         let is_theirs = replies.iter().any(|it| it.is_theirs);
-        match is_serious {
+        match needs_name {
             _ if is_named => Yes::Allows,
             false if is_theirs => Yes::Allows,
             true if is_unnamed(text) => Yes::LacksName,
@@ -1814,15 +1814,10 @@ impl Machine {
         command: Command,
         by_name: bool,
     ) -> bool {
-        let newest = self.find_newest_ask();
         match command {
             Command::Approve => self.weigh_spoken_yes(utt, text) == Yes::Allows,
             Command::Refuse => {
-                let Some(spoken) = self.find_spoken(utt) else {
-                    return false;
-                };
-                let is_reply = !spoken.list_replies(command, text, newest).is_empty();
-                is_reply && self.is_command_now(command, by_name)
+                self.is_spoken_refusal(utt, text) && self.is_command_now(command, by_name)
             }
             _ => self.is_command_now(command, by_name),
         }
@@ -1833,6 +1828,7 @@ impl Machine {
         let Some(is_serious) = self.is_newest_serious() else {
             return Yes::IsElsewhere;
         };
+        let needs_name = is_serious || self.has_assistant_asked_since();
         let noises = self.utterances.list_noises();
         let is_end_elsewhere = self.utterances.may_later_ones_have_end_of(utt);
         let Some(spoken) = self.find_spoken(utt) else {
@@ -1840,11 +1836,22 @@ impl Machine {
         };
         let mut last_words = spoken.maybe_its_end.iter();
         let is_end_unclear = is_end_elsewhere || last_words.any(|it| !noises.contains(it));
-        spoken.weigh_yes(text, newest, is_serious, is_end_unclear)
+        spoken.weigh_yes(text, newest, needs_name, is_end_unclear)
     }
 
-    /// Says how to allow it if a "yes" was meant for the question that is open and did not count.
-    pub(crate) fn explain_spoken_yes(&mut self, utt: UttId, text: &str) {
+    /// Whether a "no" in it was said for the question that is open.
+    fn is_spoken_refusal(&mut self, utt: UttId, text: &str) -> bool {
+        let newest = self.find_newest_ask();
+        let spoken = self.find_spoken(utt);
+        spoken.is_some_and(|it| !it.list_replies(Command::Refuse, text, newest).is_empty())
+    }
+
+    /// Says how to answer the question that is open if a "yes" or "no" was meant for it and did not
+    /// count.
+    pub(crate) fn explain_spoken_reply(&mut self, utt: UttId, text: &str) {
+        if self.has_assistant_asked_since() && self.is_spoken_refusal(utt, text) {
+            return self.explain_missing_name();
+        }
         match self.weigh_spoken_yes(utt, text) {
             Yes::LacksName => self.explain_missing_name(),
             Yes::IsDoubtful => self.explain_doubtful_yes(),

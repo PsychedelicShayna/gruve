@@ -137,7 +137,9 @@ impl Pipeline {
                 continue;
             }
             let Some(pcm) = self.ring.slice(start, end) else {
-                eprintln!("gruve-listen: dropped segment outside ring window ({start}..{end} samples)");
+                eprintln!(
+                    "gruve-listen: dropped segment outside ring window ({start}..{end} samples)"
+                );
                 continue;
             };
             if self.gate.enabled

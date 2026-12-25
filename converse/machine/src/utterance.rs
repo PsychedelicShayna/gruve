@@ -512,6 +512,7 @@ impl Machine {
     pub(crate) fn is_command_now(&self, command: Command, by_name: bool) -> bool {
         match (command, self.is_newest_serious()) {
             (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
+            (Command::Approve | Command::Refuse, _) if self.has_assistant_asked_since() => by_name,
             (Command::Approve, Some(true)) => by_name,
             _ => true,
         }
@@ -522,9 +523,13 @@ impl Machine {
         self.asks.open.last().map(|newest| newest.serious)
     }
 
-    /// Says why a "yes" did not count. The question stays open.
+    /// Says why a "yes" or "no" without GRUVE's name did not count. The question stays open.
     pub(crate) fn explain_missing_name(&mut self) {
-        if self.is_newest_serious() == Some(true) {
+        if self.has_assistant_asked_since() {
+            let text =
+                "The assistant has asked something since. The step on the desktop still waits.";
+            self.notify_with_hint(text, SURE_YES);
+        } else if self.is_newest_serious() == Some(true) {
             self.notify_with_hint("This cannot be undone.", SURE_YES);
         }
     }
@@ -561,7 +566,7 @@ impl Machine {
                 self.check_typed(utt, first_order);
             }
             meaning => {
-                if meaning.is_unnamed_yes() {
+                if meaning.is_unnamed_reply() {
                     self.explain_missing_name();
                 }
                 self.check_typed(utt, text.trim());

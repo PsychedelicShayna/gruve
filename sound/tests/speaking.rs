@@ -2,6 +2,7 @@
 
 use std::f32::consts::TAU;
 use std::sync::mpsc::Receiver;
+use std::thread;
 use std::time::Duration;
 
 use gruve_sound::{Cue, Heard, Output, Pack, Played, SAMPLE_RATE, Sound, SpeechId, State, Tape};
@@ -336,6 +337,91 @@ fn a_fade_of_no_length_is_silence_at_once() {
 }
 
 #[test]
+fn a_fade_arrives_even_if_the_speaker_takes_no_orders() {
+    let room = open_room();
+    room.say(SPEECH, &[2000]);
+    room.wait(ms(300));
+    for _ in 0..100 {
+        room.cue(RECEIVED);
+    }
+    room.sound.fade_speech(SPEECH, 30);
+    room.wait(ms(3000));
+    let heard = room.heard().into_iter();
+    assert!(
+        heard
+            .clone()
+            .all(|(what, ..)| what != Heard::Speech(SPEECH))
+    );
+}
+
+#[test]
+fn whoever_follows_a_speech_learns_that_it_is_over() {
+    let room = open_room();
+    let ended = room.sound.speech(SPEECH, SAMPLE_RATE).progress();
+    let mut feed = room.sound.speech(SpeechId(2), SAMPLE_RATE);
+    let faded = feed.progress();
+    assert!(feed.push(&tone(1000)));
+    room.wait(ms(100));
+    assert!(ended.is_over() && !faded.is_over());
+    room.sound.fade_speech(SpeechId(2), 30);
+    room.wait(ms(100));
+    assert!(faded.is_over());
+
+    let waiting = room.sound.speech(SpeechId(3), SAMPLE_RATE);
+    let lost = waiting.progress();
+    assert!(!lost.is_over());
+    drop(room.tape);
+    assert!(lost.is_over());
+}
+
+#[test]
+fn a_voice_need_not_wait_for_a_speaker_that_takes_nothing() {
+    let room = open_room();
+    let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);
+    // Longer than what a voice may be ahead.
+    let voice = thread::spawn(move || feed.push(&tone(11_000)));
+    room.wait(ms(100));
+    room.sound.fade_speech(SPEECH, 30);
+    // The fade begins, and then the speaker stands still.
+    room.wait(ms(10));
+    assert!(!voice.join().unwrap());
+
+    let mut feed = room.sound.speech(SpeechId(2), SAMPLE_RATE);
+    room.sound.fade_speech(SpeechId(2), 30);
+    // The fade needs something to fade.
+    assert!(feed.push(&tone(20)));
+    assert!(!feed.push(&tone(20)));
+}
+
+#[test]
+fn whoever_follows_a_speech_learns_that_its_end_will_be_reported() {
+    let room = open_room();
+    let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);
+    let progress = feed.progress();
+    assert!(feed.push(&tone(100)));
+    feed.end();
+    assert!(!progress.will_be_reported());
+    room.tape.advance(Duration::from_micros(100_500));
+    assert!(progress.is_over() && progress.will_be_reported());
+    assert_eq!(room.heard(), []);
+    room.wait(ms(5));
+    assert_eq!(room.heard(), [(Heard::Speech(SPEECH), 0, 100)]);
+    drop(room.tape);
+    assert!(!progress.will_be_reported());
+
+    let room = open_room();
+    let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);
+    let progress = feed.progress();
+    assert!(feed.push(&tone(100)));
+    feed.end();
+    // The speech ends before the fade does.
+    room.wait(ms(90));
+    room.sound.fade_speech(SPEECH, 30);
+    room.wait(ms(100));
+    assert!(progress.is_over() && !progress.will_be_reported());
+}
+
+#[test]
 fn a_cancelled_voice_learns_it_from_its_first_short_push() {
     let room = open_room();
     let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);
@@ -387,9 +473,15 @@ fn only_eight_speeches_are_admitted_at_once() {
 #[test]
 fn a_voice_that_says_nothing_is_not_reported() {
     let room = open_room();
-    room.say(SPEECH, &[]);
-    room.wait(ms(100));
-    assert_eq!(room.heard(), []);
+    for has_sentence in [false, true] {
+        let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);
+        let progress = feed.progress();
+        assert!(!has_sentence || feed.end_sentence());
+        feed.end();
+        room.wait(ms(100));
+        assert_eq!(room.heard(), []);
+        assert!(progress.is_over() && !progress.will_be_reported());
+    }
 
     // An empty sentence at the beginning is not the beginning.
     let mut feed = room.sound.speech(SPEECH, SAMPLE_RATE);
@@ -398,7 +490,7 @@ fn a_voice_that_says_nothing_is_not_reported() {
     assert!(feed.push(&tone(100)));
     feed.end();
     room.wait(ms(200));
-    assert_eq!(room.heard(), [(Heard::Speech(SPEECH), 200, 300)]);
+    assert_eq!(room.heard(), [(Heard::Speech(SPEECH), 300, 400)]);
 }
 
 #[test]
@@ -413,4 +505,23 @@ fn a_voice_learns_that_the_output_is_gone_even_if_it_was_never_heard() {
 #[should_panic(expected = "unusual sample rate")]
 fn a_voice_must_have_a_usual_sample_rate() {
     open_room().sound.speech(SPEECH, 0);
+}
+
+#[test]
+fn a_feed_knows_where_the_next_sentence_begins() {
+    let room = open_room();
+    let mut feed = room.sound.speech(SPEECH, 24_000);
+    let progress = feed.progress();
+    assert_eq!(feed.given(), Duration::ZERO);
+
+    // The last samples still wait for what may follow.
+    assert!(feed.push(&[LEVEL; 2_400]));
+    assert!(feed.given() < ms(100));
+    assert!(feed.end_sentence());
+    assert_eq!(feed.given(), ms(100));
+
+    assert!(feed.push(&[LEVEL; 2_400]));
+    feed.end();
+    room.tape.advance(ms(500));
+    assert_eq!(progress.sent(), ms(200));
 }

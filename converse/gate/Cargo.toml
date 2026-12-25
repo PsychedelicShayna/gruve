@@ -1,0 +1,18 @@
+[package]
+name = "gruve-gate"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "A proxy that lets a program reach the public Internet and nothing else"
+publish = false
+
+[dependencies]
+anyhow = "1"
+rustix = { version = "1.1", features = ["fs", "net", "process", "thread"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]

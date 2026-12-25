@@ -380,7 +380,7 @@ impl Machine {
         if let Some(command) = command {
             return self.obey_spoken(utt, command);
         }
-        self.explain_spoken_yes(utt, text);
+        self.explain_spoken_reply(utt, text);
         let (raw, opens_fresh) = match meaning {
             Meaning::FreshThen(first_order) => (first_order, true),
             _ => (text, false),

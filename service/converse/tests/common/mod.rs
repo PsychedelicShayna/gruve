@@ -1,0 +1,112 @@
+//! A conversation in a temporary folder, on a clock that runs only while everybody waits.
+
+#![allow(dead_code, reason = "every test file uses its own part of this")]
+
+pub mod neopi;
+
+use std::time::Duration;
+
+use gruve_converse::{Conversation, Handle, Launcher, Speaker, Subscription};
+use gruve_events::{Cue, Envelope, Event, Line, Snapshot};
+use gruve_journal::Journal;
+use gruve_sound::{Pack, Tape};
+use tempfile::TempDir;
+use tokio::time::timeout;
+
+/// Longer than any sound lasts, and shorter than anything the machine waits for twice.
+const QUIET: Duration = Duration::from_secs(4);
+
+pub struct World {
+    pub folder: TempDir,
+    pub handle: Handle,
+    pub events: Subscription,
+}
+
+/// The snapshot that every subscription begins with.
+pub async fn read_snapshot(events: &mut Subscription) -> Snapshot {
+    match events.next().await {
+        Some(Line::Snapshot { snapshot, .. }) => snapshot,
+        other => panic!("not a snapshot: {other:?}"),
+    }
+}
+
+/// A conversation whose assistant cannot be started.
+pub async fn begin() -> World {
+    begin_with(without_a_program()).await
+}
+
+pub fn without_a_program() -> Launcher {
+    Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }))
+}
+
+/// A conversation that does not run yet.
+pub fn prepare(folder: &TempDir, launcher: Launcher) -> (Conversation, Handle) {
+    let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
+    let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
+    Conversation::new(journal, launcher, speaker, Vec::new())
+}
+
+pub async fn begin_with(launcher: Launcher) -> World {
+    let folder = tempfile::tempdir().unwrap();
+    let (conversation, handle) = prepare(&folder, launcher);
+    tokio::spawn(conversation.run());
+
+    let mut events = handle.subscribe(None).await.unwrap();
+    read_snapshot(&mut events).await;
+    World {
+        folder,
+        handle,
+        events,
+    }
+}
+
+impl World {
+    pub async fn tell(&self, event: Event) -> u64 {
+        self.handle.tell(event).await.expect("it goes on")
+    }
+
+    pub async fn type_in(&self, text: &str) -> u64 {
+        let text = text.to_owned();
+        self.tell(Event::Typed { text }).await
+    }
+
+    pub async fn next(&mut self) -> Envelope {
+        match self.events.next().await {
+            Some(Line::Event(envelope)) => envelope,
+            other => panic!("not an event: {other:?}"),
+        }
+    }
+
+    /// Everything up to and including the first event that fits.
+    pub async fn wait_for(&mut self, fits: impl Fn(&Event) -> bool) -> Vec<Envelope> {
+        let mut seen = Vec::new();
+        loop {
+            let envelope = self.next().await;
+            let is_found = fits(&envelope.event);
+            seen.push(envelope);
+            if is_found {
+                return seen;
+            }
+        }
+    }
+
+    /// Everything until nothing happens any more.
+    pub async fn settle(&mut self) -> Vec<Envelope> {
+        let mut seen = Vec::new();
+        while let Ok(envelope) = timeout(QUIET, self.next()).await {
+            seen.push(envelope);
+        }
+        seen
+    }
+}
+
+/// The sounds that were heard, in order.
+pub fn find_cues(events: &[Envelope]) -> Vec<&'static str> {
+    events
+        .iter()
+        .filter_map(|envelope| match envelope.event {
+            Event::CuePlayed { cue } => Some(Cue::name(cue)),
+            _ => None,
+        })
+        .collect()
+}

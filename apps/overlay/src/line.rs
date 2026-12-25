@@ -4,6 +4,8 @@
 //! each letter gets a place and a moment at which it settles. Whenever a text changes, letters
 //! that survive glide to their new places, and only the others are exchanged.
 
+use std::ops::Range;
+
 use gruve_events::SegId;
 
 use crate::{
@@ -34,6 +36,12 @@ const REVEAL_DISORDER: u64 = 3;
 
 /// A piece that ended this long ago and has no text will not get one. Very short sounds never do.
 const TEXT_IS_OVERDUE_MS: u64 = 8000;
+/// A sound up to this long is shorter than any word. The recogniser says nothing about it.
+const CLICK_MS: u64 = 150;
+/// Speech that goes on is heard about ten times a second. After this long, it does not go on.
+const SILENT_MS: u64 = 1000;
+/// Levels that were on their way when a piece was delivered arrive within this time.
+const LEVELS_ARRIVE_MS: u64 = 500;
 
 /// A piece without words fades away in this time.
 pub const NOISE_FADES_MS: u64 = 300;
@@ -157,6 +165,8 @@ impl Letter {
 /// A letter that is no longer part of the text.
 #[derive(Clone, Copy, Debug)]
 pub struct Leaving {
+    /// The piece it was in.
+    seg: SegId,
     pub letter: char,
     pub place: Place,
     pub since: u64,
@@ -198,12 +208,32 @@ impl Reveal {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Course {
+    GoesOn,
+    /// It ended before the audio sample `to`.
+    Ended {
+        to: u64,
+    },
+    /// Nobody said that it ended, but no more is expected. It goes on when speech is heard in it
+    /// after `since`.
+    PresumedOver {
+        since: u64,
+    },
+}
+
 /// One stretch of speech between two pauses.
 #[derive(Clone, Debug)]
 pub struct Piece {
     pub seg: SegId,
-    ended: Option<u64>,
+    course: Course,
     rev: Option<u32>,
+    /// It gets no text any more, so what is still being said has no unknown letters.
+    has_failed: bool,
+    began_at: Option<u64>,
+    heard_at: u64,
+    /// The last moment with speech, if levels tell it.
+    spoken_until: Option<u64>,
 
     /// Unknown letters so far, and since when more are coming.
     grown: f32,
@@ -214,6 +244,8 @@ pub struct Piece {
     reveal_ends: u64,
     /// When it goes away, because it has no words.
     fades_at: Option<u64>,
+    /// Whether the words after it have closed its gap.
+    is_gap_closed: bool,
     /// Unknown letters that were too many are gone by then.
     shrinks_until: u64,
 
@@ -231,14 +263,19 @@ impl Piece {
     fn new(seg: SegId) -> Piece {
         Piece {
             seg,
-            ended: None,
+            course: Course::GoesOn,
             rev: None,
+            has_failed: false,
+            began_at: None,
+            heard_at: 0,
+            spoken_until: None,
             grown: FIRST_LETTERS,
             growing_since: None,
             letters: Vec::new(),
             reveal_begins: 0,
             reveal_ends: 0,
             fades_at: None,
+            is_gap_closed: false,
             shrinks_until: 0,
             end: None,
             grown_when_known: 0.0,
@@ -263,9 +300,27 @@ impl Piece {
 
     fn hear(&mut self, prob: f32, now: u64) {
         let is_speech = prob >= SPEECH_PROBABILITY;
+        let goes_on = match self.course {
+            Course::GoesOn => true,
+            Course::Ended { .. } => false,
+            Course::PresumedOver { since } => is_speech && now > since,
+        };
+        if !goes_on || self.has_failed {
+            return;
+        }
+
+        self.course = Course::GoesOn;
+        self.heard_at = now;
+        let began_at = *self.began_at.get_or_insert(now);
+        let spoken_until = self.spoken_until.get_or_insert(began_at);
+        if is_speech {
+            *spoken_until = now;
+        }
+
         if is_speech && self.has_faded(now) {
             // It began as a noise, but goes on as speech.
             self.fades_at = None;
+            self.is_gap_closed = false;
             self.grown = FIRST_LETTERS;
             self.growing_since = None;
         }
@@ -275,13 +330,47 @@ impl Piece {
     }
 
     fn finish(&mut self, to: u64, now: u64) {
-        // Whole letters only, so that the next piece stands on the grid.
-        self.grown = self.grown_at(now).ceil();
-        self.growing_since = None;
-        self.ended = Some(to);
-        if self.is_unwritten() {
+        if self.is_growing(now) {
+            self.spoken_until = self.spoken_until.map(|_| now);
+        }
+        if self.is_unwritten() || self.has_more_than_words(now) {
+            // Whole letters only, so that the next piece stands on the grid.
+            self.grown = self.grown_at(now).ceil();
             self.fades_at.get_or_insert(now + TEXT_IS_OVERDUE_MS);
         }
+        self.growing_since = None;
+        self.course = Course::Ended { to };
+    }
+
+    fn has_ended(&self) -> bool {
+        self.course != Course::GoesOn
+    }
+
+    fn is_click(&self) -> bool {
+        let spoken = self.began_at.zip(self.spoken_until);
+        spoken.is_some_and(|(began, until)| until - began <= CLICK_MS)
+    }
+
+    /// Whether unknown letters follow its words, because the text was about less than was said.
+    fn has_more_than_words(&self, now: u64) -> bool {
+        !self.is_unwritten()
+            && (self.unknown_after > 0.0 || self.grown_at(now) > self.grown_when_known)
+    }
+
+    /// Lets the unknown letters after its words go.
+    fn keep_only_words(&mut self, now: u64) {
+        if self.has_more_than_words(now) {
+            self.end = self.end.as_ref().map(|end| {
+                let grown_since = self.grown_at(now) - self.grown_when_known;
+                Motion::resting(end.at(now) + grown_since)
+            });
+            self.grown = self.grown_at(now);
+            self.grown_when_known = self.grown;
+            self.unknown_after = 0.0;
+            self.shrinks_until = now + GLIDE_MS;
+        }
+        self.growing_since = None;
+        self.fades_at = None;
     }
 
     fn is_unwritten(&self) -> bool {
@@ -295,7 +384,7 @@ impl Piece {
     /// When its letters stand still, or are gone.
     fn settles_at(&self, now: u64) -> u64 {
         match self.fades_at {
-            Some(begins) if begins <= now => begins + NOISE_FADES_MS,
+            Some(begins) if self.is_unwritten() && begins <= now => begins + NOISE_FADES_MS,
             _ => self.reveal_ends,
         }
     }
@@ -324,6 +413,8 @@ impl Piece {
         self.growing_since = is_speaking.then_some(now);
         self.grown_when_known = self.grown;
         self.fades_at = None;
+        self.is_gap_closed = false;
+        self.has_failed = false;
 
         // In a pause the text covers everything. While somebody speaks, more is coming.
         self.unknown_after = if is_speaking {
@@ -353,9 +444,7 @@ impl Piece {
             return self.unfaded(now) > 0.0;
         }
 
-        now < self.reveal_ends.max(self.shrinks_until)
-            || self.unknown_after > 0.0
-            || self.grown_at(now) > self.grown_when_known
+        now < self.reveal_ends.max(self.shrinks_until) || self.has_more_than_words(now)
     }
 
     /// When it looks different next: `now` while something moves.
@@ -428,24 +517,38 @@ impl Line {
         })
     }
 
-    /// The end of the last cell in which a known letter is moving or fading. Before it, unknown
-    /// letters wait.
-    pub fn moves_until(&self, now: u64) -> f32 {
-        let moved = self
-            .pieces
-            .iter()
-            .flat_map(|piece| &piece.letters)
-            .filter_map(|letter| letter.in_the_way(now));
-        let removed = self
-            .leaving
-            .iter()
-            .filter(|gone| now < gone.since + LEAVING_MS)
-            .map(|gone| gone.place);
+    /// The cells in which unknown letters of a piece can be seen now. While letters before them
+    /// are still on their way, they wait. They never cover the words after them.
+    pub fn room_for_unknown(&self, piece: &Piece, now: u64) -> Range<f32> {
+        let cell = |place: Place| cell_at(place, self.columns);
+        let is_before = |seg: SegId| seg <= piece.seg;
+        let removed = |before: bool| {
+            let leaving = self.leaving.iter();
+            leaving
+                .filter(move |gone| is_before(gone.seg) == before)
+                .filter(move |gone| now < gone.since + LEAVING_MS)
+                .map(|gone| gone.place)
+        };
+        let letters = |before: bool| {
+            let pieces = self.pieces.iter();
+            pieces
+                .filter(move |other| is_before(other.seg) == before)
+                .flat_map(|other| &other.letters)
+        };
 
-        moved
-            .chain(removed)
-            .map(|place| cell_at(place, self.columns) + 1.0)
-            .fold(0.0, f32::max)
+        let from = letters(true)
+            .filter_map(|letter| letter.in_the_way(now))
+            .chain(removed(true))
+            .map(|place| cell(place) + 1.0)
+            .fold(0.0, f32::max);
+        let to = letters(false)
+            .filter(|letter| letter.letter != ' ' && letter.is_known(now))
+            .map(|letter| letter.standing(now).0)
+            .chain(removed(false))
+            .map(cell)
+            .fold(f32::MAX, f32::min);
+
+        from..to
     }
 
     /// Forgets the oldest pieces.
@@ -460,11 +563,40 @@ impl Line {
         let mut line = Line::new(self.columns);
         let heard = std::mem::take(&mut self.pieces)
             .into_iter()
-            .filter(|piece| piece.ended.is_none_or(|end| end > from));
+            .filter(|piece| match piece.course {
+                Course::GoesOn => true,
+                Course::Ended { to } => to > from,
+                Course::PresumedOver { .. } => false,
+            });
 
         line.settled_at = self.settled_at;
         line.append(heard, now);
         line
+    }
+
+    /// Takes out what is still being said.
+    pub fn take_open(&mut self) -> Vec<Piece> {
+        let pieces = std::mem::take(&mut self.pieces).into_iter();
+        let (open, ended) = pieces.partition(|piece| !piece.has_ended());
+        self.pieces = ended;
+        open
+    }
+
+    /// What is still open was delivered as it is. It goes on only if speech is heard in it later.
+    pub fn presume_over(&mut self, now: u64) {
+        for piece in self.pieces.iter_mut().filter(|piece| !piece.has_ended()) {
+            let since = now + LEVELS_ARRIVE_MS;
+            piece.course = Course::PresumedOver { since };
+        }
+    }
+
+    /// What was not heard lately does not go on.
+    pub fn presume_silent_over(&mut self, now: u64) {
+        for piece in self.pieces.iter_mut().filter(|piece| !piece.has_ended()) {
+            if now > piece.heard_at + SILENT_MS {
+                piece.course = Course::PresumedOver { since: now };
+            }
+        }
     }
 
     pub fn append(&mut self, pieces: impl IntoIterator<Item = Piece>, now: u64) {
@@ -491,7 +623,7 @@ impl Line {
     fn into_leaving(mut self, now: u64) -> Vec<Leaving> {
         let top = self.top.target() as usize;
         for piece in std::mem::take(&mut self.pieces) {
-            self.let_go(piece.letters, now);
+            self.let_go(piece.seg, piece.letters, now);
         }
 
         self.leaving
@@ -541,6 +673,8 @@ impl Line {
     pub fn start(&mut self, seg: SegId, now: u64) {
         if let Some(piece) = self.piece_mut(seg) {
             piece.growing_since = Some(now);
+            piece.began_at = Some(now);
+            piece.heard_at = now;
             self.arrange(now);
         }
     }
@@ -577,34 +711,78 @@ impl Line {
         piece.fades_at = Some(piece.fades_at.map_or(now, |planned| planned.min(now)));
 
         let gone = std::mem::take(&mut piece.letters);
-        self.let_go(gone, now);
+        let seg = piece.seg;
+        self.let_go(seg, gone, now);
     }
 
-    /// Unknown letters of the first `count` pieces fade away. Nobody will explain them any more.
-    fn give_up_first(&mut self, count: usize, now: u64) {
-        for index in 0..count {
-            let piece = &mut self.pieces[index];
-            if piece.is_unwritten() && piece.ended.is_some() {
-                self.fade(index, now);
-            } else if piece.unknown_after > 0.0 {
-                piece.unknown_after = 0.0;
-                piece.shrinks_until = now + GLIDE_MS;
+    /// Short sounds before this piece fade away, because no text is coming for them. A longer
+    /// piece keeps waiting: when pieces are recognised side by side, texts come in any order.
+    fn give_up_before(&mut self, index: usize, now: u64) {
+        for earlier in 0..index {
+            let piece = &self.pieces[earlier];
+            if piece.is_unwritten() && piece.has_ended() && piece.is_click() {
+                self.fade(earlier, now);
             }
         }
     }
 
-    pub fn give_up_unknown(&mut self, now: u64) {
-        self.give_up_first(self.pieces.len(), now);
+    /// Lets unknown letters go when their time is over, and the words after them close the gap.
+    pub fn pass_time(&mut self, now: u64) {
+        let mut has_changed = false;
+        for piece in self.pieces.iter_mut().filter(|piece| piece.has_faded(now)) {
+            if !piece.is_unwritten() {
+                piece.keep_only_words(now);
+                has_changed = true;
+            } else if !piece.is_gap_closed {
+                piece.is_gap_closed = true;
+                has_changed = true;
+            }
+        }
+
+        if has_changed {
+            self.arrange(now);
+        }
+    }
+
+    /// A piece will get no text. Words that it has already stay.
+    pub fn give_up(&mut self, seg: SegId, now: u64) {
+        let Some(index) = self.pieces.iter().position(|piece| piece.seg == seg) else {
+            return;
+        };
+
+        self.pieces[index].has_failed = true;
+        self.give_up_unknown_of(index, now);
         self.arrange(now);
     }
 
-    fn let_go(&mut self, letters: impl IntoIterator<Item = Letter>, now: u64) {
+    fn give_up_unknown_of(&mut self, index: usize, now: u64) {
+        if self.pieces[index].is_unwritten() {
+            self.fade(index, now);
+        } else {
+            self.pieces[index].keep_only_words(now);
+        }
+    }
+
+    /// Unknown letters fade away. Nobody will explain them any more.
+    pub fn give_up_unknown(&mut self, now: u64) {
+        for index in 0..self.pieces.len() {
+            // Only what is still being said, without a word so far, may get some.
+            let piece = &self.pieces[index];
+            if piece.has_ended() || !piece.is_unwritten() {
+                self.give_up_unknown_of(index, now);
+            }
+        }
+        self.arrange(now);
+    }
+
+    fn let_go(&mut self, seg: SegId, letters: impl IntoIterator<Item = Letter>, now: u64) {
         self.leaving.retain(|gone| now < gone.since + LEAVING_MS);
 
         let gone = letters
             .into_iter()
             .filter(|letter| letter.letter != ' ' && letter.is_known(now))
             .map(|letter| Leaving {
+                seg,
                 letter: letter.letter,
                 place: letter.standing(now).0,
                 since: now,
@@ -633,8 +811,7 @@ impl Line {
         if text.is_empty() || echo {
             self.fade(index, now);
         } else {
-            // Text comes in the order of speech, so none is coming for what was before.
-            self.give_up_first(index, now);
+            self.give_up_before(index, now);
 
             // Engines send a text again when it is final. That changes nothing.
             let piece = &mut self.pieces[index];
@@ -722,11 +899,13 @@ impl Line {
             .filter(|(_, survived)| !survived)
             .map(|(letter, _)| letter)
             .collect();
-        self.let_go(gone, now);
+        let seg = self.pieces[index].seg;
+        self.let_go(seg, gone, now);
         self.settled_at = self.settled_at.max(now + LEAVING_MS + APPEARING_MS);
     }
 
-    /// Everything takes its final form and place at once.
+    /// Everything takes its final form and place at once. A piece that is not heard again has
+    /// ended.
     pub fn settle(&mut self) {
         for piece in &mut self.pieces {
             for letter in &mut piece.letters {
@@ -737,6 +916,7 @@ impl Line {
             piece.reveal_ends = 0;
             piece.shrinks_until = 0;
             piece.fades_at = piece.fades_at.map(|_| 0);
+            piece.course = Course::PresumedOver { since: 0 };
             piece.end = piece.end.as_ref().map(Motion::finished);
         }
         self.leaving.clear();
