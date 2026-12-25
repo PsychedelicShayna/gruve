@@ -170,13 +170,13 @@ fn remember_final_text(utterance: &mut Utterance, seq: u64) {
 }
 
 /// GRUVE died while this order was under way.
-fn interrupt(utterance: &mut Utterance, is_over_sound: bool) {
+fn interrupt(utterance: &mut Utterance, is_over_sound: bool, sample: u64) {
     utterance.resend |= may_have_arrived(utterance);
     let is_being_spoken = utterance.stage == Stage::Collecting;
     if let Some(spoken) = &mut utterance.spoken {
-        spoken.cut_off();
+        spoken.cut_off(sample);
         if is_being_spoken {
-            spoken.expect_unknown_words(utterance.utt, is_over_sound);
+            spoken.expect_unknown_words(utterance.utt, is_over_sound, sample);
         }
     }
 }
@@ -279,7 +279,13 @@ impl Machine {
             Event::TimerFired {
                 timer: Timer::Settle(utt),
                 ..
-            } => self.give_up_remembered_words(reading, *utt),
+            } => {
+                self.give_up_remembered_words(reading, *utt);
+                let sample = self.sample;
+                if let Some(spoken) = self.find_spoken(*utt) {
+                    spoken.stop_waiting_for_ends(sample);
+                }
+            }
             Event::Shaped { utt, text } => {
                 let is_awaited = |it: &Spoken| it.shaping == Some(asked_by);
                 let utterance = self.utterances.find_open(*utt);
@@ -458,7 +464,7 @@ impl Machine {
                     .iter_mut()
                     .filter_map(|it| it.spoken.as_mut())
                 {
-                    spoken.cut_off();
+                    spoken.cut_off(self.sample);
                 }
             }
             Event::SpeechStart { seg, sample } => {
@@ -663,7 +669,7 @@ impl Machine {
         if let Rest::Kept(why) = rest {
             self.note_missing_end(&mut utterance, reading);
             if why == KeptWhy::Restarted {
-                interrupt(&mut utterance, reading.is_over_sound());
+                interrupt(&mut utterance, reading.is_over_sound(), self.sample);
             }
             utterance.kept_seq.get_or_insert(asked_by);
             let kept = Kept::new(utterance, why, asked_by);
@@ -778,7 +784,7 @@ impl Machine {
             if let Rest::Kept(why) = rest {
                 is_any_kept = true;
                 self.note_missing_end(&mut utterance, reading);
-                interrupt(&mut utterance, reading.is_over_sound());
+                interrupt(&mut utterance, reading.is_over_sound(), self.sample);
                 let kept = Kept::new(utterance, why, self.seq);
                 self.utterances.kept.push(kept);
             }
@@ -789,7 +795,7 @@ impl Machine {
                 kept.utterance.words = Words::Required;
             }
             if let Some(spoken) = &mut kept.utterance.spoken {
-                spoken.give_up_awaited_text();
+                spoken.give_up_awaited_text(self.sample);
             }
         }
         is_any_kept

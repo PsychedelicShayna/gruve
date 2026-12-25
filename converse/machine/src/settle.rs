@@ -292,10 +292,11 @@ impl Machine {
     /// its time to hear a "no" or a "don't" after all.
     pub(crate) fn settling_took_too_long(&mut self, utt: UttId) {
         self.give_up_last_words_of(utt);
+        let sample = self.sample;
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
-        spoken.give_up_awaited_text();
+        spoken.give_up_awaited_text(sample);
         if !spoken.is_waiting_command() {
             spoken.give_up_other_answers();
         }
