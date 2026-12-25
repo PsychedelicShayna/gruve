@@ -370,12 +370,14 @@ impl Machine {
                 self.attempts.confirm(prompt, self.now_ms);
                 // An earlier attempt can be accepted late. That does not make it the newest.
                 let newest = self.turn.order.as_ref().map(|order| order.prompt);
+                // Somebody can order more while the answer to this one is still being prepared.
+                let owes_words = self.turn.order.take().filter(|it| self.owes_words(it));
                 self.turn.order = Some(CurrentOrder {
                     prompt: newest.map_or(prompt, |newest| newest.max(prompt)),
                     is_acknowledged: false,
-                    wants_words,
+                    wants_words: wants_words || owes_words.is_some(),
                     is_spoken: false,
-                    is_reminded: false,
+                    is_reminded: owes_words.is_some_and(|it| it.is_reminded),
                     heard: Vec::new(),
                 });
             }
@@ -397,6 +399,14 @@ impl Machine {
             AgentState::Asked if awaited == 1 => self.await_turn_of(prompt),
             _ => {}
         }
+    }
+
+    /// Whether the person still waits to hear words about this order.
+    fn owes_words(&self, order: &CurrentOrder) -> bool {
+        let mut prompts = self.turn.prompts.iter();
+        let is_unanswered =
+            prompts.any(|it| it.prompt == order.prompt && !it.is_done && !it.is_answered);
+        is_unanswered && order.wants_words && !order.is_spoken
     }
 
     pub(crate) fn await_turn_of(&mut self, prompt: PromptId) {
