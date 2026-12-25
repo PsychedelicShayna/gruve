@@ -9,7 +9,7 @@ use gruve_events::{
 
 use crate::Machine;
 use crate::attempts::Origin;
-use crate::moments::HeardSpeech;
+use crate::moments::Reading;
 use crate::notices::describe;
 use crate::utterance::Utterance;
 use crate::workers::worker_name;
@@ -47,6 +47,8 @@ struct Speech {
     asked_seq: u64,
     /// The event with which the first word was heard.
     heard_seq: Option<u64>,
+    /// The event with which it was paused.
+    paused_seq: Option<u64>,
     /// The sentence that is being read, counted from 1.
     sentence: u16,
     /// Not known before the voice has said its first sentence.
@@ -188,10 +190,23 @@ impl Machine {
             phase: Phase::Preparing,
             asked_seq: self.seq,
             heard_seq: None,
+            paused_seq: None,
             sentence: from,
             of: 0,
         });
         self.note_sound();
+    }
+
+    /// It goes on with the sentence that nobody has heard to its end. For them it is the same speech,
+    /// so it is as old as before, also if no report says that they have heard any of it.
+    fn start_voice_again(&mut self, before: Speech, is_fallback: bool) {
+        let is_fallback = is_fallback || before.is_fallback;
+        self.start_voice(before.words, is_fallback, before.sentence);
+        let Some(current) = &mut self.mouth.current else {
+            return;
+        };
+        current.of = before.of;
+        (current.asked_seq, current.heard_seq) = (before.asked_seq, before.heard_seq);
     }
 
     /// Whether the microphone is open, or an order that was spoken is not understood yet. GRUVE's own
@@ -203,7 +218,7 @@ impl Machine {
 
     /// Nobody may talk into an open microphone.
     pub(crate) fn pause_voice(&mut self) {
-        let by = self.find_captured();
+        let (by, seq) = (self.find_captured(), self.seq);
         let Some(current) = &mut self.mouth.current else {
             return;
         };
@@ -211,6 +226,7 @@ impl Machine {
             return;
         }
         current.phase = Phase::Paused { by };
+        current.paused_seq = Some(seq);
         let speech = current.speech;
 
         self.row("M6");
@@ -262,19 +278,20 @@ impl Machine {
         self.mouth.stopped = place.filter(|(_, of)| *of > 0);
     }
 
-    /// What is read now, if anything of it was heard.
-    pub(crate) fn find_heard_speech(&self) -> Option<HeardSpeech> {
+    /// What is read now, also if nothing of it was heard yet.
+    pub(crate) fn find_reading(&self) -> Option<Reading> {
         let current = self.mouth.current.as_ref()?;
-        Some(HeardSpeech {
+        Some(Reading {
             asked_seq: current.asked_seq,
-            heard_seq: current.heard_seq?,
+            heard_seq: current.heard_seq,
+            paused_seq: current.paused_seq,
         })
     }
 
     /// Somebody takes this speech back. Returns whether it was still being read.
     pub(crate) fn stop_speech_heard_at(&mut self, heard_seq: u64) -> bool {
-        let heard = self.find_heard_speech();
-        if heard.is_none_or(|it| it.heard_seq != heard_seq) {
+        let reading = self.find_reading();
+        if reading.and_then(|it| it.heard_seq) != Some(heard_seq) {
             return false;
         }
         self.end_this_text();
@@ -299,11 +316,7 @@ impl Machine {
             && let Some(paused) = self.mouth.current.take()
         {
             self.row("M7");
-            let (heard_seq, of) = (paused.heard_seq, paused.of);
-            self.start_voice(paused.words, paused.is_fallback, paused.sentence);
-            if let Some(resumed) = &mut self.mouth.current {
-                (resumed.heard_seq, resumed.of) = (heard_seq, of);
-            }
+            self.start_voice_again(paused, false);
         }
     }
 
@@ -399,12 +412,7 @@ impl Machine {
         self.row("M4");
         self.act(Effect::StopSpeech { speech });
         if !failed.is_fallback {
-            let heard_seq = failed.heard_seq;
-            self.start_voice(failed.words, true, failed.sentence);
-            if let Some(current) = &mut self.mouth.current {
-                (current.heard_seq, current.of) = (heard_seq, failed.of);
-            }
-            return;
+            return self.start_voice_again(failed, true);
         }
 
         let mut origin = failed.words.origin;

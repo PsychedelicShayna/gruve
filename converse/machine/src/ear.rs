@@ -6,7 +6,7 @@ use gruve_events::{Began, Cue, EarState, Event, Problem, SegId, Stage, State, Ti
 
 use crate::Machine;
 use crate::asks::NewestAsk;
-use crate::capture::SAMPLES_PER_MS;
+use crate::capture::{MissingEnd, SAMPLES_PER_MS};
 use crate::notices::{TRY_AGAIN, describe};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -31,12 +31,27 @@ pub(crate) struct Ear {
     sound_until: u64,
     /// Speech that is going on and belongs to no utterance.
     overheard: Option<NewSpeech>,
-    /// The latest events, each with the sample at which it came.
+    /// The latest events, each with the time at which it came.
     passed: Vec<Passed>,
+    /// Everything that began before this sample has been told.
+    heard_until: u64,
+    /// The utterances that the key has just ended, the oldest first. Their last words can still be
+    /// unnoticed.
+    ended: Vec<Ended>,
+}
+
+#[derive(Debug)]
+struct Ended {
+    utt: UttId,
+    /// The last sample at which that can have been.
+    until: u64,
+    /// Nobody waits for its last words any more. They still belong to no other utterance.
+    is_given_up: bool,
 }
 
 #[derive(Debug)]
 struct Passed {
+    ms: u64,
     sample: u64,
     seq: u64,
 }
@@ -48,7 +63,9 @@ pub(crate) struct NewSpeech {
     /// The last event before it began. Whatever came after that is later than these words, also if
     /// they were only noticed behind it.
     pub(crate) seq: u64,
-    /// The event with which it was noticed.
+    /// The event with which GRUVE learned of it.
+    pub(crate) told_seq: u64,
+    /// The last event that they can be about. The person had no time yet to notice a later one.
     pub(crate) noticed_seq: u64,
     /// Its first sample.
     pub(crate) from: u64,
@@ -114,6 +131,7 @@ impl Machine {
         self.row("E2");
         self.ear.overheard = None;
         self.turn_ear(Mode::Off);
+        self.give_up_last_words();
 
         let what_happened = describe(problem);
         let (text, hint) = match self.lose_unfinished_speech() {
@@ -150,19 +168,135 @@ impl Machine {
 
     /// Speech is noticed a little later than it begins, so what came in between has to be known then.
     pub(crate) fn note_when_it_came(&mut self) {
-        let (seq, sample) = (self.seq, self.sample);
-        let kept = self.limits.speech_noticed.as_millis() as u64 * SAMPLES_PER_MS;
+        let kept_ms = self.limits.speech_noticed.as_millis() as u64;
+        let (ms, sample, seq) = (self.now_ms, self.sample, self.seq);
+        // While the microphone is off, only the time goes on.
+        let is_old = |it: &Passed| ms.saturating_sub(it.ms) > kept_ms || it.ms > ms;
         let passed = &mut self.ear.passed;
-        passed.retain(|it| (sample.saturating_sub(kept)..=sample).contains(&it.sample));
-        passed.push(Passed { sample, seq });
+        // The last one of them tells what came before the first one that is not old. Whatever came at
+        // the same moment stays too: in the journal, what the machine published then stands behind it.
+        let old = passed.iter().take_while(|it| is_old(it));
+        let last_ms = old.last().map(|it| it.ms);
+        let gone = passed
+            .iter()
+            .take_while(|it| last_ms.is_some_and(|ms| it.ms < ms));
+        let gone = gone.count();
+        passed.drain(..gone);
+        passed.push(Passed { ms, sample, seq });
     }
 
-    pub(crate) fn find_event_before(&self, sample: u64) -> u64 {
-        let passed = &self.ear.passed;
-        let before = passed.iter().rfind(|it| it.sample <= sample);
-        let before = before.map(|it| it.seq);
-        // Everything older came before it too.
-        before.unwrap_or_else(|| passed.first().map_or(self.seq, |it| it.seq) - 1)
+    /// The last event before this sample. Without one, it is so long ago that nobody knows it any more.
+    fn find_event_before(&self, sample: u64) -> Option<u64> {
+        let mut passed = self.ear.passed.iter();
+        passed.rfind(|it| it.sample <= sample).map(|it| it.seq)
+    }
+
+    /// The same, or the oldest one that is still known.
+    pub(crate) fn find_last_event_before(&self, sample: u64) -> u64 {
+        let oldest = self.ear.passed.first().map_or(self.seq, |it| it.seq);
+        self.find_event_before(sample).unwrap_or(oldest)
+    }
+
+    fn count_reaction_samples(&self) -> u64 {
+        self.limits.reaction.as_millis() as u64 * SAMPLES_PER_MS
+    }
+
+    /// The last event before speech that began at this sample, and the last one that it can be about.
+    pub(crate) fn find_place_of(&self, sample: u64) -> (u64, u64) {
+        let oldest = self.ear.passed.first().map_or(self.seq, |it| it.seq);
+        let before = self.find_event_before(sample);
+        let noticed = self.find_event_before(sample.saturating_sub(self.count_reaction_samples()));
+        (
+            before.unwrap_or(oldest.saturating_sub(1)),
+            noticed.unwrap_or_default(),
+        )
+    }
+
+    /// Everything that began before this sample has been told.
+    pub(crate) fn note_heard_until(&mut self, sample: u64) {
+        self.ear.heard_until = self.ear.heard_until.max(sample);
+    }
+
+    /// What was said until then is known. After that, somebody may have begun to speak.
+    pub(crate) fn heard_until(&self) -> u64 {
+        self.ear.heard_until.min(self.sample)
+    }
+
+    /// Words that nobody has noticed yet still belong to the utterance.
+    pub(crate) fn wait_for_last_words(&mut self, utt: UttId) {
+        let lag = self.limits.sample_lag;
+        let until = self.sample + lag.as_millis() as u64 * SAMPLES_PER_MS;
+        let timers = &self.timers;
+        let ended = &mut self.ear.ended;
+        ended.retain(|it| it.is_given_up || timers.is_running(Timer::Heard(it.utt)));
+        ended.push(Ended {
+            utt,
+            until,
+            is_given_up: false,
+        });
+        self.start_timer(Timer::Heard(utt), lag);
+    }
+
+    /// Everything that began before the end of this utterance has been told.
+    pub(crate) fn last_words_are_known(&mut self, utt: UttId) {
+        let ended = &mut self.ear.ended;
+        if let Some(place) = ended.iter().position(|it| it.utt == utt) {
+            ended.drain(..=place);
+        }
+        self.consider_settled(utt);
+    }
+
+    /// Returns what is missing if the last words of this utterance can still be unnoticed. Up to the
+    /// one sample, everything is known. Whoever was asked for the whole recording since this event
+    /// has the rest.
+    pub(crate) fn stop_waiting_for_last_words(
+        &mut self,
+        utt: UttId,
+        known_until: u64,
+        since_seq: u64,
+    ) -> Option<MissingEnd> {
+        if !self.timers.is_running(Timer::Heard(utt)) {
+            return None;
+        }
+        let ended = self.ear.ended.iter_mut().find(|it| it.utt == utt)?;
+        ended.is_given_up = true;
+        let until = ended.until;
+        Some(MissingEnd {
+            since_seq,
+            last_seq: self.find_last_event_before(until),
+            is_over_sound: self.is_over_sound() || known_until < self.ear.sound_until,
+        })
+    }
+
+    /// Whoever is still speaking may mean the next one.
+    pub(crate) fn forget_end_of(&mut self, utt: UttId) {
+        self.ear.ended.retain(|it| it.utt != utt);
+    }
+
+    /// The utterance that had just been ended when these words had already begun.
+    fn find_just_ended(&self, sample: u64) -> Option<&Ended> {
+        let is_waiting = |utt: UttId| self.timers.is_running(Timer::Heard(utt));
+        let mut ended = self.ear.ended.iter();
+        ended.find(|it| sample < it.until && (it.is_given_up || is_waiting(it.utt)))
+    }
+
+    /// They began before the key ended this utterance, but nobody waited any longer to be told.
+    fn late_words_began(&mut self, utt: UttId, speech: NewSpeech) {
+        if self.can_reopen(utt) {
+            self.settle_again(utt);
+            return self.last_words_began(utt, speech);
+        }
+        // If somebody has recognised the whole recording since then, it has them.
+        let is_kept = self.utterances.is_kept(utt);
+        let spoken = self.utterances.find_unsent_speech(utt);
+        if is_kept && spoken.is_some_and(|it| it.is_end_unheard()) {
+            self.kept_words_began(utt, speech);
+        }
+    }
+
+    /// Whether the microphone can hear this PC now.
+    pub(crate) fn is_over_sound(&self) -> bool {
+        self.ear.is_pc_playing || self.is_voice_audible() || self.sample < self.ear.sound_until
     }
 
     /// This PC does not make a sound any more.
@@ -172,7 +306,8 @@ impl Machine {
 
     /// For how long the microphone still hears a sound that is over.
     pub(crate) fn count_lingering_samples(&self) -> u64 {
-        self.limits.sound_lingers.as_millis() as u64 * SAMPLES_PER_MS
+        let lingers = self.limits.sound_lingers + self.limits.sample_lag;
+        lingers.as_millis() as u64 * SAMPLES_PER_MS
     }
 
     /// The talk key begins an utterance, and pressed again it ends it.
@@ -209,17 +344,26 @@ impl Machine {
 
     pub(crate) fn speech_started(&mut self, seg: SegId, sample: u64) {
         let asked = self.find_newest_ask();
-        let asked = asked.filter(|it| it.sample <= sample);
+        let asked = asked.filter(|it| it.sample + self.count_reaction_samples() <= sample);
+        let (seq, noticed_seq) = self.find_place_of(sample);
         let speech = NewSpeech {
             seg,
-            seq: self.find_event_before(sample),
-            noticed_seq: self.seq,
+            seq,
+            told_seq: self.seq,
+            noticed_seq,
             from: sample,
             asked,
             is_over_sound: self.ear.is_pc_playing
                 || self.is_voice_audible()
                 || sample < self.ear.sound_until,
         };
+        if let Some(ended) = self.find_just_ended(sample) {
+            let utt = ended.utt;
+            if !ended.is_given_up {
+                return self.last_words_began(utt, speech);
+            }
+            return self.late_words_began(utt, speech);
+        }
         match self.ear.mode {
             Mode::Capturing(utt) => self.speech_goes_on(utt, speech),
             Mode::Tail(utt) if self.can_reopen(utt) => {
@@ -275,5 +419,14 @@ impl Machine {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+impl Machine {
+    /// Of which utterances the last words can still come: until when, and whether nobody waits.
+    pub(crate) fn list_ended(&self) -> Vec<(UttId, u64, bool)> {
+        let ended = self.ear.ended.iter();
+        ended.map(|it| (it.utt, it.until, it.is_given_up)).collect()
     }
 }

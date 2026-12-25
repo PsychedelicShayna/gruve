@@ -59,6 +59,12 @@ impl Machine {
             self.row("U7");
             return self.obey_spoken(utt, Command::Stop);
         }
+        if self.timers.is_running(Timer::Heard(utt)) {
+            return;
+        }
+        let Some(spoken) = self.find_spoken(utt) else {
+            return;
+        };
         if spoken.is_whole_awaited() && !spoken.is_piece_incomplete() {
             return self.wait_for_whole(utt);
         }
@@ -83,6 +89,31 @@ impl Machine {
             false => {
                 let text = spoken.join_text();
                 self.finish_text(utt, &text);
+            }
+        }
+    }
+
+    /// Nobody will tell of the last words any more, so only the recording has them. An answer about all
+    /// of it counts if it was asked for at this event or later. Returns whether anybody waited for them.
+    fn give_up_last_words_of(&mut self, utt: UttId) -> bool {
+        let known_until = self.find_spoken(utt).map(|it| it.known_until());
+        let missing_end =
+            known_until.and_then(|it| self.stop_waiting_for_last_words(utt, it, self.seq));
+        self.clear_timer(Timer::Heard(utt));
+        if let Some(spoken) = self.find_spoken(utt)
+            && let Some(missing_end) = missing_end
+        {
+            spoken.miss_end(missing_end);
+        }
+        missing_end.is_some()
+    }
+
+    /// The same for all of them.
+    pub(crate) fn give_up_last_words(&mut self) {
+        let open: Vec<_> = self.utterances.open.iter().map(|it| it.utt).collect();
+        for utt in open {
+            if self.give_up_last_words_of(utt) {
+                self.consider_settled(utt);
             }
         }
     }
@@ -168,9 +199,16 @@ impl Machine {
             |it: &&mut Utterance| matches!(it.stage, Stage::Checking | Stage::Sending) && !is_out;
         let spoken = checked.filter(is_waiting).and_then(|it| it.spoken.as_ref());
         if spoken.is_some_and(|it| it.is_final && !it.does_text_hold()) {
+            self.settle_again(utt);
+            self.consider_settled(utt);
+        }
+    }
+
+    /// If its text was final, it is not any more.
+    pub(crate) fn settle_again(&mut self, utt: UttId) {
+        if self.find_spoken(utt).is_some_and(|it| it.is_final) {
             self.forget_final_text(utt);
             self.enter_stage(utt, Stage::Settling);
-            self.consider_settled(utt);
         }
     }
 
@@ -248,6 +286,7 @@ impl Machine {
     /// Whatever has no text by now gets none. What has come can still be enough. Only a command gets
     /// its time to hear a "no" or a "don't" after all.
     pub(crate) fn settling_took_too_long(&mut self, utt: UttId) {
+        self.give_up_last_words_of(utt);
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
@@ -395,7 +434,7 @@ impl Machine {
     /// Everything that was concluded from the text is void.
     fn forget_final_text(&mut self, utt: UttId) {
         self.cancel_question(utt);
-        for timer in [Timer::Settle(utt), Timer::Whole(utt), Timer::Check(utt)] {
+        for timer in [Timer::Heard, Timer::Settle, Timer::Whole, Timer::Check].map(|it| it(utt)) {
             self.clear_timer(timer);
         }
 

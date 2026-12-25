@@ -246,6 +246,15 @@ impl Utterances {
     }
 }
 
+/// Whether nobody needs the recording any more when it comes to rest like that in this stage.
+pub(crate) fn is_gone(rest: Rest, stage: Stage) -> bool {
+    match rest {
+        Rest::Done => stage != Stage::Sent,
+        Rest::Empty | Rest::Dropped => true,
+        Rest::Kept(_) | Rest::Parked => false,
+    }
+}
+
 impl Machine {
     pub(crate) fn enter_stage(&mut self, utt: UttId, stage: Stage) {
         if let Some(utterance) = self.utterances.find_open(utt) {
@@ -271,6 +280,15 @@ impl Machine {
         if let Some(spoken) = &mut utterance.spoken {
             // If it is sent after all, it goes out as it is.
             spoken.shaping = None;
+            // Of a recording that nobody needs any more, nothing is missing.
+            if is_gone(rest, utterance.stage) {
+                self.forget_end_of(utt);
+            } else {
+                // Whatever was asked for until now does not have it.
+                let known_until = spoken.known_until();
+                let missing_end = self.stop_waiting_for_last_words(utt, known_until, self.seq + 1);
+                spoken.missing_end = missing_end.or(spoken.missing_end);
+            }
             self.forget_timers_of(utt, utterance.stage, spoken);
         }
         if rest == Rest::Empty || rest == Rest::Done && utterance.stage != Stage::Sent {
@@ -390,7 +408,7 @@ impl Machine {
     fn find_what_is_meant(&self) -> Meant {
         Meant {
             unconfirmed: self.list_unconfirmed_orders(),
-            speech: self.find_heard_speech(),
+            speech: self.find_reading(),
             failed: self.find_failed(),
         }
     }
