@@ -743,7 +743,7 @@ impl Conversation {
             "an order is sent without words that GRUVE knows",
         );
         self.demand(
-            order.typed.is_some() || hearing.has_words_in_pieces() || !order.is_over_sound,
+            order.typed.is_some() || hearing.has_place_for(&raw_words) || !order.is_over_sound,
             "an order is sent that this PC may have said",
         );
         let is_its_own = cleaned.is_none_or(|text| text == clean_up(raw));

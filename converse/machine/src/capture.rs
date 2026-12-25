@@ -1059,10 +1059,10 @@ impl Spoken {
     }
 
     /// Whether words that none of these pieces has can be from this PC. The pieces tell that. If none
-    /// of them has any words, nobody knows when they were said.
+    /// of them has more than GRUVE's name, nobody knows when they were said.
     fn can_be_from_pc(&self, pieces: &[&Segment]) -> bool {
         let mut known = pieces.iter().map(|it| slice::from_ref(*it));
-        let has_words = known.any(|it| !list_final_words(it).is_empty());
+        let has_words = known.any(|it| has_content(&list_final_words(it).join(" ")));
         !has_words && self.is_over_sound || pieces.iter().any(|it| it.is_doubtful())
     }
 
