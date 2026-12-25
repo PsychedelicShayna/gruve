@@ -157,7 +157,9 @@ impl Voice {
         if let Some(reading) = &mut self.reading
             && reading.is_heard
         {
-            reading.heard.get_or_insert(self.now);
+            // A report that comes during a pause is about the time before it.
+            let latest = reading.paused.unwrap_or(self.now);
+            reading.heard.get_or_insert(latest);
         }
     }
 
