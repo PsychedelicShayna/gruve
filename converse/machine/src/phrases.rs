@@ -24,6 +24,9 @@ const END_PHRASES: &[&[&str]] = &[
     &["number", "one"],
 ];
 
+/// This can stand behind a command too. But it ends no order: "could you please" goes on.
+const PLEASE: &[&[&str]] = &[&["please"]];
+
 /// What can stand between two sentences.
 const SEPARATORS: &[char] = &['.', ',', ':', ';', '!', '?', '…', '—', '–', ')', '"', '”'];
 
@@ -143,6 +146,7 @@ fn find_endings(words: &[Word]) -> Vec<usize> {
     while let Some(phrase) = END_PHRASES
         .iter()
         .chain(WAKE_PHRASES)
+        .chain(PLEASE)
         .find(|phrase| ends_with(&words[..at], phrase))
     {
         at -= phrase.len();
@@ -215,6 +219,7 @@ mod tests {
             ("Fresh conversation, thanks", Command::Fresh, false),
             ("yes", Command::Approve, false),
             ("yes, do it", Command::Approve, false),
+            ("Yes, please.", Command::Approve, false),
             ("Number one, make it so.", Command::Approve, true),
             ("Don’t", Command::Refuse, false),
             ("Computer,stop", Command::Stop, true),
