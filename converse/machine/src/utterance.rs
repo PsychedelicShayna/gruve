@@ -10,6 +10,7 @@ use gruve_events::{
 
 use crate::Machine;
 use crate::phrases::{Meaning, understand};
+use crate::workers::IsCertain;
 
 #[derive(Debug)]
 pub(crate) struct Utterance {
@@ -40,7 +41,7 @@ pub(crate) struct Kept {
 impl Kept {
     /// Whether nothing can have come of it, in any attempt.
     pub(crate) fn did_not_arrive(&self) -> bool {
-        !self.utterance.resend && matches!(self.why, KeptWhy::NotSent(_))
+        matches!(self.why, KeptWhy::NotSent(_))
     }
 }
 
@@ -115,7 +116,13 @@ impl Machine {
         self.take_to_rest(utt, Rest::Done);
     }
 
-    pub(crate) fn keep(&mut self, utt: UttId, why: KeptWhy) {
+    pub(crate) fn keep(&mut self, utt: UttId, mut why: KeptWhy) {
+        // An earlier attempt may have been carried out, even if this one never left.
+        if let KeptWhy::NotSent(problem) = why
+            && self.utterances.find_open(utt).is_some_and(|it| it.resend)
+        {
+            why = KeptWhy::MayHaveRun(problem);
+        }
         if let Some(utterance) = self.take_to_rest(utt, Rest::Kept(why)) {
             self.utterances.kept.push(Kept {
                 utterance,
@@ -144,13 +151,22 @@ impl Machine {
                 _ => Rest::Dropped,
             };
             self.take_to_rest(utt, rest);
+            if rest == Rest::Dropped {
+                self.take_permission_from(utt);
+            }
         }
     }
 
     /// Typed text needs no cleaning, and it is always meant for the assistant. Only whether it
     /// asks for spoken words is open. An order to explain certainly does.
     fn check_typed(&mut self, utt: UttId, text: &str) {
-        let asks_for_words = understand(text) == Meaning::Command(Command::Explain);
+        let asks_for_words = matches!(
+            understand(text),
+            Meaning::Command {
+                command: Command::Explain,
+                ..
+            }
+        );
         let question = (!asks_for_words).then(|| self.numbers.next_ask());
 
         self.utterances.open.push(Utterance {
@@ -217,6 +233,15 @@ impl Machine {
     /// the order. Returns whether that is so.
     fn cancel_order(&mut self, utt: UttId) -> bool {
         self.row("U30");
+        if let Some(IsCertain(is_certain)) = self.find_work_for(utt) {
+            self.play(Cue::Say(State::No));
+            let text = match is_certain {
+                true => "A worker is still busy with it.",
+                false => "A worker may still be busy with it.",
+            };
+            self.notify_with_hint(text, "stop");
+            return false;
+        }
         if !self.take_back(utt) {
             self.play(Cue::Say(State::No));
             self.notify_with_hint("It is already on its way to the assistant.", "stop");
@@ -232,11 +257,36 @@ impl Machine {
                 rest: Rest::Dropped,
             });
         }
+        self.take_permission_from(utt);
+        self.tell_news_alone(utt);
         if !self.utterances.any_unsent() && !self.turn.news_is_due {
             self.stop_waiting_for_start();
         }
         self.play(Cue::Say(State::Cancelled));
         true
+    }
+
+    /// "Yes" and "no" are commands only while a question about the desktop is open. What cannot
+    /// be undone also needs GRUVE's name, so that no stray word allows it. A command from a key or
+    /// the command line has no name, and cannot say which question it means. So far only the
+    /// assistant explains anything.
+    pub(crate) fn is_command_now(&mut self, command: Command, by_name: bool) -> bool {
+        let is_serious = self.asks.open.last().map(|newest| newest.serious);
+        match (command, is_serious) {
+            (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
+            (Command::Approve | Command::Refuse, _)
+                if !by_name && self.has_assistant_asked_since() =>
+            {
+                let text = "That goes to the assistant. A step on the desktop still waits.";
+                self.notify_with_hint(text, "number one, do it");
+                false
+            }
+            (Command::Approve, Some(true)) if !by_name => {
+                self.notify_with_hint("This cannot be undone.", "number one, do it");
+                false
+            }
+            _ => true,
+        }
     }
 
     pub(crate) fn typed(&mut self, text: &str) {
@@ -253,8 +303,7 @@ impl Machine {
         });
 
         match understand(text) {
-            // GRUVE cannot explain anything itself yet, so that goes to the assistant.
-            Meaning::Command(command) if command != Command::Explain => {
+            Meaning::Command { command, by_name } if self.is_command_now(command, by_name) => {
                 let ending = Ending::Command(command);
                 self.emit(Event::UttEnded { utt, ending });
                 self.emit(Event::UttRest {

@@ -10,7 +10,7 @@ use player::Player;
 
 const TRACES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/converse/traces");
 
-/// Rows without a number: what each report does, and how a run closes.
+/// Rows without a number: what each report does, how a run closes, and what becomes of a question.
 const NAMED_ROWS: &[&str] = &[
     "report.received",
     "report.progress",
@@ -25,15 +25,19 @@ const NAMED_ROWS: &[&str] = &[
     "report.complete",
     "close.reported",
     "close.silent",
+    "ask.open",
+    "ask.answered",
+    "ask.gone",
+    "ask.failed",
 ];
 
-/// What the machine cannot do yet: listen, speak, and send workers.
+/// What the machine cannot do yet: listen and speak.
 fn list_rows_to_come() -> BTreeSet<String> {
     let ear = (1..=27).map(|number| format!("E{number}"));
     let spoken = (1..=19).chain([29]).map(|number| format!("U{number}"));
     let speech = (1..=9).map(|number| format!("M{number}"));
-    // Work and speech have to wait for "received", and a sound is no answer to a question for words.
-    let other_tools = [10, 11, 12, 19].map(|number| format!("T{number}"));
+    // A sound is no answer to a question for words.
+    let other_tools = [12, 19].map(|number| format!("T{number}"));
     ear.chain(spoken).chain(speech).chain(other_tools).collect()
 }
 

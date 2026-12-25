@@ -29,6 +29,11 @@ pub struct Limits {
     pub active: Duration,
     /// The assistant's provider asks for a longer wait than this: give up instead.
     pub long_retry: Duration,
+    /// Exact desk steps need an order that is not older than this.
+    pub order_lives: Duration,
+    /// A finished worker can be given more work for this long.
+    pub worker_rests: Duration,
+    pub running_workers: usize,
     /// From this probability on, an order asks for spoken words.
     pub words_required: f32,
     /// Up to this probability, it does not.
@@ -37,6 +42,8 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
+        const MINUTE: u64 = 60;
+
         Limits {
             check: Duration::from_secs(4),
             accept: Duration::from_secs(5),
@@ -50,6 +57,9 @@ impl Default for Limits {
             tick_again: Duration::from_secs(60),
             active: Duration::from_secs(90),
             long_retry: Duration::from_secs(10),
+            order_lives: Duration::from_secs(10 * MINUTE),
+            worker_rests: Duration::from_secs(30 * MINUTE),
+            running_workers: 4,
             words_required: 0.70,
             words_not_needed: 0.30,
         }

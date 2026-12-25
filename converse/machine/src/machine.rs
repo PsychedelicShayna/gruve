@@ -4,14 +4,18 @@ use std::time::Duration;
 
 use gruve_events::{
     AskId, Began, CallId, Clock, Command, Cue, EarState, Effect, Envelope, Event, KeptOrder,
-    OpenUtterance, Problem, PromptId, Report, Snapshot, Timer, Tool, UttId,
+    OpenAsk, OpenUtterance, Problem, PromptId, Report, RunningWorker, Snapshot, Timer, Tool, UttId,
+    WorkerId,
 };
 
+use crate::asks::Asks;
+use crate::attempts::Attempts;
 use crate::limits::Limits;
 use crate::run::Run;
 use crate::timers::Timers;
 use crate::turn::Turn;
 use crate::utterance::Utterances;
+use crate::workers::Worker;
 
 /// The numbers given out last. A number is never given out twice.
 #[derive(Debug, Default)]
@@ -19,6 +23,7 @@ pub(crate) struct Numbers {
     utterance: u64,
     ask: u64,
     prompt: u64,
+    worker: u32,
 }
 
 impl Numbers {
@@ -35,6 +40,11 @@ impl Numbers {
     pub(crate) fn next_prompt(&mut self) -> PromptId {
         self.prompt += 1;
         PromptId(self.prompt)
+    }
+
+    pub(crate) fn next_worker(&mut self) -> WorkerId {
+        self.worker += 1;
+        WorkerId(self.worker)
     }
 }
 
@@ -54,10 +64,15 @@ pub struct Machine {
     pub(crate) utterances: Utterances,
     pub(crate) turn: Turn,
     pub(crate) run: Run,
+    pub(crate) attempts: Attempts,
+    pub(crate) workers: Vec<Worker>,
+    pub(crate) asks: Asks,
     /// The last report that waits for the person.
     pub(crate) held: Option<Report>,
     /// An order has been sent since, so the next answer may let go of what is held.
     pub(crate) held_is_answered: bool,
+    /// The event with which the assistant last asked something, or said that it holds something.
+    pub(crate) held_seq: u64,
     /// Why the last bad sound was played, if it came from GRUVE and not from the assistant.
     pub(crate) last_bad: Option<Problem>,
 
@@ -78,8 +93,12 @@ impl Machine {
             utterances: Utterances::default(),
             turn: Turn::default(),
             run: Run::default(),
+            attempts: Attempts::default(),
+            workers: Vec::new(),
+            asks: Asks::default(),
             held: None,
             held_is_answered: false,
+            held_seq: 0,
             last_bad: None,
             effects: Vec::new(),
             rows: Vec::new(),
@@ -165,6 +184,9 @@ impl Machine {
 
     pub(crate) fn hold(&mut self, report: Option<Report>) {
         self.held_is_answered = false;
+        if report.is_some() {
+            self.held_seq = self.seq;
+        }
         if self.held != report {
             self.held = report.clone();
             self.emit(Event::Held { report });
@@ -181,6 +203,8 @@ impl Machine {
                 self.start_fresh_conversation();
                 self.confirm_fresh_conversation();
             }
+            Command::Approve => self.answer_newest_ask(true),
+            Command::Refuse => self.answer_newest_ask(false),
             _ => {}
         }
     }
@@ -210,11 +234,7 @@ impl Machine {
         match tool {
             Tool::Report(report) => self.report(call, report),
             Tool::Speak { text, .. } => self.show_words(call, text),
-            Tool::Delegate { .. } => {
-                let answer =
-                    "You have no helpers yet, so this cannot be done. Tell them with report.";
-                self.answer(call, answer, true);
-            }
+            Tool::Delegate { .. } => self.delegate(call, tool),
             Tool::Invalid { why, .. } => {
                 self.row("T13");
                 self.answer(call, why, true);
@@ -225,7 +245,11 @@ impl Machine {
     fn take(&mut self, event: &Event) {
         match event {
             Event::Typed { text } => self.typed(text),
-            Event::User { command } => self.obey(*command),
+            Event::User { command } => {
+                if self.is_command_now(*command, false) {
+                    self.obey(*command);
+                }
+            }
             Event::KeptChosen { utt, send } => self.choose_kept(*utt, *send),
             Event::TimerFired { timer, generation } => self.timer_fired(*timer, *generation),
 
@@ -237,7 +261,10 @@ impl Machine {
             Event::AgentUp => self.agent_is_up(),
             Event::AgentDown { problem } => self.agent_is_down(*problem),
             Event::PromptAccepted { prompt } => self.prompt_accepted(*prompt),
-            Event::PromptRefused { prompt, problem } => self.prompt_refused(*prompt, *problem),
+            Event::PromptRefused { prompt, problem } => {
+                self.prompt_refused(*prompt, *problem);
+                self.begin_nothing_with(*prompt);
+            }
             Event::PromptDone {
                 prompt,
                 error,
@@ -251,7 +278,23 @@ impl Machine {
             Event::ReportSeen { call, report } => self.report_seen(call, report),
             Event::ToolCall { call, tool } => self.tool_called(call, tool),
 
-            // Hearing, workers and speech come later. What the machine publishes itself changes nothing here.
+            Event::WorkerProgress { worker, line } => self.worker_progressed(*worker, line),
+            Event::WorkerDone {
+                worker,
+                outcome,
+                report,
+                aloud,
+            } => self.worker_done(*worker, *outcome, report, aloud.as_deref()),
+            Event::DeskAsk {
+                ask,
+                worker,
+                what,
+                serious,
+            } => self.desk_asked(*ask, *worker, what, *serious),
+            Event::DeskAskGone { ask } => self.desk_ask_gone(*ask),
+            Event::DeskDone { ask, ok, why } => self.desk_done(*ask, *ok, why),
+
+            // Hearing and speech come later. What the machine publishes itself changes nothing here.
             _ => {}
         }
     }
@@ -284,6 +327,21 @@ impl Machine {
             why: kept.why,
             text: kept.utterance.raw.clone(),
         });
+        let asks = self.asks.open.iter().map(|ask| OpenAsk {
+            ask: ask.ask,
+            what: ask.what.clone(),
+            serious: ask.serious,
+        });
+        let workers = self
+            .workers
+            .iter()
+            .filter(|worker| worker.is_running())
+            .map(|worker| RunningWorker {
+                worker: worker.id,
+                kind: worker.kind,
+                line: worker.line.clone(),
+            });
+
         Snapshot {
             seq: self.seq,
             ear: EarState::Off,
@@ -292,8 +350,8 @@ impl Machine {
             parked: Vec::new(),
             kept: kept.collect(),
             held: self.held.clone(),
-            asks: Vec::new(),
-            workers: Vec::new(),
+            asks: asks.collect(),
+            workers: workers.collect(),
             run_open: self.run.open,
             speaking: None,
             last_bad: self.last_bad,

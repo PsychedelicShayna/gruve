@@ -3,6 +3,7 @@
 use gruve_events::{CallId, Cue, Report, State};
 
 use crate::Machine;
+use crate::workers::worker_name;
 
 fn name_row(state: State) -> &'static str {
     match state {
@@ -42,6 +43,23 @@ fn describe_consequence(state: State) -> &'static str {
 }
 
 impl Machine {
+    /// "Complete" is a claim that GRUVE can check. Returns why it cannot be true yet.
+    fn find_unfinished_business(&self) -> Option<String> {
+        if let Some(worker) = self.find_running_worker() {
+            let name = worker_name(worker);
+            return Some(format!(
+                "Worker {name} is still running. Report \"progress\", or stop it first."
+            ));
+        }
+        if !self.asks.open.is_empty() {
+            return Some(
+                "They have not answered the question about the desktop yet. End your turn."
+                    .to_owned(),
+            );
+        }
+        None
+    }
+
     /// Updates what is held. A new order lets go of it only when the assistant has really moved
     /// on, so that a question in between does not lose the result.
     fn update_held(&mut self, report: &Report) {
@@ -65,11 +83,12 @@ impl Machine {
 
     /// Plays the sound of a report and lets the run follow.
     fn announce(&mut self, state: State) {
-        let closes_run = matches!(state, State::Cancelled | State::Complete);
-        if self.is_news_to_them(state) && (self.run.open || !closes_run) {
+        let may_close_run = matches!(state, State::Cancelled | State::Complete);
+        if self.is_news_to_them(state) && (self.run.open || !may_close_run) {
             self.play(Cue::Say(state));
         }
-        if closes_run {
+        // One of several jobs can be cancelled while the others go on.
+        if may_close_run && self.find_unfinished_business().is_none() {
             self.row("close.reported");
             self.close_run();
         }
@@ -85,9 +104,7 @@ impl Machine {
         }
 
         self.notify(words);
-        for prompted in &mut self.turn.prompts {
-            prompted.has_worked = true;
-        }
+        self.note_work();
         let answer = "There is no voice yet. Your words are on their screen. End with a report.";
         self.answer(call, answer, false);
     }
@@ -95,7 +112,17 @@ impl Machine {
     pub(crate) fn report(&mut self, call: &CallId, report: &Report) {
         let state = report.state;
         self.row("T9");
+        if state == State::Complete
+            && let Some(reason) = self.find_unfinished_business()
+        {
+            self.answer(call, reason, true);
+            return;
+        }
+
         self.row(name_row(state));
+        if let Some(order) = &mut self.turn.order {
+            order.is_acknowledged = true;
+        }
         if !matches!(state, State::Received | State::Progress) {
             self.note_answered();
         }
