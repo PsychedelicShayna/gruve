@@ -1134,7 +1134,10 @@ impl Conversation {
             Effect::Emit(Event::UttRest { utt, rest }) => {
                 self.check_rest(event, *utt, *rest, said);
                 let is_dropped = *rest == Rest::Dropped && !is_by_hand(event);
-                let spoken = by.filter(|_| is_dropped && said[0].command == Command::NeverMind);
+                // If any answer has one of these, it can be what GRUVE went by. They end more.
+                let ends_more = |it: &Said| matches!(it.command, Command::Stop | Command::Fresh);
+                let is_never_mind = is_dropped && !said.iter().any(ends_more);
+                let spoken = by.filter(|_| is_never_mind);
                 self.demand(
                     !spoken.is_some_and(|it| self.is_said_in_an_earlier_one(it, *utt)),
                     "never mind takes back an order that was typed after it",
