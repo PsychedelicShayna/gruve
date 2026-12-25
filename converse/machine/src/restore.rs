@@ -211,6 +211,7 @@ impl Machine {
             Event::UttBegan { utt, began, from } => {
                 let typed = reading.typed.take().unwrap_or_default();
                 self.remember_utterance(*utt, *began, *from, asked_by, &typed);
+                self.remember_sound_at_beginning(*utt, reading);
                 if *began != Began::Typed {
                     for ended in &mut reading.last_words {
                         ended.next_from.get_or_insert(self.sample);
@@ -425,7 +426,7 @@ impl Machine {
                 for ended in earlier.iter().filter(|it| *sample < it.until) {
                     speech.is_place_unclear = true;
                     if let Some(spoken) = self.utterances.find_unsent_speech(ended.utt) {
-                        spoken.is_end_unclear = true;
+                        spoken.maybe_its_end.push(*seg);
                     }
                 }
                 if let Some(ended) = place.map(|it| &reading.last_words[it]) {
@@ -553,6 +554,13 @@ impl Machine {
         self.utterances.open.push(utterance);
     }
 
+    fn remember_sound_at_beginning(&mut self, utt: UttId, reading: &Reading) {
+        let is_over_sound = reading.is_over_sound() || self.sample < reading.sound_until;
+        if let Some(spoken) = self.find_spoken(utt) {
+            spoken.is_over_sound = is_over_sound;
+        }
+    }
+
     /// A kept order enters a stage when it goes out again.
     fn remember_stage(&mut self, utt: UttId, stage: Stage, asked_by: u64) {
         if let Some(mut kept) = self.utterances.take_kept(utt) {
@@ -591,6 +599,7 @@ impl Machine {
             return;
         };
         if let Some(spoken) = &mut utterance.spoken {
+            self.utterances.forget_noises(&spoken.list_noises());
             // Whatever comes back from cleaning up is too late.
             spoken.shaping = None;
         }

@@ -1,0 +1,15 @@
+{"about": "This PC makes a sound in the middle of a recording. The only words that the listener told of were over before the key. The whole recording has some, and they can be from this PC. So nothing is sent."}
+{"at":0,"event":{"type":"mic.up","source":"desk"},"rows":["E1"],"effects":[{"effect":"emit","type":"ear","state":"asleep","until_ms":null},{"effect":"cue","cue":"engine.closed","trim_db":0}]}
+{"at":100,"event":{"type":"speech.start","seg":1,"sample":800},"rows":[],"effects":[]}
+{"at":900,"event":{"type":"key.talk","down":true},"rows":["E25","U1"],"effects":[{"effect":"emit","type":"ear","state":"capturing","until_ms":null},{"effect":"cue","cue":"engine.listening","trim_db":0},{"effect":"pause_media"},{"effect":"emit","type":"utt.began","utt":1,"began":"key","from":800},{"effect":"keep_audio","utt":1},{"effect":"set","timer":"utt_long","clock":"audio","after_ms":599150},{"effect":"set","timer":"utt_max","clock":"audio","after_ms":3599150}]}
+{"at":1500,"event":{"type":"pc.audio","playing":true},"rows":[],"effects":[]}
+{"at":1900,"event":{"type":"pc.audio","playing":false},"rows":[],"effects":[]}
+{"at":2700,"event":{"type":"key.talk","down":true},"rows":["E25","E11"],"effects":[{"effect":"set","timer":{"heard":1},"clock":"audio","after_ms":100},{"effect":"emit","type":"utt.ended","utt":1,"ending":"key"},{"effect":"clear","timer":"utt_long"},{"effect":"clear","timer":"utt_max"},{"effect":"emit","type":"utt.stage","utt":1,"stage":"settling"},{"effect":"emit","type":"ear","state":"tail","until_ms":null},{"effect":"set","timer":"tail","clock":"audio","after_ms":3000},{"effect":"set","timer":{"settle":1},"clock":"mono","after_ms":60000}]}
+{"at":2800,"fires":{"heard":1},"rows":[],"effects":[]}
+{"at":5700,"fires":"tail","rows":[],"effects":[]}
+{"at":62700,"fires":{"settle":1},"rows":["U18"],"effects":[{"effect":"transcribe_whole","utt":1,"local":true},{"effect":"set","timer":{"settle":1},"clock":"mono","after_ms":10000}]}
+{"at":63000,"event":{"type":"speech.end","seg":1,"from":800,"to":14080},"rows":[],"effects":[{"effect":"transcribe_whole","utt":1,"local":false},{"effect":"set","timer":{"settle":1},"clock":"mono","after_ms":8000}]}
+{"at":63500,"cause":10,"event":{"type":"text.whole","utt":1,"text":"Pay Bob."},"rows":["U18"],"effects":[{"effect":"transcribe_whole","utt":1,"local":true},{"effect":"set","timer":{"settle":1},"clock":"mono","after_ms":10000}]}
+{"at":64000,"event":{"type":"agent.up"},"rows":["T2"],"effects":[]}
+{"at":73500,"fires":{"settle":1},"rows":["U18","E15"],"effects":[{"effect":"emit","type":"utt.rest","utt":1,"rest":{"kept":{"transcribe":"recognition"}}},{"effect":"cue","cue":"error.transcribe","trim_db":0},{"effect":"emit","type":"notice","text":"The words could not be recognised. The recording is kept.","hint":"try again","problem":"recognition"},{"effect":"emit","type":"ear","state":"asleep","until_ms":null},{"effect":"resume_media"}]}
+{"until":80000}
