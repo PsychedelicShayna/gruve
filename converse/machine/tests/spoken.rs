@@ -1839,6 +1839,7 @@ impl Conversation {
         self.due.clear();
         self.voice = Voice::default();
         // A restart takes longer than any sound lingers.
+        self.now_ms += LAG_MS + LINGERS_MS;
         (self.was_voice_playing, self.sound_until_ms) = (false, 0);
         self.workers.clear();
         self.capturing = None;
