@@ -104,6 +104,7 @@ mod tests {
             whole: None,
             cleaned: None,
             typed: None,
+            earlier_samples: 0,
             began_at: then,
             changed_at: then,
         }

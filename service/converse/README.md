@@ -1,6 +1,6 @@
 # The conversation service
 
-You type an order, and an assistant answers with short sounds. This service joins GRUVE's parts for that: it takes what happened, asks the [machine](../../converse/machine) what to do about it, and does that.
+You speak or type an order, and an assistant answers with short sounds. This service joins GRUVE's parts for that: it takes what happened, asks the [machine](../../converse/machine) what to do about it, and does that.
 
 ## Try it
 
@@ -20,11 +20,14 @@ install -Dm755 target/release/gruve-converse ~/.local/bin/gruve-converse
 gruve-converse on
 ```
 
+To speak, it also needs [`gruve-listen`](../../hear/listener) and its models. It takes the program that lies beside `gruve-converse`, or the one in `PATH`. Without it, typed orders still work.
+
 It stays in that terminal. In another one:
 
 | Command `gruve-converse …` | What it does |
 |---|---|
 | `say "what can you do?"` | gives an order and follows it to its end: each sound with its meaning, and the notes of the assistant |
+| `talk` | the talk key. The first time it opens the microphone, and you speak. The second time you are done; ten seconds without words do the same. Bind it to a key in your window manager |
 | `stop` | stops everything that is going on |
 | `status` | shows where things stand |
 | `kept` | lists orders that were not carried out. `kept send 3` sends one again, `kept drop 3` gives it up |
@@ -35,7 +38,10 @@ It stays in that terminal. In another one:
 
 - There is no voice. What the assistant wants to say aloud is shown as text.
 - There are no workers, so it cannot search, read or operate anything.
-- There is no microphone.
+- It does not wake up when you call it. The talk key does that.
+- Nobody judges yet whether a sentence is complete, so an order ends with the key, an end phrase such as "thank you", or ten seconds without words.
+- It cannot tell your voice from what your PC plays. To be safe, an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. "Yes" counts only together with GRUVE's name.
+- Orders go out as the recogniser heard them. Nothing cleans them up.
 
 Every part that does not exist answers at once and says so, so that nothing waits for it.
 
@@ -60,10 +66,25 @@ an event ─► number ─► journal ─► everyone who follows ─► machine
 | `main.rs`, `client.rs`, `story.rs` | the command, its side of the socket, and the words that `say` prints |
 | `service.rs`, `settings.rs`, `folders.rs`, `earlier.rs` | start and end, the settings, where the files are, and orders from earlier starts |
 | `agent.rs` | the assistant's program: starts it, stops it, and keeps what belongs to a stopped turn away from the machine |
+| `listener.rs`, `listener_program.rs` | the listener's program: starts it, starts it again when it ends, opens its microphone, and gives it recordings to recognise |
+| `hearing.rs` | makes the listener's events ready for the machine, and knows what has to be recognised |
+| `own_sounds.rs` | tells GRUVE's own sounds from speech, by the time at which they were heard |
+| `recordings.rs` | what was heard for each order, so that it can be recognised as a whole and again |
 | `speaker.rs` | plays the sounds, and says when each has been heard |
+| `dictation.rs` | learns from the dictation service when it is at work |
 | `timers.rs`, `clock.rs` | timers on the wall clock, and on the microphone's clock, which stands still while nobody listens |
 | `stream.rs`, `handle.rs` | the numbered events, and how to follow them |
 | `socket.rs` | the same for other programs |
+
+## The microphone
+
+The listener's program runs all the time, but its microphone is only open from the talk key to the end of the order. What it hears goes to memory and into the order's folder on this computer.
+
+While the dictation service listens or delivers a text, the talk key says so and opens nothing. A dictation that begins during an order ends that order like the key does, so dictated words do not go to the assistant. That also holds for whoever dictates right behind their last word, without a pause. While somebody dictates, GRUVE records silence in place of their words. Whoever presses the talk key and goes on speaking right behind a dictation gives an order that begins there. Without the key, the rest of their sentence still belongs to the dictation. GRUVE only follows what the dictation service publishes, and changes nothing about it.
+
+GRUVE's own sounds reach the microphone too. Speech that lies between 0.15 s before such a sound and 0.3 s after it is dropped, and the recogniser gets silence in its place. Whoever keeps speaking after the sound is heard from their first word on. A short word that ends with the sound is lost, so while somebody speaks an order, GRUVE does not play the sounds for "I recognise that" and "I have that". Its other sounds can still come then, about an earlier order for example.
+
+If the listener ends, it is started again after 1, 5, 20 and then every 60 seconds. An order that was being spoken is kept, and `kept send` recognises its recording again.
 
 ## The socket
 
@@ -79,7 +100,7 @@ One JSON object per line in both directions.
 - With `"after":41`, the snapshot is followed by the events since number 41. It already contains what they changed. If one of them is no longer among the last 256, only the snapshot comes.
 - After `subscribe`, a connection only receives. Send orders over another one.
 - Whoever falls more than 256 events behind receives a new snapshot in place of what is missing.
-- A client can send what a person does: `typed`, `user` and `kept.chosen`. An order that is not kept any more cannot be chosen, and the answer is `{"v":1,"error":"order 7 is not kept"}`. The event `user` with the command `off` is what the person says to close the ear; the service goes on. The command line's `off` sends `end` instead.
+- A client can send what a person does: `typed`, `user`, `kept.chosen`, and `key.talk` with `"down":true` for the talk key. An order that is not kept any more cannot be chosen, and the answer is `{"v":1,"error":"order 7 is not kept"}`. The event `user` with the command `off` is what the person says to close the ear; the service goes on. The command line's `off` sends `end` instead.
 
 If the disk is full, orders go on and a notice says that they are not saved.
 
@@ -87,10 +108,18 @@ Later the machine can restore itself after a restart. What it then does has no e
 
 ## Tests
 
-They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` runs whole orders against a scripted NeoPi that speaks the real protocol.
+They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols. No test opens a microphone.
 
 ```sh
 cargo test
+```
+
+### The real listener
+
+This plays a recorded speech to the real `gruve-listen` in place of a microphone, and takes half a minute. The program has to be in `PATH`:
+
+```sh
+GRUVE_LISTENER_MODELS=~/.local/share/gruve/listener/models cargo test --test real_listener -- --ignored
 ```
 
 ### The real NeoPi without a real model
