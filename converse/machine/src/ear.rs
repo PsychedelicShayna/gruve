@@ -344,10 +344,12 @@ impl Machine {
             is_place_unclear: false,
         };
         let ended = self.find_just_ended(sample);
-        let ended = ended.map(|it| (it.utt, it.is_given_up));
-        let later = ended.map(|(utt, _)| utt);
+        let ended = ended.map(|it| (it.utt, it.is_given_up, it.seq));
+        let later = ended.map(|(utt, ..)| utt);
         speech.is_place_unclear = self.doubt_ends_before(sample, later);
-        if let Some((utt, is_given_up)) = ended {
+        if let Some((utt, is_given_up, ended_seq)) = ended {
+            // Then they probably began before the key was pressed, and are not about what came later.
+            speech.noticed_seq = speech.noticed_seq.min(ended_seq);
             return match is_given_up {
                 true => self.late_words_began(utt, speech),
                 false => self.last_words_began(utt, speech),
