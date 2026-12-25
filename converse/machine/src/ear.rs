@@ -35,6 +35,9 @@ pub(crate) struct Ear {
     passed: Vec<Passed>,
     /// Everything that began before this sample has been told.
     heard_until: u64,
+    /// The utterance that was ended by the key last, and the last sample at which that can have been.
+    /// Its last words can still be unnoticed.
+    ended: Option<(UttId, u64)>,
 }
 
 #[derive(Debug)]
@@ -105,6 +108,7 @@ impl Machine {
         self.row("E2");
         self.ear.overheard = None;
         self.turn_ear(Mode::Off);
+        self.give_up_last_words();
 
         let what_happened = describe(problem);
         let (text, hint) = match self.lose_unfinished_speech() {
@@ -161,6 +165,19 @@ impl Machine {
         self.ear.heard_until.min(self.sample)
     }
 
+    /// Words that nobody has noticed yet still belong to the utterance.
+    pub(crate) fn wait_for_last_words(&mut self, utt: UttId) {
+        let lag = self.limits.sample_lag;
+        self.ear.ended = Some((utt, self.sample + lag.as_millis() as u64 * SAMPLES_PER_MS));
+        self.start_timer(Timer::Heard(utt), lag);
+    }
+
+    /// The utterance that had just been ended when these words had already begun.
+    fn find_just_ended(&self, sample: u64) -> Option<UttId> {
+        let (utt, _) = self.ear.ended.filter(|(_, end)| sample < *end)?;
+        self.timers.is_running(Timer::Heard(utt)).then_some(utt)
+    }
+
     /// This PC does not make a sound any more.
     fn note_silence(&mut self) {
         let lingers = self.limits.sound_lingers + self.limits.sample_lag;
@@ -205,6 +222,9 @@ impl Machine {
             asked,
             is_over_sound: self.ear.is_pc_playing || sample < self.ear.sound_until,
         };
+        if let Some(utt) = self.find_just_ended(sample) {
+            return self.last_words_began(utt, speech);
+        }
         match self.ear.mode {
             Mode::Capturing(utt) => self.speech_goes_on(utt, speech),
             Mode::Tail(utt) if self.can_reopen(utt) => {

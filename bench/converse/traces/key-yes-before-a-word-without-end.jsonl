@@ -13,7 +13,8 @@
 {"at":1110,"event":{"type":"key.talk","down":false},"rows":[],"effects":[]}
 {"at":1120,"event":{"type":"speech.start","seg":2,"sample":17920},"rows":["U2"],"effects":[{"effect":"clear","timer":"judge_pause"}]}
 {"at":1140,"cause":10,"event":{"type":"text.whole","utt":2,"text":"Computer, yes."},"rows":[],"effects":[]}
-{"at":1160,"event":{"type":"key.talk","down":true},"rows":["E25","E11"],"effects":[{"effect":"emit","type":"utt.ended","utt":2,"ending":"key"},{"effect":"clear","timer":"utt_long"},{"effect":"clear","timer":"utt_max"},{"effect":"emit","type":"utt.stage","utt":2,"stage":"settling"},{"effect":"emit","type":"ear","state":"tail","until_ms":null},{"effect":"set","timer":"tail","clock":"audio","after_ms":3000},{"effect":"set","timer":{"settle":2},"clock":"mono","after_ms":60000}]}
+{"at":1160,"event":{"type":"key.talk","down":true},"rows":["E25","E11"],"effects":[{"effect":"set","timer":{"heard":2},"clock":"audio","after_ms":100},{"effect":"emit","type":"utt.ended","utt":2,"ending":"key"},{"effect":"clear","timer":"utt_long"},{"effect":"clear","timer":"utt_max"},{"effect":"emit","type":"utt.stage","utt":2,"stage":"settling"},{"effect":"emit","type":"ear","state":"tail","until_ms":null},{"effect":"set","timer":"tail","clock":"audio","after_ms":3000},{"effect":"set","timer":{"settle":2},"clock":"mono","after_ms":60000}]}
+{"at":1260,"fires":{"heard":2},"rows":[],"effects":[]}
 {"at":4160,"fires":"tail","rows":[],"effects":[]}
 {"at":20004,"fires":"tick","rows":["T23"],"effects":[{"effect":"set","timer":"tick","clock":"mono","after_ms":60000}]}
 {"at":61160,"fires":{"settle":2},"rows":["U18"],"effects":[{"effect":"transcribe_whole","utt":2,"local":true},{"effect":"set","timer":{"settle":2},"clock":"mono","after_ms":10000}]}

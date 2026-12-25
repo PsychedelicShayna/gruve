@@ -1154,6 +1154,12 @@ impl Machine {
         }
     }
 
+    /// They were not over when the key was pressed, and nobody had noticed them yet.
+    pub(crate) fn last_words_began(&mut self, utt: UttId, speech: NewSpeech) {
+        self.speech_goes_on(utt, speech);
+        self.start_timer(Timer::Settle(utt), self.limits.last_word);
+    }
+
     pub(crate) fn segment_ended(&mut self, seg: SegId, to: u64) {
         let asked = self.ask_now();
         let Some(utt) = self.find_speaker_of(seg) else {
@@ -1573,6 +1579,7 @@ impl Machine {
         if let Some(spoken) = self.find_spoken(utt) {
             spoken.is_ended_by_key = true;
         }
+        self.wait_for_last_words(utt);
         self.end_speech(utt, Ending::Key);
     }
 
@@ -1610,6 +1617,7 @@ impl Machine {
         if stage == Stage::Collecting {
             self.clear_capture_timers();
         }
+        self.clear_timer(Timer::Heard(utt));
         self.clear_timer(Timer::Settle(utt));
         self.clear_timer(Timer::Whole(utt));
         for segment in &spoken.segments {
