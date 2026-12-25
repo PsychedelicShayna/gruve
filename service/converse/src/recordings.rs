@@ -166,11 +166,12 @@ impl Recordings {
     }
 
     /// Where the rest of a piece begins that goes on after a dictation, if somebody speaks at this
-    /// sample. It is for GRUVE only if the key was pressed for that. Otherwise it is the last word
-    /// they dictate.
+    /// sample. It is for GRUVE only from the key press on. Before that it is the last word they
+    /// dictate.
     pub fn find_rest(&self, sample: u64) -> Option<u64> {
-        let is_pressed = self.all.last()?.pressed >= self.dictated.start;
-        (is_pressed && sample >= self.dictated.end).then_some(self.dictated.end)
+        let pressed = self.all.last()?.pressed;
+        let from = pressed.max(self.dictated.end);
+        (pressed >= self.dictated.start && sample >= from).then_some(from)
     }
 
     pub fn note_ended(&mut self, utt: UttId, at: u64) {
