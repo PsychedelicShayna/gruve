@@ -14,6 +14,8 @@ pub(crate) struct Ask {
     worker: Option<WorkerId>,
     pub(crate) what: String,
     pub(crate) serious: bool,
+    /// The event with which it was asked.
+    asked_seq: u64,
     origin: Origin,
 }
 
@@ -93,6 +95,7 @@ impl Machine {
             worker,
             what,
             serious,
+            asked_seq: self.seq,
             origin,
         });
     }
@@ -162,6 +165,14 @@ impl Machine {
             let why = "nobody answered in time";
             self.tell_refused(gone, why);
         }
+    }
+
+    /// Whether the assistant has asked something itself since the newest question about the desktop,
+    /// and has no answer yet. Both sound the same, and the person answers what they heard last.
+    pub(crate) fn is_assistant_asking(&self) -> bool {
+        let newest = self.asks.open.last();
+        let is_newer = newest.is_none_or(|ask| ask.asked_seq < self.held_seq);
+        self.held.is_some() && !self.held_is_answered && is_newer
     }
 
     /// The newest question is the one the person has just heard.

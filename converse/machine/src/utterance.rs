@@ -274,6 +274,11 @@ impl Machine {
         let is_serious = self.asks.open.last().map(|newest| newest.serious);
         match (command, is_serious) {
             (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
+            (Command::Approve | Command::Refuse, _) if !by_name && self.is_assistant_asking() => {
+                let text = "That goes to the assistant. A step on the desktop still waits.";
+                self.notify_with_hint(text, "number one, do it");
+                false
+            }
             (Command::Approve, Some(true)) if !by_name => {
                 self.notify_with_hint("This cannot be undone.", "number one, do it");
                 false

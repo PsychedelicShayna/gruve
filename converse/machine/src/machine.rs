@@ -71,6 +71,8 @@ pub struct Machine {
     pub(crate) held: Option<Report>,
     /// An order has been sent since, so the next answer may let go of what is held.
     pub(crate) held_is_answered: bool,
+    /// The event with which that began or ended.
+    pub(crate) held_seq: u64,
     /// Why the last bad sound was played, if it came from GRUVE and not from the assistant.
     pub(crate) last_bad: Option<Problem>,
 
@@ -96,6 +98,7 @@ impl Machine {
             asks: Asks::default(),
             held: None,
             held_is_answered: false,
+            held_seq: 0,
             last_bad: None,
             effects: Vec::new(),
             rows: Vec::new(),
@@ -181,6 +184,7 @@ impl Machine {
 
     pub(crate) fn hold(&mut self, report: Option<Report>) {
         self.held_is_answered = false;
+        self.held_seq = self.seq;
         if self.held != report {
             self.held = report.clone();
             self.emit(Event::Held { report });
