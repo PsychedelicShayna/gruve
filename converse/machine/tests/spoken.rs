@@ -1442,15 +1442,6 @@ impl Conversation {
                 self.is_pc_playing = *playing;
                 if *playing {
                     self.note_sound_over_speech();
-                    let is_recording = self.player.snapshot().ear == EarState::Capturing;
-                    let captured = self.capturing.filter(|_| is_recording);
-                    // The sound of the last moment comes after the key.
-                    let ended = self.ended_by_key.iter();
-                    let ended = ended.filter(|(_, ms, seq)| known_ms < self.find_latest(*ms, *seq));
-                    let recorded: Vec<_> = ended.map(|it| it.0).chain(captured).collect();
-                    for utt in recorded {
-                        self.orders.entry(utt).or_default().is_over_sound = true;
-                    }
                 }
             }
             Event::Dictation { active } => self.is_dictating = *active,
@@ -1561,6 +1552,17 @@ impl Conversation {
         let pieces = self.pieces.values_mut().filter(|it| it.is_going_on);
         for piece in pieces.filter(|it| !is_past(it)) {
             piece.is_over_sound = true;
+        }
+
+        let known_ms = self.player.find_sample(self.now_ms) / SAMPLES_PER_MS;
+        let is_recording = self.player.snapshot().ear == EarState::Capturing;
+        let captured = self.capturing.filter(|_| is_recording);
+        // The sound of the last moment comes after the key.
+        let ended = self.ended_by_key.iter();
+        let ended = ended.filter(|(_, ms, seq)| known_ms < self.find_latest(*ms, *seq));
+        let recorded: Vec<_> = ended.map(|it| it.0).chain(captured).collect();
+        for utt in recorded {
+            self.orders.entry(utt).or_default().is_over_sound = true;
         }
     }
 
