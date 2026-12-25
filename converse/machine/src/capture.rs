@@ -122,6 +122,8 @@ struct Segment {
     is_over_sound: bool,
     /// Perhaps it belongs to an earlier recording.
     is_place_unclear: bool,
+    /// Perhaps it is already meant for the dictation.
+    may_be_dictated: bool,
     /// The question that was the newest one when it began.
     question: Option<NewestAsk>,
     /// The event with which it began.
@@ -497,12 +499,13 @@ impl Spoken {
         self.requests.len() < known
     }
 
-    /// Whether nobody can tell on which side of the key that began it some words were.
-    fn is_beginning_unclear(&self) -> bool {
+    /// Whether nobody can tell on which side of the key that began it, or of a dictation, some words
+    /// were.
+    fn is_side_unclear(&self) -> bool {
         let mut pieces = self.segments.iter();
         // Without an end, it can have been over as soon as it had begun.
         let is_early = |it: &Segment| it.to.unwrap_or(it.from) <= self.pressed_latest;
-        pieces.any(|it| it.heard != Heard::Nothing && is_early(it))
+        pieces.any(|it| it.heard != Heard::Nothing && (is_early(it) || it.may_be_dictated))
     }
 
     /// Whether this later recording has words that no piece tells the place of, and that can have been
@@ -564,6 +567,7 @@ impl Spoken {
             witness: None,
             is_over_sound: speech.is_over_sound,
             is_place_unclear: speech.is_place_unclear,
+            may_be_dictated: speech.may_be_dictated,
             question: speech.asked,
             began_seq: speech.seq,
             told_seq: speech.told_seq,
@@ -662,6 +666,7 @@ impl Spoken {
             asked: None,
             is_over_sound,
             is_place_unclear: false,
+            may_be_dictated: false,
         });
         if let Some(unknown) = self.segments.last_mut() {
             unknown.is_cut = true;
@@ -885,7 +890,7 @@ impl Spoken {
             return Yes::IsElsewhere;
         }
         let is_doubtful = is_end_unclear
-            || self.is_beginning_unclear()
+            || self.is_side_unclear()
             || self.is_yes_disputed(text)
             || !self.is_yes_complete(text);
         if is_doubtful {
@@ -1301,7 +1306,9 @@ impl Spoken {
 
     /// Whether the final text would be chosen again, with everything that is known by now.
     pub(crate) fn does_text_hold(&self) -> bool {
-        self.choose_text().as_ref() == Some(&self.settled) && !self.is_stop_in_any_answer()
+        self.choose_text().as_ref() == Some(&self.settled)
+            && !self.is_stop_in_any_answer()
+            && !self.is_denied_elsewhere(&self.settled)
     }
 
     /// The text of the whole recording, if nothing speaks against it.
@@ -1348,13 +1355,15 @@ impl Spoken {
         [heard, list_own_words(after)].concat()
     }
 
-    /// Whether another answer had a "don't" that this text does not have. "Do send it" has as many words
-    /// as "don't send it", and means the opposite. The commands that wait for every answer look for it
-    /// themselves, and then GRUVE says that it is not clear what was meant.
+    /// The commands that wait for every answer look for a "don't" themselves, and then GRUVE says that
+    /// it is not clear what was meant.
     fn lacks_denial(&self, text: &str) -> bool {
-        if find_waiting_command(text).is_some() {
-            return false;
-        }
+        find_waiting_command(text).is_none() && self.is_denied_elsewhere(text)
+    }
+
+    /// Whether another answer had a "don't" or "no" that this text does not have. "Do send it" has as
+    /// many words as "don't send it", and means the opposite.
+    pub(crate) fn is_denied_elsewhere(&self, text: &str) -> bool {
         let count = count_denials(&list_words(text));
         let readings = self.list_readings().into_iter();
         let mut readings = readings.map(|it| list_words(&it));
@@ -1948,6 +1957,7 @@ impl Machine {
             Command::Refuse => {
                 self.is_spoken_refusal(utt, text) && self.is_command_now(command, by_name)
             }
+            Command::TryAgain => by_name || !self.is_spoken_answer(utt, command),
             _ => self.is_command_now(command, by_name),
         }
     }
@@ -2291,6 +2301,7 @@ mod tests {
             asked: None,
             is_over_sound: false,
             is_place_unclear: false,
+            may_be_dictated: false,
         });
         spoken.segments.remove(0)
     }

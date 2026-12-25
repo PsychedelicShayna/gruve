@@ -35,8 +35,8 @@ const NAMED_ROWS: &[&str] = &[
 fn list_rows_to_come() -> BTreeSet<String> {
     let ear = (3..=8)
         .chain([10, 12, 13])
-        .chain(16..=24)
-        .chain([26, 27])
+        .chain(16..=22)
+        .chain([24, 26, 27])
         .map(|number| format!("E{number}"));
     let overheard = [19, 29].map(|number| format!("U{number}"));
     ear.chain(overheard).collect()
