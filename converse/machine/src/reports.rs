@@ -99,7 +99,7 @@ impl Machine {
         let notes: Vec<_> = notes.into_iter().filter(|it| !it.is_empty()).collect();
         match notes.is_empty() {
             true => self.notify("What you ordered meanwhile is done."),
-            false => self.notify(&notes.join("\n")),
+            false => self.notify(notes.join("\n")),
         }
     }
 
