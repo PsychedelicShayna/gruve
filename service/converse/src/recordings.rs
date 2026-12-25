@@ -76,6 +76,8 @@ pub struct Recordings {
     own_sounds: Vec<Range<u64>>,
     /// Where somebody dictated last. Nobody else needs to hear that, so silence takes its place.
     dictated: Range<u64>,
+    /// The microphone is wanted for an utterance.
+    is_hearing: bool,
 }
 
 impl Recordings {
@@ -124,6 +126,7 @@ impl Recordings {
             .range((first - oldest) as usize..)
             .copied()
             .collect();
+        self.is_hearing = true;
         for recording in &mut self.all {
             recording.next_pressed.get_or_insert(pressed);
         }
@@ -148,7 +151,9 @@ impl Recordings {
     }
 
     pub fn end_dictation(&mut self, newest: u64) {
-        self.dictated.end = newest + KEY_LAG;
+        // While the microphone is closed, the next sample is already that of the next utterance.
+        let lag = if self.is_hearing { KEY_LAG } else { 0 };
+        self.dictated.end = newest + lag;
     }
 
     /// Where the words begin that are being dictated now.
@@ -182,6 +187,10 @@ impl Recordings {
             let last_beginning = recording.find_last_beginning();
             recording.is_all_told |= last_beginning.is_some_and(|it| told_until >= it);
             let Some(next) = recording.next_pressed else {
+        self.is_hearing = false;
+        if self.find_dictation().is_none() {
+            self.dictated.end = self.dictated.end.min(self.end);
+        }
                 continue;
             };
             let end = recording.end();
@@ -702,6 +711,29 @@ mod tests {
         recordings.forget(UTT);
         assert_eq!(recordings.copy(UTT, &(0..SECOND)), None);
         assert_eq!(recordings.find_piece(SegId(1)), None);
+    #[test]
+    fn a_dictation_takes_nothing_from_the_next_utterance() {
+        for is_dictating_longer in [true, false] {
+            let mut recordings = Recordings::default();
+            recordings.begin(UTT, 0, 0);
+            hear(&mut recordings, 0, SECOND);
+            recordings.begin_dictation(SECOND);
+            hear(&mut recordings, SECOND, 2 * SECOND);
+            if is_dictating_longer {
+                recordings.stop();
+                recordings.end_dictation(2 * SECOND);
+            } else {
+                recordings.end_dictation(2 * SECOND);
+                recordings.stop();
+            }
+            // Its microphone counts on where the last one was closed.
+            recordings.begin(SECOND_UTT, 2 * SECOND, 2 * SECOND);
+            hear(&mut recordings, 2 * SECOND, 3 * SECOND);
+            let samples = recordings.copy(SECOND_UTT, &(2 * SECOND..3 * SECOND));
+            assert!(samples.unwrap().iter().all(|sample| *sample != 0));
+        }
+    }
+
         assert!(recordings.own_sounds.is_empty());
         assert_eq!(hear(&mut recordings, 101 * SECOND, 102 * SECOND).0, []);
     }
