@@ -635,7 +635,7 @@ impl Spoken {
         let mut parts = Vec::new();
         let mut begin = 0;
         let mut theirs = 0;
-        for piece in &self.segments[..pass.segments] {
+        for piece in self.list_heard_by(pass) {
             let words = list_final_words(slice::from_ref(piece));
             if !piece.is_echo() {
                 theirs += words.len();
@@ -653,7 +653,8 @@ impl Spoken {
     /// Whether nothing in this answer can be from this PC, apart from what is known to be. Behind
     /// that, more words than the pieces have are the person's if one of their pieces has none.
     fn is_from_person(&self, pass: &Pass) -> bool {
-        let (echoes, theirs): (Vec<_>, Vec<_>) = self.segments[..pass.segments]
+        let (echoes, theirs): (Vec<_>, Vec<_>) = self
+            .list_heard_by(pass)
             .iter()
             .partition(|it| it.is_known_echo());
         let known: Vec<_> = theirs
@@ -768,7 +769,7 @@ impl Spoken {
                 .collect(),
         });
         let answers = self.passes.iter().map(|pass| {
-            let before = self.segments[..pass.segments].iter();
+            let before = self.list_heard_by(pass).iter();
             Answer {
                 pieces: before.filter(|it| !it.is_known_echo()).count(),
                 words: list_words(&self.list_own_parts(pass).join(" ")),
@@ -804,7 +805,7 @@ impl Spoken {
         let begun: Vec<_> = counts.filter(|(count, _)| *count > 0).collect();
         let known = begun.iter().map(|(count, _)| count).sum();
         let said_more = self.find_pass_with_more(command, known).and_then(|it| {
-            let mut pieces = self.segments[..it.segments].iter();
+            let mut pieces = self.list_heard_by(it).iter();
             pieces.rfind(|it| !it.is_known_echo())
         });
 
@@ -940,11 +941,18 @@ impl Spoken {
 
     /// The pieces that an answer is about.
     fn list_heard_by(&self, pass: &Pass) -> &[Segment] {
-        // If nobody had told of any when it was asked for, it can be about each of them.
-        match pass.segments {
-            0 => &self.segments,
-            count => &self.segments[..count],
-        }
+        self.split_after(pass).0
+    }
+
+    /// The pieces that an answer is about, and the later ones. If nobody had told of any when it was
+    /// asked for, it has those that had begun by then.
+    fn split_after(&self, pass: &Pass) -> (&[Segment], &[Segment]) {
+        let pieces = self.segments.iter();
+        let count = match pass.segments {
+            0 => pieces.take_while(|it| it.began_seq < pass.asked).count(),
+            count => count,
+        };
+        self.segments.split_at(count)
     }
 
     /// The best text for everything that was said. None if words are known to be missing.
@@ -993,7 +1001,7 @@ impl Spoken {
     fn lacks_words(&self, text: &str) -> bool {
         let words = list_words(text);
         let leaves_out = |pass: &Pass| {
-            let (before, after) = self.segments.split_at(pass.segments);
+            let (before, after) = self.split_after(pass);
             // What this PC said is not missed.
             let heard = self.cut_out_echo(pass).map_or_else(
                 || leave_out_as_many(&pass.words, before),
