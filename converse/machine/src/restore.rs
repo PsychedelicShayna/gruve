@@ -12,7 +12,7 @@ use gruve_events::{
 };
 
 use crate::attempts::Origin;
-use crate::capture::{MissingEnd, Spoken};
+use crate::capture::{Asked, MissingEnd, Spoken};
 use crate::ear::NewSpeech;
 use crate::notices::TRY_AGAIN;
 use crate::phrases::{Meaning, understand, wants_words};
@@ -49,6 +49,8 @@ struct Reading {
     /// The oldest first.
     untold_ends: BTreeMap<UttId, Vec<UntoldEnd>>,
     misheard: Vec<Misheard>,
+    /// The newest sample at every event.
+    samples: BTreeMap<u64, u64>,
     is_mic_up: bool,
     is_pc_playing: bool,
     is_voice_audible: bool,
@@ -121,6 +123,9 @@ impl Reading {
 
     /// The recordings that the key has ended a moment ago, while what is heard now can still be in them.
     fn list_still_recorded(&self, sample: u64) -> Vec<UttId> {
+        if !self.is_mic_up {
+            return Vec::new();
+        }
         let ended = self.last_words.iter();
         let ended = ended.filter(|it| sample < it.find_end());
         ended.map(|it| it.utt).collect()
@@ -205,6 +210,7 @@ impl Machine {
             machine.now_ms = envelope.mono_ms;
             machine.sample = envelope.audio;
             machine.note_when_it_came();
+            reading.samples.insert(envelope.seq, envelope.audio);
             machine.numbers.continue_after(&envelope.event);
             machine.remember(envelope, &mut reading);
             machine.remember_untold_ends(envelope, &mut reading);
@@ -411,7 +417,12 @@ impl Machine {
         match event {
             // It can only come up twice if GRUVE died in between.
             Event::MicUp { .. } if reading.is_mic_up => reading.listen_anew(),
-            Event::MicUp { .. } => reading.is_mic_up = true,
+            Event::MicUp { .. } => {
+                reading.is_mic_up = true;
+                for ended in &mut reading.last_words {
+                    ended.until = ended.until.min(self.sample);
+                }
+            }
             Event::PcAudio { playing } => reading.is_pc_playing = *playing,
             Event::VoiceAudible { audible } => reading.is_voice_audible = *audible,
             _ => {}
@@ -530,9 +541,14 @@ impl Machine {
         };
         let (asked, sample) = (envelope.cause, self.sample);
         let counting = asked.filter(|it| !reading.is_forgotten(utt, *it));
-        counting
-            .into_iter()
-            .for_each(|it| spoken.remember_request(it, reading.find_untold_end(utt, it)));
+        if let Some(seq) = counting {
+            let asked = Asked {
+                seq,
+                ms: 0,
+                sample: reading.samples.get(&seq).copied().unwrap_or(sample),
+            };
+            spoken.remember_request(asked, reading.find_untold_end(utt, seq));
+        }
         match &envelope.event {
             Event::TextSegment {
                 seg,
@@ -631,6 +647,7 @@ impl Machine {
 
     fn remember_rest(&mut self, utt: UttId, rest: Rest, asked_by: u64, reading: &mut Reading) {
         let kept = self.utterances.take_kept(utt).map(|kept| kept.utterance);
+        let was_kept = kept.is_some();
         let Some(mut utterance) = self.utterances.take_open(utt).or(kept) else {
             return;
         };
@@ -639,7 +656,8 @@ impl Machine {
             // Whatever comes back from cleaning up is too late.
             spoken.shaping = None;
         }
-        if is_gone(rest, utterance.stage) {
+        // The last words of a kept one can still come, and then they belong to no other.
+        if !was_kept && is_gone(rest, utterance.stage) {
             reading.last_words.retain(|it| it.utt != utt);
         }
         if let Rest::Kept(why) = rest {

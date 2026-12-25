@@ -136,6 +136,7 @@ impl Machine {
         Asked {
             seq: self.seq,
             ms: self.now_ms,
+            sample: self.sample,
         }
     }
 

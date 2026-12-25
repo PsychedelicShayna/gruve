@@ -95,6 +95,8 @@ struct Conversation {
     /// Behind this event GRUVE was restarted last. Whoever listens then only tells of what is still
     /// being said.
     restarted: u64,
+    /// When there was a new microphone, and with which event.
+    new_microphones: Vec<(u64, u64)>,
     words: u64,
     calls: u64,
     questions: u64,
@@ -161,6 +163,7 @@ impl Conversation {
             ended_by_key: Vec::new(),
             was_sound_at_key: false,
             restarted: 0,
+            new_microphones: Vec::new(),
             words: 0,
             calls: 0,
             questions: 0,
@@ -619,16 +622,20 @@ impl Conversation {
         }
         let until_ms = self.find_end_of(utt);
         if let Some(order) = self.orders.get_mut(&utt) {
+            let pieces = order.pieces.iter().map(|seg| &self.pieces[seg]);
             order.passes.push(Pass {
                 until_ms,
                 asked: cause,
                 asked_ms: self.now_ms,
-                pieces: order.pieces.len(),
+                pieces: 0,
+                pieces_known: order.pieces.len(),
+                pieces_over: pieces.take_while(|it| !it.is_going_on).count(),
                 is_made_up,
                 heard: None,
                 has_failed: false,
             });
         }
+        self.count_pieces_in_answers(utt);
 
         let text = write_text(&words);
         let problem = Problem::Network;
@@ -802,7 +809,7 @@ impl Conversation {
         let is_same = |text: &str| list_words(text) == list_words(&clean_up(raw));
         let is_its_own = cleaned.is_none_or(is_same);
         self.demand(
-            order.typed.is_some() || hearing.has_words_in_pieces() || !order.is_over_sound,
+            order.typed.is_some() || hearing.has_place_for(&raw_words) || !order.is_over_sound,
             "an order is sent that this PC may have said",
         );
         self.demand(
@@ -1194,7 +1201,13 @@ impl Conversation {
     /// ended then. The machine counts from the newest sample that it knew.
     fn find_latest(&self, ended_ms: u64, seq: u64) -> u64 {
         let known_ms = self.player.find_sample(ended_ms) / SAMPLES_PER_MS;
-        self.limit_by_next_key(known_ms + LAG_MS, seq)
+        let latest = self.limit_by_next_key(known_ms + LAG_MS, seq);
+        // A new microphone records nothing for an old recording.
+        let mut new = self.new_microphones.iter();
+        let new = new.find(|(_, event)| *event > seq);
+        new.map_or(latest, |(ms, _)| {
+            latest.min(self.player.find_sample(*ms) / SAMPLES_PER_MS)
+        })
     }
 
     /// Once the key has begun the next recording, whatever begins then belongs to that one.
@@ -1382,12 +1395,26 @@ impl Conversation {
         };
         piece.order = Some(utt);
         if let Some(order) = self.orders.get_mut(&utt) {
-            // Whoever was asked for all of it has heard this piece before anybody told of it.
-            for pass in &mut order.passes {
-                let is_next = pass.pieces == order.pieces.len();
-                pass.pieces += usize::from(is_next && piece.began_ms < pass.until_ms);
-            }
             order.pieces.push(seg);
+        }
+        self.count_pieces_in_answers(utt);
+    }
+
+    /// Whoever was asked for all of it has also heard pieces before anybody told of them. But somebody
+    /// who has only heard the beginning of a piece does not know its words.
+    fn count_pieces_in_answers(&mut self, utt: UttId) {
+        let Some(order) = self.orders.get_mut(&utt) else {
+            return;
+        };
+        for pass in &mut order.passes {
+            let asked = self.player.find_sample(pass.asked_ms);
+            let heard_until = pass.until_ms.saturating_mul(SAMPLES_PER_MS).max(asked);
+            let pieces = order.pieces.iter().map(|seg| &self.pieces[seg]);
+            let is_heard = |(place, it): &(usize, &Piece)| {
+                let has_begun = *place < pass.pieces_known || it.began_ms < pass.until_ms;
+                has_begun && (*place < pass.pieces_over || it.to <= heard_until)
+            };
+            pass.pieces = pieces.enumerate().take_while(is_heard).count();
         }
     }
 
@@ -1416,6 +1443,12 @@ impl Conversation {
         {
             end.heard.get_or_insert_default();
         }
+        let known_ms = self.player.find_sample(self.now_ms) / SAMPLES_PER_MS;
+        if let Some(pass) = self.find_pass(utt, asked) {
+            // It cannot be about what was said after it came.
+            pass.until_ms = pass.until_ms.min(known_ms);
+        }
+        self.count_pieces_in_answers(utt);
         let Some(pass) = self.find_pass(utt, asked) else {
             return;
         };
@@ -1506,7 +1539,13 @@ impl Conversation {
         let mut waiting = self.orders.values().filter(is_waiting);
         self.is_order_perhaps_newest = waiting.any(|it| self.voice.can_be_older_than(it.given));
         match event {
-            Event::MicUp { .. } => self.is_mic_up = true,
+            Event::MicUp { .. } => {
+                if !self.is_mic_up {
+                    let new = (self.now_ms, self.player.count_events());
+                    self.new_microphones.push(new);
+                }
+                self.is_mic_up = true;
+            }
             Event::MicDown { .. } => {
                 self.is_mic_up = false;
                 let known = self.player.count_events();
@@ -1691,6 +1730,9 @@ impl Conversation {
             piece.is_over_sound = true;
         }
 
+        if !self.is_mic_up {
+            return;
+        }
         let known_ms = self.player.find_sample(self.now_ms) / SAMPLES_PER_MS;
         let is_recording = self.player.snapshot().ear == EarState::Capturing;
         let captured = self.capturing.filter(|_| is_recording);
