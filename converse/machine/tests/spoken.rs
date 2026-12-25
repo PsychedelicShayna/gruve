@@ -15,9 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dice::{Dice, play_all};
 use gruve_events::{
-    AskId, Began, CallId, Command, EarState, Effect, Event, KeptWhy, Kind, OpenUtterance, Outcome,
-    Problem, PromptId, Prompting, Purpose, Report, Rest, SegId, SpeechId, Stage, State, Tool,
-    UttId, Witness, WorkerId,
+    AskId, Began, CallId, Command, EarState, Effect, Ending, Event, KeptWhy, Kind, OpenUtterance,
+    Outcome, Problem, PromptId, Prompting, Purpose, Report, Rest, SegId, SpeechId, Stage, State,
+    Tool, UttId, Witness, WorkerId,
 };
 use hearing::{
     Final, Hearing, Newest, Order, Pass, Piece, Request, Said, find_first_order, list_words,
@@ -1012,7 +1012,7 @@ impl Conversation {
     fn has_unnoticed_words(&self, utt: UttId) -> bool {
         let order = &self.orders[&utt];
         let mut ended = self.ended_by_key.iter();
-        let Some((_, ended_ms, _)) = ended.find(|(it, ..)| *it == utt) else {
+        let Some((_, ended_ms, _)) = ended.rfind(|(it, ..)| *it == utt) else {
             return false;
         };
         let heard = order.passes.iter().filter(|it| it.heard.is_some());
@@ -1024,6 +1024,22 @@ impl Conversation {
         })
     }
 
+    /// If it was only a noise that went on, the order ends a second time, perhaps with a timer.
+    fn note_key_ends(&mut self, effects: &[Effect]) {
+        let seq = self.player.count_events();
+        let ended = effects.iter().find_map(|effect| match effect {
+            Effect::Emit(Event::UttEnded {
+                utt,
+                ending: Ending::Key,
+            }) => Some((*utt, self.now_ms, seq)),
+            _ => None,
+        });
+        if ended.is_some() {
+            self.was_sound_at_key = self.is_pc_playing || self.voice.is_playing();
+        }
+        self.ended_by_key.extend(ended);
+    }
+
     /// Which order the speech that has just begun is a part of.
     fn place_speech(
         &mut self,
@@ -1031,7 +1047,6 @@ impl Conversation {
         before: (EarState, Option<Stage>),
         effects: &[Effect],
     ) {
-        let seq = self.player.count_events();
         let is_reopened = effects
             .iter()
             .any(|effect| matches!(effect, Effect::Emit(Event::UttReopened { .. })));
@@ -1080,14 +1095,6 @@ impl Conversation {
                 }
             }
             Event::KeyTalk { down: true } => {
-                let ended = effects.iter().find_map(|effect| match effect {
-                    Effect::Emit(Event::UttEnded { utt, .. }) => Some((*utt, self.now_ms, seq)),
-                    _ => None,
-                });
-                if ended.is_some() {
-                    self.was_sound_at_key = self.is_pc_playing || self.voice.is_playing();
-                }
-                self.ended_by_key.extend(ended);
                 let began = effects.iter().find_map(|effect| match effect {
                     Effect::Emit(Event::UttBegan { utt, from, .. }) => Some((*utt, *from)),
                     _ => None,
@@ -1411,6 +1418,7 @@ impl Conversation {
 
         let cause = (cause > 0).then_some(cause);
         let effects = self.player.play_event(self.now_ms, cause, event.clone());
+        self.note_key_ends(&effects);
         self.place_speech(&event, before, &effects);
         self.follow_effects(&event, &effects);
     }
@@ -1424,6 +1432,7 @@ impl Conversation {
             self.now_ms = self.now_ms.max(at_ms);
             let generation = 0;
             let timer = gruve_events::Timer::Tail;
+            self.note_key_ends(&effects);
             self.follow_effects(&Event::TimerFired { timer, generation }, &effects);
             return true;
         }
@@ -1469,7 +1478,7 @@ impl Conversation {
     /// still going on.
     fn has_unnoticed_end(&self, utt: UttId) -> bool {
         let mut ended = self.ended_by_key.iter();
-        let ended = ended.find(|(ended, ..)| *ended == utt);
+        let ended = ended.rfind(|(ended, ..)| *ended == utt);
         ended.is_some_and(|(_, ended_ms, _)| {
             let mut unnoticed = self.player.unnoticed.iter();
             unnoticed.any(|began| *began < ended_ms * SAMPLES_PER_MS)

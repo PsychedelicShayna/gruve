@@ -1534,7 +1534,8 @@ impl Machine {
         let is_end_unknown = spoken.is_end_unknown();
         let has_words = spoken.has_words();
         if spoken.is_ended_by_key {
-            return self.end_speech(utt, Ending::Key);
+            // Meanwhile somebody may have begun to speak.
+            return self.end_by_key(utt);
         }
 
         if spoken.is_stop_in_any_answer() {
