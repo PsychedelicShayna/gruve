@@ -40,7 +40,7 @@ pub(crate) struct Unconfirmed {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Newest {
     Order(Unconfirmed),
-    /// An order that the assistant has already.
+    /// An order that the assistant or a worker is busy with.
     Sent,
     /// It keeps the event with which it was first heard when it goes on after a pause.
     Speech {
@@ -79,7 +79,8 @@ impl Reading {
 pub(crate) struct Meant {
     /// The orders that the assistant has not confirmed, the newest first.
     pub(crate) unconfirmed: Vec<Unconfirmed>,
-    /// The event with which the newest of those was ordered that the assistant has.
+    /// The event with which the newest of those was ordered that the assistant or a worker is busy
+    /// with.
     pub(crate) sent_seq: Option<u64>,
     /// What is read now.
     pub(crate) speech: Option<Reading>,

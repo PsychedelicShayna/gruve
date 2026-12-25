@@ -71,6 +71,8 @@ impl Origin {
 #[derive(Debug)]
 struct Attempt {
     order: UttId,
+    /// The event with which it was ordered.
+    ordered_seq: u64,
     /// When the person last asked for it, or allowed a step of it.
     renewed_ms: u64,
     /// The assistant has it for certain.
@@ -86,11 +88,12 @@ struct Attempt {
 pub(crate) struct Attempts(BTreeMap<PromptId, Attempt>);
 
 impl Attempts {
-    pub(crate) fn begin(&mut self, attempt: PromptId, order: UttId, now_ms: u64) {
+    pub(crate) fn begin(&mut self, attempt: PromptId, order: UttId, ordered_seq: u64, now_ms: u64) {
         self.0.insert(
             attempt,
             Attempt {
                 order,
+                ordered_seq,
                 renewed_ms: now_ms,
                 is_confirmed: false,
                 is_taken_back: false,
@@ -195,6 +198,13 @@ impl Attempts {
 
     /// The part that is still allowed. New work can only be for that. If somebody stopped the rest,
     /// a weak bond is not enough, because then the work is most likely for what was stopped.
+    /// When the newest order was given that it is surely about.
+    pub(crate) fn find_newest_seq(&self, origin: &Origin) -> Option<u64> {
+        let plain = origin.0.iter().filter(|(_, bond)| **bond == Bond::Plain);
+        let attempts = plain.filter_map(|(id, _)| self.0.get(id));
+        attempts.map(|it| it.ordered_seq).max()
+    }
+
     pub(crate) fn keep_allowed(&self, origin: &Origin) -> Origin {
         let least = match self.is_any_taken_back(origin) {
             true => Bond::Plain,

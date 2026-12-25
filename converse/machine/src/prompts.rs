@@ -179,7 +179,8 @@ impl Machine {
         let prompt = self.numbers.next_prompt();
         if let Some(utterance) = order.and_then(|utt| self.utterances.find_open(utt)) {
             utterance.attempt = Some(prompt);
-            self.attempts.begin(prompt, utterance.utt, self.now_ms);
+            self.attempts
+                .begin(prompt, utterance.utt, utterance.ordered_seq, self.now_ms);
         }
         let mut news_origin = Origin::default();
         for item in &news {
