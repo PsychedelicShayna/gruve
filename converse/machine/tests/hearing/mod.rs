@@ -143,6 +143,8 @@ pub struct Order {
     pub pressed: u64,
     /// When that really was.
     pub pressed_ms: u64,
+    /// This PC made sound while it was recorded.
+    pub is_over_sound: bool,
     pub pieces: Vec<SegId>,
     /// The event with which it was given, or given again.
     pub given: u64,
@@ -227,7 +229,9 @@ pub struct Pass {
     /// The event for which it was asked.
     pub asked: u64,
     pub asked_ms: u64,
-    /// How many pieces the recording had by then.
+    /// Whatever began before this moment was in the recording.
+    pub until_ms: u64,
+    /// How many of its pieces that are.
     pub pieces: usize,
     /// The recogniser made its answer up.
     pub is_made_up: bool,
