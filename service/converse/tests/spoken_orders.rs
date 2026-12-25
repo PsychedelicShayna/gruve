@@ -126,6 +126,24 @@ async fn a_sound_of_gruve_is_not_speech() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_sound_of_gruve_is_not_speech_when_the_key_is_pressed_right_behind_it() {
+    let (mut world, room, _) = begin(Vec::new()).await;
+    world.tell(Event::KeyTalk { down: true }).await;
+    sleep(Duration::from_millis(20)).await;
+    let press = async {
+        // The listener has not told the end of the sound yet.
+        sleep(Duration::from_millis(500)).await;
+        world.tell(Event::KeyTalk { down: true }).await;
+    };
+    tokio::join!(room.sound(Some("Okay."), Duration::from_millis(150)), press);
+
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Empty));
+    let is_speech = |event: &Event| matches!(event, Event::SpeechStart { .. });
+    assert!(!events.iter().any(|envelope| is_speech(&envelope.event)));
+}
+
+#[tokio::test(start_paused = true)]
 async fn whoever_speaks_during_a_sound_is_heard() {
     let (mut world, room, script) = begin(answer_yes()).await;
     room.answer_wholes([Whole::Text(ORDER)]);

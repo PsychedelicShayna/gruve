@@ -512,11 +512,6 @@ impl Conversation {
         match input {
             Input::End => return false,
             Input::Event { event, number } => {
-                // Whoever ends an order with the key has spoken.
-                if let Event::KeyTalk { down: true } = event {
-                    let heard = self.hearing.release_all(self.clock.now_ms());
-                    self.take_heard(heard);
-                }
                 let seq = self.take(event, None);
                 let _ = number.send(seq);
             }
