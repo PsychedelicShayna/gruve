@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 
-from . import menu
+from . import menu, number_one
 from ..core.control import request
 from ..core.engines import ENGINE_LABELS
 from ..core.paths import DICTATION, SPEECH, runtime_folder, state_home
@@ -134,6 +134,10 @@ def _canvas(home, runtime):
     detach([str(BIN / 'gruve-canvas')])
 
 
+def _number_one(home, runtime):
+    return number_one.number_one()
+
+
 def _restart(home, runtime):
     state = request(runtime, {'command': 'status'}, reply=2)['state'] if _dictation(runtime) else 'idle'
     if state not in ('idle', 'error'):
@@ -148,6 +152,8 @@ def revert():
     program = BIN / 'gruve-switch'
     if not (BIN / '../lib/gruve/undo').exists():
         raise RuntimeError('Nothing to go back to: the old system is not saved here')
+    if number_one.is_installed() and number_one.is_on():
+        number_one.turn_off()  # The old system has no way to do this.
     subprocess.run(['systemd-run', '--user', '--collect', '--quiet', '--unit=gruve-revert', 'sh', '-c',
                     'if out=$("$1" undo 2>&1); then notify-send "GRUVE" "Back on the old system."; '
                     'else printf "%s\\n" "$out"; notify-send -u critical "GRUVE could not go back" "$out"; exit 1; fi',
@@ -178,6 +184,8 @@ def _rows(home, runtime):
     ]
     if os.access(BIN / 'gruve-canvas', os.X_OK):
         rows.append(('Open the canvas', '', _canvas))
+    if number_one.is_installed():
+        rows.append(('Number One', 'on' if number_one.is_on() else 'off', _number_one))
     return [*rows, ('Restart', '', _restart), ('Go back to the old system', '', _revert)]
 
 
