@@ -2,6 +2,8 @@
 //!
 //! So far only the talk key starts one. Nothing else that is said is transcribed or kept.
 
+use std::ops::Range;
+
 use gruve_events::{Began, Cue, EarState, Event, Problem, SegId, Stage, State, Timer, UttId};
 
 use crate::Machine;
@@ -25,6 +27,8 @@ pub(crate) struct Ear {
     mode: Mode,
     /// The dictation service listens. What is said now is meant for it.
     is_dictating: bool,
+    /// The dictation listened last between these samples. Whatever began there continues no order.
+    dictated: Range<u64>,
     /// Something other than GRUVE makes sound on this PC.
     pub(crate) is_pc_playing: bool,
     /// Up to this sample, the microphone can hear a sound of this PC that is over.
@@ -155,8 +159,23 @@ impl Machine {
         self.complain(Cue::ErrorEngine, problem, text, hint);
     }
 
+    /// Whoever begins to dictate does not speak to GRUVE any more. So that ends an utterance like the
+    /// key does, and what is dictated does not open it again.
     pub(crate) fn dictation_changed(&mut self, active: bool) {
+        if active == self.ear.is_dictating {
+            return;
+        }
         self.ear.is_dictating = active;
+        if !active {
+            self.ear.dictated.end = self.sample;
+            return;
+        }
+
+        self.row("E23");
+        self.ear.dictated = self.count_latest_sample()..u64::MAX;
+        if let Some(utt) = self.find_captured() {
+            self.end_by_key(utt);
+        }
     }
 
     pub(crate) fn pc_audio_changed(&mut self, is_playing: bool) {
@@ -394,11 +413,15 @@ impl Machine {
         }
         match self.ear.mode {
             Mode::Capturing(utt) => self.speech_goes_on(utt, speech),
-            Mode::Tail(utt) if self.can_reopen(utt) => {
+            Mode::Tail(utt) if self.can_reopen(utt) && !self.ear.dictated.contains(&sample) => {
                 self.row("E9");
                 self.turn_ear(Mode::Capturing(utt));
                 self.reopen(utt);
                 self.speech_goes_on(utt, speech);
+                // It began before the dictation, and what follows it does not belong to it.
+                if self.ear.is_dictating {
+                    self.end_by_key(utt);
+                }
             }
             _ => self.ear.overheard = Some(speech),
         }

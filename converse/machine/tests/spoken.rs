@@ -11,6 +11,7 @@ mod hearing;
 mod player;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use dice::{Dice, play_all};
 use gruve_events::{
@@ -68,6 +69,8 @@ struct Conversation {
 
     is_mic_up: bool,
     is_dictating: bool,
+    /// When the last dictation began and ended, as the machine can know it.
+    dictated_ms: Range<u64>,
     is_pc_playing: bool,
     /// Until when the microphone can hear a sound of the PC that is over.
     sound_until_ms: u64,
@@ -137,6 +140,7 @@ impl Conversation {
             due: Vec::new(),
             is_mic_up: false,
             is_dictating: false,
+            dictated_ms: 0..0,
             is_pc_playing: false,
             sound_until_ms: 0,
             is_media_paused: false,
@@ -1279,6 +1283,16 @@ impl Conversation {
                 let (ear, stage) = before;
                 let is_stage_open = matches!(stage, Some(Stage::Settling | Stage::Checking));
                 let (began_ms, to) = (self.pieces[seg].began_ms, self.pieces[seg].to);
+                let is_dictated = self.dictated_ms.contains(&began_ms);
+                self.demand(
+                    !is_dictated || !is_reopened,
+                    "dictated words open an order again",
+                );
+                if let Some(utt) = reopened.filter(|_| self.is_dictating) {
+                    let ear = self.player.snapshot().ear;
+                    self.demand(ear != EarState::Capturing, "an order takes dictated words");
+                    return self.join_speech(utt, *seg);
+                }
                 if let Some((utt, ended_ms, ended)) = self.find_ended_before(began_ms, to) {
                     let order = &self.orders[&utt];
                     let is_before = began_ms < self.limit_by_next_key(ended_ms, ended);
@@ -1295,7 +1309,8 @@ impl Conversation {
                     self.demand(!is_before || !is_reopened, "the key does not end the order");
                     // Right behind the key, nobody can tell whether it was before.
                     let is_right_behind = began_ms < ended_ms + 2 * LAG_MS && !is_reopened;
-                    let is_joined = is_stage_open && is_right_behind && ear == EarState::Tail;
+                    let is_joined =
+                        is_stage_open && is_right_behind && !is_dictated && ear == EarState::Tail;
                     let is_late = began_ms < self.find_latest(ended_ms, ended);
                     let is_just_behind = is_late && order.times_sent == 0;
                     let is_joined = is_joined || is_just_behind;
@@ -1321,7 +1336,7 @@ impl Conversation {
                     return;
                 }
                 self.demand(
-                    ear != EarState::Tail || !is_stage_open || is_reopened,
+                    ear != EarState::Tail || !is_stage_open || is_reopened || is_dictated,
                     "somebody goes on, and it is not noticed",
                 );
                 let captured = captured.filter(|_| ear == EarState::Capturing || is_reopened);
@@ -1535,7 +1550,14 @@ impl Conversation {
                     self.note_sound_over_speech();
                 }
             }
-            Event::Dictation { active } => self.is_dictating = *active,
+            Event::Dictation { active } => {
+                let known_ms = self.player.find_sample(self.now_ms) / SAMPLES_PER_MS;
+                match *active {
+                    true => self.dictated_ms = known_ms + LAG_MS..u64::MAX,
+                    false => self.dictated_ms.end = known_ms,
+                }
+                self.is_dictating = *active;
+            }
             Event::AgentDown { .. } => {
                 self.due.retain(|due| due.source != Source::Assistant);
                 self.free_ms = self.now_ms;
