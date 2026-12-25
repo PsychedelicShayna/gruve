@@ -285,17 +285,17 @@ impl Machine {
         })
     }
 
-    /// These words are a part of a later utterance than these ones. But the key can have been pressed
+    /// This piece is a part of a later utterance than these ones. But the key can have been pressed
     /// a moment later than its sample says, and then they began before the end of these ones.
     /// Returns whether there are any.
-    fn doubt_ends_before(&mut self, sample: u64, later: Option<UttId>) -> bool {
+    fn doubt_ends_before(&mut self, seg: SegId, sample: u64, later: Option<UttId>) -> bool {
         let ended = self.ear.ended.iter();
         let ended = ended.take_while(|it| Some(it.utt) != later);
         let ended = ended.filter(|it| sample < it.until);
         let utterances: Vec<_> = ended.map(|it| it.utt).collect();
         for utt in &utterances {
             if let Some(spoken) = self.utterances.find_unsent_speech(*utt) {
-                spoken.is_end_unclear = true;
+                spoken.maybe_its_end.push(seg);
             }
         }
         !utterances.is_empty()
@@ -390,7 +390,7 @@ impl Machine {
         let ended = self.find_just_ended(sample);
         let ended = ended.map(|it| (it.utt, it.is_given_up, it.seq));
         let later = ended.map(|(utt, ..)| utt);
-        speech.is_place_unclear = self.doubt_ends_before(sample, later);
+        speech.is_place_unclear = self.doubt_ends_before(seg, sample, later);
         if let Some((utt, is_given_up, ended_seq)) = ended {
             // Then they probably began before the key was pressed, and are not about what came later.
             speech.noticed_seq = speech.noticed_seq.min(ended_seq);

@@ -8,8 +8,8 @@ use std::cmp::Reverse;
 use std::time::Duration;
 
 use gruve_events::{
-    AskId, Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, PromptId, Rest, Stage,
-    State, Timer, UttId, Words,
+    AskId, Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, PromptId, Rest, SegId,
+    Stage, State, Timer, UttId, Words,
 };
 
 use crate::Machine;
@@ -87,7 +87,7 @@ impl Utterance {
         let beginnings = spoken.and_then(|it| it.find_beginning_of(command));
         let (first, last) = beginnings.unwrap_or_default();
         // Then the key has not necessarily come between its words and what was ordered before.
-        let is_unclear = spoken.is_some_and(|it| it.is_beginning_unclear);
+        let is_unclear = spoken.is_some_and(Spoken::has_pieces_of_another);
         let first = match is_unclear {
             true => first,
             false => self.began_seq.max(first),
@@ -203,6 +203,22 @@ impl Utterances {
         unsent.find(|it| it.utt == utt)?.spoken.as_mut()
     }
 
+    /// The pieces in which nobody has heard any words. A recording that came to rest has told its own
+    /// already.
+    pub(crate) fn list_noises(&self) -> Vec<SegId> {
+        let spoken = self.open.iter().filter_map(|it| it.spoken.as_ref());
+        spoken.flat_map(Spoken::list_noises).collect()
+    }
+
+    /// These pieces have no words that could belong to any recording.
+    pub(crate) fn forget_noises(&mut self, noises: &[SegId]) {
+        let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
+        let spoken = self.open.iter_mut().chain(kept);
+        for spoken in spoken.filter_map(|it| it.spoken.as_mut()) {
+            spoken.maybe_its_end.retain(|it| !noises.contains(it));
+        }
+    }
+
     /// Whether it is still being recorded. Afterwards somebody has already said how it ended.
     pub(crate) fn is_collecting(&self, utt: UttId) -> bool {
         self.open
@@ -290,6 +306,7 @@ impl Machine {
         let mut utterance = self.utterances.take_open(utt)?;
         self.clear_timer(Timer::Check(utt));
         if let Some(spoken) = &mut utterance.spoken {
+            self.utterances.forget_noises(&spoken.list_noises());
             // If it is sent after all, it goes out as it is.
             spoken.shaping = None;
             // Of a recording that nobody needs any more, nothing is missing.
