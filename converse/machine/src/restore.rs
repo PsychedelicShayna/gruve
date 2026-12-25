@@ -283,7 +283,7 @@ impl Machine {
                 }
             }
             Event::UttStage { utt, stage } => {
-                self.remember_stage(*utt, *stage, asked_by, reading);
+                self.remember_stage(*utt, *stage, asked_by);
                 // An order brings along which ones before it did not arrive. News does not.
                 let is_confirmed =
                     |(seq, _): &(u64, u64)| *stage == Stage::Sent && *seq == asked_by;
@@ -606,16 +606,8 @@ impl Machine {
     }
 
     /// A kept order enters a stage when it goes out again.
-    fn remember_stage(&mut self, utt: UttId, stage: Stage, asked_by: u64, reading: &Reading) {
-        if let Some(mut kept) = self.utterances.take_kept(utt) {
-            if let Some(spoken) = kept
-                .utterance
-                .spoken
-                .as_mut()
-                .filter(|_| stage == Stage::Settling)
-            {
-                spoken.remember_request(asked_by, reading.find_untold_end(utt, asked_by));
-            }
+    fn remember_stage(&mut self, utt: UttId, stage: Stage, asked_by: u64) {
+        if let Some(kept) = self.utterances.take_kept(utt) {
             self.utterances.open.push(Utterance {
                 resend: kept.may_have_run(),
                 ordered_seq: asked_by,
