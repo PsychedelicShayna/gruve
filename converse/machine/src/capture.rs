@@ -109,6 +109,8 @@ struct Segment {
     question: Option<NewestAsk>,
     /// The event with which it began.
     began_seq: u64,
+    /// The last event that its words can be about.
+    noticed_seq: u64,
     /// Every final answer it was given.
     finals: Vec<Final>,
     /// The newest draft that had a doubt that the person said it.
@@ -351,6 +353,7 @@ impl Spoken {
             is_over_sound: speech.is_over_sound,
             question: speech.asked,
             began_seq: speech.seq,
+            noticed_seq: speech.noticed_seq,
             finals: Vec::new(),
             doubt: None,
             has_renewed_wait: false,
@@ -749,7 +752,7 @@ impl Spoken {
         let ends = begun.last().map(|(_, it)| *it).into_iter().chain(said_more);
         let last = ends.max_by_key(|it| it.began_seq);
         let last = last.or(self.list_theirs().next_back())?;
-        Some((first.began_seq, last.began_seq))
+        Some((first.noticed_seq, last.began_seq))
     }
 
     /// The same for a fresh conversation whose first order follows at once. If no piece has the
@@ -1703,6 +1706,7 @@ mod tests {
         spoken.add_segment(NewSpeech {
             seg: SegId(1),
             seq: 1,
+            noticed_seq: 1,
             from: 0,
             asked: None,
             is_over_sound: false,
