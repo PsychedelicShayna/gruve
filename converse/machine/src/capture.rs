@@ -2255,13 +2255,8 @@ impl Spoken {
             )
         });
         let begin = format!(
-            "from {}, pressed at {} to {}, over sound {}, perhaps its end {:?}, unclear beginning {}",
-            self.from,
-            self.pressed,
-            self.pressed_latest,
-            self.is_over_sound,
-            self.maybe_its_end,
-            self.is_beginning_unclear()
+            "from {}, pressed at {} to {}, over sound {}, perhaps its end {:?}",
+            self.from, self.pressed, self.pressed_latest, self.is_over_sound, self.maybe_its_end,
         );
         let facts = end.into_iter().chain(segments).chain(passes);
         facts.chain([begin]).collect()
