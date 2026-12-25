@@ -173,9 +173,9 @@ impl Machine {
     }
 
     /// Reads the note of a report, and tells the assistant no more than that.
-    pub(crate) fn speak_note(&mut self, call: &CallId, note: &str) {
+    pub(crate) fn speak_note(&mut self, call: &CallId, note: &str, purpose: Purpose) {
         let begin = self.describe_beginning();
-        self.say(note.to_owned(), Purpose::Answer);
+        self.say(note.to_owned(), purpose);
         self.answer(call, format!("{begin}. End your turn. {REPLY}"), false);
     }
 
