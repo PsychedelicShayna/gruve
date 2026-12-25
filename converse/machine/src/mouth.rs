@@ -358,8 +358,9 @@ impl Machine {
             return;
         }
         if current.sentence < sentence {
-            // Somebody interrupted it just now, and has heard the ones before.
-            current.heard_seq.get_or_insert(seq);
+            // They have heard the ones before. During a pause, that was before the pause.
+            let latest = current.paused_seq.unwrap_or(seq);
+            current.heard_seq.get_or_insert(latest);
         }
         (current.sentence, current.of) = (sentence, of);
         if current.phase == Phase::Playing {

@@ -25,6 +25,8 @@ pub(crate) struct Utterance {
     pub(crate) began: Began,
     /// The event with which it was ordered, or ordered again.
     pub(crate) ordered_seq: u64,
+    /// The first of them. What was said is no newer if the same recording is sent again.
+    pub(crate) began_seq: u64,
     pub(crate) stage: Stage,
     pub(crate) raw: String,
     pub(crate) cleaned: Option<String>,
@@ -49,6 +51,7 @@ impl Utterance {
             utt,
             began,
             ordered_seq,
+            began_seq: ordered_seq,
             stage: Stage::Checking,
             raw: String::new(),
             cleaned: None,
@@ -72,7 +75,7 @@ impl Utterance {
     /// pressed after the words have begun. Then everything before the key counts.
     pub(crate) fn find_order_since(&self, find_beginning: impl Fn(&Spoken) -> Option<u64>) -> u64 {
         let began_seq = self.spoken.as_ref().and_then(find_beginning);
-        self.ordered_seq.max(began_seq.unwrap_or_default())
+        self.began_seq.max(began_seq.unwrap_or_default())
     }
 
     /// The same for a command, from the first to the last place where it can have begun.
@@ -80,7 +83,7 @@ impl Utterance {
         let spoken = self.spoken.as_ref();
         let beginnings = spoken.and_then(|it| it.find_beginning_of(command));
         let (first, last) = beginnings.unwrap_or_default();
-        (self.ordered_seq.max(first), self.ordered_seq.max(last))
+        (self.began_seq.max(first), self.began_seq.max(last))
     }
 
     pub(crate) fn is_denied(&self, command: Command) -> bool {
