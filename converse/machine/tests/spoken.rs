@@ -88,7 +88,7 @@ struct Conversation {
     orders: BTreeMap<UttId, Order>,
     /// The order that was spoken last.
     capturing: Option<UttId>,
-    /// The orders that the key ended, when that was, and with which event.
+    /// The orders that the key or a lost microphone ended, when that was, and with which event.
     ended_by_key: Vec<(UttId, u64, u64)>,
     /// This PC could be heard when it did that last.
     was_sound_at_key: bool,
@@ -1262,7 +1262,7 @@ impl Conversation {
         let ended = effects.iter().find_map(|effect| match effect {
             Effect::Emit(Event::UttEnded {
                 utt,
-                ending: Ending::Key,
+                ending: Ending::Key | Ending::MicLost,
             }) => Some((*utt, self.now_ms, seq)),
             _ => None,
         });
@@ -1510,8 +1510,10 @@ impl Conversation {
             Event::MicDown { .. } => {
                 self.is_mic_up = false;
                 let known = self.player.count_events();
+                let is_recording = self.player.snapshot().ear == EarState::Capturing;
+                let captured = self.capturing.filter(|_| is_recording);
                 for (utt, order) in &mut self.orders {
-                    if self.player.is_end_awaited(*utt) {
+                    if self.player.is_end_awaited(*utt) || Some(*utt) == captured {
                         order.lost = Some(known);
                     }
                 }
