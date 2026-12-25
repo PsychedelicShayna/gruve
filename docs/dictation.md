@@ -20,7 +20,7 @@ Settings, recordings and models still live in folders called `bnuuy-stt`, the na
 
 ## The menu
 
-`gruve menu` opens one rofi menu for everything: speech to text, clean-up, how text is pasted, words on the screen while you talk, sounds, the voice, the phone and the canvas. Each row shows what is selected now. Bind it to a key.
+`gruve menu` opens one rofi menu for everything: speech to text, clean-up, how text is pasted, words on the screen while you talk, sounds, the voice, the phone, the canvas and [Number One](../service/converse/README.md), if it is installed. Each row shows what is selected now. Bind it to a key.
 
 ## Activation and selection
 
