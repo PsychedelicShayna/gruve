@@ -43,23 +43,24 @@ struct Reading {
     overheard: Option<NewSpeech>,
     is_mic_up: bool,
     is_pc_playing: bool,
-    /// When GRUVE's voice counts as silent if nothing more is heard of it. The journal does not say
-    /// when it was stopped.
-    voice_until_ms: Option<u64>,
+    is_voice_audible: bool,
+    /// Speech that began before this sample may still be a sound of this PC that is over.
+    sound_until: u64,
 }
 
 impl Reading {
     /// GRUVE died here. Whoever listens tells it anew what can be heard.
     fn listen_anew(&mut self) {
         self.is_pc_playing = false;
-        self.voice_until_ms = None;
+        self.is_voice_audible = false;
+        self.sound_until = 0;
         self.overheard = None;
         self.speaker = None;
     }
 
     /// Whether what is said now may be from this PC.
     fn is_over_sound(&self) -> bool {
-        self.is_pc_playing || self.voice_until_ms.is_some()
+        self.is_pc_playing || self.is_voice_audible
     }
 
     /// The assistant knows what was told with a prompt that was sent for this event.
@@ -145,7 +146,6 @@ impl Machine {
                 ..
             } => {
                 reading.keep_results();
-                reading.voice_until_ms = None;
                 self.remember_stopped_workers(reading, |_| true);
             }
             Event::NewSessionWanted => {
@@ -235,23 +235,15 @@ impl Machine {
 
     /// Whether this PC may have spoken into the words of the person.
     fn remember_sound(&mut self, event: &Event, reading: &mut Reading) {
-        let stall_ms = self.limits.voice_stall.as_millis() as u64;
-        reading.voice_until_ms = reading.voice_until_ms.filter(|it| self.now_ms < *it);
+        if reading.is_over_sound() {
+            reading.sound_until = self.sample + self.count_lingering_samples();
+        }
         match event {
             // It can only come up twice if GRUVE died in between.
             Event::MicUp { .. } if reading.is_mic_up => reading.listen_anew(),
             Event::MicUp { .. } => reading.is_mic_up = true,
             Event::PcAudio { playing } => reading.is_pc_playing = *playing,
-            // It is silent while somebody speaks to GRUVE, and this was on its way before.
-            Event::VoiceFirst { .. } if reading.speaker.is_none() => {
-                reading.voice_until_ms = Some(self.now_ms + stall_ms);
-            }
-            Event::VoiceSentence { .. } if reading.voice_until_ms.is_some() => {
-                reading.voice_until_ms = Some(self.now_ms + stall_ms);
-            }
-            Event::VoiceEnded { .. } | Event::VoiceFailed { .. } => {
-                reading.voice_until_ms = None;
-            }
+            Event::VoiceAudible { audible } => reading.is_voice_audible = *audible,
             _ => {}
         }
         if reading.is_over_sound() {
@@ -285,7 +277,7 @@ impl Machine {
                     from: *sample,
                     // Every question is gone.
                     asked: None,
-                    is_over_sound: reading.is_over_sound(),
+                    is_over_sound: reading.is_over_sound() || *sample < reading.sound_until,
                 };
                 match reading.speaker.and_then(|utt| self.find_spoken(utt)) {
                     Some(spoken) => spoken.remember_speech(speech),
@@ -341,7 +333,6 @@ impl Machine {
     /// Whoever speaks to this order is not talked over any more.
     fn remember_speaker(&mut self, utt: UttId, reading: &mut Reading) {
         reading.speaker = Some(utt);
-        reading.voice_until_ms = None;
         if let Some((spoken, speech)) = self.find_spoken(utt).zip(reading.overheard.take()) {
             spoken.remember_speech(speech);
         }
@@ -349,7 +340,6 @@ impl Machine {
 
     fn remember_fresh_conversation(&mut self, reading: &mut Reading) {
         self.turn.fresh = Fresh::Wanted;
-        reading.voice_until_ms = None;
         self.leave_workers_behind();
         for kept in &mut self.utterances.kept {
             kept.is_mentioned = true;
@@ -498,6 +488,9 @@ impl Machine {
                 carried_by: None,
             })
             .collect();
+        if reading.is_voice_audible {
+            self.emit(Event::VoiceAudible { audible: false });
+        }
         if !was_busy {
             return;
         }

@@ -26,7 +26,7 @@ use crate::repeated::{Answer, Evidence, Piece};
 use crate::utterance::Utterance;
 
 /// The microphone's samples per millisecond.
-const SAMPLES_PER_MS: u64 = 16;
+pub(crate) const SAMPLES_PER_MS: u64 = 16;
 
 /// Timers that end an utterance after a silence.
 const SILENCES: [Timer; 4] = [
@@ -133,6 +133,12 @@ impl Segment {
 
     fn is_echo(&self) -> bool {
         self.witness == Some(Witness::Echo)
+    }
+
+    /// Not only a draft says that this PC spoke. If the final text never came, somebody can still have
+    /// said something there.
+    fn is_known_echo(&self) -> bool {
+        self.is_echo() && self.has_final_text()
     }
 
     /// Who said it in the eyes of the newest answer, or of a draft that is newer and has a doubt.
@@ -514,7 +520,7 @@ impl Spoken {
 
     /// The pieces that this PC did not say.
     fn list_theirs(&self) -> impl DoubleEndedIterator<Item = &Segment> {
-        self.segments.iter().filter(|it| !it.is_echo())
+        self.segments.iter().filter(|it| !it.is_known_echo())
     }
 
     /// The text of all pieces, and every other one that comes out if one piece is taken from another
@@ -707,7 +713,7 @@ impl Spoken {
     fn is_from_person(&self, pass: &Pass) -> bool {
         let (echoes, theirs): (Vec<_>, Vec<_>) = self.segments[..pass.segments]
             .iter()
-            .partition(|it| it.is_echo() && it.has_final_text());
+            .partition(|it| it.is_known_echo());
         let known: Vec<_> = theirs
             .iter()
             .map(|it| list_final_words(slice::from_ref(it)))
@@ -822,7 +828,7 @@ impl Spoken {
         let answers = self.passes.iter().map(|pass| {
             let before = self.segments[..pass.segments].iter();
             Answer {
-                pieces: before.filter(|it| !it.is_echo()).count(),
+                pieces: before.filter(|it| !it.is_known_echo()).count(),
                 words: list_words(&self.list_own_parts(pass).join(" ")),
             }
         });
@@ -857,7 +863,7 @@ impl Spoken {
         let known = begun.iter().map(|(count, _)| count).sum();
         let said_more = self.find_pass_with_more(command, known).and_then(|it| {
             let mut pieces = self.segments[..it.segments].iter();
-            pieces.rfind(|it| !it.is_echo())
+            pieces.rfind(|it| !it.is_known_echo())
         });
 
         let first = self.find_first_beginning_of(command);

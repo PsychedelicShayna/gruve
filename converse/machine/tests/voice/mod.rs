@@ -19,7 +19,7 @@ struct Reading {
     sentence: u16,
     /// Its first word was heard, also before an interruption.
     is_heard: bool,
-    /// It can be heard at this moment.
+    /// It may be heard at this moment. Nobody can rely on the report of its first word.
     is_playing: bool,
     is_paused: bool,
 }
@@ -28,6 +28,8 @@ struct Reading {
 #[derive(Default)]
 pub struct Voice {
     reading: Option<Reading>,
+    /// What the machine published last about whether it can be heard.
+    is_audible: bool,
     waiting: Vec<(usize, String)>,
     /// How many texts there were.
     count: usize,
@@ -112,14 +114,13 @@ impl Voice {
         };
         let is_paused = reading.is_paused;
         match event {
-            Event::VoiceFirst { speech } if *speech == reading.speech && !is_paused => {
-                (reading.is_heard, reading.is_playing) = (true, true);
+            Event::VoiceFirst { speech } if *speech == reading.speech => {
+                reading.is_heard |= !is_paused;
             }
             // Both can have been on their way when somebody began to talk.
             Event::VoiceSentence { speech, index, .. } if *speech == reading.speech => {
                 reading.is_heard |= !is_paused;
-                reading.is_playing = !is_paused;
-                reading.sentence = *index;
+                reading.sentence = reading.sentence.max(*index);
             }
             Event::VoiceEnded { speech } if *speech == reading.speech => {
                 self.over.push(Over {
@@ -143,6 +144,7 @@ impl Voice {
     ) -> Result<(), Broken> {
         self.has_new = false;
         self.note_wish(event, rows, effects);
+        let is_by_key = matches!(event, Some(Event::KeyTalk { .. }));
         let mut stopped = None;
         for effect in effects {
             match effect {
@@ -169,10 +171,15 @@ impl Voice {
                         is_fallback: *fallback,
                         sentence: *from,
                         is_heard: false,
-                        is_playing: false,
+                        is_playing: true,
                         is_paused: false,
                     };
-                    self.begin(begun, stopped.take())?;
+                    // The other voice goes on with this text, or the next one begins.
+                    let failed = stopped.take_if(|_| *fallback);
+                    if let Some(stopped) = stopped.take() {
+                        self.check_stopped(&stopped, is_by_key, effects)?;
+                    }
+                    self.begin(begun, failed)?;
                 }
                 _ => {}
             }
@@ -181,9 +188,18 @@ impl Voice {
         if rows.contains(&"M9") {
             self.waiting.clear();
         } else if let Some(stopped) = stopped {
-            self.check_stopped(&stopped, effects)?;
+            self.check_stopped(&stopped, is_by_key, effects)?;
         }
 
+        let is_playing = self.reading.as_ref().is_some_and(|it| it.is_playing);
+        for effect in effects {
+            if let Effect::Emit(Event::VoiceAudible { audible }) = effect {
+                self.is_audible = *audible;
+            }
+        }
+        if self.is_audible != is_playing {
+            return Err("nobody learns whether the voice can be heard");
+        }
         if self.reading.as_ref().is_some_and(|it| !it.is_paused) && is_listening {
             return Err("somebody is talked over");
         }
@@ -256,27 +272,32 @@ impl Voice {
         Ok(())
     }
 
-    /// Nothing is read any more, and nothing that waited will be.
-    fn check_stopped(&mut self, stopped: &Reading, effects: &[Effect]) -> Result<(), Broken> {
-        let waited = std::mem::take(&mut self.waiting);
+    /// A text is over before its end. What waits behind it is only over if it is shown.
+    fn check_stopped(
+        &mut self,
+        stopped: &Reading,
+        is_by_key: bool,
+        effects: &[Effect],
+    ) -> Result<(), Broken> {
         let mut notices = effects.iter().filter_map(|it| match it {
             Effect::Emit(Event::Notice { text, .. }) => Some(text),
             _ => None,
         });
         let is_shown = notices.any(|it| {
-            let waited = waited.iter().map(|(_, text)| text);
+            let waited = self.waiting.iter().map(|(_, text)| text);
             let mut texts = waited.chain([&stopped.text]);
             it.starts_with("The voice failed") && texts.all(|text| it.contains(text))
         });
         if is_shown {
-            let waited = waited.iter().map(|(number, _)| *number);
+            let waited = std::mem::take(&mut self.waiting).into_iter();
+            let waited = waited.map(|(number, _)| number);
             self.over.push(Over {
                 texts: waited.chain([stopped.number]).collect(),
                 has_failed: true,
             });
         }
         let is_unwanted = has_cue(effects, State::Cancelled);
-        let is_answered = stopped.is_paused && stopped.is_heard;
+        let is_answered = (stopped.is_paused || is_by_key) && stopped.is_heard;
         match is_shown || is_unwanted || is_answered {
             true => Ok(()),
             false => Err("an answer is dropped that nobody has heard"),
