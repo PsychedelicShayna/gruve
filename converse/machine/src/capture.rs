@@ -1199,6 +1199,14 @@ impl Machine {
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
+        if to <= spoken.from {
+            // They were noticed so late that they were over before this began.
+            spoken.segments.retain(|it| it.seg != seg);
+            return match self.find_captured() == Some(utt) {
+                true => self.consider_ending(utt),
+                false => self.consider_settled(utt),
+            };
+        }
         let Some(segment) = spoken.find_segment(seg).filter(|it| it.to.is_none()) else {
             return;
         };

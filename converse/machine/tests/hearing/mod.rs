@@ -39,6 +39,8 @@ pub struct Piece {
     /// The last one with which it can have begun, as far as the machine can know.
     pub began_last: u64,
     pub began_ms: u64,
+    /// The sample behind its last word.
+    pub to: u64,
     /// The PC made sound at some moment of it.
     pub is_over_sound: bool,
     pub is_going_on: bool,
@@ -135,6 +137,8 @@ impl Piece {
 pub struct Order {
     /// The words, if it was typed.
     pub typed: Option<Vec<String>>,
+    /// The sample with which it began.
+    pub from: u64,
     pub pieces: Vec<SegId>,
     /// The event with which it was given, or given again.
     pub given: u64,

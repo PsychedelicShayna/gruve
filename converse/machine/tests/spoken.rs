@@ -70,8 +70,8 @@ struct Conversation {
     orders: BTreeMap<UttId, Order>,
     /// The order that was spoken last.
     capturing: Option<UttId>,
-    /// The order that the key ended last, and when that was.
-    ended_by_key: Option<(UttId, u64)>,
+    /// The order that the key ended last, when that was, and with which event.
+    ended_by_key: Option<(UttId, u64, u64)>,
     words: u64,
     calls: u64,
     questions: u64,
@@ -265,6 +265,7 @@ impl Conversation {
             1..20 => self.dice.below(400),
             _ => 0,
         };
+        let length_ms = SILENCE_MS + 200 + self.dice.below(2_500);
         let turn = self.question_turns;
         let asked = self.newest_question.map(|ask| Newest { ask, turn });
         let piece = Piece {
@@ -274,6 +275,7 @@ impl Conversation {
             began: self.player.count_events(),
             began_last: self.player.count_events(),
             began_ms: self.now_ms,
+            to: (self.now_ms + length_ms - SILENCE_MS) * SAMPLES_PER_MS,
             is_over_sound: self.is_pc_playing || self.now_ms < self.sound_until_ms,
             is_going_on: true,
             is_noticed: false,
@@ -289,7 +291,6 @@ impl Conversation {
             is_heard_as_echo: false,
             is_draft_warned: false,
         };
-        let length_ms = SILENCE_MS + 200 + self.dice.below(2_500);
         let from = self.now_ms * SAMPLES_PER_MS;
         let end = Event::SpeechEnd {
             seg,
@@ -866,8 +867,9 @@ impl Conversation {
                 self.is_media_paused = false;
             }
 
-            Effect::Emit(Event::UttBegan { utt, began, .. }) => {
+            Effect::Emit(Event::UttBegan { utt, began, from }) => {
                 let order = self.orders.entry(*utt).or_default();
+                order.from = *from;
                 order.given = cause;
                 order.begin_to_wait(cause);
                 if let Event::Typed { text } = event {
@@ -929,6 +931,7 @@ impl Conversation {
         before: (EarState, Option<Stage>),
         effects: &[Effect],
     ) {
+        let seq = self.player.count_events();
         let is_reopened = effects
             .iter()
             .any(|effect| matches!(effect, Effect::Emit(Event::UttReopened { .. })));
@@ -936,10 +939,12 @@ impl Conversation {
             Event::SpeechStart { seg, .. } => {
                 let (ear, stage) = before;
                 let is_stage_open = matches!(stage, Some(Stage::Settling | Stage::Checking));
-                let began_ms = self.pieces[seg].began_ms;
-                if let Some((utt, ended_ms)) = self.ended_by_key {
+                let (began_ms, to) = (self.pieces[seg].began_ms, self.pieces[seg].to);
+                if let Some((utt, ended_ms, ended)) = self.ended_by_key {
                     let order = &self.orders[&utt];
-                    let (is_before, is_open) = (began_ms < ended_ms, order.rest.is_none());
+                    let is_before = began_ms < ended_ms && to > order.from;
+                    // One that was kept since then does not wait for them any more.
+                    let is_open = order.rest.is_none() && order.kept < ended;
                     let is_lost = order.rest == Some(Rest::Empty) || order.times_sent > 0;
                     // The recording has them, if anybody listened to it since it was kept.
                     let is_heard = |it: &Pass| it.asked > order.kept && it.heard.is_some();
@@ -956,15 +961,19 @@ impl Conversation {
                     let known_ms = self.player.find_sample(ended_ms) / SAMPLES_PER_MS;
                     let is_just_behind = began_ms < known_ms + LAG_MS && order.times_sent == 0;
                     let is_joined = is_joined || is_just_behind;
-                    if is_open && (is_before || is_joined) {
+                    if is_open && to > order.from && (is_before || is_joined) {
                         return self.join_speech(utt, *seg);
                     }
+                }
+                let captured = self.capturing;
+                // Words that were over before are no part of it.
+                if captured.is_some_and(|utt| to <= self.orders[&utt].from) {
+                    return;
                 }
                 self.demand(
                     ear != EarState::Tail || !is_stage_open || is_reopened,
                     "somebody goes on, and it is not noticed",
                 );
-                let captured = self.capturing;
                 let captured = captured.filter(|_| ear == EarState::Capturing || is_reopened);
                 if let Some(utt) = captured {
                     self.join_speech(utt, *seg);
@@ -972,22 +981,22 @@ impl Conversation {
             }
             Event::KeyTalk { down: true } => {
                 let ended = effects.iter().find_map(|effect| match effect {
-                    Effect::Emit(Event::UttEnded { utt, .. }) => Some((*utt, self.now_ms)),
+                    Effect::Emit(Event::UttEnded { utt, .. }) => Some((*utt, self.now_ms, seq)),
                     _ => None,
                 });
                 self.ended_by_key = ended.or(self.ended_by_key);
                 let began = effects.iter().find_map(|effect| match effect {
-                    Effect::Emit(Event::UttBegan { utt, .. }) => Some(*utt),
+                    Effect::Emit(Event::UttBegan { utt, from, .. }) => Some((*utt, *from)),
                     _ => None,
                 });
-                let Some(utt) = began else {
+                let Some((utt, from)) = began else {
                     return;
                 };
                 self.demand(!self.is_dictating, "the key takes words from the dictation");
                 self.orders.entry(utt).or_default();
                 self.capturing = Some(utt);
                 // Whoever has just begun to speak means the whole sentence.
-                let speaking = self.pieces.iter();
+                let speaking = self.pieces.iter().filter(|(_, it)| it.to > from);
                 let mut speaking = speaking
                     .filter(|(_, it)| it.is_noticed && it.is_going_on && it.order.is_none());
                 if let Some(seg) = speaking.next().map(|(seg, _)| *seg) {
