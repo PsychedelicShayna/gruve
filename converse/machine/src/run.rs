@@ -11,7 +11,7 @@ pub(crate) struct Run {
     pub(crate) open: bool,
     /// When a sound was last played.
     pub(crate) played_ms: u64,
-    /// When the assistant or a worker last showed a sign of life.
+    /// When the assistant, a worker or the voice last showed a sign of life.
     pub(crate) active_ms: u64,
     ticking_since_ms: u64,
 }
@@ -24,11 +24,11 @@ impl Machine {
         }
     }
 
-    /// Players go on once nobody is speaking and the assistant has nothing in hand.
+    /// Players go on once nobody is talking or reading aloud and the assistant has nothing in hand.
     pub(crate) fn resume_media_when_done(&mut self) {
         let mut open = self.utterances.open.iter();
         let is_listening = open.any(|it| it.spoken.is_some() && it.stage != Stage::Sent);
-        let is_busy = self.turn.is_open() || self.turn.is_awaiting_a_prompt();
+        let is_busy = self.is_speaking() || self.turn.is_open() || self.turn.is_awaiting_a_prompt();
         if self.run.players_are_paused && !is_listening && !is_busy {
             self.run.players_are_paused = false;
             self.act(Effect::ResumeMedia);
@@ -55,7 +55,7 @@ impl Machine {
         }
 
         self.row("T23");
-        if self.run.played_ms <= self.run.ticking_since_ms {
+        if self.run.played_ms <= self.run.ticking_since_ms && !self.is_speaking() {
             self.play(Cue::Working);
         }
         self.run.ticking_since_ms = self.now_ms;
@@ -83,6 +83,7 @@ impl Machine {
     fn is_anything_pending(&self) -> bool {
         self.held.is_some()
             || !self.asks.open.is_empty()
+            || self.is_speaking()
             || self.is_a_worker_running()
             || self.utterances.any_open()
             || self.turn.has_waking_news()

@@ -31,6 +31,8 @@ pub(crate) struct Worker {
     last_origin: Origin,
     /// When it last finished everything.
     finished_ms: u64,
+    /// The last text that it left for reading aloud.
+    pub(crate) aloud: Option<String>,
     /// It was sent in an earlier conversation.
     pub(crate) is_from_before: bool,
 }
@@ -78,6 +80,11 @@ impl Machine {
             .iter()
             .find(|worker| worker.is_running() && !worker.is_from_before)
             .map(|worker| worker.id)
+    }
+
+    pub(crate) fn list_running_origins(&self) -> impl Iterator<Item = Origin> {
+        let running = self.workers.iter().filter(|it| it.is_running());
+        running.map(Worker::find_origin)
     }
 
     pub(crate) fn is_a_worker_running(&self) -> bool {
@@ -219,6 +226,7 @@ impl Machine {
             last_origin: job.origin.clone(),
             jobs: vec![job],
             finished_ms: 0,
+            aloud: None,
             is_from_before: false,
         });
         self.announce_job(id, kind, order);
@@ -280,7 +288,7 @@ impl Machine {
 
         let job = Job {
             seq: self.seq,
-            origin: self.attempts.keep_allowed(&self.turn.find_origin()),
+            origin: self.attempts.keep_live(&self.turn.find_origin()),
         };
         match (worker, kind) {
             (Some(id), _) => self.tell_worker(*id, job, order, task, steps),
@@ -356,6 +364,7 @@ impl Machine {
         }
         worker.jobs.retain(|job| job.seq > finished);
         worker.finished_ms = now_ms;
+        worker.aloud = aloud.map(str::to_owned).or(worker.aloud.take());
         let from_before = worker.is_from_before;
         let is_finished = !worker.is_running();
 

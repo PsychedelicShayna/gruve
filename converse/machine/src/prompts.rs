@@ -3,7 +3,7 @@
 //! Nothing that was sent is lost: an order that fails is kept, and news leads the next prompt.
 
 use gruve_events::{
-    Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId,
+    Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId, Words,
 };
 
 use crate::Machine;
@@ -136,7 +136,7 @@ impl Machine {
             held,
             workers,
             closed_unanswered: false,
-            speech_stopped: None,
+            speech_stopped: utterance.speech_stopped,
             missing,
             resend: utterance.resend,
             news,
@@ -179,7 +179,8 @@ impl Machine {
         let prompt = self.numbers.next_prompt();
         if let Some(utterance) = order.and_then(|utt| self.utterances.find_open(utt)) {
             utterance.attempt = Some(prompt);
-            self.attempts.begin(prompt, utterance.utt, self.now_ms);
+            self.attempts
+                .begin(prompt, utterance.utt, utterance.ordered_seq, self.now_ms);
         }
         let mut news_origin = Origin::default();
         for item in &news {
@@ -353,6 +354,7 @@ impl Machine {
         let order = prompted.order;
         let is_still_needed = prompted.is_still_needed();
         let missing = std::mem::take(&mut prompted.missing);
+        let origin = prompted.find_origin();
 
         self.settle_whose_turn_it_is(prompt);
         // The assistant takes them in the order in which it accepted them.
@@ -364,17 +366,29 @@ impl Machine {
         self.note_activity();
         match order {
             Some(utt) => {
+                let sent = self.utterances.find_open(utt);
+                let wants_words = sent.is_some_and(|it| it.words == Words::Required);
                 self.order_accepted(utt, was_given_up);
                 self.attempts.confirm(prompt, self.now_ms);
                 // An earlier attempt can be accepted late. That does not make it the newest.
                 let newest = self.turn.order.as_ref().map(|order| order.prompt);
+                // Somebody can order more while the answer to this one is still being prepared.
+                let owes_words = self.turn.order.take().filter(|it| self.owes_words(it));
                 self.turn.order = Some(CurrentOrder {
                     prompt: newest.map_or(prompt, |newest| newest.max(prompt)),
                     is_acknowledged: false,
+                    wants_words: wants_words || owes_words.is_some(),
+                    is_spoken: false,
+                    is_reminded: owes_words.is_some_and(|it| it.is_reminded),
                     heard: Vec::new(),
                 });
             }
-            None if is_still_needed => self.open_run(),
+            None if is_still_needed => {
+                self.open_run();
+                if origin.is_about(&self.turn.owes_words) {
+                    self.want_words_again();
+                }
+            }
             None => {}
         }
         for kept in &mut self.utterances.kept {
@@ -392,6 +406,23 @@ impl Machine {
             AgentState::Asked if awaited == 1 => self.await_turn_of(prompt),
             _ => {}
         }
+    }
+
+    /// The assistant learns a result that the person wants to hear.
+    fn want_words_again(&mut self) {
+        if let Some(order) = &mut self.turn.order
+            && (order.is_spoken || !order.wants_words)
+        {
+            (order.wants_words, order.is_spoken, order.is_reminded) = (true, false, false);
+        }
+    }
+
+    /// Whether the person still waits to hear words about this order.
+    fn owes_words(&self, order: &CurrentOrder) -> bool {
+        let mut prompts = self.turn.prompts.iter();
+        let is_unanswered =
+            prompts.any(|it| it.prompt == order.prompt && !it.is_done && !it.is_answered);
+        is_unanswered && order.wants_words && !order.is_spoken
     }
 
     pub(crate) fn await_turn_of(&mut self, prompt: PromptId) {

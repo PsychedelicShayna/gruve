@@ -1,6 +1,6 @@
 //! What each report of the assistant does: a sound and an answer.
 
-use gruve_events::{CallId, Cue, Report, State};
+use gruve_events::{CallId, Cue, Purpose, Report, State};
 
 use crate::Machine;
 use crate::workers::worker_name;
@@ -51,6 +51,9 @@ impl Machine {
                 "Worker {name} is still running. Report \"progress\", or stop it first."
             ));
         }
+        if self.is_speaking() {
+            return Some("They are still listening to you. End your turn.".to_owned());
+        }
         if !self.asks.open.is_empty() {
             return Some(
                 "They have not answered the question about the desktop yet. End your turn."
@@ -58,6 +61,46 @@ impl Machine {
             );
         }
         None
+    }
+
+    /// Whether nothing speaks against "complete" but words about another matter.
+    fn is_reading_something_else(&self) -> bool {
+        self.is_speaking()
+            && self.turn.is_unanswered()
+            && self.find_running_worker().is_none()
+            && self.asks.open.is_empty()
+    }
+
+    /// The closing sound would end what they are listening to. They hear it afterwards.
+    fn keep_until_silence(&mut self, call: &CallId, note: &str) {
+        self.note_answered();
+        self.mouth.done_meanwhile.push(note.trim().to_owned());
+        let text = "They are still listening to you, and learn it afterwards. End your turn.";
+        self.answer(call, text, false);
+    }
+
+    /// Tells what was done while something was read. If anything goes on by now, it is too early for
+    /// the closing sound, so the notes are shown.
+    pub(crate) fn tell_what_is_done(&mut self) {
+        if self.is_speaking() || self.mouth.done_meanwhile.is_empty() {
+            return;
+        }
+        let notes = std::mem::take(&mut self.mouth.done_meanwhile);
+        let goes_on = self.held.is_some()
+            || self.turn.is_unanswered()
+            || self.turn.is_awaiting_a_prompt()
+            || self.turn.has_waking_news()
+            || self.utterances.any_unsent()
+            || self.find_unfinished_business().is_some();
+        if !goes_on {
+            self.row(name_row(State::Complete));
+            return self.announce(State::Complete);
+        }
+        let notes: Vec<_> = notes.into_iter().filter(|it| !it.is_empty()).collect();
+        match notes.is_empty() {
+            true => self.notify("What you ordered meanwhile is done."),
+            false => self.notify(notes.join("\n")),
+        }
     }
 
     /// Updates what is held. A new order lets go of it only when the assistant has really moved
@@ -94,31 +137,48 @@ impl Machine {
         }
     }
 
-    /// There is no voice yet, but what it was to say need not get lost.
-    pub(crate) fn show_words(&mut self, call: &CallId, text: &str) {
-        let words = text.trim();
-        if words.is_empty() {
-            let answer =
-                "There is no voice yet, and there were no words to show. End with a report.";
-            return self.answer(call, answer, true);
-        }
-
-        self.notify(words);
-        self.note_work();
-        let answer = "There is no voice yet. Your words are on their screen. End with a report.";
-        self.answer(call, answer, false);
+    /// Whoever asked for words does not get only a sound, unless it is about something else than the
+    /// answer.
+    fn needs_words(&self, state: State) -> bool {
+        let is_answer = matches!(
+            state,
+            State::Yes
+                | State::No
+                | State::Holding
+                | State::Declined
+                | State::Failed
+                | State::Complete
+        );
+        let mut order = self.turn.order.iter();
+        is_answer && order.any(|it| it.wants_words && !it.is_spoken)
     }
 
     pub(crate) fn report(&mut self, call: &CallId, report: &Report) {
         let state = report.state;
-        self.row("T9");
+        let is_kept = state == State::Complete && self.is_reading_something_else();
         if state == State::Complete
+            && !is_kept
             && let Some(reason) = self.find_unfinished_business()
         {
+            self.row("T9");
             self.answer(call, reason, true);
             return;
         }
+        let needs_words = self.needs_words(state);
+        if let Some(order) = &mut self.turn.order
+            && needs_words
+            && !std::mem::replace(&mut order.is_reminded, true)
+        {
+            self.row("T19");
+            self.answer(call, "They asked to hear this. Call speak instead.", true);
+            return;
+        }
 
+        self.row("T9");
+        let has_words = needs_words && !report.note.trim().is_empty();
+        if is_kept && !has_words {
+            return self.keep_until_silence(call, &report.note);
+        }
         self.row(name_row(state));
         if let Some(order) = &mut self.turn.order {
             order.is_acknowledged = true;
@@ -131,10 +191,20 @@ impl Machine {
         }
         self.update_held(report);
 
+        let note = report.note.trim();
         if state == State::Received {
             if self.turn.receipt_call.as_ref() != Some(call) {
                 self.play_receipt();
             }
+        } else if has_words {
+            // It was told once already, so its note is read in place of the sound.
+            self.row("T19");
+            // Whoever holds something offers it, so a "yes" after that is for the assistant.
+            let purpose = match state {
+                State::Holding => Purpose::Question,
+                _ => Purpose::Answer,
+            };
+            return self.speak_note(call, note, purpose);
         } else {
             self.announce(state);
         }

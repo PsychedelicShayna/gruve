@@ -46,6 +46,10 @@ pub struct Limits {
     pub probe: Duration,
     /// A fresh conversation opens.
     pub new_session: Duration,
+    /// The voice begins to speak.
+    pub first_audio: Duration,
+    /// The voice goes on. It tells so every second.
+    pub voice_stall: Duration,
     /// What this PC played can still be heard for this long, because of buffers and echoes.
     pub sound_lingers: Duration,
     /// Samples come from the microphone in pieces, so the newest one that is known can be this old.
@@ -104,6 +108,8 @@ impl Default for Limits {
             silent: Duration::from_secs(90),
             probe: Duration::from_secs(5),
             new_session: Duration::from_secs(5),
+            first_audio: Duration::from_secs(5),
+            voice_stall: Duration::from_secs(3),
             sound_lingers: Duration::from_millis(200),
             sample_lag: Duration::from_millis(100),
             reaction: Duration::from_millis(200),

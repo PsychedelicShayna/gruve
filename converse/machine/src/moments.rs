@@ -36,15 +36,82 @@ pub(crate) struct Unconfirmed {
     pub(crate) ordered_seq: u64,
 }
 
+/// Something that "never mind" can mean.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Newest {
+    Order(Unconfirmed),
+    /// An order that the assistant or a worker is busy with.
+    Sent,
+    /// It keeps the event with which it was first heard when it goes on after a pause.
+    Speech {
+        heard_seq: u64,
+    },
+    /// The voice was asked to speak, and nobody has reported its first word yet, or something was
+    /// ordered in between. That report can be late, so nobody knows which of them is newer.
+    SpeechOrOrder,
+}
+
+/// Something is read, or will be in a moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Reading {
+    /// The event with which the voice was asked to speak.
+    pub(crate) asked_seq: u64,
+    /// The one that reported that it does. Without one, nobody knows whether it can be heard yet.
+    pub(crate) heard_seq: Option<u64>,
+    /// The one with which it was paused. It cannot be heard since then.
+    pub(crate) paused_seq: Option<u64>,
+}
+
+impl Reading {
+    /// The order if it was given since the speech could be heard, or while that was paused. Otherwise
+    /// nobody knows which of them is newer.
+    fn compare(&self, ordered_seq: u64, order: Newest) -> Newest {
+        let is_since = self.heard_seq.is_some_and(|it| it < ordered_seq);
+        let was_silent = self.paused_seq.is_some_and(|it| it <= ordered_seq);
+        match is_since || was_silent {
+            true => order,
+            false => Newest::SpeechOrOrder,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Meant {
-    /// The orders that the assistant has not confirmed, the newest first. "Never mind" means the
-    /// first one.
+    /// The orders that the assistant has not confirmed, the newest first.
     pub(crate) unconfirmed: Vec<Unconfirmed>,
+    /// The event with which the newest of those was ordered that the assistant or a worker is busy
+    /// with.
+    pub(crate) sent_seq: Option<u64>,
+    /// What is read now.
+    pub(crate) speech: Option<Reading>,
     /// The newest thing that did not get through.
     pub(crate) failed: Option<Failed>,
     /// The assistant has asked something since then, so "send it" is an answer to that.
     pub(crate) is_answer: bool,
+}
+
+impl Meant {
+    /// "Never mind" means what is read now, unless something was ordered since.
+    pub(crate) fn find_newest(&self) -> Option<Newest> {
+        let order = self.unconfirmed.first().copied();
+        let Some(speech) = self.speech else {
+            return order.map(Newest::Order);
+        };
+        // What the assistant has is often what the speech is about, so it has to be newer for certain
+        // or perhaps.
+        let sent = self.sent_seq.filter(|it| *it > speech.asked_seq);
+        match order {
+            Some(order) if speech.heard_seq.is_none() || order.ordered_seq > speech.asked_seq => {
+                Some(speech.compare(order.ordered_seq, Newest::Order(order)))
+            }
+            _ => sent
+                .map(|seq| speech.compare(seq, Newest::Sent))
+                .or_else(|| {
+                    let heard_seq = speech.heard_seq?;
+                    Some(Newest::Speech { heard_seq })
+                }),
+        }
+    }
 }
 
 /// Nobody can tell which of several things was meant.
