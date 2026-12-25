@@ -546,8 +546,10 @@ impl Spoken {
 
         let pieces: Vec<_> = self.segments.iter().collect();
         if self.is_text_missing() || list_words(text) != list_words(&self.join_text()) {
-            // Nobody can tell in which piece it was said.
-            return read(text, &pieces).into_iter().collect();
+            // Nobody can tell in which piece it was said. The missing end comes after all of them. But
+            // without any, it can also have been before the question.
+            let reply = read(text, &pieces).filter(|_| !pieces.is_empty());
+            return reply.into_iter().collect();
         }
         let mut said = String::new();
         let mut places = Vec::new();
@@ -899,7 +901,9 @@ impl Spoken {
 
     /// The text of the whole recording, if nothing speaks against it.
     pub(crate) fn find_usable_whole(&self) -> Option<&str> {
-        let is_newest = |it: &&Pass| self.whole == Whole::Text(it.asked);
+        // One that was asked for before the end was missing does not have it.
+        let has_end = |it: &Pass| self.missing_end.is_none_or(|end| it.asked >= end.since_seq);
+        let is_newest = |it: &&Pass| self.whole == Whole::Text(it.asked) && has_end(it);
         let passes = self.passes.iter().filter(is_newest);
         let texts = passes.map(|it| it.text.as_str());
         let usable = texts.filter(|text| self.is_usable(text));
