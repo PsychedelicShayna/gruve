@@ -88,6 +88,7 @@ let (mut machine, effects) = Machine::restore(&journal, &orders, Limits::default
 The journal is every event that went in, and every one that the machine published, in one order and each with its cause. `orders` are those whose recording or text is still on the disk. The effects are to be carried out before the first step.
 
 - What was decided is taken from what the machine had published. What was said is taken from the answers of the recogniser, with the functions that the running machine uses. So an order that had its final text goes out with exactly that, and without being recognised again.
+- One thing is not in the journal: a request to the recogniser that nobody answered. If GRUVE gave up waiting for one and took the text from the pieces, and an older answer about everything had other words but as many of them, the kept order shows that answer after a restart. This is rare, once in 250,000 random conversations, and nothing goes out before the person sends it.
 - Whoever was still speaking may have said more. Then "try again" recognises the whole recording. The same holds if the key ended the order just before, because nobody may have noticed the last words yet.
 - What "never mind" or "try again" would have meant before the restart is gone. If such a recording is sent again, GRUVE only says no.
 - An order that may have reached the assistant is sent again with a note that says so.
@@ -95,7 +96,7 @@ The journal is every event that went in, and every one that the machine publishe
 - What workers brought back is told again unless the assistant had surely finished a turn about it. Now and then it hears something twice, but nothing is lost.
 - A question that the assistant asked at the end of its turn is still open. Questions about the desktop, and what waited to be read aloud, are gone with the turn that they belonged to.
 
-The numbers of orders and workers go on where they were. Those of prompts, speeches and questions go on behind the highest one that the journal has, so one that nobody had answered can come again. Whatever still answers to a request from before the restart must therefore not be given to the new machine. If GRUVE had paused a player, the service has to let it go on, because the journal does not know about it.
+The numbers of orders and workers go on where they were. Those of prompts, speeches and questions go on behind the highest one that the journal has, so one that nobody had answered can come again. Whatever still answers to a request from before the restart must therefore not be given to the new machine. It also has to take at least 0.3 seconds until the microphone is open again, or a sound from before the restart can count for what is said behind it. If GRUVE had paused a player, the service has to let it go on, because the journal does not know about it.
 
 ## Traces
 

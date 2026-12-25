@@ -781,6 +781,11 @@ impl Conversation {
         let misheard = calls
             .map(|call| [call, &raw_words].concat())
             .find(|words| order.typed.is_none() && hearing.is_as_good(words));
+        // A restart can take another answer that has as many words. That was checked then.
+        let restored = order.restored.as_ref();
+        let restored = restored.filter(|(seq, _)| order.answered <= *seq);
+        let restored = restored.filter(|(_, text)| *text == raw_words);
+        let misheard = misheard.or_else(|| restored.map(|(_, text)| text.clone()));
         self.demand(
             misheard.is_some() || texts.iter().any(is_sent_as),
             "an order is sent with other words than were said",
@@ -1865,6 +1870,12 @@ impl Conversation {
                 || text.is_some_and(|it| has_as_many_words(&it.text, &order.text))
         });
         self.demand(keeps_words, "a restart changes the words of a kept order");
+        let seq = self.player.count_events();
+        for kept in after {
+            if let Some(order) = self.orders.get_mut(&kept.utt) {
+                order.restored = Some((seq, list_words(&kept.text)));
+            }
+        }
         let now = self.player.count_events();
         self.restarted = now;
         for effect in &effects {

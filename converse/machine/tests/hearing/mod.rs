@@ -163,6 +163,8 @@ pub struct Order {
     pub first_given: u64,
     pub rest: Option<Rest>,
     pub was_kept: bool,
+    /// The words that it had after a restart, and the last event before that.
+    pub restored: Option<(u64, Vec<String>)>,
     pub is_sent: bool,
     pub times_sent: usize,
     /// The event with which it was sent last.
