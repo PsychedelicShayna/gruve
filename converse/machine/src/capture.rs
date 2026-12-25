@@ -304,6 +304,8 @@ pub(crate) struct Spoken {
     is_asked_again: bool,
     /// The key ended it, and no words have come since.
     is_ended_by_key: bool,
+    /// Some of its words are perhaps a part of an earlier one.
+    pub(crate) is_beginning_unclear: bool,
     /// Too long to be sent without asking.
     pub(crate) is_too_long: bool,
 
@@ -344,6 +346,7 @@ impl Spoken {
             pressed,
             pressed_latest,
             is_end_unclear: false,
+            is_beginning_unclear: false,
             segments: Vec::new(),
             requests: Vec::new(),
             passes: Vec::new(),
@@ -395,6 +398,7 @@ impl Spoken {
     }
 
     fn add_segment(&mut self, speech: NewSpeech) {
+        self.is_beginning_unclear |= speech.is_place_unclear;
         self.segments.push(Segment {
             seg: speech.seg,
             from: speech.from,
@@ -1839,6 +1843,7 @@ mod tests {
             from: 0,
             asked: None,
             is_over_sound: false,
+            is_place_unclear: false,
         });
         spoken.segments.remove(0)
     }
