@@ -4,6 +4,8 @@
 //! second time. What was said is taken from the answers of the recogniser. Nothing is sent: an order
 //! that was under way is kept, and the person decides.
 
+use std::collections::BTreeMap;
+
 use gruve_events::{
     Began, Command, Cue, EarState, Effect, Ending, Envelope, Event, KeptWhy, News, Outcome,
     Problem, Rest, SegId, Stage, Timer, Tool, UttId, Words, WorkerId,
@@ -44,6 +46,8 @@ struct Reading {
     /// Speech that is going on and belongs to no utterance yet.
     overheard: Option<NewSpeech>,
     last_words: Vec<LastWords>,
+    /// The oldest first.
+    untold_ends: BTreeMap<UttId, Vec<UntoldEnd>>,
     misheard: Vec<Misheard>,
     is_mic_up: bool,
     is_pc_playing: bool,
@@ -63,6 +67,20 @@ struct LastWords {
     next_from: Option<u64>,
     /// GRUVE did not wait for them any longer. They still belong to no other utterance.
     is_given_up: bool,
+}
+
+impl LastWords {
+    /// Whatever begins at this sample or later is no part of it.
+    fn find_end(&self) -> u64 {
+        self.next_from.unwrap_or(self.until).min(self.until)
+    }
+}
+
+/// Up to which sample an answer about a whole recording is about words that nobody has told of, if
+/// it was asked for at this event or later.
+struct UntoldEnd {
+    since_seq: u64,
+    until: u64,
 }
 
 /// Words from before the key press were taken for a part of an utterance.
@@ -99,6 +117,20 @@ impl Reading {
         let last_words = waiting.find(|it| it.utt == utt)?;
         last_words.is_given_up = true;
         Some(last_words.seq)
+    }
+
+    /// The recordings that the key has ended a moment ago, while what is heard now can still be in them.
+    fn list_still_recorded(&self, sample: u64) -> Vec<UttId> {
+        let ended = self.last_words.iter();
+        let ended = ended.filter(|it| sample < it.find_end());
+        ended.map(|it| it.utt).collect()
+    }
+
+    /// The same as what the machine finds when it asks.
+    fn find_untold_end(&self, utt: UttId, asked: u64) -> u64 {
+        let ends = self.untold_ends.get(&utt);
+        let end = ends.and_then(|it| it.iter().rfind(|it| it.since_seq <= asked));
+        end.map_or(0, |it| it.until)
     }
 
     /// Whether the machine has forgotten that it asked for the whole recording with this event.
@@ -176,6 +208,7 @@ impl Machine {
             machine.note_when_it_came();
             machine.numbers.continue_after(&envelope.event);
             machine.remember(envelope, &mut reading);
+            machine.remember_untold_ends(envelope, &mut reading);
         }
         (machine, reading)
     }
@@ -256,7 +289,7 @@ impl Machine {
                 }
             }
             Event::UttStage { utt, stage } => {
-                self.remember_stage(*utt, *stage, asked_by);
+                self.remember_stage(*utt, *stage, asked_by, reading);
                 // An order brings along which ones before it did not arrive. News does not.
                 let is_confirmed =
                     |(seq, _): &(u64, u64)| *stage == Stage::Sent && *seq == asked_by;
@@ -322,6 +355,23 @@ impl Machine {
         }
     }
 
+    /// What was asked for at this event already goes by them.
+    fn remember_untold_ends(&self, envelope: &Envelope, reading: &mut Reading) {
+        let since_seq = envelope.cause.unwrap_or(envelope.seq);
+        let kept = self.utterances.kept.iter().map(|it| &it.utterance);
+        let all = self.utterances.open.iter().chain(kept);
+        let mut before = std::mem::take(&mut reading.untold_ends);
+        for utt in all.filter(|it| it.spoken.is_some()).map(|it| it.utt) {
+            let ended = reading.last_words.iter().find(|it| it.utt == utt);
+            let until = ended.map_or(0, LastWords::find_end);
+            let mut ends = before.remove(&utt).unwrap_or_default();
+            if ends.last().map_or(0, |it| it.until) != until {
+                ends.push(UntoldEnd { since_seq, until });
+            }
+            reading.untold_ends.insert(utt, ends);
+        }
+    }
+
     /// GRUVE did not wait for them any longer, and asked for the whole recording.
     fn give_up_remembered_words(&mut self, reading: &mut Reading, utt: UttId) {
         let known_until = self.find_spoken(utt).map(|it| it.known_until());
@@ -376,7 +426,8 @@ impl Machine {
             if let Some(overheard) = &mut reading.overheard {
                 overheard.is_over_sound = true;
             }
-            self.note_sound_over_speech();
+            let still_recorded = reading.list_still_recorded(self.sample);
+            self.note_sound_over_speech(&still_recorded);
         }
     }
 
@@ -418,8 +469,7 @@ impl Machine {
                     is_over_sound: reading.is_over_sound() || *sample < reading.sound_until,
                     is_place_unclear: false,
                 };
-                let is_theirs =
-                    |it: &LastWords| *sample < it.next_from.unwrap_or(it.until).min(it.until);
+                let is_theirs = |it: &LastWords| *sample < it.find_end();
                 let place = reading.last_words.iter().position(is_theirs);
                 // They can also belong to any one before that.
                 let earlier = &reading.last_words[..place.unwrap_or(reading.last_words.len())];
@@ -488,7 +538,7 @@ impl Machine {
         let counting = asked.filter(|it| !reading.is_forgotten(utt, *it));
         counting
             .into_iter()
-            .for_each(|it| spoken.remember_request(it));
+            .for_each(|it| spoken.remember_request(it, reading.find_untold_end(utt, it)));
         match &envelope.event {
             Event::TextSegment {
                 seg,
@@ -562,7 +612,7 @@ impl Machine {
     }
 
     /// A kept order enters a stage when it goes out again.
-    fn remember_stage(&mut self, utt: UttId, stage: Stage, asked_by: u64) {
+    fn remember_stage(&mut self, utt: UttId, stage: Stage, asked_by: u64, reading: &Reading) {
         if let Some(mut kept) = self.utterances.take_kept(utt) {
             if let Some(spoken) = kept
                 .utterance
@@ -570,7 +620,7 @@ impl Machine {
                 .as_mut()
                 .filter(|_| stage == Stage::Settling)
             {
-                spoken.remember_request(asked_by);
+                spoken.remember_request(asked_by, reading.find_untold_end(utt, asked_by));
             }
             self.utterances.open.push(Utterance {
                 resend: kept.utterance.resend || kept.may_have_run(),
