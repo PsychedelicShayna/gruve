@@ -137,8 +137,8 @@ impl Piece {
 pub struct Order {
     /// The words, if it was typed.
     pub typed: Option<Vec<String>>,
-    /// The sample with which it began.
-    pub from: u64,
+    /// The newest sample when the key began it.
+    pub pressed: u64,
     pub pieces: Vec<SegId>,
     /// The event with which it was given, or given again.
     pub given: u64,

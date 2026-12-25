@@ -283,6 +283,8 @@ pub(crate) struct MissingEnd {
 #[derive(Debug)]
 pub(crate) struct Spoken {
     from: u64,
+    /// The sample at which the key began it. Whoever was still speaking then means all of that.
+    pressed: u64,
     segments: Vec<Segment>,
     requests: Vec<Request>,
     passes: Vec<Pass>,
@@ -329,9 +331,10 @@ pub(crate) struct Spoken {
 }
 
 impl Spoken {
-    fn new(from: u64) -> Spoken {
+    fn new(from: u64, pressed: u64) -> Spoken {
         Spoken {
             from,
+            pressed,
             segments: Vec::new(),
             requests: Vec::new(),
             passes: Vec::new(),
@@ -353,6 +356,16 @@ impl Spoken {
             shaping: None,
             opens_fresh: None,
         }
+    }
+
+    /// Whether speech that lasted until then is no part of it.
+    fn was_over_before(&self, to: u64) -> bool {
+        to <= self.pressed
+    }
+
+    fn forget_early_words(&mut self, seg: SegId) {
+        self.segments.retain(|it| it.seg != seg);
+        self.from = self.pressed;
     }
 
     fn add_segment(&mut self, speech: NewSpeech) {
@@ -1152,7 +1165,7 @@ impl Machine {
     pub(crate) fn begin_speech(&mut self, utt: UttId, began: Began, overheard: Option<NewSpeech>) {
         self.row("U1");
         let from = overheard.as_ref().map_or(self.sample, |it| it.from);
-        let mut spoken = Spoken::new(from);
+        let mut spoken = Spoken::new(from, self.sample);
         if let Some(speech) = overheard {
             spoken.add_segment(speech);
         }
@@ -1227,9 +1240,9 @@ impl Machine {
         let Some(spoken) = self.find_spoken(utt) else {
             return self.kept_segment_ended(utt, seg, to);
         };
-        if to <= spoken.from {
-            // They were noticed so late that they were over before this began.
-            spoken.segments.retain(|it| it.seg != seg);
+        if spoken.was_over_before(to) {
+            // Only now anybody tells that they were over before this began.
+            spoken.forget_early_words(seg);
             return match self.find_captured() == Some(utt) {
                 true => self.consider_ending(utt),
                 false => self.consider_settled(utt),
@@ -1259,8 +1272,8 @@ impl Machine {
         let Some(spoken) = self.utterances.find_unsent_speech(utt) else {
             return;
         };
-        if to <= spoken.from {
-            spoken.segments.retain(|it| it.seg != seg);
+        if spoken.was_over_before(to) {
+            spoken.forget_early_words(seg);
         } else if let Some(segment) = spoken.find_segment(seg).filter(|it| !it.is_cut) {
             segment.to = segment.to.or(Some(to));
         }
@@ -1786,7 +1799,7 @@ mod tests {
     }
 
     fn segment() -> Segment {
-        let mut spoken = Spoken::new(0);
+        let mut spoken = Spoken::new(0, 0);
         spoken.add_segment(NewSpeech {
             seg: SegId(1),
             seq: 1,
@@ -1800,7 +1813,7 @@ mod tests {
 
     /// So many pieces, and all of these answers about each of them.
     fn hear(pieces: usize, texts: &[&str]) -> Spoken {
-        let mut spoken = Spoken::new(0);
+        let mut spoken = Spoken::new(0, 0);
         for _ in 0..pieces {
             let mut segment = segment();
             segment.heard = Heard::Words;
