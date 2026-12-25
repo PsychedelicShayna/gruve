@@ -16,6 +16,7 @@ use crate::workers::worker_name;
 
 /// How many characters the voice speaks in a second, for a rough estimate.
 const CHARACTERS_PER_SECOND: usize = 15;
+const REPLY: &str = "Their reply, if any, arrives as your next message.";
 
 /// Something to read aloud.
 #[derive(Clone, Debug)]
@@ -138,17 +139,10 @@ impl Machine {
 
         let seconds = text.chars().count().div_ceil(CHARACTERS_PER_SECOND);
         let unit = if seconds == 1 { "second" } else { "seconds" };
-        let begin = if self.is_person_talking() {
-            self.row("M2");
-            "They are talking. It is read to them when they are done"
-        } else {
-            "Speaking"
-        };
+        let begin = self.describe_beginning();
         let afterwards = match purpose {
             Purpose::Reading => "You will be told when it has ended.",
-            Purpose::Answer | Purpose::Question => {
-                "Their reply, if any, arrives as your next message."
-            }
+            Purpose::Answer | Purpose::Question => REPLY,
         };
         self.note_work();
         self.say(text, purpose);
@@ -157,6 +151,22 @@ impl Machine {
             format!("{begin}, about {seconds} {unit}. End your turn. {afterwards}"),
             false,
         );
+    }
+
+    fn describe_beginning(&mut self) -> &'static str {
+        if self.is_person_talking() {
+            self.row("M2");
+            "They are talking. It is read to them when they are done"
+        } else {
+            "Speaking"
+        }
+    }
+
+    /// Reads the note of a report, and tells the assistant no more than that.
+    pub(crate) fn speak_note(&mut self, call: &CallId, note: &str) {
+        let begin = self.describe_beginning();
+        self.say(note.to_owned(), Purpose::Answer);
+        self.answer(call, format!("{begin}. End your turn. {REPLY}"), false);
     }
 
     /// Reads it now, or as soon as it can be heard.

@@ -1,6 +1,6 @@
 //! What each report of the assistant does: a sound and an answer.
 
-use gruve_events::{CallId, Cue, Purpose, Report, State};
+use gruve_events::{CallId, Cue, Report, State};
 
 use crate::Machine;
 use crate::workers::worker_name;
@@ -153,7 +153,7 @@ impl Machine {
         } else if needs_words && !note.is_empty() {
             // It was told once already, so its note is read in place of the sound.
             self.row("T19");
-            self.say(note.to_owned(), Purpose::Answer);
+            return self.speak_note(call, note);
         } else {
             self.announce(state);
         }
