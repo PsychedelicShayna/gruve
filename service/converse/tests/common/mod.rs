@@ -43,7 +43,7 @@ pub fn without_a_program() -> Launcher {
 pub fn prepare(folder: &TempDir, launcher: Launcher) -> (Conversation, Handle) {
     let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
     let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-    Conversation::new(journal, launcher, speaker)
+    Conversation::new(journal, launcher, speaker, Vec::new())
 }
 
 pub async fn begin_with(launcher: Launcher) -> World {

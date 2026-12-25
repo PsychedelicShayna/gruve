@@ -170,7 +170,7 @@ async fn a_provider_out_of_usage_keeps_the_order_for_another_try() {
 
 #[tokio::test(start_paused = true)]
 async fn a_refused_prompt_keeps_the_order() {
-    let mut scene = play([Reply::Refuse("No model is selected.")]).await;
+    let mut scene = play([Reply::Refuse(Duration::ZERO, "No model is selected.")]).await;
     let events = scene.order(ORDER).await;
 
     assert_eq!(find_cues(&events), ["error.send"]);

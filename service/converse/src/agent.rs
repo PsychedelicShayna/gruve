@@ -74,9 +74,15 @@ impl Errand {
     }
 }
 
+enum News {
+    Heard(Heard),
+    /// Nothing is left of the turns that were stopped so far.
+    HasStopped,
+}
+
 /// Something that a program told. [`Agent::admit`] says whether it still counts.
 pub struct Report {
-    heard: Heard,
+    news: News,
     /// Which program it was, counted from the first.
     program: u32,
     /// How many stops were complete at that time.
@@ -173,11 +179,15 @@ struct Reporter {
 
 impl Reporter {
     fn tell(&self, heard: Heard) {
+        self.send(News::Heard(heard));
+    }
+
+    fn send(&self, news: News) {
         let Some(inbox) = self.inbox.upgrade() else {
             return;
         };
         let report = Report {
-            heard,
+            news,
             program: self.program,
             stops: self.stops,
         };
@@ -351,6 +361,7 @@ impl Attendant {
         self.reporter.stops += self.stops_under_way;
         self.stops_under_way = 0;
         self.stopped_by = None;
+        self.reporter.send(News::HasStopped);
         for errand in std::mem::take(&mut self.held_back) {
             self.obey(errand).await?;
         }
@@ -480,6 +491,10 @@ pub struct Agent {
     programs: u32,
     /// How often this one was told to stop.
     stops: u32,
+    /// How many of those it has done.
+    stops_done: u32,
+    /// Its end has been heard, or none was started yet.
+    is_down: bool,
 }
 
 impl Agent {
@@ -492,6 +507,8 @@ impl Agent {
             program: None,
             programs: 0,
             stops: 0,
+            stops_done: 0,
+            is_down: true,
         }
     }
 
@@ -499,6 +516,8 @@ impl Agent {
     pub fn start(&mut self, cause: u64) {
         self.programs += 1;
         self.stops = 0;
+        self.stops_done = 0;
+        self.is_down = false;
         let reporter = Reporter {
             inbox: self.inbox.clone(),
             clock: self.clock,
@@ -557,18 +576,31 @@ impl Agent {
         }
     }
 
+    /// Whether it was told to stop, and has neither done so nor been given up.
+    pub fn is_stopping(&self) -> bool {
+        !self.is_down && self.stops_done < self.stops
+    }
+
     /// Returns what was heard if it still counts. Ask only when everything that came before it
     /// is done, because that may have stopped the turn or replaced the program.
     pub fn admit(&mut self, report: Report) -> Option<Heard> {
         if report.program != self.programs {
             return None;
         }
-        if report.stops == self.stops || !belongs_to_a_turn(&report.heard.event) {
-            return Some(report.heard);
+        let heard = match report.news {
+            News::Heard(heard) => heard,
+            News::HasStopped => {
+                self.stops_done = report.stops;
+                return None;
+            }
+        };
+        self.is_down |= matches!(heard.event, Event::AgentDown { .. });
+        if report.stops == self.stops || !belongs_to_a_turn(&heard.event) {
+            return Some(heard);
         }
 
         // NeoPi would wait for the answer, and the turn would never end.
-        if let Event::ToolCall { call, .. } = report.heard.event {
+        if let Event::ToolCall { call, .. } = heard.event {
             self.send(Errand::Answer {
                 call,
                 text: STOPPED.to_owned(),

@@ -268,17 +268,20 @@ name = "gruve-converse"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "gruve-events",
  "gruve-journal",
  "gruve-machine",
  "gruve-neopi",
  "gruve-orders",
  "gruve-sound",
+ "jiff",
  "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
 ]
 
 [[package]]

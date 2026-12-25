@@ -3,10 +3,11 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
-use gruve_events::{Envelope, Event, Line, Snapshot, VERSION};
+use gruve_events::{Envelope, Event, Line, Snapshot, UttId, VERSION};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::Status;
 use crate::agent::Report;
 use crate::clock::Clock;
 
@@ -17,13 +18,26 @@ pub enum Input {
         event: Event,
         number: oneshot::Sender<u64>,
     },
+    /// The person picked a kept order.
+    Choose {
+        utt: UttId,
+        send: bool,
+        number: oneshot::Sender<Result<u64, NotKept>>,
+    },
     Subscribe {
         after: Option<u64>,
         start: oneshot::Sender<Start>,
     },
     Agent(Report),
+    Status {
+        status: oneshot::Sender<Status>,
+    },
     End,
 }
+
+/// It was sent again or dropped meanwhile, or it never existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotKept(pub UttId);
 
 pub struct Arrived {
     pub input: Input,
@@ -68,6 +82,13 @@ impl Handle {
         its_number.await.ok()
     }
 
+    /// Sends a kept order again or drops it, and returns the number of that event.
+    pub async fn choose_kept(&self, utt: UttId, send: bool) -> Option<Result<u64, NotKept>> {
+        let (number, its_number) = oneshot::channel();
+        self.send(Input::Choose { utt, send, number })?;
+        its_number.await.ok()
+    }
+
     async fn start_from(&self, after: Option<u64>) -> Option<Start> {
         let (start, its_start) = oneshot::channel();
         self.send(Input::Subscribe { after, start })?;
@@ -84,6 +105,12 @@ impl Handle {
             missed: Vec::new(),
             live: broadcast::Sender::new(1).subscribe(),
         })
+    }
+
+    pub async fn ask_status(&self) -> Option<Status> {
+        let (status, its_status) = oneshot::channel();
+        self.send(Input::Status { status })?;
+        its_status.await.ok()
     }
 
     /// Follows the conversation. `after` is the last number that the subscriber has seen.

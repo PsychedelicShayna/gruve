@@ -1,0 +1,111 @@
+//! Runs the service in the foreground until it is switched off.
+
+use std::fs::{self, File, TryLockError};
+use std::io::{ErrorKind, Write, stdout};
+use std::os::unix::fs::FileTypeExt;
+use std::path::PathBuf;
+
+use anyhow::{Context, bail};
+use gruve_journal::Journal;
+use gruve_neopi::{Assistant, Conversation as Session, Launch};
+use gruve_sound::Pack;
+use tokio::net::UnixListener;
+use tokio::signal::unix::{SignalKind, signal};
+
+use crate::earlier::read_earlier_orders;
+use crate::folders::Folders;
+use crate::settings::{Model, load};
+use crate::{Conversation, Handle, Launcher, Speaker, serve};
+
+const PROGRAM: &str = "npi-nightly";
+const WELCOME: &str = "Conversations are on. Type an order in another terminal:
+
+    gruve-converse say \"what can you do?\"
+
+Ctrl+C here ends it, and so does: gruve-converse off";
+
+/// The service goes on when nobody reads what it says.
+fn announce(words: &str) {
+    let _ = writeln!(stdout(), "{words}");
+}
+
+/// Fails if another service has it. The lock ends with the process, whatever ends it.
+fn take_lock(folders: &Folders) -> anyhow::Result<File> {
+    let path = folders.lock();
+    let file = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => bail!("Conversations are already on."),
+        Err(TryLockError::Error(why)) => Err(why).context("locking"),
+    }
+}
+
+/// Only the holder of the lock may call this, because it replaces the socket of a service that
+/// ended without removing it.
+fn listen(path: PathBuf) -> anyhow::Result<UnixListener> {
+    match fs::symlink_metadata(&path) {
+        Ok(found) if found.file_type().is_socket() => {
+            fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        }
+        Ok(_) => bail!("{} is in the way: it is not a socket.", path.display()),
+        Err(why) if why.kind() == ErrorKind::NotFound => {}
+        Err(why) => return Err(why).with_context(|| format!("looking at {}", path.display())),
+    }
+    UnixListener::bind(&path).with_context(|| format!("listening on {}", path.display()))
+}
+
+/// How the assistant is started each time the machine asks for it.
+pub fn launch_neopi(launch: Launch) -> Launcher {
+    Box::new(move |cause| {
+        let launch = launch.clone();
+        Box::pin(async move { Assistant::launch(&launch, cause).await })
+    })
+}
+
+fn describe_launch(model: Model, session: Session, folders: &Folders) -> Launch {
+    Launch {
+        program: PROGRAM.into(),
+        model: Some(model.name),
+        thinking: model.thinking,
+        instructions: gruve_orders::INSTRUCTIONS.to_owned(),
+        working_folder: folders.empty(),
+        conversation: Some(session),
+    }
+}
+
+/// Ctrl+C and the end of a systemd unit are the same as switching it off.
+async fn end_on_signal(handle: Handle) -> anyhow::Result<()> {
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::select! {
+        _ = interrupt.recv() => {}
+        _ = terminate.recv() => {}
+    }
+    handle.end().await;
+    Ok(())
+}
+
+pub async fn run(folders: &Folders) -> anyhow::Result<()> {
+    let model = load(&folders.settings)?;
+    folders.create()?;
+    let _lock = take_lock(folders)?;
+
+    let earlier = read_earlier_orders(folders).context("reading earlier orders")?;
+    let start = folders.begin_start()?;
+    let journal = Journal::open(&start.disk, &start.undecided).context("opening the journal")?;
+    let session = Session::in_folder(start.disk.join("session"))?;
+    let launcher = launch_neopi(describe_launch(model, session, folders));
+    let speaker = Speaker::aloud(Pack::built_in());
+    let (conversation, handle) = Conversation::new(journal, launcher, speaker, earlier);
+
+    let listener = listen(folders.socket())?;
+    tokio::spawn(serve(listener, handle.clone()));
+    tokio::spawn(end_on_signal(handle));
+
+    announce(WELCOME);
+    conversation.run().await;
+
+    fs::remove_file(folders.socket()).context("removing the socket")?;
+    announce("Conversations are off.");
+    Ok(())
+}

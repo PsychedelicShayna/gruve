@@ -226,6 +226,11 @@ impl Speaker {
         Ok(())
     }
 
+    /// Whether it still has to tell what became of a sound.
+    pub fn is_anything_awaited(&self) -> bool {
+        !self.awaited.is_empty() || !self.outcomes.is_empty()
+    }
+
     /// What became of the next sound. May be dropped halfway.
     pub async fn next(&mut self) -> Outcome {
         loop {
@@ -296,10 +301,12 @@ mod tests {
             speaker.play(Cue::Working, 0, asked_by).unwrap();
         }
 
+        assert!(speaker.is_anything_awaited());
         let outcome = timeout(STALL_LIMIT / 2, speaker.next()).await;
         let Ok(Outcome::Lost { cue, asked_by }) = outcome else {
             panic!("nobody can have heard it");
         };
+        assert!(!speaker.is_anything_awaited());
         assert_eq!((cue, asked_by), (question, 2));
         assert!(timeout(CLOSE_AFTER, speaker.next()).await.is_err());
     }
@@ -357,6 +364,7 @@ mod tests {
             panic!("it plays");
         };
         assert_eq!(played.cue, Cue::Say(State::Cancelled));
+        assert!(!speaker.is_anything_awaited());
         assert!(timeout(CLOSE_AFTER * 2, speaker.next()).await.is_err());
     }
 }

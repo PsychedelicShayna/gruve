@@ -72,6 +72,25 @@ impl Timers {
         self.running.retain(|running| running.timer != timer);
     }
 
+    /// Whether the machine still expects something from GRUVE's own parts. It waits for nothing
+    /// without a time limit, so the timers tell. A tick only says that it goes on, and the others
+    /// wait for the person.
+    pub fn is_anything_awaited(&self) -> bool {
+        self.running.iter().any(|running| {
+            matches!(
+                running.timer,
+                Timer::Check(_)
+                    | Timer::Accept(_)
+                    | Timer::First(_)
+                    | Timer::Start
+                    | Timer::Silent
+                    | Timer::NewSession
+                    | Timer::FirstAudio(_)
+                    | Timer::VoiceStall(_)
+            )
+        })
+    }
+
     /// When the next timer on the wall clock is due.
     pub fn find_next_due_ms(&self) -> Option<u64> {
         self.running
@@ -153,6 +172,19 @@ mod tests {
         timers.clear(Timer::Tick);
         assert_eq!(timers.find_next_due_ms(), None);
         assert_eq!(timers.take_due(at(60_000, 0)), None);
+    }
+
+    #[test]
+    fn a_tick_is_nothing_to_wait_for() {
+        let mut timers = Timers::default();
+        let second = Duration::from_secs(1);
+        timers.set(Timer::Tick, 1, Clock::Mono, second, START, 7);
+        assert!(!timers.is_anything_awaited());
+
+        timers.set(Timer::Silent, 2, Clock::Mono, second, START, 8);
+        assert!(timers.is_anything_awaited());
+        timers.clear(Timer::Silent);
+        assert!(!timers.is_anything_awaited());
     }
 
     #[test]

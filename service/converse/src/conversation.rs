@@ -20,14 +20,14 @@ use gruve_orders::{Surroundings, render};
 use gruve_sound::meaning;
 use tokio::sync::mpsc;
 
-use crate::Handle;
 use crate::agent::{Agent, Errand, Launcher};
 use crate::clock::Clock;
 use crate::complain::complain;
-use crate::handle::{Arrived, Input, Start};
+use crate::handle::{Arrived, Input, NotKept, Start};
 use crate::speaker::{self, HeardCue, Speaker};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
+use crate::{EarlierOrder, Handle, Status};
 
 fn no_worker(worker: WorkerId) -> Event {
     Event::WorkerDone {
@@ -101,11 +101,18 @@ pub struct Conversation {
     answers: VecDeque<(Event, u64)>,
     /// The person knows that what they last asked for is not on disk.
     is_disk_problem_told: bool,
+    /// Not carried out before this start. They can only be listed.
+    earlier: Vec<EarlierOrder>,
 }
 
 impl Conversation {
     /// The journal must be empty, because the numbers of events and orders begin at 1.
-    pub fn new(journal: Journal, launcher: Launcher, speaker: Speaker) -> (Conversation, Handle) {
+    pub fn new(
+        journal: Journal,
+        launcher: Launcher,
+        speaker: Speaker,
+        earlier: Vec<EarlierOrder>,
+    ) -> (Conversation, Handle) {
         let (sender, inputs) = mpsc::unbounded_channel();
         let clock = Clock::start();
         let agent = Agent::new(launcher, sender.downgrade(), clock);
@@ -124,6 +131,7 @@ impl Conversation {
             end,
             answers: VecDeque::new(),
             is_disk_problem_told: false,
+            earlier,
         };
         (conversation, handle)
     }
@@ -308,6 +316,14 @@ impl Conversation {
         seq
     }
 
+    /// Whether anything more will happen by itself: the machine expects something, a sound was not
+    /// heard yet, or the assistant's program has not stopped yet.
+    fn is_waiting(&self) -> bool {
+        self.timers.is_anything_awaited()
+            || self.speaker.is_anything_awaited()
+            || self.agent.is_stopping()
+    }
+
     /// Returns whether the conversation goes on.
     fn take_input(&mut self, input: Input) -> bool {
         // Whoever asked may be gone by the time of the answer. Then nobody needs it.
@@ -316,6 +332,13 @@ impl Conversation {
             Input::Event { event, number } => {
                 let seq = self.take(event, None);
                 let _ = number.send(seq);
+            }
+            Input::Choose { utt, send, number } => {
+                let is_kept = self.snapshot().kept.iter().any(|order| order.utt == utt);
+                let chosen = is_kept
+                    .then(|| self.take(Event::KeptChosen { utt, send }, None))
+                    .ok_or(NotKept(utt));
+                let _ = number.send(chosen);
             }
             Input::Agent(report) => {
                 if let Some(heard) = self.agent.admit(report) {
@@ -328,6 +351,14 @@ impl Conversation {
                     snapshot: self.snapshot(),
                     missed: missed.unwrap_or_default(),
                     live: self.stream.follow(),
+                });
+            }
+            Input::Status { status } => {
+                let _ = status.send(Status {
+                    snapshot: self.snapshot(),
+                    is_waiting: self.is_waiting(),
+                    is_disk_failing: self.is_disk_problem_told,
+                    earlier: self.earlier.clone(),
                 });
             }
         }
@@ -392,7 +423,7 @@ mod tests {
         let journal = Journal::open(&state, &runtime).unwrap();
         let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
         let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-        let (mut conversation, _handle) = Conversation::new(journal, launcher, speaker);
+        let (mut conversation, _handle) = Conversation::new(journal, launcher, speaker, Vec::new());
         let asked_by = conversation.publish(Event::AgentAlive, None);
 
         let (worker, speech) = (WorkerId(1), SpeechId(1));

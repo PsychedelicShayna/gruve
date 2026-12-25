@@ -41,7 +41,8 @@ pub enum Act {
 #[derive(Clone, Debug)]
 pub enum Reply {
     Turn(Vec<Act>),
-    Refuse(&'static str),
+    /// It takes this long to refuse the prompt.
+    Refuse(Duration, &'static str),
     /// It accepts the prompt and has nothing to do for it.
     Nothing,
     /// It takes this long to accept the prompt.
@@ -262,7 +263,8 @@ impl Program {
                     is_accepted: false,
                 });
             }
-            Reply::Refuse(error) => {
+            Reply::Refuse(after, error) => {
+                sleep(after).await;
                 self.say(json!({
                     "id": prompt, "type": "response", "command": "prompt",
                     "success": false, "error": error,
