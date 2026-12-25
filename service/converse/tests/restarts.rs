@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::neopi::{Act, Reply, Shared, launcher};
 use common::room::{Room, Whole};
 use common::{World, begin_listening};
-use gruve_events::{Cue, Envelope, Event, KeptWhy, Rest, Snapshot, UttId};
+use gruve_events::{Command, Cue, Envelope, Event, KeptWhy, Problem, Rest, Snapshot, UttId};
 use tokio::time::sleep;
 
 const ORDER: &str = "Is the library open on Sundays?";
@@ -93,6 +93,43 @@ async fn an_order_survives_a_restart_in_the_middle_of_a_sentence() {
     assert_eq!(find_rest(&events), Some((UttId(2), Rest::Done)));
     assert!(events.iter().map(|it| it.audio).is_sorted());
     assert!(script.lock().unwrap().prompts[1].contains(ORDER));
+}
+
+/// The listener told only behind the key that the sentence had begun before it, and the key was
+/// pressed twice before the sentence was over.
+#[tokio::test(start_paused = true)]
+async fn the_recogniser_gets_the_same_sound_after_a_restart() {
+    let (mut world, room, script) = begin(vec![answer_yes()]).await;
+    room.notice_speech_after(Duration::from_millis(600));
+    world.press().await;
+    world.tell(Event::KeyTalk { down: true }).await;
+    let command = Command::NeverMind;
+    world.tell(Event::User { command }).await;
+    world.wait_for(is_rest).await;
+
+    room.answer_wholes(vec![Whole::Fails; 3]);
+    let press = async {
+        for pause_ms in [500, 1_000, 200] {
+            sleep(Duration::from_millis(pause_ms)).await;
+            world.tell(Event::KeyTalk { down: true }).await;
+        }
+    };
+    tokio::join!(room.sound(None, Duration::from_secs(3)), press);
+    let events = world.wait_for(is_rest).await;
+    let why = KeptWhy::Transcribe(Problem::Recognition);
+    let utt = UttId(2);
+    assert_eq!(find_rest(&events), Some((utt, Rest::Kept(why))));
+    let before = room.list_asked();
+
+    let (mut world, snapshot) = world.restart(&room, &script).await;
+    assert!(list_kept(&snapshot).contains(&(utt, why)));
+    room.answer_wholes(vec![Whole::Text(ORDER); 2]);
+    assert_eq!(world.send_again(utt).await, Some((utt, Rest::Done)));
+    let after = room.list_asked();
+    assert!(after.len() > before.len());
+    assert!(after[before.len()..].iter().any(|it| *it == before[0]));
+    let loud = before[0].iter().filter(|it| **it > 0).count();
+    assert!(loud.abs_diff(3 * 16_000) <= 1_600, "{loud} samples");
 }
 
 #[tokio::test(start_paused = true)]

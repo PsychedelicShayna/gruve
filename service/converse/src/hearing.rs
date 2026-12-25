@@ -579,6 +579,36 @@ mod tests {
     }
 
     #[test]
+    fn two_recordings_from_before_a_restart_share_no_words() {
+        let second = u64::from(SAMPLE_RATE);
+        let begin = |utt: u64, ms: u64| {
+            let (utt, began, from) = (UttId(utt), Began::Key, ms * SAMPLES_PER_MS);
+            at(ms, Event::UttBegan { utt, began, from })
+        };
+        let speech = [end(4_500, 6_000, 2), text(6_800, 2)];
+        let spoken = [begin(1, 0), start(1_000, 1), end(1_000, 2_000, 1)];
+        let silent = [begin(1, 0), begin(2, 5_000)];
+        let spoken = [&spoken[..], &[start(4_500, 2), begin(2, 5_000)], &speech].concat();
+        let find_speech = |history: &[Envelope]| {
+            let recordings = (1..=2).map(|utt| {
+                let samples = vec![500; 8 * second as usize];
+                (
+                    UttId(utt),
+                    Saved {
+                        samples,
+                        earlier: 0,
+                    },
+                )
+            });
+            let hearing = Hearing::restore(history, recordings.collect(), |seg| Some(UttId(seg.0)));
+            hearing.recordings.find_speech(UTT).unwrap()
+        };
+
+        assert_eq!(find_speech(&spoken), second..2 * second + 12_000);
+        assert_eq!(find_speech(&silent), 0..5 * second);
+    }
+
+    #[test]
     fn a_text_that_was_told_before_anybody_asked_is_recognised_again() {
         let mut hearing = Hearing::default();
         hearing.begin_program();
