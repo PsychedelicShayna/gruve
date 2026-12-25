@@ -1043,7 +1043,7 @@ impl Conversation {
         let mut own = order.pieces.iter().map(|seg| &self.pieces[seg]);
         let has_early = own.any(|it| {
             let has_words = it.heard.as_ref().is_some_and(|heard| !heard.is_empty());
-            has_words && it.to <= order.pressed_ms * SAMPLES_PER_MS
+            has_words && !it.is_known_echo() && it.to <= order.pressed_ms * SAMPLES_PER_MS
         });
         let mut ended = self.ended_by_key.iter();
         let ended_ms = ended.rfind(|(it, ..)| *it == utt).map_or(0, |it| it.1);
