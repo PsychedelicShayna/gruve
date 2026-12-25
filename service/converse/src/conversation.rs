@@ -30,7 +30,7 @@ use crate::repairs::{Repairer, Repairs};
 use crate::speaker::{self, HeardCue, Speaker, Told};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
-use crate::work::{Helpers, NewJob, Work};
+use crate::work::{Helpers, NewJob, Work, list_orders};
 use crate::{EarlierOrder, Handle, Status};
 
 fn no_voice(speech: SpeechId) -> Event {
@@ -336,10 +336,11 @@ impl Conversation {
                 task,
                 steps,
                 order,
+                others,
                 folder: _,
             } => {
                 let job = NewJob {
-                    order,
+                    orders: list_orders(order, others),
                     task,
                     steps,
                     cause,
@@ -352,9 +353,10 @@ impl Conversation {
                 task,
                 steps,
                 order,
+                others,
             } => {
                 let job = NewJob {
-                    order,
+                    orders: list_orders(order, others),
                     task,
                     steps,
                     cause,
@@ -374,6 +376,12 @@ impl Conversation {
                 self.speaker.silence(speech)
             }
 
+            // It would sound just where somebody adds a short word to their order, and whatever lies
+            // within a sound of GRUVE is not heard.
+            Effect::Cue {
+                cue: Cue::Transcribing | Cue::Transcribed,
+                ..
+            } if self.machine.snapshot().ear == EarState::Capturing => {}
             Effect::Cue { cue, trim_db } => self.play(cue, trim_db, cause),
 
             Effect::StartAgent => self.agent.start(cause),
@@ -670,6 +678,12 @@ impl Conversation {
                 }
             }
         }
+        self.work.end().await;
+        while let Ok(Arrived { input, .. }) = self.inputs.try_recv() {
+            if let Input::Worked(ended) = input {
+                self.work.note_steps(ended);
+            }
+        }
         let _ = self.end.set(self.snapshot());
     }
 }
@@ -739,6 +753,7 @@ mod tests {
             steps: Vec::new(),
             folder: None,
             order: UttId(1),
+            others: Vec::new(),
         };
         let speak = Effect::Speak {
             speech,
