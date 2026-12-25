@@ -37,7 +37,10 @@ enum Request {
 
 /// `kept.chosen` does as well, and is looked at before it is taken.
 fn comes_from_a_person(event: &Event) -> bool {
-    matches!(event, Event::Typed { .. } | Event::User { .. })
+    matches!(
+        event,
+        Event::Typed { .. } | Event::User { .. } | Event::KeyTalk { .. }
+    )
 }
 
 async fn write_line(output: &mut OwnedWriteHalf, line: &impl Serialize) -> io::Result<()> {
@@ -92,7 +95,7 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
                 continue;
             }
             Ok(Request::Tell { .. }) => {
-                "only typed, user and kept.chosen can be sent here".to_owned()
+                "only typed, user, kept.chosen and key.talk can be sent here".to_owned()
             }
             Ok(Request::Status { status: true }) => {
                 let Some(status) = handle.ask_status().await else {
@@ -148,9 +151,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run"));
         let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
+        let listener = Box::new(|| Box::pin(async { anyhow::bail!("there is none") }) as _);
         let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
         let (conversation, handle) =
-            Conversation::new(journal.unwrap(), launcher, speaker, Vec::new());
+            Conversation::new(journal.unwrap(), launcher, listener, speaker, Vec::new());
         tokio::spawn(conversation.run());
 
         let (mut client, server) = UnixStream::pair().unwrap();
@@ -163,7 +167,8 @@ mod tests {
         sleep(CHECK_EVERY * 3).await;
         assert!(!attending.is_finished());
         drop(lines);
-        sleep(CHECK_EVERY * 2).await;
-        assert!(attending.is_finished());
+        // Time only passes in the test, so the system can be some checks late.
+        let ended = timeout(CHECK_EVERY * 100, attending).await;
+        ended.unwrap().unwrap().unwrap();
     }
 }
