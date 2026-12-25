@@ -1,0 +1,319 @@
+//! The loop in the middle of a conversation.
+//!
+//! An event comes in, gets its number, is written to the journal and shown to everyone who
+//! follows. Then the machine says what to do about it, and that is done here. Whatever comes of
+//! it returns as another event.
+
+use std::collections::VecDeque;
+use std::io;
+use std::sync::{Arc, OnceLock};
+
+use gruve_events::{
+    Command, Effect, Envelope, Event, Outcome, Problem, Snapshot, SpeechId, WorkerId,
+};
+use gruve_journal::Journal;
+use gruve_machine::{Limits, Machine};
+use tokio::sync::mpsc;
+
+use crate::Handle;
+use crate::clock::Clock;
+use crate::complain::complain;
+use crate::handle::{Arrived, Input, Start};
+use crate::stream::Stream;
+use crate::timers::{Moment, Timers};
+
+fn no_worker(worker: WorkerId) -> Event {
+    Event::WorkerDone {
+        worker,
+        outcome: Outcome::Failed,
+        report: "There are no workers yet".to_owned(),
+        aloud: None,
+    }
+}
+
+fn no_voice(speech: SpeechId) -> Event {
+    Event::VoiceFailed {
+        speech,
+        problem: Problem::Voice,
+    }
+}
+
+fn gives_an_order(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Typed { .. }
+            | Event::KeptChosen { send: true, .. }
+            | Event::User {
+                command: Command::TryAgain
+            }
+    )
+}
+
+pub struct Conversation {
+    machine: Machine,
+    journal: Journal,
+    stream: Stream,
+    timers: Timers,
+    clock: Clock,
+    /// The newest microphone sample. It stays at 0 until there is a listener.
+    sample: u64,
+    inputs: mpsc::UnboundedReceiver<Arrived>,
+    /// How things stood at the end, for a subscriber that was behind by then.
+    end: Arc<OnceLock<Snapshot>>,
+    /// Answers that were known at once, each with the event that asked.
+    answers: VecDeque<(Event, u64)>,
+    /// The person knows that what they last asked for is not on disk.
+    is_disk_problem_told: bool,
+}
+
+impl Conversation {
+    /// The journal must be empty, because the numbers of events and orders begin at 1.
+    pub fn new(journal: Journal) -> (Conversation, Handle) {
+        let (sender, inputs) = mpsc::unbounded_channel();
+        let clock = Clock::start();
+        let end = Arc::default();
+        let handle = Handle::new(sender, clock, Arc::clone(&end));
+        let conversation = Conversation {
+            machine: Machine::new(Limits::default()),
+            journal,
+            stream: Stream::new(),
+            timers: Timers::default(),
+            clock,
+            sample: 0,
+            inputs,
+            end,
+            answers: VecDeque::new(),
+            is_disk_problem_told: false,
+        };
+        (conversation, handle)
+    }
+
+    fn now(&self) -> Moment {
+        Moment {
+            mono_ms: self.clock.now_ms(),
+            sample: self.sample,
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            // The machine only knows the numbers of the events that it was given.
+            seq: self.stream.last_seq(),
+            ..self.machine.snapshot()
+        }
+    }
+
+    /// Everything goes on when the disk is full, but once per order the person hears of it.
+    fn check_saved(&mut self, saved: io::Result<()>, cause: u64) {
+        let Err(why) = saved else { return };
+        if self.is_disk_problem_told {
+            return;
+        }
+
+        self.is_disk_problem_told = true;
+        complain("the journal", why);
+        let notice = Event::Notice {
+            text: "The disk did not take it. Everything goes on, but it is not saved.".to_owned(),
+            hint: None,
+            problem: Some(Problem::Disk),
+        };
+        self.answers.push_back((notice, cause));
+    }
+
+    /// Everybody learns of the event, the journal first.
+    fn publish(&mut self, event: Event, cause: Option<u64>) -> Envelope {
+        if gives_an_order(&event) {
+            self.is_disk_problem_told = false;
+        }
+
+        let envelope = self.stream.number(event, cause, self.now());
+        let saved = self.journal.append(&envelope);
+        self.check_saved(saved, envelope.seq);
+        self.stream.publish(&envelope);
+        envelope
+    }
+
+    /// Does one thing that the machine asked for. `asked_by` is the event for which it did. A part
+    /// of GRUVE that does not exist yet answers at once, because the machine would wait for it.
+    fn carry_out(&mut self, effect: Effect, asked_by: &Envelope) {
+        let cause = asked_by.seq;
+        match effect {
+            Effect::Emit(event) => {
+                self.publish(event, Some(cause));
+            }
+            Effect::Set {
+                timer,
+                generation,
+                clock,
+                after,
+            } => {
+                // The machine counts from there too.
+                let from = Moment {
+                    mono_ms: asked_by.mono_ms,
+                    sample: asked_by.audio,
+                };
+                self.timers
+                    .set(timer, generation, clock, after, from, cause);
+            }
+            Effect::Clear { timer } => self.timers.clear(timer),
+            Effect::KeepAudio { utt } => {
+                let saved = self.journal.keep(utt);
+                self.check_saved(saved, cause);
+            }
+            Effect::DropAudio { utt } => {
+                let saved = self.journal.forget(utt);
+                self.check_saved(saved, cause);
+            }
+
+            Effect::AskJudge { ask, .. } => {
+                let problem = Problem::Unknown;
+                self.answer(Event::JudgeFailed { ask, problem }, cause);
+            }
+            Effect::StartAgent => {
+                let problem = Problem::Agent;
+                self.answer(Event::AgentDown { problem }, cause);
+            }
+            Effect::StartWorker { worker, .. } | Effect::TellWorker { worker, .. } => {
+                self.answer(no_worker(worker), cause);
+            }
+            Effect::Speak { speech, .. } => self.answer(no_voice(speech), cause),
+
+            // Nothing plays sounds yet.
+            Effect::Cue { .. } => {}
+            // Only a running assistant is asked for these.
+            Effect::Prompt { .. }
+            | Effect::StopAgent
+            | Effect::AbortRetry
+            | Effect::ProbeAgent
+            | Effect::NewSession
+            | Effect::AnswerTool { .. } => {}
+            // Orders are typed, so nothing has to be recognised or cleaned up.
+            Effect::TranscribeSegment { .. }
+            | Effect::TranscribeWhole { .. }
+            | Effect::Shape { .. } => {}
+            // These end or answer something that has never begun.
+            Effect::CancelJudge { .. }
+            | Effect::StopWorker { .. }
+            | Effect::AnswerAsk { .. }
+            | Effect::ReleaseDesk
+            | Effect::PauseSpeech { .. }
+            | Effect::StopSpeech { .. }
+            | Effect::PauseMedia
+            | Effect::ResumeMedia => {}
+        }
+    }
+
+    fn answer(&mut self, event: Event, cause: u64) {
+        self.answers.push_back((event, cause));
+    }
+
+    fn take_one(&mut self, event: Event, cause: Option<u64>) -> u64 {
+        let envelope = self.publish(event, cause);
+        for effect in self.machine.step(&envelope) {
+            self.carry_out(effect, &envelope);
+        }
+        envelope.seq
+    }
+
+    /// Takes an event, and whatever follows from it at once. Returns its number.
+    fn take(&mut self, event: Event, cause: Option<u64>) -> u64 {
+        let seq = self.take_one(event, cause);
+        while let Some((answer, cause)) = self.answers.pop_front() {
+            self.take_one(answer, Some(cause));
+        }
+        seq
+    }
+
+    /// Returns whether the conversation goes on.
+    fn take_input(&mut self, input: Input) -> bool {
+        // Whoever asked may be gone by the time of the answer. Then nobody needs it.
+        match input {
+            Input::End => return false,
+            Input::Event { event, number } => {
+                let seq = self.take(event, None);
+                let _ = number.send(seq);
+            }
+            Input::Subscribe { after, start } => {
+                let missed = after.map(|after| self.stream.find_missed(after));
+                let _ = start.send(Start {
+                    snapshot: self.snapshot(),
+                    missed: missed.unwrap_or_default(),
+                    live: self.stream.follow(),
+                });
+            }
+        }
+        true
+    }
+
+    /// Fires the timers that were due at that moment.
+    fn fire_due_timers(&mut self, mono_ms: u64) {
+        let sample = self.sample;
+        while let Some((fired, cause)) = self.timers.take_due(Moment { mono_ms, sample }) {
+            self.take(fired, Some(cause));
+        }
+    }
+
+    /// Runs until somebody ends it, or until nobody has a handle any more.
+    ///
+    /// Inputs and timers are taken in the order in which they came, however long the loop was
+    /// busy.
+    pub async fn run(mut self) {
+        loop {
+            tokio::select! {
+                biased;
+                arrived = self.inputs.recv() => {
+                    let Some(Arrived { input, at_ms }) = arrived else { break };
+                    self.fire_due_timers(at_ms);
+                    if !self.take_input(input) {
+                        break;
+                    }
+                }
+                () = self.clock.wait_until(self.timers.find_next_due_ms()) => {
+                    self.fire_due_timers(self.clock.now_ms());
+                }
+            }
+        }
+        let _ = self.end.set(self.snapshot());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gruve_events::{Kind, UttId};
+
+    use super::*;
+
+    /// The machine does not ask for these yet. Once it does, it waits for the answer.
+    #[tokio::test]
+    async fn work_and_a_voice_fail_at_once_while_they_do_not_exist() {
+        let folder = tempfile::tempdir().unwrap();
+        let (state, runtime) = (folder.path().join("state"), folder.path().join("run"));
+        let journal = Journal::open(&state, &runtime).unwrap();
+        let (mut conversation, _handle) = Conversation::new(journal);
+        let asked_by = conversation.publish(Event::AgentAlive, None);
+
+        let (worker, speech) = (WorkerId(1), SpeechId(1));
+        let work = Effect::StartWorker {
+            worker,
+            kind: Kind::Scout,
+            task: "Find the opening hours.".to_owned(),
+            steps: Vec::new(),
+            folder: None,
+            order: UttId(1),
+        };
+        let speak = Effect::Speak {
+            speech,
+            text: "It opens at noon.".to_owned(),
+            fallback: false,
+            from: 0,
+        };
+        conversation.carry_out(work, &asked_by);
+        conversation.carry_out(speak, &asked_by);
+
+        let answers = [no_worker(worker), no_voice(speech)];
+        assert_eq!(
+            conversation.answers,
+            answers.map(|answer| (answer, asked_by.seq))
+        );
+    }
+}
