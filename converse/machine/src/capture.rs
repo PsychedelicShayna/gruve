@@ -458,6 +458,12 @@ impl Spoken {
         later.from < self.ended_latest && (is_awaited || later.is_piece_incomplete())
     }
 
+    /// Whether words that nobody was told of in this later recording can be its end. They cannot if its
+    /// own words were heard until behind its end.
+    pub(crate) fn may_have_untold_words_in(&self, later: &Spoken) -> bool {
+        later.from < self.ended_latest && self.known_until() < self.ended_latest
+    }
+
     /// Whether some of its pieces are perhaps a part of an earlier one.
     pub(crate) fn has_pieces_of_another(&self) -> bool {
         self.segments.iter().any(|it| it.is_place_unclear)
