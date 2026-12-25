@@ -116,6 +116,13 @@ pub struct Conversation {
     earlier: Vec<EarlierOrder>,
 }
 
+fn find_moment(envelope: &Envelope) -> Moment {
+    Moment {
+        mono_ms: envelope.mono_ms,
+        sample: envelope.audio,
+    }
+}
+
 impl Conversation {
     /// Goes on with the conversation that the journal knows, if there is one.
     pub fn new(
@@ -238,12 +245,12 @@ impl Conversation {
     }
 
     /// Everybody learns of the event, the journal first.
-    fn publish(&mut self, event: Event, cause: Option<u64>) -> Envelope {
+    fn publish(&mut self, event: Event, cause: Option<u64>, at: Moment) -> Envelope {
         if gives_an_order(&event) {
             self.is_disk_problem_told = false;
         }
 
-        let envelope = self.stream.number(event, cause, self.now());
+        let envelope = self.stream.number(event, cause, at);
         let saved = self.journal.append(&envelope);
         self.check_saved(saved, envelope.seq);
         self.stream.publish(&envelope);
@@ -295,7 +302,9 @@ impl Conversation {
     fn carry_out(&mut self, effect: Effect, cause: u64, from: Moment) {
         match effect {
             Effect::Emit(event) => {
-                self.publish(event.clone(), Some(cause));
+                // It came with that event. After a restart, nobody could tell which of the times
+                // the machine went by.
+                self.publish(event.clone(), Some(cause), from);
                 self.follow_utterances(&event, cause);
             }
             Effect::Set {
@@ -426,12 +435,9 @@ impl Conversation {
     }
 
     fn take_one(&mut self, event: Event, cause: Option<u64>) -> u64 {
-        let envelope = self.publish(event, cause);
+        let envelope = self.publish(event, cause, self.now());
         let effects = self.machine.step(&envelope);
-        let from = Moment {
-            mono_ms: envelope.mono_ms,
-            sample: envelope.audio,
-        };
+        let from = find_moment(&envelope);
         // Only "stop" lets go of the desk, and it also silences what plays or waits.
         let is_stop = effects.contains(&Effect::ReleaseDesk);
         for effect in effects {
@@ -453,7 +459,7 @@ impl Conversation {
             let cause = self.stream.last_seq();
             match effect {
                 Effect::Emit(event) => {
-                    self.publish(event.clone(), None);
+                    self.publish(event.clone(), None, from);
                     self.follow_utterances(&event, cause);
                 }
                 effect => self.carry_out(effect, cause, from),
@@ -636,7 +642,7 @@ impl Conversation {
 
     /// Fires the timers that were due at that moment.
     fn fire_due_timers(&mut self, mono_ms: u64) {
-        let sample = self.hearing.newest_sample();
+        let sample = self.hearing.told_until();
         while let Some((fired, cause)) = self.timers.take_due(Moment { mono_ms, sample }) {
             self.take(fired, Some(cause));
         }
@@ -693,29 +699,58 @@ mod tests {
 
     use super::*;
 
-    /// The machine does not ask for these yet. Once it does, it waits for the answer.
-    #[tokio::test]
-    async fn work_and_a_voice_fail_at_once_while_they_do_not_exist() {
-        let folder = tempfile::tempdir().unwrap();
+    fn begin(folder: &tempfile::TempDir) -> Conversation {
         let (state, runtime) = (folder.path().join("state"), folder.path().join("run"));
         let journal = Journal::open(&state, &runtime).unwrap();
         let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
         let listener = Box::new(|| Box::pin(async { anyhow::bail!("there is none") }) as _);
         let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-        let (mut conversation, _handle) = {
-            let helpers = Helpers::default();
-            Conversation::new(
-                journal,
-                launcher,
-                listener,
-                None,
-                helpers,
-                speaker,
-                Vec::new(),
-            )
-            .unwrap()
+        let begun = Conversation::new(
+            journal,
+            launcher,
+            listener,
+            None,
+            Helpers::default(),
+            speaker,
+            Vec::new(),
+        );
+        begun.unwrap().0
+    }
+
+    /// After a restart, only the journal tells when the machine did something.
+    #[tokio::test(start_paused = true)]
+    async fn what_a_step_publishes_has_the_time_of_the_step() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut conversation = begin(&folder);
+        let moment = Moment {
+            mono_ms: conversation.now().mono_ms,
+            sample: 1_600,
         };
-        let asked_by = conversation.publish(Event::AgentAlive, None);
+        let asked_by = conversation.publish(Event::AgentAlive, None, moment);
+
+        tokio::time::advance(std::time::Duration::from_millis(40)).await;
+        let notice = unheard(Cue::Listening);
+        conversation.carry_out(
+            Effect::Emit(notice.clone()),
+            asked_by.seq,
+            find_moment(&asked_by),
+        );
+
+        let history = conversation.journal.history().unwrap();
+        let published = history.last().unwrap();
+        assert_eq!(published.event, notice);
+        let time = (published.mono_ms, published.audio);
+        assert_eq!(time, (asked_by.mono_ms, asked_by.audio));
+        assert_eq!(asked_by.audio, 1_600);
+    }
+
+    /// The machine does not ask for these yet. Once it does, it waits for the answer.
+    #[tokio::test]
+    async fn work_and_a_voice_fail_at_once_while_they_do_not_exist() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut conversation = begin(&folder);
+        let now = conversation.now();
+        let asked_by = conversation.publish(Event::AgentAlive, None, now);
 
         let (worker, speech) = (WorkerId(1), SpeechId(1));
         let work = Effect::StartWorker {
@@ -732,9 +767,8 @@ mod tests {
             fallback: false,
             from: 0,
         };
-        let from = conversation.now();
-        conversation.carry_out(work, asked_by.seq, from);
-        conversation.carry_out(speak, asked_by.seq, from);
+        conversation.carry_out(work, asked_by.seq, now);
+        conversation.carry_out(speak, asked_by.seq, now);
 
         let no_work = Event::WorkerDone {
             worker,

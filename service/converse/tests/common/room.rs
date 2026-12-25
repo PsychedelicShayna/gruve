@@ -50,6 +50,8 @@ struct State {
     /// No program can be started.
     is_missing: bool,
     has_no_microphone: bool,
+    /// The listener notices speech so long after its first sample.
+    noticed_after: Duration,
     wholes: VecDeque<Whole>,
     /// The recordings that were to be recognised.
     asked: Vec<Vec<i16>>,
@@ -88,6 +90,7 @@ impl Default for Room {
             openings: 0,
             is_missing: false,
             has_no_microphone: false,
+            noticed_after: Duration::ZERO,
             wholes: VecDeque::new(),
             asked: Vec::new(),
             given_up: 0,
@@ -130,6 +133,10 @@ impl Room {
 
     pub fn remove_microphone(&self, is_missing: bool) {
         self.state().has_no_microphone = is_missing;
+    }
+
+    pub fn notice_speech_after(&self, length: Duration) {
+        self.state().noticed_after = length;
     }
 
     pub fn launcher(&self) -> ListenerLauncher {
@@ -303,8 +310,10 @@ impl Room {
             SegId(state.seg)
         };
         let from = self.position();
-        self.publish(Event::SpeechStart { seg, sample: from }).await;
         let until = Instant::now() + length;
+        let noticed_after = self.state().noticed_after;
+        sleep(noticed_after).await;
+        self.publish(Event::SpeechStart { seg, sample: from }).await;
         while Instant::now() < until {
             let sample = self.position();
             let prob = 0.9;

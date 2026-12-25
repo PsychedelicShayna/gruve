@@ -17,6 +17,12 @@ const SAMPLES_PER_MS: u64 = SAMPLE_RATE as u64 / 1000;
 /// How sure the listener must be that somebody speaks at this moment.
 const SURELY_SPEECH: f32 = 0.6;
 
+/// The listener tells that somebody speaks only when it is sure, and counts a moment before as part
+/// of it: 20 ms of speech and 100 ms before that, 15 ms in which its last frame is heard, and one
+/// block of the microphone, 32 ms. With real recordings it was 138 to 166 ms. Whatever began longer
+/// ago than this has been told, as long as the blocks are not twice as long.
+const NOTICED_AFTER: u64 = 200 * SAMPLES_PER_MS;
+
 /// A piece of speech that may be one of GRUVE's own sounds. The conversation does not know of it
 /// yet.
 struct Waiting {
@@ -111,6 +117,13 @@ impl Hearing {
 
     pub fn newest_sample(&self) -> u64 {
         self.newest_sample
+    }
+
+    /// The conversation knows of all speech that began before this sample.
+    pub fn told_until(&self) -> u64 {
+        let noticed = self.newest_sample.saturating_sub(NOTICED_AFTER);
+        let held_back = self.waiting.iter().map(|it| it.from).min();
+        held_back.map_or(noticed, |from| from.min(noticed))
     }
 
     /// A new program of the listener counts from the beginning.
@@ -513,6 +526,25 @@ mod tests {
         assert_eq!(follow(&mut hearing, &sound), []);
         let spoken = [start(5_000, 2), end(5_000, 6_000, 2), text(7_000, 2)];
         assert_eq!(list_segments(&follow(&mut hearing, &spoken)), [2, 2, 2]);
+    }
+
+    #[test]
+    fn what_may_be_a_sound_of_gruve_holds_back_what_is_told() {
+        let mut hearing = Hearing::default();
+        hearing.begin_program();
+        let second = 1_000 * SAMPLES_PER_MS;
+        hearing.add_samples(0, &vec![0; second as usize]);
+        assert_eq!(hearing.told_until(), second - NOTICED_AFTER);
+
+        // Nobody knows yet when this sound will be heard.
+        hearing.own_sounds.ask(Cue::Listening, 1, 101_000);
+        assert_eq!(follow(&mut hearing, &[start(1_020, 1)]), []);
+        hearing.add_samples(second, &vec![0; second as usize]);
+        assert_eq!(hearing.told_until(), 1_020 * SAMPLES_PER_MS);
+
+        hearing.own_sounds.end(Cue::Listening, 1);
+        assert_eq!(list_segments(&hearing.settle(102_000)), [1]);
+        assert_eq!(hearing.told_until(), 2 * second - NOTICED_AFTER);
     }
 
     #[test]
