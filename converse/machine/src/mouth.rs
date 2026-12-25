@@ -9,6 +9,7 @@ use gruve_events::{
 
 use crate::Machine;
 use crate::attempts::Origin;
+use crate::moments::HeardSpeech;
 use crate::notices::describe;
 use crate::utterance::Utterance;
 use crate::workers::worker_name;
@@ -43,6 +44,7 @@ struct Speech {
     /// The first voice has failed, so this is the one of the computer.
     is_fallback: bool,
     phase: Phase,
+    asked_seq: u64,
     /// The event with which the first word was heard.
     heard_seq: Option<u64>,
     /// The sentence that is being read, counted from 1.
@@ -184,6 +186,7 @@ impl Machine {
             words,
             is_fallback,
             phase: Phase::Preparing,
+            asked_seq: self.seq,
             heard_seq: None,
             sentence: from,
             of: 0,
@@ -256,14 +259,19 @@ impl Machine {
         self.mouth.stopped = place.filter(|(_, of)| *of > 0);
     }
 
-    /// The event with which the speech was first heard that is read now.
-    pub(crate) fn find_heard_speech(&self) -> Option<u64> {
-        self.mouth.current.as_ref().and_then(|it| it.heard_seq)
+    /// What is read now, if anything of it was heard.
+    pub(crate) fn find_heard_speech(&self) -> Option<HeardSpeech> {
+        let current = self.mouth.current.as_ref()?;
+        Some(HeardSpeech {
+            asked_seq: current.asked_seq,
+            heard_seq: current.heard_seq?,
+        })
     }
 
     /// Somebody takes this speech back. Returns whether it was still being read.
     pub(crate) fn stop_speech_heard_at(&mut self, heard_seq: u64) -> bool {
-        if self.find_heard_speech() != Some(heard_seq) {
+        let heard = self.find_heard_speech();
+        if heard.is_none_or(|it| it.heard_seq != heard_seq) {
             return false;
         }
         self.end_this_text();
