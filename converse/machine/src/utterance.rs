@@ -428,9 +428,16 @@ impl Machine {
         orders.collect()
     }
 
+    fn find_newest_sent(&self) -> Option<u64> {
+        let sent = self.utterances.open.iter();
+        let sent = sent.filter(|it| it.stage == Stage::Sent);
+        sent.map(|it| it.ordered_seq).max()
+    }
+
     fn find_what_is_meant(&self) -> Meant {
         Meant {
             unconfirmed: self.list_unconfirmed_orders(),
+            sent_seq: self.find_newest_sent(),
             speech: self.find_reading(),
             failed: self.find_failed(),
             is_answer: self.has_assistant_asked_since_failure(),
