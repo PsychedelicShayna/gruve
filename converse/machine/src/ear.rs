@@ -31,13 +31,22 @@ pub(crate) struct Ear {
     sound_until: u64,
     /// Speech that is going on and belongs to no utterance.
     overheard: Option<NewSpeech>,
+    /// The latest events, each with the sample at which it came.
+    passed: Vec<Passed>,
+}
+
+#[derive(Debug)]
+struct Passed {
+    sample: u64,
+    seq: u64,
 }
 
 /// Speech that has just begun, and how things stood then.
 #[derive(Debug)]
 pub(crate) struct NewSpeech {
     pub(crate) seg: SegId,
-    /// The event with which it began.
+    /// The last event before it began. Whatever came after that is later than these words, also if
+    /// they were only noticed behind it.
     pub(crate) seq: u64,
     /// Its first sample.
     pub(crate) from: u64,
@@ -137,6 +146,23 @@ impl Machine {
         self.note_sound_over_speech();
     }
 
+    /// Speech is noticed a little later than it begins, so what came in between has to be known then.
+    pub(crate) fn note_when_it_came(&mut self) {
+        let (seq, sample) = (self.seq, self.sample);
+        let kept = self.limits.speech_noticed.as_millis() as u64 * SAMPLES_PER_MS;
+        let passed = &mut self.ear.passed;
+        passed.retain(|it| (sample.saturating_sub(kept)..=sample).contains(&it.sample));
+        passed.push(Passed { sample, seq });
+    }
+
+    fn find_event_before(&self, sample: u64) -> u64 {
+        let passed = &self.ear.passed;
+        let before = passed.iter().rfind(|it| it.sample <= sample);
+        let before = before.map(|it| it.seq);
+        // Everything older came before it too.
+        before.unwrap_or_else(|| passed.first().map_or(self.seq, |it| it.seq) - 1)
+    }
+
     /// This PC does not make a sound any more.
     pub(crate) fn note_silence(&mut self) {
         let lingers = self.limits.sound_lingers.as_millis() as u64 * SAMPLES_PER_MS;
@@ -149,8 +175,10 @@ impl Machine {
         match self.ear.mode {
             Mode::Capturing(utt) => self.end_by_key(utt),
             Mode::Off => {
-                self.end_speech_by_key();
-                let text = "Nothing can be heard, because the microphone is off.".to_owned();
+                let mut text = "Nothing can be heard, because the microphone is off.".to_owned();
+                if let Some(unheard) = self.end_speech_by_key() {
+                    text += &format!(" The voice was stopped. These were its words: {unheard}");
+                }
                 self.complain(Cue::ErrorEngine, Problem::NoMicrophone, text, None);
             }
             _ if self.ear.is_dictating => {
@@ -178,7 +206,7 @@ impl Machine {
         let asked = asked.filter(|it| it.sample <= sample);
         let speech = NewSpeech {
             seg,
-            seq: self.seq,
+            seq: self.find_event_before(sample),
             from: sample,
             asked,
             is_over_sound: self.ear.is_pc_playing

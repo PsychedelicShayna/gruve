@@ -25,6 +25,8 @@ struct RunningTimer {
 pub struct Player {
     machine: Machine,
     seq: u64,
+    /// When each of them came.
+    times: Vec<u64>,
     timers: Vec<RunningTimer>,
     /// The trace as it really went.
     pub lines: Vec<String>,
@@ -47,6 +49,7 @@ impl Player {
         Player {
             machine: Machine::new(Limits::default()),
             seq: 0,
+            times: Vec::new(),
             timers: Vec::new(),
             lines: Vec::new(),
             rows: Vec::new(),
@@ -77,6 +80,7 @@ impl Player {
 
     fn feed(&mut self, at_ms: u64, input: &str, cause: Option<u64>, event: Event) -> Vec<Effect> {
         self.seq += 1;
+        self.times.push(at_ms);
         let effects = self.machine.step(&Envelope {
             v: VERSION,
             seq: self.seq,
@@ -105,6 +109,12 @@ impl Player {
     /// The rows of the last event.
     pub fn list_last_rows(&self) -> Vec<&'static str> {
         self.machine.rows().to_vec()
+    }
+
+    /// How many of them had come at this moment.
+    #[allow(dead_code)]
+    pub fn count_events_until(&self, at_ms: u64) -> u64 {
+        self.times.partition_point(|it| *it <= at_ms) as u64
     }
 
     pub fn snapshot(&self) -> Snapshot {

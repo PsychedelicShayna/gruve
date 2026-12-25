@@ -52,6 +52,8 @@ pub struct Limits {
     pub voice_stall: Duration,
     /// What this PC played can still be heard for this long, because of buffers and echoes.
     pub sound_lingers: Duration,
+    /// The beginning of speech is noticed within this time.
+    pub speech_noticed: Duration,
     /// The first soft sign that work goes on.
     pub tick: Duration,
     /// Every further one.
@@ -103,6 +105,7 @@ impl Default for Limits {
             first_audio: Duration::from_secs(5),
             voice_stall: Duration::from_secs(3),
             sound_lingers: Duration::from_millis(200),
+            speech_noticed: Duration::from_secs(5),
             tick: Duration::from_secs(20),
             tick_again: Duration::from_secs(60),
             active: Duration::from_secs(90),

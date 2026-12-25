@@ -36,14 +36,26 @@ pub(crate) enum Newest {
     Speech {
         heard_seq: u64,
     },
+    /// Something was ordered between the moment at which the voice was asked to speak and the report
+    /// of its first word. That report can be late, so nobody knows which of them is newer.
+    SpeechOrOrder,
+}
+
+/// Something is read and has been heard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HeardSpeech {
+    /// The event with which the voice was asked to speak.
+    pub(crate) asked_seq: u64,
+    /// The one that reported that it does.
+    pub(crate) heard_seq: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Meant {
     /// The orders that the assistant has not confirmed, the newest first.
     pub(crate) unconfirmed: Vec<Unconfirmed>,
-    /// The event with which the speech was first heard that is read now.
-    pub(crate) heard_seq: Option<u64>,
+    /// What is read now.
+    pub(crate) speech: Option<HeardSpeech>,
     /// The newest thing that did not get through.
     pub(crate) failed: Option<Failed>,
 }
@@ -52,11 +64,15 @@ impl Meant {
     /// "Never mind" means what is read now, unless something was ordered since.
     pub(crate) fn find_newest(&self) -> Option<Newest> {
         let order = self.unconfirmed.first().copied();
-        let is_later = |heard_seq: &u64| order.is_none_or(|it| it.ordered_seq <= *heard_seq);
-        let speech = self.heard_seq.filter(is_later);
-        speech
-            .map(|heard_seq| Newest::Speech { heard_seq })
-            .or(order.map(Newest::Order))
+        let Some(speech) = self.speech else {
+            return order.map(Newest::Order);
+        };
+        let heard_seq = speech.heard_seq;
+        Some(match order {
+            Some(order) if heard_seq < order.ordered_seq => Newest::Order(order),
+            Some(order) if speech.asked_seq < order.ordered_seq => Newest::SpeechOrOrder,
+            _ => Newest::Speech { heard_seq },
+        })
     }
 }
 

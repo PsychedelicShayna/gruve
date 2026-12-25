@@ -344,7 +344,7 @@ impl Machine {
     fn find_what_is_meant(&self) -> Meant {
         Meant {
             unconfirmed: self.list_unconfirmed_orders(),
-            heard_seq: self.find_heard_speech(),
+            speech: self.find_heard_speech(),
             failed: self.find_failed(),
         }
     }
@@ -386,6 +386,11 @@ impl Machine {
                 return;
             }
             Some(Newest::Speech { heard_seq }) if self.stop_speech_heard_at(heard_seq) => return,
+            Some(Newest::SpeechOrOrder) => {
+                self.play(Cue::Say(State::No));
+                let text = "It is not clear whether you mean the order or what is being read.";
+                return self.notify_with_hint(text, "stop");
+            }
             _ => {}
         }
         self.play(Cue::Say(State::No));
