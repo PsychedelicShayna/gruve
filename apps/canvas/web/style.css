@@ -1,5 +1,6 @@
 @font-face { font-family: Figtree; src: url("/fonts/Figtree.ttf"); font-weight: 300 900; }
 @font-face { font-family: Newsreader; src: url("/fonts/Newsreader.ttf"); font-weight: 200 800; }
+@font-face { font-family: "Patrick Hand"; src: url("/fonts/PatrickHand.ttf"); }
 
 /* Colours come from palette.js, which sets them as variables. */
 * { box-sizing: border-box; margin: 0; }
@@ -23,12 +24,29 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #heard, #said { --lines: 2; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; max-height: calc(var(--lines) * 1lh); }
 #heard { font-size: 16px; color: var(--soft); }
 #said { --lines: 4; font: 400 25px/1.32 Newsreader, serif; letter-spacing: -.005em; }
+#said .ahead { opacity: .42; }
 @media (max-height: 760px) { #heard { --lines: 1; } #said { --lines: 2; } }
 #wave { width: min(560px, 80vw); height: 54px; }
 #words { width: min(900px, 92vw); height: 40px; border: 0; outline: 0; background: none; color: var(--ink); font: 500 22px Figtree, sans-serif; text-align: center; caret-color: transparent; pointer-events: auto; }
 #talk.typing #words { caret-color: var(--ink); }
+#fuse { width: 220px; height: 2px; border-radius: 1px; background: var(--ink); opacity: 0; }
+#talk.sending #fuse { animation: burn var(--burn) linear; }
+@keyframes burn { from { opacity: .7; } to { opacity: .7; transform: scaleX(0); } }
 #talk.typing p.on { opacity: .25; }
+
+/* Large, because it is there for people whose hands hurt. It is filled for as long as the microphone is open. */
+#call { --loud: 0; position: fixed; right: 26px; bottom: 24px; min-width: 64px; height: 64px; padding: 0 19px; display: flex; align-items: center; gap: 10px; border: 0; border-radius: 32px; background: var(--panel); color: var(--soft); font: 500 17px Figtree, sans-serif; cursor: pointer; transition: background .25s, color .25s; }
+#call[hidden] { display: none; }
+#call:hover, #call:focus-visible { color: var(--ink); }
+#call:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+#call svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+#call svg rect { fill: currentColor; stroke: none; }
+#call span:empty { display: none; }
+#call.on, #call.calling { background: var(--rose); color: var(--canvas); }
+#call.on { box-shadow: 0 0 0 calc(3px + var(--loud) * 16px) color-mix(in srgb, var(--rose) 28%, transparent); }
+#call.calling { animation: calling 1.2s ease-in-out infinite alternate; }
+@keyframes calling { to { opacity: .55; } }
 
 #notice { position: fixed; left: 50%; top: 24px; transform: translate(-50%, -12px); max-width: min(620px, 90vw); padding: 11px 18px; border-radius: 14px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px #0005; opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none; }
 #notice.on { opacity: 1; transform: translate(-50%, 0); }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } #call.calling { animation: none; } }

@@ -7,7 +7,7 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -19,13 +19,11 @@ pub struct Chunk {
     pub muted: bool,
 }
 
+pub type Source = Box<dyn Iterator<Item = Chunk> + Send>;
+
 /// Stopping ends a recording, and everything recorded until then still comes out. A file or stdin
 /// is only abandoned.
-pub fn open(
-    spec: &str,
-    capture: &CaptureConfig,
-    signals: &SignalsState,
-) -> Result<Box<dyn Iterator<Item = Chunk>>> {
+pub fn open(spec: &str, capture: &CaptureConfig, signals: &SignalsState) -> Result<Source> {
     if let Some(path) = spec.strip_prefix("file:") {
         let file = FileSource::open(path, capture.sample_rate, capture.chunk_samples())?;
         return Ok(Box::new(until_stopped(file, signals.clone())));
@@ -53,6 +51,17 @@ fn until_stopped(
             muted: signals.is_muted(),
         })
     })
+}
+
+/// Gives out each piece when its last sample would have been spoken, as a microphone does.
+pub fn at_speaking_pace(source: Source, sample_rate: u32) -> Source {
+    let started = Instant::now();
+    let mut samples = 0u64;
+    Box::new(source.inspect(move |chunk| {
+        samples += chunk.pcm.len() as u64;
+        let due = started + Duration::from_micros(samples * 1_000_000 / u64::from(sample_rate));
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+    }))
 }
 
 struct FileSource {
@@ -129,7 +138,9 @@ impl StdinSource {
         let mut bytes = Vec::new();
         std::io::stdin().read_to_end(&mut bytes)?;
         let pcm = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect();
         Ok(Self {
@@ -236,7 +247,9 @@ fn read_chunk(stdout: &mut ChildStdout, chunk_bytes: usize) -> Option<Vec<i16>> 
         }
     }
     let pcm: Vec<i16> = bytes[..got]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
     (!pcm.is_empty()).then_some(pcm)
@@ -295,7 +308,6 @@ fn float_to_i16(sample: f32) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     /// Counts up, one sample after another: first `burst` samples at once, then in real time or,
     /// if it stalls, nothing more. Creates the file `written` after the burst.
@@ -325,7 +337,8 @@ mod tests {
 
     #[test]
     fn stopping_keeps_everything_recorded_so_far() {
-        let written = std::env::temp_dir().join(format!("gruve-listen-test-{}", std::process::id()));
+        let written =
+            std::env::temp_dir().join(format!("gruve-listen-test-{}", std::process::id()));
         // More than the pipe can hold, with a part of a chunk at the end.
         let burst = 5 * 16_000 + 100;
         let signals = SignalsState::default();

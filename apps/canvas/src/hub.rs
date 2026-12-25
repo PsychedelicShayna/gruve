@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, anyhow};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
 use crate::modules::Gesture;
@@ -40,6 +40,8 @@ struct State {
     draft: Option<(Vec<Written>, Stage)>,
     /// The stage as the assistant knows it, or `None` if it knows nothing yet.
     known: Option<Stage>,
+    /// The surfaces and ids of what a person dragged since the assistant heard about it.
+    held: Vec<(String, String)>,
     /// Counts the calls the assistant has begun to write.
     calls: u64,
     /// The last call begun before the person turned to another surface. Up to that one, calls leave the view alone.
@@ -52,6 +54,10 @@ struct State {
     untold: Vec<String>,
     /// What the assistant is doing.
     mood: &'static str,
+    /// What it said last, as the viewports were told, and before that the texts that are still being heard.
+    said: Vec<(String, Arc<str>)>,
+    /// A viewport has a live conversation, or is about to.
+    talking: bool,
 }
 
 /// What drags one thing, from the moment a pointer takes it until it is released. It is over early if someone undoes the
@@ -72,6 +78,8 @@ struct Drag {
     hand: Hand,
     /// Each step starts from here again, so that many small ones end where a big one does.
     from: Stage,
+    /// Its thing had been moved by hand before.
+    again: bool,
 }
 
 /// A call that the assistant writes, as far as it is known. Every edit names its surface.
@@ -115,9 +123,13 @@ impl State {
     /// What a viewport needs to draw everything.
     fn message(&self) -> Arc<str> {
         let stage = self.draft.as_ref().map_or(&self.stage, |(_, stage)| stage);
-        let shown = stage
-            .in_view()
-            .map(|s| json!({"id": s.id, "module": s.module, "title": s.title, "scene": s.module().paint(s)}));
+        let shown = stage.in_view().map(|s| {
+            // What a person would call each thing, to recognise it in what the assistant says. What stands on a link is
+            // mostly a verb, which turns up in sentences about anything.
+            let things = s.things.iter().filter(|t| !t.is_link());
+            let names: Map<_, _> = things.map(|t| (t.id.clone(), t.name().into())).collect();
+            json!({"id": s.id, "module": s.module, "title": s.title, "scene": s.module().paint(s), "names": names})
+        });
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
         json!({
             "type": "stage",
@@ -172,6 +184,16 @@ fn brings_into_view(edit: &Value) -> bool {
     matches!(edit["op"].as_str(), Some("open" | "show"))
 }
 
+/// What a viewport hears if a batch does nothing but say from where a scene is seen or that it turns. The scene may be set
+/// to that already and only a person has moved it since, and then nothing else would tell. Among other edits it says
+/// nothing new, and the scene stays as the person left it.
+fn aimed(edits: &[Value]) -> Option<Value> {
+    let [edit] = edits else { return None };
+    let side = edit.get("view").is_some();
+    let asks = edit["op"] == "open" && (side || edit["turn"] == "yes");
+    asks.then(|| json!({"type": "aim", "surface": edit["surface"], "side": side}))
+}
+
 fn mood_message(mood: &str) -> Arc<str> {
     json!({"type": "mood", "mood": mood}).to_string().into()
 }
@@ -203,9 +225,39 @@ impl Hub {
         (vec![state.message(), mood_message(state.mood)], self.viewports.subscribe())
     }
 
+    /// Sends what the assistant says, and keeps it for viewports that come while it is still being heard. A new text takes
+    /// the place of the ones before it, unless they are `still_heard`.
+    pub fn say(&self, line: &str, text: &str, done: bool, aloud: bool, still_heard: bool) {
+        let message = json!({"type": "say", "line": line, "text": text, "done": done, "aloud": aloud});
+        let message: Arc<str> = message.to_string().into();
+        let said = &mut self.state().said;
+        match said.iter_mut().find(|(other, _)| other == line) {
+            Some((_, old)) => *old = message.clone(),
+            None => {
+                if !still_heard {
+                    said.clear();
+                }
+                said.push((line.into(), message.clone()));
+            }
+        }
+        let _ = self.viewports.send(message);
+    }
+
+    pub fn said(&self) -> Vec<Arc<str>> {
+        self.state().said.iter().map(|(_, message)| message.clone()).collect()
+    }
+
     /// Sends something that is not part of the canvas to every viewport.
     pub fn tell(&self, message: Value) {
         let _ = self.viewports.send(message.to_string().into());
+    }
+
+    pub fn talks(&self, talking: bool) {
+        self.state().talking = talking;
+    }
+
+    pub fn talking(&self) -> bool {
+        self.state().talking
     }
 
     pub fn set_mood(&self, mood: &'static str) {
@@ -263,7 +315,7 @@ impl Hub {
         let mut now = state.stage.clone();
         now.shown = view.iter().filter(|id| now.surface(id).is_some()).cloned().collect();
         let known = state.known.replace(now.clone());
-        let mut news = news::since(known.as_ref(), &now);
+        let mut news = news::since(known.as_ref(), &now, &std::mem::take(&mut state.held));
         // What is new to it was just described.
         state.untold.retain(|id| known.as_ref().is_some_and(|known| known.surface(id).is_some()));
         let hidden = |id: &String| !now.shown.contains(id);
@@ -294,6 +346,19 @@ impl Hub {
         news
     }
 
+    /// Whether `news` would tell more than the assistant knows.
+    pub fn has_news(&self, view: &[String]) -> bool {
+        let state = self.state();
+        match &state.known {
+            None => !state.stage.surfaces.is_empty(),
+            Some(known) => {
+                known.shown != view
+                    || view.iter().any(|id| state.untold.contains(id))
+                    || !news::since(Some(known), &state.stage, &[]).is_empty()
+            }
+        }
+    }
+
     /// For an assistant that has seen nothing yet, or may have missed something.
     pub fn forget_known(&self) {
         self.state().known = None;
@@ -318,6 +383,9 @@ impl Hub {
                 }
                 let stays = written.call <= state.turned && written.edits.iter().any(brings_into_view);
                 let mut report = self.apply(&mut state, applied);
+                if let Some(aim) = aimed(&written.edits) {
+                    let _ = self.viewports.send(aim.to_string().into());
+                }
                 let picture = state.draft.as_ref().map_or(&state.stage, |(_, stage)| stage);
                 if stays && state.chosen.iter().all(|id| picture.surface(id).is_some()) {
                     report +=
@@ -396,7 +464,9 @@ impl Hub {
             let _ = self.publish(&mut state);
         }
         state.hand = Some(hand.clone());
-        let from = goes_on.map_or_else(|| state.stage.clone(), |drag| drag.from);
+        let held = (surface.to_owned(), id.to_owned());
+        let (from, again) =
+            goes_on.map_or_else(|| (state.stage.clone(), state.held.contains(&held)), |drag| (drag.from, drag.again));
         let edits = from.surface(surface).ok_or_else(|| "that surface is gone".to_owned()).map(|target| {
             let mut edits = target.module().gesture(target, id, gesture);
             edits.iter_mut().for_each(|edit| edit["surface"] = json!(surface));
@@ -408,10 +478,15 @@ impl Hub {
                 let applied = from.apply_after(&state.names, &edits)?;
                 state.names.keep(&applied);
                 state.stage = applied.stage;
+                // Put back to where it was, it has not been moved, whatever moves around it later.
+                state.held.retain(|other| again || *other != held);
+                if !state.held.contains(&held) && !state.stage.looks_like(&from) {
+                    state.held.push(held);
+                }
             }
             Ok(())
         });
-        state.dragging = Some(Drag { hand: hand.clone(), from });
+        state.dragging = Some(Drag { hand: hand.clone(), from, again });
         if !live {
             state.let_go();
             state.hand = None;
@@ -486,6 +561,11 @@ fn lock(path: &Path) -> anyhow::Result<File> {
     // Its content is left alone, in case someone has a file of that name.
     let file = File::options().create(true).truncate(false).write(true).open(&beside);
     let file = file.with_context(|| format!("cannot write {}", beside.display()))?;
+    // A process that is just being started holds the lock with us for a moment, and one that is ending still has it.
+    let mut tries = 0..20;
+    while matches!(file.try_lock(), Err(TryLockError::WouldBlock)) && tries.next().is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     file.try_lock().map_err(|error| match error {
         TryLockError::WouldBlock => {
             anyhow!("{} is open in another canvas; use --file for a different one, or --no-file", path.display())
@@ -564,6 +644,50 @@ mod tests {
     }
 
     #[test]
+    fn the_assistant_hears_which_of_two_tasks_was_dragged() {
+        for (id, there, other) in [("a", "b", "b"), ("b", "a", "a")] {
+            let hub = Hub::open(None).unwrap();
+            let task = |id: &str| json!({"kind": "task", "id": id, "title": id, "column": "todo"});
+            let column = json!({"kind": "column", "id": "todo", "title": "To do"});
+            hub.edit(&[json!({"op": "open", "surface": "s", "module": "kanban"}), column, task("a"), task("b")])
+                .unwrap();
+            news(&hub);
+            let [x, y] = hub.stage().surface("s").unwrap().thing(there).unwrap().pos.unwrap();
+            let past = if id == "a" { y + 9.0 } else { y - 9.0 };
+            hub.gesture(&Hand::default(), "s", id, Gesture::Move([x, past]), false).unwrap();
+            let news = news(&hub).join(" ");
+            assert!(news.contains(&format!("`{id}` on")) && !news.contains(&format!("`{other}` on")), "{news}");
+        }
+    }
+
+    #[test]
+    fn a_task_that_was_only_touched_did_not_move() {
+        let hub = Hub::open(None).unwrap();
+        let task = |id: &str| json!({"kind": "task", "id": id, "title": id, "column": "todo"});
+        let column = json!({"kind": "column", "id": "todo", "title": "To do"});
+        let open = json!({"op": "open", "surface": "s", "module": "kanban"});
+        hub.edit(&[open, column, task("a"), task("b"), task("c")]).unwrap();
+        news(&hub);
+        let at = |id: &str| hub.stage().surface("s").unwrap().thing(id).unwrap().pos.unwrap();
+        let ([x, first], [_, second]) = (at("a"), at("b"));
+        let drag = |id: &str, steps: &[f32]| {
+            let hand = Hand::default();
+            for (i, y) in steps.iter().enumerate() {
+                hub.gesture(&hand, "s", id, Gesture::Move([x, *y]), i + 1 < steps.len()).unwrap();
+            }
+        };
+        // It goes over another one on the way and comes back, or never leaves its place.
+        for steps in [&[first - 9.0, second][..], &[second + 15.0]] {
+            drag("b", steps);
+            drag("a", &[second + 9.0]);
+            let told = news(&hub).join(" ");
+            assert!(told.contains("`a` on") && !told.contains("`b` on"), "{told}");
+            drag("a", &[first - 9.0]);
+            news(&hub);
+        }
+    }
+
+    #[test]
     fn a_drag_that_changes_nothing_leaves_undo_and_redo_alone() {
         let hub = hub();
         let home = position(&hub);
@@ -599,6 +723,17 @@ mod tests {
         assert!(hub.watch().0[0].contains("\"live\":false"));
         hub.step(true);
         assert_eq!(position(&hub), [500.0, 0.0]);
+    }
+
+    #[test]
+    fn a_page_learns_what_things_are_called_but_not_links() {
+        let hub = hub();
+        let link = json!({"kind": "link", "id": "pull", "from": "a", "to": "b", "label": "pulls"});
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "Moon"}), link]).unwrap();
+        let message: serde_json::Value = serde_json::from_str(&hub.watch().0[0]).unwrap();
+        let names = message["shown"][0]["names"].as_object().unwrap();
+        assert_eq!(names["b"], "Moon");
+        assert!(names.contains_key("a") && !names.contains_key("pull"));
     }
 
     #[test]
@@ -1076,6 +1211,29 @@ mod tests {
         let _two = Hub::open(Some(folder.join("a.v2"))).unwrap();
         assert_eq!(std::fs::read_to_string(folder.join("a.v1.lock")).unwrap(), "precious");
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn asking_again_for_what_a_scene_is_set_to_reaches_the_viewports() {
+        let hub = Hub::open(None).unwrap();
+        let scene = |edit: Value| {
+            let mut all = json!({"op": "open", "surface": "s"});
+            all.as_object_mut().unwrap().extend(edit.as_object().unwrap().clone());
+            all
+        };
+        hub.edit(&[scene(json!({"module": "space", "turn": "yes", "view": "front"}))]).unwrap();
+        let mut later = hub.watch().1;
+        let mut heard = |edits: &[Value]| {
+            hub.paint(&written(hub.begin(), edits), vec![]).unwrap();
+            let messages = std::iter::from_fn(|| later.try_recv().ok());
+            messages.map(|message| serde_json::from_str::<Value>(&message).unwrap()).find(|m| m["type"] == "aim")
+        };
+        let aim = |side: bool| Some(json!({"type": "aim", "surface": "s", "side": side}));
+        assert_eq!(heard(&[scene(json!({"turn": "yes"}))]), aim(false));
+        assert_eq!(heard(&[scene(json!({"turn": "yes", "view": "front"}))]), aim(true));
+        // This is about something else, and must not take away what the person has turned to.
+        assert_eq!(heard(&[scene(json!({"title": "House"}))]), None);
+        assert_eq!(heard(&[scene(json!({"turn": "yes"})), json!({"op": "open", "surface": "s", "title": "A"})]), None);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 mod aed;
 mod cli;
 mod config;
+mod live;
 mod output;
 mod paths;
 mod pipeline;
@@ -22,6 +23,7 @@ pub fn run() -> Result<()> {
     let cli = cli::Cli::parse();
     match cli.command {
         Some(cli::CliCommand::Run(args)) => run_daemon(args),
+        Some(cli::CliCommand::Live(args)) => live::run(args),
         Some(cli::CliCommand::Completions { shell }) => {
             let mut cmd = cli::Cli::command();
             let name = cmd.get_name().to_string();
@@ -35,7 +37,8 @@ pub fn run() -> Result<()> {
 }
 
 fn run_daemon(args: cli::RunArgs) -> Result<()> {
-    let config = config::Config::load(args.config.as_deref())?.with_cli(&args);
+    let config =
+        config::Config::load(args.config.as_deref())?.with_models_dir(args.models_dir.clone());
     let signals = signals::SignalsState::install()?;
     let source = source::open(&args.source, &config.capture, &signals).with_context(|| {
         format!(
@@ -97,12 +100,11 @@ fn write_default_config(args: cli::ConfigArgs) -> Result<()> {
                     path.display()
                 );
             }
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    fs::create_dir_all(parent).with_context(|| {
-                        format!("creating config directory {}", parent.display())
-                    })?;
-                }
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("creating config directory {}", parent.display()))?;
             }
             fs::write(&path, config::DEFAULT_CONFIG_TOML)
                 .with_context(|| format!("writing default config {}", path.display()))?;

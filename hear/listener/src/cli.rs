@@ -24,6 +24,7 @@ Examples:
   gruve-listen --source mic --output stdout --format jsonl
   gruve-listen --source file:fixtures/known/jfk.wav --format jsonl
   gruve-listen run --source stdin --format text
+  gruve-listen live --source file:fixtures/known/jfk.wav
   gruve-listen completions fish > ~/.config/fish/completions/gruve-listen.fish
   gruve-listen config
   gruve-listen config --output -
@@ -65,6 +66,9 @@ impl Cli {
 pub enum CliCommand {
     /// Run the microphone/file/stdin speech daemon.
     Run(RunArgs),
+
+    /// Publish speech as events on stdout: when it starts and ends, and its text.
+    Live(LiveArgs),
 
     /// Generate shell completions. Fish is the good path; bash/zsh are available too.
     Completions {
@@ -108,6 +112,25 @@ pub struct RunArgs {
     /// Emit non-speech AED labels with empty text. Normally transcript consumers want this off.
     #[arg(long)]
     pub emit_nonspeech: bool,
+}
+
+#[derive(Debug, Clone, ClapArgs)]
+pub struct LiveArgs {
+    /// Audio source. A file is played at the pace of speech.
+    #[arg(long, default_value = "mic", value_name = "mic|file:PATH")]
+    pub source: String,
+
+    /// Listen for requests on this Unix socket. The microphone then stays closed until one opens it.
+    #[arg(long, value_name = "PATH")]
+    pub control: Option<PathBuf>,
+
+    /// TOML config file, for the device and the models. Default: as for `run`.
+    #[arg(long, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+
+    /// Override model directory. Also honored via GRUVE_LISTENER_MODELS.
+    #[arg(long, value_name = "PATH")]
+    pub models_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, ClapArgs)]

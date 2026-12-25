@@ -18,7 +18,7 @@ from ..cloud import xai
 from ...core import control
 from ...core.files import save
 from ...core.paths import SPEECH, python_path, runtime_folder, state_home
-from ...core.process import installed
+from ...core.process import installed, remember
 
 PHONON = 'local:phonon-31m'
 COMMAND = [sys.executable, '-P', '-m', 'gruve.speak.dispatch']
@@ -109,11 +109,11 @@ class Controller:
         self.reap()
         if self.worker is not None:
             # The process group belongs to the live Popen child, never a persisted PID.
-            try: os.killpg(self.worker.pid, signal.SIGTERM)
+            try: self.worker.started.send_group(signal.SIGTERM)
             except ProcessLookupError: pass
             try: self.worker.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                os.killpg(self.worker.pid, signal.SIGKILL)
+                self.worker.started.send_group(signal.SIGKILL)
                 self.worker.wait()
             self.worker = None
             shutil.rmtree(self.job)
@@ -189,7 +189,7 @@ class Controller:
         (self.job / 'text').write_text(text)
         (self.job / 'text').chmod(0o600)
         with (self.job / 'worker.log').open('wb') as log:
-            self.worker = subprocess.Popen([*COMMAND, '_worker', self.choice[4:], str(self.job)], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+            self.worker = remember(subprocess.Popen([*COMMAND, '_worker', self.choice[4:], str(self.job)], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True))
         return self.status()
 
 

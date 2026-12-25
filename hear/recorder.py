@@ -11,6 +11,7 @@ import uuid
 import wave
 
 from . import recordings
+from ..core import process as _  # In a test, it replaces the recorders with ones that refuse.
 
 RATE = 16000
 

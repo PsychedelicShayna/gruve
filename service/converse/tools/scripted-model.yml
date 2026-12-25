@@ -1,0 +1,15 @@
+# Copy this to .omp/agent/models.yml in a home folder made for the trial, never in your own.
+providers:
+   standin:
+      baseUrl: http://127.0.0.1:18433/v1
+      apiKey: invented-key
+      api: openai-completions
+      auth: apiKey
+      models:
+         - id: scripted
+           name: Scripted
+           reasoning: true
+           input: [text]
+           cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
+           contextWindow: 128000
+           maxTokens: 8192

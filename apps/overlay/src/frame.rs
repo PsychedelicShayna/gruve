@@ -1,5 +1,7 @@
 //! The picture of one moment.
 
+use std::ops::Range;
+
 use crate::{
     line::{
         APPEARING_MS, Arrival, LEAVING_MS, Letter, Line, Piece, SETTLED_MS, UNDERLINE_FADES_MS,
@@ -82,8 +84,6 @@ struct Drawing<'line> {
     now: u64,
     top: f32,
     opacity: f32,
-    /// Before this cell, known letters are still moving.
-    moves_until: f32,
     glyphs: Vec<Glyph>,
 }
 
@@ -108,13 +108,20 @@ impl Drawing<'_> {
     }
 
     /// Draws unknown letters from one cell up to another. The last one appears gradually.
-    fn put_unknown(&mut self, unknown: Unknown, first: usize, cells: (f32, f32), opacity: f32) {
+    fn put_unknown(
+        &mut self,
+        unknown: Unknown,
+        first: usize,
+        cells: (f32, f32),
+        room: &Range<f32>,
+        opacity: f32,
+    ) {
         let (begin, end) = cells;
         let count = (end - begin).max(0.0).ceil() as usize;
 
         for index in 0..count {
             let cell = begin + index as f32;
-            if cell < self.moves_until {
+            if !room.contains(&cell) {
                 continue;
             }
             let ink = Ink {
@@ -157,9 +164,14 @@ impl Drawing<'_> {
     fn put_piece(&mut self, piece: &Piece, begin: f32, seed: u64) {
         let unknown = Unknown::new(seed, piece.seg, self.now);
         let (begin, end) = piece.unknown_cells(begin, self.now);
+        let room = if piece.has_unknown_letters(self.now) {
+            self.line.room_for_unknown(piece, self.now)
+        } else {
+            0.0..f32::MAX
+        };
 
         if piece.letters.is_empty() {
-            self.put_unknown(unknown, 0, (begin, end), piece.unfaded(self.now));
+            self.put_unknown(unknown, 0, (begin, end), &room, piece.unfaded(self.now));
             return;
         }
 
@@ -184,7 +196,7 @@ impl Drawing<'_> {
                     color: GREY,
                     opacity: (end - cell_of(letter)).clamp(0.0, 1.0) * visible,
                 };
-                if cell_at(place, columns) >= self.moves_until {
+                if room.contains(&cell_at(place, columns)) {
                     self.put(unknown.letter(index), place, ink, 0.0);
                 }
             }
@@ -199,12 +211,15 @@ impl Drawing<'_> {
         }
 
         // Before its turn, a piece with a text still looks as if it had none.
-        let first = if is_revealing {
-            piece.letters.len()
+        let (first, begin) = if is_revealing {
+            // What comes after the words is a new word. At the start of a row it needs no space.
+            let is_row_start = place_after(free, columns).column < 1.0;
+            let space = if is_row_start { 0.0 } else { 1.0 };
+            (piece.letters.len() + 1, free + space)
         } else {
-            first_unknown
+            (first_unknown, free)
         };
-        self.put_unknown(unknown, first, (free, end), 1.0);
+        self.put_unknown(unknown, first, (begin, end), &room, 1.0);
     }
 
     fn put_leaving(&mut self) {
@@ -224,15 +239,16 @@ fn visible_without(missing: f32) -> f32 {
 }
 
 fn draw_status(view: &View, now: u64) -> Option<ShownStatus> {
-    let (before, begins, present) = view.status_at(now);
+    let (before, present) = view.status_at(now);
 
-    // The line before goes first, then the present one comes.
-    let is_going = begins > 0 && now < begins + STATUS_FADES_MS && before.is_some();
-    let (status, opacity) = if is_going {
-        (before?, 1.0 - passed(now, begins, STATUS_FADES_MS))
+    // The line before goes first, as far as it had come. Then the present one comes.
+    let (status, opacity) = if now < present.appears {
+        let before = before?;
+        let goes = passed(now, present.begins, STATUS_FADES_MS);
+        let reached = before.opacity_at(present.begins);
+        (before.line.as_ref()?, reached * (1.0 - goes))
     } else {
-        let comes = begins + before.map_or(0, |_| STATUS_FADES_MS);
-        (present?, passed(now, comes, STATUS_FADES_MS))
+        (present.line.as_ref()?, present.opacity_at(now))
     };
     let time_left = status.closes.map(|(begins, ends)| {
         let lasts = ends.saturating_sub(begins).max(1);
@@ -260,11 +276,12 @@ fn draw_sound(view: &View, now: u64) -> Option<ShownSound> {
     let goes = passed(now, sound.until - STATUS_FADES_MS, STATUS_FADES_MS);
 
     // Beside a status line it needs room. The panel may still be growing, or be full.
-    let (before, begins, present) = view.status_at(now);
-    let going = before.filter(|_| now < begins + STATUS_FADES_MS);
-    let status = [going, present]
+    let (before, present) = view.status_at(now);
+    let going = before.filter(|_| now < present.appears);
+    let status = going
         .into_iter()
-        .flatten()
+        .chain([present])
+        .filter_map(|status| status.line.as_ref())
         .filter_map(|status| status.rows(view.line.columns).pop())
         .map(|last| last.columns())
         .fold(0.0, f32::max);
@@ -285,7 +302,6 @@ pub fn frame(view: &View, now_ms: u64, seed: u64) -> Frame {
         now: now_ms,
         top: view.line.top.at(now_ms),
         opacity: view.text_opacity.at(now_ms),
-        moves_until: view.line.moves_until(now_ms),
         glyphs: Vec::new(),
     };
 

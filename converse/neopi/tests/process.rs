@@ -68,7 +68,7 @@ async fn it_is_gone_when_it_has_ended() {
     let process = Path::new("/proc").join(ready["pid"].to_string());
     assert!(process.exists());
 
-    neopi.end().await;
+    neopi.end().await.unwrap();
     assert!(!process.exists());
 }
 
@@ -86,7 +86,7 @@ async fn it_has_only_our_tools_and_does_not_outlive_us() {
         "--exit-with-parent",
         "--no-tools",
         "--no-session",
-        "--approval-mode\nyolo",
+        "--approval-mode yolo",
     ] {
         assert!(arguments.contains(needed), "{needed}: {arguments}");
     }
@@ -125,7 +125,7 @@ async fn it_goes_on_with_the_noted_conversation() {
     std::fs::write(&file, "").unwrap();
     let arguments = last_words(&launch).await;
     assert!(
-        arguments.contains(&format!("--session\n{}", file.display())),
+        arguments.contains(&format!("--session {}", file.display())),
         "{arguments}"
     );
 }

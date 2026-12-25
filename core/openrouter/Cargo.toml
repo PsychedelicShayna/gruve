@@ -1,0 +1,26 @@
+[package]
+name = "gruve-openrouter"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Sends one question at a time to a model at OpenRouter, with the key that the person has stored"
+publish = false
+
+[features]
+# A service on a local port that gives the answers a test wants.
+stand-in = ["tokio/io-util", "tokio/macros", "tokio/net", "tokio/rt", "tokio/sync"]
+
+[dependencies]
+base64 = "0.22"
+gruve-events = { path = "../events" }
+reqwest = { version = "0.12.23", default-features = false, features = ["http2", "json", "rustls-tls-webpki-roots"] }
+rustix = { version = "1.1", features = ["fs", "process"] }
+serde = "1"
+serde_json = "1"
+tokio = { version = "1", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Self-contained until the root workspace resolves without private dependencies.
+[workspace]

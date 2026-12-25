@@ -11,7 +11,7 @@ use crate::level::decibels_to_gain;
 use crate::mixer::{MOST_SPEECHES, Mixer, Order, Played};
 use crate::resample::USUAL_RATES;
 use crate::speaker::Speaker;
-use crate::speech::SpeechFeed;
+use crate::speech::{FadeRequest, SpeechFeed};
 use crate::{Pack, SAMPLE_RATE, Tape};
 
 /// Everyone who wants to know when something has really been heard.
@@ -46,6 +46,8 @@ pub struct Sound {
     listeners: Listeners,
     /// Every speech holds a clone until its memory is freed.
     places: Arc<()>,
+    /// For each speech that is not over.
+    fades: Mutex<Vec<(SpeechId, FadeRequest)>>,
     mixer_lifetime: Weak<()>,
     speaker: Option<Speaker>,
 }
@@ -66,6 +68,7 @@ impl Sound {
             orders: Mutex::new(orders),
             listeners,
             places: Arc::new(()),
+            fades: Mutex::default(),
             mixer_lifetime,
             speaker,
         })
@@ -113,17 +116,22 @@ impl Sound {
         // This one and `self.places` count as well.
         let is_admitted = Arc::strong_count(&self.places) <= MOST_SPEECHES + 1;
         if is_admitted {
+            let mut fades = self.fades.lock().unwrap();
+            fades.retain(|(_, fade)| !fade.is_too_late());
+            fades.push((id, speaking.fade_request()));
             Sound::send(&mut orders, Order::Speak(speaking));
         }
         feed
     }
 
     /// Ends one speech early, for example because a newer answer takes its place. A cue that is
-    /// asked for afterwards waits for the end of the fade.
+    /// asked for afterwards waits for the end of the fade. This also arrives while the speaker takes
+    /// nothing.
     pub fn fade_speech(&self, id: SpeechId, ms: u16) {
         let length = u64::from(ms) * u64::from(SAMPLE_RATE) / 1000;
-        let order = Order::FadeSpeech { id, length };
-        Sound::send(&mut self.orders.lock().unwrap(), order);
+        let fades = self.fades.lock().unwrap();
+        let of_speech = fades.iter().filter(|(speech, _)| *speech == id);
+        of_speech.for_each(|(_, fade)| fade.send(length));
     }
 
     /// Reports each cue and each speech once it has been heard to its end. What is stopped is

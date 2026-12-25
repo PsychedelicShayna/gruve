@@ -1,0 +1,242 @@
+//! Read 16 kHz mono signed little-endian PCM. The caller gives each capture
+//! its own private working directory and owns files after a Pending update.
+use gruve_dictation::{DictationEvent, SegId, SegmentState};
+use gruve_voice::{Earshot, FRAME_SIZE, SAMPLE_RATE, VoiceDetector};
+use std::collections::VecDeque;
+use std::error::Error;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufWriter, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const FRAME: u64 = FRAME_SIZE as u64;
+const RATE: u64 = SAMPLE_RATE as u64;
+const LEAD: usize = 20; // 320 ms including the first positive frame
+const OVERLAP: usize = 150; // 2.4 s
+const PAUSE: u64 = 8 * FRAME;
+const REST: u64 = 20 * FRAME;
+
+struct Limits {
+    soft: u64,
+    hard: u64,
+}
+
+impl Limits {
+    fn seconds(soft: u64, hard: u64) -> Result<Self> {
+        if !(1..=hard).contains(&soft) || !(5..=30).contains(&hard) {
+            return Err("require 1 <= soft <= hard and 5 <= hard <= 30 seconds".into());
+        }
+        Ok(Self {
+            soft: soft * RATE,
+            hard: hard * RATE / FRAME * FRAME,
+        })
+    }
+
+    fn cut(&self, length: u64, quiet: u64) -> bool {
+        length >= self.hard || quiet >= REST || (length >= self.soft && quiet >= PAUSE)
+    }
+}
+
+struct Recording {
+    from: u64,
+    wav: hound::WavWriter<BufWriter<File>>,
+}
+
+impl Recording {
+    fn open(dir: &Path, id: u64, from: u64) -> Result<Self> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join(format!("{id}.wav")))?;
+        let wav = hound::WavWriter::new(
+            BufWriter::new(file),
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: SAMPLE_RATE as u32,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )?;
+        Ok(Self { from, wav })
+    }
+
+    fn append(&mut self, frame: &[i16]) -> Result<()> {
+        for &sample in frame {
+            self.wav.write_sample(sample)?;
+        }
+        Ok(())
+    }
+}
+
+fn update(id: u64, from: u64, to: u64, state: SegmentState) -> Result<()> {
+    let event = DictationEvent::Segment {
+        id: SegId(id),
+        from,
+        to,
+        state,
+        text: String::new(),
+    };
+    writeln!(io::stdout().lock(), "{}", serde_json::to_string(&event)?)?;
+    Ok(())
+}
+
+fn record(
+    dir: &Path,
+    mut input: impl Read,
+    mut detector: impl VoiceDetector,
+    limits: Limits,
+) -> Result<()> {
+    let mut history = VecDeque::<[i16; FRAME_SIZE]>::with_capacity(OVERLAP);
+    let mut active: Option<Recording> = None;
+    let (mut id, mut to, mut voiced, mut next_update) = (0, 0, 0, 0);
+    let mut overlap = false;
+    let mut onset = 0u8;
+    loop {
+        let mut bytes = [0; FRAME_SIZE * 2];
+        let mut count = 0;
+        while count < bytes.len() {
+            let n = input.read(&mut bytes[count..])?;
+            if n == 0 {
+                break;
+            }
+            count += n;
+        }
+        if count % 2 != 0 {
+            return Err("incomplete PCM sample".into());
+        }
+        let end = count < bytes.len();
+        let frame = std::array::from_fn(|i| i16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]));
+        let speech = count > 0 && detector.is_speech(&frame);
+        // An isolated positive frame need not be speech. A forced cut
+        // already has a confirmed onset, so its continuation opens at once.
+        onset = if speech { onset.saturating_add(1) } else { 0 };
+        if active.is_none() && speech && (overlap || onset >= 2) {
+            id += 1;
+            let keep = if overlap { OVERLAP } else { LEAD };
+            let skip = history.len().saturating_sub(keep);
+            let mut rec = Recording::open(dir, id, to - (history.len() - skip) as u64 * FRAME)?;
+            for prior in history.iter().skip(skip) {
+                rec.append(prior)?;
+            }
+            active = Some(rec);
+            next_update = to;
+        }
+        to += count as u64 / 2;
+        if speech {
+            voiced = to;
+        }
+        if history.len() == OVERLAP {
+            history.pop_front();
+        }
+        history.push_back(frame);
+        let quiet = to - voiced;
+        if quiet >= REST {
+            overlap = false;
+        }
+        if let Some(mut rec) = active.take() {
+            rec.append(&frame[..count / 2])?;
+            if speech && to >= next_update {
+                rec.wav.flush()?;
+                update(id, rec.from, to, SegmentState::Listening)?;
+                next_update = to + 6 * FRAME;
+            }
+            if end || limits.cut(to - rec.from, quiet) {
+                let from = rec.from;
+                // AssemblyAI requires 160 ms even for a short final fragment.
+                for _ in to - from..RATE * 160 / 1000 {
+                    rec.wav.write_sample(0i16)?;
+                }
+                rec.wav.finalize()?;
+                update(id, from, to, SegmentState::Pending)?;
+                overlap = quiet < PAUSE;
+                if !overlap {
+                    // Keep only quiet frames for the next onset. They
+                    // can include a consonant that the detector missed.
+                    let keep = LEAD.min((quiet / FRAME) as usize);
+                    history.drain(..history.len().saturating_sub(keep));
+                }
+            } else {
+                active = Some(rec);
+            }
+        }
+        if end {
+            return Ok(());
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let soft = args.next().ok_or("missing soft limit")?.parse()?;
+    let hard = args.next().ok_or("missing hard limit")?.parse()?;
+    record(
+        Path::new("."),
+        io::stdin().lock(),
+        Earshot::default(),
+        Limits::seconds(soft, hard)?,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Scripted;
+    impl VoiceDetector for Scripted {
+        fn is_speech(&mut self, frame: &[i16; FRAME_SIZE]) -> bool {
+            frame[0] != 0
+        }
+    }
+
+    #[test]
+    fn isolated_noise_then_continuous_speech_and_a_short_pause() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("gruve-segments-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let limits = Limits::seconds(1, 5)?;
+        let hard = limits.hard as usize;
+        let mut input = vec![1i16; FRAME_SIZE];
+        input.extend(vec![0; 50 * FRAME_SIZE]);
+        input.extend((0..hard + 70 * FRAME_SIZE).map(|i| (i / FRAME_SIZE + 1) as i16));
+        input.extend(vec![0; 8 * FRAME_SIZE]);
+        input.extend(vec![2; 6 * FRAME_SIZE + 17]);
+        let bytes = input
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect::<Vec<_>>();
+        record(&dir, bytes.as_slice(), Scripted, limits)?;
+        let read = |id| -> Result<Vec<i16>> {
+            Ok(hound::WavReader::open(dir.join(format!("{id}.wav")))?
+                .into_samples()
+                .collect::<std::result::Result<_, _>>()?)
+        };
+        let one = read(1)?;
+        let two = read(2)?;
+        let three = read(3)?;
+        assert_eq!(one.len(), hard);
+        assert_eq!(&one[hard - 150 * FRAME_SIZE..], &two[..150 * FRAME_SIZE]);
+        assert_eq!(&three[..8 * FRAME_SIZE], vec![0; 8 * FRAME_SIZE]);
+        assert_eq!(&three[8 * FRAME_SIZE..], vec![2; 6 * FRAME_SIZE + 17]);
+        assert!(!dir.join("4.wav").exists());
+        for id in 1..=3 {
+            std::fs::remove_file(dir.join(format!("{id}.wav")))?;
+        }
+        std::fs::remove_dir(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn soft_waits_for_a_pause_and_hard_never_waits() {
+        let limits = Limits::seconds(8, 15).unwrap();
+        assert!(!limits.cut(7 * RATE, PAUSE));
+        assert!(limits.cut(7 * RATE, REST));
+        assert!(!limits.cut(8 * RATE, PAUSE - 1));
+        assert!(limits.cut(8 * RATE, PAUSE));
+        assert!(!limits.cut(limits.hard - FRAME, 0));
+        assert!(limits.cut(limits.hard, 0));
+        assert!(limits.hard <= 15 * RATE);
+        for (soft, hard) in [(0, 5), (6, 5), (2, 4), (8, 31), (u64::MAX, u64::MAX)] {
+            assert!(Limits::seconds(soft, hard).is_err());
+        }
+    }
+}

@@ -1,13 +1,11 @@
 //! The judge against a stand-in for the service. Every sentence is invented.
 
-mod stand_in;
-
 use std::time::{Duration, Instant};
 
 use gruve_events::{AskId, Began, Event, Problem, Report, State, Window};
 use gruve_judge::{DeskStep, Earlier, Heard, Judge, Key, Service, Unusable};
+use gruve_openrouter::stand_in::{Reply, StandIn};
 use serde_json::{Value, json};
-use stand_in::{Reply, StandIn};
 
 const ASK: AskId = AskId(7);
 
@@ -276,4 +274,21 @@ async fn without_a_service_the_start_fails_with_a_reason() {
 async fn an_address_that_cannot_be_used_is_no_problem_of_the_network() {
     let problem = Judge::start(service("no address".to_owned())).await.err();
     assert_eq!(problem, Some(Unusable::NoAnswer(Problem::Unknown)));
+}
+
+#[tokio::test]
+async fn dictation_keeps_boundary_and_correction_confidence_separate() {
+    let (judge, server) = start([Reply::Json(json!({"answers": {
+        "join": {"noul": 0.01}, "context": {"noul": 0.94}, "correct": {"noul": 0.98}
+    }}))])
+    .await;
+    let pair = gruve_judge::Dictation {
+        earlier: "Water the firms".into(),
+        later: "The ferns by the door".into(),
+        current: "Water the firms The ferns by the door".into(),
+        proposed_join: None,
+        proposed_correction: Some("Water the ferns".into()),
+    };
+    assert_eq!(judge.dictation(&pair).await, Ok([0.01, 0.94, 0.98]));
+    assert_eq!(server.requests()[1]["state"]["earlier"], pair.earlier);
 }

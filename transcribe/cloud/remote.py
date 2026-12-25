@@ -330,12 +330,12 @@ def text(result: dict, provider: str) -> str:
     return value.strip()
 
 
-def poll_delay(waited: float, longest: float) -> float:
+def poll_delay(waited: float, longest: float, minimum: float = 0.25) -> float:
     """A tenth of the wait so far, so a short dictation is noticed almost at once."""
-    return min(max(waited / 10, 0.25), longest)
+    return min(max(waited / 10, minimum), longest)
 
 
-def poll(host, authorization, job, timeout, longest, cleanup, *, file=None) -> dict:
+def poll(host, authorization, job, timeout, longest, cleanup, *, file=None, minimum=0.25) -> dict:
     """Only terminal jobs are safe to remove, including their input files."""
     started = time.monotonic()
     limit = retries.RetryLimit()  # For the whole job, failed requests included.
@@ -343,7 +343,7 @@ def poll(host, authorization, job, timeout, longest, cleanup, *, file=None) -> d
         result = request(host, authorization, "GET", job, timeout=timeout, limit=limit)
         status = result.get("status")
         if status in ("queued", "processing"):
-            delay = poll_delay(time.monotonic() - started, longest)
+            delay = poll_delay(time.monotonic() - started, longest, minimum)
             if limit.exceeded_by(delay):
                 raise RuntimeError(f"{PROVIDERS[host]} still {status} after {retries.RETRY_TIME_LIMIT // 60} minutes")
             time.sleep(delay)

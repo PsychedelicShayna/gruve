@@ -1,0 +1,21 @@
+[package]
+name = "gruve-stream"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+description = "GRUVE live dictation from a recording or an explicitly selected microphone"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+gruve-dictation = { path = "../dictation" }
+gruve-live = { path = "../cloud/live" }
+gruve-voice = { path = "../../hear/voice" }
+hound = "3.5"
+nix = { version = "0.32", features = ["signal"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
