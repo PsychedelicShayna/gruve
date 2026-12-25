@@ -11,9 +11,10 @@ use gruve_events::{Cue, Event, Problem, SpeechId, State};
 use gruve_sound::{Heard, Output, Pack, Played, SAMPLE_RATE, Sound, Tape};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::clock::Clock;
+use crate::complain::complain;
 
 /// An open stream keeps the audio device awake.
 const CLOSE_AFTER: Duration = Duration::from_secs(60);
@@ -22,6 +23,9 @@ const CHECK_EVERY: Duration = Duration::from_secs(1);
 /// The longest time without the end of any sound while one has to be heard. A device needs a
 /// moment to wake up, and no sound lasts longer than two seconds.
 const STALL_LIMIT: Duration = Duration::from_secs(10);
+/// How long the end of the service waits for a voice that is still thinking.
+const LONGEST_END: Duration = Duration::from_secs(1);
+const CHECK_VOICE_EVERY: Duration = Duration::from_millis(5);
 /// How much a tape records at a time.
 const TAPE_STEP: Duration = Duration::from_millis(20);
 
@@ -377,6 +381,27 @@ impl Speaker {
         Ok(())
     }
 
+    /// The end of the service. Waits for whoever still uses the voice, because its program ends only when
+    /// nobody has it any more.
+    pub async fn end(&mut self) {
+        self.speaking = None;
+        if let Some(open) = &mut self.open {
+            open.mouth = None;
+        }
+        // The speech fades out, and only somebody who still plays it can do that.
+        if let Some(voice) = self.voice.take() {
+            let is_free = async {
+                while Arc::strong_count(&voice.voice) > 1 {
+                    sleep(CHECK_VOICE_EVERY).await;
+                }
+            };
+            if timeout(LONGEST_END, is_free).await.is_err() {
+                complain("the voice", "It did not end in time.");
+            }
+        }
+        self.open = None;
+    }
+
     /// Whether something is still to be heard, or to be told about it.
     pub fn is_anything_awaited(&self) -> bool {
         !self.awaited.is_empty() || !self.outcomes.is_empty() || self.speaking.is_some()
@@ -405,7 +430,6 @@ impl Speaker {
 
 #[cfg(test)]
 mod tests {
-    use tokio::time::timeout;
 
     use super::*;
 
