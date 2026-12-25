@@ -113,6 +113,8 @@ pub fn engine_label(engine: &str) -> Cow<'static, str> {
         "local/whisper-large-v3-turbo" => "Whisper Turbo",
         "local/whisper-small" => "Whisper Small",
         "xai" => "Grok",
+        "segments" => "Grok Live",
+        "segments-soniox" => "Soniox Live",
         custom => return Cow::Owned(truncate_cells(&sanitize_ascii(custom), 16)),
     })
 }
