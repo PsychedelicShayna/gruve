@@ -1259,8 +1259,9 @@ impl Conversation {
         let known_ms = self.player.find_sample(ended_ms) / SAMPLES_PER_MS;
         let latest = self.limit_by_next_key(known_ms + LAG_MS, seq);
         // A new microphone records nothing for an old recording.
+        // It is counted before its own event, and an ending after.
         let mut new = self.new_microphones.iter();
-        let new = new.find(|(_, event)| *event > seq);
+        let new = new.find(|(_, event)| *event >= seq);
         new.map_or(latest, |(ms, _)| {
             latest.min(self.player.find_sample(*ms) / SAMPLES_PER_MS)
         })
@@ -1609,8 +1610,8 @@ impl Conversation {
         let is_older = |order: &Order| self.voice.can_be_newer_than(order.given);
         let older = orders.filter(|(_, order)| is_older(order));
         self.perhaps_older_than_voice = older.map(|(utt, _)| *utt).collect();
-        let is_waiting = |order: &&Order| order.rest.is_none() && !order.is_sent;
-        let mut waiting = self.orders.values().filter(is_waiting);
+        // Also one that the assistant has already.
+        let mut waiting = self.orders.values().filter(|it| it.rest.is_none());
         self.is_order_perhaps_newest = waiting.any(|it| self.voice.can_be_older_than(it.given));
         match event {
             Event::MicUp { .. } => {

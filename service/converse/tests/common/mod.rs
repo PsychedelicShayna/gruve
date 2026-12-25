@@ -3,10 +3,14 @@
 #![allow(dead_code, reason = "every test file uses its own part of this")]
 
 pub mod neopi;
+pub mod room;
 
 use std::time::Duration;
 
-use gruve_converse::{Conversation, Handle, Launcher, Speaker, Subscription};
+use gruve_aloud::Voice;
+use gruve_converse::{
+    Conversation, Handle, Helpers, Launcher, ListenerLauncher, Repairer, Speaker, Subscription,
+};
 use gruve_events::{Cue, Envelope, Event, Line, Snapshot};
 use gruve_journal::Journal;
 use gruve_sound::{Pack, Tape};
@@ -39,16 +43,105 @@ pub fn without_a_program() -> Launcher {
     Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }))
 }
 
+/// It takes forever to start.
+pub fn without_a_listener() -> ListenerLauncher {
+    Box::new(|| Box::pin(std::future::pending()))
+}
+
 /// A conversation that does not run yet.
 pub fn prepare(folder: &TempDir, launcher: Launcher) -> (Conversation, Handle) {
-    let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
+    prepare_with(
+        folder,
+        launcher,
+        without_a_listener(),
+        None,
+        Helpers::default(),
+    )
+}
+
+pub fn prepare_with(
+    folder: &TempDir,
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    repairer: Option<Repairer>,
+    helpers: Helpers,
+) -> (Conversation, Handle) {
     let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-    Conversation::new(journal, launcher, speaker, Vec::new())
+    prepare_speaking(folder, launcher, listener, repairer, helpers, speaker)
+}
+
+fn prepare_speaking(
+    folder: &TempDir,
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    repairer: Option<Repairer>,
+    helpers: Helpers,
+    speaker: Speaker,
+) -> (Conversation, Handle) {
+    let journal = Journal::open(&folder.path().join("state"), &folder.path().join("run")).unwrap();
+    Conversation::new(
+        journal,
+        launcher,
+        listener,
+        repairer,
+        helpers,
+        speaker,
+        Vec::new(),
+    )
 }
 
 pub async fn begin_with(launcher: Launcher) -> World {
+    begin_listening(launcher, without_a_listener()).await
+}
+
+pub async fn begin_listening(launcher: Launcher, listener: ListenerLauncher) -> World {
+    begin_with_all(launcher, listener, None, Helpers::default()).await
+}
+
+pub async fn begin_repairing(
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    repairer: Option<Repairer>,
+) -> World {
+    begin_with_all(launcher, listener, repairer, Helpers::default()).await
+}
+
+pub async fn begin_with_help(
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    helpers: Helpers,
+) -> World {
+    begin_with_all(launcher, listener, None, helpers).await
+}
+
+async fn begin_with_all(
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    repairer: Option<Repairer>,
+    helpers: Helpers,
+) -> World {
     let folder = tempfile::tempdir().unwrap();
-    let (conversation, handle) = prepare(&folder, launcher);
+    let (conversation, handle) = prepare_with(&folder, launcher, listener, repairer, helpers);
+    run(folder, conversation, handle).await
+}
+
+/// The voice is heard on the tape. It lives outside of the clock of the test, which must not be
+/// paused.
+pub async fn begin_with_voice(
+    launcher: Launcher,
+    listener: ListenerLauncher,
+    voice: Box<dyn Voice>,
+    tape: Tape,
+) -> World {
+    let folder = tempfile::tempdir().unwrap();
+    let speaker = Speaker::on_tape(Pack::built_in(), tape).with_voice(voice);
+    let helpers = Helpers::default();
+    let (conversation, handle) =
+        prepare_speaking(&folder, launcher, listener, None, helpers, speaker);
+    run(folder, conversation, handle).await
+}
+
+async fn run(folder: TempDir, conversation: Conversation, handle: Handle) -> World {
     tokio::spawn(conversation.run());
 
     let mut events = handle.subscribe(None).await.unwrap();

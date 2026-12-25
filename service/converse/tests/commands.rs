@@ -1,7 +1,8 @@
 //! The real command in a home of its own, where neither NeoPi nor PipeWire exists.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
 use std::process::{Child, Command, Output, Stdio};
 
 use tempfile::TempDir;
@@ -153,6 +154,17 @@ fn an_order_that_fails_is_kept_even_after_a_restart() {
 }
 
 #[test]
+fn without_a_listener_the_talk_key_changes_nothing() {
+    let home = Home::with_settings();
+    let service = home.switch_on();
+    assert_eq!(home.read(&["talk"]), "");
+    let status = home.read(&["status"]);
+    assert!(status.contains("GRUVE cannot hear you."), "{status}");
+    home.read(&["off"]);
+    service.wait();
+}
+
+#[test]
 fn a_kept_order_can_be_given_up() {
     let home = Home::with_settings();
     let service = home.switch_on();
@@ -165,4 +177,51 @@ fn a_kept_order_can_be_given_up() {
     }
     home.read(&["off"]);
     service.wait();
+}
+
+#[test]
+fn the_conversation_knows_when_somebody_dictates() {
+    let home = Home::with_settings();
+    let folder = home.folder.path().join("run/bnuuy-stt");
+    fs::create_dir_all(&folder).unwrap();
+    let dictation = UnixListener::bind(folder.join("control.sock")).unwrap();
+    let service = home.switch_on();
+
+    let (mut connection, _) = dictation.accept().unwrap();
+    let mut asked = String::new();
+    let mut reader = BufReader::new(connection.try_clone().unwrap());
+    reader.read_line(&mut asked).unwrap();
+    assert_eq!(asked, "{\"command\":\"subscribe\"}\n");
+
+    let mut events = home
+        .command(&["events"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(events.stdout.take().unwrap()).lines();
+    lines.next().unwrap().unwrap();
+    let mut wait_for = |active: bool| {
+        let wanted = format!("\"type\":\"dictation\",\"active\":{active}");
+        assert!(lines.any(|line| line.unwrap().contains(&wanted)));
+    };
+
+    let mut publish = |state: &str| {
+        let status = format!("{{\"state\":\"{state}\",\"pipeline\":\"idle\",\"error\":null}}\n");
+        connection.write_all(status.as_bytes()).unwrap();
+    };
+    publish("idle");
+    publish("recording");
+    wait_for(true);
+    publish("idle");
+    wait_for(false);
+    publish("recording");
+    wait_for(true);
+
+    // The dictation service is killed, so nobody dictates any more.
+    drop((connection, reader));
+    wait_for(false);
+
+    home.read(&["off"]);
+    service.wait();
+    events.wait().unwrap();
 }

@@ -4,21 +4,38 @@ use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Write, stdout};
 use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
+use gruve_aloud::LocalVoice;
+use gruve_desk::{Desk, X11Desk};
 use gruve_journal::Journal;
 use gruve_neopi::{Assistant, Conversation as Session, Launch};
+use gruve_openrouter::Key;
 use gruve_sound::Pack;
+use gruve_spoken_order::{Service, Shaper};
+use gruve_steps::OpenDesk;
+use gruve_workers::Setup;
 use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 
+use crate::dictation::follow_dictation;
 use crate::earlier::read_earlier_orders;
 use crate::folders::Folders;
+use crate::programs::find_program;
 use crate::settings::{Model, load};
-use crate::{Conversation, Handle, Launcher, Speaker, serve};
+use crate::{
+    Conversation, Handle, Helpers, Launcher, Repairer, Speaker, launch_listener, launch_scouts,
+    repair_with, serve,
+};
 
 const PROGRAM: &str = "npi-nightly";
-const WELCOME: &str = "Conversations are on. Type an order in another terminal:
+const VOICE_PROGRAM: &str = "gruve-phonon";
+const WELCOME: &str = "Conversations are on. Speak an order after this, in another terminal:
+
+    gruve-converse talk
+
+Or type one:
 
     gruve-converse say \"what can you do?\"
 
@@ -73,6 +90,40 @@ fn describe_launch(model: Model, session: Session, folders: &Folders) -> Launch 
     }
 }
 
+/// Fails if the person wants repairs and they cannot work, because they would never learn why
+/// their orders stay as they were heard.
+fn prepare_repairs(model: String) -> anyhow::Result<Repairer> {
+    let key = Key::load().context("repair_model needs OpenRouter")?;
+    let shaper = Shaper::new(Service::new(model, key));
+    let shaper = shaper.map_err(|_| anyhow!("The connection to OpenRouter cannot be set up."))?;
+    Ok(repair_with(shaper))
+}
+
+/// Fails if the person wants a voice and there is none, because they would only learn it when the
+/// first words are to be read.
+fn prepare_voice(model: PathBuf) -> anyhow::Result<LocalVoice> {
+    if !model.is_dir() {
+        bail!(
+            "voice_model is \"{}\", but there is no such folder.",
+            model.display()
+        );
+    }
+    let program = find_program(VOICE_PROGRAM);
+    let program = program.with_context(|| format!("voice_model needs {VOICE_PROGRAM}"))?;
+    Ok(LocalVoice::new(program, model))
+}
+
+/// The desktop on which the service was started, if there is one.
+fn find_desktop(folders: &Folders) -> Option<OpenDesk> {
+    let display = std::env::var("DISPLAY").ok().filter(|it| !it.is_empty())?;
+    let pictures = folders.pictures();
+    let open = move || {
+        let desk = X11Desk::open(&display, pictures.clone())?;
+        Ok(Box::new(desk) as Box<dyn Desk>)
+    };
+    Some(Arc::new(open))
+}
+
 /// Ctrl+C and the end of a systemd unit are the same as switching it off.
 async fn end_on_signal(handle: Handle) -> anyhow::Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -86,20 +137,45 @@ async fn end_on_signal(handle: Handle) -> anyhow::Result<()> {
 }
 
 pub async fn run(folders: &Folders) -> anyhow::Result<()> {
-    let model = load(&folders.settings)?;
+    let choices = load(&folders.settings)?;
+    let repairer = choices.repair_model.map(prepare_repairs).transpose()?;
+    let voice = choices.voice_model.map(prepare_voice).transpose()?;
     folders.create()?;
     let _lock = take_lock(folders)?;
+    folders.clear_pictures()?;
 
     let earlier = read_earlier_orders(folders).context("reading earlier orders")?;
     let start = folders.begin_start()?;
     let journal = Journal::open(&start.disk, &start.undecided).context("opening the journal")?;
     let session = Session::in_folder(start.disk.join("session"))?;
-    let launcher = launch_neopi(describe_launch(model, session, folders));
+    let scouts = launch_scouts(Setup {
+        program: PROGRAM.into(),
+        model: Some(
+            choices
+                .scout_model
+                .unwrap_or_else(|| choices.model.name.clone()),
+        ),
+        thinking: choices.model.thinking.clone(),
+        model_at_home: choices.scout_model_at,
+    });
+    let launcher = launch_neopi(describe_launch(choices.model, session, folders));
+    let microphone = launch_listener(folders.listener(), Vec::new());
     let speaker = Speaker::aloud(Pack::built_in());
-    let (conversation, handle) = Conversation::new(journal, launcher, speaker, earlier);
+    let speaker = match voice {
+        Some(voice) => speaker.with_voice(Box::new(voice)),
+        None => speaker,
+    };
+    let helpers = Helpers {
+        desktop: find_desktop(folders),
+        scouts: Some(scouts),
+    };
+    let (conversation, handle) = Conversation::new(
+        journal, launcher, microphone, repairer, helpers, speaker, earlier,
+    );
 
     let listener = listen(folders.socket())?;
     tokio::spawn(serve(listener, handle.clone()));
+    follow_dictation(&folders.dictation(), handle.clone()).context("following the dictation")?;
     tokio::spawn(end_on_signal(handle));
 
     announce(WELCOME);

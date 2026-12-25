@@ -89,13 +89,19 @@ pub enum Effect {
         steps: Vec<Step>,
         folder: Option<String>,
         order: UttId,
+        /// Only for steps: the other orders that they may be for, because nobody can tell.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        others: Vec<UttId>,
     },
     TellWorker {
         worker: WorkerId,
         task: String,
         steps: Vec<Step>,
         order: UttId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        others: Vec<UttId>,
     },
+    /// It is not needed any more. It can have finished everything.
     StopWorker {
         worker: WorkerId,
     },

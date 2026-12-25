@@ -5,8 +5,7 @@
 //! is a gate that lets nothing back to this PC or into the network at home.
 
 use std::env;
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,6 +13,7 @@ use anyhow::Context;
 use gruve_events::Outcome;
 use gruve_gate::{Gate, Target};
 use gruve_neopi::NeoPi;
+use rustix::fs::{Access, access};
 use tempfile::TempDir;
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -42,6 +42,8 @@ tools:
 providers:
   fetch: native
 ";
+
+const NO_NETWORK: &str = "it needs a network of its own, which this system may not allow";
 
 /// How scouts are started.
 #[derive(Clone, Debug)]
@@ -99,8 +101,13 @@ impl Running {
         let door = Gate::enclose(command.as_std_mut(), setup.model_at_home.clone())?;
         // NeoPi asks this one first, and would also fill it from the person's files.
         command.env("PI_PROXY", format!("http://{}", door.address()));
-        let mut neopi = NeoPi::run(command, SETTINGS)
-            .context("it needs a network of its own, which this system may not allow")?;
+        let mut neopi = NeoPi::run(command, SETTINGS).map_err(|why| {
+            let system = why.downcast_ref::<io::Error>().map(io::Error::kind);
+            match system == Some(io::ErrorKind::NotFound) {
+                true => why,
+                false => why.context(NO_NETWORK),
+            }
+        })?;
         let gate = door.open().await?;
         greet(&mut neopi).await?;
         Ok(Running {
@@ -115,9 +122,7 @@ impl Running {
 fn find_program(program: &Path) -> PathBuf {
     let folders = env::var_os("PATH").unwrap_or_default();
     let mut places = env::split_paths(&folders).map(|it| it.join(program));
-    let is_program = |it: &PathBuf| {
-        fs::metadata(it).is_ok_and(|it| it.is_file() && it.permissions().mode() & 0o111 != 0)
-    };
+    let is_program = |it: &PathBuf| it.is_file() && access(it, Access::EXEC_OK).is_ok();
     let found = places.find(is_program);
     found.unwrap_or_else(|| program.to_owned())
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::bail;
 use clap::{Parser, Subcommand};
 use gruve_converse::{Client, EarlierOrder, Folders, Next, Status, Story, read_line, run};
-use gruve_events::{Command, Event, KeptWhy, Problem, UttId};
+use gruve_events::{Command, EarState, Event, KeptWhy, Problem, UttId};
 use jiff::tz::TimeZone;
 
 /// Longer than any sound lasts. After this much silence, everything has been heard.
@@ -15,7 +15,7 @@ const QUIET: Duration = Duration::from_secs(2);
 
 const SWITCHED_OFF: &str = "Conversations were switched off.";
 
-/// Talk with an assistant that answers in short sounds. So far you type, and read what each
+/// Talk with an assistant that answers in short sounds. You speak or type, and read what each
 /// sound means.
 #[derive(Parser)]
 #[command(name = "gruve-converse", version)]
@@ -34,6 +34,8 @@ enum Action {
     Status,
     /// Stop everything that is going on
     Stop,
+    /// The talk key: begin to speak, or say that you are done
+    Talk,
     /// Give an order, and follow it to its end
     Say {
         #[arg(required = true, trailing_var_arg = true)]
@@ -129,9 +131,20 @@ fn describe_kept(status: &Status) -> String {
     }
 }
 
+fn describe_ear(ear: EarState) -> &'static str {
+    match ear {
+        EarState::Off => "GRUVE cannot hear you. Typed orders work.",
+        EarState::Asleep => "The microphone is closed until you press the talk key.",
+        _ => "The microphone is open.",
+    }
+}
+
 fn describe_status(status: &Status) -> String {
     let snapshot = &status.snapshot;
-    let mut lines = vec!["Conversations are on. The microphone is not used yet.".to_owned()];
+    let mut lines = vec![format!(
+        "Conversations are on. {}",
+        describe_ear(snapshot.ear)
+    )];
 
     let now = match &snapshot.held {
         _ if status.is_waiting => "The assistant is busy.".to_owned(),
@@ -234,6 +247,9 @@ fn act(action: Action) -> anyhow::Result<()> {
             let command = Command::Stop;
             client.tell(Event::User { command })?;
             writeln!(stdout(), "Stopped.")?;
+        }
+        Action::Talk => {
+            client.tell(Event::KeyTalk { down: true })?;
         }
         Action::Status => write!(stdout(), "{}", describe_status(&client.ask_status()?))?,
         Action::Say { text } => say(&folders, &mut client, text.join(" "))?,

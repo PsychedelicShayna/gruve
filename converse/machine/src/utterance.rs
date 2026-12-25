@@ -478,9 +478,20 @@ impl Machine {
         orders.collect()
     }
 
+    /// When the newest order was given that the assistant or a worker is busy with.
+    fn find_newest_sent(&self) -> Option<u64> {
+        let sent = self.utterances.open.iter();
+        let sent = sent.filter(|it| it.stage == Stage::Sent);
+        let sent = sent.map(|it| it.ordered_seq);
+        let origins = self.list_running_origins();
+        let delegated = origins.filter_map(|it| self.attempts.find_newest_seq(&it));
+        sent.chain(delegated).max()
+    }
+
     fn find_what_is_meant(&self) -> Meant {
         Meant {
             unconfirmed: self.list_unconfirmed_orders(),
+            sent_seq: self.find_newest_sent(),
             speech: self.find_reading(),
             failed: self.find_failed(),
             is_answer: self.has_assistant_asked_since_failure(),
@@ -536,8 +547,12 @@ impl Machine {
         }
         self.play(Cue::Say(State::No));
         let mut open = self.utterances.open.iter();
-        let is_speech = matches!(meant, Some(Newest::Speech { .. }));
-        if !is_speech && open.any(|open| open.stage == Stage::Sent) {
+        let has_it = match meant {
+            Some(Newest::Sent) => true,
+            Some(Newest::Speech { .. }) => false,
+            _ => open.any(|open| open.stage == Stage::Sent),
+        };
+        if has_it {
             self.notify_with_hint("The assistant already has it.", "stop");
         }
     }

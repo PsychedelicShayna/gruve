@@ -601,6 +601,8 @@ impl Machine {
 
     fn remember_fresh_conversation(&mut self, reading: &mut Reading) {
         self.turn.fresh = Fresh::Wanted;
+        // The idle ones went with that conversation. Nobody has to stop them once more.
+        self.workers.retain(|it| it.is_running());
         self.leave_workers_behind();
         for kept in &mut self.utterances.kept {
             kept.is_mentioned = true;

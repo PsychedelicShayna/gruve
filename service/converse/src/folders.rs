@@ -10,6 +10,8 @@ use anyhow::Context;
 
 /// GRUVE's settings are still in the folder that dictation had before it became part of GRUVE.
 const SETTINGS: &str = "bnuuy-stt/config.toml";
+/// So is the socket of the dictation service, below the runtime folder.
+const DICTATION: &str = "bnuuy-stt/control.sock";
 /// Below the runtime folder, with one folder per start.
 const UNDECIDED: &str = "converse";
 
@@ -30,6 +32,8 @@ pub struct Folders {
     state: PathBuf,
     /// In memory, and private to the person.
     runtime: PathBuf,
+    /// The control socket of the dictation service.
+    dictation: PathBuf,
 }
 
 fn find_folder(variable: &str, below_home: &str) -> anyhow::Result<PathBuf> {
@@ -54,7 +58,8 @@ impl Folders {
         Ok(Folders {
             settings: find_folder("XDG_CONFIG_HOME", ".config")?.join(SETTINGS),
             state: find_folder("XDG_STATE_HOME", ".local/state")?.join("gruve/converse"),
-            runtime: PathBuf::from(runtime).join("gruve"),
+            runtime: Path::new(&runtime).join("gruve"),
+            dictation: Path::new(&runtime).join(DICTATION),
         })
     }
 
@@ -68,6 +73,15 @@ impl Folders {
         self.runtime.join("converse.sock")
     }
 
+    /// Where the listener's program answers.
+    pub fn listener(&self) -> PathBuf {
+        self.runtime.join("converse-listener.sock")
+    }
+
+    pub fn dictation(&self) -> PathBuf {
+        self.dictation.clone()
+    }
+
     /// Whoever holds the lock on this file is the only service.
     pub fn lock(&self) -> PathBuf {
         self.runtime.join("converse.lock")
@@ -76,6 +90,20 @@ impl Folders {
     /// The assistant works here, so that no project's settings apply to it.
     pub fn empty(&self) -> PathBuf {
         self.runtime.join("converse-empty")
+    }
+
+    /// What was on the screen for a moment. It is deleted as soon as nobody needs it.
+    pub fn pictures(&self) -> PathBuf {
+        self.runtime.join("converse-pictures")
+    }
+
+    /// Makes the folder for pictures anew. After a crash, some may still lie in it.
+    pub fn clear_pictures(&self) -> anyhow::Result<()> {
+        let pictures = self.pictures();
+        if pictures.exists() {
+            fs::remove_dir_all(&pictures).context("deleting old pictures")?;
+        }
+        make_private_folder(&pictures)
     }
 
     fn starts(&self) -> PathBuf {
@@ -124,6 +152,7 @@ impl Folders {
             settings: folder.join("config.toml"),
             state: folder.join("state"),
             runtime: folder.join("run"),
+            dictation: folder.join(DICTATION),
         };
         folders.create().unwrap();
         folders

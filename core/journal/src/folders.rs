@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::files;
-use crate::recording::Recording;
+use crate::recording::{self, Recording};
 
 const RECORDING: &str = "audio.wav";
 const ORDER: &str = "order.json";
@@ -36,6 +36,9 @@ pub struct Order {
     pub cleaned: Option<String>,
     /// The words of an order that was typed instead of spoken.
     pub typed: Option<String>,
+    /// How many samples of the recording are from before the position with which it began.
+    #[serde(default)]
+    pub earlier_samples: u64,
     pub began_at: Timestamp,
     pub changed_at: Timestamp,
 }
@@ -244,6 +247,7 @@ impl Folders {
                 Event::Typed { text } => Some(text.clone()),
                 _ => None,
             }),
+            earlier_samples: 0,
             began_at: now,
             changed_at: now,
         };
@@ -312,6 +316,22 @@ impl Folders {
             .as_mut()
             .expect("opened above")
             .add(samples)
+    }
+
+    pub fn record_before(&mut self, utt: UttId, samples: &[i16]) -> io::Result<()> {
+        // An empty recording, if nothing was recorded so far.
+        self.record(utt, &[])?;
+        let Some(path) = self.recording(utt)? else {
+            return Ok(());
+        };
+        recording::put_before(&path, samples)?;
+        // What was open is the file from before.
+        let Some(folder) = self.open.get_mut(&utt) else {
+            return Ok(());
+        };
+        folder.recording = None;
+        folder.order.earlier_samples += samples.len() as u64;
+        folder.save()
     }
 
     /// The recording's path, once every sample so far is in the file.

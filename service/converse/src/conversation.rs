@@ -10,8 +10,8 @@ use std::io::{self, Read};
 use std::sync::{Arc, OnceLock};
 
 use gruve_events::{
-    Command, Cue, Effect, Envelope, Event, Outcome, Problem, Prompting, Snapshot, SpeechId, State,
-    Timer, WorkerId,
+    Began, Command, Cue, EarState, Effect, Envelope, Event, Problem, Prompting, Rest, Snapshot,
+    SpeechId, State, Timer, UttId,
 };
 use gruve_journal::Journal;
 use gruve_machine::{Limits, Machine};
@@ -24,19 +24,14 @@ use crate::agent::{Agent, Errand, Launcher};
 use crate::clock::Clock;
 use crate::complain::complain;
 use crate::handle::{Arrived, Input, NotKept, Start};
-use crate::speaker::{self, HeardCue, Speaker};
+use crate::hearing::{Caused, Hearing};
+use crate::listener::{self, Listener, ListenerLauncher};
+use crate::repairs::{Repairer, Repairs};
+use crate::speaker::{self, HeardCue, Speaker, Told};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
+use crate::work::{Helpers, NewJob, Work, list_orders};
 use crate::{EarlierOrder, Handle, Status};
-
-fn no_worker(worker: WorkerId) -> Event {
-    Event::WorkerDone {
-        worker,
-        outcome: Outcome::Failed,
-        report: "There are no workers yet".to_owned(),
-        aloud: None,
-    }
-}
 
 fn no_voice(speech: SpeechId) -> Event {
     Event::VoiceFailed {
@@ -77,6 +72,7 @@ fn gives_an_order(event: &Event) -> bool {
     matches!(
         event,
         Event::Typed { .. }
+            | Event::KeyTalk { down: true }
             | Event::KeptChosen { send: true, .. }
             | Event::User {
                 command: Command::TryAgain
@@ -84,16 +80,28 @@ fn gives_an_order(event: &Event) -> bool {
     )
 }
 
+/// Whether GRUVE wants to hear anything. Asleep it would only wait for its name, and for that there
+/// is nothing yet.
+fn needs_microphone(state: EarState) -> bool {
+    !matches!(state, EarState::Off | EarState::Asleep)
+}
+
 pub struct Conversation {
     machine: Machine,
     agent: Agent,
+    listener: Listener,
+    hearing: Hearing,
+    repairs: Repairs,
+    work: Work,
+    /// The listener's program runs.
+    is_listener_ready: bool,
+    /// The person knows that it does not.
+    is_listener_problem_told: bool,
     speaker: Speaker,
     journal: Journal,
     stream: Stream,
     timers: Timers,
     clock: Clock,
-    /// The newest microphone sample. It stays at 0 until there is a listener.
-    sample: u64,
     inputs: mpsc::UnboundedReceiver<Arrived>,
     /// How things stood at the end, for a subscriber that was behind by then.
     end: Arc<OnceLock<Snapshot>>,
@@ -105,28 +113,46 @@ pub struct Conversation {
     earlier: Vec<EarlierOrder>,
 }
 
+fn find_moment(envelope: &Envelope) -> Moment {
+    Moment {
+        mono_ms: envelope.mono_ms,
+        sample: envelope.audio,
+    }
+}
+
 impl Conversation {
     /// The journal must be empty, because the numbers of events and orders begin at 1.
     pub fn new(
         journal: Journal,
         launcher: Launcher,
+        listener: ListenerLauncher,
+        repairer: Option<Repairer>,
+        helpers: Helpers,
         speaker: Speaker,
         earlier: Vec<EarlierOrder>,
     ) -> (Conversation, Handle) {
         let (sender, inputs) = mpsc::unbounded_channel();
         let clock = Clock::start();
         let agent = Agent::new(launcher, sender.downgrade(), clock);
+        let listener = Listener::new(listener, sender.downgrade(), clock);
+        let repairs = Repairs::new(repairer, sender.downgrade(), clock);
+        let work = Work::new(helpers, sender.downgrade(), clock);
         let end = Arc::default();
         let handle = Handle::new(sender, clock, Arc::clone(&end));
         let conversation = Conversation {
             machine: Machine::new(Limits::default()),
             agent,
+            listener,
+            hearing: Hearing::default(),
+            repairs,
+            work,
+            is_listener_ready: false,
+            is_listener_problem_told: false,
             speaker,
             journal,
             stream: Stream::new(),
             timers: Timers::default(),
             clock,
-            sample: 0,
             inputs,
             end,
             answers: VecDeque::new(),
@@ -139,7 +165,7 @@ impl Conversation {
     fn now(&self) -> Moment {
         Moment {
             mono_ms: self.clock.now_ms(),
-            sample: self.sample,
+            sample: self.hearing.newest_sample(),
         }
     }
 
@@ -178,25 +204,88 @@ impl Conversation {
 
     fn play(&mut self, cue: Cue, trim_db: i8, cause: u64) {
         let played = self.speaker.play(cue, trim_db, cause);
+        if played.is_ok() {
+            let now_ms = self.clock.now_ms();
+            self.hearing.own_sounds.ask(cue, cause, now_ms);
+        }
         self.check_audible(cue, played, cause);
     }
 
+    /// The voice can be needed again and again, so its failure is an answer and no notice. The machine
+    /// shows the words in place of it.
+    fn speak(&mut self, speech: SpeechId, text: &str, with_local: bool, from: u16, cause: u64) {
+        let begun = self.speaker.speak(speech, text, with_local, from, cause);
+        if let Err(why) = begun {
+            complain("the voice", format!("{why:#}"));
+            self.answer(no_voice(speech), cause);
+        }
+    }
+
     fn stop_sounds(&mut self, cause: u64) {
+        let cue = Cue::Say(State::Cancelled);
         let stopped = self.speaker.stop(cause);
-        self.check_audible(Cue::Say(State::Cancelled), stopped, cause);
+        if stopped.is_ok() {
+            let now_ms = self.clock.now_ms();
+            self.hearing.own_sounds.ask(cue, cause, now_ms);
+        }
+        self.check_audible(cue, stopped, cause);
     }
 
     /// Everybody learns of the event, the journal first.
-    fn publish(&mut self, event: Event, cause: Option<u64>) -> Envelope {
+    fn publish(&mut self, event: Event, cause: Option<u64>, at: Moment) -> Envelope {
         if gives_an_order(&event) {
             self.is_disk_problem_told = false;
         }
 
-        let envelope = self.stream.number(event, cause, self.now());
+        let envelope = self.stream.number(event, cause, at);
         let saved = self.journal.append(&envelope);
         self.check_saved(saved, envelope.seq);
         self.stream.publish(&envelope);
         envelope
+    }
+
+    /// Opens and closes the microphone, and records what belongs to an utterance.
+    fn follow_utterances(&mut self, event: &Event, asked_by: &Envelope) {
+        if let Event::UttRest { utt, .. } = event {
+            self.repairs.stop(*utt);
+        }
+        if let Event::UttBegan { utt, .. } = event {
+            self.work.note_window(*utt);
+        }
+        match event {
+            Event::Ear { state, .. } => {
+                let is_wanted = needs_microphone(*state);
+                self.listener.open(is_wanted);
+                if !is_wanted {
+                    self.hearing.recordings.stop();
+                }
+            }
+            Event::UttBegan { utt, began, from } if *began != Began::Typed => {
+                let pressed = asked_by.audio;
+                let samples = self.hearing.recordings.begin(*utt, *from, pressed);
+                self.save_samples(*utt, &samples, asked_by.seq);
+            }
+            Event::UttEnded { utt, .. } => {
+                self.hearing.recordings.note_ended(*utt, asked_by.audio);
+            }
+            Event::UttReopened { utt } => self.hearing.recordings.note_reopened(*utt),
+            // One that is kept can be tried again.
+            Event::UttRest { utt, rest } if !matches!(rest, Rest::Kept(_)) => {
+                for request in self.hearing.forget(*utt) {
+                    self.listener.give_up(request);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn save_samples(&mut self, utt: UttId, samples: &[i16], cause: u64) {
+        let saved = self.journal.record(utt, samples);
+        self.check_saved(saved, cause);
+    }
+
+    fn answer_all(&mut self, answers: impl IntoIterator<Item = Caused>) {
+        self.answers.extend(answers);
     }
 
     /// Does one thing that the machine asked for. `asked_by` is the event for which it did. A part
@@ -205,7 +294,10 @@ impl Conversation {
         let cause = asked_by.seq;
         match effect {
             Effect::Emit(event) => {
-                self.publish(event, Some(cause));
+                // It came with that event. After a restart, nobody could tell which of the times
+                // the machine went by.
+                self.publish(event.clone(), Some(cause), find_moment(asked_by));
+                self.follow_utterances(&event, asked_by);
             }
             Effect::Set {
                 timer,
@@ -214,10 +306,7 @@ impl Conversation {
                 after,
             } => {
                 // The machine counts from there too.
-                let from = Moment {
-                    mono_ms: asked_by.mono_ms,
-                    sample: asked_by.audio,
-                };
+                let from = find_moment(asked_by);
                 self.timers
                     .set(timer, generation, clock, after, from, cause);
             }
@@ -241,11 +330,58 @@ impl Conversation {
                 let problem = Problem::Unknown;
                 self.answer(Event::JudgeFailed { ask, problem }, cause);
             }
-            Effect::StartWorker { worker, .. } | Effect::TellWorker { worker, .. } => {
-                self.answer(no_worker(worker), cause);
+            Effect::StartWorker {
+                worker,
+                kind,
+                task,
+                steps,
+                order,
+                others,
+                folder: _,
+            } => {
+                let job = NewJob {
+                    orders: list_orders(order, others),
+                    task,
+                    steps,
+                    cause,
+                };
+                let ended = self.work.start(worker, kind, job);
+                self.answer_all(ended);
             }
-            Effect::Speak { speech, .. } => self.answer(no_voice(speech), cause),
+            Effect::TellWorker {
+                worker,
+                task,
+                steps,
+                order,
+                others,
+            } => {
+                let job = NewJob {
+                    orders: list_orders(order, others),
+                    task,
+                    steps,
+                    cause,
+                };
+                let ended = self.work.begin(worker, job);
+                self.answer_all(ended);
+            }
+            Effect::StopWorker { worker } => self.work.stop(worker),
+            Effect::ReleaseDesk => self.work.stop_steps(),
+            Effect::Speak {
+                speech,
+                text,
+                fallback,
+                from,
+            } => self.speak(speech, &text, fallback, from, cause),
+            Effect::PauseSpeech { speech } | Effect::StopSpeech { speech } => {
+                self.speaker.silence(speech)
+            }
 
+            // It would sound just where somebody adds a short word to their order, and whatever lies
+            // within a sound of GRUVE is not heard.
+            Effect::Cue {
+                cue: Cue::Transcribing | Cue::Transcribed,
+                ..
+            } if self.machine.snapshot().ear == EarState::Capturing => {}
             Effect::Cue { cue, trim_db } => self.play(cue, trim_db, cause),
 
             Effect::StartAgent => self.agent.start(cause),
@@ -270,17 +406,27 @@ impl Conversation {
                 self.agent.send(Errand::Answer { call, text, error });
             }
 
-            // Orders are typed, so nothing has to be recognised or cleaned up.
-            Effect::TranscribeSegment { .. }
-            | Effect::TranscribeWhole { .. }
-            | Effect::Shape { .. } => {}
+            // The only recogniser so far is on this computer.
+            Effect::TranscribeSegment { utt, seg, local: _ } => {
+                let saved = self.journal.attach(seg, utt);
+                self.check_saved(saved, cause);
+                let failed = self.hearing.ask_piece(utt, seg, cause);
+                self.answer_all(failed);
+            }
+            Effect::TranscribeWhole { utt, local: _ } => {
+                let (outdated, failed) = self.hearing.ask_whole(utt, cause);
+                for request in outdated {
+                    self.listener.give_up(request);
+                }
+                self.answer_all(failed);
+            }
+            Effect::Shape { utt, raw } => {
+                let known = self.repairs.begin(utt, raw, cause);
+                self.answer_all(known.map(|event| (event, cause)));
+            }
             // These end or answer something that has never begun.
             Effect::CancelJudge { .. }
-            | Effect::StopWorker { .. }
             | Effect::AnswerAsk { .. }
-            | Effect::ReleaseDesk
-            | Effect::PauseSpeech { .. }
-            | Effect::StopSpeech { .. }
             | Effect::PauseMedia
             | Effect::ResumeMedia => {}
         }
@@ -291,7 +437,7 @@ impl Conversation {
     }
 
     fn take_one(&mut self, event: Event, cause: Option<u64>) -> u64 {
-        let envelope = self.publish(event, cause);
+        let envelope = self.publish(event, cause, self.now());
         let effects = self.machine.step(&envelope);
         // Only "stop" lets go of the desk, and it also silences what plays or waits.
         let is_stop = effects.contains(&Effect::ReleaseDesk);
@@ -310,18 +456,117 @@ impl Conversation {
     /// Takes an event, and whatever follows from it at once. Returns its number.
     fn take(&mut self, event: Event, cause: Option<u64>) -> u64 {
         let seq = self.take_one(event, cause);
-        while let Some((answer, cause)) = self.answers.pop_front() {
-            self.take_one(answer, Some(cause));
-        }
+        self.take_answers();
         seq
     }
 
+    fn take_answers(&mut self) {
+        while let Some((answer, cause)) = self.answers.pop_front() {
+            self.take_one(answer, Some(cause));
+        }
+    }
+
+    /// Takes what was heard, one after the other.
+    fn take_heard(&mut self, heard: Vec<Event>) {
+        for (utt, samples) in self.hearing.take_earlier() {
+            let saved = self.journal.record_before(utt, &samples);
+            self.check_saved(saved, self.stream.last_seq());
+        }
+        for event in heard {
+            let cause = self.hearing.find_cause(&event);
+            // Its effects can already ask about this event.
+            let seq = self.take(event.clone(), cause);
+            self.hearing.note_told(&event, seq);
+        }
+    }
+
+    fn take_caused(&mut self, answers: impl IntoIterator<Item = Caused>) {
+        for (event, cause) in answers {
+            self.take(event, Some(cause));
+        }
+    }
+
+    /// Hands the recogniser what it was asked for, as soon as the sound is there.
+    fn send_requests(&mut self) {
+        let (ready, failed) = self.hearing.take_ready();
+        for (request, samples) in ready {
+            self.listener.recognise(request, samples);
+        }
+        self.take_caused(failed);
+    }
+
+    /// The microphone can be opened. Whether there is one shows only then.
+    fn announce_microphone(&mut self) {
+        let source = "microphone".to_owned();
+        self.take(Event::MicUp { source }, None);
+    }
+
+    fn take_report(&mut self, report: listener::Report) {
+        let now_ms = self.clock.now_ms();
+        match report {
+            listener::Report::Ready => {
+                self.is_listener_ready = true;
+                self.is_listener_problem_told = false;
+                self.hearing.begin_program();
+                self.announce_microphone();
+            }
+            listener::Report::Event(envelope) => {
+                let is_lost = matches!(envelope.event, Event::MicDown { .. });
+                let heard = self.hearing.follow(&envelope, now_ms);
+                self.take_heard(heard);
+                if is_lost {
+                    // The next try may go better.
+                    self.announce_microphone();
+                }
+            }
+            listener::Report::Samples(from, samples) => {
+                let (utterances, samples) = self.hearing.add_samples(from, &samples);
+                let cause = self.stream.last_seq();
+                for utt in utterances {
+                    self.save_samples(utt, &samples, cause);
+                    self.take_answers();
+                }
+                let heard = self.hearing.settle(now_ms);
+                self.take_heard(heard);
+                self.fire_due_timers(now_ms);
+            }
+            listener::Report::Text(request, text) => {
+                let answer = self.hearing.note_answer(request, text);
+                self.take_caused(answer);
+            }
+            listener::Report::Gone(why) => self.lose_listener(why, now_ms),
+        }
+    }
+
+    fn lose_listener(&mut self, why: String, now_ms: u64) {
+        let problem = Problem::NoMicrophone;
+        if self.is_listener_ready {
+            self.is_listener_ready = false;
+            let heard = self.hearing.release_all(now_ms);
+            self.take_heard(heard);
+            self.take(Event::MicDown { why: problem }, None);
+        }
+        let failed = self.hearing.lose_program();
+        self.take_caused(failed);
+
+        if !self.is_listener_problem_told {
+            self.is_listener_problem_told = true;
+            let notice = Event::Notice {
+                text: format!("GRUVE cannot hear you, because its listener does not run: {why}"),
+                hint: None,
+                problem: Some(problem),
+            };
+            self.take(notice, None);
+        }
+    }
+
     /// Whether anything more will happen by itself: the machine expects something, a sound was not
-    /// heard yet, or the assistant's program has not stopped yet.
+    /// heard yet, keys are being pressed, or the assistant's program has not stopped yet.
     fn is_waiting(&self) -> bool {
         self.timers.is_anything_awaited()
             || self.speaker.is_anything_awaited()
             || self.agent.is_stopping()
+            || self.work.is_busy()
     }
 
     /// Returns whether the conversation goes on.
@@ -330,6 +575,14 @@ impl Conversation {
         match input {
             Input::End => return false,
             Input::Event { event, number } => {
+                match event {
+                    Event::Dictation { active: true } => {
+                        let heard = self.hearing.begin_dictation(self.clock.now_ms());
+                        self.take_heard(heard);
+                    }
+                    Event::Dictation { active: false } => self.hearing.end_dictation(),
+                    _ => {}
+                }
                 let seq = self.take(event, None);
                 let _ = number.send(seq);
             }
@@ -344,6 +597,18 @@ impl Conversation {
                 if let Some(heard) = self.agent.admit(report) {
                     self.take(heard.event, heard.cause);
                 }
+            }
+            Input::Listener(report) => self.take_report(report),
+            Input::Repaired { event, cause } => {
+                self.take(event, Some(cause));
+            }
+            Input::Worked(ended) => {
+                let ended = self.work.note_steps(ended);
+                self.take_caused(ended);
+            }
+            Input::Scouted(scouted) => {
+                let news = self.work.note_news(scouted);
+                self.take_caused(news);
             }
             Input::Subscribe { after, start } => {
                 let missed = after.map(|after| self.stream.find_missed(after));
@@ -362,15 +627,17 @@ impl Conversation {
                 });
             }
         }
+        self.send_requests();
         true
     }
 
     /// Fires the timers that were due at that moment.
     fn fire_due_timers(&mut self, mono_ms: u64) {
-        let sample = self.sample;
+        let sample = self.hearing.told_until();
         while let Some((fired, cause)) = self.timers.take_due(Moment { mono_ms, sample }) {
             self.take(fired, Some(cause));
         }
+        self.send_requests();
     }
 
     /// Runs until somebody ends it, or until nobody has a handle any more.
@@ -378,6 +645,7 @@ impl Conversation {
     /// What people and the assistant's program say is taken in the order in which it came, and so
     /// are timers, however long the loop was busy.
     pub async fn run(mut self) {
+        self.listener.start();
         loop {
             tokio::select! {
                 biased;
@@ -391,10 +659,16 @@ impl Conversation {
                 sound = self.speaker.next() => {
                     self.fire_due_timers(self.clock.now_ms());
                     match sound {
-                        speaker::Outcome::Heard(HeardCue { cue, asked_by }) => {
+                        speaker::Outcome::Heard(heard) => {
+                            let HeardCue { cue, asked_by, start_ms, end_ms } = heard;
+                            self.hearing.note_cue_heard(cue, asked_by, start_ms, end_ms);
                             self.take(Event::CuePlayed { cue }, Some(asked_by));
                         }
+                        speaker::Outcome::Voice(Told { event, asked_by }) => {
+                            self.take(event, Some(asked_by));
+                        }
                         speaker::Outcome::Lost { cue, asked_by } => {
+                            self.hearing.own_sounds.end(cue, asked_by);
                             self.take(unheard(cue), Some(asked_by));
                         }
                     }
@@ -404,27 +678,72 @@ impl Conversation {
                 }
             }
         }
+        self.work.end().await;
+        while let Ok(Arrived { input, .. }) = self.inputs.try_recv() {
+            if let Input::Worked(ended) = input {
+                self.work.note_steps(ended);
+            }
+        }
         let _ = self.end.set(self.snapshot());
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gruve_events::{Kind, UttId};
+    use gruve_events::{Kind, Outcome, UttId, WorkerId};
     use gruve_sound::{Pack, Tape};
 
     use super::*;
+
+    fn begin(folder: &tempfile::TempDir) -> Conversation {
+        let (state, runtime) = (folder.path().join("state"), folder.path().join("run"));
+        let journal = Journal::open(&state, &runtime).unwrap();
+        let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
+        let listener = Box::new(|| Box::pin(async { anyhow::bail!("there is none") }) as _);
+        let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
+        let helpers = Helpers::default();
+        let begun = Conversation::new(
+            journal,
+            launcher,
+            listener,
+            None,
+            helpers,
+            speaker,
+            Vec::new(),
+        );
+        begun.0
+    }
+
+    /// After a restart, only the journal tells when the machine did something.
+    #[tokio::test(start_paused = true)]
+    async fn what_a_step_publishes_has_the_time_of_the_step() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut conversation = begin(&folder);
+        let moment = Moment {
+            mono_ms: conversation.now().mono_ms,
+            sample: 1_600,
+        };
+        let asked_by = conversation.publish(Event::AgentAlive, None, moment);
+
+        tokio::time::advance(std::time::Duration::from_millis(40)).await;
+        let notice = unheard(Cue::Listening);
+        conversation.carry_out(Effect::Emit(notice.clone()), &asked_by);
+
+        let history = conversation.journal.history().unwrap();
+        let published = history.last().unwrap();
+        assert_eq!(published.event, notice);
+        let time = (published.mono_ms, published.audio);
+        assert_eq!(time, (asked_by.mono_ms, asked_by.audio));
+        assert_eq!(asked_by.audio, 1_600);
+    }
 
     /// The machine does not ask for these yet. Once it does, it waits for the answer.
     #[tokio::test]
     async fn work_and_a_voice_fail_at_once_while_they_do_not_exist() {
         let folder = tempfile::tempdir().unwrap();
-        let (state, runtime) = (folder.path().join("state"), folder.path().join("run"));
-        let journal = Journal::open(&state, &runtime).unwrap();
-        let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
-        let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-        let (mut conversation, _handle) = Conversation::new(journal, launcher, speaker, Vec::new());
-        let asked_by = conversation.publish(Event::AgentAlive, None);
+        let mut conversation = begin(&folder);
+        let now = conversation.now();
+        let asked_by = conversation.publish(Event::AgentAlive, None, now);
 
         let (worker, speech) = (WorkerId(1), SpeechId(1));
         let work = Effect::StartWorker {
@@ -434,6 +753,7 @@ mod tests {
             steps: Vec::new(),
             folder: None,
             order: UttId(1),
+            others: Vec::new(),
         };
         let speak = Effect::Speak {
             speech,
@@ -444,7 +764,13 @@ mod tests {
         conversation.carry_out(work, &asked_by);
         conversation.carry_out(speak, &asked_by);
 
-        let answers = [no_worker(worker), no_voice(speech)];
+        let no_work = Event::WorkerDone {
+            worker,
+            outcome: Outcome::Failed,
+            report: crate::work::NO_SCOUTS.to_owned(),
+            aloud: None,
+        };
+        let answers = [no_work, no_voice(speech)];
         assert_eq!(
             conversation.answers,
             answers.map(|answer| (answer, asked_by.seq))

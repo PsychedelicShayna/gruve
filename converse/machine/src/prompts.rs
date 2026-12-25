@@ -179,7 +179,8 @@ impl Machine {
         let prompt = self.numbers.next_prompt();
         if let Some(utterance) = order.and_then(|utt| self.utterances.find_open(utt)) {
             utterance.attempt = Some(prompt);
-            self.attempts.begin(prompt, utterance.utt, self.now_ms);
+            self.attempts
+                .begin(prompt, utterance.utt, utterance.ordered_seq, self.now_ms);
         }
         let mut news_origin = Origin::default();
         for item in &news {
@@ -353,6 +354,7 @@ impl Machine {
         let order = prompted.order;
         let is_still_needed = prompted.is_still_needed();
         let missing = std::mem::take(&mut prompted.missing);
+        let origin = prompted.find_origin();
 
         self.settle_whose_turn_it_is(prompt);
         // The assistant takes them in the order in which it accepted them.
@@ -381,7 +383,12 @@ impl Machine {
                     heard: Vec::new(),
                 });
             }
-            None if is_still_needed => self.open_run(),
+            None if is_still_needed => {
+                self.open_run();
+                if origin.is_about(&self.turn.owes_words) {
+                    self.want_words_again();
+                }
+            }
             None => {}
         }
         for kept in &mut self.utterances.kept {
@@ -398,6 +405,15 @@ impl Machine {
             // Nobody waited for the turn before it, so it does not have to share that time.
             AgentState::Asked if awaited == 1 => self.await_turn_of(prompt),
             _ => {}
+        }
+    }
+
+    /// The assistant learns a result that the person wants to hear.
+    fn want_words_again(&mut self) {
+        if let Some(order) = &mut self.turn.order
+            && (order.is_spoken || !order.wants_words)
+        {
+            (order.wants_words, order.is_spoken, order.is_reminded) = (true, false, false);
         }
     }
 

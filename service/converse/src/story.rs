@@ -1,7 +1,7 @@
 //! Tells what becomes of one order, in plain words.
 //!
 //! The sounds are new to the person, so each is explained as it is heard. The notes of the
-//! assistant are for reading only, because there is no voice yet.
+//! assistant are for reading only, and what it says aloud can be read too.
 
 use gruve_events::{Envelope, Event, Line, Report, Rest, State, Tool};
 use gruve_sound::meaning;
@@ -51,6 +51,10 @@ impl Story {
                 tool: Tool::Report(Report { state, note }),
                 ..
             } => Some(format!("Assistant ({}): {note}", name_state(*state))),
+            Event::ToolCall {
+                tool: Tool::Speak { text, .. },
+                ..
+            } if !text.is_empty() => Some(format!("Assistant, aloud: {text}")),
             Event::ToolCall {
                 tool: Tool::Delegate {
                     task, stop: false, ..

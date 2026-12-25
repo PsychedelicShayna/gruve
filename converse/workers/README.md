@@ -2,7 +2,7 @@
 
 The assistant gives jobs away, so that it stays free to listen. This crate has the workers that do them.
 
-**Nothing uses it yet.**
+[`service/converse`](../../service/converse) starts them.
 
 So far there is one kind, the **scout**. It looks things up on the Internet: "take a picture and find that thread". A scout is a NeoPi of its own with a model of its own. It gets the task and the pictures, works alone, and its last message is the report.
 

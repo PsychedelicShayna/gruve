@@ -345,7 +345,12 @@ fn is_number(word: &Word) -> bool {
 /// "Called" and "killing", because they sound alike too.
 fn is_form_of_decisive(text: &str) -> bool {
     let is_decisive = |stem: &str| stem.len() > 2 && DECISIVE.contains(&stem);
-    ["s", "es", "d", "ed", "ing"].iter().any(|ending| {
+    // "Copied" and "copies" have an "i" for the "y".
+    let is_with_y = |ending: &str| {
+        let stem = text.strip_suffix(ending);
+        stem.is_some_and(|stem| is_decisive(&format!("{stem}y")))
+    };
+    let is_with_ending = ["s", "es", "d", "ed", "ing"].iter().any(|ending| {
         text.strip_suffix(ending).is_some_and(|stem| {
             // "Moving" lacks an "e", and "stopped" has a second "p".
             let shorter = stem.get(..stem.len().saturating_sub(1)).unwrap_or("");
@@ -353,7 +358,8 @@ fn is_form_of_decisive(text: &str) -> bool {
                 || is_decisive(&format!("{stem}e"))
                 || shorter.chars().last() == stem.chars().last() && is_decisive(shorter)
         })
-    })
+    });
+    is_with_ending || is_with_y("ies") || is_with_y("ied")
 }
 
 fn is_decisive(word: &Word) -> bool {
@@ -386,9 +392,12 @@ fn are_alike(heard: &[Word], repaired: &[Word]) -> bool {
         others.remove(place);
         sounds_like(&others.concat(), one)
     };
+    // "The clyents invoices" can be those of one client or of several.
+    let is_new_owner = |it: &Word| it.has_apostrophe() && !is_contraction(it);
     !heard
         .iter()
         .any(|it| it.has_inner_capitals() || it.has_apostrophe())
+        && !repaired.iter().any(is_new_owner)
         && is_open(heard)
         && is_open(repaired)
         && sounds_like(&joined, one)
@@ -813,6 +822,8 @@ mod tests {
             ("print file", "Print file a."),
             ("dim the light", "Dim the lights."),
             ("email the clients invoices", "Email the client's invoices."),
+            ("email the clyents invoices", "Email the client's invoices."),
+            ("open the bake ers invoices", "Open the baker’s invoices."),
             ("send the users data", "Send the user's data."),
             ("send the users data", "Send the users' data."),
             ("he hasnt paid", "He ha'snt paid."),
@@ -870,6 +881,9 @@ mod tests {
             ),
             ("resend the invitation", "rescind the invitation"),
             ("list the called jobs", "list the killed jobs"),
+            ("find what he copied", "find what he capped"),
+            ("take the copies", "take the coppice"),
+            ("find the emptied folders", "find the empted folders"),
             ("show who calls it", "show who kills it"),
             ("tell me who sends it", "tell me who sounds it"),
             ("find the stopped jobs", "find the stupid jobs"),

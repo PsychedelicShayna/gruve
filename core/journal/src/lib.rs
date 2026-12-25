@@ -149,6 +149,11 @@ impl Journal {
         self.folders.record(utt, samples)
     }
 
+    /// Adds samples from before those that the recording has, because it turned out to begin earlier.
+    pub fn record_before(&mut self, utt: UttId, samples: &[i16]) -> io::Result<()> {
+        self.folders.record_before(utt, samples)
+    }
+
     /// The utterance is meant for the assistant: from now on it is on disk. If the disk refuses
     /// it, it goes on in memory and [`Journal::tidy`] tries again.
     pub fn keep(&mut self, utt: UttId) -> io::Result<()> {

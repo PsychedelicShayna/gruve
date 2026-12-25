@@ -65,6 +65,8 @@ pub(crate) struct Mouth {
     /// An order interrupted a speech at this sentence of so many. The assistant learns it with that
     /// order.
     pub(crate) stopped: Option<(u16, u16)>,
+    /// The notes about other orders that were done while something was read.
+    pub(crate) done_meanwhile: Vec<String>,
 }
 
 impl Machine {
@@ -171,9 +173,9 @@ impl Machine {
     }
 
     /// Reads the note of a report, and tells the assistant no more than that.
-    pub(crate) fn speak_note(&mut self, call: &CallId, note: &str) {
+    pub(crate) fn speak_note(&mut self, call: &CallId, note: &str, purpose: Purpose) {
         let begin = self.describe_beginning();
-        self.say(note.to_owned(), Purpose::Answer);
+        self.say(note.to_owned(), purpose);
         self.answer(call, format!("{begin}. End your turn. {REPLY}"), false);
     }
 
@@ -468,6 +470,7 @@ impl Machine {
             self.row("M9");
         }
         self.mouth.waiting.clear();
+        self.mouth.done_meanwhile.clear();
         self.stop_voice();
         self.mouth.stopped = None;
     }
