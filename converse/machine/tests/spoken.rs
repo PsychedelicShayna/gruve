@@ -337,6 +337,7 @@ impl Conversation {
             rev: None,
             is_heard_as_echo: false,
             is_draft_warned: false,
+            is_untold_end: false,
         };
         let from = self.now_ms * SAMPLES_PER_MS;
         let end = Event::SpeechEnd {
@@ -1621,6 +1622,7 @@ impl Conversation {
             rev: None,
             is_heard_as_echo: false,
             is_draft_warned: false,
+            is_untold_end: is_known_to_end,
         };
         self.pieces.insert(seg, piece);
         if let Some(order) = self.orders.get_mut(&utt) {
