@@ -70,8 +70,8 @@ struct Conversation {
     orders: BTreeMap<UttId, Order>,
     /// The order that was spoken last.
     capturing: Option<UttId>,
-    /// The order that the key ended last, when that was, and with which event.
-    ended_by_key: Option<(UttId, u64, u64)>,
+    /// The orders that the key ended, when that was, and with which event.
+    ended_by_key: Vec<(UttId, u64, u64)>,
     words: u64,
     calls: u64,
     questions: u64,
@@ -125,7 +125,7 @@ impl Conversation {
             revisions: BTreeMap::new(),
             orders: BTreeMap::new(),
             capturing: None,
-            ended_by_key: None,
+            ended_by_key: Vec::new(),
             words: 0,
             calls: 0,
             questions: 0,
@@ -924,6 +924,22 @@ impl Conversation {
         })
     }
 
+    /// The first order that the key ended when this speech had already begun, as far as anybody knew
+    /// then, or else the one that it ended last.
+    fn find_ended_before(&self, began_ms: u64, to: u64) -> Option<(UttId, u64, u64)> {
+        let mut ended = self.ended_by_key.iter();
+        let first = ended.find(|(utt, ended_ms, _)| {
+            let order = &self.orders[utt];
+            let known_ms = self.player.find_sample(*ended_ms) / SAMPLES_PER_MS;
+            let is_open = order.rest.is_none() && order.times_sent == 0;
+            let has_begun = began_ms < *ended_ms || is_open && began_ms < known_ms + LAG_MS;
+            // Words are lost only if it went out or was thrown away without them.
+            let matters = is_open || order.rest == Some(Rest::Empty) || order.times_sent > 0;
+            has_begun && to > order.from && matters
+        });
+        first.or(self.ended_by_key.last()).copied()
+    }
+
     /// Which order the speech that has just begun is a part of.
     fn place_speech(
         &mut self,
@@ -940,7 +956,7 @@ impl Conversation {
                 let (ear, stage) = before;
                 let is_stage_open = matches!(stage, Some(Stage::Settling | Stage::Checking));
                 let (began_ms, to) = (self.pieces[seg].began_ms, self.pieces[seg].to);
-                if let Some((utt, ended_ms, ended)) = self.ended_by_key {
+                if let Some((utt, ended_ms, ended)) = self.find_ended_before(began_ms, to) {
                     let order = &self.orders[&utt];
                     let is_before = began_ms < ended_ms && to > order.from;
                     // One that was kept since then does not wait for them any more.
@@ -984,7 +1000,7 @@ impl Conversation {
                     Effect::Emit(Event::UttEnded { utt, .. }) => Some((*utt, self.now_ms, seq)),
                     _ => None,
                 });
-                self.ended_by_key = ended.or(self.ended_by_key);
+                self.ended_by_key.extend(ended);
                 let began = effects.iter().find_map(|effect| match effect {
                     Effect::Emit(Event::UttBegan { utt, from, .. }) => Some((*utt, *from)),
                     _ => None,
