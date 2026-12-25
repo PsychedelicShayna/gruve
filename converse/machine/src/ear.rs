@@ -212,6 +212,9 @@ impl Machine {
             is_given_up: false,
         });
         self.start_timer(Timer::Heard(utt), lag);
+        if let Some(spoken) = self.find_spoken(utt) {
+            spoken.ended_latest = until;
+        }
     }
 
     /// Everything that began before the end of this utterance has been told.

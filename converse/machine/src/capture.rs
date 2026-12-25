@@ -298,6 +298,10 @@ pub(crate) struct Spoken {
     /// The pieces in a later recording that began so close to the next press of the key that it can have
     /// been before that. If they have words, those can also be the end of this one.
     pub(crate) maybe_its_end: Vec<SegId>,
+    /// The last sample at which the key can have ended it, because sound comes with a delay.
+    pub(crate) ended_latest: u64,
+    /// A later recording is gone, and had words that can have been its end.
+    pub(crate) has_lost_end: bool,
     /// This PC made sound while it was recorded.
     is_over_sound: bool,
     segments: Vec<Segment>,
@@ -352,6 +356,8 @@ impl Spoken {
             pressed,
             pressed_latest,
             maybe_its_end: Vec::new(),
+            ended_latest: 0,
+            has_lost_end: false,
             is_over_sound: false,
             segments: Vec::new(),
             requests: Vec::new(),
@@ -401,6 +407,12 @@ impl Spoken {
         // Without an end, it can have been over as soon as it had begun.
         let is_early = |it: &Segment| it.to.unwrap_or(it.from) <= self.pressed_latest;
         pieces.any(|it| it.heard != Heard::Nothing && is_early(it))
+    }
+
+    /// Whether this later recording has words that no piece tells the place of, and that can have been
+    /// said before the key ended this one.
+    pub(crate) fn may_have_end_in(&self, later: &Spoken) -> bool {
+        later.from < self.ended_latest && later.is_piece_incomplete()
     }
 
     /// Whether some of its pieces are perhaps a part of an earlier one.
@@ -1673,6 +1685,7 @@ impl Machine {
     ) -> bool {
         let newest = self.find_newest_ask();
         let noises = self.utterances.list_noises();
+        let is_end_elsewhere = self.utterances.may_later_ones_have_end_of(utt);
         let Some(spoken) = self.find_spoken(utt) else {
             return false;
         };
@@ -1681,7 +1694,7 @@ impl Machine {
                 let mut last_words = spoken.maybe_its_end.iter();
                 let is_unclear =
                     spoken.is_beginning_unclear() || last_words.any(|it| !noises.contains(it));
-                let is_disputed = spoken.is_yes_disputed(text) || is_unclear;
+                let is_disputed = spoken.is_yes_disputed(text) || is_unclear || is_end_elsewhere;
                 let yeses = spoken.list_replies(command, text, newest);
                 let mut yeses = yeses.iter().filter(|it| it.by_name || it.is_theirs);
                 !is_disputed && yeses.any(|it| self.is_command_now(command, it.by_name))
