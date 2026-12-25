@@ -13,7 +13,7 @@ use gruve_events::{
 };
 
 use crate::Machine;
-use crate::capture::Spoken;
+use crate::capture::{MissingEnd, Spoken};
 use crate::moments::{Failed, Meant, Newest, Unclear, Unconfirmed};
 use crate::notices::TRY_AGAIN;
 use crate::phrases::{Meaning, understand, wants_words};
@@ -271,6 +271,12 @@ impl Machine {
         if let Some(spoken) = &mut utterance.spoken {
             // If it is sent after all, it goes out as it is.
             spoken.shaping = None;
+            if self.timers.is_running(Timer::Heard(utt)) {
+                spoken.missing_end = Some(MissingEnd {
+                    since_seq: self.seq,
+                    is_over_sound: self.is_over_sound(),
+                });
+            }
             self.forget_timers_of(utt, utterance.stage, spoken);
         }
         if rest == Rest::Empty || rest == Rest::Done && utterance.stage != Stage::Sent {
@@ -390,7 +396,7 @@ impl Machine {
     fn find_what_is_meant(&self) -> Meant {
         Meant {
             unconfirmed: self.list_unconfirmed_orders(),
-            speech: self.find_heard_speech(),
+            speech: self.find_reading(),
             failed: self.find_failed(),
         }
     }

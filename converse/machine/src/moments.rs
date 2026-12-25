@@ -36,18 +36,20 @@ pub(crate) enum Newest {
     Speech {
         heard_seq: u64,
     },
-    /// Something was ordered between the moment at which the voice was asked to speak and the report
-    /// of its first word. That report can be late, so nobody knows which of them is newer.
+    /// The voice was asked to speak, and nobody has reported its first word yet, or something was
+    /// ordered in between. That report can be late, so nobody knows which of them is newer.
     SpeechOrOrder,
 }
 
-/// Something is read and has been heard.
+/// Something is read, or will be in a moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct HeardSpeech {
+pub(crate) struct Reading {
     /// The event with which the voice was asked to speak.
     pub(crate) asked_seq: u64,
-    /// The one that reported that it does.
-    pub(crate) heard_seq: u64,
+    /// The one that reported that it does. Without one, nobody knows whether it can be heard yet.
+    pub(crate) heard_seq: Option<u64>,
+    /// The one with which it was paused. It cannot be heard since then.
+    pub(crate) paused_seq: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,7 +57,7 @@ pub(crate) struct Meant {
     /// The orders that the assistant has not confirmed, the newest first.
     pub(crate) unconfirmed: Vec<Unconfirmed>,
     /// What is read now.
-    pub(crate) speech: Option<HeardSpeech>,
+    pub(crate) speech: Option<Reading>,
     /// The newest thing that did not get through.
     pub(crate) failed: Option<Failed>,
 }
@@ -67,11 +69,19 @@ impl Meant {
         let Some(speech) = self.speech else {
             return order.map(Newest::Order);
         };
-        let heard_seq = speech.heard_seq;
-        Some(match order {
-            Some(order) if heard_seq < order.ordered_seq => Newest::Order(order),
-            Some(order) if speech.asked_seq < order.ordered_seq => Newest::SpeechOrOrder,
-            _ => Newest::Speech { heard_seq },
+        let Some(order) = order else {
+            return speech
+                .heard_seq
+                .map(|heard_seq| Newest::Speech { heard_seq });
+        };
+        let is_since = |seq: Option<u64>| seq.is_some_and(|it| it < order.ordered_seq);
+        let was_silent = speech.paused_seq.is_some_and(|it| it <= order.ordered_seq);
+        Some(match speech.heard_seq {
+            _ if was_silent || is_since(speech.heard_seq) => Newest::Order(order),
+            Some(heard_seq) if order.ordered_seq <= speech.asked_seq => {
+                Newest::Speech { heard_seq }
+            }
+            _ => Newest::SpeechOrOrder,
         })
     }
 }

@@ -1,4 +1,4 @@
-{"about": "The microphone went away in the middle of an order. While the order is recognised again, music begins to play. It was not there when the person spoke, so the words still count as theirs."}
+{"about":"The microphone went away in the middle of an order. While the order is recognised again, music begins to play. It was not there when the person spoke, so the words still count as theirs."}
 {"at":0,"event":{"type":"mic.up","source":"desk"},"rows":["E1"],"effects":[{"effect":"emit","type":"ear","state":"asleep","until_ms":null},{"effect":"cue","cue":"engine.closed","trim_db":0}]}
 {"at":1000,"event":{"type":"key.talk","down":true},"rows":["E25","U1"],"effects":[{"effect":"emit","type":"ear","state":"capturing","until_ms":null},{"effect":"cue","cue":"engine.listening","trim_db":0},{"effect":"pause_media"},{"effect":"emit","type":"utt.began","utt":1,"began":"key","from":16000},{"effect":"keep_audio","utt":1},{"effect":"set","timer":"utt_long","clock":"audio","after_ms":600000},{"effect":"set","timer":"utt_max","clock":"audio","after_ms":3600000},{"effect":"set","timer":"no_words","clock":"audio","after_ms":10000}]}
 {"at":1150,"event":{"type":"key.talk","down":false},"rows":[],"effects":[]}
@@ -19,4 +19,4 @@
 {"at":13600,"event":{"type":"user","command":"try_again"},"rows":["U28"],"effects":[{"effect":"emit","type":"utt.stage","utt":1,"stage":"settling"},{"effect":"transcribe_whole","utt":1,"local":false},{"effect":"set","timer":{"settle":1},"clock":"mono","after_ms":8000}]}
 {"at":13650,"event":{"type":"pc.audio","playing":true},"rows":[],"effects":[]}
 {"at":13700,"cause":18,"event":{"type":"text.whole","utt":1,"text":"Write to the landlord and ask"},"rows":["U16"],"effects":[{"effect":"clear","timer":{"settle":1}},{"effect":"emit","type":"utt.stage","utt":1,"stage":"checking"},{"effect":"cue","cue":"engine.transcribed","trim_db":0},{"effect":"shape","utt":1,"raw":"Write to the landlord and ask"},{"effect":"set","timer":{"check":1},"clock":"mono","after_ms":4000},{"effect":"ask_judge","ask":2,"utt":1,"text":"Write to the landlord and ask","silence_ms":10350}]}
-{"until": 14000}
+{"until":14000}

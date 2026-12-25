@@ -59,6 +59,12 @@ impl Machine {
             self.row("U7");
             return self.obey_spoken(utt, Command::Stop);
         }
+        if self.timers.is_running(Timer::Heard(utt)) {
+            return;
+        }
+        let Some(spoken) = self.find_spoken(utt) else {
+            return;
+        };
         if spoken.is_whole_awaited() && !spoken.is_piece_incomplete() {
             return self.wait_for_whole(utt);
         }
@@ -84,6 +90,16 @@ impl Machine {
                 let text = spoken.join_text();
                 self.finish_text(utt, &text);
             }
+        }
+    }
+
+    /// Nobody will tell of them any more.
+    pub(crate) fn give_up_last_words(&mut self) {
+        let open = self.utterances.open.iter().map(|it| it.utt);
+        let is_waiting = |utt: &UttId| self.timers.is_running(Timer::Heard(*utt));
+        for utt in open.filter(is_waiting).collect::<Vec<_>>() {
+            self.clear_timer(Timer::Heard(utt));
+            self.consider_settled(utt);
         }
     }
 
@@ -248,6 +264,7 @@ impl Machine {
     /// Whatever has no text by now gets none. What has come can still be enough. Only a command gets
     /// its time to hear a "no" or a "don't" after all.
     pub(crate) fn settling_took_too_long(&mut self, utt: UttId) {
+        self.clear_timer(Timer::Heard(utt));
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
@@ -395,7 +412,7 @@ impl Machine {
     /// Everything that was concluded from the text is void.
     fn forget_final_text(&mut self, utt: UttId) {
         self.cancel_question(utt);
-        for timer in [Timer::Settle(utt), Timer::Whole(utt), Timer::Check(utt)] {
+        for timer in [Timer::Heard, Timer::Settle, Timer::Whole, Timer::Check].map(|it| it(utt)) {
             self.clear_timer(timer);
         }
 

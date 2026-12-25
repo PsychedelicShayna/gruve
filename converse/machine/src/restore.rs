@@ -10,7 +10,7 @@ use gruve_events::{
 };
 
 use crate::attempts::Origin;
-use crate::capture::Spoken;
+use crate::capture::{MissingEnd, SAMPLES_PER_MS, Spoken};
 use crate::ear::NewSpeech;
 use crate::notices::TRY_AGAIN;
 use crate::phrases::{Meaning, understand, wants_words};
@@ -43,11 +43,21 @@ struct Reading {
     speaker: Option<UttId>,
     /// Speech that is going on and belongs to no utterance yet.
     overheard: Option<NewSpeech>,
+    last_words: Option<LastWords>,
     is_mic_up: bool,
     is_pc_playing: bool,
     is_voice_audible: bool,
     /// Speech that began before this sample may still be a sound of this PC that is over.
     sound_until: u64,
+}
+
+/// The key ended an utterance, and nobody had noticed yet whether its last words were still going on.
+/// The journal does not tell until when that was so.
+struct LastWords {
+    utt: UttId,
+    /// They began before this sample.
+    until: u64,
+    is_over_sound: bool,
 }
 
 impl Reading {
@@ -58,6 +68,7 @@ impl Reading {
         self.sound_until = 0;
         self.overheard = None;
         self.speaker = None;
+        self.last_words = None;
     }
 
     /// Whether what is said now may be from this PC.
@@ -163,7 +174,21 @@ impl Machine {
                     self.remember_speaker(*utt, reading);
                 }
             }
-            Event::UttReopened { utt } => self.remember_speaker(*utt, reading),
+            Event::UttReopened { utt } => {
+                reading.last_words = None;
+                self.remember_speaker(*utt, reading);
+            }
+            Event::UttEnded {
+                utt,
+                ending: Ending::Key,
+            } => {
+                let lag = self.limits.sample_lag.as_millis() as u64 * SAMPLES_PER_MS;
+                reading.last_words = Some(LastWords {
+                    utt: *utt,
+                    until: self.sample + lag,
+                    is_over_sound: reading.is_over_sound() || self.sample < reading.sound_until,
+                });
+            }
             Event::Shaped { utt, text } => {
                 let is_awaited = |it: &Spoken| it.shaping == Some(asked_by);
                 let utterance = self.utterances.find_open(*utt);
@@ -173,6 +198,9 @@ impl Machine {
                 }
             }
             Event::UttStage { utt, stage } => {
+                if *stage != Stage::Settling {
+                    reading.last_words.take_if(|it| it.utt == *utt);
+                }
                 self.remember_stage(*utt, *stage, asked_by);
                 // An order brings along which ones before it did not arrive. News does not.
                 let is_confirmed =
@@ -239,9 +267,22 @@ impl Machine {
         }
     }
 
+    /// If nobody had noticed the last words yet when it came to rest, only an answer about the whole
+    /// recording can complete it.
+    fn note_missing_end(&self, utterance: &mut Utterance, reading: &mut Reading) {
+        let last_words = reading.last_words.take_if(|it| it.utt == utterance.utt);
+        if let Some((spoken, last_words)) = utterance.spoken.as_mut().zip(last_words) {
+            spoken.missing_end = Some(MissingEnd {
+                since_seq: self.seq,
+                is_over_sound: last_words.is_over_sound,
+            });
+        }
+    }
+
     /// Whether this PC may have spoken into the words of the person.
     fn remember_sound(&mut self, event: &Event, reading: &mut Reading) {
-        if reading.is_over_sound() {
+        let was_over_sound = reading.is_over_sound();
+        if was_over_sound {
             reading.sound_until = self.sample + self.count_lingering_samples();
         }
         match event {
@@ -251,6 +292,12 @@ impl Machine {
             Event::PcAudio { playing } => reading.is_pc_playing = *playing,
             Event::VoiceAudible { audible } => reading.is_voice_audible = *audible,
             _ => {}
+        }
+        if reading.is_over_sound() && !was_over_sound {
+            let last_words = reading.last_words.as_mut();
+            if let Some(last_words) = last_words.filter(|it| self.sample < it.until) {
+                last_words.is_over_sound = true;
+            }
         }
         if reading.is_over_sound() {
             if let Some(overheard) = &mut reading.overheard {
@@ -267,6 +314,7 @@ impl Machine {
             Event::MicDown { .. } => {
                 reading.is_mic_up = false;
                 reading.overheard = None;
+                reading.last_words = None;
                 for spoken in self
                     .utterances
                     .open
@@ -277,16 +325,21 @@ impl Machine {
                 }
             }
             Event::SpeechStart { seg, sample } => {
+                let (seq, noticed_seq) = self.find_place_of(*sample);
                 let speech = NewSpeech {
                     seg: *seg,
-                    seq: self.find_event_before(*sample),
-                    noticed_seq: envelope.seq,
+                    seq,
+                    told_seq: envelope.seq,
+                    noticed_seq,
                     from: *sample,
                     // Every question is gone.
                     asked: None,
                     is_over_sound: reading.is_over_sound() || *sample < reading.sound_until,
                 };
-                match reading.speaker.and_then(|utt| self.find_spoken(utt)) {
+                let ended = reading.last_words.as_ref();
+                let ended = ended.filter(|it| *sample < it.until).map(|it| it.utt);
+                let speaker = ended.or(reading.speaker);
+                match speaker.and_then(|utt| self.find_spoken(utt)) {
                     Some(spoken) => spoken.remember_speech(speech),
                     None => reading.overheard = Some(speech),
                 }
@@ -414,7 +467,7 @@ impl Machine {
         }
     }
 
-    fn remember_rest(&mut self, utt: UttId, rest: Rest, asked_by: u64, reading: &Reading) {
+    fn remember_rest(&mut self, utt: UttId, rest: Rest, asked_by: u64, reading: &mut Reading) {
         let kept = self.utterances.take_kept(utt).map(|kept| kept.utterance);
         let Some(mut utterance) = self.utterances.take_open(utt).or(kept) else {
             return;
@@ -424,6 +477,7 @@ impl Machine {
             spoken.shaping = None;
         }
         if let Rest::Kept(why) = rest {
+            self.note_missing_end(&mut utterance, reading);
             if why == KeptWhy::Restarted {
                 interrupt(&mut utterance, reading.is_over_sound());
             }
@@ -482,7 +536,7 @@ impl Machine {
     fn take_stock(&mut self, orders: &[UttId], reading: &mut Reading) {
         let has_lost_workers = self.give_up_running_workers(reading);
         let was_busy = self.run.open || self.utterances.any_open() || has_lost_workers;
-        let is_any_kept = self.keep_orders(orders, reading.is_over_sound());
+        let is_any_kept = self.keep_orders(orders, reading);
         let untold = std::mem::take(&mut reading.untold).into_iter();
         self.turn.unsent_news = untold
             .map(|news| Untold {
@@ -515,7 +569,7 @@ impl Machine {
 
     /// Without its recording or text, an order cannot go out any more. Returns whether any order that
     /// was under way is kept.
-    fn keep_orders(&mut self, orders: &[UttId], is_over_sound: bool) -> bool {
+    fn keep_orders(&mut self, orders: &[UttId], reading: &mut Reading) -> bool {
         let kept = std::mem::take(&mut self.utterances.kept);
         let (kept, gone): (Vec<_>, Vec<_>) = kept
             .into_iter()
@@ -538,7 +592,8 @@ impl Machine {
             self.emit(Event::UttRest { utt, rest });
             if let Rest::Kept(why) = rest {
                 is_any_kept = true;
-                interrupt(&mut utterance, is_over_sound);
+                self.note_missing_end(&mut utterance, reading);
+                interrupt(&mut utterance, reading.is_over_sound());
                 let kept = Kept::new(utterance, why, self.seq);
                 self.utterances.kept.push(kept);
             }
