@@ -421,7 +421,7 @@ impl Machine {
             Event::VoiceAudible { audible } => reading.is_voice_audible = *audible,
             _ => {}
         }
-        if reading.is_over_sound() {
+        if let Event::PcAudio { playing: true } | Event::VoiceAudible { audible: true } = event {
             if let Some(overheard) = &mut reading.overheard {
                 overheard.is_over_sound = true;
             }
