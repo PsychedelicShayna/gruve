@@ -514,6 +514,7 @@ impl Machine {
         if self.take_to_rest(utt, Rest::Dropped).is_none() {
             if let Some(kept) = self.utterances.take_kept(utt) {
                 self.utterances.note_lost_ends(&kept.utterance);
+                self.forget_end_of_dropped(utt);
             }
             self.emit(Event::UttRest {
                 utt,
