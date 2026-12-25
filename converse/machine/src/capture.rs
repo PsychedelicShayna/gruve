@@ -490,7 +490,7 @@ impl Spoken {
         noises.map(|it| it.seg).collect()
     }
 
-    fn add_segment(&mut self, speech: NewSpeech) {
+    pub(crate) fn add_segment(&mut self, speech: NewSpeech) {
         self.segments.push(Segment {
             seg: speech.seg,
             from: speech.from,
@@ -514,11 +514,6 @@ impl Spoken {
     }
 
     // After a restart
-
-    pub(crate) fn remember_speech(&mut self, speech: NewSpeech) {
-        self.whole = Whole::Missing;
-        self.add_segment(speech);
-    }
 
     /// If these words are no part of it, this returns the event with which GRUVE had learned of them.
     pub(crate) fn remember_end(&mut self, seg: SegId, to: u64) -> Option<u64> {
