@@ -246,10 +246,12 @@ impl Machine {
         })
     }
 
-    /// These words are a part of the next utterance. But the key can have been pressed a moment later
-    /// than its sample says, and then they began before the end of these ones.
-    fn doubt_ends_before(&mut self, sample: u64) {
-        let ended = self.ear.ended.iter().filter(|it| sample < it.until);
+    /// These words are a part of a later utterance than these ones. But the key can have been pressed
+    /// a moment later than its sample says, and then they began before the end of these ones.
+    fn doubt_ends_before(&mut self, sample: u64, later: Option<UttId>) {
+        let ended = self.ear.ended.iter();
+        let ended = ended.take_while(|it| Some(it.utt) != later);
+        let ended = ended.filter(|it| sample < it.until);
         let utterances: Vec<_> = ended.map(|it| it.utt).collect();
         for utt in utterances {
             if let Some(spoken) = self.utterances.find_unsent_speech(utt) {
@@ -336,14 +338,16 @@ impl Machine {
             asked,
             is_over_sound: self.ear.is_pc_playing || sample < self.ear.sound_until,
         };
-        if let Some(ended) = self.find_just_ended(sample) {
-            let utt = ended.utt;
-            if !ended.is_given_up {
-                return self.last_words_began(utt, speech);
-            }
-            return self.late_words_began(utt, speech);
+        let ended = self.find_just_ended(sample);
+        let ended = ended.map(|it| (it.utt, it.is_given_up));
+        let later = ended.map(|(utt, _)| utt);
+        self.doubt_ends_before(sample, later);
+        if let Some((utt, is_given_up)) = ended {
+            return match is_given_up {
+                true => self.late_words_began(utt, speech),
+                false => self.last_words_began(utt, speech),
+            };
         }
-        self.doubt_ends_before(sample);
         match self.ear.mode {
             Mode::Capturing(utt) => self.speech_goes_on(utt, speech),
             Mode::Tail(utt) if self.can_reopen(utt) => {
