@@ -1174,8 +1174,11 @@ impl Machine {
     /// More is being said, so nothing that waits for silence counts.
     pub(crate) fn speech_goes_on(&mut self, utt: UttId, speech: NewSpeech) {
         self.row("U2");
-        for timer in SILENCES {
-            self.clear_timer(timer);
+        // They can also be the last words of an utterance before the one that is being spoken.
+        if self.find_captured() == Some(utt) {
+            for timer in SILENCES {
+                self.clear_timer(timer);
+            }
         }
         self.clear_timer(Timer::Whole(utt));
         self.cancel_question(utt);
