@@ -53,6 +53,16 @@ impl Origin {
         weak
     }
 
+    /// Whether it is surely about one of these.
+    pub(crate) fn is_about(&self, others: &Origin) -> bool {
+        let mut plain = self.0.iter().filter(|(_, bond)| **bond == Bond::Plain);
+        plain.any(|(attempt, _)| others.has(*attempt))
+    }
+
+    pub(crate) fn remove(&mut self, others: &Origin) {
+        self.0.retain(|attempt, _| !others.has(*attempt));
+    }
+
     pub(crate) fn has(&self, attempt: PromptId) -> bool {
         self.0.contains_key(&attempt)
     }

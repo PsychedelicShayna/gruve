@@ -6,11 +6,12 @@
 use std::collections::BTreeSet;
 
 use gruve_events::{
-    CallId, Cue, Effect, Event, KeptWhy, News, Problem, PromptId, Report, Rest, State, Timer, UttId,
+    CallId, Cue, Effect, Event, KeptWhy, News, Problem, PromptId, Report, Rest, State, Timer,
+    UttId, Words,
 };
 
 use crate::Machine;
-use crate::attempts::{Attempts, Origin};
+use crate::attempts::{Attempts, Bond, Origin};
 use crate::notices::{TRY_AGAIN, describe};
 use crate::prompts::Prompted;
 use crate::restart::Fresh;
@@ -124,6 +125,9 @@ pub(crate) struct Turn {
     /// What ended without a report but needs no reminder, because a worker goes on, a failure was
     /// heard or a reminder did not help. The next reminder can be taken to be about that too.
     quietly_done: Origin,
+    /// The orders among these whose answer the person wants to hear. The result of a worker brings
+    /// it, also if they have ordered something else since.
+    pub(crate) owes_words: Origin,
     /// What the assistant wrote at the end of its last turn.
     last_words: String,
     /// The event for which the assistant's program was last asked whether it lives, because of a
@@ -140,14 +144,14 @@ impl Turn {
         matches!(self.agent, AgentState::Asked | AgentState::Running)
     }
 
-    pub(crate) fn has_waking_news(&self) -> bool {
-        self.unsent_news.iter().any(|item| item.wakes)
-    }
-
     /// Whether the person has learned nothing yet about something that the assistant has now.
     pub(crate) fn is_unanswered(&self) -> bool {
         let mut prompts = self.prompts.iter();
         prompts.any(|it| it.accepted && !it.is_answered && it.is_still_needed())
+    }
+
+    pub(crate) fn has_waking_news(&self) -> bool {
+        self.unsent_news.iter().any(|item| item.wakes)
     }
 
     fn is_reminder_unsent(&self) -> bool {
@@ -266,6 +270,8 @@ impl Machine {
         for prompted in &mut self.turn.prompts {
             prompted.is_answered |= prompted.accepted || !is_beginning_known;
         }
+        let origin = self.turn.find_origin();
+        self.turn.owes_words.remove(&origin);
         self.turn.note_all_reported();
         self.withdraw_reminder();
     }
@@ -844,6 +850,10 @@ impl Machine {
             self.turn.unreported.push(Unreported { prompt, origin });
         } else if is_unreported {
             self.turn.quietly_done.join(&origin);
+            let ordered = order.and_then(|utt| self.utterances.find_open(utt));
+            if ordered.is_some_and(|it| it.words == Words::Required) {
+                self.turn.owes_words.add(prompt, Bond::Plain);
+            }
         }
         if let Some(utt) = order {
             self.row("U25");
