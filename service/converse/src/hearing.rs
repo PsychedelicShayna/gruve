@@ -76,6 +76,10 @@ pub struct Hearing {
     last_number: u64,
     /// The piece that has not ended yet, by its number, and where it began.
     going_on: Option<(SegId, u64)>,
+    /// The listener's number of the piece that a dictation cuts through. What comes before and after
+    /// that are pieces of their own. The listener's text has the dictated words too, so it is never
+    /// used. Theirs is recognised from the recording, which has silence there.
+    split: Option<SegId>,
     /// The end of each piece of speech as an event of the conversation.
     ended_by: HashMap<SegId, u64>,
     /// The newest text of each piece.
@@ -112,6 +116,7 @@ impl Hearing {
         self.began_ms = None;
         self.numbers.clear();
         self.going_on = None;
+        self.split = None;
     }
 
     fn find_ms(&self, sample: u64) -> u64 {
@@ -138,25 +143,25 @@ impl Hearing {
         match &envelope.event {
             Event::SpeechStart { seg, sample } => {
                 let from = self.first_sample + sample;
-                self.last_number += 1;
-                let number = SegId(self.last_number);
-                self.numbers.insert(*seg, number);
-                self.waiting.push_back(Waiting {
-                    seg: number,
-                    from,
-                    spoken_until: from,
-                    end: None,
-                    texts: Vec::new(),
-                });
-                self.going_on = Some((number, from));
+                if self.recordings.is_dictated(from) {
+                    self.split = Some(*seg);
+                    return told;
+                }
+                self.begin_piece(*seg, from);
                 // The last word before a dictation can be noticed after that has begun.
-                let dictated_from = self.recordings.find_dictation();
-                if let Some(until) = dictated_from.filter(|it| from < *it) {
-                    told.extend(self.cut_off(until));
+                if let Some(dictated_from) = self.recordings.find_dictation() {
+                    told.extend(self.cut_off(dictated_from));
                 }
             }
             Event::SpeechLevel { seg, sample, prob } => {
                 let sample = self.first_sample + sample;
+                let is_rest = self.split == Some(*seg) && !self.numbers.contains_key(seg);
+                if is_rest
+                    && *prob >= SURELY_SPEECH
+                    && let Some(from) = self.recordings.find_rest(sample)
+                {
+                    self.begin_piece(*seg, from);
+                }
                 let Some(seg) = self.numbers.get(seg).copied() else {
                     return told;
                 };
@@ -172,11 +177,18 @@ impl Hearing {
             }
             Event::SpeechEnd { seg, from, to } => {
                 let (from, to) = (self.first_sample + from, self.first_sample + to);
-                let Some(seg) = self.numbers.get(seg).copied() else {
+                // Without a number nobody waits for its text.
+                let number = match self.split.take_if(|it| it == seg) {
+                    Some(seg) => self.numbers.remove(&seg),
+                    None => self.numbers.get(seg).copied(),
+                };
+                let Some(seg) = number else {
                     return told;
                 };
                 let heard_until = self.first_sample + envelope.audio;
-                self.going_on.take_if(|(number, _)| *number == seg);
+                let begun = self.going_on.take_if(|(number, _)| *number == seg);
+                let from = begun.map_or(from, |(_, from)| from);
+                let to = to.max(from);
                 told.extend(self.note_end(seg, from, End { to, heard_until }));
             }
             Event::TextSegment { seg, .. } | Event::TextFailed { seg, .. } => {
@@ -197,6 +209,20 @@ impl Hearing {
         }
         told.extend(self.settle(now_ms));
         told
+    }
+
+    fn begin_piece(&mut self, theirs: SegId, from: u64) {
+        self.last_number += 1;
+        let seg = SegId(self.last_number);
+        self.numbers.insert(theirs, seg);
+        self.waiting.push_back(Waiting {
+            seg,
+            from,
+            spoken_until: from,
+            end: None,
+            texts: Vec::new(),
+        });
+        self.going_on = Some((seg, from));
     }
 
     fn renumber_text(&mut self, event: &Event, number: SegId) -> Event {
@@ -228,10 +254,10 @@ impl Hearing {
     }
 
     /// Ends the piece that goes on, because what follows is not for GRUVE. The listener does not
-    /// notice that, and its text would have those words too. So without a number nobody waits for
-    /// it, and what belongs to the piece is recognised by itself.
+    /// notice that.
     fn cut_off(&mut self, heard_until: u64) -> Option<Event> {
         let (seg, from) = self.going_on.take()?;
+        self.split = self.numbers.iter().find(|it| *it.1 == seg).map(|it| *it.0);
         self.numbers.retain(|_, number| *number != seg);
         let to = self.newest_sample.min(heard_until).max(from);
         self.note_end(seg, from, End { to, heard_until })

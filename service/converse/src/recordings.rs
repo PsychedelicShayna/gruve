@@ -161,6 +161,18 @@ impl Recordings {
         (self.dictated.end == u64::MAX).then_some(self.dictated.start)
     }
 
+    pub fn is_dictated(&self, sample: u64) -> bool {
+        self.dictated.contains(&sample)
+    }
+
+    /// Where the rest of a piece begins that goes on after a dictation, if somebody speaks at this
+    /// sample. It is for GRUVE only if the key was pressed for that. Otherwise it is the last word
+    /// they dictate.
+    pub fn find_rest(&self, sample: u64) -> Option<u64> {
+        let is_pressed = self.all.last()?.pressed >= self.dictated.start;
+        (is_pressed && sample >= self.dictated.end).then_some(self.dictated.end)
+    }
+
     pub fn note_ended(&mut self, utt: UttId, at: u64) {
         if let Some(recording) = self.all.iter_mut().find(|it| it.utt == utt) {
             recording.ended = Some(at);
@@ -175,6 +187,10 @@ impl Recordings {
 
     /// The microphone is closed.
     pub fn stop(&mut self) {
+        self.is_hearing = false;
+        if self.find_dictation().is_none() {
+            self.dictated.end = self.dictated.end.min(self.end);
+        }
         for recording in &mut self.all {
             recording.is_open = false;
         }
@@ -187,10 +203,6 @@ impl Recordings {
             let last_beginning = recording.find_last_beginning();
             recording.is_all_told |= last_beginning.is_some_and(|it| told_until >= it);
             let Some(next) = recording.next_pressed else {
-        self.is_hearing = false;
-        if self.find_dictation().is_none() {
-            self.dictated.end = self.dictated.end.min(self.end);
-        }
                 continue;
             };
             let end = recording.end();
@@ -700,18 +712,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_left_of_a_forgotten_utterance() {
-        let mut recordings = Recordings::default();
-        recordings.begin(UTT, 0, 0);
-        hear(&mut recordings, 0, SECOND);
-        recordings.note_start(SegId(1), 0);
-        recordings.note_end(SegId(1), SECOND / 2, u64::MAX);
-        recordings.note_own_sound(0..10);
-        hear(&mut recordings, 100 * SECOND, 101 * SECOND);
-        recordings.forget(UTT);
-        assert_eq!(recordings.copy(UTT, &(0..SECOND)), None);
-        assert_eq!(recordings.find_piece(SegId(1)), None);
-    #[test]
     fn a_dictation_takes_nothing_from_the_next_utterance() {
         for is_dictating_longer in [true, false] {
             let mut recordings = Recordings::default();
@@ -734,6 +734,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn nothing_is_left_of_a_forgotten_utterance() {
+        let mut recordings = Recordings::default();
+        recordings.begin(UTT, 0, 0);
+        hear(&mut recordings, 0, SECOND);
+        recordings.note_start(SegId(1), 0);
+        recordings.note_end(SegId(1), SECOND / 2, u64::MAX);
+        recordings.note_own_sound(0..10);
+        hear(&mut recordings, 100 * SECOND, 101 * SECOND);
+        recordings.forget(UTT);
+        assert_eq!(recordings.copy(UTT, &(0..SECOND)), None);
+        assert_eq!(recordings.find_piece(SegId(1)), None);
         assert!(recordings.own_sounds.is_empty());
         assert_eq!(hear(&mut recordings, 101 * SECOND, 102 * SECOND).0, []);
     }
