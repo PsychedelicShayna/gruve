@@ -171,3 +171,73 @@ impl Moments {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ASKED: u64 = 10;
+    const HEARD: u64 = 20;
+    const PAUSED: u64 = 30;
+
+    fn describe(reading: Reading, unconfirmed: Option<u64>, sent_seq: Option<u64>) -> &'static str {
+        let order = unconfirmed.map(|ordered_seq| Unconfirmed {
+            utt: UttId(1),
+            ordered_seq,
+        });
+        let meant = Meant {
+            unconfirmed: order.into_iter().collect(),
+            sent_seq,
+            speech: Some(reading),
+            ..Meant::default()
+        };
+        match meant.find_newest() {
+            None => "nothing",
+            Some(Newest::Order(_)) => "the order",
+            Some(Newest::Sent) => "what goes on",
+            Some(Newest::Speech { .. }) => "the speech",
+            Some(Newest::SpeechOrOrder) => "unclear",
+        }
+    }
+
+    /// The table in the README. Each row has the time of the newest order, and what "never mind" means
+    /// if nobody has confirmed that order, and if somebody is busy with it.
+    #[test]
+    fn never_mind_during_a_speech_goes_by_the_table() {
+        let speech = |heard_seq, paused_seq| Reading {
+            asked_seq: ASKED,
+            heard_seq,
+            paused_seq,
+        };
+        let not_reported = speech(None, None);
+        let heard = speech(Some(HEARD), None);
+        let paused = speech(Some(HEARD), Some(PAUSED));
+        let paused_early = speech(None, Some(PAUSED));
+
+        let rows = [
+            (heard, ASKED - 1, "the speech", "the speech"),
+            (heard, ASKED + 1, "unclear", "unclear"),
+            (heard, HEARD + 1, "the order", "what goes on"),
+            (not_reported, ASKED - 1, "unclear", "nothing"),
+            (not_reported, ASKED + 1, "unclear", "unclear"),
+            (paused, ASKED - 1, "the speech", "the speech"),
+            (paused, ASKED + 1, "unclear", "unclear"),
+            (paused, HEARD + 1, "the order", "what goes on"),
+            (paused, PAUSED + 1, "the order", "what goes on"),
+            (paused_early, ASKED - 1, "unclear", "nothing"),
+            (paused_early, ASKED + 1, "unclear", "unclear"),
+            (paused_early, PAUSED + 1, "the order", "what goes on"),
+        ];
+        for (reading, ordered_seq, unconfirmed, sent) in rows {
+            let case = format!("{reading:?}, ordered at {ordered_seq}");
+            assert_eq!(
+                describe(reading, Some(ordered_seq), None),
+                unconfirmed,
+                "{case}"
+            );
+            assert_eq!(describe(reading, None, Some(ordered_seq)), sent, "{case}");
+        }
+        assert_eq!(describe(heard, None, None), "the speech");
+        assert_eq!(describe(not_reported, None, None), "nothing");
+    }
+}
