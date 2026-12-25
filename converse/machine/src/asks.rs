@@ -204,9 +204,9 @@ impl Machine {
     }
 
     /// A question that is being read counts from its first word, because many people answer before
-    /// they have heard it to its end. That also holds while somebody talks over it.
+    /// they have heard it to its end.
     pub(crate) fn has_assistant_asked_after(&self, seq: u64) -> bool {
-        self.is_question_read() || seq < self.held_seq
+        seq < self.held_seq || self.find_question_heard().is_some_and(|heard| seq < heard)
     }
 
     /// The newest question is the one the person has just heard.

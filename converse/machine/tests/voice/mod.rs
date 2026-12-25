@@ -42,7 +42,7 @@ pub struct Voice {
     count: usize,
     /// Those with which the assistant asks something.
     questions: Vec<usize>,
-    /// One of them was read before the last step or after it, whether or not it goes on.
+    /// One of them could be heard before the last step or after it, whether or not it goes on.
     was_question_read: bool,
     /// The last step brought one of them.
     has_new: bool,
@@ -262,7 +262,7 @@ impl Voice {
 
     fn is_question_read(&self) -> bool {
         let mut reading = self.reading.iter();
-        reading.any(|it| self.questions.contains(&it.number))
+        reading.any(|it| it.is_playing && self.questions.contains(&it.number))
     }
 
     fn note_wish(&mut self, event: Option<&Event>, rows: &[&str], effects: &[Effect]) {

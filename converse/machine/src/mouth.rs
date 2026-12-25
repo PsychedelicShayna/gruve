@@ -88,10 +88,12 @@ impl Machine {
         }
     }
 
-    /// Whether the assistant asks something aloud now, also if somebody has interrupted it.
-    pub(crate) fn is_question_read(&self) -> bool {
-        let mut current = self.mouth.current.iter();
-        current.any(|it| it.words.purpose == Purpose::Question)
+    /// If the assistant is asking something aloud, the event until which that could be heard. Nobody
+    /// hears it during a pause, so something else can be asked last then.
+    pub(crate) fn find_question_heard(&self) -> Option<u64> {
+        let current = self.mouth.current.as_ref();
+        let asking = current.filter(|it| it.words.purpose == Purpose::Question)?;
+        Some(asking.paused_seq.unwrap_or(u64::MAX))
     }
 
     pub(crate) fn describe_speech(&self) -> Option<Speaking> {
@@ -393,8 +395,8 @@ impl Machine {
         if self.is_voice_audible() {
             self.note_silence();
         }
-        if self.is_question_read() {
-            self.held_seq = self.seq;
+        if let Some(heard) = self.find_question_heard() {
+            self.held_seq = self.held_seq.max(heard.min(self.seq));
         }
         self.mouth.current.take()
     }
