@@ -143,6 +143,8 @@ pub struct Order {
     pub pressed: u64,
     /// When that really was.
     pub pressed_ms: u64,
+    /// This PC made sound while it was recorded.
+    pub is_over_sound: bool,
     pub pieces: Vec<SegId>,
     /// The event with which it was given, or given again.
     pub given: u64,
