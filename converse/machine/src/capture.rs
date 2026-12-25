@@ -1273,7 +1273,10 @@ impl Machine {
             let is_asked = spoken.forget_early_words(seg);
             return match self.find_captured() == Some(utt) {
                 true => self.consider_ending(utt),
-                false if is_asked => self.recognise_again(utt, false),
+                false if is_asked && self.can_correct(utt) => {
+                    self.settle_again(utt);
+                    self.recognise_again(utt, false);
+                }
                 false => self.consider_settled(utt),
             };
         }
