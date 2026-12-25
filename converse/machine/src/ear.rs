@@ -35,9 +35,9 @@ pub(crate) struct Ear {
     passed: Vec<Passed>,
     /// Everything that began before this sample has been told.
     heard_until: u64,
-    /// The utterance that was ended by the key last, and the last sample at which that can have been.
-    /// Its last words can still be unnoticed.
-    ended: Option<(UttId, u64)>,
+    /// The utterances that the key has just ended, the oldest first, each with the last sample at which
+    /// that can have been. Their last words can still be unnoticed.
+    ended: Vec<(UttId, u64)>,
 }
 
 #[derive(Debug)]
@@ -187,14 +187,20 @@ impl Machine {
     /// Words that nobody has noticed yet still belong to the utterance.
     pub(crate) fn wait_for_last_words(&mut self, utt: UttId) {
         let lag = self.limits.sample_lag;
-        self.ear.ended = Some((utt, self.sample + lag.as_millis() as u64 * SAMPLES_PER_MS));
+        let end = self.sample + lag.as_millis() as u64 * SAMPLES_PER_MS;
+        let timers = &self.timers;
+        let ended = &mut self.ear.ended;
+        ended.retain(|(utt, _)| timers.is_running(Timer::Heard(*utt)));
+        ended.push((utt, end));
         self.start_timer(Timer::Heard(utt), lag);
     }
 
     /// The utterance that had just been ended when these words had already begun.
     fn find_just_ended(&self, sample: u64) -> Option<UttId> {
-        let (utt, _) = self.ear.ended.filter(|(_, end)| sample < *end)?;
-        self.timers.is_running(Timer::Heard(utt)).then_some(utt)
+        let is_waiting = |utt: &UttId| self.timers.is_running(Timer::Heard(*utt));
+        let mut ended = self.ear.ended.iter();
+        let ended = ended.find(|(utt, end)| sample < *end && is_waiting(utt));
+        ended.map(|(utt, _)| *utt)
     }
 
     /// Whether the microphone can hear this PC now.

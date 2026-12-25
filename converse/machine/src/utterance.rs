@@ -214,6 +214,15 @@ impl Machine {
         }
     }
 
+    /// What is missing if nobody waits any longer for the last words of this utterance.
+    pub(crate) fn find_missing_end(&self, utt: UttId, since_seq: u64) -> Option<MissingEnd> {
+        let is_waiting = self.timers.is_running(Timer::Heard(utt));
+        is_waiting.then(|| MissingEnd {
+            since_seq,
+            is_over_sound: self.is_over_sound(),
+        })
+    }
+
     pub(crate) fn take_to_rest(&mut self, utt: UttId, rest: Rest) -> Option<Utterance> {
         self.cancel_question(utt);
         let mut utterance = self.utterances.take_open(utt)?;
@@ -221,12 +230,9 @@ impl Machine {
         if let Some(spoken) = &mut utterance.spoken {
             // If it is sent after all, it goes out as it is.
             spoken.shaping = None;
-            if self.timers.is_running(Timer::Heard(utt)) {
-                spoken.missing_end = Some(MissingEnd {
-                    since_seq: self.seq,
-                    is_over_sound: self.is_over_sound(),
-                });
-            }
+            // Whatever was asked for until now does not have it.
+            let missing_end = self.find_missing_end(utt, self.seq + 1);
+            spoken.missing_end = missing_end.or(spoken.missing_end);
             self.forget_timers_of(utt, utterance.stage, spoken);
         }
         if rest == Rest::Empty || rest == Rest::Done && utterance.stage != Stage::Sent {
