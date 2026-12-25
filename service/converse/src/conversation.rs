@@ -567,10 +567,13 @@ impl Conversation {
         match input {
             Input::End => return false,
             Input::Event { event, number } => {
-                // Whoever ends an order with the key has spoken.
-                if let Event::KeyTalk { down: true } = event {
-                    let heard = self.hearing.release_all(self.clock.now_ms());
-                    self.take_heard(heard);
+                match event {
+                    Event::Dictation { active: true } => {
+                        let heard = self.hearing.begin_dictation(self.clock.now_ms());
+                        self.take_heard(heard);
+                    }
+                    Event::Dictation { active: false } => self.hearing.end_dictation(),
+                    _ => {}
                 }
                 let seq = self.take(event, None);
                 let _ = number.send(seq);
@@ -684,12 +687,13 @@ mod tests {
         let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
         let listener = Box::new(|| Box::pin(async { anyhow::bail!("there is none") }) as _);
         let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
+        let helpers = Helpers::default();
         let begun = Conversation::new(
             journal,
             launcher,
             listener,
             None,
-            Helpers::default(),
+            helpers,
             speaker,
             Vec::new(),
         );

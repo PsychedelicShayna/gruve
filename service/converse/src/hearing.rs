@@ -30,9 +30,16 @@ struct Waiting {
     from: u64,
     /// The newest moment at which somebody surely spoke.
     spoken_until: u64,
-    to: Option<u64>,
+    end: Option<End>,
     /// Its text can come before anybody can tell what it is.
     texts: Vec<Event>,
+}
+
+/// Where a piece of speech ends, and where the microphone was when somebody told so.
+#[derive(Clone, Copy)]
+struct End {
+    to: u64,
+    heard_until: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +74,8 @@ pub struct Hearing {
     /// The conversation's number for each of the listener's. Without one it was GRUVE's own sound.
     numbers: HashMap<SegId, SegId>,
     last_number: u64,
+    /// The piece that has not ended yet, by its number, and where it began.
+    going_on: Option<(SegId, u64)>,
     /// The end of each piece of speech as an event of the conversation.
     ended_by: HashMap<SegId, u64>,
     /// The newest text of each piece.
@@ -102,6 +111,7 @@ impl Hearing {
         self.first_sample = self.newest_sample;
         self.began_ms = None;
         self.numbers.clear();
+        self.going_on = None;
     }
 
     fn find_ms(&self, sample: u64) -> u64 {
@@ -135,9 +145,15 @@ impl Hearing {
                     seg: number,
                     from,
                     spoken_until: from,
-                    to: None,
+                    end: None,
                     texts: Vec::new(),
                 });
+                self.going_on = Some((number, from));
+                // The last word before a dictation can be noticed after that has begun.
+                let dictated_from = self.recordings.find_dictation();
+                if let Some(until) = dictated_from.filter(|it| from < *it) {
+                    told.extend(self.cut_off(until));
+                }
             }
             Event::SpeechLevel { seg, sample, prob } => {
                 let sample = self.first_sample + sample;
@@ -159,10 +175,9 @@ impl Hearing {
                 let Some(seg) = self.numbers.get(seg).copied() else {
                     return told;
                 };
-                match self.waiting.iter_mut().find(|it| it.seg == seg) {
-                    Some(waiting) => waiting.to = Some(to),
-                    None => told.push(self.end_piece(seg, from, to)),
-                }
+                let heard_until = self.first_sample + envelope.audio;
+                self.going_on.take_if(|(number, _)| *number == seg);
+                told.extend(self.note_end(seg, from, End { to, heard_until }));
             }
             Event::TextSegment { seg, .. } | Event::TextFailed { seg, .. } => {
                 let Some(seg) = self.numbers.get(seg).copied() else {
@@ -195,16 +210,51 @@ impl Hearing {
         event
     }
 
-    fn end_piece(&mut self, seg: SegId, from: u64, to: u64) -> Event {
-        self.recordings.note_end(seg, to);
+    /// Returns it for the conversation, if that knows of the piece.
+    fn note_end(&mut self, seg: SegId, from: u64, end: End) -> Option<Event> {
+        match self.waiting.iter_mut().find(|it| it.seg == seg) {
+            Some(waiting) => {
+                waiting.end = Some(end);
+                None
+            }
+            None => Some(self.end_piece(seg, from, end)),
+        }
+    }
+
+    fn end_piece(&mut self, seg: SegId, from: u64, end: End) -> Event {
+        let End { to, heard_until } = end;
+        self.recordings.note_end(seg, to, heard_until);
         Event::SpeechEnd { seg, from, to }
+    }
+
+    /// Ends the piece that goes on, because what follows is not for GRUVE. The listener does not
+    /// notice that, and its text would have those words too. So without a number nobody waits for
+    /// it, and what belongs to the piece is recognised by itself.
+    fn cut_off(&mut self, heard_until: u64) -> Option<Event> {
+        let (seg, from) = self.going_on.take()?;
+        self.numbers.retain(|_, number| *number != seg);
+        let to = self.newest_sample.min(heard_until).max(from);
+        self.note_end(seg, from, End { to, heard_until })
+    }
+
+    /// Somebody begins to dictate, maybe right behind their last word to GRUVE. Returns what the
+    /// conversation has to know before that.
+    pub fn begin_dictation(&mut self, now_ms: u64) -> Vec<Event> {
+        let until = self.recordings.begin_dictation(self.newest_sample);
+        let mut told: Vec<Event> = self.cut_off(until).into_iter().collect();
+        told.extend(self.settle(now_ms));
+        told
+    }
+
+    pub fn end_dictation(&mut self) {
+        self.recordings.end_dictation(self.newest_sample);
     }
 
     fn judge(&self, waiting: &Waiting, now_ms: u64) -> Verdict {
         let stretch = Stretch {
             start_ms: self.find_ms(waiting.from),
             spoken_until_ms: self.find_ms(waiting.spoken_until),
-            end_ms: waiting.to.map(|to| self.find_ms(to)),
+            end_ms: waiting.end.map(|end| self.find_ms(end.to)),
         };
         self.own_sounds.judge(stretch, now_ms)
     }
@@ -229,15 +279,15 @@ impl Hearing {
                     break;
                 }
                 Verdict::OwnSound => {
-                    let to = waiting.to.unwrap_or(self.newest_sample);
+                    let to = waiting.end.map_or(self.newest_sample, |end| end.to);
                     self.recordings.note_own_sound(waiting.from..to);
                     self.numbers.retain(|_, number| *number != waiting.seg);
                 }
                 _ => {
-                    let Waiting { seg, from, to, .. } = waiting;
+                    let Waiting { seg, from, end, .. } = waiting;
                     self.earlier.extend(self.recordings.note_start(seg, from));
                     told.push(Event::SpeechStart { seg, sample: from });
-                    told.extend(to.map(|to| self.end_piece(seg, from, to)));
+                    told.extend(end.map(|end| self.end_piece(seg, from, end)));
                     told.extend(waiting.texts);
                 }
             }
@@ -400,6 +450,13 @@ impl Hearing {
     /// now.
     pub fn forget(&mut self, utt: UttId) -> Vec<u64> {
         self.recordings.forget(utt);
+        let waiting: HashSet<SegId> = self.waiting.iter().map(|it| it.seg).collect();
+        let is_known = |seg: &SegId| waiting.contains(seg) || self.recordings.has_piece(*seg);
+        self.numbers.retain(|_, seg| is_known(seg));
+        self.ended_by.retain(|seg, _| is_known(seg));
+        self.revisions.retain(|seg, _| is_known(seg));
+        self.asked.retain(is_known);
+        self.answered.retain(is_known);
         self.requests
             .extract_if(.., |request| request.utt == utt)
             .map(|request| request.id)
@@ -564,6 +621,34 @@ mod tests {
             "{event:?}"
         );
         assert_eq!(cause, 7);
+    }
+
+    #[test]
+    fn nothing_is_remembered_of_orders_that_are_over() {
+        let mut hearing = Hearing::default();
+        hearing.begin_program();
+        for place in 1..=20 {
+            let begun = place * 60_000;
+            let (utt, seg) = (UttId(place), SegId(place));
+            hearing
+                .recordings
+                .begin(utt, begun * SAMPLES_PER_MS, begun * SAMPLES_PER_MS);
+            let second = begun + 1_000;
+            let spoken = [start(begun, place), end(begun, second, place)];
+            follow(&mut hearing, &spoken);
+            hearing.ask_piece(utt, seg, place);
+            follow(&mut hearing, &[text(second + 900, place)]);
+            hearing.add_samples((second + 1_000) * SAMPLES_PER_MS, &[0; 160]);
+            hearing.forget(utt);
+        }
+        let remembered = [
+            hearing.numbers.len(),
+            hearing.ended_by.len(),
+            hearing.revisions.len(),
+            hearing.asked.len(),
+            hearing.answered.len(),
+        ];
+        assert!(remembered.iter().all(|it| *it <= 1), "{remembered:?}");
     }
 
     #[test]

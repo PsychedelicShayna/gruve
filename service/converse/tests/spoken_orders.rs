@@ -126,6 +126,52 @@ async fn a_sound_of_gruve_is_not_speech() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_sound_of_gruve_is_not_speech_when_the_key_is_pressed_right_behind_it() {
+    let (mut world, room, _) = begin(Vec::new()).await;
+    world.tell(Event::KeyTalk { down: true }).await;
+    sleep(Duration::from_millis(20)).await;
+    let press = async {
+        // The listener has not told the end of the sound yet.
+        sleep(Duration::from_millis(500)).await;
+        world.tell(Event::KeyTalk { down: true }).await;
+    };
+    tokio::join!(room.sound(Some("Okay."), Duration::from_millis(150)), press);
+
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Empty));
+    let is_speech = |event: &Event| matches!(event, Event::SpeechStart { .. });
+    assert!(!events.iter().any(|envelope| is_speech(&envelope.event)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn whoever_dictates_right_behind_an_order_does_not_add_to_it() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes([Whole::Text(ORDER), Whole::Text(ORDER)]);
+    world.press().await;
+    // The listener hears no pause between the two.
+    let dictate = async {
+        sleep(Duration::from_secs(1)).await;
+        world.tell(Event::Dictation { active: true }).await;
+    };
+    let both = "Is the library open on Sundays? Dear diary, nobody reads this.";
+    tokio::join!(room.sound(Some(both), Duration::from_secs(4)), dictate);
+    world.tell(Event::Dictation { active: false }).await;
+
+    let mut events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Done));
+    events.extend(world.settle().await);
+    let prompts = script.lock().unwrap().prompts.clone();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains(ORDER), "{}", prompts[0]);
+    let is_told = |it: &Envelope| format!("{:?}", it.event).contains("diary");
+    assert!(!events.iter().any(is_told));
+    for samples in room.list_asked() {
+        assert_loud_for(&samples, 1_050);
+    }
+    assert_loud_for(&world.read_recording(), 1_050);
+}
+
+#[tokio::test(start_paused = true)]
 async fn whoever_speaks_during_a_sound_is_heard() {
     let (mut world, room, script) = begin(answer_yes()).await;
     room.answer_wholes([Whole::Text(ORDER)]);

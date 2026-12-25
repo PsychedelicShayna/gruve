@@ -14,6 +14,8 @@ pub(crate) struct Ask {
     worker: Option<WorkerId>,
     pub(crate) what: String,
     pub(crate) serious: bool,
+    /// The event with which it was asked.
+    asked_seq: u64,
     origin: Origin,
 }
 
@@ -106,6 +108,7 @@ impl Machine {
             worker,
             what,
             serious,
+            asked_seq: self.seq,
             origin,
         });
     }
@@ -189,6 +192,21 @@ impl Machine {
             let why = "nobody answered in time";
             self.tell_refused(gone, why);
         }
+    }
+
+    /// Whether the assistant has asked something itself since the newest question about the desktop.
+    /// Both sound the same, and the person answers what they heard last. It counts even if they have
+    /// said something since: that can have been "explain", and then the "yes" is still for the
+    /// assistant.
+    pub(crate) fn has_assistant_asked_since(&self) -> bool {
+        let newest = self.asks.open.last();
+        newest.is_some_and(|ask| self.has_assistant_asked_after(ask.asked_seq))
+    }
+
+    /// A question that is being read counts from its first word, because many people answer before
+    /// they have heard it to its end.
+    pub(crate) fn has_assistant_asked_after(&self, seq: u64) -> bool {
+        seq < self.held_seq || self.find_question_heard().is_some_and(|heard| seq < heard)
     }
 
     /// The newest question is the one the person has just heard.

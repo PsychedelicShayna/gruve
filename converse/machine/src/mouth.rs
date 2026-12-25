@@ -16,6 +16,7 @@ use crate::workers::worker_name;
 
 /// How many characters the voice speaks in a second, for a rough estimate.
 const CHARACTERS_PER_SECOND: usize = 15;
+const REPLY: &str = "Their reply, if any, arrives as your next message.";
 
 /// Something to read aloud.
 #[derive(Clone, Debug)]
@@ -87,6 +88,14 @@ impl Machine {
         }
     }
 
+    /// If the assistant is asking something aloud, the event until which that could be heard. Nobody
+    /// hears it during a pause, so something else can be asked last then.
+    pub(crate) fn find_question_heard(&self) -> Option<u64> {
+        let current = self.mouth.current.as_ref();
+        let asking = current.filter(|it| it.words.purpose == Purpose::Question)?;
+        Some(asking.paused_seq.unwrap_or(u64::MAX))
+    }
+
     pub(crate) fn describe_speech(&self) -> Option<Speaking> {
         self.mouth.current.as_ref().map(|current| Speaking {
             speech: current.speech,
@@ -138,17 +147,10 @@ impl Machine {
 
         let seconds = text.chars().count().div_ceil(CHARACTERS_PER_SECOND);
         let unit = if seconds == 1 { "second" } else { "seconds" };
-        let begin = if self.is_person_talking() {
-            self.row("M2");
-            "They are talking. It is read to them when they are done"
-        } else {
-            "Speaking"
-        };
+        let begin = self.describe_beginning();
         let afterwards = match purpose {
             Purpose::Reading => "You will be told when it has ended.",
-            Purpose::Answer | Purpose::Question => {
-                "Their reply, if any, arrives as your next message."
-            }
+            Purpose::Answer | Purpose::Question => REPLY,
         };
         self.note_work();
         self.say(text, purpose);
@@ -157,6 +159,22 @@ impl Machine {
             format!("{begin}, about {seconds} {unit}. End your turn. {afterwards}"),
             false,
         );
+    }
+
+    fn describe_beginning(&mut self) -> &'static str {
+        if self.is_person_talking() {
+            self.row("M2");
+            "They are talking. It is read to them when they are done"
+        } else {
+            "Speaking"
+        }
+    }
+
+    /// Reads the note of a report, and tells the assistant no more than that.
+    pub(crate) fn speak_note(&mut self, call: &CallId, note: &str) {
+        let begin = self.describe_beginning();
+        self.say(note.to_owned(), Purpose::Answer);
+        self.answer(call, format!("{begin}. End your turn. {REPLY}"), false);
     }
 
     /// Reads it now, or as soon as it can be heard.
@@ -377,6 +395,9 @@ impl Machine {
         if self.is_voice_audible() {
             self.note_silence();
         }
+        if let Some(heard) = self.find_question_heard() {
+            self.held_seq = self.held_seq.max(heard.min(self.seq));
+        }
         self.mouth.current.take()
     }
 
@@ -416,6 +437,11 @@ impl Machine {
             return self.start_voice_again(failed, true);
         }
 
+        // They are asked on the screen instead.
+        let mut waiting = self.mouth.waiting.iter();
+        if waiting.any(|it| it.purpose == Purpose::Question) {
+            self.held_seq = self.seq;
+        }
         let mut origin = failed.words.origin;
         let mut unheard = vec![failed.words.text];
         for words in std::mem::take(&mut self.mouth.waiting) {
