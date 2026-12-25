@@ -46,6 +46,8 @@ pub enum Effect {
         seg: SegId,
         local: bool,
     },
+    /// Everything from the first piece of speech in the utterance to its last. What belongs to it is
+    /// written down in the README of `converse/machine`.
     TranscribeWhole {
         utt: UttId,
         local: bool,
