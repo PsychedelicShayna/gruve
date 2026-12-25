@@ -144,6 +144,12 @@ impl Turn {
         self.unsent_news.iter().any(|item| item.wakes)
     }
 
+    /// Whether the person has learned nothing yet about something that the assistant has now.
+    pub(crate) fn is_unanswered(&self) -> bool {
+        let mut prompts = self.prompts.iter();
+        prompts.any(|it| it.accepted && !it.is_answered && it.is_still_needed())
+    }
+
     fn is_reminder_unsent(&self) -> bool {
         let mut unsent = self.unsent_news.iter();
         unsent.any(|item| item.news == News::Unreported)

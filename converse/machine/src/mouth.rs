@@ -65,6 +65,8 @@ pub(crate) struct Mouth {
     /// An order interrupted a speech at this sentence of so many. The assistant learns it with that
     /// order.
     pub(crate) stopped: Option<(u16, u16)>,
+    /// The notes about other orders that were done while something was read.
+    pub(crate) done_meanwhile: Vec<String>,
 }
 
 impl Machine {
@@ -468,6 +470,7 @@ impl Machine {
             self.row("M9");
         }
         self.mouth.waiting.clear();
+        self.mouth.done_meanwhile.clear();
         self.stop_voice();
         self.mouth.stopped = None;
     }

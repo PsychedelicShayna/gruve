@@ -401,6 +401,7 @@ impl Machine {
         self.end_interrupted_speech();
         self.send_what_is_ready();
         self.let_voice_follow();
+        self.tell_what_is_done();
         self.fall_asleep_when_done();
         self.resume_media_when_done();
         self.close_run_that_nobody_can_answer();
