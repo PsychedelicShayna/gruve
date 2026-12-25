@@ -10,7 +10,8 @@ use crate::{
 };
 
 /// The clock a timer runs on. Timers about speech count audio, so that a delay in recognition
-/// does not look like silence.
+/// does not look like silence. The beginning of speech is noticed a little later than it is said,
+/// so such a timer only fires once everything that began before its moment has been told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Clock {
@@ -45,6 +46,8 @@ pub enum Effect {
         seg: SegId,
         local: bool,
     },
+    /// Everything from the first piece of speech in the utterance to its last. What belongs to it is
+    /// written down in the README of `converse/machine`.
     TranscribeWhole {
         utt: UttId,
         local: bool,

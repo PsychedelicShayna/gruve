@@ -90,3 +90,32 @@ fn a_snapshot_shows_who_is_working_and_what_is_asked() {
     );
     assert_eq!(snapshot["run_open"], true);
 }
+
+#[test]
+fn a_snapshot_shows_the_words_of_an_order_that_is_being_spoken() {
+    let mut machine = Machine::new(Limits::default());
+    feed(
+        &mut machine,
+        &[
+            json!({"type": "mic.up", "source": "desk"}),
+            json!({"type": "key.talk", "down": true}),
+            json!({"type": "speech.start", "seg": 1, "sample": 1600}),
+            json!({"type": "speech.end", "seg": 1, "from": 1600, "to": 3200}),
+            json!({"type": "speech.start", "seg": 2, "sample": 4800}),
+            json!({"type": "text.segment", "seg": 1, "rev": 2, "text": "Turn the page",
+                "last": true, "witness": "clear"}),
+            json!({"type": "speech.end", "seg": 2, "from": 4800, "to": 6400}),
+            json!({"type": "text.segment", "seg": 2, "rev": 1, "text": "Said by the film.",
+                "last": true, "witness": "echo"}),
+        ],
+    );
+
+    // What the PC said itself is not among the words.
+    let snapshot = serde_json::to_value(machine.snapshot()).unwrap();
+    assert_eq!(snapshot["ear"], "capturing");
+    assert_eq!(
+        snapshot["utterances"],
+        json!([{"utt": 1, "began": "key", "stage": "collecting",
+            "segments": [{"seg": 1, "rev": 2, "text": "Turn the page"}]}])
+    );
+}

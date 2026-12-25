@@ -1,0 +1,9 @@
+{"about":"The key says so when nothing can be heard, or when the words would be meant for the dictation."}
+{"at":0,"event":{"type":"mic.up","source":"desk"},"rows":["E1"],"effects":[{"effect":"emit","type":"ear","state":"asleep","until_ms":null},{"effect":"cue","cue":"engine.closed","trim_db":0}]}
+{"at":1000,"event":{"type":"dictation","active":true},"rows":["E23"],"effects":[]}
+{"at":1000,"event":{"type":"key.talk","down":true},"rows":["E25"],"effects":[{"effect":"cue","cue":"say.no","trim_db":0},{"effect":"emit","type":"notice","text":"Dictation is listening. End it first.","hint":null,"problem":null}]}
+{"at":1150,"event":{"type":"key.talk","down":false},"rows":[],"effects":[]}
+{"at":1150,"event":{"type":"dictation","active":false},"rows":[],"effects":[]}
+{"at":3150,"event":{"type":"mic.down","why":"no_microphone"},"rows":["E2"],"effects":[{"effect":"emit","type":"ear","state":"off","until_ms":null},{"effect":"cue","cue":"error.engine","trim_db":0},{"effect":"emit","type":"notice","text":"The microphone is gone.","hint":null,"problem":"no_microphone"}]}
+{"at":3650,"event":{"type":"key.talk","down":true},"rows":["E25"],"effects":[{"effect":"cue","cue":"error.engine","trim_db":0},{"effect":"emit","type":"notice","text":"Nothing can be heard, because the microphone is off.","hint":null,"problem":"no_microphone"}]}
+{"at":3800,"event":{"type":"key.talk","down":false},"rows":[],"effects":[]}

@@ -1,31 +1,109 @@
 //! What the person asked for, from the first moment to a resting place.
 //!
-//! Every utterance reaches exactly one resting place: done, kept, parked, dropped or empty. So
-//! far they are typed, so they begin complete and only wait for the judge and the assistant.
+//! Every utterance reaches exactly one resting place: done, kept, parked, dropped or empty. What
+//! is typed begins complete and only waits for the judge and the assistant. What is spoken comes
+//! here from `capture.rs` and `settle.rs`.
+
+use std::cmp::Reverse;
+use std::time::Duration;
 
 use gruve_events::{
-    AskId, Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, PromptId, Rest, Stage,
-    State, Timer, UttId, Words,
+    AskId, Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, PromptId, Rest, SegId,
+    Stage, State, Timer, UttId, Words,
 };
 
 use crate::Machine;
-use crate::phrases::{Meaning, understand};
+use crate::capture::Spoken;
+use crate::moments::{Failed, Meant, Unclear, Unconfirmed};
+use crate::notices::{SURE_TRY_AGAIN, SURE_YES, TRY_AGAIN};
+use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
 
 #[derive(Debug)]
 pub(crate) struct Utterance {
     pub(crate) utt: UttId,
+    pub(crate) began: Began,
+    /// The event with which it was ordered, or ordered again.
+    pub(crate) ordered_seq: u64,
+    /// The first of them. What was said is no newer if the same recording is sent again.
+    pub(crate) began_seq: u64,
+    /// The one with which it was kept for the first time. Nothing in it was said later.
+    pub(crate) kept_seq: Option<u64>,
     pub(crate) stage: Stage,
     pub(crate) raw: String,
+    pub(crate) cleaned: Option<String>,
     pub(crate) words: Words,
     /// The question to the judge that is still open.
-    question: Option<AskId>,
+    pub(crate) question: Option<AskId>,
     /// Checked, and only waiting for its turn to be sent.
-    is_ready: bool,
+    pub(crate) is_ready: bool,
     /// The last attempt to send it, while "never mind" can still mean it.
     pub(crate) attempt: Option<PromptId>,
     /// An earlier attempt may have run.
     pub(crate) resend: bool,
+    /// How it was heard, unless it was typed.
+    pub(crate) spoken: Option<Spoken>,
+}
+
+impl Utterance {
+    pub(crate) fn new(utt: UttId, began: Began, ordered_seq: u64) -> Utterance {
+        Utterance {
+            utt,
+            began,
+            ordered_seq,
+            began_seq: ordered_seq,
+            kept_seq: None,
+            stage: Stage::Checking,
+            raw: String::new(),
+            cleaned: None,
+            words: Words::Undecided,
+            question: None,
+            is_ready: false,
+            attempt: None,
+            resend: false,
+            spoken: None,
+        }
+    }
+
+    /// Whether the recording still goes on. The key can end an order before the last word is over.
+    pub(crate) fn is_being_spoken(&self) -> bool {
+        let is_talking = self.spoken.as_ref().is_some_and(Spoken::is_talking);
+        self.stage == Stage::Collecting || is_talking
+    }
+
+    /// The event from which on orders are later than a command in this one. The key can also be
+    /// pressed after the words have begun. Then everything before the key counts.
+    pub(crate) fn find_order_since(&self, find_beginning: impl Fn(&Spoken) -> Option<u64>) -> u64 {
+        let began_seq = self.spoken.as_ref().and_then(find_beginning);
+        self.began_seq.max(began_seq.unwrap_or_default())
+    }
+
+    /// The same for a command, from the first to the last place where it can have begun.
+    pub(crate) fn find_possible_beginnings_of(&self, command: Command) -> (u64, u64) {
+        let spoken = self.spoken.as_ref();
+        let beginnings = spoken.and_then(|it| it.find_beginning_of(command));
+        let (first, last) = beginnings.unwrap_or_default();
+        // Then the key has not necessarily come between its words and what was ordered before.
+        let is_unclear = spoken.is_some_and(Spoken::has_pieces_of_another);
+        let first = match is_unclear {
+            true => first,
+            false => self.began_seq.max(first),
+        };
+        (first, self.began_seq.max(last))
+    }
+
+    pub(crate) fn is_denied(&self, command: Command) -> bool {
+        let mut spoken = self.spoken.iter();
+        spoken.any(|it| it.is_denied(command))
+    }
+
+    /// The final text, or as much of it as is known.
+    pub(crate) fn text(&self) -> String {
+        match &self.spoken {
+            Some(spoken) if !spoken.is_final => spoken.join_text(),
+            _ => self.raw.clone(),
+        }
+    }
 }
 
 /// An order that was not carried out. It waits for "try again".
@@ -65,9 +143,109 @@ impl Utterances {
         self.open.iter_mut().find(|open| open.utt == utt)
     }
 
+    /// How it was heard, also if it is kept.
+    pub(crate) fn find_unsent_speech(&mut self, utt: UttId) -> Option<&mut Spoken> {
+        let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
+        let mut unsent = self.open.iter_mut().chain(kept);
+        unsent.find(|it| it.utt == utt)?.spoken.as_mut()
+    }
+
+    /// The pieces in which nobody has heard any words. A recording that came to rest has told its own
+    /// already.
+    pub(crate) fn list_noises(&self) -> Vec<SegId> {
+        let spoken = self.open.iter().filter_map(|it| it.spoken.as_ref());
+        spoken.flat_map(Spoken::list_noises).collect()
+    }
+
+    /// Whether a later recording has words that nobody can place, and that can have been said before the
+    /// key ended this one.
+    pub(crate) fn may_later_ones_have_end_of(&self, utt: UttId) -> bool {
+        let mut open = self.open.iter();
+        let Some(spoken) = open
+            .find(|it| it.utt == utt)
+            .and_then(|it| it.spoken.as_ref())
+        else {
+            return false;
+        };
+        let kept = self.kept.iter().map(|kept| &kept.utterance);
+        let later = self.open.iter().chain(kept).filter(|it| it.utt > utt);
+        let mut later = later.filter_map(|it| it.spoken.as_ref());
+        spoken.has_lost_end || later.any(|it| spoken.may_have_end_in(it))
+    }
+
+    /// This recording is gone now, but some of its words can still be the end of an earlier one.
+    fn note_lost_ends(&mut self, gone: &Utterance) {
+        let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
+        let earlier = self.open.iter_mut().chain(kept);
+        let earlier = earlier.filter(|it| it.utt < gone.utt);
+        for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
+            let later = gone.spoken.as_ref();
+            spoken.has_lost_end |= later.is_some_and(|it| spoken.may_have_end_in(it));
+        }
+    }
+
+    /// This recording has words that nobody was told of. They can have been the end of an earlier one.
+    pub(crate) fn note_lost_words(&mut self, gone: UttId) {
+        let Some(at) = self.open.iter().position(|it| it.utt == gone) else {
+            return;
+        };
+        let lost = self.open.remove(at);
+        if let Some(later) = &lost.spoken {
+            let earlier = self.open.iter_mut().filter(|it| it.utt < gone);
+            for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
+                spoken.has_lost_end |= spoken.may_have_untold_words_in(later);
+            }
+        }
+        self.open.insert(at, lost);
+    }
+
+    /// These pieces have no words that could belong to any recording.
+    fn forget_noises(&mut self, noises: &[SegId]) {
+        let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
+        let spoken = self.open.iter_mut().chain(kept);
+        for spoken in spoken.filter_map(|it| it.spoken.as_mut()) {
+            spoken.maybe_its_end.retain(|it| !noises.contains(it));
+        }
+    }
+
+    /// Whether it is still being recorded. Afterwards somebody has already said how it ended.
+    pub(crate) fn is_collecting(&self, utt: UttId) -> bool {
+        self.open
+            .iter()
+            .any(|open| open.utt == utt && open.stage == Stage::Collecting)
+    }
+
     pub(crate) fn take_open(&mut self, utt: UttId) -> Option<Utterance> {
         let place = self.open.iter().position(|open| open.utt == utt)?;
         Some(self.open.remove(place))
+    }
+
+    /// Takes out what was ordered since then and has not been accepted.
+    pub(crate) fn take_ordered_since(&mut self, seq: u64) -> Vec<Utterance> {
+        let is_later = |open: &mut Utterance| open.ordered_seq > seq && open.stage != Stage::Sent;
+        self.open.extract_if(.., is_later).collect()
+    }
+
+    pub(crate) fn is_kept(&self, utt: UttId) -> bool {
+        self.kept.iter().any(|kept| kept.utterance.utt == utt)
+    }
+
+    fn has_failed(&self, utt: UttId, since_seq: u64) -> bool {
+        let mut kept = self.kept.iter();
+        kept.any(|kept| kept.utterance.utt == utt && kept.since_seq == since_seq)
+    }
+
+    /// Whether the assistant does not have the order, and nobody has dropped it or sent it again.
+    fn is_waiting(&self, order: Unconfirmed) -> bool {
+        let unsent = self.open.iter().filter(|open| open.stage != Stage::Sent);
+        let mut all = unsent.chain(self.kept.iter().map(|kept| &kept.utterance));
+        all.any(|it| it.utt == order.utt && it.ordered_seq == order.ordered_seq)
+    }
+
+    fn take_kept(&mut self, utt: UttId) -> Option<Kept> {
+        let mut kept = self.kept.iter();
+        let place = kept.position(|kept| kept.utterance.utt == utt)?;
+        Some(self.kept.remove(place))
     }
 
     /// The kept order whose acceptance is still possible.
@@ -93,8 +271,7 @@ impl Machine {
         }
     }
 
-    /// Ends the wait for the judge, if there still is one.
-    fn stop_checking(&mut self, utt: UttId) {
+    pub(crate) fn cancel_question(&mut self, utt: UttId) {
         let question = self
             .utterances
             .find_open(utt)
@@ -102,12 +279,36 @@ impl Machine {
         if let Some(ask) = question {
             self.act(Effect::CancelJudge { ask });
         }
-        self.clear_timer(Timer::Check(utt));
     }
 
-    fn take_to_rest(&mut self, utt: UttId, rest: Rest) -> Option<Utterance> {
-        self.stop_checking(utt);
-        let utterance = self.utterances.take_open(utt)?;
+    pub(crate) fn take_to_rest(&mut self, utt: UttId, rest: Rest) -> Option<Utterance> {
+        self.cancel_question(utt);
+        let mut utterance = self.utterances.take_open(utt)?;
+        self.clear_timer(Timer::Check(utt));
+        if let Some(spoken) = &mut utterance.spoken {
+            self.utterances.forget_noises(&spoken.list_noises());
+            // If it is sent after all, it goes out as it is.
+            spoken.shaping = None;
+            // Of a recording that nobody needs any more, nothing is missing.
+            let is_gone = match rest {
+                Rest::Done => utterance.stage != Stage::Sent,
+                Rest::Empty | Rest::Dropped => true,
+                _ => false,
+            };
+            if is_gone {
+                self.forget_end_of(utt);
+            } else {
+                // Whatever was asked for until now does not have it.
+                let known_until = spoken.known_until();
+                let missing_end = self.stop_waiting_for_last_words(utt, known_until, self.seq + 1);
+                spoken.missing_end = missing_end.or(spoken.missing_end);
+            }
+            self.forget_timers_of(utt, utterance.stage, spoken);
+        }
+        if rest == Rest::Empty || rest == Rest::Done && utterance.stage != Stage::Sent {
+            self.moments.remove(utt);
+        }
+        self.utterances.note_lost_ends(&utterance);
         self.emit(Event::UttRest { utt, rest });
         Some(utterance)
     }
@@ -123,7 +324,8 @@ impl Machine {
         {
             why = KeptWhy::MayHaveRun(problem);
         }
-        if let Some(utterance) = self.take_to_rest(utt, Rest::Kept(why)) {
+        if let Some(mut utterance) = self.take_to_rest(utt, Rest::Kept(why)) {
+            utterance.kept_seq.get_or_insert(self.seq);
             self.utterances.kept.push(Kept {
                 utterance,
                 why,
@@ -157,75 +359,120 @@ impl Machine {
         }
     }
 
+    /// A new question replaces the one before it, because the text has changed since.
+    pub(crate) fn ask_judge(&mut self, utt: UttId, text: &str, silence: Duration) {
+        self.cancel_question(utt);
+        let ask = self.numbers.next_ask();
+        if let Some(utterance) = self.utterances.find_open(utt) {
+            utterance.question = Some(ask);
+            utterance.words = Words::Undecided;
+        }
+        self.act(Effect::AskJudge {
+            ask,
+            utt,
+            text: text.to_owned(),
+            silence_ms: silence.as_millis() as u32,
+        });
+    }
+
     /// Typed text needs no cleaning, and it is always meant for the assistant. Only whether it
     /// asks for spoken words is open. An order to explain certainly does.
     fn check_typed(&mut self, utt: UttId, text: &str) {
-        let asks_for_words = matches!(
-            understand(text),
-            Meaning::Command {
-                command: Command::Explain,
-                ..
-            }
-        );
-        let question = (!asks_for_words).then(|| self.numbers.next_ask());
-
+        let asks_for_words = wants_words(text);
         self.utterances.open.push(Utterance {
-            utt,
-            stage: Stage::Checking,
             raw: text.to_owned(),
-            words: match asks_for_words {
-                true => Words::Required,
-                false => Words::Undecided,
-            },
-            question,
-            is_ready: asks_for_words,
-            attempt: None,
-            resend: false,
+            ..Utterance::new(utt, Began::Typed, self.seq)
         });
 
         // Nobody types by accident, so it has to survive from the first moment.
         self.act(Effect::KeepAudio { utt });
         self.enter_stage(utt, Stage::Checking);
-        if let Some(ask) = question {
-            self.act(Effect::AskJudge {
-                ask,
-                utt,
-                text: text.to_owned(),
-                silence_ms: 0,
-            });
+        if asks_for_words {
+            self.require_words(utt);
+        } else {
+            self.ask_judge(utt, text, Duration::ZERO);
             self.start_timer(Timer::Check(utt), self.limits.check);
         }
     }
 
-    /// The newest order that the assistant has not confirmed. One that was given up counts too,
-    /// because it can still be accepted, but not if a later order has replaced it.
-    fn find_unconfirmed_order(&self) -> Option<UttId> {
+    /// Nobody has to judge it. A sound alone would explain nothing.
+    pub(crate) fn require_words(&mut self, utt: UttId) {
+        self.cancel_question(utt);
+        if let Some(utterance) = self.utterances.find_open(utt) {
+            utterance.words = Words::Required;
+        }
+        self.consider_ready(utt);
+    }
+
+    /// The orders that the assistant has not confirmed, the newest first. One that was given up counts
+    /// too, because it can still be accepted, but not if a later order has replaced it.
+    fn list_unconfirmed_orders(&self) -> Vec<Unconfirmed> {
         let current = self.turn.order.as_ref().map(|order| order.prompt);
-        let given_up = self
+        let open = self.utterances.open.iter().rev();
+        let waiting = open.filter(|open| open.stage != Stage::Sent);
+        let mut given_up: Vec<_> = self
             .utterances
             .kept
             .iter()
             .filter(|kept| kept.why == KeptWhy::MaybeSent && kept.utterance.attempt > current)
-            .max_by_key(|kept| kept.utterance.attempt)
-            .map(|kept| kept.utterance.utt);
-        self.utterances
-            .open
-            .iter()
-            .rfind(|open| open.stage != Stage::Sent)
-            .map_or(given_up, |open| Some(open.utt))
+            .collect();
+        given_up.sort_by_key(|kept| Reverse(kept.utterance.attempt));
+        let given_up = given_up.into_iter().map(|kept| &kept.utterance);
+        let orders = waiting.chain(given_up).map(|it| Unconfirmed {
+            utt: it.utt,
+            ordered_seq: it.ordered_seq,
+        });
+        orders.collect()
     }
 
+    /// Somebody can begin to say a command at any moment, and it is only understood later.
+    pub(crate) fn note_what_commands_mean(&mut self) {
+        let meant = Meant {
+            unconfirmed: self.list_unconfirmed_orders(),
+            failed: self.find_failed(),
+            is_answer: self.has_assistant_asked_since_failure(),
+        };
+        self.moments.note(self.seq, meant);
+        // Words before the talk key count from the key on.
+        let mut open = self.utterances.open.iter();
+        if open.all(|it| it.spoken.is_none()) {
+            let kept = self.utterances.kept.iter().map(|it| &it.utterance);
+            let kept = kept.filter(|it| it.spoken.is_some());
+            let said = kept.filter_map(|it| Some((it.began_seq, it.kept_seq?)));
+            self.moments.forget_earlier(&said.collect::<Vec<_>>());
+        }
+    }
+
+    /// It was said with one of these events or in between. An order that may not be meant stays.
+    pub(crate) fn never_mind_between(&mut self, first: u64, last: u64) {
+        let find_newest = |it: &Meant| it.unconfirmed.first().copied();
+        match self.moments.find_between(first, last, find_newest) {
+            Ok(meant) => self.take_back_order(meant),
+            Err(Unclear) => self.decline_never_mind(),
+        }
+    }
+
+    pub(crate) fn decline_never_mind(&mut self) {
+        self.play(Cue::Say(State::No));
+        self.notify_with_hint("It is not clear which order you mean.", "stop");
+    }
+
+    /// It is said now, by hand.
     pub(crate) fn never_mind(&mut self) {
-        match self.find_unconfirmed_order() {
-            Some(utt) => {
-                self.cancel_order(utt);
-            }
-            None => {
-                self.play(Cue::Say(State::No));
-                if self.utterances.any_open() {
-                    self.notify_with_hint("The assistant already has it.", "stop");
-                }
-            }
+        let meant = self.list_unconfirmed_orders().first().copied();
+        self.take_back_order(meant);
+    }
+
+    /// If the order that was meant is out by now, no other one takes its place.
+    fn take_back_order(&mut self, meant: Option<Unconfirmed>) {
+        if let Some(order) = meant.filter(|it| self.utterances.is_waiting(*it)) {
+            self.cancel_order(order.utt);
+            return;
+        }
+        self.play(Cue::Say(State::No));
+        let mut open = self.utterances.open.iter();
+        if open.any(|open| open.stage == Stage::Sent) {
+            self.notify_with_hint("The assistant already has it.", "stop");
         }
     }
 
@@ -249,9 +496,9 @@ impl Machine {
         }
 
         if self.take_to_rest(utt, Rest::Dropped).is_none() {
-            self.utterances
-                .kept
-                .retain(|kept| kept.utterance.utt != utt);
+            if let Some(kept) = self.utterances.take_kept(utt) {
+                self.utterances.note_lost_ends(&kept.utterance);
+            }
             self.emit(Event::UttRest {
                 utt,
                 rest: Rest::Dropped,
@@ -270,23 +517,63 @@ impl Machine {
     /// be undone also needs GRUVE's name, so that no stray word allows it. A command from a key or
     /// the command line has no name, and cannot say which question it means. So far only the
     /// assistant explains anything.
-    pub(crate) fn is_command_now(&mut self, command: Command, by_name: bool) -> bool {
-        let is_serious = self.asks.open.last().map(|newest| newest.serious);
-        match (command, is_serious) {
+    pub(crate) fn is_command_now(&self, command: Command, by_name: bool) -> bool {
+        match (command, self.is_newest_serious()) {
             (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
-            (Command::Approve | Command::Refuse, _)
-                if !by_name && self.has_assistant_asked_since() =>
-            {
-                let text = "That goes to the assistant. A step on the desktop still waits.";
-                self.notify_with_hint(text, "number one, do it");
-                false
-            }
-            (Command::Approve, Some(true)) if !by_name => {
-                self.notify_with_hint("This cannot be undone.", "number one, do it");
-                false
-            }
+            (Command::Approve | Command::Refuse, _) if self.has_assistant_asked_since() => by_name,
+            (Command::Approve, Some(true)) => by_name,
+            // "Send it" is also what somebody answers who was asked whether to send something.
+            (Command::TryAgain, _) => by_name || !self.has_assistant_asked_since_failure(),
             _ => true,
         }
+    }
+
+    fn has_assistant_asked_since_failure(&self) -> bool {
+        let failed_seq = self.find_failed().map_or(0, |it| it.since_seq());
+        failed_seq < self.held_seq
+    }
+
+    /// Whether the assistant had asked last when somebody began to say this. A question that comes a
+    /// moment later is not answered by it.
+    pub(crate) fn is_spoken_answer(&self, utt: UttId, command: Command) -> bool {
+        let mut open = self.utterances.open.iter();
+        let said = open.find(|it| it.utt == utt);
+        said.is_some_and(|said| {
+            let (first, last) = said.find_possible_beginnings_of(command);
+            matches!(
+                self.moments.find_between(first, last, |it| it.is_answer),
+                Ok(true)
+            )
+        })
+    }
+
+    /// Says how to send again what failed, if "try again" went to the assistant as an answer.
+    pub(crate) fn explain_unnamed_try_again(&mut self, text: &str) {
+        let is_meant = understand(text).is_command(Command::TryAgain);
+        if is_meant && self.find_failed().is_some() {
+            let text = "The assistant has asked something since, so it gets that as an answer.";
+            self.notify_with_hint(text, SURE_TRY_AGAIN);
+        }
+    }
+
+    /// Whether the step cannot be undone that the newest question is about. None if no question is open.
+    pub(crate) fn is_newest_serious(&self) -> Option<bool> {
+        self.asks.open.last().map(|newest| newest.serious)
+    }
+
+    /// Says why a "yes" or "no" without GRUVE's name did not count. The question stays open.
+    pub(crate) fn explain_missing_name(&mut self) {
+        if self.has_assistant_asked_since() {
+            let text =
+                "The assistant has asked something since. The step on the desktop still waits.";
+            self.notify_with_hint(text, SURE_YES);
+        } else if self.is_newest_serious() == Some(true) {
+            self.notify_with_hint("This cannot be undone.", SURE_YES);
+        }
+    }
+
+    pub(crate) fn explain_doubtful_yes(&mut self) {
+        self.notify_with_hint("It is not certain enough that you said that.", SURE_YES);
     }
 
     pub(crate) fn typed(&mut self, text: &str) {
@@ -316,11 +603,23 @@ impl Machine {
                 self.start_fresh_conversation();
                 self.check_typed(utt, first_order);
             }
-            _ => self.check_typed(utt, text.trim()),
+            meaning => {
+                if meaning.is_unnamed_reply() {
+                    self.explain_missing_name();
+                }
+                self.explain_unnamed_try_again(text);
+                self.check_typed(utt, text.trim());
+            }
         }
     }
 
-    pub(crate) fn judge_answered(&mut self, ask: AskId, needs_speech: Option<f32>) {
+    /// Without an answer, both are absent.
+    pub(crate) fn judge_answered(
+        &mut self,
+        ask: AskId,
+        complete: Option<f32>,
+        needs_speech: Option<f32>,
+    ) {
         let words = match needs_speech {
             Some(sure) if sure >= self.limits.words_required => Words::Required,
             Some(sure) if sure <= self.limits.words_not_needed => Words::NotNeeded,
@@ -335,8 +634,23 @@ impl Machine {
         if let Some(utterance) = asked_about {
             utterance.words = words;
             utterance.question = None;
-            utterance.is_ready = true;
             let utt = utterance.utt;
+            self.note_completeness(utt, complete);
+            self.consider_ready(utt);
+        }
+    }
+
+    /// Nothing is left to wait for once the text is final, cleaned up and judged.
+    pub(crate) fn consider_ready(&mut self, utt: UttId) {
+        let Some(utterance) = self.utterances.find_open(utt) else {
+            return;
+        };
+        let is_shaping = |spoken: &Spoken| spoken.shaping.is_some();
+        if utterance.stage == Stage::Checking
+            && utterance.question.is_none()
+            && !utterance.spoken.as_ref().is_some_and(is_shaping)
+        {
+            utterance.is_ready = true;
             self.clear_timer(Timer::Check(utt));
         }
     }
@@ -345,27 +659,53 @@ impl Machine {
     /// never going to be cleaned, so there is no sound for missing clean-up.
     pub(crate) fn checking_took_too_long(&mut self, utt: UttId) {
         self.row("U21");
-        self.stop_checking(utt);
-        if let Some(utterance) = self.utterances.find_open(utt) {
-            utterance.is_ready = true;
+        self.cancel_question(utt);
+        let shaping = self.find_spoken(utt).and_then(|it| it.shaping.take());
+        if shaping.is_some() {
+            self.go_on_with_raw_text(Problem::Timeout);
         }
+        self.consider_ready(utt);
+    }
+
+    /// A fresh conversation begins with this order. Those that came after `said_seq` go there too.
+    fn open_fresh_conversation_for(&mut self, utt: UttId, said_seq: u64) {
+        let first = self.utterances.take_open(utt);
+        let later = self.utterances.take_ordered_since(said_seq);
+        self.start_fresh_conversation();
+        self.utterances.open.extend(first.into_iter().chain(later));
+    }
+
+    /// Takes the last step before the assistant. Whether the order goes there.
+    fn begin_sending(&mut self, utt: UttId) -> bool {
+        if let Some(spoken) = self.find_spoken(utt) {
+            if spoken.is_too_long {
+                self.keep_long_order(utt);
+                return false;
+            }
+            if let Some(said_seq) = spoken.opens_fresh.take() {
+                self.open_fresh_conversation_for(utt, said_seq);
+            }
+        }
+
+        self.row("U20");
+        self.enter_stage(utt, Stage::Sending);
+        true
     }
 
     /// Lets the next order go once the one before it is sent or rests, and then sends
     /// whatever waits for the assistant.
     pub(crate) fn send_what_is_ready(&mut self) {
-        let next = self
-            .utterances
-            .open
-            .iter()
-            .find(|open| open.stage != Stage::Sent);
-        if let Some(next) = next
-            && next.stage == Stage::Checking
-            && next.is_ready
-        {
-            let utt = next.utt;
-            self.row("U20");
-            self.enter_stage(utt, Stage::Sending);
+        loop {
+            let next = self
+                .utterances
+                .open
+                .iter()
+                .find(|open| open.stage != Stage::Sent)
+                .filter(|next| next.stage == Stage::Checking && next.is_ready)
+                .map(|next| next.utt);
+            if next.is_none_or(|utt| self.begin_sending(utt)) {
+                break;
+            }
         }
 
         self.deliver();
@@ -378,7 +718,8 @@ impl Machine {
             false => "U22",
         });
         if let Some(utterance) = self.utterances.take_maybe_sent(utt) {
-            self.utterances.open.push(utterance);
+            // It is already with the assistant, so it comes before everything that still waits.
+            self.utterances.open.insert(0, utterance);
         }
 
         self.enter_stage(utt, Stage::Sent);
@@ -397,14 +738,14 @@ impl Machine {
     }
 
     /// The assistant cannot be reached, so nothing that waits for it can go. An order that is
-    /// still being checked waits for it too, or it would start the assistant again by itself.
-    /// Returns whether there was any.
+    /// still being checked waits for it too, or it would start the assistant again by itself. Only
+    /// who is still speaking is not interrupted. Returns whether there was any.
     pub(crate) fn keep_waiting_orders(&mut self, problem: Problem) -> bool {
         let waiting: Vec<_> = self
             .utterances
             .open
             .iter()
-            .filter(|open| open.stage != Stage::Sent)
+            .filter(|open| open.stage != Stage::Sent && !open.is_being_spoken())
             .map(|open| open.utt)
             .collect();
         for utt in &waiting {
@@ -413,54 +754,101 @@ impl Machine {
         !waiting.is_empty()
     }
 
-    fn send_again(&mut self, place: usize) {
+    fn send_again(&mut self, utt: UttId) {
+        let Some(kept) = self.utterances.take_kept(utt) else {
+            return;
+        };
         self.row("U28");
-        let kept = self.utterances.kept.remove(place);
 
-        let resend = !kept.did_not_arrive();
-        self.utterances.open.push(Utterance {
+        // One that never went out has not run, whatever it is kept for.
+        let may_have_run = matches!(kept.why, KeptWhy::MaybeSent | KeptWhy::MayHaveRun(_));
+        let mut utterance = Utterance {
             stage: Stage::Checking,
-            is_ready: true,
-            resend,
+            ordered_seq: self.seq,
+            resend: kept.utterance.resend || may_have_run,
             ..kept.utterance
-        });
+        };
+        let mut is_unfinished = false;
+        if let Some(spoken) = &mut utterance.spoken {
+            spoken.is_too_long = false;
+            spoken.is_sent_again = true;
+            // An answer that came meanwhile can show that words are missing.
+            is_unfinished = !spoken.is_final || !spoken.does_text_hold();
+            spoken.is_final = !is_unfinished;
+        }
+        if is_unfinished {
+            utterance.cleaned = None;
+        }
+        utterance.is_ready = !is_unfinished;
+        self.utterances.open.push(utterance);
+
+        // It may have to wait for another one, and everybody should see that it is not kept any more.
+        if is_unfinished {
+            self.enter_stage(utt, Stage::Settling);
+            self.recognise_again(utt, false);
+        } else {
+            self.enter_stage(utt, Stage::Checking);
+        }
     }
 
     /// The person picked one kept order from the list.
     pub(crate) fn choose_kept(&mut self, utt: UttId, send: bool) {
-        let place = self
-            .utterances
-            .kept
-            .iter()
-            .position(|kept| kept.utterance.utt == utt);
-        let Some(place) = place else {
+        if !self.utterances.is_kept(utt) {
             self.notify("That order is no longer kept.");
             return;
-        };
+        }
 
         if send {
-            self.send_again(place);
+            self.send_again(utt);
         } else if self.cancel_order(utt) {
             self.act(Effect::DropAudio { utt });
         }
     }
 
-    /// Sends the newest thing that did not get through: an order, or news.
-    pub(crate) fn try_again(&mut self) {
-        let newest = self
-            .utterances
-            .kept
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, kept)| kept.since_seq)
-            .map(|(place, kept)| (kept.since_seq, place));
-        let news_failed_seq = self.turn.find_failed_news();
-
-        match (newest, news_failed_seq) {
-            (Some((kept_seq, place)), news_seq) if news_seq.is_none_or(|seq| seq <= kept_seq) => {
-                self.send_again(place)
+    /// The newest thing that did not get through.
+    fn find_failed(&self) -> Option<Failed> {
+        let kept = self.utterances.kept.iter();
+        let newest = kept.max_by_key(|kept| kept.since_seq);
+        let newest = newest.map(|kept| (kept.since_seq, kept.utterance.utt));
+        match (newest, self.turn.find_failed_news()) {
+            (Some((since_seq, utt)), news_seq) if news_seq.is_none_or(|seq| seq <= since_seq) => {
+                Some(Failed::Order { utt, since_seq })
             }
-            (_, Some(_)) => self.send_news_again(),
+            (_, news_seq) => news_seq.map(|since_seq| Failed::News { since_seq }),
+        }
+    }
+
+    /// It was said with one of these events or in between.
+    pub(crate) fn try_again_between(&mut self, first: u64, last: u64) {
+        match self.moments.find_between(first, last, |it| it.failed) {
+            Ok(meant) => self.send_failed(meant),
+            Err(Unclear) => self.decline_try_again(),
+        }
+    }
+
+    /// Said once more, it means what has failed by then.
+    pub(crate) fn decline_try_again(&mut self) {
+        self.play(Cue::Say(State::No));
+        self.notify_with_hint("It is not clear what to try again.", TRY_AGAIN);
+    }
+
+    /// It is said now, by hand.
+    pub(crate) fn try_again(&mut self) {
+        self.send_failed(self.find_failed());
+    }
+
+    /// If what was meant is gone by now, nothing else goes out in its place.
+    fn send_failed(&mut self, meant: Option<Failed>) {
+        let failed_news = self.turn.find_failed_news();
+        match meant {
+            Some(Failed::Order { utt, since_seq })
+                if self.utterances.has_failed(utt, since_seq) =>
+            {
+                self.send_again(utt);
+            }
+            Some(Failed::News { since_seq }) if failed_news == Some(since_seq) => {
+                self.send_news_again()
+            }
             _ => self.play(Cue::Say(State::No)),
         }
     }

@@ -3,7 +3,7 @@
 //! Nothing that was sent is lost: an order that fails is kept, and news leads the next prompt.
 
 use gruve_events::{
-    Began, Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId,
+    Cue, Effect, KeptWhy, News, OrderFacts, Problem, PromptId, Prompting, Timer, UttId,
 };
 
 use crate::Machine;
@@ -129,9 +129,9 @@ impl Machine {
 
         Some(OrderFacts {
             utt,
-            began: Began::Typed,
+            began: utterance.began,
             words: utterance.words,
-            cleaned: None,
+            cleaned: utterance.cleaned.clone(),
             raw: utterance.raw.clone(),
             held,
             workers,
@@ -218,13 +218,7 @@ impl Machine {
             .utterances
             .find_sending()
             .map(|sending| sending.utt)
-            .filter(|utt| {
-                !self
-                    .turn
-                    .prompts
-                    .iter()
-                    .any(|prompted| prompted.order == Some(*utt) && !prompted.is_given_up)
-            });
+            .filter(|utt| !self.is_on_its_way(*utt));
         if order.is_none() && !self.turn.news_is_due {
             return;
         }
@@ -237,6 +231,12 @@ impl Machine {
             AgentState::Asked | AgentState::Running if order.is_none() => {}
             _ => self.send_prompt(order),
         }
+    }
+
+    /// Whether a prompt with this order is out. Before that, the order waits for the assistant.
+    pub(crate) fn is_on_its_way(&self, utt: UttId) -> bool {
+        let mut prompts = self.turn.prompts.iter();
+        prompts.any(|prompted| prompted.order == Some(utt) && !prompted.is_given_up)
     }
 
     pub(crate) fn find_prompt(&mut self, prompt: PromptId) -> Option<&mut Prompted> {
