@@ -426,14 +426,14 @@ fn give_next_order(killed: &Killed) -> (OrderFacts, bool) {
 #[test]
 fn the_next_order_tells_what_the_assistant_missed() {
     kill_after_every_event(|killed| {
-        // In the middle of a step the journal knows less than the machine did.
-        if killed.busy.is_none() {
-            return;
-        }
         let place = &killed.place;
         let (facts, is_fresh) = give_next_order(killed);
         let is_new = !killed.orders.contains(&facts.utt);
         assert!(is_new, "{place}: {:?} is given twice", facts.utt);
+        // In the middle of a step the journal knows less than the machine did.
+        if killed.busy.is_none() {
+            return;
+        }
 
         let doubtful = find_doubtful_workers(killed.journal);
         let mut results = list_results(killed);
