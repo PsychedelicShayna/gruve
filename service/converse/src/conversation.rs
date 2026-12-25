@@ -541,7 +541,7 @@ impl Conversation {
 
     /// Fires the timers that were due at that moment.
     fn fire_due_timers(&mut self, mono_ms: u64) {
-        let sample = self.hearing.newest_sample();
+        let sample = self.hearing.told_until();
         while let Some((fired, cause)) = self.timers.take_due(Moment { mono_ms, sample }) {
             self.take(fired, Some(cause));
         }

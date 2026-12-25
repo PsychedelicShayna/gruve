@@ -156,6 +156,28 @@ async fn only_the_newest_recording_is_recognised() {
     assert_eq!(script.lock().unwrap().prompts.len(), 1);
 }
 
+/// The listener is sure of speech only after a moment, and the key can come before that.
+#[tokio::test(start_paused = true)]
+async fn whoever_still_speaks_when_the_key_is_pressed_is_heard_to_the_end() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes([Whole::Text("Is the library open?"), Whole::Text(ORDER)]);
+    room.notice_speech_after(Duration::from_millis(150));
+
+    world.press().await;
+    room.say("Is the library open?").await;
+    let press = async {
+        sleep(Duration::from_millis(50)).await;
+        world.press().await;
+    };
+    tokio::join!(room.say("On Sunday?"), press);
+
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Done));
+    let prompts = script.lock().unwrap().prompts.clone();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains(ORDER), "{}", prompts[0]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_order_that_nobody_understands_is_kept_with_its_recording() {
     let (mut world, room, script) = begin(answer_yes()).await;
