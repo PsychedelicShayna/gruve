@@ -181,6 +181,7 @@ async fn an_order_right_behind_a_dictation_has_no_dictated_words() {
         world.press().await;
         room.say(ORDER).await;
         world.tell(Event::Dictation { active: true }).await;
+        sleep(Duration::from_millis(300)).await;
         // The microphone is still open for a moment, and the listener hears no pause.
         let press = async {
             sleep(Duration::from_secs(1)).await;
@@ -217,6 +218,7 @@ async fn the_last_dictated_word_does_not_add_to_the_order_before() {
     world.press().await;
     room.say(ORDER).await;
     world.tell(Event::Dictation { active: true }).await;
+    sleep(Duration::from_millis(300)).await;
     // They let go of the dictation key before the word is over.
     let release = async {
         sleep(Duration::from_secs(1)).await;
@@ -243,6 +245,24 @@ async fn whoever_speaks_during_a_sound_is_heard() {
     let events = world.wait_for(is_rest).await;
     assert_eq!(find_rest(&events), Some(Rest::Done));
     assert!(script.lock().unwrap().prompts[0].contains(ORDER));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_word_behind_a_pause_is_a_part_of_the_order() {
+    let whole = "Delete the old logs. Not today.";
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes(["Delete the old logs.", whole].map(Whole::Text));
+    world.press().await;
+    room.say("Delete the old logs.").await;
+    // The listener has told by now that they paused, and the recogniser that it has the words.
+    let word = Duration::from_millis(500);
+    room.sound(Some("Not today."), word).await;
+    world.press().await;
+
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Done));
+    assert!(script.lock().unwrap().prompts[0].contains(whole));
+    assert_loud_for(room.list_asked().last().unwrap(), 2_500);
 }
 
 #[tokio::test(start_paused = true)]

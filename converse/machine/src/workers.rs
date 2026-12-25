@@ -18,6 +18,15 @@ struct Job {
     origin: Origin,
 }
 
+/// What the assistant gives away.
+struct Given<'a> {
+    task: &'a str,
+    steps: &'a [Step],
+    order: UttId,
+    /// The other orders that the steps may be for.
+    others: Vec<UttId>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Worker {
     pub(crate) id: WorkerId,
@@ -102,6 +111,11 @@ impl Machine {
             .map(|worker| worker.id)
     }
 
+    pub(crate) fn list_running_origins(&self) -> impl Iterator<Item = Origin> {
+        let running = self.workers.iter().filter(|it| it.is_running());
+        running.map(Worker::find_origin)
+    }
+
     pub(crate) fn is_a_worker_running(&self) -> bool {
         self.find_running_worker().is_some()
     }
@@ -113,9 +127,16 @@ impl Machine {
     fn forget_rested_workers(&mut self) {
         let now_ms = self.now_ms;
         let rests_ms = self.limits.worker_rests.as_millis() as u64;
-        self.workers.retain(|worker| {
-            worker.is_running() || now_ms.saturating_sub(worker.finished_ms) <= rests_ms
-        });
+        self.dismiss_idle_workers(|it| now_ms.saturating_sub(it.finished_ms) > rests_ms);
+    }
+
+    /// Nobody can give them more work, so nothing has to be kept ready for that.
+    fn dismiss_idle_workers(&mut self, is_over: impl Fn(&Worker) -> bool) {
+        let idle = self.workers.iter().filter(|it| !it.is_running());
+        let over: Vec<_> = idle.filter(|it| is_over(it)).map(|it| it.id).collect();
+        for worker in over {
+            self.stop_worker(worker);
+        }
     }
 
     /// A stopped worker is gone. It cannot be given more work, and what it still says is stale.
@@ -177,14 +198,7 @@ impl Machine {
     }
 
     /// Gives a worker of this conversation more to do.
-    fn tell_worker(
-        &mut self,
-        id: WorkerId,
-        job: Job,
-        order: UttId,
-        task: &str,
-        steps: &[Step],
-    ) -> Result<String, String> {
+    fn tell_worker(&mut self, id: WorkerId, job: Job, given: Given<'_>) -> Result<String, String> {
         let name = worker_name(id);
         let Some(known) = self.workers.iter().position(|worker| worker.id == id) else {
             return Err(format!("There is no worker {name}."));
@@ -209,12 +223,13 @@ impl Machine {
         self.workers[known].last_origin = job.origin.clone();
         self.workers[known].jobs.push(job);
         let kind = self.workers[known].kind;
-        self.announce_job(id, kind, order);
+        self.announce_job(id, kind, given.order);
         self.act(Effect::TellWorker {
             worker: id,
-            task: task.to_owned(),
-            steps: steps.to_vec(),
-            order,
+            task: given.task.to_owned(),
+            steps: given.steps.to_vec(),
+            order: given.order,
+            others: given.others,
         });
         Ok(format!(
             "Worker {name} has your message. Its result arrives as a message. End your turn \
@@ -226,23 +241,22 @@ impl Machine {
         &mut self,
         kind: Kind,
         job: Job,
-        order: UttId,
-        task: &str,
-        steps: &[Step],
+        given: Given<'_>,
         folder: Option<&String>,
     ) -> Result<String, String> {
         self.check_that_another_may_run()?;
 
         let id = self.numbers.next_worker();
         self.workers.push(Worker::new(id, kind, job));
-        self.announce_job(id, kind, order);
+        self.announce_job(id, kind, given.order);
         self.act(Effect::StartWorker {
             worker: id,
             kind,
-            task: task.to_owned(),
-            steps: steps.to_vec(),
+            task: given.task.to_owned(),
+            steps: given.steps.to_vec(),
             folder: folder.cloned(),
-            order,
+            order: given.order,
+            others: given.others,
         });
         Ok(format!(
             "Worker {} started. Its result arrives as a message. End your turn unless you have \
@@ -296,11 +310,19 @@ impl Machine {
             seq: self.seq,
             origin: self.attempts.keep_live(&self.turn.find_origin()),
         };
+        let others = match steps.is_empty() {
+            true => Vec::new(),
+            false => self.attempts.list_other_orders(&job.origin, order),
+        };
+        let given = Given {
+            task,
+            steps,
+            order,
+            others,
+        };
         match (worker, kind) {
-            (Some(id), _) => self.tell_worker(*id, job, order, task, steps),
-            (None, Some(kind)) => {
-                self.start_worker(*kind, job, order, task, steps, folder.as_ref())
-            }
+            (Some(id), _) => self.tell_worker(*id, job, given),
+            (None, Some(kind)) => self.start_worker(*kind, job, given, folder.as_ref()),
             (None, None) => Err("Say which kind of worker this is for.".to_owned()),
         }
     }
@@ -384,8 +406,7 @@ impl Machine {
             from_before,
         };
         self.tell(news, &origin);
-        self.workers
-            .retain(|worker| worker.id != id || worker.is_running() || !from_before);
+        self.dismiss_idle_workers(|it| it.id == id && from_before);
     }
 
     /// The person stopped them. The assistant learns it with the next order and is not woken.
@@ -459,7 +480,7 @@ impl Machine {
 
     /// A fresh conversation knows nothing of them, but nobody's work is thrown away.
     pub(crate) fn leave_workers_behind(&mut self) {
-        self.workers.retain(Worker::is_running);
+        self.dismiss_idle_workers(|_| true);
         for worker in &mut self.workers {
             worker.is_from_before = true;
         }

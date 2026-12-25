@@ -32,6 +32,9 @@ struct Played {
     /// A series goes on until somebody stops it.
     is_slow: bool,
     was_stopped: bool,
+    /// A picture takes this long until it is a file, and nothing stops that.
+    encoding: Duration,
+    pictures_taken: usize,
     /// Pictures go here.
     folder: TempDir,
 }
@@ -68,10 +71,11 @@ impl Desk for Desktop {
         steps: &[Step],
         stop: &AtomicBool,
     ) -> Result<Vec<Picture>, DeskStop> {
-        let (is_slow, png) = {
+        let (is_slow, encoding, png) = {
             let mut played = self.0.lock().unwrap();
             played.done.push((aim.window, steps.to_vec()));
-            (played.is_slow, played.folder.path().join("picture-1.png"))
+            let png = played.folder.path().join("picture-1.png");
+            (played.is_slow, played.encoding, png)
         };
         if is_slow {
             while !stop.load(Ordering::Relaxed) {
@@ -83,7 +87,9 @@ impl Desk for Desktop {
         if !steps.contains(&Step::Picture) {
             return Ok(Vec::new());
         }
+        thread::sleep(encoding);
         fs::write(&png, "a picture").unwrap();
+        self.0.lock().unwrap().pictures_taken += 1;
         Ok(vec![Picture {
             png,
             jpeg: Vec::new(),
@@ -149,6 +155,8 @@ async fn begin(steps: &'static str, task: &'static str) -> Scene {
         done: Vec::new(),
         is_slow: false,
         was_stopped: false,
+        encoding: Duration::ZERO,
+        pictures_taken: 0,
         folder: tempfile::tempdir().unwrap(),
     })));
     let to_open = desktop.clone();
@@ -303,6 +311,19 @@ async fn the_end_of_the_service_ends_the_presses() {
         sleep(Duration::from_millis(10)).await;
     }
     panic!("the keys are still being pressed");
+}
+
+#[tokio::test]
+async fn no_picture_stays_when_the_service_ends() {
+    let scene = begin(PICTURE, "Say what you see.").await;
+    scene.desktop.0.lock().unwrap().encoding = Duration::from_millis(400);
+    scene.world.type_in("Look at this.").await;
+    scene.wait_for_series().await;
+
+    scene.world.handle.end().await;
+    // The program is gone right after this, so nobody could delete a picture that comes later.
+    assert_eq!(scene.desktop.0.lock().unwrap().pictures_taken, 1);
+    assert!(!scene.find_picture().exists());
 }
 
 /// The display has a name of its own here, so that no test ever presses keys on the desktop in

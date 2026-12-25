@@ -135,7 +135,7 @@ fn begin() -> Scene {
 
 fn job(cause: u64, task: &str, steps: &str) -> NewJob {
     NewJob {
-        order: UttId(1),
+        orders: vec![UttId(1)],
         task: task.to_owned(),
         steps: serde_json::from_str(steps).unwrap(),
         cause,
@@ -282,6 +282,18 @@ async fn nobody_hears_of_a_scout_that_was_stopped() {
     scene.report(1, "Two.");
     let second = (2, Outcome::Finished, "Two.".to_owned());
     assert_eq!(read(scene.take().await), [second]);
+}
+
+/// The machine stops a worker too when nobody can give it more work.
+#[tokio::test]
+async fn a_scout_that_rests_goes_when_it_is_not_needed() {
+    let mut scene = begin();
+    scene.start(1, "Look it up.", "[]");
+    scene.report(0, "It opens at nine.");
+    assert_eq!(scene.take().await.len(), 1);
+    assert_eq!(scene.scouts.lock().unwrap().dropped, 0);
+    scene.work.stop(ONE);
+    assert_eq!(scene.scouts.lock().unwrap().dropped, 1);
 }
 
 #[tokio::test]
