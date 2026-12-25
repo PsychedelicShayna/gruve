@@ -390,6 +390,7 @@ impl Machine {
         self.resume_media_when_done();
         self.close_run_that_nobody_can_answer();
         self.note_what_commands_mean();
+        self.publish_voice();
 
         std::mem::take(&mut self.effects)
     }

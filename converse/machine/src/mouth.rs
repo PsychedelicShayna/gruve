@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 
 use gruve_events::{
-    CallId, Cue, Effect, News, Problem, Purpose, Report, Speaking, SpeechId, State, Timer, UttId,
-    WorkerId,
+    CallId, Cue, Effect, Event, News, Problem, Purpose, Report, Speaking, SpeechId, State, Timer,
+    UttId, WorkerId,
 };
 
 use crate::Machine;
@@ -55,6 +55,8 @@ struct Speech {
 pub(crate) struct Mouth {
     current: Option<Speech>,
     waiting: VecDeque<Passage>,
+    /// What was published last about whether it can be heard.
+    is_audible: bool,
     /// An order interrupted a speech at this sentence of so many. The assistant learns it with that
     /// order.
     pub(crate) stopped: Option<(u16, u16)>,
@@ -71,6 +73,14 @@ impl Machine {
     pub(crate) fn is_voice_audible(&self) -> bool {
         let mut current = self.mouth.current.iter();
         current.any(|it| matches!(it.phase, Phase::Preparing | Phase::Playing))
+    }
+
+    /// After every event. The journal would not know it otherwise.
+    pub(crate) fn publish_voice(&mut self) {
+        let audible = self.is_voice_audible();
+        if std::mem::replace(&mut self.mouth.is_audible, audible) != audible {
+            self.emit(Event::VoiceAudible { audible });
+        }
     }
 
     pub(crate) fn describe_speech(&self) -> Option<Speaking> {

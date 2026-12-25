@@ -28,6 +28,8 @@ struct Reading {
 #[derive(Default)]
 pub struct Voice {
     reading: Option<Reading>,
+    /// What the machine published last about whether it can be heard.
+    is_audible: bool,
     waiting: Vec<(usize, String)>,
     /// How many texts there were.
     count: usize,
@@ -189,6 +191,15 @@ impl Voice {
             self.check_stopped(&stopped, is_by_key, effects)?;
         }
 
+        let is_playing = self.reading.as_ref().is_some_and(|it| it.is_playing);
+        for effect in effects {
+            if let Effect::Emit(Event::VoiceAudible { audible }) = effect {
+                self.is_audible = *audible;
+            }
+        }
+        if self.is_audible != is_playing {
+            return Err("nobody learns whether the voice can be heard");
+        }
         if self.reading.as_ref().is_some_and(|it| !it.is_paused) && is_listening {
             return Err("somebody is talked over");
         }
