@@ -185,6 +185,7 @@ impl Conversation {
             given: order.first_given,
             ended: self.find_last_moment_of(utt),
             lost: order.lost,
+            is_over_sound: order.is_over_sound,
         }
     }
 
@@ -739,7 +740,7 @@ impl Conversation {
             "an order is sent without words that GRUVE knows",
         );
         self.demand(
-            order.typed.is_some() || !hearing.pieces.is_empty() || !order.is_over_sound,
+            order.typed.is_some() || hearing.has_words_in_pieces() || !order.is_over_sound,
             "an order is sent that this PC may have said",
         );
         let is_its_own = cleaned.is_none_or(|text| text == clean_up(raw));
@@ -1275,9 +1276,11 @@ impl Conversation {
                 };
                 self.demand(!self.is_dictating, "the key takes words from the dictation");
                 let pressed = self.player.find_sample(self.now_ms);
+                let is_over_sound =
+                    self.is_pc_playing || pressed < self.sound_until_ms * SAMPLES_PER_MS;
                 let order = self.orders.entry(utt).or_default();
                 (order.pressed, order.pressed_ms) = (pressed, self.now_ms);
-                order.is_over_sound = self.is_pc_playing;
+                order.is_over_sound = is_over_sound;
                 self.capturing = Some(utt);
                 // Whoever has just begun to speak means the whole sentence.
                 let speaking = self.pieces.iter().filter(|(_, it)| it.to > pressed);
@@ -1441,8 +1444,12 @@ impl Conversation {
                     self.note_sound_over_speech();
                     let is_recording = self.player.snapshot().ear == EarState::Capturing;
                     let captured = self.capturing.filter(|_| is_recording);
-                    if let Some(order) = captured.and_then(|utt| self.orders.get_mut(&utt)) {
-                        order.is_over_sound = true;
+                    // The sound of the last moment comes after the key.
+                    let ended = self.ended_by_key.iter();
+                    let ended = ended.filter(|(_, ms, seq)| known_ms < self.find_latest(*ms, *seq));
+                    let recorded: Vec<_> = ended.map(|it| it.0).chain(captured).collect();
+                    for utt in recorded {
+                        self.orders.entry(utt).or_default().is_over_sound = true;
                     }
                 }
             }

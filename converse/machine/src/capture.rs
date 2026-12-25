@@ -704,11 +704,7 @@ impl Spoken {
             .map(|it| list_final_words(slice::from_ref(it)))
             .collect();
         let has_place = echoes.is_empty() || known.iter().any(Vec::is_empty);
-        let is_doubtful = match self.segments.is_empty() {
-            true => self.is_over_sound,
-            false => theirs.iter().any(|it| it.is_doubtful()),
-        };
-        let can_have_more = has_place && !is_doubtful;
+        let can_have_more = has_place && !self.can_be_from_pc(&theirs);
         self.cut_out_echo(pass).is_some_and(|parts| {
             can_have_more || !is_more(&list_words(&parts.join(" ")), &known.concat())
         })
@@ -1041,20 +1037,20 @@ impl Spoken {
     fn is_usable(&self, text: &str) -> bool {
         let is_echoed = self.segments.iter().any(Segment::is_echo);
         let words = list_words(text);
-        let is_doubtful = has_more_words(&words, &self.segments) && self.can_be_from_pc();
+        let is_doubtful = has_more_words(&words, &self.segments)
+            && self.can_be_from_pc(&self.segments.iter().collect::<Vec<_>>());
         let is_end_over_sound = self.missing_end.is_some_and(|it| it.is_over_sound);
         let is_doubtful =
             is_doubtful || is_end_over_sound && is_more(&words, &list_final_words(&self.segments));
         !is_echoed && !is_doubtful && !self.lacks_words(text)
     }
 
-    /// Whether words that no piece has can be from this PC. The pieces tell that. If the listener told
-    /// of none, nobody knows when they were said.
-    fn can_be_from_pc(&self) -> bool {
-        match self.segments.is_empty() {
-            true => self.is_over_sound,
-            false => self.segments.iter().any(Segment::is_doubtful),
-        }
+    /// Whether words that none of these pieces has can be from this PC. The pieces tell that. If none
+    /// of them has any words, nobody knows when they were said.
+    fn can_be_from_pc(&self, pieces: &[&Segment]) -> bool {
+        let mut known = pieces.iter().map(|it| slice::from_ref(*it));
+        let has_words = known.any(|it| !list_final_words(it).is_empty());
+        !has_words && self.is_over_sound || pieces.iter().any(|it| it.is_doubtful())
     }
 
     /// Whether this text leaves out what another answer had.
