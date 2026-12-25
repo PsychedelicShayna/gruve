@@ -332,6 +332,12 @@ pub(crate) fn is_denial(word: &str, wanted: Command) -> bool {
     (DENIALS.contains(&word) || word.ends_with("n't")) && !is_word_of(word, wanted)
 }
 
+/// How often these words turn something round.
+pub(crate) fn count_denials(words: &[String]) -> usize {
+    let is_any_denial = |word: &&String| DENIALS.contains(&word.as_str()) || word.ends_with("n't");
+    words.iter().filter(is_any_denial).count()
+}
+
 fn is_word_of(word: &str, wanted: Command) -> bool {
     let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
     commands.any(|(phrase, _)| phrase.contains(&word))

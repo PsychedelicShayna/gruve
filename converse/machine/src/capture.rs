@@ -17,9 +17,9 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, count_beginnings, cut_words, find_end_phrase, find_waiting_command,
-    fits_into, has_content, has_other_number, has_word_of, is_command, is_denial, is_lead_in,
-    is_unnamed, list_words, needs_every_answer, understand,
+    Meaning, begins_command, count_beginnings, count_denials, cut_words, find_end_phrase,
+    find_waiting_command, fits_into, has_content, has_other_number, has_word_of, is_command,
+    is_denial, is_lead_in, is_unnamed, list_words, needs_every_answer, understand,
 };
 use crate::places::count_changes;
 use crate::repeated::{Answer, Evidence, Piece};
@@ -1070,7 +1070,8 @@ impl Spoken {
     pub(crate) fn choose_text(&self) -> Option<String> {
         let is_gap = self.is_text_missing() || self.is_piece_incomplete();
         let whole = self.find_usable_whole().map(str::to_owned);
-        whole.or_else(|| (!is_gap).then(|| self.join_text()))
+        let pieces = || Some(self.join_text()).filter(|it| !is_gap && !self.lacks_denial(it));
+        whole.or_else(pieces)
     }
 
     pub(crate) fn settle_on(&mut self, text: &str) {
@@ -1105,7 +1106,7 @@ impl Spoken {
         let is_end_over_sound = self.missing_end.is_some_and(|it| it.is_over_sound);
         let is_doubtful =
             is_doubtful || is_end_over_sound && is_more(&words, &list_final_words(&self.segments));
-        !is_echoed && !is_doubtful && !self.lacks_words(text)
+        !is_echoed && !is_doubtful && !self.lacks_words(text) && !self.lacks_denial(text)
     }
 
     /// Whether words that none of these pieces has can be from this PC. The pieces tell that. If none
@@ -1120,14 +1121,9 @@ impl Spoken {
     fn lacks_words(&self, text: &str) -> bool {
         let words = list_words(text);
         let leaves_out = |pass: &Pass| {
-            let (before, after) = self.split_after(pass);
-            // What this PC said is not missed.
-            let heard = self.cut_out_echo(pass).map_or_else(
-                || leave_out_as_many(&pass.words, before),
-                |parts| list_words(&parts.join(" ")),
-            );
-            let known = [heard, list_own_words(after)].concat();
-            has_more_words(&pass.words, before) && has_fewer_words(&words, &known)
+            let before = self.list_heard_by(pass);
+            has_more_words(&pass.words, before)
+                && has_fewer_words(&words, &self.list_known_words(pass))
         };
         let mut readings = self.list_readings().into_iter();
         readings.any(|it| has_fewer_words(&words, &list_words(&it)))
@@ -1173,6 +1169,31 @@ impl Spoken {
     }
 
     /// Up to this sample, everything that was said is in a piece.
+    /// All words of the person by this answer, and by the pieces that came later. What this PC said is
+    /// not among them.
+    fn list_known_words(&self, pass: &Pass) -> Vec<String> {
+        let (before, after) = self.split_after(pass);
+        let heard = self.cut_out_echo(pass).map_or_else(
+            || leave_out_as_many(&pass.words, before),
+            |parts| list_words(&parts.join(" ")),
+        );
+        [heard, list_own_words(after)].concat()
+    }
+
+    /// Whether another answer had a "don't" that this text does not have. "Do send it" has as many words
+    /// as "don't send it", and means the opposite. The commands that wait for every answer look for it
+    /// themselves, and then GRUVE says that it is not clear what was meant.
+    fn lacks_denial(&self, text: &str) -> bool {
+        if find_waiting_command(text).is_some() {
+            return false;
+        }
+        let count = count_denials(&list_words(text));
+        let readings = self.list_readings().into_iter();
+        let mut readings = readings.map(|it| list_words(&it));
+        let mut passes = self.passes.iter().map(|it| self.list_known_words(it));
+        readings.any(|it| count_denials(&it) > count) || passes.any(|it| count_denials(&it) > count)
+    }
+
     pub(crate) fn known_until(&self) -> u64 {
         let ends = self.segments.iter().filter_map(|it| it.to);
         ends.max().unwrap_or(self.from).max(self.from)
