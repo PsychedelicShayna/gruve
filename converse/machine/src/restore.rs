@@ -324,7 +324,12 @@ impl Machine {
             }
             // Only a restart has something to say without a cause.
             Event::Notice { .. } if envelope.cause.is_none() => reading.listen_anew(),
-            Event::Held { report } => self.held = report.clone(),
+            Event::Held { report } => {
+                self.held = report.clone();
+                if report.is_some() {
+                    self.held_seq = asked_by;
+                }
+            }
 
             Event::WorkerBegan { worker, kind, .. } => {
                 self.remember_job(*worker, *kind, asked_by);
@@ -886,8 +891,13 @@ mod tests {
                 let (read, reading) = Machine::read(journal, &[], Limits::default());
 
                 let place = format!("{} after {} events", path.display(), journal.len());
+                let asked = read.held_seq;
                 let (known, read) = (describe(&machine, &steps), describe(&read, &steps));
                 assert_eq!(read, known, "{place}");
+                // What the assistant asked last decides whom "send it" is for.
+                if machine.held.is_some() {
+                    assert_eq!(asked, machine.held_seq, "{place}");
+                }
                 let last_words = reading.last_words.iter();
                 let last_words =
                     last_words.map(|it| (it.utt, it.seq, it.until, it.next_from, it.is_given_up));
