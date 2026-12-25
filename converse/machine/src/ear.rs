@@ -31,13 +31,22 @@ pub(crate) struct Ear {
     sound_until: u64,
     /// Speech that is going on and belongs to no utterance.
     overheard: Option<NewSpeech>,
+    /// The latest events, each with the sample at which it came.
+    passed: Vec<Passed>,
+}
+
+#[derive(Debug)]
+struct Passed {
+    sample: u64,
+    seq: u64,
 }
 
 /// Speech that has just begun, and how things stood then.
 #[derive(Debug)]
 pub(crate) struct NewSpeech {
     pub(crate) seg: SegId,
-    /// The event with which it began.
+    /// The last event before it began. Whatever came after that is later than these words, also if
+    /// they were only noticed behind it.
     pub(crate) seq: u64,
     /// Its first sample.
     pub(crate) from: u64,
@@ -123,6 +132,23 @@ impl Machine {
         }
     }
 
+    /// Speech is noticed a little later than it begins, so what came in between has to be known then.
+    pub(crate) fn note_when_it_came(&mut self) {
+        let (seq, sample) = (self.seq, self.sample);
+        let kept = self.limits.speech_noticed.as_millis() as u64 * SAMPLES_PER_MS;
+        let passed = &mut self.ear.passed;
+        passed.retain(|it| (sample.saturating_sub(kept)..=sample).contains(&it.sample));
+        passed.push(Passed { sample, seq });
+    }
+
+    fn find_event_before(&self, sample: u64) -> u64 {
+        let passed = &self.ear.passed;
+        let before = passed.iter().rfind(|it| it.sample <= sample);
+        let before = before.map(|it| it.seq);
+        // Everything older came before it too.
+        before.unwrap_or_else(|| passed.first().map_or(self.seq, |it| it.seq) - 1)
+    }
+
     /// This PC does not make a sound any more.
     fn note_silence(&mut self) {
         let lingers = self.limits.sound_lingers.as_millis() as u64 * SAMPLES_PER_MS;
@@ -162,7 +188,7 @@ impl Machine {
         let asked = asked.filter(|it| it.sample <= sample);
         let speech = NewSpeech {
             seg,
-            seq: self.seq,
+            seq: self.find_event_before(sample),
             from: sample,
             asked,
             is_over_sound: self.ear.is_pc_playing || sample < self.ear.sound_until,
