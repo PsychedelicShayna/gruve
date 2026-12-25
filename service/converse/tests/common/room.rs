@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant as SystemInstant};
 
 use gruve_converse::{ListenerLauncher, Program, Running, Stream};
 use gruve_events::{Envelope, Event, Problem, SegId, VERSION, Witness};
@@ -38,7 +38,8 @@ struct Microphone {
 }
 
 struct State {
-    began: Instant,
+    /// The same moment on the system's clock, by which the service counts too.
+    began: SystemInstant,
     began_ms: u64,
     microphone: Microphone,
     /// Where the running program writes its events. Without a program there is none.
@@ -50,11 +51,23 @@ struct State {
     /// No program can be started.
     is_missing: bool,
     has_no_microphone: bool,
+    /// The listener notices speech so long after its first sample.
+    noticed_after: Duration,
     wholes: VecDeque<Whole>,
     /// The recordings that were to be recognised.
     asked: Vec<Vec<i16>>,
     /// How many of those were given up before their answer.
     given_up: usize,
+}
+
+impl State {
+    /// A test's time can stand still while the computer works, so it can also be behind.
+    fn now_ms(&self) -> u64 {
+        let now = Instant::now().into_std();
+        let passed = now.saturating_duration_since(self.began);
+        let behind = self.began.saturating_duration_since(now);
+        self.began_ms + passed.as_millis() as u64 - behind.as_millis() as u64
+    }
 }
 
 #[derive(Clone)]
@@ -74,7 +87,7 @@ impl Default for Room {
         let now = clock_gettime(ClockId::Monotonic);
         let began_ms = Duration::new(now.tv_sec as u64, now.tv_nsec as u32).as_millis() as u64;
         Room(Arc::new(Mutex::new(State {
-            began: Instant::now(),
+            began: SystemInstant::now(),
             began_ms,
             microphone: Microphone {
                 is_open: false,
@@ -88,6 +101,7 @@ impl Default for Room {
             openings: 0,
             is_missing: false,
             has_no_microphone: false,
+            noticed_after: Duration::ZERO,
             wholes: VecDeque::new(),
             asked: Vec::new(),
             given_up: 0,
@@ -130,6 +144,10 @@ impl Room {
 
     pub fn remove_microphone(&self, is_missing: bool) {
         self.state().has_no_microphone = is_missing;
+    }
+
+    pub fn notice_speech_after(&self, length: Duration) {
+        self.state().noticed_after = length;
     }
 
     pub fn launcher(&self) -> ListenerLauncher {
@@ -196,7 +214,7 @@ impl Room {
             let envelope = Envelope {
                 v: VERSION,
                 seq: state.seq,
-                mono_ms: state.began_ms + state.began.elapsed().as_millis() as u64,
+                mono_ms: state.now_ms(),
                 audio: state.microphone.samples.len() as u64,
                 cause: None,
                 event,
@@ -303,8 +321,10 @@ impl Room {
             SegId(state.seg)
         };
         let from = self.position();
-        self.publish(Event::SpeechStart { seg, sample: from }).await;
         let until = Instant::now() + length;
+        let noticed_after = self.state().noticed_after;
+        sleep(noticed_after).await;
+        self.publish(Event::SpeechStart { seg, sample: from }).await;
         while Instant::now() < until {
             let sample = self.position();
             let prob = 0.9;

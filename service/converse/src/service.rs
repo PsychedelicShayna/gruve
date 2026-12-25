@@ -18,6 +18,7 @@ use gruve_workers::Setup;
 use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 
+use crate::dictation::follow_dictation;
 use crate::earlier::read_earlier_orders;
 use crate::folders::Folders;
 use crate::settings::{Model, load};
@@ -152,6 +153,7 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
 
     let listener = listen(folders.socket())?;
     tokio::spawn(serve(listener, handle.clone()));
+    follow_dictation(&folders.dictation(), handle.clone()).context("following the dictation")?;
     tokio::spawn(end_on_signal(handle));
 
     announce(WELCOME);

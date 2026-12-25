@@ -307,7 +307,7 @@ fn render_item(item: &News, surroundings: &Surroundings, mark: &str) -> String {
         News::SpeechFailed => "speech failed; the text is on their screen.".to_owned(),
         News::Asked { what, .. } => {
             format!(
-                "asked them to allow this; no answer yet:\n{}",
+                "asked them to allow this; the worker gets the answer, so do not ask again:\n{}",
                 quote_on_one_line(what)
             )
         }

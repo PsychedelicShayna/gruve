@@ -3,6 +3,8 @@
 //! Silence is measured in samples from the end of the last words, so a slow recogniser never
 //! looks like a pause, and a humming fan never looks like speech.
 
+use std::cmp::Reverse;
+use std::ops::Range;
 use std::slice;
 use std::time::Duration;
 
@@ -15,13 +17,16 @@ use crate::Machine;
 use crate::asks::NewestAsk;
 use crate::ear::NewSpeech;
 use crate::phrases::{
-    Meaning, begins_command, cut_words, ends_with_beginning, find_end_phrase, fits_into,
-    has_content, has_other_number, has_word_of, is_lead_in, list_words, understand,
+    Meaning, begins_command, count_beginnings, count_denials, cut_words, find_end_phrase,
+    find_waiting_command, fits_into, has_content, has_other_number, has_word_of, is_command,
+    is_denial, is_lead_in, is_unnamed, list_words, needs_every_answer, understand,
 };
+use crate::places::count_changes;
+use crate::repeated::{Answer, Evidence, Piece};
 use crate::utterance::Utterance;
 
 /// The microphone's samples per millisecond.
-const SAMPLES_PER_MS: u64 = 16;
+pub(crate) const SAMPLES_PER_MS: u64 = 16;
 
 /// Timers that end an utterance after a silence.
 const SILENCES: [Timer; 4] = [
@@ -74,37 +79,86 @@ impl Final {
     }
 }
 
+/// When something was asked of the recogniser.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Asked {
+    /// The event for which it was asked.
+    pub(crate) seq: u64,
+    pub(crate) ms: u64,
+    /// The newest sample then.
+    pub(crate) sample: u64,
+}
+
 /// One stretch of speech between two pauses.
 #[derive(Debug)]
 struct Segment {
     seg: SegId,
+    /// Its first sample.
+    from: u64,
     /// Its last sample, once it has ended.
     to: Option<u64>,
     rev: Option<u32>,
     text: String,
     heard: Heard,
-    /// The events for which its text was asked, while those answers can still come. A text can be
-    /// known before, from an earlier request.
-    awaited: Vec<u64>,
+    /// The requests for its text that have no answer yet. A text can be known before, from an
+    /// earlier one.
+    awaited: Vec<Asked>,
     /// The microphone went away before it ended.
     is_cut: bool,
+    /// The newest sample when nobody waited for its end any longer.
+    given_up_at: Option<u64>,
     /// Who said it, once its text is final. Before that, only what speaks against the person.
     witness: Option<Witness>,
     /// This PC made sound meanwhile.
     is_over_sound: bool,
+    /// Perhaps it belongs to an earlier recording.
+    is_place_unclear: bool,
+    /// Perhaps it is already meant for the dictation.
+    may_be_dictated: bool,
     /// The question that was the newest one when it began.
     question: Option<NewestAsk>,
     /// The event with which it began.
     began_seq: u64,
+    /// The last event that its words can be about.
+    noticed_seq: u64,
     /// Every final answer it was given.
     finals: Vec<Final>,
     /// The newest draft that had a doubt that the person said it.
     doubt: Option<(u32, Witness)>,
+    /// Its words were taken for the person's once, and a command began to wait anew for that.
+    has_renewed_wait: bool,
+}
+
+/// How long nobody has said anything.
+#[derive(Clone, Copy, Debug)]
+struct Silence {
+    so_far: Duration,
+    /// The part of it in which surely nobody began to speak. Whoever did that a moment ago has not
+    /// been noticed yet.
+    certain: Duration,
 }
 
 impl Segment {
+    /// Whether all of it was said by this sample, as far as anybody can know. If nobody ever told of its
+    /// end, that was when GRUVE stopped waiting for it.
+    fn was_over_by(&self, sample: u64) -> bool {
+        self.to
+            .or(self.given_up_at)
+            .is_some_and(|end| end <= sample)
+    }
+
+    fn is_going_on(&self) -> bool {
+        self.to.is_none() && !self.is_cut
+    }
+
     fn is_echo(&self) -> bool {
         self.witness == Some(Witness::Echo)
+    }
+
+    /// Not only a draft says that this PC spoke. If the final text never came, somebody can still have
+    /// said something there.
+    fn is_known_echo(&self) -> bool {
+        self.is_echo() && self.has_final_text()
     }
 
     /// Who said it in the eyes of the newest answer, or of a draft that is newer and has a doubt.
@@ -141,7 +195,7 @@ impl Segment {
     fn note_answered(&mut self, asked: Option<u64>) -> bool {
         let before = self.awaited.len();
         self.awaited
-            .retain(|it| asked.is_some_and(|asked| *it != asked));
+            .retain(|it| asked.is_some_and(|asked| it.seq != asked));
         self.awaited.len() < before
     }
 
@@ -162,6 +216,20 @@ impl Segment {
         finals.sort_by(|one, other| one.age().cmp(&other.age()));
         let last_echo = finals.iter().rposition(|it| it.witness == Witness::Echo);
         finals.split_off(last_echo.map_or(0, |it| it + 1))
+    }
+
+    /// Everything that was ever taken for the person's words. For a proof, an answer that this PC spoke
+    /// does not take back an earlier one.
+    fn list_theirs(&self) -> Vec<&Final> {
+        let finals = self.finals.iter();
+        finals.filter(|it| it.witness != Witness::Echo).collect()
+    }
+
+    /// How often this command can have begun in this piece, by the answer that has it most often.
+    fn count(&self, wanted: Command) -> usize {
+        let answers = self.list_counting().into_iter();
+        let counts = answers.map(|it| count_beginnings(&it.text, wanted));
+        counts.max().unwrap_or_default()
     }
 
     /// The answer that has the text: the newest one that takes back no words that another one heard.
@@ -194,11 +262,20 @@ pub(crate) enum Whole {
 /// One time that the whole recording was to be recognised.
 #[derive(Debug)]
 struct Request {
-    /// The event for which it was asked.
-    asked: u64,
+    asked: Asked,
     /// How many segments there were. An answer is about those.
     segments: usize,
+    /// If somebody could have spoken without being told of, it is also about whatever began before
+    /// this sample. Zero if everything was told.
+    until: u64,
     is_answered: bool,
+}
+
+impl Request {
+    /// Whoever is asked hears everything up to this moment, or up to that sample if it is later.
+    fn find_end_of_sound(&self, until: u64) -> u64 {
+        until.max(self.asked.sample)
+    }
 }
 
 /// One answer to that. When more is said it is no longer the text, but it still tells whether a
@@ -207,8 +284,24 @@ struct Request {
 struct Pass {
     asked: u64,
     segments: usize,
+    until: u64,
+    /// The last sample that it can have heard.
+    heard_until: u64,
     text: String,
     words: Vec<String>,
+}
+
+/// What a spoken "yes" is worth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Yes {
+    /// It allows the step.
+    Allows,
+    /// It is surely a "yes", but GRUVE's name is missing, and this step needs it.
+    LacksName,
+    /// Something speaks against it, or nobody can tell whose words they are.
+    IsDoubtful,
+    /// It was not said for the question that is open.
+    IsElsewhere,
 }
 
 /// One way to read a "yes" or "no" to the question that is open.
@@ -218,10 +311,37 @@ struct Reply {
     is_theirs: bool,
 }
 
+/// The words that nobody had noticed yet when an utterance was kept, or when nobody waited for them any
+/// more.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MissingEnd {
+    /// Whoever was asked for the whole recording since this event has them.
+    pub(crate) since_seq: u64,
+    /// The last event with which these words can have begun.
+    pub(crate) last_seq: u64,
+    /// This PC made sound, so it can also have been that.
+    pub(crate) is_over_sound: bool,
+}
+
 /// What only a spoken utterance has.
 #[derive(Debug)]
 pub(crate) struct Spoken {
     from: u64,
+    /// The sample at which the key began it. Whoever was still speaking then means all of that.
+    pressed: u64,
+    /// The last one at which that can have been, because sound comes with a delay.
+    pressed_latest: u64,
+    /// The pieces in a later recording that began so close to the next press of the key that it can have
+    /// been before that. If they have words, those can also be the end of this one.
+    pub(crate) maybe_its_end: Vec<SegId>,
+    /// The last sample at which the key can have ended it, because sound comes with a delay.
+    pub(crate) ended_latest: u64,
+    /// This PC made sound after it had ended. If it goes on after all, that is in it.
+    is_sound_behind_it: bool,
+    /// A later recording is gone, and had words that can have been its end.
+    pub(crate) has_lost_end: bool,
+    /// This PC made sound while it was recorded.
+    is_over_sound: bool,
     segments: Vec<Segment>,
     requests: Vec<Request>,
     passes: Vec<Pass>,
@@ -240,9 +360,20 @@ pub(crate) struct Spoken {
     pub(crate) whole: Whole,
     /// Why recognition failed last.
     pub(crate) problem: Problem,
+    /// The command that the words mean, if it has to wait for missing answers, and since when they
+    /// mean it. Each answer gets its time from then on, or from when it was asked if that was later.
+    /// The first words of the person in a piece begin a new wait. A noise does not, and neither does
+    /// an answer that changes nothing. They could make the wait last for ever.
+    meaning: Option<(Command, u64)>,
+    /// When the last of these answers is too late.
+    pub(crate) waits_until_ms: Option<u64>,
     /// Nobody waits for the missing answers any more. Once something new is asked, they can still
     /// come together with that.
     has_given_up: bool,
+    /// It was kept, and somebody wants it to be sent after all.
+    pub(crate) is_sent_again: bool,
+    /// It was kept before anybody could know whether there are more words at its end.
+    pub(crate) missing_end: Option<MissingEnd>,
     /// The local recogniser has the last try.
     pub(crate) is_last_try: bool,
     /// All words are known, and the utterance has its final text.
@@ -257,9 +388,16 @@ pub(crate) struct Spoken {
 }
 
 impl Spoken {
-    fn new(from: u64) -> Spoken {
+    fn new(from: u64, pressed: u64, pressed_latest: u64) -> Spoken {
         Spoken {
             from,
+            pressed,
+            pressed_latest,
+            maybe_its_end: Vec::new(),
+            ended_latest: 0,
+            is_sound_behind_it: false,
+            has_lost_end: false,
+            is_over_sound: false,
             segments: Vec::new(),
             requests: Vec::new(),
             passes: Vec::new(),
@@ -270,7 +408,11 @@ impl Spoken {
             is_too_long: false,
             whole: Whole::Missing,
             problem: Problem::Recognition,
+            meaning: None,
+            waits_until_ms: None,
             has_given_up: false,
+            is_sent_again: false,
+            missing_end: None,
             is_last_try: false,
             is_final: false,
             settled: String::new(),
@@ -279,21 +421,105 @@ impl Spoken {
         }
     }
 
+    /// It goes on, so whatever this PC played since then is in it.
+    pub(crate) fn take_back_end(&mut self) {
+        self.is_over_sound |= self.is_sound_behind_it;
+    }
+
+    /// Whether speech that lasted until then is no part of it.
+    fn was_over_before(&self, to: u64) -> bool {
+        to <= self.pressed
+    }
+
+    /// Whoever was asked for the whole recording has heard them too, so no answer to that counts.
+    /// Returns whether anybody was asked.
+    fn forget_early_words(&mut self, seg: SegId) -> bool {
+        self.from = self.pressed;
+        let Some(place) = self.segments.iter().position(|it| it.seg == seg) else {
+            return false;
+        };
+        self.segments.remove(place);
+        let known = self.requests.len();
+        self.requests.retain(|it| it.segments <= place);
+        self.passes.retain(|it| it.segments <= place);
+        self.requests.len() < known
+    }
+
+    /// Whether nobody can tell on which side of the key that began it, or of a dictation, some words
+    /// were.
+    fn is_side_unclear(&self) -> bool {
+        let mut pieces = self.segments.iter();
+        // Without an end, it can have been over as soon as it had begun.
+        let is_early = |it: &Segment| it.to.unwrap_or(it.from) <= self.pressed_latest;
+        pieces.any(|it| it.heard != Heard::Nothing && (is_early(it) || it.may_be_dictated))
+    }
+
+    /// Whether this later recording has words that no piece tells the place of, and that can have been
+    /// said before the key ended this one. As long as an answer about all of it is missing, it may.
+    pub(crate) fn may_have_end_in(&self, later: &Spoken) -> bool {
+        let is_awaited = later.requests.iter().any(|it| !it.is_answered);
+        later.from < self.ended_latest && (is_awaited || later.is_piece_incomplete())
+    }
+
+    /// Whether words that nobody was told of in this later recording can be its end. They cannot if its
+    /// own words were heard until behind its end.
+    pub(crate) fn may_have_untold_words_in(&self, later: &Spoken) -> bool {
+        later.from < self.ended_latest && self.known_until() < self.ended_latest
+    }
+
+    /// Whether some of its pieces are perhaps a part of an earlier one.
+    pub(crate) fn has_pieces_of_another(&self) -> bool {
+        self.segments.iter().any(|it| it.is_place_unclear)
+    }
+
+    /// Whether everybody who was asked has heard no words in this piece. Every word that anybody heard
+    /// around it has to be in another piece, in the same order and as often. If one is not, it can be
+    /// in this one.
+    fn is_noise(&self, piece: &Segment) -> bool {
+        let is_silent = piece.heard == Heard::Nothing && piece.awaited.is_empty();
+        let mut theirs = piece.list_theirs().into_iter();
+        let passes = self.passes.iter();
+        let passes = passes.map(|it| (it, self.list_heard_by(it)));
+        let is_about_it = |pieces: &[Segment]| pieces.iter().any(|it| it.seg == piece.seg);
+        let passes: Vec<_> = passes.filter(|(_, pieces)| is_about_it(pieces)).collect();
+        let is_explained = |(pass, pieces): &(&Pass, &[Segment])| {
+            let mut known = list_final_words(pieces).into_iter();
+            pass.words.iter().all(|word| known.any(|it| it == *word))
+        };
+        is_silent
+            && theirs.all(|it| it.words.is_empty())
+            && self.requests.iter().all(|it| it.is_answered)
+            && !passes.is_empty()
+            && passes.iter().all(is_explained)
+    }
+
+    /// Those of its pieces.
+    pub(crate) fn list_noises(&self) -> Vec<SegId> {
+        let noises = self.segments.iter().filter(|it| self.is_noise(it));
+        noises.map(|it| it.seg).collect()
+    }
+
     fn add_segment(&mut self, speech: NewSpeech) {
         self.segments.push(Segment {
             seg: speech.seg,
+            from: speech.from,
             to: None,
             rev: None,
             text: String::new(),
             heard: Heard::Awaited,
             awaited: Vec::new(),
             is_cut: false,
+            given_up_at: None,
             witness: None,
             is_over_sound: speech.is_over_sound,
+            is_place_unclear: speech.is_place_unclear,
+            may_be_dictated: speech.may_be_dictated,
             question: speech.asked,
             began_seq: speech.seq,
+            noticed_seq: speech.noticed_seq,
             finals: Vec::new(),
             doubt: None,
+            has_renewed_wait: false,
         });
     }
 
@@ -306,16 +532,12 @@ impl Spoken {
     }
 
     pub(crate) fn is_talking(&self) -> bool {
-        let is_going_on = |segment: &Segment| segment.to.is_none() && !segment.is_cut;
-        self.segments.iter().any(is_going_on)
+        self.segments.iter().any(Segment::is_going_on)
     }
 
     /// Whether the pieces are all known and are exactly this command.
     pub(crate) fn is_exactly(&self, wanted: Command) -> bool {
-        let text = self.join_text();
-        let meaning = understand(&text);
-        !self.is_text_missing()
-            && matches!(meaning, Meaning::Command { command, .. } if command == wanted)
+        !self.is_text_missing() && is_command(&self.join_text(), wanted)
     }
 
     /// The piece in which the words began that mean this. They can be spread over several, like
@@ -339,18 +561,9 @@ impl Spoken {
         pieces.collect()
     }
 
-    /// The first and the last piece in which this command can have begun. The first pieces can have
-    /// been misheard, and the last ones too if the first word of the command is there.
-    fn find_places_of(&self, wanted: Command) -> Option<(&Segment, &Segment)> {
-        let is_meant = |meaning: Meaning| matches!(meaning, Meaning::Command { command, .. } if command == wanted);
-        let pieces = self.list_pieces_with_words();
-        let mut endings = (0..pieces.len()).map(|begin| &pieces[begin..]);
-        let place = endings.find_map(|ending| Self::find_beginning(ending, is_meant));
-        let begins_it = |it: &&&Segment| ends_with_beginning(&it.text, wanted);
-        let mut begun = pieces.iter().filter(begins_it).copied();
-        let first_begun = begun.next();
-        let last_begun = begun.next_back().or(first_begun);
-        place.map(|it| (it, it)).or(first_begun.zip(last_begun))
+    /// The pieces that this PC did not say.
+    fn list_theirs(&self) -> impl DoubleEndedIterator<Item = &Segment> {
+        self.segments.iter().filter(|it| !it.is_known_echo())
     }
 
     /// The text of all pieces, and every other one that comes out if one piece is taken from another
@@ -382,36 +595,47 @@ impl Spoken {
     }
 
     /// Every text that comes out if each part of the recording is taken from any answer about it. An
-    /// answer about the first few pieces can stand for all of them. Only the answers that are
-    /// wanted count. None if there are too many texts.
+    /// answer about the first few pieces can stand for all of them, without what this PC said. Only
+    /// the answers that are wanted count. None if there are too many texts.
     fn list_combinations(
         &self,
+        list_answers: impl Fn(&Segment) -> Vec<&Final>,
         wants: impl Fn(&str) -> bool,
         wants_pass: impl Fn(&Pass) -> bool,
     ) -> Option<Vec<String>> {
+        let list_passes = |heard: usize| {
+            let passes = self.passes.iter().filter(|it| wants_pass(it));
+            let passes = passes.filter(move |it| self.list_heard_by(it).len() == heard);
+            let passes = passes.map(|it| self.list_own_parts(it).join(" "));
+            passes.filter(|it| wants(it))
+        };
         let mut texts = vec![String::new()];
+        texts.extend(list_passes(0));
         for (place, piece) in self.segments.iter().enumerate() {
             if piece.heard == Heard::Failed {
                 texts.clear();
             }
-            if piece.heard == Heard::Words {
-                let answers = piece.list_counting().into_iter();
+            if piece.has_final_text() {
+                let answers = list_answers(piece).into_iter();
                 let answers = answers.filter(|it| wants(&it.text));
                 let answers: Vec<_> = answers.collect();
-                if texts.len() * answers.len() > MOST_COMBINATIONS {
+                if texts.len() * (answers.len() + 1) > MOST_COMBINATIONS {
                     return None;
                 }
+                // Where the best answer has no words, an earlier one can have had some.
+                let without = match piece.heard {
+                    Heard::Nothing => texts.clone(),
+                    _ => Vec::new(),
+                };
                 let add = |text: &String| {
                     let text = text.clone();
                     let longer = answers.iter().map(move |it| format!("{text} {}", it.text));
                     longer.collect::<Vec<_>>()
                 };
-                texts = texts.iter().flat_map(add).collect();
+                texts = texts.iter().flat_map(add).chain(without).collect();
             }
 
-            let passes = self.passes.iter().filter(|it| it.segments == place + 1);
-            let passes = passes.filter(|it| wants(&it.text));
-            texts.extend(passes.filter(|it| wants_pass(it)).map(|it| it.text.clone()));
+            texts.extend(list_passes(place + 1));
             texts.sort();
             texts.dedup();
         }
@@ -433,9 +657,20 @@ impl Spoken {
         let is_from_pc = |it: &Segment| {
             it.heard != Heard::Nothing && it.find_newest_witness() == Some(Witness::Echo)
         };
+        // Nobody knows where the name was if a piece could not be recognised. So whatever was heard
+        // needs it.
+        let has_gap = self.segments.iter().any(|it| it.heard == Heard::Failed);
+        let in_pieces = self.segments.iter().flat_map(Segment::list_theirs);
+        let in_passes = self
+            .passes
+            .iter()
+            .map(|it| self.list_own_parts(it).join(" "));
+        let mut answers = in_pieces.map(|it| it.text.clone()).chain(in_passes);
+
         !self.segments.iter().any(is_from_pc)
+            && !(has_gap && answers.any(|it| is_unnamed(&it)))
             && self
-                .list_combinations(|_| true, |_| true)
+                .list_combinations(Segment::list_theirs, |_| true, |_| true)
                 .is_some_and(|texts| {
                     // A try that heard nothing at all says nothing about the others.
                     let mut texts = texts.iter().filter(|it| !list_words(it).is_empty());
@@ -465,8 +700,16 @@ impl Spoken {
 
         let pieces: Vec<_> = self.segments.iter().collect();
         if self.is_text_missing() || list_words(text) != list_words(&self.join_text()) {
-            // Nobody can tell in which piece it was said.
-            return read(text, &pieces).into_iter().collect();
+            // Nobody can tell in which piece it was said. The missing end comes after all of them. But
+            // if nothing was heard in any, it can also have been before the question. For a "yes",
+            // GRUVE's name alone is nothing.
+            let can_have_it = pieces.iter().any(|it| match it.heard {
+                Heard::Nothing => false,
+                Heard::Words => wanted != Command::Approve || has_content(&it.text),
+                Heard::Awaited | Heard::Failed => true,
+            });
+            let reply = read(text, &pieces).filter(|_| can_have_it);
+            return reply.into_iter().collect();
         }
         let mut said = String::new();
         let mut places = Vec::new();
@@ -480,6 +723,55 @@ impl Spoken {
         replies
     }
 
+    /// This is the only place that decides about a spoken "yes". Every doubt is looked at first, and
+    /// nothing takes one back, neither GRUVE's name nor an answer that failed. Whoever is not believed
+    /// can say it again. `is_end_unclear` tells that a word in a later recording can belong to it.
+    fn weigh_yes(
+        &self,
+        text: &str,
+        newest: Option<NewestAsk>,
+        needs_name: bool,
+        is_end_unclear: bool,
+    ) -> Yes {
+        let replies = self.list_replies(Command::Approve, text, newest);
+        if replies.is_empty() {
+            return Yes::IsElsewhere;
+        }
+        let is_doubtful = is_end_unclear
+            || self.is_side_unclear()
+            || self.is_yes_disputed(text)
+            || !self.is_yes_complete(text);
+        if is_doubtful {
+            return Yes::IsDoubtful;
+        }
+
+        let is_named = replies.iter().any(|it| it.by_name);
+        let is_theirs = replies.iter().any(|it| it.is_theirs);
+        match needs_name {
+            _ if is_named => Yes::Allows,
+            false if is_theirs => Yes::Allows,
+            true if is_unnamed(text) => Yes::LacksName,
+            _ => Yes::IsDoubtful,
+        }
+    }
+
+    /// Whether the person surely said all the words that make this a "yes". The pieces tell that if
+    /// they are one by themselves. If only the whole recording is one, this PC must have been silent,
+    /// and the pieces must have nothing but words of it, in their order: two times "go" is no "go
+    /// ahead".
+    fn is_yes_complete(&self, text: &str) -> bool {
+        let known = self.join_text();
+        if !self.is_text_missing() && is_command(&known, Command::Approve) {
+            return true;
+        }
+        let words = list_words(text);
+        let mut rest = words.iter();
+        !self.is_over_sound
+            && list_words(&known)
+                .iter()
+                .all(|it| rest.any(|word| word == it))
+    }
+
     /// Whether any answer that the recogniser ever gave speaks against this "yes". It can be a part
     /// of it, like "go" of "go ahead".
     fn is_yes_disputed(&self, text: &str) -> bool {
@@ -489,44 +781,122 @@ impl Spoken {
             Meaning::Command { command, .. } => command != Command::Approve,
             _ => has_other_number(answer) || has_content(answer) && !is_part(&list_words(answer)),
         };
-        let in_pieces = self.segments.iter().flat_map(|it| &it.finals);
-        let mut in_pieces = in_pieces.filter(|it| it.witness != Witness::Echo);
+        let mut in_pieces = self.segments.iter().flat_map(Segment::list_theirs);
         let mut in_passes = self.passes.iter().flat_map(|it| self.list_own_parts(it));
         in_pieces.any(|it| disputes(&it.text)) || in_passes.any(disputes)
     }
 
-    /// Whoever records everything also records what this PC says. This is the answer without that, if
-    /// it has the same words as the pieces. Otherwise it is all of it, because nobody can tell.
+    /// Whoever records everything also records what this PC says. This is the answer without that, or
+    /// all of it if it has other words for that, because then nobody can tell.
     fn list_own_parts<'a>(&self, pass: &'a Pass) -> Vec<&'a str> {
-        let pieces = &self.segments[..pass.segments];
-        if !pieces.iter().any(Segment::is_echo) || pass.words != list_final_words(pieces) {
-            return vec![&pass.text];
-        }
-        let mut end = 0;
-        let mut parts = Vec::new();
-        for piece in pieces {
-            let begin = end;
-            end += list_final_words(slice::from_ref(piece)).len();
-            if !piece.is_echo() {
-                parts.push(cut_words(&pass.text, begin..end));
-            }
-        }
-        parts
+        self.cut_out_echo(pass).unwrap_or_else(|| vec![&pass.text])
     }
 
-    /// Whether an answer about any part of the recording can still come in time.
-    pub(crate) fn is_any_answer_awaited(&self) -> bool {
-        let is_piece_missing = self.segments.iter().any(|it| !it.awaited.is_empty());
-        let is_pass_missing = self.requests.iter().any(|it| !it.is_answered);
-        !self.has_given_up && (is_piece_missing || is_pass_missing)
+    /// What is left of an answer around the words that this PC said. None if they are not in it.
+    fn cut_out_echo<'a>(&self, pass: &'a Pass) -> Option<Vec<&'a str>> {
+        let mut parts = Vec::new();
+        let mut begin = 0;
+        let mut theirs = 0;
+        for piece in self.list_heard_by(pass) {
+            let words = list_final_words(slice::from_ref(piece));
+            if !piece.is_echo() {
+                theirs += words.len();
+            } else if !words.is_empty() {
+                let place = find_same_letters(&pass.words[begin..], &words.concat(), theirs)?;
+                parts.push(cut_words(&pass.text, begin..begin + place.start));
+                begin += place.end;
+                theirs = 0;
+            }
+        }
+        parts.push(cut_words(&pass.text, begin..pass.words.len()));
+        Some(parts)
+    }
+
+    /// Whether nothing in this answer can be from this PC, apart from what is known to be. Behind
+    /// that, more words than the pieces have are the person's if one of their pieces has none.
+    fn is_from_person(&self, pass: &Pass) -> bool {
+        let (echoes, theirs): (Vec<_>, Vec<_>) = self
+            .list_heard_by(pass)
+            .iter()
+            .partition(|it| it.is_known_echo());
+        let known: Vec<_> = theirs
+            .iter()
+            .map(|it| list_final_words(slice::from_ref(it)))
+            .collect();
+        let has_place = echoes.is_empty() || known.iter().any(Vec::is_empty);
+        let can_have_more = has_place && !self.can_be_from_pc(&theirs);
+        self.cut_out_echo(pass).is_some_and(|parts| {
+            can_have_more || !is_more(&list_words(&parts.join(" ")), &known.concat())
+        })
+    }
+
+    /// The last moment at which a missing answer about any part of the recording is still in time, if
+    /// each has this long. None if that is over, or if none is missing.
+    pub(crate) fn find_last_moment(&self, now_ms: u64, time: Duration) -> Option<u64> {
+        if self.has_given_up {
+            return None;
+        }
+        let of_pieces = self
+            .segments
+            .iter()
+            .flat_map(|it| it.awaited.iter().copied());
+        let of_passes = self.requests.iter().filter(|it| !it.is_answered);
+        let asked = of_pieces.chain(of_passes.map(|it| it.asked));
+        let since_ms = self.meaning.map_or(now_ms, |(_, since_ms)| since_ms);
+        let last = asked.map(|it| it.ms.max(since_ms)).max()?;
+        let until_ms = last + time.as_millis() as u64;
+        (until_ms > now_ms).then_some(until_ms)
+    }
+
+    /// What the words mean by now, if that is a command that has to wait. While the person can still
+    /// go on, the pieces tell it, and afterwards rather the whole recording. None if a piece has no
+    /// text yet and nothing else tells it.
+    fn read_meaning(&self, is_captured: bool) -> Option<Option<Command>> {
+        let in_pieces = find_waiting_command(&self.join_text());
+        let is_awaited = self.is_text_awaited();
+        let is_gap = is_awaited || self.is_text_missing() || self.is_piece_incomplete();
+        let pieces = (!is_gap).then_some(in_pieces);
+        let whole = self.find_usable_whole().map(find_waiting_command);
+        let meaning = match is_captured {
+            true => pieces.or(whole),
+            false => whole.or(pieces),
+        };
+
+        // What is still to come can be a noise, so the command stays. But that does not bring one
+        // back that is gone from the words before it.
+        let known = self.meaning.map(|(command, _)| command);
+        let can_stay = is_awaited && in_pieces == known;
+        meaning.or((!can_stay).then_some(None))
+    }
+
+    /// Returns whether they mean something else than before.
+    fn note_meaning(&mut self, now_ms: u64, is_captured: bool) -> bool {
+        let known = self.meaning.map(|(command, _)| command);
+        let Some(command) = self.read_meaning(is_captured).filter(|it| *it != known) else {
+            return false;
+        };
+        self.begin_wait_anew();
+        self.meaning = command.map(|command| (command, now_ms));
+        true
+    }
+
+    pub(crate) fn is_waiting_command(&self) -> bool {
+        self.meaning.is_some()
+    }
+
+    /// Whatever is decided now is a new decision. The time of an earlier one is not taken from it.
+    pub(crate) fn begin_wait_anew(&mut self) {
+        self.meaning = None;
+        self.has_given_up = false;
     }
 
     /// Whatever has no text by now gets none.
-    pub(crate) fn give_up_awaited_text(&mut self) {
+    pub(crate) fn give_up_awaited_text(&mut self, sample: u64) {
         for segment in &mut self.segments {
             if segment.heard == Heard::Awaited {
                 segment.heard = Heard::Failed;
             }
+            segment.given_up_at.get_or_insert(sample);
         }
     }
 
@@ -538,12 +908,87 @@ impl Spoken {
         }
     }
 
-    /// The event with which the command began. Whatever was ordered later is not meant by it. If no
-    /// piece tells, it can have been any of them, so this is the first and the last possible one.
+    /// The answer that has this command more often than this, without what this PC said. It did
+    /// not begin behind the pieces that the answer is about, so the one about the fewest counts.
+    /// The command can go on behind them.
+    fn find_pass_with_more(&self, wanted: Command, known: usize) -> Option<&Pass> {
+        let passes = self.passes.iter().filter(|it| self.is_from_person(it));
+        let passes = passes.map(|it| (self.list_own_parts(it).join(" "), it));
+        let passes = passes.map(|(text, it)| (count_beginnings(&text, wanted), it));
+        let with_more = passes.filter(|(count, _)| *count > known);
+        let best =
+            with_more.max_by_key(|(count, it)| (*count, Reverse(self.list_heard_by(it).len())));
+        best.map(|(_, it)| it)
+    }
+
+    /// The first piece in which somebody can have begun the command when they said it for the last time.
+    fn find_first_beginning_of(&self, command: Command) -> Option<&Segment> {
+        let pieces: Vec<_> = self.list_theirs().collect();
+        let heard = pieces.iter().map(|it| Piece {
+            words: it.has_final_text().then(|| list_words(&it.text)),
+            answers: it
+                .list_counting()
+                .iter()
+                .map(|it| it.words.clone())
+                .collect(),
+        });
+        let answers = self.passes.iter().map(|pass| {
+            let before = self.list_heard_by(pass).iter();
+            Answer {
+                pieces: before.filter(|it| !it.is_known_echo()).count(),
+                words: list_words(&self.list_own_parts(pass).join(" ")),
+            }
+        });
+        let evidence = Evidence {
+            command,
+            pieces: &heard.collect::<Vec<_>>(),
+            answers: &answers.collect::<Vec<_>>(),
+        };
+        evidence.find_piece().map(|it| pieces[it])
+    }
+
+    /// Whether any answer has a "don't", wherever it stands. The recogniser can have lost it in the
+    /// final text, and then the person meant the opposite. That a later answer took them for this PC
+    /// does not matter.
+    pub(crate) fn is_denied(&self, command: Command) -> bool {
+        let in_pieces = self.segments.iter().flat_map(|it| &it.finals);
+        let in_pieces = in_pieces.filter(|it| it.witness != Witness::Echo);
+        let in_pieces = in_pieces.map(|it| it.words.clone());
+        let passes = self.passes.iter();
+        let in_passes = passes.map(|it| list_words(&self.list_own_parts(it).join(" ")));
+        let mut words = in_pieces.chain(in_passes).flatten();
+        words.any(|it| is_denial(&it, command))
+    }
+
+    /// The events with which the command can have begun, the first and the last possible one.
+    /// Whatever was ordered later is not meant by it. The command can come from any answer, so any
+    /// answer about a piece can tell that it began there. If somebody says it again, the last time
+    /// counts. If no piece tells, it can have been any of theirs, or the missing end.
     pub(crate) fn find_beginning_of(&self, command: Command) -> Option<(u64, u64)> {
-        let anywhere = self.segments.first().zip(self.segments.last());
-        let (first, last) = self.find_places_of(command).or(anywhere)?;
-        Some((first.began_seq, last.began_seq))
+        let counts = self.list_theirs().map(|it| (it.count(command), it));
+        let begun: Vec<_> = counts.filter(|(count, _)| *count > 0).collect();
+        let known = begun.iter().map(|(count, _)| count).sum();
+        let said_more = self.find_pass_with_more(command, known).and_then(|it| {
+            let mut pieces = self.list_heard_by(it).iter();
+            pieces.rfind(|it| !it.is_known_echo())
+        });
+
+        let in_end = self.missing_end.filter(|end| {
+            let mut passes = self.passes.iter().filter(|it| it.asked >= end.since_seq);
+            passes.any(|it| count_beginnings(&self.list_own_parts(it).join(" "), command) > known)
+        });
+        let in_end = in_end.map(|it| it.last_seq);
+
+        let first = self.find_first_beginning_of(command);
+        let first = first.or(self.list_theirs().next());
+        // Without a piece, it can have been at any time while GRUVE recorded.
+        let first = first.map(|it| it.noticed_seq).or(in_end.map(|_| 0))?;
+        // A piece can still have it later than such an answer.
+        let ends = begun.last().map(|(_, it)| *it).into_iter().chain(said_more);
+        let last = ends.max_by_key(|it| it.began_seq);
+        let last = last.or(self.list_theirs().next_back());
+        let last = last.map(|it| it.began_seq).max(in_end)?;
+        Some((first, last))
     }
 
     /// The same for a fresh conversation whose first order follows at once. If no piece has the
@@ -569,31 +1014,39 @@ impl Spoken {
     }
 
     /// The whole recording is being recognised.
-    pub(crate) fn await_whole(&mut self, asked: u64) {
+    pub(crate) fn await_whole(&mut self, asked: Asked, until: u64) {
         self.requests.push(Request {
             asked,
             segments: self.segments.len(),
+            until,
             is_answered: false,
         });
-        self.whole = Whole::Asked(asked);
+        self.whole = Whole::Asked(asked.seq);
         self.has_given_up = false;
     }
 
     /// Any answer is worth remembering, however late it is. A second one to the same request does not
     /// take back the first.
-    pub(crate) fn note_pass(&mut self, asked: u64, text: &str) {
+    /// Without a text the recognition failed. That is no silence, so it says nothing.
+    /// It cannot be about what was said after the sample `until`.
+    pub(crate) fn note_pass(&mut self, asked: u64, text: Option<&str>, until: u64) {
         let mut requests = self.requests.iter_mut();
-        let Some(request) = requests.find(|it| it.asked == asked) else {
+        let Some(request) = requests.find(|it| it.asked.seq == asked) else {
             return;
         };
         request.is_answered = true;
-        let segments = request.segments;
-        let text = text.trim();
+        let (segments, until) = (request.segments, request.until.min(until));
+        let heard_until = request.find_end_of_sound(until);
+        let Some(text) = text.map(str::trim) else {
+            return;
+        };
         let is_known = |it: &Pass| it.asked == asked && it.text == text;
         if !self.passes.iter().any(is_known) {
             self.passes.push(Pass {
                 asked,
                 segments,
+                until,
+                heard_until,
                 text: text.to_owned(),
                 words: list_words(text),
             });
@@ -605,10 +1058,11 @@ impl Spoken {
     pub(crate) fn takes_whole(&self, asked: Option<u64>) -> bool {
         match self.whole {
             Whole::Asked(awaited) => asked == Some(awaited),
-            Whole::Missing => self
-                .requests
-                .last()
-                .is_some_and(|it| Some(it.asked) == asked && it.segments == self.segments.len()),
+            Whole::Missing => self.requests.last().is_some_and(|it| {
+                let heard_until = it.find_end_of_sound(it.until);
+                let heard = self.count_heard(it.segments, it.until, heard_until);
+                Some(it.asked.seq) == asked && heard == self.segments.len()
+            }),
             Whole::Text(_) => false,
         }
     }
@@ -617,9 +1071,9 @@ impl Spoken {
     /// more than what the others say, unless they have more words.
     pub(crate) fn is_stop_in_any_answer(&self) -> bool {
         let command = Command::Stop;
-        let can_count = |pass: &Pass| self.is_from_person(&pass.words, pass.segments);
+        let can_count = |pass: &Pass| self.is_from_person(pass);
         let can_fit = |text: &str| !list_words(text).is_empty() && fits_into(text, command);
-        let texts = self.list_combinations(can_fit, can_count);
+        let texts = self.list_combinations(Segment::list_counting, can_fit, can_count);
         // So many answers that could all be a part of it. In doubt, it was said.
         let is_said = || {
             let answers = self.segments.iter().flat_map(|it| it.list_counting());
@@ -638,14 +1092,53 @@ impl Spoken {
     /// Whether some answer has words that the pieces do not have.
     pub(crate) fn is_piece_incomplete(&self) -> bool {
         let mut passes = self.passes.iter();
-        passes.any(|it| has_more_words(&it.words, &self.segments[..it.segments]))
+        passes.any(|it| {
+            // The words at the end can be in no piece.
+            let has_end = self
+                .missing_end
+                .is_some_and(|end| it.asked >= end.since_seq);
+            has_end && is_more(&it.words, &list_final_words(&self.segments))
+                || has_more_words(&it.words, self.list_heard_by(it))
+        })
+    }
+
+    /// Whether the end is missing, and nobody has heard the whole recording since then.
+    pub(crate) fn is_end_unheard(&self) -> bool {
+        self.missing_end.is_some_and(|end| {
+            let mut passes = self.passes.iter();
+            !passes.any(|it| it.asked >= end.since_seq)
+        })
+    }
+
+    /// The pieces that an answer is about.
+    fn list_heard_by(&self, pass: &Pass) -> &[Segment] {
+        self.split_after(pass).0
+    }
+
+    /// The pieces that an answer is about, and the later ones.
+    fn split_after(&self, pass: &Pass) -> (&[Segment], &[Segment]) {
+        self.segments
+            .split_at(self.count_heard(pass.segments, pass.until, pass.heard_until))
+    }
+
+    /// How many pieces a request is about: so many that were known then, and those that nobody had
+    /// told of although they began before this sample. Somebody who has only heard the beginning of a
+    /// piece does not know its words. So a piece also has to be over where the sound ends.
+    fn count_heard(&self, known: usize, until: u64, heard_until: u64) -> usize {
+        let is_heard = |(place, it): &(usize, &Segment)| {
+            let has_begun = *place < known || it.from < until;
+            has_begun && it.was_over_by(heard_until)
+        };
+        let pieces = self.segments.iter().enumerate();
+        pieces.take_while(is_heard).count()
     }
 
     /// The best text for everything that was said. None if words are known to be missing.
     pub(crate) fn choose_text(&self) -> Option<String> {
         let is_gap = self.is_text_missing() || self.is_piece_incomplete();
         let whole = self.find_usable_whole().map(str::to_owned);
-        whole.or_else(|| (!is_gap).then(|| self.join_text()))
+        let pieces = || Some(self.join_text()).filter(|it| !is_gap && !self.lacks_denial(it));
+        whole.or_else(pieces)
     }
 
     pub(crate) fn settle_on(&mut self, text: &str) {
@@ -655,16 +1148,18 @@ impl Spoken {
 
     /// Whether the final text would be chosen again, with everything that is known by now.
     pub(crate) fn does_text_hold(&self) -> bool {
-        self.choose_text().as_ref() == Some(&self.settled) && !self.is_stop_in_any_answer()
+        self.choose_text().as_ref() == Some(&self.settled)
+            && !self.is_stop_in_any_answer()
+            && !self.is_denied_elsewhere(&self.settled)
     }
 
-    /// The text of the whole recording, if nothing speaks against it. A "stop" in any usable answer
-    /// about everything that was said is worth more than what the others say.
+    /// The text of the whole recording, if nothing speaks against it.
     pub(crate) fn find_usable_whole(&self) -> Option<&str> {
-        let is_about_everything = |it: &&Pass| it.segments == self.segments.len();
-        let passes = self.passes.iter().filter(is_about_everything);
-        let is_newest = |it: &&Pass| self.whole == Whole::Text(it.asked);
-        let texts = passes.filter(is_newest).map(|it| it.text.as_str());
+        // One that was asked for before the end was missing does not have it.
+        let has_end = |it: &Pass| self.missing_end.is_none_or(|end| it.asked >= end.since_seq);
+        let is_newest = |it: &&Pass| self.whole == Whole::Text(it.asked) && has_end(it);
+        let passes = self.passes.iter().filter(is_newest);
+        let texts = passes.map(|it| it.text.as_str());
         let usable = texts.filter(|text| self.is_usable(text));
         // If two answers to one request differ, it is always the same one, whichever came first.
         usable.max()
@@ -673,27 +1168,58 @@ impl Spoken {
     /// Whether this can be the text of everything. It must not bring back what this PC may have said,
     /// and it must not leave out what another answer had.
     fn is_usable(&self, text: &str) -> bool {
-        self.is_from_person(&list_words(text), self.segments.len()) && !self.lacks_words(text)
+        let is_echoed = self.segments.iter().any(Segment::is_echo);
+        let words = list_words(text);
+        let is_doubtful = has_more_words(&words, &self.segments)
+            && self.can_be_from_pc(&self.segments.iter().collect::<Vec<_>>());
+        let is_end_over_sound = self.missing_end.is_some_and(|it| it.is_over_sound);
+        let is_doubtful =
+            is_doubtful || is_end_over_sound && is_more(&words, &list_final_words(&self.segments));
+        !is_echoed && !is_doubtful && !self.lacks_words(text) && !self.lacks_denial(text)
     }
 
-    /// Whether these words about the first pieces have nothing that this PC may have said.
-    fn is_from_person(&self, words: &[String], segments: usize) -> bool {
-        let pieces = &self.segments[..segments];
-        let is_echoed = pieces.iter().any(Segment::is_echo);
-        let is_doubtful = has_more_words(words, pieces) && pieces.iter().any(Segment::is_doubtful);
-        !is_echoed && !is_doubtful
+    /// Whether words that none of these pieces has can be from this PC. The pieces tell that. If none
+    /// of them has more than GRUVE's name, nobody knows when they were said.
+    fn can_be_from_pc(&self, pieces: &[&Segment]) -> bool {
+        let mut known = pieces.iter().map(|it| slice::from_ref(*it));
+        let has_words = known.any(|it| has_content(&list_final_words(it).join(" ")));
+        !has_words && self.is_over_sound || pieces.iter().any(|it| it.is_doubtful())
+    }
+
+    /// All words of the person by this answer, and by the pieces that came later. What this PC said is
+    /// not among them.
+    fn list_known_words(&self, pass: &Pass) -> Vec<String> {
+        let (before, after) = self.split_after(pass);
+        let heard = self.cut_out_echo(pass).map_or_else(
+            || leave_out_as_many(&pass.words, before),
+            |parts| list_words(&parts.join(" ")),
+        );
+        [heard, list_own_words(after)].concat()
+    }
+
+    /// The commands that wait for every answer look for a "don't" themselves, and then GRUVE says that
+    /// it is not clear what was meant.
+    fn lacks_denial(&self, text: &str) -> bool {
+        find_waiting_command(text).is_none() && self.is_denied_elsewhere(text)
+    }
+
+    /// Whether another answer had a "don't" or "no" that this text does not have. "Do send it" has as
+    /// many words as "don't send it", and means the opposite.
+    pub(crate) fn is_denied_elsewhere(&self, text: &str) -> bool {
+        let count = count_denials(&list_words(text));
+        let readings = self.list_readings().into_iter();
+        let mut readings = readings.map(|it| list_words(&it));
+        let mut passes = self.passes.iter().map(|it| self.list_known_words(it));
+        readings.any(|it| count_denials(&it) > count) || passes.any(|it| count_denials(&it) > count)
     }
 
     /// Whether this text leaves out what another answer had.
     fn lacks_words(&self, text: &str) -> bool {
         let words = list_words(text);
         let leaves_out = |pass: &Pass| {
-            let (before, after) = self.segments.split_at(pass.segments);
-            // What this PC said is not missed.
-            let theirs = after.iter().filter(|it| !it.is_echo());
-            let theirs = theirs.flat_map(|it| list_final_words(slice::from_ref(it)));
-            let known: Vec<_> = pass.words.iter().cloned().chain(theirs).collect();
-            has_more_words(&pass.words, before) && has_fewer_words(&words, &known)
+            let before = self.list_heard_by(pass);
+            has_more_words(&pass.words, before)
+                && has_fewer_words(&words, &self.list_known_words(pass))
         };
         let mut readings = self.list_readings().into_iter();
         readings.any(|it| has_fewer_words(&words, &list_words(&it)))
@@ -705,7 +1231,7 @@ impl Spoken {
     }
 
     pub(crate) fn is_text_missing(&self) -> bool {
-        self.any(Heard::Failed)
+        self.any(Heard::Failed) || self.is_end_unheard()
     }
 
     pub(crate) fn join_text(&self) -> String {
@@ -723,10 +1249,25 @@ impl Spoken {
         self.is_text_missing() || has_content(&self.join_text())
     }
 
-    /// Whether the recording can still turn out to have words although the pieces have none.
+    /// Whether nobody ever recognised all of a recording that somebody wants to be sent. Then it
+    /// is not thrown away, although the pieces have no words.
+    pub(crate) fn is_wanted_but_unheard(&self) -> bool {
+        let mut passes = self.passes.iter();
+        self.is_sent_again && !passes.any(|it| self.list_heard_by(it).len() == self.segments.len())
+    }
+
+    /// Whether the recording can still turn out to have words although the pieces have none. If nobody
+    /// ever heard anything but this PC, it cannot.
     pub(crate) fn is_whole_awaited(&self) -> bool {
-        let is_all_echo = self.segments.iter().all(Segment::is_echo);
-        matches!(self.whole, Whole::Asked(_)) && !self.has_words() && !is_all_echo
+        let is_from_pc = |it: &Segment| it.is_echo() && it.list_theirs().is_empty();
+        let is_only_pc = !self.segments.is_empty() && self.segments.iter().all(is_from_pc);
+        matches!(self.whole, Whole::Asked(_)) && !self.has_words() && !is_only_pc
+    }
+
+    /// Up to this sample, everything that was said is in a piece.
+    pub(crate) fn known_until(&self) -> u64 {
+        let ends = self.segments.iter().filter_map(|it| it.to);
+        ends.max().unwrap_or(self.from).max(self.from)
     }
 
     fn is_end_unknown(&self) -> bool {
@@ -770,7 +1311,7 @@ impl Spoken {
     }
 
     /// The segments to recognise once more. One that never ended is only in the whole text.
-    pub(crate) fn await_missing_text(&mut self, asked: u64) -> Vec<SegId> {
+    pub(crate) fn await_missing_text(&mut self, asked: Asked) -> Vec<SegId> {
         let mut missing = Vec::new();
         for segment in &mut self.segments {
             let is_missing = matches!(segment.heard, Heard::Awaited | Heard::Failed);
@@ -797,6 +1338,38 @@ fn list_final_words(segments: &[Segment]) -> Vec<String> {
     known.flat_map(|it| list_words(&it.text)).collect()
 }
 
+/// The words of these pieces that this PC did not say.
+fn list_own_words(segments: &[Segment]) -> Vec<String> {
+    let theirs = segments.iter().filter(|it| !it.is_echo());
+    theirs
+        .flat_map(|it| list_final_words(slice::from_ref(it)))
+        .collect()
+}
+
+/// If an answer has other words for what this PC said, as many are left out at its end.
+fn leave_out_as_many(words: &[String], segments: &[Segment]) -> Vec<String> {
+    let echoes = segments.iter().filter(|it| it.is_echo());
+    let echoes = echoes.map(|it| list_final_words(slice::from_ref(it)).len());
+    let kept = words.len().saturating_sub(echoes.sum());
+    words[..kept].to_vec()
+}
+
+/// The place with these letters that is the nearest to this one. "OK" can also be "O.K.", which is
+/// two words.
+fn find_same_letters(words: &[String], letters: &str, near: usize) -> Option<Range<usize>> {
+    let find_end = |begin: &usize| {
+        let mut rest = letters;
+        let end = words[*begin..].iter().position(|word| {
+            // Whatever does not fit leaves something that nothing can end.
+            rest = rest.strip_prefix(word.as_str()).unwrap_or("\0");
+            rest.is_empty()
+        })?;
+        Some(*begin..*begin + end + 1)
+    };
+    let places = (0..words.len()).filter_map(|begin| find_end(&begin));
+    places.min_by_key(|place| place.start.abs_diff(near))
+}
+
 fn is_stop(text: &str) -> bool {
     let command = Command::Stop;
     matches!(understand(text), Meaning::Command { command: it, .. } if it == command)
@@ -810,28 +1383,20 @@ fn has_fewer_words(words: &[String], others: &[String]) -> bool {
 /// Whether this answer about these pieces has more words than they have by themselves. GRUVE's name
 /// alone is as good as nothing.
 fn has_more_words(words: &[String], segments: &[Segment]) -> bool {
-    let known = list_final_words(segments);
-    let is_all_echo = segments.iter().all(Segment::is_echo);
-    let is_longer = has_fewer_words(&known, words);
+    let is_only_echo = !segments.is_empty() && segments.iter().all(Segment::is_echo);
+    !is_only_echo && is_more(words, &list_final_words(segments))
+}
+
+fn is_more(words: &[String], known: &[String]) -> bool {
     let has_first_content = has_content(&words.join(" ")) && !has_content(&known.join(" "));
-    !is_all_echo && (is_longer || has_first_content)
+    has_fewer_words(known, words) || has_first_content
 }
 
 /// How many words would have to be changed, as a share of the longer text.
 fn differ(one: &[String], other: &[String]) -> f32 {
-    let mut costs: Vec<usize> = (0..=other.len()).collect();
-    for (row, word) in one.iter().enumerate() {
-        let mut diagonal = costs[0];
-        costs[0] = row + 1;
-        for (column, candidate) in other.iter().enumerate() {
-            let replaced = diagonal + usize::from(word != candidate);
-            diagonal = costs[column + 1];
-            costs[column + 1] = replaced.min(diagonal + 1).min(costs[column] + 1);
-        }
-    }
-
+    let changes = count_changes(one.iter(), other.iter());
     let longer = one.len().max(other.len()).max(1);
-    costs[other.len()] as f32 / longer as f32
+    changes[other.len()] as f32 / longer as f32
 }
 
 impl Machine {
@@ -841,10 +1406,25 @@ impl Machine {
 
     /// This PC began to make sound. Words that are being said now may be its own.
     pub(crate) fn note_sound_over_speech(&mut self) {
-        let spoken = self.utterances.open.iter_mut();
-        let spoken = spoken.filter_map(|open| open.spoken.as_mut());
-        for segment in spoken.flat_map(|it| &mut it.segments) {
-            segment.is_over_sound |= segment.to.is_none();
+        for open in &mut self.utterances.open {
+            if let Some(spoken) = &mut open.spoken {
+                match open.stage {
+                    Stage::Collecting => spoken.is_over_sound = true,
+                    _ => spoken.is_sound_behind_it = true,
+                }
+            }
+        }
+        // A recording can be kept before its last word is over.
+        let kept = self.utterances.kept.iter_mut().map(|it| &mut it.utterance);
+        let all = self.utterances.open.iter_mut().chain(kept);
+        let segments = all.filter_map(|it| it.spoken.as_mut());
+        for segment in segments.flat_map(|it| &mut it.segments) {
+            segment.is_over_sound |= segment.is_going_on();
+        }
+        for utt in self.list_still_recorded() {
+            if let Some(spoken) = self.utterances.find_unsent_speech(utt) {
+                spoken.is_over_sound = true;
+            }
         }
     }
 
@@ -861,7 +1441,8 @@ impl Machine {
     pub(crate) fn begin_speech(&mut self, utt: UttId, began: Began, overheard: Option<NewSpeech>) {
         self.row("U1");
         let from = overheard.as_ref().map_or(self.sample, |it| it.from);
-        let mut spoken = Spoken::new(from);
+        let mut spoken = Spoken::new(from, self.sample, self.count_latest_sample());
+        spoken.is_over_sound = self.is_over_sound();
         if let Some(speech) = overheard {
             spoken.add_segment(speech);
         }
@@ -904,8 +1485,11 @@ impl Machine {
     /// More is being said, so nothing that waits for silence counts.
     pub(crate) fn speech_goes_on(&mut self, utt: UttId, speech: NewSpeech) {
         self.row("U2");
-        for timer in SILENCES {
-            self.clear_timer(timer);
+        // They can also be the last words of an utterance before the one that is being spoken.
+        if self.find_captured() == Some(utt) {
+            for timer in SILENCES {
+                self.clear_timer(timer);
+            }
         }
         self.clear_timer(Timer::Whole(utt));
         self.cancel_question(utt);
@@ -919,20 +1503,52 @@ impl Machine {
         }
     }
 
+    /// They were not over when the key was pressed, and nobody had noticed them yet.
+    pub(crate) fn last_words_began(&mut self, utt: UttId, speech: NewSpeech) {
+        self.speech_goes_on(utt, speech);
+        self.start_timer(Timer::Settle(utt), self.limits.last_word);
+    }
+
     pub(crate) fn segment_ended(&mut self, seg: SegId, to: u64) {
-        let seq = self.seq;
+        let asked = self.ask_now();
         let Some(utt) = self.find_speaker_of(seg) else {
             return;
         };
+        let until = self.find_untold_end(utt);
+        let Some(spoken) = self.find_spoken(utt) else {
+            return self.kept_segment_ended(utt, seg, to);
+        };
+        if spoken.was_over_before(to) {
+            // Only now anybody tells that they were over before this began.
+            let is_asked = spoken.forget_early_words(seg);
+            return match self.find_captured() == Some(utt) {
+                true => self.consider_ending(utt),
+                false if is_asked && self.can_correct(utt) => {
+                    self.settle_again(utt);
+                    self.recognise_again(utt, false);
+                }
+                false => self.consider_settled(utt),
+            };
+        }
+        if spoken.find_segment(seg).is_none_or(|it| it.to.is_some()) {
+            return;
+        }
+        if self.can_correct(utt) {
+            // Nobody waited for this end any longer. Now everything can be recognised once more.
+            self.settle_again(utt);
+        }
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
-        let Some(segment) = spoken.find_segment(seg).filter(|it| it.to.is_none()) else {
-            return;
-        };
-        segment.to = Some(to);
-        segment.awaited.push(seq);
-        spoken.await_whole(seq);
+        if let Some(segment) = spoken.find_segment(seg) {
+            segment.to = Some(to);
+            segment.awaited.push(asked);
+            if segment.heard == Heard::Failed {
+                // It had been given up. The new answer can still tell that this PC spoke.
+                segment.heard = Heard::Awaited;
+            }
+        }
+        spoken.await_whole(asked, until);
 
         self.row("U3");
         self.play_trimmed(Cue::Transcribing, QUIETER_DB);
@@ -943,6 +1559,25 @@ impl Machine {
 
         if self.find_captured() != Some(utt) {
             self.start_timer(Timer::Settle(utt), self.limits.settle);
+        }
+    }
+
+    /// Nobody recognises it before the recording is sent again.
+    fn kept_segment_ended(&mut self, utt: UttId, seg: SegId, to: u64) {
+        let Some(spoken) = self.utterances.find_unsent_speech(utt) else {
+            return;
+        };
+        if spoken.was_over_before(to) {
+            spoken.forget_early_words(seg);
+        } else if let Some(segment) = spoken.find_segment(seg).filter(|it| !it.is_cut) {
+            segment.to = segment.to.or(Some(to));
+        }
+    }
+
+    /// They belong to a kept recording, and it goes to the recogniser with them if it is sent again.
+    pub(crate) fn kept_words_began(&mut self, utt: UttId, speech: NewSpeech) {
+        if let Some(spoken) = self.utterances.find_unsent_speech(utt) {
+            spoken.add_segment(speech);
         }
     }
 
@@ -1016,6 +1651,8 @@ impl Machine {
             true => Heard::Words,
             false => Heard::Nothing,
         };
+        let is_wait_renewed = has_words && !segment.has_renewed_wait;
+        segment.has_renewed_wait |= has_words;
         if is_kept || is_final {
             // It says nothing new to anybody, but it can show that the text is wrong, or when the
             // fresh conversation was asked for.
@@ -1033,6 +1670,9 @@ impl Machine {
         };
 
         self.clear_timer(Timer::Segment(seg));
+        if is_wait_renewed {
+            self.renew_wait(utt);
+        }
         if !has_words {
             self.row("U5");
         } else if is_new {
@@ -1043,6 +1683,24 @@ impl Machine {
             self.emit(Event::UttText { utt, seg, text });
         }
         self.text_changed(utt);
+    }
+
+    /// Every command gets its own time from the moment at which the words mean it. What is left of any
+    /// time before that must not end it.
+    pub(crate) fn note_meaning(&mut self, utt: UttId) {
+        let (now_ms, is_captured) = (self.now_ms, self.find_captured() == Some(utt));
+        let spoken = self.find_spoken(utt);
+        if spoken.is_some_and(|it| it.note_meaning(now_ms, is_captured)) {
+            self.clear_timer(Timer::Whole(utt));
+        }
+    }
+
+    /// Whoever says something more wants every answer about that to count too.
+    fn renew_wait(&mut self, utt: UttId) {
+        if let Some(spoken) = self.find_spoken(utt) {
+            spoken.begin_wait_anew();
+        }
+        self.clear_timer(Timer::Whole(utt));
     }
 
     /// Nobody knows what was said there. Only the whole text can still tell.
@@ -1057,7 +1715,7 @@ impl Machine {
         let Some(segment) = spoken.find_segment(seg) else {
             return;
         };
-        let newest = segment.awaited.last().copied();
+        let newest = segment.awaited.last().map(|it| it.seq);
         // Without a cause it only took too long, and the answer can still come.
         if cause.is_some() && !segment.note_answered(cause) {
             return;
@@ -1096,7 +1754,8 @@ impl Machine {
     /// Looks at everything known, and ends the utterance if it is over. Otherwise it makes sure
     /// that it is looked at again after the next silence that counts.
     pub(crate) fn consider_ending(&mut self, utt: UttId) {
-        let now = self.sample;
+        self.note_meaning(utt);
+        let (now, heard_until) = (self.sample, self.heard_until());
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
@@ -1104,14 +1763,18 @@ impl Machine {
             return;
         }
 
-        let silence = spoken.measure_silence(now);
+        let silence = Silence {
+            so_far: spoken.measure_silence(now),
+            certain: spoken.measure_silence(heard_until),
+        };
         let text = spoken.join_text();
         let is_text_missing = spoken.is_text_missing();
         let is_incomplete = spoken.is_piece_incomplete();
         let is_end_unknown = spoken.is_end_unknown();
         let has_words = spoken.has_words();
         if spoken.is_ended_by_key {
-            return self.end_speech(utt, Ending::Key);
+            // Meanwhile somebody may have begun to speak.
+            return self.end_by_key(utt);
         }
 
         if spoken.is_stop_in_any_answer() {
@@ -1121,8 +1784,8 @@ impl Machine {
 
         if !has_words {
             let may_have_words = spoken.is_whole_awaited() || is_incomplete;
-            if silence < self.limits.no_words {
-                self.wait_for_silence(Timer::NoWords, self.limits.no_words, silence);
+            if silence.certain < self.limits.no_words {
+                self.wait_for_silence(Timer::NoWords, self.limits.no_words, silence.so_far);
             } else if may_have_words {
                 self.row("U11");
                 self.end_speech(utt, Ending::NoWords);
@@ -1148,8 +1811,8 @@ impl Machine {
             return;
         }
 
-        if silence < self.limits.no_words {
-            self.wait_for_silence(Timer::NoWords, self.limits.no_words, silence);
+        if silence.certain < self.limits.no_words {
+            self.wait_for_silence(Timer::NoWords, self.limits.no_words, silence.so_far);
         } else {
             self.row("U11");
             self.end_speech(utt, Ending::NoWords);
@@ -1165,52 +1828,64 @@ impl Machine {
         command: Command,
         by_name: bool,
     ) -> bool {
-        let newest = self.find_newest_ask();
-        let Some(spoken) = self.find_spoken(utt) else {
-            return false;
-        };
         match command {
-            Command::Approve => {
-                let is_disputed = spoken.is_yes_disputed(text);
-                let yeses = spoken.list_replies(command, text, newest);
-                let mut yeses = yeses.iter().filter(|it| it.by_name || it.is_theirs);
-                !is_disputed && yeses.any(|it| self.is_command_now(command, it.by_name))
-            }
+            Command::Approve => self.weigh_spoken_yes(utt, text) == Yes::Allows,
             Command::Refuse => {
-                let is_reply = !spoken.list_replies(command, text, newest).is_empty();
-                is_reply && self.is_command_now(command, by_name)
+                self.is_spoken_refusal(utt, text) && self.is_command_now(command, by_name)
             }
+            Command::TryAgain => by_name || !self.is_spoken_answer(utt, command),
             _ => self.is_command_now(command, by_name),
         }
     }
 
-    /// Says why a "yes" did not count, if it was meant for the question that is open and lacks the
-    /// name.
-    pub(crate) fn explain_spoken_yes(&mut self, utt: UttId, text: &str) {
+    fn weigh_spoken_yes(&mut self, utt: UttId, text: &str) -> Yes {
+        let newest = self.find_newest_ask();
+        let Some(is_serious) = self.is_newest_serious() else {
+            return Yes::IsElsewhere;
+        };
+        let needs_name = is_serious || self.has_assistant_asked_since();
+        let noises = self.utterances.list_noises();
+        let is_end_elsewhere = self.utterances.may_later_ones_have_end_of(utt);
+        let Some(spoken) = self.find_spoken(utt) else {
+            return Yes::IsElsewhere;
+        };
+        let mut last_words = spoken.maybe_its_end.iter();
+        let is_end_unclear = is_end_elsewhere || last_words.any(|it| !noises.contains(it));
+        spoken.weigh_yes(text, newest, needs_name, is_end_unclear)
+    }
+
+    /// Whether a "no" in it was said for the question that is open.
+    fn is_spoken_refusal(&mut self, utt: UttId, text: &str) -> bool {
         let newest = self.find_newest_ask();
         let spoken = self.find_spoken(utt);
-        let yeses = spoken.map_or_else(Vec::new, |it| {
-            it.list_replies(Command::Approve, text, newest)
-        });
-        if !yeses.is_empty() && !yeses.iter().any(|it| it.by_name) {
-            self.explain_missing_name();
+        spoken.is_some_and(|it| !it.list_replies(Command::Refuse, text, newest).is_empty())
+    }
+
+    /// Says how to answer the question that is open if a "yes" or "no" was meant for it and did not
+    /// count.
+    pub(crate) fn explain_spoken_reply(&mut self, utt: UttId, text: &str) {
+        if self.has_assistant_asked_since() && self.is_spoken_refusal(utt, text) {
+            return self.explain_missing_name();
+        }
+        match self.weigh_spoken_yes(utt, text) {
+            Yes::LacksName => self.explain_missing_name(),
+            Yes::IsDoubtful => self.explain_doubtful_yes(),
+            Yes::Allows | Yes::IsElsewhere => {}
         }
     }
 
     /// "Stop" cannot wait. Everything else may be the beginning of a sentence.
-    fn consider_command(&mut self, utt: UttId, command: Command, silence: Duration) {
+    fn consider_command(&mut self, utt: UttId, command: Command, silence: Silence) {
         let pause = match command {
             Command::Stop => Duration::ZERO,
             _ => self.limits.judge_pause,
         };
-        if silence < pause {
-            self.wait_for_silence(Timer::JudgePause, pause, silence);
+        if silence.certain < pause {
+            self.wait_for_silence(Timer::JudgePause, pause, silence.so_far);
             return;
         }
-        let is_any_awaited = |it: &mut Spoken| it.is_any_answer_awaited();
-        if command == Command::Approve && self.find_spoken(utt).is_some_and(is_any_awaited) {
-            // It allows something, so nothing that is still to come may say otherwise.
-            return self.wait_for_whole(utt);
+        if needs_every_answer(command) && self.wait_for_answers(utt) {
+            return;
         }
 
         self.row("U7");
@@ -1227,12 +1902,12 @@ impl Machine {
     }
 
     /// Returns whether the utterance has ended.
-    fn consider_phrase(&mut self, utt: UttId, text: &str, silence: Duration) -> bool {
+    fn consider_phrase(&mut self, utt: UttId, text: &str, silence: Silence) -> bool {
         let Some(phrase) = find_end_phrase(text) else {
             return false;
         };
-        if silence < self.limits.end_phrase {
-            self.wait_for_silence(Timer::EndPhrase, self.limits.end_phrase, silence);
+        if silence.certain < self.limits.end_phrase {
+            self.wait_for_silence(Timer::EndPhrase, self.limits.end_phrase, silence.so_far);
             return false;
         }
 
@@ -1242,13 +1917,13 @@ impl Machine {
     }
 
     /// Returns whether the utterance has ended.
-    fn consider_judge(&mut self, utt: UttId, text: &str, silence: Duration) -> bool {
+    fn consider_judge(&mut self, utt: UttId, text: &str, silence: Silence) -> bool {
         let Some(spoken) = self.find_spoken(utt) else {
             return false;
         };
         if !spoken.is_judged(text, 0.0) {
             spoken.is_asked_again = false;
-            self.ask_about_speech(utt, text, silence);
+            self.ask_about_speech(utt, text, silence.so_far);
             return false;
         }
         let Some(complete) = spoken.complete else {
@@ -1257,8 +1932,8 @@ impl Machine {
         let is_asked_again = spoken.is_asked_again;
 
         if complete >= self.limits.complete {
-            if silence < self.limits.judge_pause {
-                self.wait_for_silence(Timer::JudgePause, self.limits.judge_pause, silence);
+            if silence.certain < self.limits.judge_pause {
+                self.wait_for_silence(Timer::JudgePause, self.limits.judge_pause, silence.so_far);
                 return false;
             }
             self.row("U9");
@@ -1269,15 +1944,15 @@ impl Machine {
         if is_asked_again {
             return false;
         }
-        if silence < self.limits.judge_again {
-            if self.wait_for_silence(Timer::JudgeAgain, self.limits.judge_again, silence) {
+        if silence.so_far < self.limits.judge_again {
+            if self.wait_for_silence(Timer::JudgeAgain, self.limits.judge_again, silence.so_far) {
                 self.row("U10");
             }
         } else {
             if let Some(spoken) = self.find_spoken(utt) {
                 spoken.is_asked_again = true;
             }
-            self.ask_about_speech(utt, text, silence);
+            self.ask_about_speech(utt, text, silence.so_far);
         }
         false
     }
@@ -1313,6 +1988,7 @@ impl Machine {
         if let Some(spoken) = self.find_spoken(utt) {
             spoken.is_ended_by_key = true;
         }
+        self.wait_for_last_words(utt);
         self.end_speech(utt, Ending::Key);
     }
 
@@ -1350,6 +2026,7 @@ impl Machine {
         if stage == Stage::Collecting {
             self.clear_capture_timers();
         }
+        self.clear_timer(Timer::Heard(utt));
         self.clear_timer(Timer::Settle(utt));
         self.clear_timer(Timer::Whole(utt));
         for segment in &spoken.segments {
@@ -1380,17 +2057,16 @@ impl Machine {
 
     /// Returns whether it had words, or may have had some, and is kept.
     fn lose_speech(&mut self, utt: UttId) -> bool {
+        let sample = self.sample;
         if let Some(spoken) = self.find_spoken(utt) {
-            spoken.give_up_awaited_text();
+            spoken.give_up_awaited_text(sample);
             for segment in &mut spoken.segments {
                 segment.is_cut |= segment.to.is_none();
             }
         }
-        let is_stop = |it: &mut Spoken| {
-            !it.segments.iter().any(|segment| segment.is_cut) && it.is_stop_in_any_answer()
-        };
+        let is_stop = |it: &mut Spoken| it.is_stop_in_any_answer();
         if self.find_spoken(utt).is_some_and(is_stop) {
-            // All of it was heard, so it is no half order.
+            // All of it was heard, because a piece that was cut off has no text and leaves a gap.
             self.row("U7");
             if self.utterances.is_collecting(utt) {
                 let ending = Ending::Command(Command::Stop);
@@ -1411,6 +2087,10 @@ impl Machine {
         if has_words {
             self.keep(utt, KeptWhy::MicLost);
         } else {
+            // Its last words may be lost with it, and one of them can be a "no" behind a "yes".
+            if self.find_untold_end(utt) > 0 {
+                self.utterances.note_lost_words(utt);
+            }
             self.take_to_rest(utt, Rest::Empty);
             self.act(Effect::DropAudio { utt });
         }
@@ -1433,20 +2113,23 @@ mod tests {
     }
 
     fn segment() -> Segment {
-        let mut spoken = Spoken::new(0);
+        let mut spoken = Spoken::new(0, 0, 0);
         spoken.add_segment(NewSpeech {
             seg: SegId(1),
             seq: 1,
+            noticed_seq: 1,
             from: 0,
             asked: None,
             is_over_sound: false,
+            is_place_unclear: false,
+            may_be_dictated: false,
         });
         spoken.segments.remove(0)
     }
 
     /// So many pieces, and all of these answers about each of them.
     fn hear(pieces: usize, texts: &[&str]) -> Spoken {
-        let mut spoken = Spoken::new(0);
+        let mut spoken = Spoken::new(0, 0, 0);
         for _ in 0..pieces {
             let mut segment = segment();
             segment.heard = Heard::Words;

@@ -17,6 +17,12 @@ const SAMPLES_PER_MS: u64 = SAMPLE_RATE as u64 / 1000;
 /// How sure the listener must be that somebody speaks at this moment.
 const SURELY_SPEECH: f32 = 0.6;
 
+/// The listener tells that somebody speaks only when it is sure, and counts a moment before as part
+/// of it: 20 ms of speech and 100 ms before that, 15 ms in which its last frame is heard, and one
+/// block of the microphone, 32 ms. With real recordings it was 138 to 166 ms. Whatever began longer
+/// ago than this has been told, as long as the blocks are not twice as long.
+const NOTICED_AFTER: u64 = 200 * SAMPLES_PER_MS;
+
 /// A piece of speech that may be one of GRUVE's own sounds. The conversation does not know of it
 /// yet.
 struct Waiting {
@@ -73,6 +79,8 @@ pub struct Hearing {
     pub own_sounds: OwnSounds,
     waiting: VecDeque<Waiting>,
     pub recordings: Recordings,
+    /// What recordings lacked at their beginning, for the disk.
+    earlier: Vec<(UttId, Vec<i16>)>,
     requests: Vec<Request>,
     last_request: u64,
 }
@@ -80,6 +88,13 @@ pub struct Hearing {
 impl Hearing {
     pub fn newest_sample(&self) -> u64 {
         self.newest_sample
+    }
+
+    /// The conversation knows of all speech that began before this sample.
+    pub fn told_until(&self) -> u64 {
+        let noticed = self.newest_sample.saturating_sub(NOTICED_AFTER);
+        let held_back = self.waiting.iter().map(|it| it.from).min();
+        held_back.map_or(noticed, |from| from.min(noticed))
     }
 
     /// A new program of the listener counts from the beginning.
@@ -220,7 +235,7 @@ impl Hearing {
                 }
                 _ => {
                     let Waiting { seg, from, to, .. } = waiting;
-                    self.recordings.note_start(seg, from);
+                    self.earlier.extend(self.recordings.note_start(seg, from));
                     told.push(Event::SpeechStart { seg, sample: from });
                     told.extend(to.map(|to| self.end_piece(seg, from, to)));
                     told.extend(waiting.texts);
@@ -252,11 +267,18 @@ impl Hearing {
         }
     }
 
-    /// Returns what the microphone heard of the utterance that is being recorded.
-    pub fn add_samples(&mut self, from: u64, samples: &[i16]) -> Option<(UttId, Vec<i16>)> {
+    /// Returns what the microphone heard that is new, and the utterances that it is recorded for.
+    pub fn add_samples(&mut self, from: u64, samples: &[i16]) -> (Vec<UttId>, Vec<i16>) {
         let from = self.first_sample + from;
         self.newest_sample = self.newest_sample.max(from + samples.len() as u64);
-        self.recordings.add(from, samples)
+        let new = self.recordings.add(from, samples);
+        self.recordings.close_finished(self.told_until());
+        new
+    }
+
+    /// What some recordings turned out to lack before their first sample.
+    pub fn take_earlier(&mut self) -> Vec<(UttId, Vec<i16>)> {
+        std::mem::take(&mut self.earlier)
     }
 
     fn ask(&mut self, utt: UttId, what: What, stretch: Range<u64>, cause: u64) {
@@ -295,6 +317,7 @@ impl Hearing {
 
     /// The conversation wants the text of this piece. The listener brings the first one by itself.
     pub fn ask_piece(&mut self, utt: UttId, seg: SegId, cause: u64) -> Option<Caused> {
+        self.recordings.note_owner(seg, utt);
         let is_first = self.asked.insert(seg) && !self.answered.contains(&seg);
         if is_first && self.numbers.values().any(|number| *number == seg) {
             return None;
@@ -485,6 +508,25 @@ mod tests {
     }
 
     #[test]
+    fn what_may_be_a_sound_of_gruve_holds_back_what_is_told() {
+        let mut hearing = Hearing::default();
+        hearing.begin_program();
+        let second = 1_000 * SAMPLES_PER_MS;
+        hearing.add_samples(0, &vec![0; second as usize]);
+        assert_eq!(hearing.told_until(), second - NOTICED_AFTER);
+
+        // Nobody knows yet when this sound will be heard.
+        hearing.own_sounds.ask(Cue::Listening, 1, 101_000);
+        assert_eq!(follow(&mut hearing, &[start(1_020, 1)]), []);
+        hearing.add_samples(second, &vec![0; second as usize]);
+        assert_eq!(hearing.told_until(), 1_020 * SAMPLES_PER_MS);
+
+        hearing.own_sounds.end(Cue::Listening, 1);
+        assert_eq!(list_segments(&hearing.settle(102_000)), [1]);
+        assert_eq!(hearing.told_until(), 2 * second - NOTICED_AFTER);
+    }
+
+    #[test]
     fn a_program_that_ends_owes_nothing_any_more() {
         let mut hearing = Hearing::default();
         hearing.begin_program();
@@ -509,7 +551,9 @@ mod tests {
         let spoken = [start(1_000, 1), end(1_000, 2_000, 1), text(3_000, 1)];
         follow(&mut hearing, &spoken);
 
-        hearing.recordings.begin(UTT, 1_000 * SAMPLES_PER_MS);
+        hearing
+            .recordings
+            .begin(UTT, 1_000 * SAMPLES_PER_MS, 4_000 * SAMPLES_PER_MS);
         assert!(hearing.ask_piece(UTT, SegId(1), 7).is_none());
         let (ready, failed) = hearing.take_ready();
         assert!(failed.is_empty());
@@ -527,7 +571,7 @@ mod tests {
         let mut hearing = Hearing::default();
         hearing.begin_program();
         hearing.add_samples(0, &[500; 16_000]);
-        hearing.recordings.begin(UTT, 0);
+        hearing.recordings.begin(UTT, 0, 0);
         assert_eq!(hearing.ask_whole(UTT, 5), (vec![], vec![]));
         let (ready, _) = hearing.take_ready();
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::neopi::{Act, Reply, Shared, launcher};
 use common::room::{Room, Whole};
 use common::{World, begin_listening, find_cues};
-use gruve_events::{Cue, EarState, Envelope, Event, KeptWhy, Problem, Rest, UttId};
+use gruve_events::{Command, Cue, EarState, Envelope, Event, KeptWhy, Problem, Rest, UttId};
 use tokio::time::sleep;
 
 const ORDER: &str = "Is the library open on Sundays?";
@@ -46,6 +46,13 @@ fn find_rest(events: &[Envelope]) -> Option<Rest> {
         })
 }
 
+/// The microphone hands over a tenth of a second at a time.
+#[track_caller]
+fn assert_loud_for(samples: &[i16], ms: usize) {
+    let loud = samples.iter().filter(|sample| **sample != 0).count() / 16;
+    assert!(loud.abs_diff(ms) <= 100, "{loud} ms");
+}
+
 impl World {
     /// The key goes down and up, and the sound that answers it is over.
     async fn press(&self) {
@@ -53,11 +60,12 @@ impl World {
         sleep(Duration::from_secs(1)).await;
     }
 
-    /// The recording of the only order on disk.
+    /// The recording of the newest order on disk.
     fn read_recording(&self) -> Vec<i16> {
         let orders = self.folder.path().join("state/orders");
-        let folder = std::fs::read_dir(orders).unwrap().next().unwrap().unwrap();
-        let file = std::fs::read(folder.path().join("audio.wav")).unwrap();
+        let folders = std::fs::read_dir(orders).unwrap();
+        let newest = folders.map(|it| it.unwrap().path()).max().unwrap();
+        let file = std::fs::read(newest.join("audio.wav")).unwrap();
         let samples = file[44..].as_chunks().0.iter();
         samples.map(|pair| i16::from_le_bytes(*pair)).collect()
     }
@@ -154,6 +162,169 @@ async fn only_the_newest_recording_is_recognised() {
     let asked = room.list_asked();
     assert!(asked[1].len() > asked[0].len());
     assert_eq!(script.lock().unwrap().prompts.len(), 1);
+}
+
+/// The listener is sure of speech only after a moment, and the key can come before that.
+#[tokio::test(start_paused = true)]
+async fn whoever_still_speaks_when_the_key_is_pressed_is_heard_to_the_end() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes([Whole::Text("Is the library open?"), Whole::Text(ORDER)]);
+    room.notice_speech_after(Duration::from_millis(150));
+
+    world.press().await;
+    room.say("Is the library open?").await;
+    let press = async {
+        sleep(Duration::from_millis(50)).await;
+        world.press().await;
+    };
+    tokio::join!(room.say("On Sunday?"), press);
+
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Done));
+    let prompts = script.lock().unwrap().prompts.clone();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains(ORDER), "{}", prompts[0]);
+}
+
+/// The microphone stays open for a moment behind an order. The listener tells only after a while that
+/// somebody has finished, and the key can come before that.
+#[tokio::test(start_paused = true)]
+async fn words_that_were_over_before_the_key_are_not_recognised_again() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes([Whole::Text(ORDER)]);
+    world.press().await;
+    world.tell(Event::KeyTalk { down: true }).await;
+    let command = Command::NeverMind;
+    world.tell(Event::User { command }).await;
+    world.wait_for(is_rest).await;
+
+    let press = async {
+        sleep(Duration::from_millis(1_300)).await;
+        world.press().await;
+    };
+    tokio::join!(room.sound(Some("See you!"), Duration::from_secs(1)), press);
+    room.sound(Some(ORDER), Duration::from_secs(3)).await;
+    world.press().await;
+
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Done));
+    let prompts = script.lock().unwrap().prompts.clone();
+    assert!(prompts[0].contains(ORDER) && !prompts[0].contains("See you"));
+    for samples in room.list_asked() {
+        assert_loud_for(&samples, 3_000);
+    }
+}
+
+/// The listener is sure of speech only after a moment, and the key can come before that. By then the
+/// recording has begun without the first sound of the sentence.
+#[tokio::test(start_paused = true)]
+async fn a_sentence_that_began_before_the_key_is_recorded_from_its_first_sound() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes([Whole::Text(ORDER)]);
+    room.notice_speech_after(Duration::from_millis(600));
+    world.press().await;
+    world.tell(Event::KeyTalk { down: true }).await;
+    let command = Command::NeverMind;
+    world.tell(Event::User { command }).await;
+    world.wait_for(is_rest).await;
+
+    let press = async {
+        sleep(Duration::from_millis(500)).await;
+        world.tell(Event::KeyTalk { down: true }).await;
+    };
+    tokio::join!(room.sound(Some(ORDER), Duration::from_secs(3)), press);
+    world.press().await;
+
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Done));
+    assert!(script.lock().unwrap().prompts[0].contains(ORDER));
+    assert_eq!(room.list_asked().len(), 1);
+    assert_loud_for(&room.list_asked()[0], 3_000);
+    assert_loud_for(&world.read_recording(), 3_000);
+}
+
+/// Whoever is still speaking when the key is pressed twice says the end of the first order.
+#[tokio::test(start_paused = true)]
+async fn an_order_is_recorded_to_its_end_although_the_next_one_has_begun() {
+    let answers = [answer_yes(), answer_yes()].concat();
+    let (mut world, room, script) = begin(answers).await;
+    room.answer_wholes([Whole::Text(ORDER), Whole::Text("Feed the cat.")]);
+    world.press().await;
+    let press_twice = async {
+        sleep(Duration::from_millis(1_000)).await;
+        world.tell(Event::KeyTalk { down: true }).await;
+        sleep(Duration::from_millis(200)).await;
+        world.tell(Event::KeyTalk { down: true }).await;
+    };
+    tokio::join!(room.sound(Some(ORDER), Duration::from_secs(3)), press_twice);
+    room.sound(Some("Feed the cat."), Duration::from_secs(2))
+        .await;
+    world.press().await;
+
+    world.wait_for(is_rest).await;
+    world.wait_for(is_rest).await;
+    let asked = room.list_asked();
+    assert_eq!(asked.len(), 2);
+    assert_loud_for(&asked[0], 3_000);
+    assert_loud_for(&asked[1], 2_000);
+    let prompts = script.lock().unwrap().prompts.clone();
+    assert!(prompts[0].contains(ORDER) && prompts[1].contains("Feed the cat."));
+}
+
+/// Somebody says one more word and presses the key, and the microphone is gone before the listener
+/// tells of that.
+async fn lose_the_last_word(world: &World, room: &Room) {
+    room.notice_speech_after(Duration::from_secs(3));
+    let press = async {
+        sleep(Duration::from_millis(400)).await;
+        world.tell(Event::KeyTalk { down: true }).await;
+        let why = Problem::NoMicrophone;
+        room.publish(Event::MicDown { why }).await;
+    };
+    // Without a microphone, it never does.
+    tokio::select! {
+        () = room.sound(None, Duration::from_millis(500)) => {}
+        () = press => {}
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_does_not_go_out_without_a_word_that_nobody_told_of() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes([Whole::Text("Is the library open?"), Whole::Text(ORDER)]);
+    world.press().await;
+    room.say("Is the library open?").await;
+    lose_the_last_word(&world, &room).await;
+
+    // Nobody knows yet whether this PC said the words that only the whole recording has.
+    let events = world.wait_for(is_rest).await;
+    let why = KeptWhy::Transcribe(Problem::Recognition);
+    assert_eq!(find_rest(&events), Some(Rest::Kept(why)));
+    assert!(script.lock().unwrap().prompts.is_empty());
+    let asked = room.list_asked();
+    assert_loud_for(asked.last().unwrap(), 2_400);
+}
+
+#[tokio::test(start_paused = true)]
+async fn such_a_word_is_recorded_too_if_the_order_seemed_to_be_over_before() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    let first = "Look something up. Thank you.";
+    let second = "Look something up. Thank you. Is the library open?";
+    // As long as the first answer is missing, the order can still go on.
+    room.answer_wholes([Whole::Hangs, Whole::Text(second), Whole::Text(second)]);
+    world.press().await;
+    room.say(first).await;
+    let is_ended = |event: &Event| matches!(event, Event::UttEnded { .. });
+    world.wait_for(is_ended).await;
+    let is_reopened = |event: &Event| matches!(event, Event::UttReopened { .. });
+    room.say("Is the library open?").await;
+    world.wait_for(is_reopened).await;
+    lose_the_last_word(&world, &room).await;
+
+    world.wait_for(is_rest).await;
+    assert!(script.lock().unwrap().prompts[0].contains(second));
+    let asked = room.list_asked();
+    assert_loud_for(asked.last().unwrap(), 4_400);
 }
 
 #[tokio::test(start_paused = true)]

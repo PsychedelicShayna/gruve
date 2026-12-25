@@ -103,7 +103,9 @@ impl Timers {
             .min()
     }
 
-    /// Takes out one timer that is due, and the event that set it. On the same clock, the
+    /// Takes out one timer that is due, and the event that set it. A timer about speech counts only
+    /// up to the sample before which the conversation knows of all speech, or else it would take a
+    /// word that nobody has noticed yet for silence. On the same clock, the
     /// earliest goes first.
     pub fn take_due(&mut self, now: Moment) -> Option<(Event, u64)> {
         let (place, _) = self

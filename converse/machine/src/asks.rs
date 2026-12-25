@@ -14,6 +14,8 @@ pub(crate) struct Ask {
     worker: Option<WorkerId>,
     pub(crate) what: String,
     pub(crate) serious: bool,
+    /// The event with which it was asked.
+    asked_seq: u64,
     origin: Origin,
 }
 
@@ -24,6 +26,9 @@ pub(crate) struct NewestAsk {
     /// The event since which no other question was newer. When a newer one has come and gone, it is
     /// not the same any more, because whoever spoke in between may have meant that one.
     since: u64,
+    /// How far the microphone was then. That something was said is only known a moment later, so it
+    /// can have begun before the question.
+    pub(crate) sample: u64,
 }
 
 #[derive(Debug, Default)]
@@ -103,6 +108,7 @@ impl Machine {
             worker,
             what,
             serious,
+            asked_seq: self.seq,
             origin,
         });
     }
@@ -111,8 +117,8 @@ impl Machine {
     pub(crate) fn note_newest_ask(&mut self) {
         let newest = self.asks.open.last().map(|it| it.ask);
         if newest != self.asks.newest.map(|it| it.ask) {
-            let since = self.seq;
-            self.asks.newest = newest.map(|ask| NewestAsk { ask, since });
+            let (since, sample) = (self.seq, self.sample);
+            self.asks.newest = newest.map(|ask| NewestAsk { ask, since, sample });
         }
     }
 
@@ -186,6 +192,15 @@ impl Machine {
             let why = "nobody answered in time";
             self.tell_refused(gone, why);
         }
+    }
+
+    /// Whether the assistant has asked something itself since the newest question about the desktop.
+    /// Both sound the same, and the person answers what they heard last. It counts even if they have
+    /// said something since: that can have been "explain", and then the "yes" is still for the
+    /// assistant.
+    pub(crate) fn has_assistant_asked_since(&self) -> bool {
+        let newest = self.asks.open.last();
+        newest.is_some_and(|ask| ask.asked_seq < self.held_seq)
     }
 
     /// The newest question is the one the person has just heard.

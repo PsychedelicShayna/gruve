@@ -1,9 +1,11 @@
 //! A WAV file that is complete at every moment, because the machine can stop at any.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
+
+use crate::files;
 
 pub const SAMPLE_RATE: u32 = 16_000;
 
@@ -80,6 +82,17 @@ impl Recording {
         self.file.seek(SeekFrom::Start(HEADER_BYTES + whole))?;
         Ok(())
     }
+}
+
+/// Puts samples before everything that is in the file. After a crash they are all there, or none.
+pub fn put_before(path: &Path, samples: &[i16]) -> io::Result<()> {
+    let known = fs::read(path)?;
+    let known = &known[HEADER_BYTES as usize..];
+    let samples = samples.iter().flat_map(|sample| sample.to_le_bytes());
+    let mut content = header((samples.clone().count() + known.len()) as u32).to_vec();
+    content.extend(samples);
+    content.extend(known);
+    files::replace(path, &content)
 }
 
 /// The header of a 16-bit mono WAV file.
