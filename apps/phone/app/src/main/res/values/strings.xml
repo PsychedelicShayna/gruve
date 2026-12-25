@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Voice Portal</string>
+    <string name="app_name">GRUVE</string>
 
     <string name="section_audio">Audio · phone mic → PC</string>
     <string name="section_clipboard">Clipboard · phone → PC</string>
@@ -15,7 +15,7 @@
     <string name="bad_token">Token must be 1–32 UTF-8 bytes.</string>
     <string name="need_mic">Microphone permission is required.</string>
 
-    <string name="source_label">Capture source (one port per source; \"All sources\" streams one per line below)</string>
+    <string name="source_label">Phone sources → PC inputs · first enabled goes to the default mic</string>
     <string name="all_sources">All sources (%1$d streams, one port each)</string>
     <string name="visualizer_label">Visualizer · time flows right · log frequency up · colour = level</string>
     <string name="viz_on">Visualizer: on</string>
@@ -25,14 +25,14 @@
     <string name="viz_none">View: —</string>
 
     <string name="clip_focus_hint">Clipboard state appears when this app has focus.</string>
-    <string name="clip_empty">Phone clipboard is empty.</string>
+    <string name="clip_empty">Copy text on your phone, then come back here to send it.</string>
     <string name="clip_preview">Phone clipboard (%1$d chars): %2$s</string>
     <string name="clip_pc_off"> · PC reports clipboard=off, a send would be refused</string>
     <string name="paste_method_label">PC paste method (clipboard bridge)</string>
     <string name="send_clipboard">Send clipboard to PC</string>
     <string name="paste_to_pc">Paste to PC</string>
     <string name="clipboard_empty">Clipboard is empty.</string>
-    <string name="clipboard_no_host">Open Voice Portal and enter the PC host first.</string>
+    <string name="clipboard_no_host">Open GRUVE and enter the PC host first.</string>
 
     <string name="input_unknown">Connecting to the PC…</string>
     <string name="speed_label">Speed ×%1$.2f</string>
@@ -78,7 +78,7 @@
     <string name="input_port_label">Input port</string>
     <string name="input_token_label">Input token</string>
     <string name="input_token_hint">Separate 32-character hex token</string>
-    <string name="setup_note_streaming">Stop audio before changing its destination or source.</string>
+    <string name="setup_note_streaming">Stop the mic before switching computers.</string>
     <string name="setup_audio">Microphone and clipboard</string>
     <string name="setup_pin_hint">On your PC, run gruve link -check-config and compare the pin it prints.</string>
     <string name="setup_input_expand">＋  Show remote input</string>

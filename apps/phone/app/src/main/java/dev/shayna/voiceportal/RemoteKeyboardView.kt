@@ -40,13 +40,30 @@ class RemoteKeyboardView(context: Context) : View(context) {
     }
 
     fun showKeyboard() {
+        pendingShow = true
+        post { tryShow() }
+    }
+
+    private var pendingShow = false
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && pendingShow) post { tryShow() }
+    }
+
+    private fun tryShow() {
+        if (!pendingShow || !isShown || !hasWindowFocus()) return
         requestFocus()
-        post { imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            windowInsetsController?.show(android.view.WindowInsets.Type.ime())
+        } else imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        pendingShow = false
     }
 
     fun finishComposition(): Boolean = connection?.finishComposingText() ?: true
 
     fun hideKeyboard() {
+        pendingShow = false
         // Dismissing the editor accepts its current prediction, just like a native text field.
         connection?.finishComposingText()
         imm.hideSoftInputFromWindow(windowToken, 0)

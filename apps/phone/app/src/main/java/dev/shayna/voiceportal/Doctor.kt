@@ -54,7 +54,7 @@ object Doctor {
                 t.sequence == null -> "Daemon ready; audio not being sent"
                 output == PcOutput.WAITING -> "Receiving this phone · no app listening"
                 output == PcOutput.BLOCKED -> "Receiving this phone · output falling behind"
-                output == PcOutput.FLOWING -> "Receiving this phone · PC audio flowing"
+                output == PcOutput.FLOWING -> "PC receiving · writing to virtual mic"
                 receiving -> "Receiving this phone · output unconfirmed"
                 a.optInt("accepted_recent") > 0 && !a.optBoolean("peer_matches") -> "Audio present; cannot attribute to this phone"
                 a.optInt("accepted_recent") > 0 -> "Audio present; reference packet not proved / no new packets"

@@ -14,16 +14,12 @@ import android.view.View
 /**
  * Scrolling spectrogram of one capture source: time runs left to right with
  * "now" at the right edge, frequency is log-scaled bottom to top, and colour is
- * band power (see [Spectrogram]). Computes only while [watch]ed and attached.
+ * band power (see [Spectrogram]). Reads the capture service’s rolling history.
  */
 class SpectrogramView(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
     private val history = 60 * Spectrogram.COLUMNS_PER_SECOND
     private val rows = 128
-    private val guard = Any()
-    private var bitmap: Bitmap? = null
-    private var column = 0
     private var source: Streamer? = null
-    private var worker: Thread? = null
 
     /** Visible history in seconds, at most 60. */
     var seconds = 10
@@ -48,55 +44,24 @@ class SpectrogramView(context: Context, attrs: AttributeSet? = null) : View(cont
     /** Starts drawing [streamer]'s audio, or stops when null. Same streamer again is a no-op. */
     fun watch(streamer: Streamer?) {
         if (streamer === source) return
-        stop()
-        if (streamer == null) return
-        val analysis = Spectrogram(rows)
-        synchronized(guard) {
-            bitmap = Bitmap.createBitmap(history, rows, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
-            column = 0
-        }
         source = streamer
-        streamer.spectrum = analysis
-        worker = Thread({ run(analysis) }, "voiceportal-spectrogram").also { it.start() }
+        invalidate()
     }
 
     val watching: Streamer? get() = source
 
-    private fun run(analysis: Spectrogram) {
-        val periodMs = 1000L / Spectrogram.COLUMNS_PER_SECOND
-        val origin = SystemClock.elapsedRealtime()
-        var tick = 0L
-        while (!Thread.currentThread().isInterrupted) {
-            // A column per period whatever arrives, so the time axis stays true;
-            // a period with no new audio is drawn black.
-            val colors = analysis.column() ?: black
-            synchronized(guard) {
-                bitmap?.setPixels(colors, 0, 1, column, 0, 1, rows)
-                column = (column + 1) % history
-            }
-            postInvalidate()
-            tick++
-            val wait = origin + tick * periodMs - SystemClock.elapsedRealtime()
-            try { Thread.sleep(wait.coerceAtLeast(1)) } catch (_: InterruptedException) { break }
-        }
-    }
-
-    fun stop() {
-        source?.spectrum = null
-        source = null
-        worker?.interrupt(); worker?.join(); worker = null
-        synchronized(guard) { bitmap?.recycle(); bitmap = null }
-        invalidate()
-    }
+    fun stop() = watch(null)
 
     override fun onDetachedFromWindow() { stop(); super.onDetachedFromWindow() }
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(Color.BLACK)
         plot.set(axisLeft, 2 * density, width - 2 * density, height - axisBottom)
-        synchronized(guard) {
-            val b = bitmap
-            if (b != null) {
+        source?.history?.let { ring ->
+            postInvalidateDelayed(50)
+            synchronized(ring) {
+                val b = ring.bitmap
+                val column = ring.column
                 val count = (seconds * Spectrogram.COLUMNS_PER_SECOND).coerceAtMost(history)
                 val start = (column - count + history) % history
                 val first = minOf(count, history - start)
@@ -126,8 +91,33 @@ class SpectrogramView(context: Context, attrs: AttributeSet? = null) : View(cont
             canvas.drawText(label, (x - w / 2).coerceIn(plot.left, width - w), height - 3 * density, text)
         }
         canvas.drawRect(plot, frame)
-        if (bitmap == null && idleText.isNotEmpty()) canvas.drawText(idleText, plot.centerX(), plot.centerY(), idle)
+        if (source == null && idleText.isNotEmpty()) canvas.drawText(idleText, plot.centerX(), plot.centerY(), idle)
     }
 
     private fun trim(v: Double) = if (v == Math.floor(v)) v.toInt().toString() else "%.1f".format(v)
+}
+
+/** Only spectrum colours survive the analysis window. No recording is retained. */
+internal class SpectrumHistory {
+    val analysis = Spectrogram(128)
+    val bitmap = Bitmap.createBitmap(60 * Spectrogram.COLUMNS_PER_SECOND, 128, Bitmap.Config.ARGB_8888)
+    var column = 0
+        private set
+    private val empty = IntArray(128) { Color.BLACK }
+    private val worker = Thread({
+        val interval = 1000L / Spectrogram.COLUMNS_PER_SECOND
+        var due = SystemClock.elapsedRealtime()
+        while (!Thread.currentThread().isInterrupted) {
+            val colors = analysis.column() ?: empty
+            synchronized(this) {
+                bitmap.setPixels(colors, 0, 1, column, 0, 1, 128)
+                column = (column + 1) % bitmap.width
+            }
+            due += interval
+            try { Thread.sleep((due - SystemClock.elapsedRealtime()).coerceAtLeast(1)) }
+            catch (_: InterruptedException) { break }
+        }
+    }, "gruve-spectrum")
+    fun start() = worker.start()
+    fun stop() = worker.interrupt()
 }

@@ -15,6 +15,7 @@ object SlotCodec {
             is BindingStep.Preset -> { put("type", "preset"); put("name", step.name) }
             is BindingStep.Modifier -> { put("type", "modifier"); put("mask", step.mask) }
             is BindingStep.Pointer -> { put("type", "pointer"); put("button", step.button); put("mode", step.mode.wire) }
+            is BindingStep.Local -> { put("type", "local"); put("name", step.name) }
             BindingStep.Keyboard -> put("type", "keyboard")
         }
     }
@@ -47,6 +48,7 @@ object SlotCodec {
                     "preset" -> BindingStep.Preset(row.getString("name"))
                     "modifier" -> BindingStep.Modifier(row.getInt("mask"))
                     "pointer" -> BindingStep.Pointer(row.getInt("button"), mode())
+                    "local" -> BindingStep.Local.valueOf(row.getString("name"))
                     "keyboard" -> BindingStep.Keyboard
                     else -> throw IllegalArgumentException("Unknown binding action type")
                 }

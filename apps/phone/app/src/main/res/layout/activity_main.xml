@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Portrait: the INPUT screen is home and never scrolls. Deck on top (arrows in
+  Portrait: the INPUT screen is home and never scrolls. Deck below (arrows in
   the top row), pad takes the rest. AUDIO, CLIPBOARD and SETUP are full
   screens behind the menu. layout-land/activity_main.xml keeps the same IDs.
 -->
@@ -16,7 +16,7 @@
         android:orientation="vertical"
         android:padding="@dimen/margin">
 
-        <include layout="@layout/deck_rows" />
+
 
         <LinearLayout
             android:id="@+id/pad_container"
@@ -32,7 +32,13 @@
                 android:layout_weight="1" />
             <include layout="@layout/mic_bar" />
         </LinearLayout>
+        <include layout="@layout/deck_rows" />
     </LinearLayout>
+
+    <TextView android:id="@+id/legacy_warning" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:background="#45321A" android:textColor="#FFE4B7"
+        android:padding="6dp" android:gravity="center" android:visibility="gone"
+        android:text="Voice Portal is also enabled. Two recorders can silence your mic." />
 
     <include layout="@layout/screen_audio" />
 

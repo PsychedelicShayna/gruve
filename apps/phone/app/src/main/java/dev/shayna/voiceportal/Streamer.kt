@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class Streamer(
     val host: String,
-    val port: Int,
+    port: Int,
     val token: String,
     val pin: String,
     private val audioSource: Int,
@@ -64,11 +64,17 @@ class Streamer(
         private set
     @Volatile var lastSequence: Int? = null
         private set
-    /** Set while the spectrogram watches this source; capture never waits on it. */
-    @Volatile var spectrum: Spectrogram? = null
+    internal val history = SpectrumHistory()
+    val sourceId = SOURCES.indexOfFirst { it.second == audioSource }
+    @Volatile var port = port
+        private set
+    @Volatile var muted = false
+    @Volatile var packetsPerSecond = 0
+        private set
+    val uploadKB get() = packetsPerSecond * (HEADER_LEN + FRAME_SAMPLES * 2 + SecureAudio.TAG) / 1000.0
 
     internal val access = CaptureAccess(android.os.SystemClock.elapsedRealtime(), isPhoneToken(token))
-    private val keys = AudioKeys(host, port, token, pin)
+    @Volatile private var keys = AudioKeys(host, port, token, pin)
 
     @Volatile private var running = false
     private var thread: Thread? = null
@@ -76,15 +82,43 @@ class Streamer(
     /** Short enum-style name taken from the label's parentheses, e.g. "MIC". */
     val name: String get() = label.substringAfterLast('(').removeSuffix(")")
 
+    private data class Route(val port: Int, val keys: AudioKeys)
+    @Volatile private var pending: Route? = null
+    @Volatile private var desiredPort = port
+
+    @Synchronized fun routeTo(destination: Int) {
+        if (desiredPort == destination) return
+        desiredPort = destination
+        pending?.keys?.close()
+        pending = null
+        if (port == destination) return
+        Thread({
+            val next = AudioKeys(host, destination, token, pin)
+            try {
+                next.start()
+                synchronized(this) {
+                    if (running && desiredPort == destination) pending = Route(destination, next)
+                    else next.close()
+                }
+            } catch (e: Exception) {
+                next.close()
+                if (running && desiredPort == destination) error = "PC input switch failed"
+            }
+        }, "gruve-route").start()
+    }
+
     fun start() {
         if (running) return
         running = true
+        history.start()
         thread = Thread(::loop, "voiceportal-capture").also { it.start() }
     }
 
     fun stop() {
         running = false
         keys.close()
+        pending?.keys?.close()
+        history.stop()
         thread?.join(2000)
         thread = null
     }
@@ -107,6 +141,8 @@ class Streamer(
             socket = DatagramSocket()
             udpPort = socket.localPort
             record.startRecording()
+            var since = android.os.SystemClock.elapsedRealtime()
+            var count = 0
             while (running) {
                 var filled = 0
                 while (filled < frameBytes && running) {
@@ -117,7 +153,17 @@ class Streamer(
                 if (!running || filled < frameBytes) break
 
                 // PCM must be observed before in-place encryption.
-                spectrum?.offer(packet, HEADER_LEN)
+                if (muted) packet.fill(0, HEADER_LEN, HEADER_LEN + frameBytes)
+                history.analysis.offer(packet, HEADER_LEN)
+                synchronized(this) {
+                    pending?.let {
+                        keys.close()
+                        keys = it.keys
+                        port = it.port
+                        datagram.port = port
+                        pending = null
+                    }
+                }
                 var peak = 0
                 for (i in 0 until FRAME_SAMPLES) {
                     val v = Math.abs(samples.getShort(HEADER_LEN + i * 2).toInt())
@@ -128,6 +174,13 @@ class Streamer(
                 val session = keys.current ?: error(keys.failure ?: "Encrypted audio stopped")
                 val sequence = session.seal(packet, frameBytes)
                 socket.send(datagram)
+                count++
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - since >= 1000) {
+                    packetsPerSecond = (count * 1000L / (now - since)).toInt()
+                    count = 0
+                    since = now
+                }
                 framesSent.incrementAndGet()
                 bytesSent.addAndGet(frameBytes.toLong())
                 lastSequence = sequence
@@ -135,6 +188,9 @@ class Streamer(
         } catch (e: Exception) {
             if (running) error = "capture / encrypted transport: ${e.message}"
         } finally {
+            running = false
+            history.stop()
+            pending?.keys?.close()
             keys.close()
             try { record?.stop() } catch (_: IllegalStateException) {}
             record?.release()

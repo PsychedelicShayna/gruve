@@ -24,10 +24,10 @@ internal enum class MicStatus(val title: String, val detail: String) {
     STALE("Sending audio", "PC check expired"),
     UNCONFIRMED("Sending audio", "PC receipt unconfirmed"),
     SOME("Sending audio", "Some streams unconfirmed"),
-    WAITING("PC receiving", "No app listening"),
+    WAITING("PC receiving", "No app using PC mic"),
     BLOCKED("PC receiving", "Output falling behind"),
     RECEIVED("PC receiving", "Output unconfirmed"),
-    LIVE("Microphone live", "PC audio flowing"),
+    LIVE("Phone mic sending", "PC writing to virtual mic"),
 }
 
 internal const val HEALTH_FRESH_MS = 10_000L

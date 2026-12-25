@@ -21,6 +21,9 @@ import org.json.JSONObject
 
 /** Dock beneath the weighted trackpad in an adjustResize activity; the system owns the IME. */
 class KeyboardPanel(context: Context, private val preferences: SharedPreferences) : LinearLayout(context) {
+    var editing = false
+        set(value) { field = value; if (!value) rebuildGrid() }
+    var enterEdit: () -> Unit = {}
     var onPanelVisible: (Boolean) -> Unit = {}
     var onTextCommitted: (String) -> Boolean = { false }
     var onKey: (Int, Int) -> Boolean = { _, _ -> false }
@@ -33,12 +36,15 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
 
     val isKeyboardVisible: Boolean get() = keyboardVisible
     private var rowCount = 2
-    private var columnCount = 8
+    private var columnCount = 6
     private val bindings = ArrayList<Slot>()
     private var page = 0
     private var modifiers = 0
     private var keyboardVisible = false
-    private var imeWasShown = false
+    private var panelOpen = preferences.getBoolean("panel_open", false)
+    private val horizontal: HorizontalScrollView
+    private val toolbar: LinearLayout
+    private val vertical: ScrollView
     private val grid = GridLayout(context)
     private val pageLabel = TextView(context)
     private val previous = Button(context)
@@ -47,14 +53,14 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(Color.rgb(18, 23, 30))
+        setBackgroundColor(Color.rgb(19, 31, 26))
         load()
-        val toolbar = LinearLayout(context).apply {
+        toolbar = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             orientation = HORIZONTAL
         }
-        val open = toolbarButton("Keyboard") { toggleKeyboard() }
-        val configure = toolbarButton("Panel…") { showPanelEditor() }
+
+        val configure = toolbarButton("Layout") { showPanelEditor() }
         val keys = toolbarButton("Keys…") { showKeys() }
         previous.text = "‹"
         previous.contentDescription = "Previous shortcut page"
@@ -62,35 +68,36 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
         next.text = "›"
         next.contentDescription = "Next shortcut page"
         next.setOnClickListener { if (page + 1 < pageCount()) { page++; rebuildGrid() } }
-        for (button in listOf(open, keys, configure, previous, next)) {
+        for (button in listOf(keys, configure, previous, next)) {
+            button.setBackgroundResource(R.drawable.border_key)
             button.isFocusable = false
             button.isFocusableInTouchMode = false
             button.minWidth = 0
             button.minimumWidth = 0
             button.setPadding(dp(4), 0, dp(4), 0)
         }
-        toolbar.addView(open, LayoutParams(0, dp(40), 1f))
-        toolbar.addView(keys, LayoutParams(0, dp(40), 1f))
-        toolbar.addView(configure, LayoutParams(0, dp(40), 1f))
-        toolbar.addView(previous, LayoutParams(dp(36), dp(40)))
+
+        toolbar.addView(keys, LayoutParams(0, dp(48), 1f))
+        toolbar.addView(configure, LayoutParams(0, dp(48), 1f))
+        toolbar.addView(previous, LayoutParams(dp(48), dp(48)))
         pageLabel.gravity = Gravity.CENTER
         pageLabel.setTextColor(Color.LTGRAY)
-        toolbar.addView(pageLabel, LayoutParams(dp(42), dp(40)))
-        toolbar.addView(next, LayoutParams(dp(36), dp(40)))
+        toolbar.addView(pageLabel, LayoutParams(dp(42), dp(48)))
+        toolbar.addView(next, LayoutParams(dp(48), dp(48)))
         addView(toolbar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         // Eight columns remain finger-sized on narrow phones instead of crushing arrow keys.
-        val horizontal = HorizontalScrollView(context).apply {
+        horizontal = HorizontalScrollView(context).apply {
             isFillViewport = true
             isHorizontalScrollBarEnabled = true
             addView(grid, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        val vertical = ScrollView(context).apply {
+        vertical = ScrollView(context).apply {
             isFillViewport = false
             addView(horizontal, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         // Large operator-selected grids scroll here rather than consuming the entire reduced pad.
-        addView(vertical, LayoutParams(LayoutParams.MATCH_PARENT, dp(96)))
+        addView(vertical, LayoutParams(LayoutParams.MATCH_PARENT, dp(108)))
         editor.onTextCommitted = { onTextCommitted(it) }
         editor.onKey = { key, mods -> onKey(key, mods) }
         addView(editor, LayoutParams(LayoutParams.MATCH_PARENT, dp(30)))
@@ -109,23 +116,32 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
         }
     }
 
-    private fun setPanelVisible(shown: Boolean) {
-        visibility = if (shown) View.VISIBLE else View.GONE
-        onPanelVisible(shown)
+    fun refreshPanel() {
+        toolbar.visibility = if (panelOpen) VISIBLE else GONE
+        vertical.visibility = toolbar.visibility
+        editor.visibility = if (keyboardVisible) VISIBLE else GONE
+        visibility = if (panelOpen || keyboardVisible) VISIBLE else GONE
+        onPanelVisible(visibility == VISIBLE)
+    }
+
+    fun openPanel() { if (!panelOpen) togglePanel() }
+
+    fun togglePanel() {
+        panelOpen = !panelOpen
+        preferences.edit().putBoolean("panel_open", panelOpen).apply()
+        refreshPanel()
     }
 
     fun showKeyboard() {
         keyboardVisible = true
-        setPanelVisible(true)
-        imeWasShown = false
+        refreshPanel()
         editor.showKeyboard()
     }
 
     fun hideKeyboard() {
-        keyboardVisible = false
         editor.hideKeyboard()
-        imeWasShown = false
-        setPanelVisible(false)
+        keyboardVisible = false
+        refreshPanel()
     }
 
     fun toggleKeyboard() {
@@ -133,9 +149,10 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
     }
 
     private fun observeKeyboard(shown: Boolean) {
-        if (imeWasShown && !shown) setPanelVisible(false)
-        imeWasShown = shown
-        keyboardVisible = shown
+        if (shown != keyboardVisible && editor.hasFocus()) {
+            keyboardVisible = shown
+            refreshPanel()
+        }
     }
 
     /** Parent owns sticky modifiers; call after every modifier change and shortcut delivery. */
@@ -147,36 +164,54 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
 
     /** Public menu entry for the activity as well as the always-visible Panel button. */
     fun showPanelEditor() {
-        AlertDialog.Builder(context)
-            .setTitle("Keyboard shortcuts")
-            .setItems(arrayOf("Rows and columns", "Add shortcut", "Remove shortcut", "Edit shortcut")) { _, which ->
+        val sheet = AlertDialog.Builder(context)
+            .setTitle("Shortcut panel")
+            .setItems(arrayOf("Rows and columns", "Add shortcut", "Remove shortcut", "Edit shortcut"), null)
+            .setNegativeButton("Back", null).show()
+        sheet.listView.setOnItemClickListener { _, _, which, _ ->
                 when (which) {
                     0 -> showDimensions()
                     1 -> editNewBinding()
                     2 -> chooseBinding(false)
                     3 -> chooseBinding(true)
                 }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun showKeys() {
         editor.finishComposition()
-        val groups = KeyCatalog.keys.groupBy { it.group }
-        AlertDialog.Builder(context)
-            .setTitle("Keys")
-            .setItems(groups.keys.toTypedArray()) { _, group ->
-                val available = groups.values.elementAt(group)
-                AlertDialog.Builder(context)
-                    .setTitle(groups.keys.elementAt(group))
-                    .setItems(available.map { it.label }.toTypedArray()) { _, index ->
-                        val key = available[index]
-                        onBinding(Slot(key.label, listOf(BindingStep.Key(key.id))))
-                    }
-                    .setNegativeButton("Cancel", null).show()
+        showKeyPicker(context) { key -> onBinding(Slot(key.label, listOf(BindingStep.Key(key.id)))) }
+    }
+
+    private var downX = 0f
+    private var downY = 0f
+    private var paging = false
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                paging = false
             }
-            .setNegativeButton("Cancel", null).show()
+            android.view.MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - downX
+                if (!paging && kotlin.math.abs(dx) > dp(24) && kotlin.math.abs(dx) > 2 * kotlin.math.abs(event.y - downY)
+                    && !horizontal.canScrollHorizontally(if (dx < 0) 1 else -1)) {
+                    paging = true
+                    val cancel = android.view.MotionEvent.obtain(event)
+                    cancel.action = android.view.MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                }
+            }
+            android.view.MotionEvent.ACTION_UP -> if (paging && kotlin.math.abs(event.x - downX) > dp(48)) {
+                page += if (event.x < downX) 1 else -1
+                rebuildGrid()
+                horizontal.scrollTo(0, 0)
+            }
+        }
+        return paging || super.dispatchTouchEvent(event)
     }
 
     private fun toolbarButton(label: String, action: () -> Unit) = Button(context).apply {
@@ -204,23 +239,24 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
             val index = offset + cell
             val slot = bindings.getOrNull(index)
             val button = Button(context).apply {
+                setBackgroundResource(R.drawable.border_key)
                 text = slot?.label ?: "+"
                 isAllCaps = false
                 isFocusable = false
                 isFocusableInTouchMode = false
-                minWidth = dp(44)
-                minimumWidth = dp(44)
-                minHeight = dp(44)
-                minimumHeight = dp(44)
+                minWidth = dp(48)
+                minimumWidth = dp(48)
+                minHeight = dp(48)
+                minimumHeight = dp(48)
                 maxLines = 2
                 textSize = 12f
                 setPadding(dp(2), 0, dp(2), 0)
                 contentDescription = if (slot == null) "Add shortcut" else "${slot.label}. Hold to edit."
                 setOnClickListener {
-                    if (slot == null) editNewBinding(index) else onBinding(slot)
+                    if (slot == null) editNewBinding(index) else if (editing) editBinding(index, slot) else onBinding(slot)
                 }
                 setOnLongClickListener {
-                    if (slot == null) editNewBinding(index) else editBinding(index, slot)
+                    if (!editing) { enterEdit(); isSelected = true } else if (slot == null) editNewBinding(index) else editBinding(index, slot)
                     true
                 }
             }
@@ -230,12 +266,12 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
                 GridLayout.spec(cell / columnCount), GridLayout.spec(cell % columnCount, 1f)
             ).apply {
                 width = 0
-                height = dp(44)
-                setMargins(dp(1), dp(1), dp(1), dp(1))
+                height = dp(48)
+                setMargins(dp(3), dp(3), dp(3), dp(3))
             }
             grid.addView(button, params)
         }
-        grid.minimumWidth = (renderedColumns.toLong() * dp(46)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        grid.minimumWidth = (renderedColumns.toLong() * dp(54)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         pageLabel.text = "${page + 1}/${pageCount()}"
         previous.isEnabled = page > 0
         next.isEnabled = page + 1 < pageCount()
@@ -284,7 +320,7 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
                     rebuildGrid()
                 }
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("Back", null)
             .show()
     }
 
@@ -306,10 +342,10 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
         val columnInput = dimension("Columns", columnCount)
         val dialog = AlertDialog.Builder(context)
             .setTitle("Shortcut grid size")
-            .setMessage("Choose positive rows and columns. Existing shortcuts are kept on additional pages; empty cells are added as needed.")
+            .setMessage("Choose how many shortcuts fit on each page. Swipe to reach the rest.")
             .setView(fields)
             .setPositiveButton("Save", null)
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("Back", null)
             .create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -375,7 +411,7 @@ class KeyboardPanel(context: Context, private val preferences: SharedPreferences
                 key("/", 69), key("|", 70), key("−", 67), key("Home", 49),
                 key("↑", 53), key("End", 50), key("Menu", 64), modifier("Shift", 4),
                 modifier("Ctrl", 1), modifier("Alt", 2), modifier("Super", 8), key("←", 51),
-                key("↓", 54), key("→", 52), key("Space", 60), Slot("Hide", listOf(BindingStep.Keyboard)),
+                key("↓", 54), key("→", 52), key("Space", 60), key("Enter", 62),
             )
         }
     }

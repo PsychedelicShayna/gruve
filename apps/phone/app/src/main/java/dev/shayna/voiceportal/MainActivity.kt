@@ -59,9 +59,7 @@ class MainActivity : Activity() {
     private lateinit var inputPort: EditText
     private lateinit var inputToken: EditText
     private lateinit var setupNote: TextView
-    private lateinit var setupPrefix: Button
     // AUDIO
-    private lateinit var source: Spinner
     private lateinit var micAction: Button
     private lateinit var micTitle: TextView
     private lateinit var micDetail: TextView
@@ -209,8 +207,6 @@ class MainActivity : Activity() {
         inputPort = findViewById(R.id.input_port)
         inputToken = findViewById(R.id.input_token)
         setupNote = findViewById(R.id.setup_note)
-        setupPrefix = findViewById(R.id.setup_prefix)
-        source = findViewById(R.id.source)
         micAction = findViewById(R.id.mic_action)
         micTitle = findViewById(R.id.mic_title)
         micDetail = findViewById(R.id.mic_detail)
@@ -244,6 +240,7 @@ class MainActivity : Activity() {
             onPanelVisible = { shown -> micBar.visibility = if (shown) View.GONE else View.VISIBLE }
             id = R.id.keyboard_panel
             visibility = View.GONE
+            enterEdit = { setEditing(true) }
             onTextCommitted = { sendKeyboardText(it) }
             onKey = { key, mods -> sendKeyboardKey(key, mods) }
             onBinding = { editor.finishComposition(); fire(it) }
@@ -251,6 +248,9 @@ class MainActivity : Activity() {
         }
         findViewById<LinearLayout>(R.id.pad_container).addView(keyboardPanel,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        keyboardPanel.refreshPanel()
+        findViewById<Button>(R.id.open_panel).setOnClickListener { keyboardPanel.togglePanel() }
+        findViewById<Button>(R.id.phone_keyboard).setOnClickListener { keyboardPanel.toggleKeyboard() }
         screens = mapOf(
             Screen.PAIR to findViewById(R.id.screen_pair),
             Screen.INPUT to findViewById(R.id.screen_input), Screen.AUDIO to findViewById(R.id.screen_audio),
@@ -264,6 +264,8 @@ class MainActivity : Activity() {
         padButtons.onEditingChanged = { on ->
             trackpad.setInputEnabled(!on)
             editing = on
+            keyboardPanel.editing = on
+            if (!on) updateModifiers()
             stopRepeat()
             if (on) { dx = 0f; dy = 0f; wheel.fill(0) }
             renderInput()
@@ -271,17 +273,25 @@ class MainActivity : Activity() {
         visual = prefs.getBoolean("visualization", true)
         spectrogram.seconds = prefs.getInt("spectrum_seconds", 10)
 
-        source.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_dropdown_item,
-            listOf(getString(R.string.all_sources, Streamer.SOURCES.size)) + Streamer.SOURCES.map { it.first },
-        )
-        source.setSelection(prefs.getInt("source_choice", 0).coerceIn(0, Streamer.SOURCES.size))
-        source.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                prefs.edit().putInt("source_choice", position).apply(); renderSources()
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        findViewById<Button>(R.id.mute).setOnClickListener { toggleMute() }
+        val choices = findViewById<LinearLayout>(R.id.sources)
+        Streamer.SOURCES.indices.forEach { id ->
+            choices.addView(android.widget.CheckBox(this).apply {
+                text = Streamer.shortName(id)
+                minHeight = dp(48)
+                setOnClickListener {
+                    val selected = selectedSources(prefs)
+                    val next = if (id in selected) selected - id else selected + id
+                    if (next.isEmpty() || prefs.getInt("port", 47225) + routes(next).values.max() > 65535) {
+                        isChecked = !isChecked
+                        Toast.makeText(context, "Keep one source enabled and check the PC port range.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        prefs.edit().putString("sources_v2", next.joinToString(","))
+                            .putInt("source_choice", if (next.size == 1) next.first() + 1 else 0).apply()
+                        if (StreamService.streamers.isNotEmpty()) start() else renderSources()
+                    }
+                }
+            })
         }
 
         sensitivity.max = 15
@@ -366,8 +376,6 @@ class MainActivity : Activity() {
                 inputHost.error = null
             }
         }
-        setupPrefix.setOnClickListener { editSlot(PREFIX_SLOT, 0) }
-        findViewById<Button>(R.id.setup_edit_keys).setOnClickListener { showScreen(Screen.INPUT); setEditing(true) }
 
         bindDeck()
         buildAux()
@@ -408,6 +416,9 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        findViewById<View>(R.id.legacy_warning).visibility = if (runCatching {
+            packageManager.getApplicationInfo("dev.shayna.voiceportal", 0).enabled
+        }.getOrDefault(false)) View.VISIBLE else View.GONE
         pairingOpen = false
         visible = true
         getSystemService(ClipboardManager::class.java).addPrimaryClipChangedListener(clipboardListener)
@@ -493,25 +504,21 @@ class MainActivity : Activity() {
     }
 
     private fun showMenu() {
-        PopupMenu(this, menuButton).apply {
-            menu.add(0, 1, 0, R.string.menu_audio)
-            menu.add(0, 2, 1, R.string.menu_clipboard)
-            menu.add(0, 3, 2, R.string.menu_setup)
-            menu.add(0, 4, 3, R.string.menu_edit_keys)
-            menu.add(0, 5, 4, "Keyboard")
-            menu.add(0, 6, 5, "Keyboard shortcuts…")
-            setOnMenuItemClickListener {
-                when (it.itemId) {
-                    1 -> showScreen(Screen.AUDIO)
-                    2 -> showScreen(Screen.CLIPBOARD)
-                    3 -> showScreen(Screen.SETUP)
-                    4 -> setEditing(true)
-                    5 -> keyboardPanel.toggleKeyboard()
-                    6 -> keyboardPanel.showPanelEditor()
+        val sheet = AlertDialog.Builder(this)
+            .setTitle("GRUVE")
+            .setItems(arrayOf("Audio", "Clipboard", "Computers", "Edit keys", "Panel layout"), null)
+            .setNegativeButton("Close", null).show()
+        sheet.listView.setOnItemClickListener { _, _, item, _ ->
+                if (item != 4) sheet.dismiss()
+                when (item) {
+                    0 -> showScreen(Screen.AUDIO)
+                    1 -> showScreen(Screen.CLIPBOARD)
+                    2 -> showScreen(Screen.SETUP)
+                    3 -> setEditing(true)
+                    4 -> keyboardPanel.showPanelEditor()
                 }
-                true
-            }
-        }.show()
+        }
+        sheet.window?.setGravity(android.view.Gravity.BOTTOM)
     }
 
     /** Landscape INPUT is a full-screen trackpad; every other screen keeps the system bars. */
@@ -556,7 +563,7 @@ class MainActivity : Activity() {
 
     private fun audioConfigured(): Boolean {
         val portNum = prefs.getInt("port", 47225)
-        val span = if (source.selectedItemPosition == 0) Streamer.SOURCES.size - 1 else 0
+        val span = routes(selectedSources(prefs)).values.max()
         return savedHost().isNotBlank() && portNum in 1..65535 - span && savedPin() != null &&
             prefs.getString("token", "").orEmpty().toByteArray(Charsets.UTF_8).size in 1..32
     }
@@ -581,7 +588,7 @@ class MainActivity : Activity() {
         val h = savedHost()
         val portNum = prefs.getInt("port", 47225)
         // "All sources" uses one port per source, base..base+SOURCES.size-1.
-        val span = if (source.selectedItemPosition == 0) Streamer.SOURCES.size - 1 else 0
+        val span = routes(selectedSources(prefs)).values.max()
         val pin = savedPin()
         if (h.isBlank() || portNum !in 1..65535 || portNum + span > 65535 || pin == null) {
             Toast.makeText(this, R.string.need_setup, Toast.LENGTH_SHORT).show()
@@ -594,7 +601,6 @@ class MainActivity : Activity() {
             showScreen(Screen.SETUP)
             return
         }
-        prefs.edit().putInt("source_choice", source.selectedItemPosition).apply()
 
         val intent = Intent(this, StreamService::class.java)
             .setAction(StreamService.ACTION_START)
@@ -603,7 +609,6 @@ class MainActivity : Activity() {
             .putExtra(StreamService.EXTRA_PORT, portNum)
             .putExtra(StreamService.EXTRA_TOKEN, t)
             .putExtra(StreamService.EXTRA_PIN, pin)
-            .putExtra(StreamService.EXTRA_SOURCE, source.selectedItemPosition - 1) // -1 = StreamService.SOURCE_ALL
         healthGeneration++
         results = emptyList(); checkedAt = 0; nextHealth = 0
         startForegroundService(intent)
@@ -761,23 +766,20 @@ class MainActivity : Activity() {
             pairingOpen = true
             startActivityForResult(Intent(this, PairActivity::class.java), REQUEST_PAIR)
         }
-        if (!hasProfile()) return scan()
-        val previous = prefs.savedPhoneId()
-        val notice = if (previous == null) "" else getString(R.string.phone_replace, previous)
-        AlertDialog.Builder(this)
-            .setTitle("Replace this PC?")
-            .setMessage(getString(R.string.phone_replace_intro) + notice)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Scan code") { _, _ -> scan() }
-            .show()
+        Computers(prefs).remember()
+        scan()
     }
 
     @Deprecated("Framework activity result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQUEST_PAIR || resultCode != RESULT_OK) return
+        val computers = Computers(prefs)
+        var name = savedHost()
+        var index = 2
+        while (name in computers.names) name = "${savedHost()} ${index++}"
+        computers.remember(name)
         disconnectInput()
-        source.setSelection(prefs.getInt("source_choice", 0).coerceIn(0, Streamer.SOURCES.size))
         healthGeneration++
         results = emptyList(); checkedAt = 0; nextHealth = 0
         showScreen(Screen.INPUT)
@@ -785,6 +787,30 @@ class MainActivity : Activity() {
 
     /** Refill on entry. A rotation restores the in-memory draft after this step. */
     private fun fillSetupFields() {
+        val computers = Computers(prefs)
+        computers.remember()
+        findViewById<EditText>(R.id.computer_name).setText(computers.current)
+        val list = findViewById<LinearLayout>(R.id.computers)
+        list.removeAllViews()
+        for (name in computers.names) list.addView(Button(this).apply {
+            text = if (name == computers.current) "✓  $name" else name
+            isAllCaps = false
+            minHeight = dp(48)
+            setOnClickListener {
+                if (StreamService.streamers.isNotEmpty()) {
+                    Toast.makeText(context, "Stop the mic before switching computers.", Toast.LENGTH_SHORT).show()
+                } else {
+                    disconnectInput()
+                    computers.select(name)
+                    healthGeneration++
+                    results = emptyList()
+                    checkedAt = 0
+                    nextHealth = 0
+                    showScreen(Screen.INPUT)
+                    connectInput()
+                }
+            }
+        })
         val phoneId = prefs.savedPhoneId()
         findViewById<TextView>(R.id.setup_phone_id).apply {
             visibility = if (phoneId == null) View.GONE else View.VISIBLE
@@ -818,7 +844,7 @@ class MainActivity : Activity() {
             if (h.isBlank()) return setupError(host, R.string.setup_host_required)
             if (p !in 1..65535) return setupError(port, R.string.setup_bad_port)
             val maxBase = 65536 - Streamer.SOURCES.size
-            if (audio.isNotEmpty() && source.selectedItemPosition == 0 && p > maxBase)
+            if (audio.isNotEmpty() && selectedSources(prefs).size > 1 && p > maxBase)
                 return setupError(port, R.string.setup_port_range, maxBase)
             if (token.text.isNotEmpty() && audio.isEmpty()) return setupError(token, R.string.setup_blank_token)
             if (audio.toByteArray(Charsets.UTF_8).size > 32) return setupError(token, R.string.setup_long_token)
@@ -855,7 +881,15 @@ class MainActivity : Activity() {
             return
         }
         if (ip in 1..65535) changes.putInt("input_port", ip)
+        val name = findViewById<EditText>(R.id.computer_name).text.toString().trim()
+            .ifBlank { host.text.toString().trim() }
+        val computers = Computers(prefs)
+        if (name != computers.current && name in computers.names) {
+            findViewById<EditText>(R.id.computer_name).error = "Choose a different name"
+            return
+        }
         changes.putString("input_host", ih).putString("input_token", remote).apply()
+        computers.remember(name)
         healthGeneration++
         results = emptyList(); checkedAt = 0; nextHealth = 0
         disconnectInput()
@@ -1024,7 +1058,10 @@ class MainActivity : Activity() {
         override fun onZoneTap(zone: Int) {
             if (!editing) padButtons.currentButtons.getOrNull(zone)?.let { fire(it.slot) }
         }
-        override fun onZoneLongPress(zone: Int) {}
+        override fun onZoneLongPress(zone: Int) {
+            setEditing(true)
+            padButtons.selectZone(zone)
+        }
         override fun onPaneSwipe(next: Boolean) { if (!editing) fire(paneSlots()[if (next) 1 else 0]) }
         override fun onZonePress(zone: Int, pressed: Boolean) { padButtons.setZonePressed(zone, pressed) }
     }
@@ -1036,11 +1073,20 @@ class MainActivity : Activity() {
             val steps = bindingLibrary.expand(slot.steps)
             val commands = ArrayList<InputConnection.Command>()
             var armed = modifiers
-            var keyboardToggles = 0
+            val local = mutableListOf<() -> Unit>()
             for (step in steps) {
                 when (step) {
                     is BindingStep.Modifier -> armed = armed xor step.mask
-                    BindingStep.Keyboard -> keyboardToggles++
+                    BindingStep.Keyboard -> local.add { keyboardPanel.toggleKeyboard() }
+                    is BindingStep.Local -> local.add {
+                        when (step) {
+                            BindingStep.Local.AUX -> setAux(true)
+                            BindingStep.Local.MENU -> showMenu()
+                            BindingStep.Local.PANEL -> keyboardPanel.openPanel()
+                            BindingStep.Local.MUTE -> toggleMute()
+                            BindingStep.Local.TYPE -> keyboardPanel.showKeyboard()
+                        }
+                    }
                     is BindingStep.Key -> {
                         commands += InputConnection.Command(PortalProtocol.KEY,
                             PortalProtocol.chord(step.key, step.mods or armed, step.mode.wire))
@@ -1072,7 +1118,7 @@ class MainActivity : Activity() {
             }
             modifiers = armed
             updateModifiers()
-            repeat(keyboardToggles) { keyboardPanel.toggleKeyboard() }
+            local.forEach { it() }
         } catch (e: Exception) {
             Toast.makeText(this, e.message ?: "Invalid binding", Toast.LENGTH_LONG).show()
         }
@@ -1147,34 +1193,50 @@ class MainActivity : Activity() {
         handler.removeCallbacks(repeat)
     }
 
-    private fun hintFixed() = Toast.makeText(this, R.string.hint_fixed, Toast.LENGTH_SHORT).show()
-
     private fun bindDeck() {
-        for ((id, key) in listOf(R.id.arrow_left to KEY_LEFT, R.id.arrow_down to KEY_DOWN, R.id.arrow_up to KEY_UP, R.id.arrow_right to KEY_RIGHT)) {
-            onPress(findViewById(id)) {
-                when {
-                    editing -> { hintFixed(); null }
-                    input?.connected != true -> { hintDisconnected(); null }
-                    else -> {
-                        // The repeat keeps the modifiers the first press had (Shift+arrow selects).
-                        val chord = listOf(PortalProtocol.chord(key, modifiers))
-                        modifiers = 0; updateModifiers()
-                        sendChords(chord)
-                        val again: () -> Unit = { if (input?.connected == true) sendChords(chord) else stopRepeat() }
-                        again
-                    }
+        fun bind(button: Button, default: Slot, action: (() -> Unit)? = null) {
+            val key = "dock_" + resources.getResourceEntryName(button.id)
+            var slot = prefs.getString(key, null)?.let { SlotCodec.decode(org.json.JSONObject(it)) }
+            fun edit() {
+                BindingEditor.show(this, slot ?: default, bindingLibrary, "Edit dock key", reset = default) {
+                    slot = it
+                    button.text = it.label
+                    button.contentDescription = it.label
+                    prefs.edit().putString(key, SlotCodec.encode(it).toString()).apply()
                 }
             }
+            slot?.let { button.text = it.label; button.contentDescription = it.label }
+            button.setOnClickListener {
+                if (editing) edit()
+                else if (slot == null && action != null) action()
+                else fire(slot ?: default)
+            }
+            button.setOnLongClickListener {
+                if (editing) edit() else { setEditing(true); button.isSelected = true }
+                true
+            }
         }
-        onPress(prefixButton) { if (editing) editSlot(PREFIX_SLOT, 0) else fire(prefixSlot()); null }
-        onPress(panePrevious) { if (editing) editSlot(PANE_SLOTS, 0) else fire(paneSlots()[0]); null }
-        onPress(paneNext) { if (editing) editSlot(PANE_SLOTS, 1) else fire(paneSlots()[1]); null }
-        auxToggle.setOnClickListener { setAux(!auxOpen) }
+        for ((id, key) in listOf(R.id.arrow_left to KEY_LEFT, R.id.arrow_down to KEY_DOWN,
+            R.id.arrow_up to KEY_UP, R.id.arrow_right to KEY_RIGHT)) {
+            val button = findViewById<Button>(id)
+            bind(button, Slot(button.text.toString(), listOf(BindingStep.Key(key))))
+        }
+        fun preset(button: Button, pref: String, index: Int, value: () -> Slot) {
+            button.setOnClickListener { if (editing) editSlot(pref, index) else fire(value()) }
+            button.setOnLongClickListener {
+                if (editing) editSlot(pref, index) else setEditing(true)
+                true
+            }
+        }
+        preset(prefixButton, PREFIX_SLOT, 0) { prefixSlot() }
+        preset(panePrevious, PANE_SLOTS, 0) { paneSlots()[0] }
+        preset(paneNext, PANE_SLOTS, 1) { paneSlots()[1] }
+        bind(auxToggle, Slot("Aux", listOf(BindingStep.Local.AUX))) { setAux(!auxOpen) }
         menuButton.setOnClickListener { if (editing) setEditing(false) else showMenu() }
         for ((id, bit) in listOf(R.id.mod_ctrl to 1, R.id.mod_alt to 2, R.id.mod_shift to 4, R.id.mod_super to 8)) {
-            val b = findViewById<Button>(id)
-            b.setOnClickListener { if (editing) hintFixed() else { modifiers = modifiers xor bit; updateModifiers() } }
-            modifierButtons += b to bit
+            val button = findViewById<Button>(id)
+            bind(button, Slot(button.text.toString(), listOf(BindingStep.Modifier(bit))))
+            modifierButtons += button to bit
         }
     }
 
@@ -1238,7 +1300,6 @@ class MainActivity : Activity() {
     private fun renderKeys() {
         val prefix = prefixSlot()
         prefixButton.text = prefix.label
-        setupPrefix.text = getString(R.string.tmux_prefix_change, prefix.label)
         val panes = paneSlots()
         panePrevious.text = panes[0].label
         paneNext.text = panes[1].label
@@ -1340,7 +1401,7 @@ class MainActivity : Activity() {
         toggle.setText(if (streaming) R.string.stop else R.string.start)
         toggle.setBackgroundResource(if (streaming) R.drawable.border_button_danger else R.drawable.border_button_accent)
         toggle.setTextColor(getColor(if (streaming) R.color.danger else R.color.accent))
-        for (v in listOf(host, port, token, serverPin, source)) v.isEnabled = !streaming
+        for (v in listOf(host, port, token, serverPin)) v.isEnabled = !streaming
         setupNote.visibility = if (streaming) View.VISIBLE else View.GONE
         setupNote.setText(R.string.setup_note_streaming)
 
@@ -1349,6 +1410,13 @@ class MainActivity : Activity() {
         renderVisualizer()
         renderClipboard()
         renderInput()
+    }
+
+    private fun toggleMute() {
+        val muted = !prefs.getBoolean("muted", false)
+        prefs.edit().putBoolean("muted", muted).apply()
+        StreamService.streamers.forEach { it.muted = muted }
+        render()
     }
 
     private fun renderStatus() {
@@ -1374,6 +1442,7 @@ class MainActivity : Activity() {
         micTitle.setTextColor(getColor(color))
         micDetailsScreen = if (denied) Screen.SETUP else Screen.AUDIO
         micTitle.text = if (denied) "PC denied mic access" else state.title
+        if (capture.isNotEmpty() && prefs.getBoolean("muted", false)) micTitle.text = "Muted · sending silence"
         micDetail.text = if (denied) "Open Setup ›" else state.detail
         micDetails.contentDescription = if (denied) "Microphone off. PC denied access. Open Setup"
             else "${state.title}. ${state.detail}. Open audio settings"
@@ -1385,7 +1454,9 @@ class MainActivity : Activity() {
             state == MicStatus.OFF -> idleHealth(age, baseHealth()?.audioHealthy)
             else -> state.detail
         }
-        status.text = "${state.title} · $idle" + (age?.let { " · checked ${it / 1000}s ago" } ?: "")
+        val rate = if (capture.isEmpty()) "" else "%.1f kB/s · %d packets/s\n".format(
+            capture.sumOf { it.uploadKB }, capture.sumOf { it.packetsPerSecond })
+        status.text = rate + "${micTitle.text} · $idle" + (age?.let { " · checked ${it / 1000}s ago" } ?: "")
     }
 
     /** One line per capture source: phone source → port → PC source name → state. */
@@ -1399,19 +1470,22 @@ class MainActivity : Activity() {
         }
         val base = prefs.getInt("port", 47225)
         val streams = StreamService.streamers
-        if (streams.isEmpty()) {
-            val chosen = source.selectedItemPosition
-            if (chosen == 0) {
-                Streamer.SOURCES.forEachIndexed { i, _ ->
-                    line("○ ${Streamer.shortName(i)}  → :${base + i}  → ${Streamer.pcSourceName(i)}", Color.rgb(160, 160, 160))
-                }
-            } else {
-                line("○ ${Streamer.shortName(chosen - 1)}  → :$base  → voiceportal", Color.rgb(160, 160, 160))
-            }
-            return
+        val selected = selectedSources(prefs)
+        val mapping = routes(selected, streams.associate { it.sourceId to it.port - base })
+        val choices = findViewById<LinearLayout>(R.id.sources)
+        Streamer.SOURCES.indices.forEach { id ->
+            val check = choices.getChildAt(id) as android.widget.CheckBox
+            check.isChecked = id in selected
+            val offset = mapping[id]
+            val target = offset?.let { results.firstOrNull { r -> r.port == base + it }?.pc?.sourceName ?: Streamer.pcSourceName(it) }
+            check.text = Streamer.shortName(id) + if (offset == null) "" else "  →  $target · ${base + offset}"
         }
-        streams.forEachIndexed { i, s ->
-            val offset = if (streams.size == 1) 0 else i
+        findViewById<Button>(R.id.mute).apply {
+            isEnabled = streams.isNotEmpty()
+            text = if (prefs.getBoolean("muted", false)) "Unmute phone mic" else "Mute phone mic"
+        }
+        streams.forEach { s ->
+            val offset = s.port - base
             val pcName = results.firstOrNull { it.port == s.port }?.pc?.sourceName ?: Streamer.pcSourceName(offset)
             val result = results.firstOrNull { it.port == s.port }
             when {
@@ -1433,6 +1507,7 @@ class MainActivity : Activity() {
         val streams = StreamService.streamers
         vizToggle.text = if (visual) getString(R.string.viz_on) else getString(R.string.viz_off)
         vizScale.text = getString(R.string.viz_scale, spectrogram.seconds)
+        vizSource.isEnabled = streams.size > 1
         vizSource.text = if (streams.isEmpty()) getString(R.string.viz_none) else getString(R.string.viz_pick_source, currentVisualized(streams)?.name ?: streams[0].name)
         // Only draw while the Audio screen is actually showing.
         val watching = if (visual && visible && screen == Screen.AUDIO) currentVisualized(streams) else null

@@ -9,6 +9,9 @@ sealed interface BindingStep {
     data class Preset(val name: String) : BindingStep
     data class Modifier(val mask: Int) : BindingStep
     data class Pointer(val button: Int, val mode: KeyMode = KeyMode.TAP) : BindingStep
+    enum class Local(val label: String) : BindingStep {
+        AUX("Open Aux"), PANEL("Open panel"), MENU("Open menu"), MUTE("Toggle mic mute"), TYPE("Open phone keyboard")
+    }
     data object Keyboard : BindingStep
 }
 

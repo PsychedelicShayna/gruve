@@ -76,9 +76,9 @@ class StreamService : Service() {
         Thread({
             val answer = Doctor.check(Doctor.Target(base.name, base.host, base.port, base.token, base.pin))
             handler.post {
-                if (capture !== streamers) return@post
+                if (base !in streamers) return@post
                 base.access.endProbe(answer.accessStatus, SystemClock.elapsedRealtime())
-                if (base.access.denied) stopDenied(capture)
+                if (base.access.denied) stopDenied(streamers)
             }
         }, "voiceportal-access").start()
     }
@@ -124,13 +124,22 @@ class StreamService : Service() {
         val basePort = intent.getIntExtra(EXTRA_PORT, 47225)
         val token = intent.getStringExtra(EXTRA_TOKEN) ?: ""
         val pin = intent.getStringExtra(EXTRA_PIN) ?: ""
-        val chosen = intent.getIntExtra(EXTRA_SOURCE, SOURCE_ALL)
-        val all = chosen !in Streamer.SOURCES.indices
-        val list = if (all) Streamer.SOURCES.indices.map { i ->
-            Streamer(host, basePort + i, token, pin, Streamer.SOURCES[i].second, Streamer.SOURCES[i].first)
-        } else listOf(
-            Streamer(host, basePort, token, pin, Streamer.SOURCES[chosen].second, Streamer.SOURCES[chosen].first),
-        )
+        val old = streamers
+        val samePC = old.firstOrNull()?.let { it.host == host && it.token == token && it.pin == pin && it.port == basePort } == true
+        val existing = if (samePC) old.associateBy { it.sourceId } else emptyMap()
+        val mapping = routes(selectedSources(prefs), existing.mapValues { it.value.port - basePort })
+        if (basePort + mapping.values.max() > 65535) return
+        val list = mapping.map { (id, offset) ->
+            existing[id]?.also { it.routeTo(basePort + offset) } ?: Streamer(
+                host, basePort + offset, token, pin, Streamer.SOURCES[id].second, Streamer.SOURCES[id].first
+            ).apply { muted = prefs.getBoolean("muted", false) }
+        }
+        if (samePC) {
+            streamers = list
+            old.filterNot { it in list }.forEach { removed -> Thread { removed.stop() }.start() }
+            list.filterNot { it in old }.forEach { it.start() }
+            return
+        }
         if (!automatic) prefs.edit().putBoolean(PREF_VOICE_ENABLED, true).remove(PREF_ACCESS_DENIED).apply()
         handler.removeCallbacks(statusTicker)
         streamers.forEach { it.stop() }
@@ -178,7 +187,7 @@ class StreamService : Service() {
             Icon.createWithResource(this, android.R.drawable.ic_menu_edit), getString(R.string.paste_to_pc), paste,
         ).build()
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Voice Portal")
+            .setContentTitle("GRUVE")
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
