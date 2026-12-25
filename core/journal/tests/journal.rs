@@ -303,6 +303,23 @@ fn samples_that_the_header_misses_are_found_again() {
 }
 
 #[test]
+fn a_recording_can_begin_earlier_than_was_known() {
+    let places = Places::new();
+    let mut journal = places.open();
+    journal.append(&numbered(1, began(Began::Key))).unwrap();
+    journal.record_before(UTT, &[3; 10]).unwrap();
+    journal.record(UTT, &[5; 1000]).unwrap();
+    journal.keep(UTT).unwrap();
+    journal.record_before(UTT, &[2; 100]).unwrap();
+    journal.record(UTT, &[7; 1000]).unwrap();
+    journal.record_before(UttId(99), &[2]).unwrap();
+
+    let recording = journal.recording(UTT).unwrap().unwrap();
+    let expected = [vec![2; 100], vec![3; 10], vec![5; 1000], vec![7; 1000]];
+    assert_eq!(samples_in(&recording), expected.concat());
+}
+
+#[test]
 fn a_finished_order_goes_after_a_week_and_its_log_a_day_later() {
     let places = Places::new();
     let mut journal = places.open();

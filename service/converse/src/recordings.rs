@@ -19,6 +19,10 @@ struct Recording {
     first: u64,
     /// Where the microphone was when the key began it.
     pressed: u64,
+    /// Where it was when the key began the next one. What begins from there on is no part of this.
+    next_pressed: Option<u64>,
+    /// More sound can come.
+    is_open: bool,
     samples: Vec<i16>,
 }
 
@@ -31,6 +35,8 @@ impl Recording {
 /// One piece of speech.
 struct Piece {
     seg: SegId,
+    /// Known once the machine wants its text.
+    utt: Option<UttId>,
     from: u64,
     /// With the silence after it. Nothing while it goes on.
     to: Option<u64>,
@@ -43,8 +49,6 @@ pub struct Recordings {
     /// The position after it.
     end: u64,
     all: Vec<Recording>,
-    /// The one that goes on.
-    running: Option<UttId>,
     pieces: Vec<Piece>,
     /// Where only a sound of GRUVE was heard.
     own_sounds: Vec<Range<u64>>,
@@ -55,9 +59,9 @@ impl Recordings {
         self.all.iter().find(|recording| recording.utt == utt)
     }
 
-    /// Returns what is new for the utterance that is being recorded. If samples are missing before
+    /// Returns what is new, and the utterances that it is recorded for. If samples are missing before
     /// these, silence takes their place, so that positions stay right.
-    pub fn add(&mut self, from: u64, samples: &[i16]) -> Option<(UttId, Vec<i16>)> {
+    pub fn add(&mut self, from: u64, samples: &[i16]) -> (Vec<UttId>, Vec<i16>) {
         let known = self.end.saturating_sub(from) as usize;
         let samples = samples.get(known..).unwrap_or_default();
         let gap = from.saturating_sub(self.end) as usize;
@@ -69,12 +73,16 @@ impl Recordings {
         let too_many = self.recent.len().saturating_sub(RECENT);
         self.recent.drain(..too_many);
 
-        let utt = self.running?;
-        let recording = self.all.iter_mut().find(|it| it.utt == utt)?;
+        let mut open: Vec<&mut Recording> = self.all.iter_mut().filter(|it| it.is_open).collect();
+        if open.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
         let mut new = vec![0; gap];
         new.extend(samples);
-        recording.samples.extend(&new);
-        Some((utt, new))
+        for recording in &mut open {
+            recording.samples.extend(&new);
+        }
+        (open.iter().map(|it| it.utt).collect(), new)
     }
 
     /// Records the utterance from here on. Returns what was heard of it before. Whoever was speaking
@@ -87,25 +95,44 @@ impl Recordings {
             .range((first - oldest) as usize..)
             .copied()
             .collect();
+        for recording in &mut self.all {
+            recording.next_pressed.get_or_insert(pressed);
+        }
         self.all.push(Recording {
             utt,
             first,
             pressed,
+            next_pressed: None,
+            is_open: true,
             samples: samples.clone(),
         });
-        self.running = Some(utt);
         samples
     }
 
+    /// The microphone is closed.
     pub fn stop(&mut self) {
-        self.running = None;
+        for recording in &mut self.all {
+            recording.is_open = false;
+        }
+    }
+
+    /// Ends the recordings that the next one has followed, once the last word that began before that
+    /// is over. All speech that began before the sample `told_until` is known.
+    pub fn close_finished(&mut self, told_until: u64) {
+        for recording in &mut self.all {
+            let Some(next) = recording.next_pressed else {
+                continue;
+            };
+            let end = recording.end();
+            let goes_on = |it: &Piece| it.from < next && it.to.is_none_or(|to| to > end);
+            if told_until >= next && !self.pieces.iter().any(goes_on) {
+                recording.is_open = false;
+            }
+        }
     }
 
     pub fn forget(&mut self, utt: UttId) {
         self.all.retain(|recording| recording.utt != utt);
-        if self.running == Some(utt) {
-            self.running = None;
-        }
 
         // What lies before all that is left is of no use any more.
         let oldest = self.end - self.recent.len() as u64;
@@ -118,12 +145,33 @@ impl Recordings {
         self.own_sounds.retain(|sound| sound.end > oldest);
     }
 
-    pub fn note_start(&mut self, seg: SegId, from: u64) {
+    /// Somebody can have begun before the key was pressed, although it is only told now. Returns what
+    /// the newest recording lacked of that.
+    pub fn note_start(&mut self, seg: SegId, from: u64) -> Option<(UttId, Vec<i16>)> {
         self.pieces.push(Piece {
             seg,
+            utt: None,
             from,
             to: None,
         });
+
+        let oldest = self.end - self.recent.len() as u64;
+        let from = from.max(oldest);
+        let newest = self.all.last_mut()?;
+        if from >= newest.first {
+            return None;
+        }
+        let missing = (from - oldest) as usize..(newest.first - oldest) as usize;
+        let samples: Vec<i16> = self.recent.range(missing).copied().collect();
+        newest.samples.splice(..0, samples.iter().copied());
+        newest.first = from;
+        Some((newest.utt, samples))
+    }
+
+    pub fn note_owner(&mut self, seg: SegId, utt: UttId) {
+        if let Some(piece) = self.pieces.iter_mut().find(|piece| piece.seg == seg) {
+            piece.utt = Some(utt);
+        }
     }
 
     pub fn note_end(&mut self, seg: SegId, to: u64) {
@@ -144,27 +192,32 @@ impl Recordings {
 
     /// From the first piece of speech in the recording to the last. Everything, if nobody could
     /// say where they are. What was over before the key was pressed is no part of it, also if nobody
-    /// knew that yet when the recording began.
+    /// knew that yet when the recording began. Neither is what belongs to another one.
     pub fn find_speech(&self, utt: UttId) -> Option<Range<u64>> {
         let recording = self.find(utt)?;
         let end = recording.end();
         // The newest samples can still be on their way.
-        let last = match self.running {
-            Some(running) if running == utt => u64::MAX,
-            _ => end,
+        let last = match recording.is_open {
+            true => u64::MAX,
+            false => end,
         };
+        let last = recording.next_pressed.map_or(last, |next| next.min(last));
         let pressed = recording.pressed + SILENCE_AFTER;
-        let is_inside =
-            |piece: &&Piece| piece.from < last && piece.to.is_none_or(|to| to > pressed);
+        let is_inside = |piece: &&Piece| match piece.utt {
+            Some(owner) => owner == utt,
+            None => piece.from < last && piece.to.is_none_or(|to| to > pressed),
+        };
         let pieces: Vec<&Piece> = self.pieces.iter().filter(is_inside).collect();
         let from = pieces.iter().map(|piece| piece.from).min();
         let to = pieces.iter().map(|piece| piece.to.unwrap_or(end)).max();
-        Some(from.unwrap_or(recording.pressed)..to.unwrap_or(end))
+        let all = recording.pressed..recording.next_pressed.map_or(end, |next| next.min(end));
+        Some(from.unwrap_or(all.start)..to.unwrap_or(all.end))
     }
 
     /// Whether all of this has been recorded, or never will be.
     pub fn is_there(&self, utt: UttId, stretch: &Range<u64>) -> bool {
-        self.running != Some(utt) || self.find(utt).is_some_and(|it| it.end() >= stretch.end)
+        self.find(utt)
+            .is_none_or(|it| !it.is_open || it.end() >= stretch.end)
     }
 
     /// The samples of this stretch, with silence in place of GRUVE's own sounds. Nothing if none
@@ -192,10 +245,11 @@ mod tests {
     use super::*;
 
     const UTT: UttId = UttId(1);
+    const SECOND_UTT: UttId = UttId(2);
     const SECOND: u64 = SAMPLE_RATE as u64;
 
     /// Samples that say where they are, in hundredths of a second.
-    fn hear(recordings: &mut Recordings, from: u64, to: u64) -> Option<(UttId, Vec<i16>)> {
+    fn hear(recordings: &mut Recordings, from: u64, to: u64) -> (Vec<UttId>, Vec<i16>) {
         let samples: Vec<i16> = (from..to).map(|at| (at / 160) as i16 + 1).collect();
         recordings.add(from, &samples)
     }
@@ -203,14 +257,14 @@ mod tests {
     #[test]
     fn an_utterance_can_begin_in_the_past() {
         let mut recordings = Recordings::default();
-        assert_eq!(hear(&mut recordings, 0, 2 * SECOND), None);
+        assert_eq!(hear(&mut recordings, 0, 2 * SECOND).0, []);
         let before = recordings.begin(UTT, SECOND, 2 * SECOND);
         assert_eq!((before.len() as u64, before[0]), (SECOND, 101));
 
-        let (utt, new) = hear(&mut recordings, 2 * SECOND, 3 * SECOND).unwrap();
-        assert_eq!((utt, new[0]), (UTT, 201));
+        let (utterances, new) = hear(&mut recordings, 2 * SECOND, 3 * SECOND);
+        assert_eq!((utterances, new[0]), (vec![UTT], 201));
         recordings.stop();
-        assert_eq!(hear(&mut recordings, 3 * SECOND, 4 * SECOND), None);
+        assert_eq!(hear(&mut recordings, 3 * SECOND, 4 * SECOND).0, []);
 
         let all = recordings.copy(UTT, &(0..9 * SECOND)).unwrap();
         assert_eq!(all.len() as u64, 2 * SECOND);
@@ -223,7 +277,7 @@ mod tests {
         recordings.begin(UTT, 0, 0);
         hear(&mut recordings, 0, SECOND);
         hear(&mut recordings, SECOND / 2, 2 * SECOND);
-        let (_, new) = hear(&mut recordings, 3 * SECOND, 4 * SECOND).unwrap();
+        let (_, new) = hear(&mut recordings, 3 * SECOND, 4 * SECOND);
         assert_eq!(new.len() as u64, 2 * SECOND);
 
         let all = recordings.copy(UTT, &(0..4 * SECOND)).unwrap();
@@ -294,6 +348,83 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_begins_earlier_once_somebody_tells_of_a_word_before_the_key() {
+        let mut recordings = Recordings::default();
+        hear(&mut recordings, 0, 5 * SECOND);
+        recordings.begin(UTT, 5 * SECOND, 5 * SECOND);
+        hear(&mut recordings, 5 * SECOND, 6 * SECOND);
+        let (utt, before) = recordings.note_start(SegId(1), 4 * SECOND).unwrap();
+        assert_eq!((utt, before.len() as u64), (UTT, SECOND));
+        assert_eq!((before[0], before[before.len() - 1]), (401, 500));
+        // Another one behind it lacks nothing.
+        assert_eq!(recordings.note_start(SegId(2), 9 * SECOND / 2), None);
+
+        recordings.note_end(SegId(1), 6 * SECOND);
+        let speech = recordings.find_speech(UTT).unwrap();
+        assert_eq!(speech.start, 4 * SECOND);
+        let all = recordings.copy(UTT, &speech).unwrap();
+        assert_eq!((all[0], all[SECOND as usize]), (401, 501));
+
+        // Nobody has the sound from so long ago.
+        hear(&mut recordings, 6 * SECOND, 100 * SECOND);
+        recordings.begin(SECOND_UTT, 100 * SECOND, 100 * SECOND);
+        let (utt, before) = recordings.note_start(SegId(3), SECOND).unwrap();
+        assert_eq!((utt, before.len()), (SECOND_UTT, RECENT));
+    }
+
+    #[test]
+    fn a_recording_goes_on_until_its_own_last_word_is_over() {
+        let mut recordings = Recordings::default();
+        recordings.begin(UTT, 0, 0);
+        hear(&mut recordings, 0, 5 * SECOND);
+        recordings.note_start(SegId(1), 4 * SECOND);
+        recordings.begin(SECOND_UTT, 5 * SECOND, 5 * SECOND);
+        recordings.close_finished(5 * SECOND);
+        let (utterances, _) = hear(&mut recordings, 5 * SECOND, 6 * SECOND);
+        assert_eq!(utterances, [UTT, SECOND_UTT]);
+
+        recordings.note_end(SegId(1), 6 * SECOND);
+        recordings.note_owner(SegId(1), UTT);
+        recordings.note_start(SegId(2), 13 * SECOND / 2);
+        recordings.close_finished(6 * SECOND);
+        let speech = 4 * SECOND..6 * SECOND + SILENCE_AFTER;
+        assert_eq!(recordings.find_speech(UTT), Some(speech.clone()));
+        assert!(!recordings.is_there(UTT, &speech));
+
+        hear(&mut recordings, 6 * SECOND, 7 * SECOND);
+        recordings.close_finished(7 * SECOND);
+        let (utterances, _) = hear(&mut recordings, 7 * SECOND, 8 * SECOND);
+        assert_eq!(utterances, [SECOND_UTT]);
+        assert!(recordings.is_there(UTT, &speech));
+        let length = speech.end - speech.start;
+        assert_eq!(recordings.copy(UTT, &speech).unwrap().len() as u64, length);
+
+        // The other one has only its own words, although it heard the others too.
+        recordings.note_end(SegId(2), 7 * SECOND);
+        let second = 13 * SECOND / 2..7 * SECOND + SILENCE_AFTER;
+        assert_eq!(recordings.find_speech(SECOND_UTT), Some(second));
+        assert_eq!(recordings.find_speech(UTT), Some(speech));
+    }
+
+    #[test]
+    fn a_recording_stays_open_until_everything_before_the_next_key_is_told() {
+        let mut recordings = Recordings::default();
+        recordings.begin(UTT, 0, 0);
+        hear(&mut recordings, 0, 5 * SECOND);
+        recordings.begin(SECOND_UTT, 5 * SECOND, 5 * SECOND);
+        recordings.close_finished(5 * SECOND - 1);
+        let (utterances, _) = hear(&mut recordings, 5 * SECOND, 6 * SECOND);
+        assert_eq!(utterances, [UTT, SECOND_UTT]);
+        // Without a word in it, the sound of the next one is no part of it.
+        assert_eq!(recordings.find_speech(UTT), Some(0..5 * SECOND));
+        recordings.close_finished(5 * SECOND);
+        let (utterances, _) = hear(&mut recordings, 6 * SECOND, 7 * SECOND);
+        assert_eq!(utterances, [SECOND_UTT]);
+        recordings.begin(UttId(3), 7 * SECOND, 7 * SECOND);
+        assert_eq!(recordings.find_speech(UTT), Some(0..5 * SECOND));
+    }
+
+    #[test]
     fn own_sounds_are_silent_for_the_recogniser() {
         let mut recordings = Recordings::default();
         recordings.begin(UTT, 0, 0);
@@ -317,6 +448,6 @@ mod tests {
         assert_eq!(recordings.copy(UTT, &(0..SECOND)), None);
         assert_eq!(recordings.find_piece(SegId(1)), None);
         assert!(recordings.own_sounds.is_empty());
-        assert_eq!(hear(&mut recordings, 101 * SECOND, 102 * SECOND), None);
+        assert_eq!(hear(&mut recordings, 101 * SECOND, 102 * SECOND).0, []);
     }
 }

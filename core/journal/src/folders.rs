@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::files;
-use crate::recording::Recording;
+use crate::recording::{self, Recording};
 
 const RECORDING: &str = "audio.wav";
 const ORDER: &str = "order.json";
@@ -312,6 +312,18 @@ impl Folders {
             .as_mut()
             .expect("opened above")
             .add(samples)
+    }
+
+    pub fn record_before(&mut self, utt: UttId, samples: &[i16]) -> io::Result<()> {
+        let Some(path) = self.recording(utt)? else {
+            return self.record(utt, samples);
+        };
+        recording::put_before(&path, samples)?;
+        // What was open is the file from before.
+        if let Some(folder) = self.open.get_mut(&utt) {
+            folder.recording = None;
+        }
+        Ok(())
     }
 
     /// The recording's path, once every sample so far is in the file.
