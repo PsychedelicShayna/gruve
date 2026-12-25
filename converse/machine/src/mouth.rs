@@ -238,12 +238,15 @@ impl Machine {
         }
     }
 
-    /// Without a microphone, the key can still silence the voice.
-    pub(crate) fn end_speech_by_key(&mut self) {
-        if self.find_heard_speech().is_some() {
-            self.row("M8");
-            self.end_this_text();
-        }
+    /// Without a microphone, the key can still silence the voice. Returns the text if nobody knows
+    /// whether they have heard any of it, because the reports of the voice can be late or lost.
+    pub(crate) fn end_speech_by_key(&mut self) -> Option<String> {
+        let current = self.mouth.current.as_ref()?;
+        let is_heard = current.heard_seq.is_some();
+        let text = current.words.text.clone();
+        self.row("M8");
+        self.end_this_text();
+        (!is_heard).then_some(text)
     }
 
     /// Nobody wants to hear more of it. Other texts still wait, because nobody has heard them.
