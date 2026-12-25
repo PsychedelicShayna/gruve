@@ -43,6 +43,8 @@ pub(crate) struct Ear {
 #[derive(Debug)]
 struct Ended {
     utt: UttId,
+    /// The event with which the key was pressed.
+    seq: u64,
     /// The last sample at which that can have been.
     until: u64,
     /// Nobody waits for its last words any more. They still belong to no other utterance.
@@ -202,6 +204,7 @@ impl Machine {
         ended.retain(|it| it.is_given_up || timers.is_running(Timer::Heard(it.utt)));
         ended.push(Ended {
             utt,
+            seq: self.seq,
             until,
             is_given_up: false,
         });
@@ -231,11 +234,10 @@ impl Machine {
         }
         let ended = self.ear.ended.iter_mut().find(|it| it.utt == utt)?;
         ended.is_given_up = true;
-        let until = ended.until;
-        let oldest = self.ear.passed.first().map_or(self.seq, |it| it.seq);
+        let last_seq = ended.seq;
         Some(MissingEnd {
             since_seq,
-            last_seq: self.find_event_before(until).unwrap_or(oldest),
+            last_seq,
             is_over_sound: self.is_over_sound() || known_until < self.ear.sound_until,
         })
     }
@@ -301,6 +303,10 @@ impl Machine {
     fn begin_by_key(&mut self) {
         let overheard = self.ear.overheard.take();
         let utt = self.numbers.next_utterance();
+        // Whoever speaks from now on means the new one.
+        for ended in &mut self.ear.ended {
+            ended.until = ended.until.min(self.sample);
+        }
 
         self.turn_ear(Mode::Capturing(utt));
         self.pause_voice();
