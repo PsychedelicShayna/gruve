@@ -13,7 +13,7 @@ use gruve_events::{
 };
 
 use crate::Machine;
-use crate::capture::{MissingEnd, Spoken};
+use crate::capture::Spoken;
 use crate::moments::{Failed, Meant, Newest, Unclear, Unconfirmed};
 use crate::notices::TRY_AGAIN;
 use crate::phrases::{Meaning, understand, wants_words};
@@ -246,6 +246,15 @@ impl Utterances {
     }
 }
 
+/// Whether nobody needs the recording any more when it comes to rest like that in this stage.
+pub(crate) fn is_gone(rest: Rest, stage: Stage) -> bool {
+    match rest {
+        Rest::Done => stage != Stage::Sent,
+        Rest::Empty | Rest::Dropped => true,
+        Rest::Kept(_) | Rest::Parked => false,
+    }
+}
+
 impl Machine {
     pub(crate) fn enter_stage(&mut self, utt: UttId, stage: Stage) {
         if let Some(utterance) = self.utterances.find_open(utt) {
@@ -264,15 +273,6 @@ impl Machine {
         }
     }
 
-    /// What is missing if nobody waits any longer for the last words of this utterance.
-    pub(crate) fn find_missing_end(&self, utt: UttId, since_seq: u64) -> Option<MissingEnd> {
-        let is_waiting = self.timers.is_running(Timer::Heard(utt));
-        is_waiting.then(|| MissingEnd {
-            since_seq,
-            is_over_sound: self.is_over_sound(),
-        })
-    }
-
     pub(crate) fn take_to_rest(&mut self, utt: UttId, rest: Rest) -> Option<Utterance> {
         self.cancel_question(utt);
         let mut utterance = self.utterances.take_open(utt)?;
@@ -280,9 +280,15 @@ impl Machine {
         if let Some(spoken) = &mut utterance.spoken {
             // If it is sent after all, it goes out as it is.
             spoken.shaping = None;
-            // Whatever was asked for until now does not have it.
-            let missing_end = self.find_missing_end(utt, self.seq + 1);
-            spoken.missing_end = missing_end.or(spoken.missing_end);
+            // Of a recording that nobody needs any more, nothing is missing.
+            if is_gone(rest, utterance.stage) {
+                self.forget_end_of(utt);
+            } else {
+                // Whatever was asked for until now does not have it.
+                let known_until = spoken.known_until();
+                let missing_end = self.stop_waiting_for_last_words(utt, known_until, self.seq + 1);
+                spoken.missing_end = missing_end.or(spoken.missing_end);
+            }
             self.forget_timers_of(utt, utterance.stage, spoken);
         }
         if rest == Rest::Empty || rest == Rest::Done && utterance.stage != Stage::Sent {

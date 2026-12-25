@@ -16,7 +16,7 @@ use crate::notices::TRY_AGAIN;
 use crate::phrases::{Meaning, understand, wants_words};
 use crate::restart::Fresh;
 use crate::turn::Untold;
-use crate::utterance::{Kept, Utterance};
+use crate::utterance::{Kept, Utterance, is_gone};
 use crate::workers::Worker;
 use crate::{Limits, Machine};
 
@@ -51,22 +51,13 @@ struct Reading {
     sound_until: u64,
 }
 
-/// The key ended an utterance, and GRUVE still waits for words that nobody has noticed yet.
+/// The key ended an utterance, and nobody had told yet whether somebody still spoke.
 struct LastWords {
     utt: UttId,
     /// They began before this sample.
     until: u64,
-    is_over_sound: bool,
-}
-
-impl LastWords {
-    /// Whoever was asked for the whole recording since this event has them.
-    fn miss(&self, since_seq: u64) -> MissingEnd {
-        MissingEnd {
-            since_seq,
-            is_over_sound: self.is_over_sound,
-        }
-    }
+    /// GRUVE did not wait for them any longer. They still belong to no other utterance.
+    is_given_up: bool,
 }
 
 impl Reading {
@@ -80,9 +71,20 @@ impl Reading {
         self.last_words.clear();
     }
 
-    fn take_last_words_of(&mut self, utt: UttId) -> Option<LastWords> {
-        let place = self.last_words.iter().position(|it| it.utt == utt)?;
-        Some(self.last_words.remove(place))
+    /// Everything that began before the end of this utterance has been told.
+    fn know_last_words_of(&mut self, utt: UttId) {
+        if let Some(place) = self.last_words.iter().position(|it| it.utt == utt) {
+            self.last_words.drain(..=place);
+        }
+    }
+
+    /// Nobody waits any longer to be told of them. Returns whether anybody did, and before which
+    /// sample they began.
+    fn give_up_last_words_of(&mut self, utt: UttId) -> Option<u64> {
+        let mut waiting = self.last_words.iter_mut().filter(|it| !it.is_given_up);
+        let last_words = waiting.find(|it| it.utt == utt)?;
+        last_words.is_given_up = true;
+        Some(last_words.until)
     }
 
     /// Whether what is said now may be from this PC.
@@ -189,7 +191,9 @@ impl Machine {
                 }
             }
             Event::UttReopened { utt } => {
-                reading.take_last_words_of(*utt);
+                reading
+                    .last_words
+                    .retain(|it| it.utt != *utt || it.is_given_up);
                 self.remember_speaker(*utt, reading);
             }
             Event::UttEnded {
@@ -200,19 +204,19 @@ impl Machine {
                 reading.last_words.push(LastWords {
                     utt: *utt,
                     until: self.sample + lag,
-                    is_over_sound: reading.is_over_sound() || self.sample < reading.sound_until,
+                    is_given_up: false,
                 });
             }
             Event::TimerFired {
                 timer: Timer::Heard(utt),
                 ..
             } => {
-                reading.take_last_words_of(*utt);
+                reading.know_last_words_of(*utt);
             }
             Event::TimerFired {
                 timer: Timer::Settle(utt),
                 ..
-            } => self.give_up_remembered_words(reading, |it| it == *utt),
+            } => self.give_up_remembered_words(reading, *utt),
             Event::Shaped { utt, text } => {
                 let is_awaited = |it: &Spoken| it.shaping == Some(asked_by);
                 let utterance = self.utterances.find_open(*utt);
@@ -289,25 +293,38 @@ impl Machine {
     }
 
     /// GRUVE did not wait for them any longer, and asked for the whole recording.
-    fn give_up_remembered_words(
-        &mut self,
-        reading: &mut Reading,
-        is_meant: impl Fn(UttId) -> bool,
-    ) {
-        for last_words in reading.last_words.extract_if(.., |it| is_meant(it.utt)) {
-            let missing_end = last_words.miss(self.seq);
-            if let Some(spoken) = self.find_spoken(last_words.utt) {
-                spoken.miss_end(missing_end);
-            }
+    fn give_up_remembered_words(&mut self, reading: &mut Reading, utt: UttId) {
+        let known_until = self.find_spoken(utt).map(|it| it.known_until());
+        let missing_end =
+            known_until.and_then(|it| self.miss_last_words(reading, utt, it, self.seq));
+        if let Some((spoken, missing_end)) = self.find_spoken(utt).zip(missing_end) {
+            spoken.miss_end(missing_end);
         }
+    }
+
+    /// The same as when the machine stops waiting for them.
+    fn miss_last_words(
+        &self,
+        reading: &mut Reading,
+        utt: UttId,
+        known_until: u64,
+        since_seq: u64,
+    ) -> Option<MissingEnd> {
+        let until = reading.give_up_last_words_of(utt)?;
+        Some(MissingEnd {
+            since_seq,
+            last_seq: self.find_last_event_before(until),
+            is_over_sound: reading.is_over_sound() || known_until < reading.sound_until,
+        })
     }
 
     /// If nobody had noticed the last words yet when it came to rest, only an answer about the whole
     /// recording can complete it.
     fn note_missing_end(&self, utterance: &mut Utterance, reading: &mut Reading) {
-        let last_words = reading.take_last_words_of(utterance.utt);
-        if let Some((spoken, last_words)) = utterance.spoken.as_mut().zip(last_words) {
-            spoken.missing_end = Some(last_words.miss(self.seq + 1));
+        let (utt, seq) = (utterance.utt, self.seq + 1);
+        if let Some(spoken) = &mut utterance.spoken {
+            let missing_end = self.miss_last_words(reading, utt, spoken.known_until(), seq);
+            spoken.missing_end = missing_end.or(spoken.missing_end);
         }
     }
 
@@ -325,11 +342,6 @@ impl Machine {
             Event::VoiceAudible { audible } => reading.is_voice_audible = *audible,
             _ => {}
         }
-        if reading.is_over_sound() && !was_over_sound {
-            for last_words in &mut reading.last_words {
-                last_words.is_over_sound = true;
-            }
-        }
         if reading.is_over_sound() {
             if let Some(overheard) = &mut reading.overheard {
                 overheard.is_over_sound = true;
@@ -345,7 +357,15 @@ impl Machine {
             Event::MicDown { .. } => {
                 reading.is_mic_up = false;
                 reading.overheard = None;
-                self.give_up_remembered_words(reading, |_| true);
+                for utt in self
+                    .utterances
+                    .open
+                    .iter()
+                    .map(|it| it.utt)
+                    .collect::<Vec<_>>()
+                {
+                    self.give_up_remembered_words(reading, utt);
+                }
                 for spoken in self
                     .utterances
                     .open
@@ -368,9 +388,10 @@ impl Machine {
                     is_over_sound: reading.is_over_sound() || *sample < reading.sound_until,
                 };
                 let mut ended = reading.last_words.iter();
-                let ended = ended.find(|it| *sample < it.until).map(|it| it.utt);
-                let speaker = ended.or(reading.speaker);
-                match speaker.and_then(|utt| self.find_spoken(utt)) {
+                if let Some(ended) = ended.find(|it| *sample < it.until) {
+                    return self.remember_last_words(ended.utt, speech);
+                }
+                match reading.speaker.and_then(|utt| self.find_spoken(utt)) {
                     Some(spoken) => spoken.remember_speech(speech),
                     None => reading.overheard = Some(speech),
                 }
@@ -381,6 +402,11 @@ impl Machine {
                 if let Some(spoken) = speaker.and_then(|utt| self.find_spoken(utt)) {
                     spoken.remember_end(*seg, *to);
                     spoken.remember_request(envelope.seq);
+                } else if let Some(spoken) =
+                    speaker.and_then(|utt| self.utterances.find_unsent_speech(utt))
+                {
+                    // Nobody recognises a kept one before it is sent again.
+                    spoken.remember_end(*seg, *to);
                 }
             }
             Event::TextSegment { seg, .. } | Event::TextFailed { seg, .. } => {
@@ -392,6 +418,18 @@ impl Machine {
                 self.remember_answer(*utt, envelope);
             }
             _ => {}
+        }
+    }
+
+    /// They began before the key ended this utterance.
+    fn remember_last_words(&mut self, utt: UttId, speech: NewSpeech) {
+        let is_kept = self.utterances.is_kept(utt);
+        if !is_kept && !self.can_reopen(utt) {
+            return;
+        }
+        let spoken = self.utterances.find_unsent_speech(utt);
+        if let Some(spoken) = spoken.filter(|it| !is_kept || it.is_end_unheard()) {
+            spoken.remember_speech(speech);
         }
     }
 
@@ -506,6 +544,9 @@ impl Machine {
         if let Some(spoken) = &mut utterance.spoken {
             // Whatever comes back from cleaning up is too late.
             spoken.shaping = None;
+        }
+        if is_gone(rest, utterance.stage) {
+            reading.last_words.retain(|it| it.utt != utt);
         }
         if let Rest::Kept(why) = rest {
             self.note_missing_end(&mut utterance, reading);
