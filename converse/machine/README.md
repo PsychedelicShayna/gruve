@@ -38,6 +38,7 @@ What this asks of whoever records. Positions count samples, and an end is the fi
   - If somebody can have spoken before it was over without being told of, it goes on at least until there.
   - If nobody told the end of the last piece, that piece goes on until the next recording begins, or for as long as the listener lets one piece be.
   - If there is no such end, or no sound that late, it goes on until the last sample.
+- The machine takes this at its word. An answer to `transcribe_whole` is about every piece that began before the end that the recording had when it was asked for, also if somebody only tells of that piece later.
 - So keep all of this sound until the utterance rests as `done`, `empty` or `dropped`.
 - A newer `transcribe_whole` for the same utterance replaces the older one. An answer to the older one may still come. The machine knows by its cause what it is worth.
 

@@ -245,6 +245,17 @@ impl Machine {
         self.ear.ended.retain(|it| it.utt != utt);
     }
 
+    /// If somebody can have spoken in this recording without being told of, the sample where it ends.
+    /// Whoever is asked for all of it now hears everything up to there. Zero if everything was told.
+    pub(crate) fn find_untold_end(&mut self, utt: UttId) -> u64 {
+        let mut ended = self.ear.ended.iter();
+        let end = ended.find(|it| it.utt == utt).map(Ended::find_end);
+        let spoken = self.find_spoken(utt);
+        let is_missing = spoken.is_some_and(|it| it.missing_end.is_some());
+        // Nothing can be added any more if the microphone was lost before the key ended it.
+        end.unwrap_or(if is_missing { u64::MAX } else { 0 })
+    }
+
     /// The recordings that the key has ended a moment ago, while what is heard now can still be in them.
     pub(crate) fn list_still_recorded(&self) -> Vec<UttId> {
         let ended = self.ear.ended.iter();
