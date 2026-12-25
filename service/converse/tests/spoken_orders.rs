@@ -126,6 +126,112 @@ async fn a_sound_of_gruve_is_not_speech() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_sound_of_gruve_is_not_speech_when_the_key_is_pressed_right_behind_it() {
+    let (mut world, room, _) = begin(Vec::new()).await;
+    world.tell(Event::KeyTalk { down: true }).await;
+    sleep(Duration::from_millis(20)).await;
+    let press = async {
+        // The listener has not told the end of the sound yet.
+        sleep(Duration::from_millis(500)).await;
+        world.tell(Event::KeyTalk { down: true }).await;
+    };
+    tokio::join!(room.sound(Some("Okay."), Duration::from_millis(150)), press);
+
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Empty));
+    let is_speech = |event: &Event| matches!(event, Event::SpeechStart { .. });
+    assert!(!events.iter().any(|envelope| is_speech(&envelope.event)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn whoever_dictates_right_behind_an_order_does_not_add_to_it() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes([Whole::Text(ORDER), Whole::Text(ORDER)]);
+    world.press().await;
+    // The listener hears no pause between the two.
+    let dictate = async {
+        sleep(Duration::from_secs(1)).await;
+        world.tell(Event::Dictation { active: true }).await;
+    };
+    let both = "Is the library open on Sundays? Dear diary, nobody reads this.";
+    tokio::join!(room.sound(Some(both), Duration::from_secs(4)), dictate);
+    world.tell(Event::Dictation { active: false }).await;
+
+    let mut events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Done));
+    events.extend(world.settle().await);
+    let prompts = script.lock().unwrap().prompts.clone();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains(ORDER), "{}", prompts[0]);
+    let is_told = |it: &Envelope| format!("{:?}", it.event).contains("diary");
+    assert!(!events.iter().any(is_told));
+    for samples in room.list_asked() {
+        assert_loud_for(&samples, 1_050);
+    }
+    assert_loud_for(&world.read_recording(), 1_050);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_right_behind_a_dictation_has_no_dictated_words() {
+    // They may let go of the dictation key before their last word is over.
+    for pause in [0, 600].map(Duration::from_millis) {
+        let replies = [answer_yes(), answer_yes()].concat();
+        let (mut world, room, script) = begin(replies).await;
+        room.answer_wholes([ORDER, "Dim the light.", "Dim the light."].map(Whole::Text));
+        world.press().await;
+        room.say(ORDER).await;
+        world.tell(Event::Dictation { active: true }).await;
+        // The microphone is still open for a moment, and the listener hears no pause.
+        let press = async {
+            sleep(Duration::from_secs(1)).await;
+            world.tell(Event::Dictation { active: false }).await;
+            sleep(pause).await;
+            world.tell(Event::KeyTalk { down: true }).await;
+            sleep(Duration::from_secs(5)).await;
+            world.tell(Event::KeyTalk { down: true }).await;
+        };
+        let both = "Dear diary, nobody reads this. Dim the light.";
+        tokio::join!(room.sound(Some(both), Duration::from_secs(3)), press);
+
+        let events = world.settle().await;
+        let is_told = |it: &Envelope| format!("{:?}", it.event).contains("diary");
+        assert!(!events.iter().any(is_told));
+        let prompts = script.lock().unwrap().prompts.clone();
+        assert!(prompts[0].contains(ORDER), "{}", prompts[0]);
+        assert!(prompts[1].contains("Dim the light."), "{prompts:?}");
+        // Whatever they said before the key is in nothing that is recognised or kept.
+        let after_key = 2_000 - (pause.as_millis() as usize).max(100);
+        let asked = room.list_asked();
+        assert_eq!(asked.len(), 3);
+        for samples in &asked[1..] {
+            assert_loud_for(samples, after_key);
+        }
+        assert_loud_for(&world.read_recording(), after_key);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_dictated_word_does_not_add_to_the_order_before() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes([Whole::Text(ORDER)]);
+    world.press().await;
+    room.say(ORDER).await;
+    world.tell(Event::Dictation { active: true }).await;
+    // They let go of the dictation key before the word is over.
+    let release = async {
+        sleep(Duration::from_secs(1)).await;
+        world.tell(Event::Dictation { active: false }).await;
+    };
+    let dictated = Some("Dear diary, nobody reads this");
+    tokio::join!(room.sound(dictated, Duration::from_secs(2)), release);
+
+    let events = world.settle().await;
+    let is_speech = |it: &&Envelope| matches!(it.event, Event::SpeechStart { .. });
+    assert_eq!(events.iter().filter(is_speech).count(), 1);
+    assert_eq!(script.lock().unwrap().prompts.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn whoever_speaks_during_a_sound_is_heard() {
     let (mut world, room, script) = begin(answer_yes()).await;
     room.answer_wholes([Whole::Text(ORDER)]);
