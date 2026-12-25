@@ -239,6 +239,9 @@ pub struct Pass {
     pub until_ms: u64,
     /// How many of its pieces that are.
     pub pieces: usize,
+    /// How many GRUVE knew when it asked, and of how many it knew that they were over.
+    pub pieces_known: usize,
+    pub pieces_over: usize,
     /// The recogniser made its answer up.
     pub is_made_up: bool,
     /// What GRUVE was told. Empty if there were no words.
@@ -599,16 +602,18 @@ impl Hearing<'_> {
         (!pieces.iter().any(is_doubtful)).then_some(whole)
     }
 
-    /// Whether a piece tells when at least some of the words were said.
-    pub fn has_words_in_pieces(&self) -> bool {
+    /// Whether a piece tells when at least some of these words were said. GRUVE's name alone tells
+    /// nothing about the other words.
+    pub fn has_place_for(&self, sent: &[String]) -> bool {
         let heard = self.pieces.iter().filter_map(|it| it.heard.as_deref());
-        heard.into_iter().any(|it| !it.is_empty())
+        let mut heard = heard.filter(|it| !it.is_empty());
+        heard.any(|it| !is_nothing(it) || is_nothing(sent))
     }
 
     /// Whether the words of an answer about these pieces can be from this PC because no piece has any.
     fn is_from_silence(&self, pieces: &[&Piece]) -> bool {
         let mut theirs = pieces.iter().filter(|it| !it.is_known_echo());
-        let has_words = theirs.any(|it| it.heard.as_ref().is_some_and(|it| !it.is_empty()));
+        let has_words = theirs.any(|it| it.heard.as_ref().is_some_and(|it| !is_nothing(it)));
         self.is_over_sound && !has_words
     }
 
