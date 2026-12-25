@@ -386,9 +386,12 @@ fn are_alike(heard: &[Word], repaired: &[Word]) -> bool {
         others.remove(place);
         sounds_like(&others.concat(), one)
     };
+    // "The clyents invoices" can be those of one client or of several.
+    let is_new_owner = |it: &Word| it.has_apostrophe() && !is_contraction(it);
     !heard
         .iter()
         .any(|it| it.has_inner_capitals() || it.has_apostrophe())
+        && !repaired.iter().any(is_new_owner)
         && is_open(heard)
         && is_open(repaired)
         && sounds_like(&joined, one)
@@ -813,6 +816,8 @@ mod tests {
             ("print file", "Print file a."),
             ("dim the light", "Dim the lights."),
             ("email the clients invoices", "Email the client's invoices."),
+            ("email the clyents invoices", "Email the client's invoices."),
+            ("open the bake ers invoices", "Open the baker’s invoices."),
             ("send the users data", "Send the user's data."),
             ("send the users data", "Send the users' data."),
             ("he hasnt paid", "He ha'snt paid."),
