@@ -15,7 +15,7 @@ use gruve_events::{
 use crate::Machine;
 use crate::capture::Spoken;
 use crate::moments::{Failed, Meant, Unclear, Unconfirmed};
-use crate::notices::{SURE_YES, TRY_AGAIN};
+use crate::notices::{SURE_TRY_AGAIN, SURE_YES, TRY_AGAIN};
 use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
 
@@ -521,7 +521,23 @@ impl Machine {
             (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
             (Command::Approve | Command::Refuse, _) if self.has_assistant_asked_since() => by_name,
             (Command::Approve, Some(true)) => by_name,
+            // "Send it" is also what somebody answers who was asked whether to send something.
+            (Command::TryAgain, _) => by_name || !self.has_assistant_asked_since_failure(),
             _ => true,
+        }
+    }
+
+    fn has_assistant_asked_since_failure(&self) -> bool {
+        let failed_seq = self.find_failed().map_or(0, |it| it.since_seq());
+        failed_seq < self.held_seq
+    }
+
+    /// Says how to send again what failed, if "try again" went to the assistant as an answer.
+    pub(crate) fn explain_unnamed_try_again(&mut self, text: &str) {
+        let is_meant = understand(text).is_command(Command::TryAgain);
+        if is_meant && self.find_failed().is_some() {
+            let text = "The assistant has asked something since, so it gets that as an answer.";
+            self.notify_with_hint(text, SURE_TRY_AGAIN);
         }
     }
 
@@ -576,6 +592,7 @@ impl Machine {
                 if meaning.is_unnamed_reply() {
                     self.explain_missing_name();
                 }
+                self.explain_unnamed_try_again(text);
                 self.check_typed(utt, text.trim());
             }
         }

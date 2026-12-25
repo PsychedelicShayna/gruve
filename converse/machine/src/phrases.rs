@@ -68,6 +68,10 @@ pub(crate) enum Meaning<'a> {
 }
 
 impl Meaning<'_> {
+    pub(crate) fn is_command(&self, wanted: Command) -> bool {
+        matches!(self, Meaning::Command { command, .. } if *command == wanted)
+    }
+
     /// Whether it is a "yes" or "no" without GRUVE's name.
     pub(crate) fn is_unnamed_reply(&self) -> bool {
         matches!(

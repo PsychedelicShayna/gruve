@@ -20,6 +20,14 @@ pub(crate) enum Failed {
     },
 }
 
+impl Failed {
+    pub(crate) fn since_seq(self) -> u64 {
+        match self {
+            Failed::Order { since_seq, .. } | Failed::News { since_seq } => since_seq,
+        }
+    }
+}
+
 /// An order that is sent again is another order, although it keeps its number.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Unconfirmed {
