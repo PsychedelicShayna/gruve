@@ -256,6 +256,10 @@ pub enum Event {
     /// has to be silent. After a restart, the journal tells with it what was said over the voice.
     #[serde(rename = "voice.audible")]
     VoiceAudible { audible: bool },
+    /// The assistant now knows everything that workers brought back. Whatever comes after this in
+    /// the journal is told again after a restart.
+    #[serde(rename = "results.told")]
+    ResultsTold,
     /// A plain sentence for the overlay, and what to say next.
     #[serde(rename = "notice")]
     Notice {

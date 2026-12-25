@@ -24,7 +24,7 @@
 {"at":9350,"event":{"type":"prompt.accepted","prompt":2},"rows":["T4"],"effects":[{"effect":"clear","timer":{"accept":2}},{"effect":"set","timer":{"first":2},"clock":"mono","after_ms":20000}]}
 {"at":9400,"event":{"type":"turn.started"},"rows":["T5"],"effects":[{"effect":"clear","timer":{"first":2}},{"effect":"set","timer":"silent","clock":"mono","after_ms":90000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000}]}
 {"at":9800,"event":{"type":"tool.call","call":"call_15","tool":{"delegate":{"task":"","kind":"hands","steps":[{"do":"key","key":"Left","times":3,"gap_ms":250},{"do":"picture"}],"worker":null,"folder":null,"stop":false}}},"rows":["T11"],"effects":[{"effect":"emit","type":"worker.began","worker":5,"kind":"hands","order":1},{"effect":"start_worker","worker":5,"kind":"hands","task":"","steps":[{"do":"key","key":"Left","times":3,"gap_ms":250},{"do":"picture"}],"folder":null,"order":1},{"effect":"answer_tool","call":"call_15","text":"Worker w5 started. Its result arrives as a message. End your turn unless you have more to start.","error":false}]}
-{"at":10100,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"}]}
+{"at":10100,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"results.told"}]}
 {"at":10100,"event":{"type":"prompt.done","prompt":2,"error":null,"aborted":false},"rows":[],"effects":[]}
 {"at":29400,"fires":"tick","rows":["T23"],"effects":[{"effect":"cue","cue":"engine.working","trim_db":0},{"effect":"set","timer":"tick","clock":"mono","after_ms":60000}]}
 {"at":89400,"fires":"tick","rows":["T23"],"effects":[{"effect":"cue","cue":"engine.working","trim_db":0},{"effect":"set","timer":"tick","clock":"mono","after_ms":60000}]}
@@ -33,5 +33,5 @@
 {"at":710150,"event":{"type":"prompt.accepted","prompt":3},"rows":["T4"],"effects":[{"effect":"clear","timer":{"accept":3}},{"effect":"set","timer":{"first":3},"clock":"mono","after_ms":20000}]}
 {"at":710200,"event":{"type":"turn.started"},"rows":["T5"],"effects":[{"effect":"clear","timer":{"first":3}},{"effect":"set","timer":"silent","clock":"mono","after_ms":90000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000}]}
 {"at":710600,"event":{"type":"tool.call","call":"call_16","tool":{"delegate":{"task":"Look again.","kind":null,"steps":[{"do":"picture"}],"worker":3,"folder":null,"stop":false}}},"rows":["T11"],"effects":[{"effect":"answer_tool","call":"call_16","text":"The order is too old for exact steps. Report \"needs_input\" and ask.","error":true}]}
-{"at":710900,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"}]}
+{"at":710900,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"results.told"}]}
 {"at":710900,"event":{"type":"prompt.done","prompt":3,"error":null,"aborted":false},"rows":[],"effects":[]}

@@ -409,6 +409,7 @@ impl Machine {
         self.sample = envelope.audio;
         self.cause = envelope.cause;
         self.rows.clear();
+        self.note_when_it_came();
 
         self.take(&envelope.event);
         self.note_newest_ask();
@@ -420,6 +421,7 @@ impl Machine {
         self.close_run_that_nobody_can_answer();
         self.note_what_commands_mean();
         self.publish_voice();
+        self.publish_that_results_are_told();
 
         self.take_effects()
     }
