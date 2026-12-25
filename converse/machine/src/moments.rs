@@ -43,6 +43,8 @@ pub(crate) struct Meant {
     pub(crate) unconfirmed: Vec<Unconfirmed>,
     /// The newest thing that did not get through.
     pub(crate) failed: Option<Failed>,
+    /// The assistant has asked something since then, so "send it" is an answer to that.
+    pub(crate) is_answer: bool,
 }
 
 /// Nobody can tell which of several things was meant.

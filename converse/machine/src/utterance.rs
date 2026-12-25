@@ -430,6 +430,7 @@ impl Machine {
         let meant = Meant {
             unconfirmed: self.list_unconfirmed_orders(),
             failed: self.find_failed(),
+            is_answer: self.has_assistant_asked_since_failure(),
         };
         self.moments.note(self.seq, meant);
         // Words before the talk key count from the key on.
@@ -530,6 +531,20 @@ impl Machine {
     fn has_assistant_asked_since_failure(&self) -> bool {
         let failed_seq = self.find_failed().map_or(0, |it| it.since_seq());
         failed_seq < self.held_seq
+    }
+
+    /// Whether the assistant had asked last when somebody began to say this. A question that comes a
+    /// moment later is not answered by it.
+    pub(crate) fn is_spoken_answer(&self, utt: UttId, command: Command) -> bool {
+        let mut open = self.utterances.open.iter();
+        let said = open.find(|it| it.utt == utt);
+        said.is_some_and(|said| {
+            let (first, last) = said.find_possible_beginnings_of(command);
+            matches!(
+                self.moments.find_between(first, last, |it| it.is_answer),
+                Ok(true)
+            )
+        })
     }
 
     /// Says how to send again what failed, if "try again" went to the assistant as an answer.

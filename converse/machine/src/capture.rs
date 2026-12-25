@@ -1833,6 +1833,7 @@ impl Machine {
             Command::Refuse => {
                 self.is_spoken_refusal(utt, text) && self.is_command_now(command, by_name)
             }
+            Command::TryAgain => by_name || !self.is_spoken_answer(utt, command),
             _ => self.is_command_now(command, by_name),
         }
     }
@@ -2121,8 +2122,8 @@ mod tests {
             asked: None,
             is_over_sound: false,
             is_place_unclear: false,
-        });
             may_be_dictated: false,
+        });
         spoken.segments.remove(0)
     }
 
