@@ -617,7 +617,7 @@ impl Machine {
                 spoken.remember_request(asked_by, reading.find_untold_end(utt, asked_by));
             }
             self.utterances.open.push(Utterance {
-                resend: kept.utterance.resend || kept.may_have_run(),
+                resend: kept.may_have_run(),
                 ordered_seq: asked_by,
                 ..kept.utterance
             });
