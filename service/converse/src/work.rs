@@ -123,6 +123,11 @@ fn send(inputs: &mpsc::WeakUnboundedSender<Arrived>, clock: Clock, input: Input)
     }
 }
 
+/// The most likely one comes first.
+pub fn list_orders(order: UttId, others: Vec<UttId>) -> Vec<UttId> {
+    std::iter::once(order).chain(others).collect()
+}
+
 impl Work {
     pub fn new(helpers: Helpers, inputs: mpsc::WeakUnboundedSender<Arrived>, clock: Clock) -> Work {
         let to = inputs.clone();
@@ -159,7 +164,7 @@ impl Work {
     /// One more. Steps are done at once, but a task waits for the ones before it.
     pub fn begin(&mut self, worker: WorkerId, job: NewJob) -> Vec<Caused> {
         let NewJob {
-            order,
+            orders,
             task,
             steps,
             cause,
@@ -182,7 +187,7 @@ impl Work {
             },
             None => refuse(NO_DESKTOP),
             Some(hands) => {
-                hands.begin(worker, order, steps);
+                hands.begin(worker, &orders, steps);
                 Stage::Steps
             }
         };
@@ -333,8 +338,9 @@ impl Work {
 }
 
 pub struct NewJob {
-    /// The steps are meant for the window that was in front when this began.
-    pub order: UttId,
+    /// The steps are meant for the window that was in front when this began. If they can be for
+    /// several, all of those have to agree.
+    pub orders: Vec<UttId>,
     pub task: String,
     pub steps: Vec<Step>,
     pub cause: u64,

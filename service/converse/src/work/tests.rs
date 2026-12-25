@@ -134,7 +134,7 @@ fn begin() -> Scene {
 
 fn job(cause: u64, task: &str, steps: &str) -> NewJob {
     NewJob {
-        order: UttId(1),
+        orders: vec![UttId(1)],
         task: task.to_owned(),
         steps: serde_json::from_str(steps).unwrap(),
         cause,

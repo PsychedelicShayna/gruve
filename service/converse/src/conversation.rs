@@ -30,7 +30,7 @@ use crate::repairs::{Repairer, Repairs};
 use crate::speaker::{self, HeardCue, Speaker};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
-use crate::work::{Helpers, NewJob, Work};
+use crate::work::{Helpers, NewJob, Work, list_orders};
 use crate::{EarlierOrder, Handle, Status};
 
 fn no_voice(speech: SpeechId) -> Event {
@@ -326,10 +326,11 @@ impl Conversation {
                 task,
                 steps,
                 order,
+                others,
                 folder: _,
             } => {
                 let job = NewJob {
-                    order,
+                    orders: list_orders(order, others),
                     task,
                     steps,
                     cause,
@@ -342,9 +343,10 @@ impl Conversation {
                 task,
                 steps,
                 order,
+                others,
             } => {
                 let job = NewJob {
-                    order,
+                    orders: list_orders(order, others),
                     task,
                     steps,
                     cause,
@@ -720,6 +722,7 @@ mod tests {
             steps: Vec::new(),
             folder: None,
             order: UttId(1),
+            others: Vec::new(),
         };
         let speak = Effect::Speak {
             speech,

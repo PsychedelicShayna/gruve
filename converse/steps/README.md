@@ -2,18 +2,19 @@
 
 Carries out steps such as "press left three times, wait a quarter of a second, take a picture" in the window that was in front when the order began. No model waits between them, so the timing is exact.
 
-**Nothing uses it yet.** The conversation service will.
+The [conversation service](../../service/converse) does this for the steps of an order.
 
 ```rust
 let mut hands = Hands::new(open, |ended| println!("{}", ended.report));
 hands.note_window(order);              // an order begins
-hands.begin(worker, order, steps);     // "3 key presses, 1 picture done."
+hands.begin(worker, &[order], steps);  // "3 key presses, 1 picture done."
 hands.stop(worker);                    // or stop_all()
 ```
 
 **Nothing is done if**
 
 - another window is in front than when the order began, or another program has that window now,
+- it may be for one of several orders, and they began in different windows,
 - the display took longer than 0.2 s to say which window was in front when the order began, because it can be another one by then,
 - the whole series is too long, or has a key that the keyboard lacks,
 - one of the steps needs permission: `Return`, typing, clicks, or anything in a terminal. The space bar does too, because it presses the button that has the focus, and that can be "Send". GRUVE cannot ask for that yet, so the whole series is declined, also its harmless steps,

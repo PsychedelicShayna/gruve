@@ -47,7 +47,8 @@ type Tell = dyn Fn(Ended) + Send + Sync;
 struct Job {
     worker: WorkerId,
     steps: Vec<Step>,
-    seen: Option<Seen>,
+    /// The orders that it may be for, the most likely one first, with the window of each.
+    orders: Vec<(UttId, Option<Seen>)>,
     stop: Arc<AtomicBool>,
     /// Gone once it was used.
     tell: Option<Arc<Tell>>,
@@ -123,12 +124,14 @@ impl Hands {
         }
     }
 
-    /// Returns at once.
-    pub fn begin(&mut self, worker: WorkerId, order: UttId, steps: Vec<Step>) {
+    /// Returns at once. If nobody can tell for which of several orders this is, they are all named.
+    /// Then it is only done if they began in the same window.
+    pub fn begin(&mut self, worker: WorkerId, orders: &[UttId], steps: Vec<Step>) {
+        let find_seen = |order: &UttId| (*order, self.seen.get(order).cloned());
         let job = Job {
             worker,
             steps,
-            seen: self.seen.get(&order).cloned(),
+            orders: orders.iter().map(find_seen).collect(),
             stop: Arc::clone(self.stops.entry(worker).or_default()),
             tell: Some(Arc::clone(&self.tell)),
         };
@@ -220,10 +223,35 @@ fn decline(why: &str) -> NotDone {
 
 const STOPPED: NotDone = NotDone::Ended(DeskStop::Stopped { done: 0 });
 
-/// The window that was in front when the order began.
+/// The number of a closed window can be used again.
+fn is_same_window(one: &Aim, other: &Aim) -> bool {
+    one.window == other.window
+        && one.process == other.process
+        && one.program == other.program
+        && one.class == other.class
+}
+
+/// The window that was in front when the order began. If it can be for several, they have to agree.
 fn find_meant(job: &Job) -> Result<Aim, NotDone> {
-    let unknown = "GRUVE does not know which window was in front when the order began.";
-    let seen = job.seen.as_ref().ok_or_else(|| decline(unknown))?;
+    let mut windows = Vec::new();
+    for (_, seen) in &job.orders {
+        windows.push(wait_for_window(job, seen.as_ref())?);
+    }
+    let several = "This can be for more than one order, and they began in different windows.";
+    let mut windows = windows.into_iter();
+    let meant = windows.next().ok_or_else(|| decline(UNKNOWN))?;
+    match windows.all(|it| is_same_window(&it, &meant)) {
+        true => Ok(meant),
+        false => Err(decline(&format!(
+            "{several} Ask them to repeat the one for the window in front."
+        ))),
+    }
+}
+
+const UNKNOWN: &str = "GRUVE does not know which window was in front when the order began.";
+
+fn wait_for_window(job: &Job, seen: Option<&Seen>) -> Result<Aim, NotDone> {
+    let seen = seen.ok_or_else(|| decline(UNKNOWN))?;
     while seen.window.get().is_none() && seen.asked_at.elapsed() < LONGEST_LOOK {
         if job.is_stopped() {
             return Err(STOPPED);
@@ -231,19 +259,12 @@ fn find_meant(job: &Job) -> Result<Aim, NotDone> {
         thread::sleep(Duration::from_millis(5));
     }
     let window = seen.window.get().cloned().flatten();
-    window.ok_or_else(|| decline(unknown))
+    window.ok_or_else(|| decline(UNKNOWN))
 }
 
 /// Looks at the window again, because it can be another one by now, or have a password prompt.
 fn check(desk: &dyn Desk, meant: &Aim, job: &Job) -> Result<Aim, NotDone> {
-    // The number of a closed window can be used again.
-    let is_meant = |now: &Aim| {
-        now.window == meant.window
-            && now.process == meant.process
-            && now.program == meant.program
-            && now.class == meant.class
-    };
-    let now = desk.aim().filter(is_meant).ok_or_else(|| {
+    let now = desk.aim().filter(|now| is_same_window(now, meant)).ok_or_else(|| {
         decline("The window that was in front when the order began is not in front any more.")
     })?;
     match find_objection(&job.steps, &now) {

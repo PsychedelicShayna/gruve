@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     hands.note_window(UttId(1));
     sleep(wait);
-    hands.begin(WorkerId(1), UttId(1), steps);
+    hands.begin(WorkerId(1), &[UttId(1)], steps);
     let ended = ends.recv()?;
     println!("{:?}: {}", ended.outcome, ended.report);
     for picture in ended.pictures {
