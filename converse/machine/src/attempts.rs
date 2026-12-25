@@ -59,6 +59,10 @@ impl Origin {
         plain.any(|(attempt, _)| others.has(*attempt))
     }
 
+    pub(crate) fn retain(&mut self, is_kept: impl Fn(PromptId) -> bool) {
+        self.0.retain(|attempt, _| is_kept(*attempt));
+    }
+
     pub(crate) fn remove(&mut self, others: &Origin) {
         self.0.retain(|attempt, _| !others.has(*attempt));
     }

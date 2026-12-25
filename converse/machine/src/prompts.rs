@@ -354,7 +354,10 @@ impl Machine {
         let order = prompted.order;
         let is_still_needed = prompted.is_still_needed();
         let missing = std::mem::take(&mut prompted.missing);
-        let origin = prompted.find_origin();
+        let mut results = Origin::default();
+        for result in prompted.news.iter().filter(|it| it.is_result()) {
+            results.join(&result.origin);
+        }
 
         self.settle_whose_turn_it_is(prompt);
         // The assistant takes them in the order in which it accepted them.
@@ -385,7 +388,7 @@ impl Machine {
             }
             None if is_still_needed => {
                 self.open_run();
-                if origin.is_about(&self.turn.owes_words) {
+                if results.is_about(&self.turn.owes_words) {
                     self.want_words_again();
                 }
             }
