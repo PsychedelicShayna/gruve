@@ -163,6 +163,8 @@ pub struct Order {
     pub first_given: u64,
     pub rest: Option<Rest>,
     pub was_kept: bool,
+    /// The words that it had after a restart, and the last event before that.
+    pub restored: Option<(u64, Vec<String>)>,
     pub is_sent: bool,
     pub times_sent: usize,
     /// The event with which it was sent last.
@@ -304,6 +306,8 @@ pub struct Hearing<'a> {
     pub ended: u64,
     /// The last event before nobody could tell any more what was said at its end.
     pub lost: Option<u64>,
+    /// This PC made sound while it was recorded.
+    pub is_over_sound: bool,
 }
 
 /// The words alone, as somebody would compare two texts by ear.
@@ -574,7 +578,7 @@ impl Hearing<'_> {
         }
         let mut own = 0;
         let mut has_silence = false;
-        let mut is_doubtful = false;
+        let mut is_doubtful = self.is_from_silence(pieces);
         for piece in pieces.iter().filter(|it| !it.is_known_echo()) {
             let count = piece.heard.as_ref().map_or(0, Vec::len);
             own += count;
@@ -610,10 +614,26 @@ impl Hearing<'_> {
         let heard = pieces.iter().filter_map(|piece| piece.heard.clone());
         let heard: Vec<_> = heard.flatten().collect();
         let has_more = whole.len() > heard.len() || is_nothing(&heard) && !is_nothing(&whole);
+        if has_more && self.is_from_silence(pieces) {
+            return None;
+        }
         let is_doubtful = |piece: &&Piece| {
             piece.is_known_echo() || has_more && (piece.is_over_sound || piece.is_warned())
         };
         (!pieces.iter().any(is_doubtful)).then_some(whole)
+    }
+
+    /// Whether a piece tells when at least some of the words were said.
+    pub fn has_words_in_pieces(&self) -> bool {
+        let heard = self.pieces.iter().filter_map(|it| it.heard.as_deref());
+        heard.into_iter().any(|it| !it.is_empty())
+    }
+
+    /// Whether the words of an answer about these pieces can be from this PC because no piece has any.
+    fn is_from_silence(&self, pieces: &[&Piece]) -> bool {
+        let mut theirs = pieces.iter().filter(|it| !it.is_known_echo());
+        let has_words = theirs.any(|it| it.heard.as_ref().is_some_and(|it| !it.is_empty()));
+        self.is_over_sound && !has_words
     }
 
     /// Every text that the order may go out with. If the last request was answered twice, that can be

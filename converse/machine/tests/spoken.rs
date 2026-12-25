@@ -208,6 +208,7 @@ impl Conversation {
             given: order.first_given,
             ended: self.find_last_moment_of(utt),
             lost: order.lost,
+            is_over_sound: order.is_over_sound,
         }
     }
 
@@ -781,6 +782,11 @@ impl Conversation {
         let misheard = calls
             .map(|call| [call, &raw_words].concat())
             .find(|words| order.typed.is_none() && hearing.is_as_good(words));
+        // A restart can take another answer that has as many words. That was checked then.
+        let restored = order.restored.as_ref();
+        let restored = restored.filter(|(seq, _)| order.answered <= *seq);
+        let restored = restored.filter(|(_, text)| *text == raw_words);
+        let misheard = misheard.or_else(|| restored.map(|(_, text)| text.clone()));
         self.demand(
             misheard.is_some() || texts.iter().any(is_sent_as),
             "an order is sent with other words than were said",
@@ -796,7 +802,7 @@ impl Conversation {
         let is_same = |text: &str| list_words(text) == list_words(&clean_up(raw));
         let is_its_own = cleaned.is_none_or(is_same);
         self.demand(
-            order.typed.is_some() || !hearing.pieces.is_empty() || !order.is_over_sound,
+            order.typed.is_some() || hearing.has_words_in_pieces() || !order.is_over_sound,
             "an order is sent that this PC may have said",
         );
         self.demand(
@@ -1134,7 +1140,10 @@ impl Conversation {
             Effect::Emit(Event::UttRest { utt, rest }) => {
                 self.check_rest(event, *utt, *rest, said);
                 let is_dropped = *rest == Rest::Dropped && !is_by_hand(event);
-                let spoken = by.filter(|_| is_dropped && said[0].command == Command::NeverMind);
+                // If any answer has one of these, it can be what GRUVE went by. They end more.
+                let ends_more = |it: &Said| matches!(it.command, Command::Stop | Command::Fresh);
+                let is_never_mind = is_dropped && !said.iter().any(ends_more);
+                let spoken = by.filter(|_| is_never_mind);
                 self.demand(
                     !spoken.is_some_and(|it| self.is_said_in_an_earlier_one(it, *utt)),
                     "never mind takes back an order that was typed after it",
@@ -1348,9 +1357,12 @@ impl Conversation {
                 };
                 self.demand(!self.is_dictating, "the key takes words from the dictation");
                 let pressed = self.player.find_sample(self.now_ms);
+                let is_over_sound = self.is_pc_playing
+                    || self.was_voice_playing
+                    || pressed < self.sound_until_ms * SAMPLES_PER_MS;
                 let order = self.orders.entry(utt).or_default();
                 (order.pressed, order.pressed_ms) = (pressed, self.now_ms);
-                order.is_over_sound = self.is_pc_playing;
+                order.is_over_sound = is_over_sound;
                 self.capturing = Some(utt);
                 // Whoever has just begun to speak means the whole sentence.
                 let speaking = self.pieces.iter().filter(|(_, it)| it.to > pressed);
@@ -1537,11 +1549,6 @@ impl Conversation {
                 self.is_pc_playing = *playing;
                 if *playing {
                     self.note_sound_over_speech();
-                    let is_recording = self.player.snapshot().ear == EarState::Capturing;
-                    let captured = self.capturing.filter(|_| is_recording);
-                    if let Some(order) = captured.and_then(|utt| self.orders.get_mut(&utt)) {
-                        order.is_over_sound = true;
-                    }
                 }
             }
             Event::Dictation { active } => self.is_dictating = *active,
@@ -1680,6 +1687,17 @@ impl Conversation {
         let pieces = self.pieces.values_mut().filter(|it| it.is_going_on);
         for piece in pieces.filter(|it| !is_past(it)) {
             piece.is_over_sound = true;
+        }
+
+        let known_ms = self.player.find_sample(self.now_ms) / SAMPLES_PER_MS;
+        let is_recording = self.player.snapshot().ear == EarState::Capturing;
+        let captured = self.capturing.filter(|_| is_recording);
+        // The sound of the last moment comes after the key.
+        let ended = self.ended_by_key.iter();
+        let ended = ended.filter(|(_, ms, seq)| known_ms < self.find_latest(*ms, *seq));
+        let recorded: Vec<_> = ended.map(|it| it.0).chain(captured).collect();
+        for utt in recorded {
+            self.orders.entry(utt).or_default().is_over_sound = true;
         }
     }
 
@@ -1836,6 +1854,7 @@ impl Conversation {
         self.due.clear();
         self.voice = Voice::default();
         // A restart takes longer than any sound lingers.
+        self.now_ms += LAG_MS + LINGERS_MS;
         (self.was_voice_playing, self.sound_until_ms) = (false, 0);
         self.workers.clear();
         self.capturing = None;
@@ -1861,6 +1880,12 @@ impl Conversation {
                 || text.is_some_and(|it| has_as_many_words(&it.text, &order.text))
         });
         self.demand(keeps_words, "a restart changes the words of a kept order");
+        let seq = self.player.count_events();
+        for kept in after {
+            if let Some(order) = self.orders.get_mut(&kept.utt) {
+                order.restored = Some((seq, list_words(&kept.text)));
+            }
+        }
         let now = self.player.count_events();
         self.restarted = now;
         for effect in &effects {
