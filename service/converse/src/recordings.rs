@@ -507,6 +507,21 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_stays_open_until_everything_before_its_own_end_is_told() {
+        let mut recordings = Recordings::default();
+        recordings.begin(UTT, 0, 0);
+        hear(&mut recordings, 0, 5 * SECOND);
+        recordings.note_ended(UTT, 5 * SECOND);
+        recordings.begin(SECOND_UTT, 5 * SECOND, 5 * SECOND);
+        recordings.close_finished(5 * SECOND + KEY_LAG - 1);
+        let (utterances, _) = hear(&mut recordings, 5 * SECOND, 6 * SECOND);
+        assert_eq!(utterances, [UTT, SECOND_UTT]);
+        recordings.close_finished(5 * SECOND + KEY_LAG);
+        let (utterances, _) = hear(&mut recordings, 6 * SECOND, 7 * SECOND);
+        assert_eq!(utterances, [SECOND_UTT]);
+    }
+
+    #[test]
     fn nothing_is_told_any_more_once_the_microphone_is_lost() {
         let mut recordings = Recordings::default();
         recordings.begin(UTT, 0, 0);
