@@ -56,7 +56,7 @@ struct Reading {
     sound_until: u64,
 }
 
-/// The key ended an utterance, and nobody had told yet whether somebody still spoke.
+/// The key or a lost microphone ended an utterance, and nobody had told yet whether somebody still spoke.
 struct LastWords {
     utt: UttId,
     /// The event with which the key was pressed.
@@ -254,7 +254,7 @@ impl Machine {
             Event::UttReopened { utt } => self.remember_speaker(*utt, reading),
             Event::UttEnded {
                 utt,
-                ending: Ending::Key,
+                ending: Ending::Key | Ending::MicLost,
             } => {
                 reading.last_words.push(LastWords {
                     utt: *utt,
@@ -528,7 +528,7 @@ impl Machine {
         let Some(spoken) = self.utterances.find_unsent_speech(utt) else {
             return;
         };
-        let asked = envelope.cause;
+        let (asked, sample) = (envelope.cause, self.sample);
         let counting = asked.filter(|it| !reading.is_forgotten(utt, *it));
         counting
             .into_iter()
@@ -547,7 +547,7 @@ impl Machine {
             Event::TextWhole { text, .. } => {
                 asked
                     .into_iter()
-                    .for_each(|it| spoken.remember_whole(it, text));
+                    .for_each(|it| spoken.remember_whole(it, text, sample));
             }
             _ => {}
         }
