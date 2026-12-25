@@ -1,0 +1,82 @@
+//! A run lasts from an accepted order until nothing is pending. It ends with one closing sound.
+
+use gruve_events::{Cue, Event, Timer};
+
+use crate::Machine;
+use crate::turn::AgentState;
+
+#[derive(Debug, Default)]
+pub(crate) struct Run {
+    pub(crate) open: bool,
+    /// When a sound was last played.
+    pub(crate) played_ms: u64,
+    /// When the assistant last showed a sign of life.
+    pub(crate) active_ms: u64,
+    ticking_since_ms: u64,
+}
+
+impl Machine {
+    pub(crate) fn start_ticking(&mut self) {
+        self.run.ticking_since_ms = self.now_ms;
+        self.start_timer(Timer::Tick, self.limits.tick);
+    }
+
+    /// Notes that work goes on, and makes sure that a long silence will be broken.
+    pub(crate) fn note_activity(&mut self) {
+        self.run.active_ms = self.now_ms;
+        if self.run.open && !self.timers.is_running(Timer::Tick) {
+            self.start_ticking();
+        }
+    }
+
+    pub(crate) fn tick(&mut self) {
+        let is_waited_for = self.run.open || self.utterances.any_unsent();
+        if !is_waited_for || self.has_passed(self.limits.active, self.run.active_ms) {
+            return;
+        }
+
+        self.row("T23");
+        if self.run.played_ms <= self.run.ticking_since_ms {
+            self.play(Cue::Working);
+        }
+        self.run.ticking_since_ms = self.now_ms;
+        self.start_timer(Timer::Tick, self.limits.tick_again);
+    }
+
+    pub(crate) fn open_run(&mut self) {
+        if !self.run.open {
+            self.run.open = true;
+            self.emit(Event::RunOpen { open: true });
+        }
+    }
+
+    /// Whoever calls this has played the closing sound, or knows that none is needed.
+    pub(crate) fn close_run(&mut self) {
+        if self.run.open {
+            self.run.open = false;
+            self.emit(Event::RunOpen { open: false });
+        }
+        self.clear_timer(Timer::Tick);
+    }
+
+    /// Whether anything can still happen without a new order.
+    fn is_anything_pending(&self) -> bool {
+        self.held.is_some()
+            || self.utterances.any_open()
+            || !self.turn.unsent_news.is_empty()
+            || self.turn.agent == AgentState::Running
+            || !self.turn.unreported.is_empty()
+            || self.turn.is_awaiting_a_prompt()
+    }
+
+    /// Nobody listens for an answer yet, so the last sound was already the closing one.
+    pub(crate) fn close_run_that_nobody_can_answer(&mut self) {
+        if self.run.open && !self.is_anything_pending() {
+            self.row("close.silent");
+            self.close_run();
+        }
+        if !self.run.open && !self.utterances.any_unsent() {
+            self.clear_timer(Timer::Tick);
+        }
+    }
+}
