@@ -938,9 +938,11 @@ impl Conversation {
             let known_ms = self.player.find_sample(*ended_ms) / SAMPLES_PER_MS;
             let is_open = order.rest.is_none() && order.times_sent == 0;
             let has_begun = began_ms < *ended_ms || is_open && began_ms < known_ms + LAG_MS;
-            // Words are lost only if it went out or was thrown away without them.
-            let matters = is_open || order.rest == Some(Rest::Empty) || order.times_sent > 0;
-            has_begun && to > order.from && matters
+            // Of what was dropped nothing is needed, so they may be meant for the next one.
+            let is_needed = is_open
+                || matches!(order.rest, Some(Rest::Empty | Rest::Kept(_)))
+                || order.times_sent > 0;
+            has_begun && to > order.from && is_needed
         });
         first.or(self.ended_by_key.last()).copied()
     }
@@ -1013,6 +1015,18 @@ impl Conversation {
                     let is_joined = is_joined || is_just_behind;
                     if is_open && to > order.from && (is_before || is_joined) {
                         return self.join_speech(utt, *seg);
+                    }
+                    // It was put aside before anybody told of these words. They stay its own, unless the
+                    // whole recording has been heard since.
+                    let is_kept = matches!(order.rest, Some(Rest::Kept(_)));
+                    let is_unsent = order.rest.is_none() && order.times_sent == 0;
+                    let is_its_own = is_kept || is_unsent || order.times_sent > 0;
+                    let has_begun = is_before || began_ms < known_ms + LAG_MS;
+                    if is_its_own && !is_open && to > order.from && has_begun {
+                        if is_unsent || is_kept && !order.passes.iter().any(is_heard) {
+                            self.join_speech(utt, *seg);
+                        }
+                        return;
                     }
                 }
                 let captured = self.capturing;

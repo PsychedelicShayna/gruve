@@ -273,6 +273,8 @@ struct Reply {
 pub(crate) struct MissingEnd {
     /// Whoever was asked for the whole recording since this event has them.
     pub(crate) since_seq: u64,
+    /// The last event with which these words can have begun.
+    pub(crate) last_seq: u64,
     /// This PC made sound, so it can also have been that.
     pub(crate) is_over_sound: bool,
 }
@@ -751,7 +753,7 @@ impl Spoken {
     /// The events with which the command can have begun, the first and the last possible one.
     /// Whatever was ordered later is not meant by it. The command can come from any answer, so any
     /// answer about a piece can tell that it began there. If somebody says it again, the last time
-    /// counts. If no piece tells, it can have been any of theirs.
+    /// counts. If no piece tells, it can have been any of theirs, or the missing end.
     pub(crate) fn find_beginning_of(&self, command: Command) -> Option<(u64, u64)> {
         let counts = self.list_theirs().map(|it| (it.count(command), it));
         let begun: Vec<_> = counts.filter(|(count, _)| *count > 0).collect();
@@ -761,13 +763,22 @@ impl Spoken {
             pieces.rfind(|it| !it.is_known_echo())
         });
 
+        let in_end = self.missing_end.filter(|end| {
+            let mut passes = self.passes.iter().filter(|it| it.asked >= end.since_seq);
+            passes.any(|it| count_beginnings(&self.list_own_parts(it).join(" "), command) > known)
+        });
+        let in_end = in_end.map(|it| it.last_seq);
+
         let first = self.find_first_beginning_of(command);
-        let first = first.or(self.list_theirs().next())?;
+        let first = first.or(self.list_theirs().next());
+        // Without a piece, it can have been at any time while GRUVE recorded.
+        let first = first.map(|it| it.noticed_seq).or(in_end.map(|_| 0))?;
         // A piece can still have it later than such an answer.
         let ends = begun.last().map(|(_, it)| *it).into_iter().chain(said_more);
         let last = ends.max_by_key(|it| it.began_seq);
-        let last = last.or(self.list_theirs().next_back())?;
-        Some((first.noticed_seq, last.began_seq))
+        let last = last.or(self.list_theirs().next_back());
+        let last = last.map(|it| it.began_seq).max(in_end)?;
+        Some((first, last))
     }
 
     /// The same for a fresh conversation whose first order follows at once. If no piece has the
@@ -875,7 +886,7 @@ impl Spoken {
     }
 
     /// Whether the end is missing, and nobody has heard the whole recording since then.
-    fn is_end_unheard(&self) -> bool {
+    pub(crate) fn is_end_unheard(&self) -> bool {
         self.missing_end.is_some_and(|end| {
             let mut passes = self.passes.iter();
             !passes.any(|it| it.asked >= end.since_seq)
@@ -978,6 +989,12 @@ impl Spoken {
         let is_from_pc = |it: &Segment| it.is_echo() && it.list_theirs().is_empty();
         let is_only_pc = self.segments.iter().all(is_from_pc);
         matches!(self.whole, Whole::Asked(_)) && !self.has_words() && !is_only_pc
+    }
+
+    /// Up to this sample, everything that was said is in a piece.
+    pub(crate) fn known_until(&self) -> u64 {
+        let ends = self.segments.iter().filter_map(|it| it.to);
+        ends.max().unwrap_or(self.from).max(self.from)
     }
 
     fn is_end_unknown(&self) -> bool {
@@ -1208,7 +1225,7 @@ impl Machine {
             return;
         };
         let Some(spoken) = self.find_spoken(utt) else {
-            return;
+            return self.kept_segment_ended(utt, seg, to);
         };
         if to <= spoken.from {
             // They were noticed so late that they were over before this began.
@@ -1234,6 +1251,25 @@ impl Machine {
 
         if self.find_captured() != Some(utt) {
             self.start_timer(Timer::Settle(utt), self.limits.settle);
+        }
+    }
+
+    /// Nobody recognises it before the recording is sent again.
+    fn kept_segment_ended(&mut self, utt: UttId, seg: SegId, to: u64) {
+        let Some(spoken) = self.utterances.find_unsent_speech(utt) else {
+            return;
+        };
+        if to <= spoken.from {
+            spoken.segments.retain(|it| it.seg != seg);
+        } else if let Some(segment) = spoken.find_segment(seg).filter(|it| !it.is_cut) {
+            segment.to = segment.to.or(Some(to));
+        }
+    }
+
+    /// They belong to a kept recording, and it goes to the recogniser with them if it is sent again.
+    pub(crate) fn kept_words_began(&mut self, utt: UttId, speech: NewSpeech) {
+        if let Some(spoken) = self.utterances.find_unsent_speech(utt) {
+            spoken.add_segment(speech);
         }
     }
 
