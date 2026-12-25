@@ -402,6 +402,10 @@ impl Conversation {
 
     /// Takes what was heard, one after the other.
     fn take_heard(&mut self, heard: Vec<Event>) {
+        for (utt, samples) in self.hearing.take_earlier() {
+            let saved = self.journal.record_before(utt, &samples);
+            self.check_saved(saved, self.stream.last_seq());
+        }
         for event in heard {
             let cause = self.hearing.find_cause(&event);
             // Its effects can already ask about this event.
@@ -450,9 +454,9 @@ impl Conversation {
                 }
             }
             listener::Report::Samples(from, samples) => {
-                let recorded = self.hearing.add_samples(from, &samples);
-                if let Some((utt, samples)) = recorded {
-                    let cause = self.stream.last_seq();
+                let (utterances, samples) = self.hearing.add_samples(from, &samples);
+                let cause = self.stream.last_seq();
+                for utt in utterances {
                     self.save_samples(utt, &samples, cause);
                     self.take_answers();
                 }

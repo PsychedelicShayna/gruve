@@ -79,6 +79,8 @@ pub struct Hearing {
     pub own_sounds: OwnSounds,
     waiting: VecDeque<Waiting>,
     pub recordings: Recordings,
+    /// What recordings lacked at their beginning, for the disk.
+    earlier: Vec<(UttId, Vec<i16>)>,
     requests: Vec<Request>,
     last_request: u64,
 }
@@ -233,7 +235,7 @@ impl Hearing {
                 }
                 _ => {
                     let Waiting { seg, from, to, .. } = waiting;
-                    self.recordings.note_start(seg, from);
+                    self.earlier.extend(self.recordings.note_start(seg, from));
                     told.push(Event::SpeechStart { seg, sample: from });
                     told.extend(to.map(|to| self.end_piece(seg, from, to)));
                     told.extend(waiting.texts);
@@ -265,11 +267,18 @@ impl Hearing {
         }
     }
 
-    /// Returns what the microphone heard of the utterance that is being recorded.
-    pub fn add_samples(&mut self, from: u64, samples: &[i16]) -> Option<(UttId, Vec<i16>)> {
+    /// Returns what the microphone heard that is new, and the utterances that it is recorded for.
+    pub fn add_samples(&mut self, from: u64, samples: &[i16]) -> (Vec<UttId>, Vec<i16>) {
         let from = self.first_sample + from;
         self.newest_sample = self.newest_sample.max(from + samples.len() as u64);
-        self.recordings.add(from, samples)
+        let new = self.recordings.add(from, samples);
+        self.recordings.close_finished(self.told_until());
+        new
+    }
+
+    /// What some recordings turned out to lack before their first sample.
+    pub fn take_earlier(&mut self) -> Vec<(UttId, Vec<i16>)> {
+        std::mem::take(&mut self.earlier)
     }
 
     fn ask(&mut self, utt: UttId, what: What, stretch: Range<u64>, cause: u64) {
@@ -308,6 +317,7 @@ impl Hearing {
 
     /// The conversation wants the text of this piece. The listener brings the first one by itself.
     pub fn ask_piece(&mut self, utt: UttId, seg: SegId, cause: u64) -> Option<Caused> {
+        self.recordings.note_owner(seg, utt);
         let is_first = self.asked.insert(seg) && !self.answered.contains(&seg);
         if is_first && self.numbers.values().any(|number| *number == seg) {
             return None;
