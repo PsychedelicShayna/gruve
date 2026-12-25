@@ -170,7 +170,6 @@ fn interrupt(utterance: &mut Utterance, is_over_sound: bool) {
     let is_being_spoken = utterance.stage == Stage::Collecting;
     if let Some(spoken) = &mut utterance.spoken {
         spoken.cut_off();
-        spoken.give_up_awaited_text();
         if is_being_spoken {
             spoken.expect_unknown_words(utterance.utt, is_over_sound);
         }
@@ -252,12 +251,7 @@ impl Machine {
                     self.remember_speaker(*utt, reading);
                 }
             }
-            Event::UttReopened { utt } => {
-                reading
-                    .last_words
-                    .retain(|it| it.utt != *utt || it.is_given_up);
-                self.remember_speaker(*utt, reading);
-            }
+            Event::UttReopened { utt } => self.remember_speaker(*utt, reading),
             Event::UttEnded {
                 utt,
                 ending: Ending::Key,
@@ -422,7 +416,7 @@ impl Machine {
             Event::VoiceAudible { audible } => reading.is_voice_audible = *audible,
             _ => {}
         }
-        if reading.is_over_sound() {
+        if let Event::PcAudio { playing: true } | Event::VoiceAudible { audible: true } = event {
             if let Some(overheard) = &mut reading.overheard {
                 overheard.is_over_sound = true;
             }
