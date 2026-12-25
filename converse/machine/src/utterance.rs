@@ -210,6 +210,31 @@ impl Utterances {
         spoken.flat_map(Spoken::list_noises).collect()
     }
 
+    /// Whether a later recording has words that nobody can place, and that can have been said before the
+    /// key ended this one.
+    pub(crate) fn may_later_ones_have_end_of(&self, utt: UttId) -> bool {
+        let mut open = self.open.iter();
+        let Some(spoken) = open
+            .find(|it| it.utt == utt)
+            .and_then(|it| it.spoken.as_ref())
+        else {
+            return false;
+        };
+        let kept = self.kept.iter().map(|kept| &kept.utterance);
+        let later = self.open.iter().chain(kept).filter(|it| it.utt > utt);
+        let mut later = later.filter_map(|it| it.spoken.as_ref());
+        spoken.has_lost_end || later.any(|it| spoken.may_have_end_in(it))
+    }
+
+    /// This recording is gone now, but some of its words can still be the end of an earlier one.
+    fn note_lost_ends(&mut self, gone: &Utterance) {
+        let earlier = self.open.iter_mut().filter(|it| it.utt < gone.utt);
+        for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
+            let later = gone.spoken.as_ref();
+            spoken.has_lost_end |= later.is_some_and(|it| spoken.may_have_end_in(it));
+        }
+    }
+
     /// These pieces have no words that could belong to any recording.
     pub(crate) fn forget_noises(&mut self, noises: &[SegId]) {
         let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
@@ -323,6 +348,7 @@ impl Machine {
         if rest == Rest::Empty || rest == Rest::Done && utterance.stage != Stage::Sent {
             self.moments.remove(utt);
         }
+        self.utterances.note_lost_ends(&utterance);
         self.emit(Event::UttRest { utt, rest });
         Some(utterance)
     }
@@ -518,9 +544,9 @@ impl Machine {
         }
 
         if self.take_to_rest(utt, Rest::Dropped).is_none() {
-            self.utterances
-                .kept
-                .retain(|kept| kept.utterance.utt != utt);
+            if let Some(kept) = self.utterances.take_kept(utt) {
+                self.utterances.note_lost_ends(&kept.utterance);
+            }
             self.emit(Event::UttRest {
                 utt,
                 rest: Rest::Dropped,
