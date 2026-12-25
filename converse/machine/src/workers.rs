@@ -91,6 +91,11 @@ impl Machine {
             .map(|worker| worker.id)
     }
 
+    pub(crate) fn list_running_origins(&self) -> impl Iterator<Item = Origin> {
+        let running = self.workers.iter().filter(|it| it.is_running());
+        running.map(Worker::find_origin)
+    }
+
     pub(crate) fn is_a_worker_running(&self) -> bool {
         self.find_running_worker().is_some()
     }

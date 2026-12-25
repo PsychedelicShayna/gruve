@@ -40,6 +40,8 @@ pub(crate) struct Unconfirmed {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Newest {
     Order(Unconfirmed),
+    /// An order that the assistant or a worker is busy with.
+    Sent,
     /// It keeps the event with which it was first heard when it goes on after a pause.
     Speech {
         heard_seq: u64,
@@ -60,10 +62,26 @@ pub(crate) struct Reading {
     pub(crate) paused_seq: Option<u64>,
 }
 
+impl Reading {
+    /// The order if it was given since the speech could be heard, or while that was paused. Otherwise
+    /// nobody knows which of them is newer.
+    fn compare(&self, ordered_seq: u64, order: Newest) -> Newest {
+        let is_since = self.heard_seq.is_some_and(|it| it < ordered_seq);
+        let was_silent = self.paused_seq.is_some_and(|it| it <= ordered_seq);
+        match is_since || was_silent {
+            true => order,
+            false => Newest::SpeechOrOrder,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Meant {
     /// The orders that the assistant has not confirmed, the newest first.
     pub(crate) unconfirmed: Vec<Unconfirmed>,
+    /// The event with which the newest of those was ordered that the assistant or a worker is busy
+    /// with.
+    pub(crate) sent_seq: Option<u64>,
     /// What is read now.
     pub(crate) speech: Option<Reading>,
     /// The newest thing that did not get through.
@@ -79,20 +97,20 @@ impl Meant {
         let Some(speech) = self.speech else {
             return order.map(Newest::Order);
         };
-        let Some(order) = order else {
-            return speech
-                .heard_seq
-                .map(|heard_seq| Newest::Speech { heard_seq });
-        };
-        let is_since = |seq: Option<u64>| seq.is_some_and(|it| it < order.ordered_seq);
-        let was_silent = speech.paused_seq.is_some_and(|it| it <= order.ordered_seq);
-        Some(match speech.heard_seq {
-            _ if was_silent || is_since(speech.heard_seq) => Newest::Order(order),
-            Some(heard_seq) if order.ordered_seq <= speech.asked_seq => {
-                Newest::Speech { heard_seq }
+        // What the assistant has is often what the speech is about, so it has to be newer for certain
+        // or perhaps.
+        let sent = self.sent_seq.filter(|it| *it > speech.asked_seq);
+        match order {
+            Some(order) if speech.heard_seq.is_none() || order.ordered_seq > speech.asked_seq => {
+                Some(speech.compare(order.ordered_seq, Newest::Order(order)))
             }
-            _ => Newest::SpeechOrOrder,
-        })
+            _ => sent
+                .map(|seq| speech.compare(seq, Newest::Sent))
+                .or_else(|| {
+                    let heard_seq = speech.heard_seq?;
+                    Some(Newest::Speech { heard_seq })
+                }),
+        }
     }
 }
 

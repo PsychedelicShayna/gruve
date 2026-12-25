@@ -1572,8 +1572,8 @@ impl Conversation {
         let is_older = |order: &Order| self.voice.can_be_newer_than(order.given);
         let older = orders.filter(|(_, order)| is_older(order));
         self.perhaps_older_than_voice = older.map(|(utt, _)| *utt).collect();
-        let is_waiting = |order: &&Order| order.rest.is_none() && !order.is_sent;
-        let mut waiting = self.orders.values().filter(is_waiting);
+        // Also one that the assistant has already.
+        let mut waiting = self.orders.values().filter(|it| it.rest.is_none());
         self.is_order_perhaps_newest = waiting.any(|it| self.voice.can_be_older_than(it.given));
         match event {
             Event::MicUp { .. } => {
