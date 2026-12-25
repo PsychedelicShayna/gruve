@@ -119,7 +119,8 @@ impl Voice {
             }
             // Both can have been on their way when somebody began to talk.
             Event::VoiceSentence { speech, index, .. } if *speech == reading.speech => {
-                reading.is_heard |= !is_paused;
+                // Behind the first one, they have heard some of it before.
+                reading.is_heard |= !is_paused || reading.sentence < *index;
                 reading.sentence = reading.sentence.max(*index);
             }
             Event::VoiceEnded { speech } if *speech == reading.speech => {

@@ -336,10 +336,19 @@ impl Machine {
     /// These reports can be late or missing, also the one of the first word.
     pub(crate) fn voice_goes_on(&mut self, speech: SpeechId, sentence: u16, of: u16) {
         self.voice_began(speech);
+        let seq = self.seq;
         let Some(current) = self.find_speech(speech) else {
             return;
         };
-        (current.sentence, current.of) = (current.sentence.max(sentence), of);
+        if sentence < current.sentence {
+            // It says nothing about how the voice does now.
+            return;
+        }
+        if current.sentence < sentence {
+            // Somebody interrupted it just now, and has heard the ones before.
+            current.heard_seq.get_or_insert(seq);
+        }
+        (current.sentence, current.of) = (sentence, of);
         if current.phase == Phase::Playing {
             self.note_activity();
             self.start_timer(Timer::VoiceStall(speech), self.limits.voice_stall);
