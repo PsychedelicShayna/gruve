@@ -678,7 +678,7 @@ impl Conversation {
                 }
             }
         }
-        self.work.end().await;
+        tokio::join!(self.speaker.end(), self.work.end());
         while let Ok(Arrived { input, .. }) = self.inputs.try_recv() {
             if let Input::Worked(ended) = input {
                 self.work.note_steps(ended);

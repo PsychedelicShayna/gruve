@@ -546,11 +546,10 @@ impl Machine {
             _ => {}
         }
         self.play(Cue::Say(State::No));
-        let mut open = self.utterances.open.iter();
         let has_it = match meant {
             Some(Newest::Sent) => true,
             Some(Newest::Speech { .. }) => false,
-            _ => open.any(|open| open.stage == Stage::Sent),
+            _ => self.find_newest_sent().is_some(),
         };
         if has_it {
             self.notify_with_hint("The assistant already has it.", "stop");
