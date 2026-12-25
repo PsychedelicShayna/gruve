@@ -155,13 +155,12 @@ impl Machine {
 
     pub(crate) fn report(&mut self, call: &CallId, report: &Report) {
         let state = report.state;
+        let is_kept = state == State::Complete && self.is_reading_something_else();
         if state == State::Complete
+            && !is_kept
             && let Some(reason) = self.find_unfinished_business()
         {
             self.row("T9");
-            if self.is_reading_something_else() {
-                return self.keep_until_silence(call, &report.note);
-            }
             self.answer(call, reason, true);
             return;
         }
@@ -176,6 +175,10 @@ impl Machine {
         }
 
         self.row("T9");
+        let has_words = needs_words && !report.note.trim().is_empty();
+        if is_kept && !has_words {
+            return self.keep_until_silence(call, &report.note);
+        }
         self.row(name_row(state));
         if let Some(order) = &mut self.turn.order {
             order.is_acknowledged = true;
@@ -193,7 +196,7 @@ impl Machine {
             if self.turn.receipt_call.as_ref() != Some(call) {
                 self.play_receipt();
             }
-        } else if needs_words && !note.is_empty() {
+        } else if has_words {
             // It was told once already, so its note is read in place of the sound.
             self.row("T19");
             // Whoever holds something offers it, so a "yes" after that is for the assistant.
