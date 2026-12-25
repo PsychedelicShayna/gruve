@@ -184,6 +184,14 @@ impl Utterances {
         }
     }
 
+    /// Words that nobody was told of can have been the end of any earlier recording that is not over.
+    pub(crate) fn note_lost_words(&mut self, gone: UttId) {
+        let earlier = self.open.iter_mut().filter(|it| it.utt < gone);
+        for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
+            spoken.has_lost_end = true;
+        }
+    }
+
     /// These pieces have no words that could belong to any recording.
     fn forget_noises(&mut self, noises: &[SegId]) {
         let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);

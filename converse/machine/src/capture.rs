@@ -2065,6 +2065,10 @@ mod tests {
     fn a_name_that_was_heard_in_too_many_ways_does_not_count() {
         let texts = ["Computer, yes.", "Computer: yes.", "Computer yes."];
         assert!(hear(6, &texts).is_named_by_all());
+            // Its last words may be lost with it, and one of them can be a "no" behind a "yes".
+            if self.find_untold_end(utt) > 0 {
+                self.utterances.note_lost_words(utt);
+            }
         assert!(!hear(7, &texts).is_named_by_all());
     }
 
