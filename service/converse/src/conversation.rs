@@ -118,6 +118,13 @@ pub struct Conversation {
     earlier: Vec<EarlierOrder>,
 }
 
+fn find_moment(envelope: &Envelope) -> Moment {
+    Moment {
+        mono_ms: envelope.mono_ms,
+        sample: envelope.audio,
+    }
+}
+
 impl Conversation {
     /// The journal must be empty, because the numbers of events and orders begin at 1.
     pub fn new(
@@ -214,12 +221,12 @@ impl Conversation {
     }
 
     /// Everybody learns of the event, the journal first.
-    fn publish(&mut self, event: Event, cause: Option<u64>) -> Envelope {
+    fn publish(&mut self, event: Event, cause: Option<u64>, at: Moment) -> Envelope {
         if gives_an_order(&event) {
             self.is_disk_problem_told = false;
         }
 
-        let envelope = self.stream.number(event, cause, self.now());
+        let envelope = self.stream.number(event, cause, at);
         let saved = self.journal.append(&envelope);
         self.check_saved(saved, envelope.seq);
         self.stream.publish(&envelope);
@@ -265,7 +272,9 @@ impl Conversation {
         let cause = asked_by.seq;
         match effect {
             Effect::Emit(event) => {
-                self.publish(event.clone(), Some(cause));
+                // It came with that event. After a restart, nobody could tell which of the times
+                // the machine went by.
+                self.publish(event.clone(), Some(cause), find_moment(asked_by));
                 self.follow_utterances(&event, cause);
             }
             Effect::Set {
@@ -275,10 +284,7 @@ impl Conversation {
                 after,
             } => {
                 // The machine counts from there too.
-                let from = Moment {
-                    mono_ms: asked_by.mono_ms,
-                    sample: asked_by.audio,
-                };
+                let from = find_moment(asked_by);
                 self.timers
                     .set(timer, generation, clock, after, from, cause);
             }
@@ -364,7 +370,7 @@ impl Conversation {
     }
 
     fn take_one(&mut self, event: Event, cause: Option<u64>) -> u64 {
-        let envelope = self.publish(event, cause);
+        let envelope = self.publish(event, cause, self.now());
         let effects = self.machine.step(&envelope);
         // Only "stop" lets go of the desk, and it also silences what plays or waits.
         let is_stop = effects.contains(&Effect::ReleaseDesk);
@@ -594,18 +600,46 @@ mod tests {
 
     use super::*;
 
-    /// The machine does not ask for these yet. Once it does, it waits for the answer.
-    #[tokio::test]
-    async fn work_and_a_voice_fail_at_once_while_they_do_not_exist() {
-        let folder = tempfile::tempdir().unwrap();
+    fn begin(folder: &tempfile::TempDir) -> Conversation {
         let (state, runtime) = (folder.path().join("state"), folder.path().join("run"));
         let journal = Journal::open(&state, &runtime).unwrap();
         let launcher = Box::new(|_| Box::pin(async { anyhow::bail!("there is no program") }) as _);
         let listener = Box::new(|| Box::pin(async { anyhow::bail!("there is none") }) as _);
         let speaker = Speaker::on_tape(Pack::built_in(), Tape::default());
-        let (mut conversation, _handle) =
-            Conversation::new(journal, launcher, listener, speaker, Vec::new());
-        let asked_by = conversation.publish(Event::AgentAlive, None);
+        let begun = Conversation::new(journal, launcher, listener, speaker, Vec::new());
+        begun.0
+    }
+
+    /// After a restart, only the journal tells when the machine did something.
+    #[tokio::test(start_paused = true)]
+    async fn what_a_step_publishes_has_the_time_of_the_step() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut conversation = begin(&folder);
+        let moment = Moment {
+            mono_ms: conversation.now().mono_ms,
+            sample: 1_600,
+        };
+        let asked_by = conversation.publish(Event::AgentAlive, None, moment);
+
+        tokio::time::advance(std::time::Duration::from_millis(40)).await;
+        let notice = unheard(Cue::Listening);
+        conversation.carry_out(Effect::Emit(notice.clone()), &asked_by);
+
+        let history = conversation.journal.history().unwrap();
+        let published = history.last().unwrap();
+        assert_eq!(published.event, notice);
+        let time = (published.mono_ms, published.audio);
+        assert_eq!(time, (asked_by.mono_ms, asked_by.audio));
+        assert_eq!(asked_by.audio, 1_600);
+    }
+
+    /// The machine does not ask for these yet. Once it does, it waits for the answer.
+    #[tokio::test]
+    async fn work_and_a_voice_fail_at_once_while_they_do_not_exist() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut conversation = begin(&folder);
+        let now = conversation.now();
+        let asked_by = conversation.publish(Event::AgentAlive, None, now);
 
         let (worker, speech) = (WorkerId(1), SpeechId(1));
         let work = Effect::StartWorker {
