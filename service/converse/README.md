@@ -28,6 +28,14 @@ repair_model = "…"    # under [converse], as OpenRouter names it. Take one tha
 
 It uses the key with which GRUVE signs in to OpenRouter. The assistant also gets what was heard. If the repair changes more than misheard words, fails, or takes too long, only that goes out, with a sound that tells you.
 
+The assistant can also [read aloud](../../speak/aloud), for example when you say "explain". The voice runs on this PC and needs about 200 MB of memory. It takes [`gruve-phonon`](../../speak/README.md) and its model, which `speak/scripts/fetch-models phonon` downloads:
+
+```toml
+voice_model = "~/.local/share/bnuuy-tts/phonon-31m-en"    # under [converse]
+```
+
+It is silent while the microphone is open, and then goes on with the sentence where it stopped. An order that you speak meanwhile ends it, and so does `stop`. Without a voice, or if it fails, the words are shown and you hear a buzz.
+
 To speak, it also needs [`gruve-listen`](../../hear/listener) and its models. It takes the program that lies beside `gruve-converse`, or the one in `PATH`. Without it, typed orders still work.
 
 It stays in that terminal. In another one:
@@ -70,7 +78,7 @@ It has a network of its own with one guarded way out. A system that allows no un
 
 ## What is missing
 
-- There is no voice. What the assistant wants to say aloud is shown as text.
+- The voice speaks English only, and there is no cloud voice yet.
 - The scout is the only worker. Nobody can click, write or build anything yet, and such jobs are refused.
 - How well a real model does the scout's work has not been tried.
 - It does not wake up when you call it. The talk key does that.
@@ -144,7 +152,7 @@ Later the machine can restore itself after a restart. What it then does has no e
 
 ## Tests
 
-They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, and `tests/exact_steps.rs` does so with a desktop and a scout that are only played. No test opens a microphone.
+They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, `tests/aloud.rs` lets a tone speak in place of the voice, and `tests/exact_steps.rs` does so with a desktop and a scout that are only played. No test opens a microphone.
 
 ```sh
 cargo test
@@ -156,6 +164,14 @@ This plays a recorded speech to the real `gruve-listen` in place of a microphone
 
 ```sh
 GRUVE_LISTENER_MODELS=~/.local/share/gruve/listener/models cargo test --test real_listener -- --ignored
+```
+
+### The real voice
+
+This reads an answer with the real voice, into memory:
+
+```sh
+GRUVE_VOICE_PROGRAM=~/.local/bin/gruve-phonon GRUVE_VOICE_MODEL=~/.local/share/bnuuy-tts/phonon-31m-en cargo test --test aloud -- --ignored
 ```
 
 ### A real window
@@ -173,7 +189,7 @@ GRUVE_TEST_DISPLAY=:97 cargo test --test exact_steps -- --ignored
 | Word | What the model does |
 |---|---|
 | `library` | reports "yes" with a note |
-| `aloud` | reports that it understood, and wants to speak |
+| `aloud` | reports that it understood, and speaks |
 | `detail` | reports that it understood, and writes for half a minute, so that you can stop it |
 | `quota` | refuses, because the usage is spent |
 | `vanish` | closes the connection without an answer |

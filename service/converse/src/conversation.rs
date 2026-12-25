@@ -27,7 +27,7 @@ use crate::handle::{Arrived, Input, NotKept, Start};
 use crate::hearing::{Caused, Hearing};
 use crate::listener::{self, Listener, ListenerLauncher};
 use crate::repairs::{Repairer, Repairs};
-use crate::speaker::{self, HeardCue, Speaker};
+use crate::speaker::{self, HeardCue, Speaker, Told};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
 use crate::work::{Helpers, NewJob, Work, list_orders};
@@ -211,6 +211,16 @@ impl Conversation {
         self.check_audible(cue, played, cause);
     }
 
+    /// The voice can be needed again and again, so its failure is an answer and no notice. The machine
+    /// shows the words in place of it.
+    fn speak(&mut self, speech: SpeechId, text: &str, with_local: bool, from: u16, cause: u64) {
+        let begun = self.speaker.speak(speech, text, with_local, from, cause);
+        if let Err(why) = begun {
+            complain("the voice", format!("{why:#}"));
+            self.answer(no_voice(speech), cause);
+        }
+    }
+
     fn stop_sounds(&mut self, cause: u64) {
         let cue = Cue::Say(State::Cancelled);
         let stopped = self.speaker.stop(cause);
@@ -356,7 +366,15 @@ impl Conversation {
             }
             Effect::StopWorker { worker } => self.work.stop(worker),
             Effect::ReleaseDesk => self.work.stop_steps(),
-            Effect::Speak { speech, .. } => self.answer(no_voice(speech), cause),
+            Effect::Speak {
+                speech,
+                text,
+                fallback,
+                from,
+            } => self.speak(speech, &text, fallback, from, cause),
+            Effect::PauseSpeech { speech } | Effect::StopSpeech { speech } => {
+                self.speaker.silence(speech)
+            }
 
             // It would sound just where somebody adds a short word to their order, and whatever lies
             // within a sound of GRUVE is not heard.
@@ -409,8 +427,6 @@ impl Conversation {
             // These end or answer something that has never begun.
             Effect::CancelJudge { .. }
             | Effect::AnswerAsk { .. }
-            | Effect::PauseSpeech { .. }
-            | Effect::StopSpeech { .. }
             | Effect::PauseMedia
             | Effect::ResumeMedia => {}
         }
@@ -648,6 +664,9 @@ impl Conversation {
                             self.hearing.note_cue_heard(cue, asked_by, start_ms, end_ms);
                             self.take(Event::CuePlayed { cue }, Some(asked_by));
                         }
+                        speaker::Outcome::Voice(Told { event, asked_by }) => {
+                            self.take(event, Some(asked_by));
+                        }
                         speaker::Outcome::Lost { cue, asked_by } => {
                             self.hearing.own_sounds.end(cue, asked_by);
                             self.take(unheard(cue), Some(asked_by));
@@ -659,7 +678,7 @@ impl Conversation {
                 }
             }
         }
-        self.work.end().await;
+        tokio::join!(self.speaker.end(), self.work.end());
         while let Ok(Arrived { input, .. }) = self.inputs.try_recv() {
             if let Input::Worked(ended) = input {
                 self.work.note_steps(ended);

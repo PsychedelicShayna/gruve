@@ -1,8 +1,8 @@
 //! What the person has set for conversations, in GRUVE's configuration.
 
-use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::{env, fs};
 
 use anyhow::{Context, bail};
 use gruve_gate::Target;
@@ -19,6 +19,7 @@ struct Settings {
     repair_model: Option<String>,
     scout_model: Option<String>,
     scout_model_at: Option<String>,
+    voice_model: Option<PathBuf>,
 }
 
 /// The rest of the file belongs to other parts of GRUVE.
@@ -47,6 +48,15 @@ pub struct Choices {
     pub scout_model: Option<String>,
     /// Where that model is, if it runs on this PC or at home.
     pub scout_model_at: Option<Target>,
+    /// The folder with the model of GRUVE's own voice. Without it, words are only shown.
+    pub voice_model: Option<PathBuf>,
+}
+
+/// People write a path as in a shell.
+fn expand_home(path: PathBuf) -> PathBuf {
+    let below_home = path.strip_prefix("~").ok();
+    let expanded = below_home.and_then(|it| Some(env::home_dir()?.join(it)));
+    expanded.unwrap_or(path)
 }
 
 /// Reads an address like `127.0.0.1:8080` or `[::1]:8080`.
@@ -88,6 +98,9 @@ pub fn load(path: &Path) -> anyhow::Result<Choices> {
     let scout_model_at = settings.scout_model_at.filter(is_chosen);
     let scout_model_at = scout_model_at.as_deref().map(read_address).transpose()?;
 
+    let voice_model = settings.voice_model;
+    let voice_model = voice_model.filter(|it| !it.as_os_str().is_empty());
+
     let mut missing = Vec::new();
     if !settings.enabled {
         missing.push("enabled = true");
@@ -105,6 +118,7 @@ pub fn load(path: &Path) -> anyhow::Result<Choices> {
             repair_model,
             scout_model,
             scout_model_at,
+            voice_model: voice_model.map(expand_home),
         }),
         _ => bail!(
             "Conversations are not set up yet. In {}, under [converse], this is missing:\n\n    {}\n",
@@ -164,6 +178,7 @@ mod tests {
             repair_model: None,
             scout_model: None,
             scout_model_at: None,
+            voice_model: None,
         };
         assert_eq!(load_text(content).unwrap(), expected);
         let empty = format!("{content}repair_model = \"\"\n");
@@ -182,6 +197,10 @@ mod tests {
             port: 8080,
         });
         assert_eq!(load_text(&with_scout).unwrap(), expected);
+
+        let with_voice = format!("{with_scout}voice_model = \"/models/phonon\"\n");
+        expected.voice_model = Some("/models/phonon".into());
+        assert_eq!(load_text(&with_voice).unwrap(), expected);
     }
 
     #[test]
@@ -196,6 +215,13 @@ mod tests {
         ] {
             assert!(read_address(address).is_err(), "{address}");
         }
+    }
+
+    #[test]
+    fn a_path_can_begin_at_home() {
+        let home = env::home_dir().unwrap();
+        assert_eq!(expand_home("~/models".into()), home.join("models"));
+        assert_eq!(expand_home("/~/models".into()), Path::new("/~/models"));
     }
 
     #[test]

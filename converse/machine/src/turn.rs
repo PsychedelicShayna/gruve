@@ -48,6 +48,12 @@ pub(crate) struct Untold {
     pub(crate) carried_by: Option<UttId>,
 }
 
+impl Untold {
+    pub(crate) fn is_result(&self) -> bool {
+        matches!(self.news, News::Worker { .. })
+    }
+}
+
 /// Something that is done although the person never heard how it went.
 #[derive(Clone, Debug)]
 pub(crate) struct Unreported {
@@ -270,8 +276,9 @@ impl Machine {
         for prompted in &mut self.turn.prompts {
             prompted.is_answered |= prompted.accepted || !is_beginning_known;
         }
-        let origin = self.turn.find_origin();
-        self.turn.owes_words.remove(&origin);
+        let mut answered = self.turn.find_origin();
+        answered.retain(|prompt| !self.is_result_to_come(prompt));
+        self.turn.owes_words.remove(&answered);
         self.turn.note_all_reported();
         self.withdraw_reminder();
     }
@@ -777,6 +784,22 @@ impl Machine {
                 && unsent.any(|item| item.wakes && item.news != News::Unreported)
     }
 
+    /// Whether a worker is busy with this, or the assistant has not read yet what came of it.
+    fn is_result_to_come(&self, prompt: PromptId) -> bool {
+        let mut is_wanted = Origin::default();
+        is_wanted.add(prompt, Bond::Plain);
+        let sent = self.turn.prompts.iter();
+        let unread = sent.filter(|it| !it.is_taken_in && !it.is_done);
+        let mut news = self
+            .turn
+            .unsent_news
+            .iter()
+            .chain(unread.flat_map(|it| &it.news));
+        self.list_running_origins()
+            .any(|it| it.is_about(&is_wanted))
+            || news.any(|it| it.is_result() && it.origin.is_about(&is_wanted))
+    }
+
     /// One reminder is about everything, so there is never a second beside it.
     fn tell_unreported(&mut self) {
         let origin = self.turn.find_unreported_origin();
@@ -846,14 +869,17 @@ impl Machine {
         if is_work_going_on && was_reminded {
             self.turn.unreported.clear();
         }
+        // Then something like "I am looking into it" was all that they have heard.
+        let mut is_answer_to_come = self.is_result_to_come(prompt);
         if needs_a_report && !is_work_going_on {
             self.turn.unreported.push(Unreported { prompt, origin });
         } else if is_unreported {
             self.turn.quietly_done.join(&origin);
-            let ordered = order.and_then(|utt| self.utterances.find_open(utt));
-            if ordered.is_some_and(|it| it.words == Words::Required) {
-                self.turn.owes_words.add(prompt, Bond::Plain);
-            }
+            is_answer_to_come = true;
+        }
+        let ordered = order.and_then(|utt| self.utterances.find_open(utt));
+        if is_answer_to_come && ordered.is_some_and(|it| it.words == Words::Required) {
+            self.turn.owes_words.add(prompt, Bond::Plain);
         }
         if let Some(utt) = order {
             self.row("U25");

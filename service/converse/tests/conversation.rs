@@ -203,7 +203,7 @@ async fn begin_turn() -> common::World {
 }
 
 #[tokio::test(start_paused = true)]
-async fn words_are_shown_at_once_while_there_is_no_voice() {
+async fn words_are_shown_at_once_without_a_voice() {
     let mut world = begin_turn().await;
     let speak = Tool::Speak {
         text: "It opens at noon.".to_owned(),

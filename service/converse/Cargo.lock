@@ -452,11 +452,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "gruve-aloud"
+version = "0.1.0"
+dependencies = [
+ "gruve-events",
+ "gruve-sound",
+]
+
+[[package]]
 name = "gruve-converse"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "gruve-aloud",
  "gruve-desk",
  "gruve-events",
  "gruve-gate",

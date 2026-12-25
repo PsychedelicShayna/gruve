@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::listener::{ListenerLauncher, Program, Running, Stream};
+use crate::programs::find_program;
 
 const NAME: &str = "gruve-listen";
 const LINES_KEPT: usize = 3;
@@ -55,22 +56,13 @@ impl Program for Process {
     }
 }
 
-/// The one beside this program, so that both are from the same build. Otherwise the one in `PATH`.
-fn find_program() -> PathBuf {
-    let beside = std::env::current_exe().map(|own| own.with_file_name(NAME));
-    match beside {
-        Ok(beside) if beside.is_file() => beside,
-        _ => NAME.into(),
-    }
-}
-
 /// `socket` is where the program answers. More arguments can choose a file in place of the
 /// microphone.
 pub fn launch_listener(socket: PathBuf, more: Vec<String>) -> ListenerLauncher {
     Box::new(move || {
         let (socket, more) = (socket.clone(), more.clone());
         Box::pin(async move {
-            let program = find_program();
+            let program = find_program(NAME).unwrap_or_else(|| NAME.into());
             let mut child = Command::new(&program)
                 .arg("live")
                 .arg("--control")

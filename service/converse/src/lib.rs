@@ -17,6 +17,7 @@ mod hearing;
 mod listener;
 mod listener_program;
 mod own_sounds;
+mod programs;
 mod recordings;
 mod repairs;
 mod service;

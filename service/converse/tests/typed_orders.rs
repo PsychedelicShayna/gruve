@@ -493,7 +493,7 @@ async fn a_fresh_conversation_can_begin_with_an_order() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn work_and_words_fail_honestly_while_they_do_not_exist() {
+async fn work_and_words_fail_honestly_without_a_scout_and_a_voice() {
     let mut scene = play([
         Reply::Turn(vec![
             Report("received", ""),
