@@ -358,6 +358,12 @@ impl Conversation {
             Effect::ReleaseDesk => self.work.stop_steps(),
             Effect::Speak { speech, .. } => self.answer(no_voice(speech), cause),
 
+            // It would sound just where somebody adds a short word to their order, and whatever lies
+            // within a sound of GRUVE is not heard.
+            Effect::Cue {
+                cue: Cue::Transcribing | Cue::Transcribed,
+                ..
+            } if self.machine.snapshot().ear == EarState::Capturing => {}
             Effect::Cue { cue, trim_db } => self.play(cue, trim_db, cause),
 
             Effect::StartAgent => self.agent.start(cause),
