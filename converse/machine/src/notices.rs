@@ -5,6 +5,9 @@ use gruve_events::Problem;
 /// What to say to send it once more.
 pub(crate) const TRY_AGAIN: &str = "try again";
 
+/// The same if the assistant has asked something since, and the words could be an answer to that.
+pub(crate) const SURE_TRY_AGAIN: &str = "number one, try again";
+
 /// A "yes" that counts for every step.
 pub(crate) const SURE_YES: &str = "number one, do it";
 

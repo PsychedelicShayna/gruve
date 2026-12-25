@@ -20,6 +20,14 @@ pub(crate) enum Failed {
     },
 }
 
+impl Failed {
+    pub(crate) fn since_seq(self) -> u64 {
+        match self {
+            Failed::Order { since_seq, .. } | Failed::News { since_seq } => since_seq,
+        }
+    }
+}
+
 /// An order that is sent again is another order, although it keeps its number.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Unconfirmed {
@@ -35,6 +43,8 @@ pub(crate) struct Meant {
     pub(crate) unconfirmed: Vec<Unconfirmed>,
     /// The newest thing that did not get through.
     pub(crate) failed: Option<Failed>,
+    /// The assistant has asked something since then, so "send it" is an answer to that.
+    pub(crate) is_answer: bool,
 }
 
 /// Nobody can tell which of several things was meant.
