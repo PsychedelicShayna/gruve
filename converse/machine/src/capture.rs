@@ -107,6 +107,8 @@ struct Segment {
     witness: Option<Witness>,
     /// This PC made sound meanwhile.
     is_over_sound: bool,
+    /// Perhaps it belongs to an earlier recording.
+    is_place_unclear: bool,
     /// The question that was the newest one when it began.
     question: Option<NewestAsk>,
     /// The event with which it began.
@@ -289,9 +291,9 @@ pub(crate) struct Spoken {
     pressed: u64,
     /// The last one at which that can have been, because sound comes with a delay.
     pressed_latest: u64,
-    /// Somebody began to speak so close to the next press of the key that it can have been before that.
-    /// The words are in the next recording, but they can also be the end of this one.
-    pub(crate) is_end_unclear: bool,
+    /// The pieces in a later recording that began so close to the next press of the key that it can have
+    /// been before that. If they have words, those can also be the end of this one.
+    pub(crate) maybe_its_end: Vec<SegId>,
     /// This PC made sound while it was recorded.
     is_over_sound: bool,
     segments: Vec<Segment>,
@@ -306,8 +308,6 @@ pub(crate) struct Spoken {
     is_asked_again: bool,
     /// The key ended it, and no words have come since.
     is_ended_by_key: bool,
-    /// Some of its words are perhaps a part of an earlier one.
-    pub(crate) is_beginning_unclear: bool,
     /// Too long to be sent without asking.
     pub(crate) is_too_long: bool,
 
@@ -347,9 +347,8 @@ impl Spoken {
             from,
             pressed,
             pressed_latest,
-            is_end_unclear: false,
+            maybe_its_end: Vec::new(),
             is_over_sound: false,
-            is_beginning_unclear: false,
             segments: Vec::new(),
             requests: Vec::new(),
             passes: Vec::new(),
@@ -392,16 +391,39 @@ impl Spoken {
         self.requests.len() < known
     }
 
-    /// Whether nobody can tell on which side of a key press some words were.
-    fn is_place_unclear(&self) -> bool {
+    /// Whether nobody can tell on which side of the key that began it some words were.
+    fn is_beginning_unclear(&self) -> bool {
         let mut pieces = self.segments.iter();
         // Without an end, it can have been over as soon as it had begun.
         let is_early = |it: &Segment| it.to.unwrap_or(it.from) <= self.pressed_latest;
-        self.is_end_unclear || pieces.any(|it| it.heard != Heard::Nothing && is_early(it))
+        pieces.any(|it| it.heard != Heard::Nothing && is_early(it))
+    }
+
+    /// Whether some of its words are perhaps a part of an earlier one.
+    pub(crate) fn has_words_of_another(&self) -> bool {
+        let mut pieces = self.segments.iter();
+        pieces.any(|it| it.is_place_unclear && !self.is_noise(it))
+    }
+
+    /// Whether everybody who was asked has heard no words in this piece.
+    fn is_noise(&self, piece: &Segment) -> bool {
+        let is_silent = piece.heard == Heard::Nothing && piece.awaited.is_empty();
+        let mut theirs = piece.list_theirs().into_iter();
+        let is_heard = |it: &Pass| self.list_heard_by(it).iter().any(|it| it.seg == piece.seg);
+        is_silent
+            && theirs.all(|it| it.words.is_empty())
+            && self.requests.iter().all(|it| it.is_answered)
+            && self.passes.iter().any(is_heard)
+            && !self.is_piece_incomplete()
+    }
+
+    /// Those of its pieces.
+    pub(crate) fn list_noises(&self) -> Vec<SegId> {
+        let noises = self.segments.iter().filter(|it| self.is_noise(it));
+        noises.map(|it| it.seg).collect()
     }
 
     fn add_segment(&mut self, speech: NewSpeech) {
-        self.is_beginning_unclear |= speech.is_place_unclear;
         self.segments.push(Segment {
             seg: speech.seg,
             from: speech.from,
@@ -413,6 +435,7 @@ impl Spoken {
             is_cut: false,
             witness: None,
             is_over_sound: speech.is_over_sound,
+            is_place_unclear: speech.is_place_unclear,
             question: speech.asked,
             began_seq: speech.seq,
             noticed_seq: speech.noticed_seq,
@@ -1622,12 +1645,16 @@ impl Machine {
         by_name: bool,
     ) -> bool {
         let newest = self.find_newest_ask();
+        let noises = self.utterances.list_noises();
         let Some(spoken) = self.find_spoken(utt) else {
             return false;
         };
         match command {
             Command::Approve => {
-                let is_disputed = spoken.is_yes_disputed(text) || spoken.is_place_unclear();
+                let mut last_words = spoken.maybe_its_end.iter();
+                let is_unclear =
+                    spoken.is_beginning_unclear() || last_words.any(|it| !noises.contains(it));
+                let is_disputed = spoken.is_yes_disputed(text) || is_unclear;
                 let yeses = spoken.list_replies(command, text, newest);
                 let mut yeses = yeses.iter().filter(|it| it.by_name || it.is_theirs);
                 !is_disputed && yeses.any(|it| self.is_command_now(command, it.by_name))
