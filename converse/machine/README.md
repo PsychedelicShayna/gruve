@@ -71,7 +71,8 @@ Whether somebody who asked for words still waits for them:
 | only "received" or "progress" was reported, or the turn ended because a worker goes on | yes |
 | they ordered something else | yes, until they know where things stand with the first one |
 | a worker that was sent for it is done, also behind another order that was answered | yes, for its result |
-| something was read to them, whatever it was | no, because GRUVE cannot tell "I am looking into it" from an answer |
+| something was read to them, and no worker is busy with it | no |
+| something was read to them, and a worker goes on with it or its result is not told yet | yes, for its result, because that may have been "I am looking into it" |
 | the assistant was told once and has only a sound again | no, its note is read instead, and without a note there is the sound |
 
 Still to come, each in its own part: waking up by voice, listening for an answer without the key, being talked over, restoring everything after a restart. GRUVE cannot explain its own failures aloud yet; the notice on the screen says why.
