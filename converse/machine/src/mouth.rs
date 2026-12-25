@@ -88,6 +88,12 @@ impl Machine {
         }
     }
 
+    /// Whether the assistant asks something aloud now, also if somebody has interrupted it.
+    pub(crate) fn is_question_read(&self) -> bool {
+        let mut current = self.mouth.current.iter();
+        current.any(|it| it.words.purpose == Purpose::Question)
+    }
+
     pub(crate) fn describe_speech(&self) -> Option<Speaking> {
         self.mouth.current.as_ref().map(|current| Speaking {
             speech: current.speech,
@@ -387,6 +393,9 @@ impl Machine {
         if self.is_voice_audible() {
             self.note_silence();
         }
+        if self.is_question_read() {
+            self.held_seq = self.seq;
+        }
         self.mouth.current.take()
     }
 
@@ -426,6 +435,11 @@ impl Machine {
             return self.start_voice_again(failed, true);
         }
 
+        // They are asked on the screen instead.
+        let mut waiting = self.mouth.waiting.iter();
+        if waiting.any(|it| it.purpose == Purpose::Question) {
+            self.held_seq = self.seq;
+        }
         let mut origin = failed.words.origin;
         let mut unheard = vec![failed.words.text];
         for words in std::mem::take(&mut self.mouth.waiting) {
