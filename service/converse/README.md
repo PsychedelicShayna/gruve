@@ -152,7 +152,7 @@ Later the machine can restore itself after a restart. What it then does has no e
 
 ## Tests
 
-They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, and `tests/aloud.rs` lets a tone speak in place of the voice, and `tests/exact_steps.rs` does so with a desktop and a scout that are only played. No test opens a microphone.
+They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, `tests/aloud.rs` lets a tone speak in place of the voice, and `tests/exact_steps.rs` does so with a desktop and a scout that are only played. No test opens a microphone.
 
 ```sh
 cargo test
