@@ -15,6 +15,7 @@ hands.stop(worker);                    // or stop_all()
 
 - another window is in front than when the order began, or another program has that window now,
 - it may be for one of several orders, and they began in different windows,
+- you took over the keyboard or the mouse during a series, and this waited already or is for the same order or an older one. Only a new order can press keys again,
 - the display took longer than 0.2 s to say which window was in front when the order began, because it can be another one by then,
 - the whole series is too long, or has a key that the keyboard lacks,
 - one of the steps needs permission: `Return`, typing, clicks, or anything in a terminal. The space bar does too, because it presses the button that has the focus, and that can be "Send". GRUVE cannot ask for that yet, so the whole series is declined, also its harmless steps,

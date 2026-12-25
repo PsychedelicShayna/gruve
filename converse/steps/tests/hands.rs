@@ -393,3 +393,31 @@ fn two_orders_have_to_agree_about_the_window() {
     hands.begin(WorkerId(1), &[UttId(2), UttId(1)], read(PRESSES));
     assert_eq!(next(&ends).1, Outcome::Finished);
 }
+
+#[test]
+fn whoever_takes_over_is_left_alone_until_a_new_order() {
+    let (desktop, mut hands, ends) = begin(Some(window(1)));
+    for order in [1, 2, 3] {
+        note(&mut hands, order);
+    }
+    desktop.change(|it| it.end = Some(DeskStop::PersonActed { done: 1 }));
+    // The first series waits until both others are there.
+    let look = Duration::from_millis(100);
+    desktop.change(|it| it.look = look);
+    hands.begin(WorkerId(1), &[UttId(2)], read(PRESSES));
+    hands.begin(WorkerId(2), &[UttId(2)], read(PRESSES));
+    hands.begin(WorkerId(3), &[UttId(3)], read(PRESSES));
+    assert_eq!(next(&ends).1, Outcome::Partly);
+    for worker in [2, 3] {
+        let (ended, outcome, report) = next(&ends);
+        assert_eq!((ended, outcome), (worker, Outcome::Failed));
+        assert!(report.starts_with("The person has used"), "{report}");
+    }
+
+    // The assistant tries it again, and then they order something new.
+    hands.begin(WorkerId(1), &[UttId(2)], read(PRESSES));
+    assert!(next(&ends).2.starts_with("The person has used"));
+    assert_eq!(desktop.count_series(), 1);
+    hands.begin(WorkerId(1), &[UttId(3)], read(PRESSES));
+    assert_eq!(next(&ends).1, Outcome::Finished);
+}

@@ -49,6 +49,7 @@ struct Job {
     steps: Vec<Step>,
     /// The orders that it may be for, the most likely one first, with the window of each.
     orders: Vec<(UttId, Option<Seen>)>,
+    given_at: Instant,
     stop: Arc<AtomicBool>,
     /// Gone once it was used.
     tell: Option<Arc<Tell>>,
@@ -57,6 +58,10 @@ struct Job {
 impl Job {
     fn is_stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
+    }
+
+    fn find_newest_order(&self) -> Option<UttId> {
+        self.orders.iter().map(|(order, _)| *order).max()
     }
 
     fn end(&mut self, outcome: Outcome, report: String, pictures: Vec<Picture>) {
@@ -132,6 +137,7 @@ impl Hands {
             worker,
             steps,
             orders: orders.iter().map(find_seen).collect(),
+            given_at: Instant::now(),
             stop: Arc::clone(self.stops.entry(worker).or_default()),
             tell: Some(Arc::clone(&self.tell)),
         };
@@ -184,10 +190,35 @@ fn look_at_windows(open: &OpenDesk, looks: &Receiver<Seen>) {
     }
 }
 
+/// When the person last used the keyboard or the mouse during a series, and whose series it was.
+struct TakenOver {
+    at: Instant,
+    order: Option<UttId>,
+}
+
+impl TakenOver {
+    /// They want to do it themselves now. That goes for what waited already and for whatever else
+    /// that order still leads to, but not for a newer one.
+    fn forbids(&self, job: &Job) -> bool {
+        job.given_at <= self.at || job.find_newest_order() <= self.order
+    }
+}
+
 fn work(open: &OpenDesk, jobs: &Receiver<Job>) {
     let mut desk = None;
+    let mut taken_over: Option<TakenOver> = None;
     for mut job in jobs {
-        let (outcome, report, pictures) = match carry_out(&mut desk, open, &job) {
+        let done = match &taken_over {
+            Some(it) if !job.is_stopped() && it.forbids(&job) => Err(decline(TAKEN_OVER)),
+            _ => carry_out(&mut desk, open, &job),
+        };
+        if let Err(NotDone::Ended(DeskStop::PersonActed { .. })) = done {
+            taken_over = Some(TakenOver {
+                at: Instant::now(),
+                order: job.find_newest_order(),
+            });
+        }
+        let (outcome, report, pictures) = match done {
             Ok(pictures) => {
                 let (outcome, report) = describe_end(&job.steps, &Ok(()));
                 (outcome, report, pictures)
@@ -220,6 +251,8 @@ impl From<DeskStop> for NotDone {
 fn decline(why: &str) -> NotDone {
     NotDone::Declined(format!("{why} Nothing was done."))
 }
+
+const TAKEN_OVER: &str = "The person has used the keyboard or the mouse since they ordered this, so only a new order can do more.";
 
 const STOPPED: NotDone = NotDone::Ended(DeskStop::Stopped { done: 0 });
 
