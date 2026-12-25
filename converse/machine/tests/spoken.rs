@@ -773,6 +773,10 @@ impl Conversation {
             !allow || hearing.is_clear_yes(self.now_ms),
             "a yes counts although the recogniser is not sure of it",
         );
+        self.demand(
+            !allow || !self.has_unnoticed_words(utt),
+            "a yes counts before everything that was said is known",
+        );
     }
 
     /// Whether somebody asked for a stop or a fresh conversation in this step.
@@ -938,6 +942,23 @@ impl Conversation {
             has_begun && to > order.from && matters
         });
         first.or(self.ended_by_key.last()).copied()
+    }
+
+    /// Whether the person said more before the key ended this recording than GRUVE can know: nobody has
+    /// told that it began, and nobody was asked for the whole recording since then.
+    fn has_unnoticed_words(&self, utt: UttId) -> bool {
+        let order = &self.orders[&utt];
+        let mut ended = self.ended_by_key.iter();
+        let Some((_, ended_ms, _)) = ended.find(|(it, ..)| *it == utt) else {
+            return false;
+        };
+        let heard = order.passes.iter().filter(|it| it.heard.is_some());
+        let asked_ms = heard.map(|it| it.asked_ms).max().unwrap_or(0);
+        self.pieces.values().any(|it| {
+            let is_in_it = it.began_ms < *ended_ms && it.to > order.from;
+            let is_unknown = !it.is_noticed && it.began_ms > asked_ms;
+            is_in_it && is_unknown && !it.words.is_empty()
+        })
     }
 
     /// Which order the speech that has just begun is a part of.
