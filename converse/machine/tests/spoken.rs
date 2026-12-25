@@ -961,12 +961,17 @@ impl Conversation {
         );
     }
 
-    /// Whether there can be words next to one of the keys around this recording.
+    /// Whether there can be words next to one of the keys around this recording, or to the dictation
+    /// that ended it.
     fn is_key_near_words(&self, utt: UttId) -> bool {
         let near_ms = 3 * LAG_MS;
         let order = &self.orders[&utt];
         let mut own = order.pieces.iter().map(|seg| &self.pieces[seg]);
-        let has_early = own.any(|it| it.to <= (order.pressed_ms + near_ms) * SAMPLES_PER_MS);
+        let dictated_ms = self.dictated_ms.start;
+        let is_early = |it: &Piece| it.to <= (order.pressed_ms + near_ms) * SAMPLES_PER_MS;
+        let is_at_dictation =
+            |it: &Piece| (it.began_ms..it.began_ms + near_ms).contains(&dictated_ms);
+        let has_early = own.any(|it| is_early(it) || is_at_dictation(it));
         let mut ended = self.ended_by_key.iter();
         let ended = ended.rfind(|(it, ..)| *it == utt);
         let is_late = |it: &Piece| ended.is_some_and(|(_, ms, _)| it.began_ms < ms + near_ms);
@@ -1293,7 +1298,11 @@ impl Conversation {
                     self.demand(ear != EarState::Capturing, "an order takes dictated words");
                     return self.join_speech(utt, *seg);
                 }
-                if let Some((utt, ended_ms, ended)) = self.find_ended_before(began_ms, to) {
+                let dictated = self.dictated_ms.start.saturating_mul(SAMPLES_PER_MS);
+                let is_before_dictation = |utt: &UttId| self.orders[utt].pressed < dictated;
+                let ended = self.find_ended_before(began_ms, to);
+                let ended = ended.filter(|(utt, ..)| !is_dictated || !is_before_dictation(utt));
+                if let Some((utt, ended_ms, ended)) = ended {
                     let order = &self.orders[&utt];
                     let is_before = began_ms < self.limit_by_next_key(ended_ms, ended);
                     let is_before = is_before && to > order.pressed;

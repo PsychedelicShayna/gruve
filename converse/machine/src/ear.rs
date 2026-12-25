@@ -88,6 +88,8 @@ pub(crate) struct NewSpeech {
     pub(crate) is_over_sound: bool,
     /// Perhaps they are a part of an earlier utterance than the one that gets them.
     pub(crate) is_place_unclear: bool,
+    /// Perhaps they are already meant for the dictation.
+    pub(crate) may_be_dictated: bool,
 }
 
 impl Machine {
@@ -223,7 +225,10 @@ impl Machine {
     /// Words that nobody has noticed yet still belong to the utterance.
     pub(crate) fn wait_for_last_words(&mut self, utt: UttId) {
         let lag = self.limits.sample_lag;
-        let until = self.count_latest_sample();
+        let mut until = self.count_latest_sample();
+        if self.ear.is_dictating {
+            until = until.min(self.ear.dictated.start);
+        }
         let timers = &self.timers;
         let ended = &mut self.ear.ended;
         ended.retain(|it| it.is_given_up || timers.is_running(Timer::Heard(it.utt)));
@@ -318,6 +323,13 @@ impl Machine {
         !utterances.is_empty()
     }
 
+    /// Whether this is so close before the dictation that it can already be a part of that.
+    fn may_be_dictated(&self, sample: u64) -> bool {
+        let lag = self.limits.sample_lag.as_millis() as u64 * SAMPLES_PER_MS;
+        let start = self.ear.dictated.start;
+        (start.saturating_sub(lag)..start).contains(&sample)
+    }
+
     /// Where the microphone can be by now. The newest sample is on its way for so long.
     pub(crate) fn count_latest_sample(&self) -> u64 {
         self.sample + self.limits.sample_lag.as_millis() as u64 * SAMPLES_PER_MS
@@ -398,6 +410,7 @@ impl Machine {
             asked,
             is_over_sound: self.ear.is_pc_playing || sample < self.ear.sound_until,
             is_place_unclear: false,
+            may_be_dictated: self.may_be_dictated(sample),
         };
         let ended = self.find_just_ended(sample);
         let ended = ended.map(|it| (it.utt, it.is_given_up, it.seq));

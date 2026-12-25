@@ -113,6 +113,8 @@ struct Segment {
     is_over_sound: bool,
     /// Perhaps it belongs to an earlier recording.
     is_place_unclear: bool,
+    /// Perhaps it is already meant for the dictation.
+    may_be_dictated: bool,
     /// The question that was the newest one when it began.
     question: Option<NewestAsk>,
     /// The event with which it began.
@@ -443,12 +445,13 @@ impl Spoken {
         self.requests.len() < known
     }
 
-    /// Whether nobody can tell on which side of the key that began it some words were.
-    fn is_beginning_unclear(&self) -> bool {
+    /// Whether nobody can tell on which side of the key that began it, or of a dictation, some words
+    /// were.
+    fn is_side_unclear(&self) -> bool {
         let mut pieces = self.segments.iter();
         // Without an end, it can have been over as soon as it had begun.
         let is_early = |it: &Segment| it.to.unwrap_or(it.from) <= self.pressed_latest;
-        pieces.any(|it| it.heard != Heard::Nothing && is_early(it))
+        pieces.any(|it| it.heard != Heard::Nothing && (is_early(it) || it.may_be_dictated))
     }
 
     /// Whether this later recording has words that no piece tells the place of, and that can have been
@@ -510,6 +513,7 @@ impl Spoken {
             witness: None,
             is_over_sound: speech.is_over_sound,
             is_place_unclear: speech.is_place_unclear,
+            may_be_dictated: speech.may_be_dictated,
             question: speech.asked,
             began_seq: speech.seq,
             noticed_seq: speech.noticed_seq,
@@ -734,7 +738,7 @@ impl Spoken {
             return Yes::IsElsewhere;
         }
         let is_doubtful = is_end_unclear
-            || self.is_beginning_unclear()
+            || self.is_side_unclear()
             || self.is_yes_disputed(text)
             || !self.is_yes_complete(text);
         if is_doubtful {
@@ -2118,6 +2122,7 @@ mod tests {
             is_over_sound: false,
             is_place_unclear: false,
         });
+            may_be_dictated: false,
         spoken.segments.remove(0)
     }
 
