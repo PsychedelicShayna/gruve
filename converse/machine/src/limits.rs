@@ -46,6 +46,16 @@ pub struct Limits {
     pub probe: Duration,
     /// A fresh conversation opens.
     pub new_session: Duration,
+    /// What this PC played can still be heard for this long, because of buffers and echoes.
+    pub sound_lingers: Duration,
+    /// Samples come from the microphone in pieces, so the newest one that is known can be this old.
+    pub sample_lag: Duration,
+    /// Nobody can speak about something that happened less than this before. This is longer than the
+    /// lag, so it also covers what is not known about the place of an event in the recording.
+    pub reaction: Duration,
+    /// The beginning of speech is usually noticed within this time. If it took longer, nobody knows
+    /// what came before it.
+    pub speech_noticed: Duration,
     /// The first soft sign that work goes on.
     pub tick: Duration,
     /// Every further one.
@@ -94,6 +104,10 @@ impl Default for Limits {
             silent: Duration::from_secs(90),
             probe: Duration::from_secs(5),
             new_session: Duration::from_secs(5),
+            sound_lingers: Duration::from_millis(200),
+            sample_lag: Duration::from_millis(100),
+            reaction: Duration::from_millis(200),
+            speech_noticed: Duration::from_secs(5),
             tick: Duration::from_secs(20),
             tick_again: Duration::from_secs(60),
             active: Duration::from_secs(90),

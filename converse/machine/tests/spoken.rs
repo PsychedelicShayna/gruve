@@ -18,11 +18,18 @@ use gruve_events::{
     PromptId, Prompting, Report, Rest, SegId, Stage, State, Tool, UttId, Witness, WorkerId,
 };
 use hearing::{
-    Hearing, Newest, Order, Pass, Piece, Request, Said, find_first_order, list_words, read_command,
+    Final, Hearing, Newest, Order, Pass, Piece, Request, Said, find_first_order, list_words,
+    read_command,
 };
 use player::Player;
 
 const SAMPLES_PER_MS: u64 = 16;
+/// The microphone can hear a sound of this PC a little longer than it lasts.
+const LINGERS_MS: u64 = 200;
+/// The newest sample that is known can be this old.
+const LAG_MS: u64 = 100;
+/// The beginning of speech is usually noticed within this time.
+const NOTICED_MS: u64 = 5_000;
 /// The end of speech is only noticed after a short silence.
 const SILENCE_MS: u64 = 400;
 /// A conversation that is still busy after so many steps never comes to rest.
@@ -55,12 +62,16 @@ struct Conversation {
     is_mic_up: bool,
     is_dictating: bool,
     is_pc_playing: bool,
+    /// Until when the microphone can hear a sound of the PC that is over.
+    sound_until_ms: u64,
     is_media_paused: bool,
     pieces: BTreeMap<SegId, Piece>,
     revisions: BTreeMap<SegId, u32>,
     orders: BTreeMap<UttId, Order>,
     /// The order that was spoken last.
     capturing: Option<UttId>,
+    /// The order that the key ended last, when that was, and with which event.
+    ended_by_key: Option<(UttId, u64, u64)>,
     words: u64,
     calls: u64,
     questions: u64,
@@ -108,11 +119,13 @@ impl Conversation {
             is_mic_up: false,
             is_dictating: false,
             is_pc_playing: false,
+            sound_until_ms: 0,
             is_media_paused: false,
             pieces: BTreeMap::new(),
             revisions: BTreeMap::new(),
             orders: BTreeMap::new(),
             capturing: None,
+            ended_by_key: None,
             words: 0,
             calls: 0,
             questions: 0,
@@ -154,6 +167,7 @@ impl Conversation {
         Hearing {
             pieces: order.pieces.iter().map(|seg| &self.pieces[seg]).collect(),
             passes: &order.passes,
+            meanings: &order.meanings,
             given: order.given,
         }
     }
@@ -185,6 +199,8 @@ impl Conversation {
                 ("never", "mind"),
                 ("fresh", "conversation"),
                 ("computer fresh", "conversation"),
+                ("cancel", "that"),
+                ("stop cancel", "that"),
             ];
             let (first, rest) = self.dice.pick(&halves);
             self.rest_of_phrase = Some(rest);
@@ -196,8 +212,10 @@ impl Conversation {
     fn think_of_words(&mut self) -> Vec<String> {
         let phrases = [
             "stop",
+            "cancel that",
             "never mind",
             "try again",
+            "don't try again",
             "yes",
             "yes",
             "no",
@@ -224,7 +242,7 @@ impl Conversation {
 
     // The person
 
-    fn begin_to_speak(&mut self) -> Event {
+    fn begin_to_speak(&mut self) {
         let seg = SegId(self.pieces.len() as u64 + 1);
         let is_noise = self.dice.one_in(10);
         // What GRUVE says itself is an echo too, and it is not announced as sound.
@@ -241,35 +259,49 @@ impl Conversation {
             true => Vec::new(),
             false => self.say_words(),
         };
+        // The listener needs a moment to notice it, and now and then a very long one.
+        let late_ms = match self.dice.below(40) {
+            0 => self.dice.below(7_000),
+            1..20 => self.dice.below(400),
+            _ => 0,
+        };
+        let length_ms = SILENCE_MS + 200 + self.dice.below(2_500);
         let turn = self.question_turns;
         let asked = self.newest_question.map(|ask| Newest { ask, turn });
         let piece = Piece {
             words,
             witness,
             asked,
-            began: self.player.count_events() + 1,
-            is_over_sound: self.is_pc_playing,
+            began: self.player.count_events(),
+            began_last: self.player.count_events(),
+            began_ms: self.now_ms,
+            to: (self.now_ms + length_ms - SILENCE_MS) * SAMPLES_PER_MS,
+            is_over_sound: self.is_pc_playing || self.now_ms < self.sound_until_ms,
             is_going_on: true,
+            is_noticed: false,
             order: None,
             heard: None,
+            finals: Vec::new(),
             answers: Vec::new(),
+            counting: Vec::new(),
+            first_words_ms: None,
+            is_doubted: false,
             requests: Vec::new(),
             rev: None,
             is_heard_as_echo: false,
             is_draft_warned: false,
         };
-        let length_ms = SILENCE_MS + 200 + self.dice.below(2_500);
+        let from = self.now_ms * SAMPLES_PER_MS;
         let end = Event::SpeechEnd {
             seg,
-            from: self.now_ms * SAMPLES_PER_MS,
-            to: (self.now_ms + length_ms - SILENCE_MS) * SAMPLES_PER_MS,
+            from,
+            to: from + (length_ms - SILENCE_MS) * SAMPLES_PER_MS,
         };
         self.pieces.insert(seg, piece);
-        self.expect(length_ms, Source::Person, 0, end);
-        Event::SpeechStart {
-            seg,
-            sample: self.now_ms * SAMPLES_PER_MS,
-        }
+        self.player.unnoticed.push(from);
+        let start = Event::SpeechStart { seg, sample: from };
+        self.expect(late_ms, Source::Person, 0, start);
+        self.expect(length_ms.max(late_ms + 1), Source::Person, 0, end);
     }
 
     fn is_anybody_speaking(&self) -> bool {
@@ -296,7 +328,10 @@ impl Conversation {
     fn person_acts(&mut self) -> Option<Event> {
         let is_silent = !self.is_anybody_speaking();
         Some(match self.dice.below(24) {
-            0..=9 if is_silent && self.is_mic_up => self.begin_to_speak(),
+            0..=9 if is_silent && self.is_mic_up => {
+                self.begin_to_speak();
+                return None;
+            }
             10..=13 => Event::KeyTalk { down: true },
             14 => Event::PcAudio {
                 playing: !self.is_pc_playing,
@@ -384,6 +419,15 @@ impl Conversation {
         self.expect(after_ms, source, cause, event);
     }
 
+    /// A "don't" that nobody said is as bad as a lost one: the answers differ in it.
+    fn add_a_denial(&mut self, words: &mut Vec<String>) {
+        if !self.is_smooth && !words.is_empty() && self.dice.one_in(20) {
+            let place = self.dice.below(words.len() as u64) as usize;
+            let denial = self.dice.pick(&["don't", "'Don't'", "donʼt", "didn't"]);
+            words.insert(place, denial.to_owned());
+        }
+    }
+
     fn miss_a_word(&mut self, words: &mut Vec<String>) {
         if !self.is_smooth && !words.is_empty() && self.dice.one_in(12) {
             words.remove(self.dice.below(words.len() as u64) as usize);
@@ -403,6 +447,7 @@ impl Conversation {
         let witness = piece.witness;
         let mut words = piece.words.clone();
         self.miss_a_word(&mut words);
+        self.add_a_denial(&mut words);
         if !self.is_smooth && self.dice.one_in(12) {
             mishear(&mut words);
         }
@@ -413,7 +458,20 @@ impl Conversation {
         let rev = self.revisions.entry(seg).or_default();
         *rev += 2;
         let rev = *rev;
-        if self.dice.one_in(4) {
+        if !self.is_smooth && self.dice.one_in(12) {
+            // The witness changes its mind, in whatever order that is told.
+            let before = Event::TextSegment {
+                seg,
+                rev: rev - 1,
+                text: text.clone(),
+                last: true,
+                witness: self
+                    .dice
+                    .pick(&[Witness::Clear, Witness::Unknown, Witness::Echo]),
+            };
+            let after_ms = self.dice.below(2_500);
+            self.expect(after_ms, Source::Recogniser, cause, before);
+        } else if self.dice.one_in(4) {
             let draft = Event::TextSegment {
                 seg,
                 rev: rev - 1,
@@ -441,6 +499,7 @@ impl Conversation {
             words = Vec::new();
         }
         self.miss_a_word(&mut words);
+        self.add_a_denial(&mut words);
         let is_made_up = !self.is_smooth && self.dice.one_in(12);
         if is_made_up {
             words = self.think_of_words();
@@ -622,7 +681,17 @@ impl Conversation {
         );
 
         match rest {
-            Rest::Empty => self.demand(hearing.has_nothing(self.now_ms), "words are thrown away"),
+            Rest::Empty => {
+                self.demand(hearing.has_nothing(self.now_ms), "words are thrown away");
+                let mut passes = hearing.passes.iter();
+                let is_all = |it: &Pass| it.pieces == hearing.pieces.len() && it.heard.is_some();
+                let mut pieces = hearing.pieces.iter();
+                let is_from_pc = !hearing.pieces.is_empty() && pieces.all(|it| it.is_known_echo());
+                self.demand(
+                    !order.was_kept || is_from_pc || passes.any(is_all),
+                    "a recording that was sent again is thrown away unheard",
+                );
+            }
             Rest::Done => self.demand(
                 order.times_sent > 0
                     || !hearing.list_commands().is_empty()
@@ -641,7 +710,9 @@ impl Conversation {
         }
         if let Some(order) = self.orders.get_mut(&utt) {
             order.rest = Some(rest);
+            order.stop_all(self.player.count_events());
             if matches!(rest, Rest::Kept(_)) {
+                order.begin_to_rest(self.player.count_events());
                 order.was_kept = true;
                 order.kept = self.player.count_events();
             }
@@ -651,18 +722,27 @@ impl Conversation {
     /// Whether the command can end this order. It cannot mean one that was given later, and "never
     /// mind" means the last one.
     fn is_meant(&self, order: &Order, said: &Said) -> bool {
+        // Also one that went out or was dropped since then, because it was the one that was meant.
         let is_newer = |other: &Order| {
-            let is_waiting = other.rest.is_none() && !other.is_sent;
-            is_waiting && other.given > order.given && other.given <= said.began
+            other.find_waiting_since(said.began_first, said.began) > Some(order.given)
         };
         order.given <= said.said_last
             && match said.command {
                 Command::Stop | Command::Fresh => true,
                 Command::NeverMind => {
-                    order.given <= said.began_first && !self.orders.values().any(is_newer)
+                    !said.is_denied
+                        && order.given <= said.began_first
+                        && !self.orders.values().any(is_newer)
                 }
                 _ => false,
             }
+    }
+
+    /// "Try again" means the last order that had failed by then, whichever possible time counts.
+    fn is_retry_of(&self, order: &Order, said: &Said) -> bool {
+        let is_newer =
+            |other: &Order| other.find_kept_since(said.began_first, said.began) > Some(order.kept);
+        !said.is_denied && order.kept <= said.began_first && !self.orders.values().any(is_newer)
     }
 
     /// A "yes" or "no" has to be about the question that was open when it was said.
@@ -787,9 +867,11 @@ impl Conversation {
                 self.is_media_paused = false;
             }
 
-            Effect::Emit(Event::UttBegan { utt, began, .. }) => {
+            Effect::Emit(Event::UttBegan { utt, began, from }) => {
                 let order = self.orders.entry(*utt).or_default();
+                order.from = *from;
                 order.given = cause;
+                order.begin_to_wait(cause);
                 if let Event::Typed { text } = event {
                     order.typed = Some(list_words(text));
                 }
@@ -801,7 +883,7 @@ impl Conversation {
                 let order = &self.orders[utt];
                 let was_kept = matches!(order.rest, Some(Rest::Kept(_)));
                 let is_wanted =
-                    |it: &Said| it.command == Command::TryAgain && order.kept <= it.began;
+                    |it: &Said| it.command == Command::TryAgain && self.is_retry_of(order, it);
                 self.demand(
                     !was_kept
                         || *stage == Stage::Sent
@@ -813,6 +895,10 @@ impl Conversation {
                     order.is_sent = *stage == Stage::Sent;
                     if order.rest.take().is_some() && !order.is_sent {
                         order.given = cause;
+                        order.begin_to_wait(cause);
+                    }
+                    if order.is_sent {
+                        order.stop_all(cause);
                     }
                 }
             }
@@ -845,49 +931,87 @@ impl Conversation {
         before: (EarState, Option<Stage>),
         effects: &[Effect],
     ) {
+        let seq = self.player.count_events();
         let is_reopened = effects
             .iter()
             .any(|effect| matches!(effect, Effect::Emit(Event::UttReopened { .. })));
         match event {
             Event::SpeechStart { seg, .. } => {
                 let (ear, stage) = before;
-                let is_open = matches!(stage, Some(Stage::Settling | Stage::Checking));
+                let is_stage_open = matches!(stage, Some(Stage::Settling | Stage::Checking));
+                let (began_ms, to) = (self.pieces[seg].began_ms, self.pieces[seg].to);
+                if let Some((utt, ended_ms, ended)) = self.ended_by_key {
+                    let order = &self.orders[&utt];
+                    let is_before = began_ms < ended_ms && to > order.from;
+                    // One that was kept since then does not wait for them any more.
+                    let is_open = order.rest.is_none() && order.kept < ended;
+                    let is_lost = order.rest == Some(Rest::Empty) || order.times_sent > 0;
+                    // The recording has them, if anybody listened to it since it was kept.
+                    let is_heard = |it: &Pass| it.asked > order.kept && it.heard.is_some();
+                    let is_lost = is_lost && !(order.was_kept && order.passes.iter().any(is_heard));
+                    self.demand(
+                        !is_before || !is_lost,
+                        "the last words before the key are lost",
+                    );
+                    self.demand(!is_before || !is_reopened, "the key does not end the order");
+                    // Right behind the key, nobody can tell whether it was before.
+                    let is_right_behind = began_ms < ended_ms + 2 * LAG_MS && !is_reopened;
+                    let is_joined = is_stage_open && is_right_behind && ear == EarState::Tail;
+                    // The machine counts from the newest sample that it knew.
+                    let known_ms = self.player.find_sample(ended_ms) / SAMPLES_PER_MS;
+                    let is_just_behind = began_ms < known_ms + LAG_MS && order.times_sent == 0;
+                    let is_joined = is_joined || is_just_behind;
+                    if is_open && to > order.from && (is_before || is_joined) {
+                        return self.join_speech(utt, *seg);
+                    }
+                }
+                let captured = self.capturing;
+                // Words that were over before are no part of it.
+                if captured.is_some_and(|utt| to <= self.orders[&utt].from) {
+                    return;
+                }
                 self.demand(
-                    ear != EarState::Tail || !is_open || is_reopened,
+                    ear != EarState::Tail || !is_stage_open || is_reopened,
                     "somebody goes on, and it is not noticed",
                 );
-                if ear == EarState::Capturing || is_reopened {
-                    self.join_speech(*seg);
+                let captured = captured.filter(|_| ear == EarState::Capturing || is_reopened);
+                if let Some(utt) = captured {
+                    self.join_speech(utt, *seg);
                 }
             }
             Event::KeyTalk { down: true } => {
-                let began = effects.iter().find_map(|effect| match effect {
-                    Effect::Emit(Event::UttBegan { utt, .. }) => Some(*utt),
+                let ended = effects.iter().find_map(|effect| match effect {
+                    Effect::Emit(Event::UttEnded { utt, .. }) => Some((*utt, self.now_ms, seq)),
                     _ => None,
                 });
-                let Some(utt) = began else {
+                self.ended_by_key = ended.or(self.ended_by_key);
+                let began = effects.iter().find_map(|effect| match effect {
+                    Effect::Emit(Event::UttBegan { utt, from, .. }) => Some((*utt, *from)),
+                    _ => None,
+                });
+                let Some((utt, from)) = began else {
                     return;
                 };
                 self.demand(!self.is_dictating, "the key takes words from the dictation");
                 self.orders.entry(utt).or_default();
                 self.capturing = Some(utt);
                 // Whoever has just begun to speak means the whole sentence.
-                let speaking = self.pieces.iter();
-                let mut speaking = speaking.filter(|(_, it)| it.is_going_on && it.order.is_none());
+                let speaking = self.pieces.iter().filter(|(_, it)| it.to > from);
+                let mut speaking = speaking
+                    .filter(|(_, it)| it.is_noticed && it.is_going_on && it.order.is_none());
                 if let Some(seg) = speaking.next().map(|(seg, _)| *seg) {
-                    self.join_speech(seg);
+                    self.join_speech(utt, seg);
                 }
             }
             _ => {}
         }
     }
 
-    fn join_speech(&mut self, seg: SegId) {
-        let order = self.capturing;
+    fn join_speech(&mut self, utt: UttId, seg: SegId) {
         if let Some(piece) = self.pieces.get_mut(&seg) {
-            piece.order = order;
+            piece.order = Some(utt);
         }
-        if let Some(order) = order.and_then(|utt| self.orders.get_mut(&utt)) {
+        if let Some(order) = self.orders.get_mut(&utt) {
             order.pieces.push(seg);
         }
     }
@@ -944,25 +1068,14 @@ impl Conversation {
                     return;
                 }
                 note_answered(piece, cause);
-                let words = list_words(text);
-                let is_echo = *witness == Witness::Echo;
-                if !is_echo {
-                    piece.answers.push(words.clone());
-                }
-                // In whatever order the answers come, one with fewer words does not take back what
-                // another one had.
-                let is_better = match &piece.heard {
-                    Some(known) if !is_echo && !piece.is_heard_as_echo => {
-                        words.len() > known.len() || is_newer && words.len() == known.len()
-                    }
-                    Some(_) => is_newer,
-                    None => true,
-                };
-                piece.rev = piece.rev.max(Some(*rev));
-                if is_better {
-                    piece.is_heard_as_echo = is_echo;
-                    piece.heard = Some(words);
-                }
+                piece.note_final(
+                    self.now_ms,
+                    Final {
+                        rev: *rev,
+                        words: list_words(text),
+                        witness: *witness,
+                    },
+                );
             }
             Event::TextFailed { seg, .. } => {
                 if let Some(piece) = self.pieces.get_mut(seg) {
@@ -990,8 +1103,24 @@ impl Conversation {
                 for piece in self.pieces.values_mut() {
                     piece.is_going_on = false;
                 }
-                let is_end = |due: &Due| matches!(due.event, Event::SpeechEnd { .. });
-                self.due.retain(|due| !is_end(due));
+                let is_speech = |due: &Due| {
+                    matches!(
+                        due.event,
+                        Event::SpeechStart { .. } | Event::SpeechEnd { .. }
+                    )
+                };
+                self.due.retain(|due| !is_speech(due));
+            }
+            Event::SpeechStart { seg, .. } => {
+                if let Some(piece) = self.pieces.get_mut(seg) {
+                    piece.is_noticed = true;
+                    // After that long, nobody knows any more what came before it.
+                    // Next to its beginning, nobody can tell which came first.
+                    let near_ms = self.now_ms.min(piece.began_ms + LAG_MS);
+                    let known_ms = self.now_ms.saturating_sub(NOTICED_MS).max(near_ms);
+                    let known = self.player.count_events_until(known_ms);
+                    piece.began_last = piece.began_last.max(known);
+                }
             }
             Event::SpeechEnd { seg, .. } => {
                 if let Some(piece) = self.pieces.get_mut(seg) {
@@ -999,6 +1128,9 @@ impl Conversation {
                 }
             }
             Event::PcAudio { playing } => {
+                // The machine counts from the newest sample that it knows, and allows for that.
+                let known_ms = self.player.find_sample(self.now_ms) / SAMPLES_PER_MS;
+                self.sound_until_ms = known_ms + LAG_MS + LINGERS_MS;
                 self.is_pc_playing = *playing;
                 for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
                     piece.is_over_sound |= playing;
@@ -1020,6 +1152,15 @@ impl Conversation {
         let cause = self.player.count_events();
         let by = self.find_obeyed(effects);
         let mut said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
+        if let Some(utt) = by {
+            // A "don't" can still come, so nothing may have been taken back or sent for these.
+            let hearing = self.find_hearing(utt);
+            let is_early = |it: &Said| {
+                matches!(it.command, Command::NeverMind | Command::TryAgain)
+                    && hearing.is_answer_awaited(it.command, self.now_ms)
+            };
+            said.retain(|it| !is_early(it));
+        }
         said.extend(self.find_fresh_call(effects));
         for effect in effects {
             if matches!(effect, Effect::StopAgent) {
@@ -1033,7 +1174,18 @@ impl Conversation {
         }
         self.check_ended(&said);
         self.check_stop();
+        self.check_settling();
         self.follow_questions();
+    }
+
+    /// Answers can be lost, so nothing may depend on them alone.
+    fn check_settling(&self) {
+        let utterances = self.player.snapshot().utterances;
+        let mut settling = utterances.iter().filter(|it| it.stage == Stage::Settling);
+        self.demand(
+            settling.all(|it| self.player.is_settling_limited(it.utt)),
+            "an order waits for an answer without a time limit",
+        );
     }
 
     /// The order that opens a fresh conversation goes out in this step.
@@ -1084,16 +1236,28 @@ impl Conversation {
     fn follow_questions(&mut self) {
         let asks = self.player.snapshot().asks;
         let newest = asks.last().map(|ask| ask.ask);
-        self.question_turns += u64::from(newest != self.newest_question);
+        if newest != self.newest_question {
+            self.question_turns += 1;
+        }
         self.newest_question = newest;
         for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
             piece.asked = piece.asked.filter(|asked| Some(asked.ask) == newest);
         }
     }
 
+    fn note_meanings(&mut self) {
+        let spoken = self.orders.iter().filter(|(_, it)| !it.pieces.is_empty());
+        let spoken: Vec<_> = spoken.map(|(utt, _)| *utt).collect();
+        for utt in spoken {
+            let meanings = self.find_hearing(utt).list_meanings(self.now_ms);
+            self.orders.get_mut(&utt).unwrap().meanings = meanings;
+        }
+    }
+
     fn feed(&mut self, cause: u64, event: Event) {
         self.follow_event(&event);
         self.note_heard(&event, cause);
+        self.note_meanings();
         let snapshot = self.player.snapshot();
         let mut open = snapshot.utterances.iter();
         let current = open.find(|open| Some(open.utt) == self.capturing);
@@ -1154,6 +1318,7 @@ impl Conversation {
 
     fn play(&mut self) {
         let source = "desk".to_owned();
+        self.player.chunk_ms = self.dice.pick(&[1, 32, LAG_MS]);
         self.feed(0, Event::MicUp { source });
 
         let length = 12 + (self.number / 50).min(60);

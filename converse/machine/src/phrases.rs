@@ -13,6 +13,9 @@ const WAKE_PHRASES: &[&[&str]] = &[
     &["no", "1"],
 ];
 
+/// They turn round what follows, as every word with "n't" at its end does.
+const DENIALS: &[&str] = &["dont", "not", "never", "cannot", "without"];
+
 const LEAD_IN_WORDS: &[&str] = &[
     "hey", "ok", "okay", "alright", "right", "yes", "yeah", "yep", "so", "well", "um", "uh", "and",
 ];
@@ -82,14 +85,29 @@ struct Word {
     stands_alone: bool,
 }
 
-/// Everything that is no letter, digit or apostrophe separates words, with or without a space.
+/// Every sign that a recogniser writes for an apostrophe.
+const APOSTROPHES: &[char] = &['\'', '’', '‘', 'ʼ', 'ʻ', '′', '´', '`', '＇'];
+
+/// Behind a number these can mean inches. They can also close a quotation, but in doubt a number is
+/// not GRUVE's name.
+const DOUBLE_QUOTES: &[char] = &['"', '”'];
+
+/// Everything that is no letter or digit separates words, with or without a space. Only an apostrophe
+/// inside a word belongs to it. At its beginning or end it is a quotation mark.
 fn split_into_words(text: &str) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
     let mut is_inside = false;
 
     for (place, character) in text.char_indices() {
-        let is_apostrophe = matches!(character, '\'' | '’');
-        if !character.is_alphanumeric() && !is_apostrophe {
+        let is_apostrophe = APOSTROPHES.contains(&character);
+        if is_apostrophe && is_inside {
+            // Two in a row are one that was written twice.
+            if let Some(word) = words.last_mut().filter(|it| !it.plain.ends_with('\'')) {
+                word.plain.push('\'');
+            }
+            continue;
+        }
+        if is_apostrophe || !character.is_alphanumeric() {
             is_inside = false;
             continue;
         }
@@ -105,19 +123,24 @@ fn split_into_words(text: &str) -> Vec<Word> {
         }
         if let Some(word) = words.last_mut() {
             word.end = place + character.len_utf8();
-            match is_apostrophe {
-                true => word.plain.push('\''),
-                false => word.plain.extend(character.to_lowercase()),
-            }
+            word.plain.extend(character.to_lowercase());
         }
+    }
+    for word in &mut words {
+        word.plain.truncate(word.plain.trim_end_matches('\'').len());
     }
 
     let begins: Vec<_> = words.iter().map(|word| word.begin).skip(1).collect();
     let ends = begins.into_iter().chain([text.len()]);
     let mut before = 0;
     for (word, next) in words.iter_mut().zip(ends) {
+        let after = &text[word.end..next];
+        // In 1' and 1" the sign says what is counted, also with a space before it.
+        let sign = after.trim_start();
+        let is_sign = sign.starts_with(APOSTROPHES) || sign.starts_with(DOUBLE_QUOTES);
+        let is_measure = word.plain.ends_with(char::is_numeric) && is_sign;
         word.stands_alone =
-            is_plain_gap(&text[before..word.begin]) && ends_plainly(&text[word.end..next]);
+            is_plain_gap(&text[before..word.begin]) && ends_plainly(after) && !is_measure;
         before = word.end;
     }
     words
@@ -132,8 +155,8 @@ fn is_plain_gap(gap: &str) -> bool {
 /// Whether a number is over before this, as "1." is, but not "1%" or "1/2". In "1.5" the "5" is a
 /// word of its own, and no command has it.
 fn ends_plainly(gap: &str) -> bool {
-    let is_plain =
-        |it: char| it.is_whitespace() || SEPARATORS.contains(&it) || matches!(it, '-' | '\'' | '(');
+    let is_sign = |it: char| APOSTROPHES.contains(&it) || matches!(it, '-' | '(');
+    let is_plain = |it: char| it.is_whitespace() || SEPARATORS.contains(&it) || is_sign(it);
     gap.chars().all(is_plain)
 }
 
@@ -153,6 +176,10 @@ fn starts_with(words: &[Word], phrase: &[&str]) -> bool {
 
 fn starts_with_wake_phrase(words: &[Word]) -> bool {
     WAKE_PHRASES.iter().any(|phrase| starts_with(words, phrase))
+}
+
+fn has_wake_phrase(words: &[Word]) -> bool {
+    (0..words.len()).any(|at| starts_with_wake_phrase(&words[at..]))
 }
 
 fn ends_with(words: &[Word], phrase: &[&str]) -> bool {
@@ -200,16 +227,46 @@ fn find_endings(words: &[Word]) -> Vec<usize> {
 
 fn find_command(words: &[Word], beginnings: &[usize]) -> Option<Command> {
     let endings = find_endings(words);
+    let mut commands = COMMANDS.iter().map(|(_, command)| *command);
+    commands.find(|command| is_only(words, beginnings, &endings, *command))
+}
 
-    COMMANDS.iter().find_map(|(phrase, command)| {
-        let is_whole_content = beginnings.iter().any(|begin| {
-            endings
-                .iter()
-                .any(|end| end.checked_sub(*begin) == Some(phrase.len()))
-                && starts_with(&words[*begin..], phrase)
-        });
-        is_whole_content.then_some(*command)
-    })
+/// Whether the words are this command and nothing else. Whoever is in a hurry says it more than
+/// once, as in "Stop! Computer, stop!", and a "no" can lead in to a stop.
+fn is_only(words: &[Word], beginnings: &[usize], endings: &[usize], wanted: Command) -> bool {
+    let phrases = COMMANDS.iter().filter(|(_, command)| *command == wanted);
+    // Where the command can begin, and where it was said. A recogniser can repeat a word without end,
+    // so every place is looked at once.
+    let mut can_begin = vec![false; words.len() + 1];
+    let mut is_said = can_begin.clone();
+    beginnings.iter().for_each(|at| can_begin[*at] = true);
+
+    for at in 0..words.len() {
+        let rest = &words[at..];
+        if is_said[at] {
+            // "Stop, Computer, will you? Stop!"
+            let ends = END_PHRASES.iter().chain(WAKE_PHRASES);
+            let ends = ends.filter(|it| starts_with(rest, it));
+            ends.for_each(|it| is_said[at + it.len()] = true);
+            let again = find_beginnings(rest).into_iter();
+            again.for_each(|it| can_begin[at + it] = true);
+        }
+        if !can_begin[at] {
+            continue;
+        }
+        let said = phrases.clone().filter(|(it, _)| starts_with(rest, it));
+        for end in said.map(|(phrase, _)| at + phrase.len()) {
+            if endings.contains(&end) {
+                return true;
+            }
+            is_said[end] = true;
+        }
+        let is_no = wanted == Command::Stop && starts_with(rest, &["no"]);
+        if is_no || starts_with(rest, &["yes"]) {
+            is_said[at + 1] = true;
+        }
+    }
+    false
 }
 
 /// Leaves out what ends the sentence before, but no sign that belongs to the next word.
@@ -217,15 +274,14 @@ fn skip_separators(text: &str) -> &str {
     text.trim_start_matches(SEPARATORS).trim()
 }
 
+/// Whether the text is this command and says nothing else.
+pub(crate) fn is_command(text: &str, wanted: Command) -> bool {
+    matches!(understand(text), Meaning::Command { command, .. } if command == wanted)
+}
+
 /// Whether the text asks for an explanation and says nothing else.
 pub(crate) fn wants_words(text: &str) -> bool {
-    matches!(
-        understand(text),
-        Meaning::Command {
-            command: Command::Explain,
-            ..
-        }
-    )
+    is_command(text, Command::Explain)
 }
 
 /// The words alone, for comparing two texts.
@@ -259,15 +315,41 @@ pub(crate) fn fits_into(text: &str, wanted: Command) -> bool {
     })
 }
 
+/// Whether anything is said, and GRUVE's name is not in it.
+pub(crate) fn is_unnamed(text: &str) -> bool {
+    let words = split_into_words(text);
+    !words.is_empty() && !has_wake_phrase(&words)
+}
+
 /// Whether any of these words is a part of this command.
 pub(crate) fn has_word_of(text: &str, wanted: Command) -> bool {
     let words = split_into_words(text);
     words.iter().any(|word| is_word_of(&word.plain, wanted))
 }
 
+/// Whether this word turns round what follows, and is no part of the command itself.
+pub(crate) fn is_denial(word: &str, wanted: Command) -> bool {
+    (DENIALS.contains(&word) || word.ends_with("n't")) && !is_word_of(word, wanted)
+}
+
 fn is_word_of(word: &str, wanted: Command) -> bool {
     let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
     commands.any(|(phrase, _)| phrase.contains(&word))
+}
+
+/// Whether the machine waits for every answer about what was said before it obeys this. It allows,
+/// takes back or sends something, so nothing that is still to come may say otherwise.
+pub(crate) fn needs_every_answer(command: Command) -> bool {
+    use Command::{Approve, NeverMind, TryAgain};
+    matches!(command, Approve | NeverMind | TryAgain)
+}
+
+/// The command that this text is, if it has to wait like that.
+pub(crate) fn find_waiting_command(text: &str) -> Option<Command> {
+    match understand(text) {
+        Meaning::Command { command, .. } => Some(command).filter(|it| needs_every_answer(*it)),
+        _ => None,
+    }
 }
 
 /// Whether somebody has only begun to say this command, as in "Computer, fresh" or "never".
@@ -283,13 +365,30 @@ pub(crate) fn begins_command(text: &str, wanted: Command) -> bool {
     commands.any(|(phrase, _)| is_begun(phrase))
 }
 
-/// Whether the last word can be the first one of this command. The words before it can have been
-/// misheard.
-pub(crate) fn ends_with_beginning(text: &str, wanted: Command) -> bool {
+/// Every place where this command begins in the text, whatever else is there. The last time can go on
+/// behind the end of it.
+pub(crate) fn find_first_words(text: &str, wanted: Command) -> Vec<usize> {
     let words = split_into_words(text);
-    let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
-    let is_begun = |phrase: &[&str]| phrase.len() > 1 && ends_with(&words, &phrase[..1]);
-    commands.any(|(phrase, _)| is_begun(phrase))
+    let is_begun = |at: &usize| {
+        let rest = &words[*at..];
+        let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
+        commands.any(|(phrase, _)| starts_with(rest, &phrase[..phrase.len().min(rest.len())]))
+    };
+    (0..words.len()).filter(is_begun).collect()
+}
+
+pub(crate) fn count_beginnings(text: &str, wanted: Command) -> usize {
+    find_first_words(text, wanted).len()
+}
+
+/// Every place where this command begins and is said to its end.
+pub(crate) fn find_sayings(words: &[String], wanted: Command) -> Vec<usize> {
+    let is_said = |at: &usize| {
+        let mut commands = COMMANDS.iter().filter(|(_, command)| *command == wanted);
+        let rest = &words[*at..];
+        commands.any(|(phrase, _)| rest.iter().take(phrase.len()).eq(phrase.iter()))
+    };
+    (0..words.len()).filter(is_said).collect()
 }
 
 /// Whether this only leads in to something, as in "Yes. Computer," or in silence.
@@ -301,8 +400,7 @@ pub(crate) fn is_lead_in(text: &str) -> bool {
 /// Whether anything is said besides calling GRUVE. "Yes" can be an answer, with the name or not.
 pub(crate) fn has_content(text: &str) -> bool {
     let words = split_into_words(text);
-    let calls = (0..words.len()).any(|at| starts_with_wake_phrase(&words[at..]));
-    let is_only_a_call = calls && find_beginnings(&words).contains(&words.len());
+    let is_only_a_call = has_wake_phrase(&words) && find_beginnings(&words).contains(&words.len());
 
     let is_command = matches!(understand(text), Meaning::Command { .. });
     is_command || (!words.is_empty() && !is_only_a_call)
@@ -323,7 +421,7 @@ pub(crate) fn understand(text: &str) -> Meaning<'_> {
     let beginnings = find_beginnings(&words);
 
     if let Some(command) = find_command(&words, &beginnings) {
-        let by_name = (0..words.len()).any(|at| starts_with_wake_phrase(&words[at..]));
+        let by_name = has_wake_phrase(&words);
         return Meaning::Command { command, by_name };
     }
 
@@ -370,8 +468,21 @@ mod tests {
             ("yes, do it", Command::Approve, false),
             ("Number one, make it so.", Command::Approve, true),
             ("Don’t", Command::Refuse, false),
+            ("‘Donʼt.’", Command::Refuse, false),
+            ("'Stop'", Command::Stop, false),
+            ("Stop, stop!", Command::Stop, false),
+            ("Stop! Computer, stop. Cancel that!", Command::Stop, true),
+            ("No, no, stop!", Command::Stop, false),
+            ("No! Computer, stop!", Command::Stop, true),
+            ("Stop, will you? Stop!", Command::Stop, false),
+            ("Stop, thank you, thanks. Stop!", Command::Stop, false),
+            ("Yes, thank you. Stop!", Command::Stop, false),
+            ("Stop, Computer. Will you stop?", Command::Stop, true),
+            ("No, no, no.", Command::Refuse, false),
+            ("Yes, do it, do it. Thanks.", Command::Approve, false),
             ("Computer,stop", Command::Stop, true),
             ("Never mind.", Command::NeverMind, false),
+            ("Never mind. Yes, never mind!", Command::NeverMind, false),
             ("Computer, why?", Command::Explain, true),
             ("number-one: do it", Command::Approve, true),
             ("No. 1, do it.", Command::Approve, true),
@@ -383,6 +494,34 @@ mod tests {
             let meaning = Meaning::Command { command, by_name };
             assert_eq!(understand(text), meaning, "{text}");
         }
+    }
+
+    #[test]
+    fn a_word_can_turn_a_command_round() {
+        let is_denied = |text: &str, wanted| {
+            let words = list_words(text);
+            words.iter().any(|it| is_denial(it, wanted))
+        };
+        let denials = [
+            "don't",
+            "'Don’t'",
+            "“‘Donʼt’”",
+            "didn`t",
+            "Don''t",
+            "Do not",
+            "cannot",
+        ];
+        for text in denials {
+            assert!(is_denied(text, Command::NeverMind), "{text}");
+        }
+        // A quotation mark alone is no word, and one at the end is no part of it.
+        assert_eq!(
+            list_words("' the dogs' “'Stop,'” '"),
+            ["the", "dogs", "stop"]
+        );
+        // The word is a part of this command, but not of the other one.
+        assert!(!is_denied("never mind", Command::NeverMind));
+        assert!(is_denied("never mind", Command::TryAgain));
     }
 
     #[test]
@@ -407,6 +546,15 @@ mod tests {
             "Number 1.– €, do it.",
             "Number 1 (%), do it.",
             "Number, one. Do it.",
+            "No. 1', do it.",
+            "No. 1'', do it.",
+            "No. 1\", do it.",
+            "No. 1”, do it.",
+            "No. 1 ', do it.",
+            "No. 1 \", do it.",
+            "No. 1\u{202f}′, do it.",
+            "No. 1′, do it.",
+            "Number 1’, do it.",
         ];
         for text in texts {
             let is_named = matches!(understand(text), Meaning::Command { by_name: true, .. });
@@ -418,6 +566,8 @@ mod tests {
             "Number 1. Do it.",
             "Number one: do it.",
             "Number one - do it.",
+            "'Number one', do it.",
+            "‘Number one’, do it.",
         ] {
             let by_name = Meaning::Command {
                 command: Command::Approve,

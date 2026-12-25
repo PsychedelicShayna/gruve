@@ -410,6 +410,8 @@ pub enum Timer {
     KnockPause,
     KnockMax,
     Segment(SegId),
+    /// Everything that was said before the end of the utterance has been told.
+    Heard(UttId),
     Settle(UttId),
     Whole(UttId),
     Check(UttId),
