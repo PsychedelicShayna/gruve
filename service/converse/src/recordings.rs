@@ -38,12 +38,11 @@ impl Recording {
     }
 
     /// Where the last word can have begun that is a part of it. If GRUVE died before its end, that is
-    /// the last sample.
+    /// the last sample, whatever was recorded since.
     fn find_last_beginning(&self) -> Option<u64> {
         let ended = self.ended.map(|ended| ended + KEY_LAG);
-        let ended = ended.map(|ended| self.next_pressed.unwrap_or(ended).min(ended));
-        let has_died = !self.is_open && self.next_pressed.is_none();
-        ended.or(has_died.then(|| self.end()))
+        let last = ended.or((!self.is_open).then(|| self.end()))?;
+        Some(self.next_pressed.map_or(last, |next| next.min(last)))
     }
 
     /// Up to where this piece of it can go. If nobody told its end, it does not take the words of the
@@ -93,6 +92,12 @@ pub struct Recordings {
 impl Recordings {
     fn find(&self, utt: UttId) -> Option<&Recording> {
         self.all.iter().find(|recording| recording.utt == utt)
+    }
+
+    /// Behind everything that was recorded.
+    pub fn find_end(&self) -> u64 {
+        let ends = self.all.iter().map(Recording::end);
+        ends.max().unwrap_or_default()
     }
 
     /// Nothing of what was heard before this position is known, except whole utterances.
@@ -423,6 +428,26 @@ mod tests {
         let all = recordings.copy(UTT, &(0..9 * SECOND)).unwrap();
         assert_eq!(all.len() as u64, 2 * SECOND);
         assert_eq!((all[0], all[all.len() - 1]), (101, 300));
+    }
+
+    /// Somebody can have begun to speak just before GRUVE died, and nobody was told of it.
+    #[test]
+    fn a_recording_that_was_cut_off_goes_on_to_its_last_sample() {
+        let mut recordings = Recordings::default();
+        let saved = Saved {
+            samples: vec![1; 3 * SECOND as usize],
+            earlier: 0,
+        };
+        recordings.restore(UTT, 0, 0, saved);
+        recordings.note_piece(SegId(1), 0, Some(UTT));
+        recordings.note_end(SegId(1), SECOND, 2 * SECOND);
+        recordings.stop();
+        assert_eq!(recordings.find_end(), 3 * SECOND);
+        assert_eq!(recordings.find_speech(UTT), Some(0..3 * SECOND));
+
+        recordings.go_on_at(3 * SECOND);
+        recordings.begin(SECOND_UTT, 4 * SECOND, 4 * SECOND);
+        assert_eq!(recordings.find_speech(UTT), Some(0..3 * SECOND));
     }
 
     #[test]
