@@ -271,6 +271,62 @@ async fn an_order_is_recorded_to_its_end_although_the_next_one_has_begun() {
     assert!(prompts[0].contains(ORDER) && prompts[1].contains("Feed the cat."));
 }
 
+/// Somebody says one more word and presses the key, and the microphone is gone before the listener
+/// tells of that.
+async fn lose_the_last_word(world: &World, room: &Room) {
+    room.notice_speech_after(Duration::from_secs(3));
+    let press = async {
+        sleep(Duration::from_millis(400)).await;
+        world.tell(Event::KeyTalk { down: true }).await;
+        let why = Problem::NoMicrophone;
+        room.publish(Event::MicDown { why }).await;
+    };
+    // Without a microphone, it never does.
+    tokio::select! {
+        () = room.sound(None, Duration::from_millis(500)) => {}
+        () = press => {}
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_does_not_go_out_without_a_word_that_nobody_told_of() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes([Whole::Text("Is the library open?"), Whole::Text(ORDER)]);
+    world.press().await;
+    room.say("Is the library open?").await;
+    lose_the_last_word(&world, &room).await;
+
+    // Nobody knows yet whether this PC said the words that only the whole recording has.
+    let events = world.wait_for(is_rest).await;
+    let why = KeptWhy::Transcribe(Problem::Recognition);
+    assert_eq!(find_rest(&events), Some(Rest::Kept(why)));
+    assert!(script.lock().unwrap().prompts.is_empty());
+    let asked = room.list_asked();
+    assert_loud_for(asked.last().unwrap(), 2_400);
+}
+
+#[tokio::test(start_paused = true)]
+async fn such_a_word_is_recorded_too_if_the_order_seemed_to_be_over_before() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    let first = "Look something up. Thank you.";
+    let second = "Look something up. Thank you. Is the library open?";
+    // As long as the first answer is missing, the order can still go on.
+    room.answer_wholes([Whole::Hangs, Whole::Text(second), Whole::Text(second)]);
+    world.press().await;
+    room.say(first).await;
+    let is_ended = |event: &Event| matches!(event, Event::UttEnded { .. });
+    world.wait_for(is_ended).await;
+    let is_reopened = |event: &Event| matches!(event, Event::UttReopened { .. });
+    room.say("Is the library open?").await;
+    world.wait_for(is_reopened).await;
+    lose_the_last_word(&world, &room).await;
+
+    world.wait_for(is_rest).await;
+    assert!(script.lock().unwrap().prompts[0].contains(second));
+    let asked = room.list_asked();
+    assert_loud_for(asked.last().unwrap(), 4_400);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_order_that_nobody_understands_is_kept_with_its_recording() {
     let (mut world, room, script) = begin(answer_yes()).await;

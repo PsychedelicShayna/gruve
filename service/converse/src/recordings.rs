@@ -13,6 +13,8 @@ use gruve_journal::SAMPLE_RATE;
 const RECENT: usize = 30 * SAMPLE_RATE as usize;
 /// The recogniser needs a little silence at the end.
 const SILENCE_AFTER: u64 = 3 * SAMPLE_RATE as u64 / 4;
+/// The newest sample known at a key press can be so much older than the key press itself.
+const KEY_LAG: u64 = SAMPLE_RATE as u64 / 10;
 
 struct Recording {
     utt: UttId,
@@ -21,6 +23,10 @@ struct Recording {
     pressed: u64,
     /// Where it was when the key began the next one. What begins from there on is no part of this.
     next_pressed: Option<u64>,
+    /// Where it was when the utterance ended.
+    ended: Option<u64>,
+    /// All speech that began before that is known.
+    is_all_told: bool,
     /// More sound can come.
     is_open: bool,
     samples: Vec<i16>,
@@ -29,6 +35,19 @@ struct Recording {
 impl Recording {
     fn end(&self) -> u64 {
         self.first + self.samples.len() as u64
+    }
+
+    /// Where the last word can have begun that is a part of it.
+    fn find_last_beginning(&self) -> Option<u64> {
+        self.ended.map(|ended| ended + KEY_LAG)
+    }
+
+    /// Up to where this piece of it can go. If nobody told its end, it does not take the words of the
+    /// next one, and it is not longer than any piece can be.
+    fn find_end_of(&self, piece: &Piece) -> u64 {
+        let longest = piece.from + RECENT as u64;
+        let limit = self.next_pressed.unwrap_or(self.end()).min(longest);
+        piece.to.unwrap_or(limit.min(self.end()))
     }
 }
 
@@ -103,10 +122,24 @@ impl Recordings {
             first,
             pressed,
             next_pressed: None,
+            ended: None,
+            is_all_told: false,
             is_open: true,
             samples: samples.clone(),
         });
         samples
+    }
+
+    pub fn note_ended(&mut self, utt: UttId, at: u64) {
+        if let Some(recording) = self.all.iter_mut().find(|it| it.utt == utt) {
+            recording.ended = Some(at);
+        }
+    }
+
+    pub fn note_reopened(&mut self, utt: UttId) {
+        if let Some(recording) = self.all.iter_mut().find(|it| it.utt == utt) {
+            (recording.ended, recording.is_all_told) = (None, false);
+        }
     }
 
     /// The microphone is closed.
@@ -119,13 +152,20 @@ impl Recordings {
     /// Ends the recordings that the next one has followed, once the last word that began before that
     /// is over. All speech that began before the sample `told_until` is known.
     pub fn close_finished(&mut self, told_until: u64) {
-        for recording in &mut self.all {
+        for recording in self.all.iter_mut().filter(|it| it.is_open) {
+            let last_beginning = recording.find_last_beginning();
+            recording.is_all_told |= last_beginning.is_some_and(|it| told_until >= it);
             let Some(next) = recording.next_pressed else {
                 continue;
             };
             let end = recording.end();
-            let goes_on = |it: &Piece| it.from < next && it.to.is_none_or(|to| to > end);
-            if told_until >= next && !self.pieces.iter().any(goes_on) {
+            let is_going_on = |it: &Piece| match it.to {
+                Some(to) => to > end,
+                None => it.from + RECENT as u64 > end,
+            };
+            let goes_on = |it: &Piece| it.from < next && is_going_on(it);
+            let is_told = told_until >= last_beginning.unwrap_or_default().max(next);
+            if is_told && !self.pieces.iter().any(goes_on) {
                 recording.is_open = false;
             }
         }
@@ -191,7 +231,8 @@ impl Recordings {
     }
 
     /// From the first piece of speech in the recording to the last. Everything, if nobody could
-    /// say where they are. What was over before the key was pressed is no part of it, also if nobody
+    /// say where they are. If somebody can have spoken before its end without being told of, it goes
+    /// on until there. What was over before the key was pressed is no part of it, also if nobody
     /// knew that yet when the recording began. Neither is what belongs to another one.
     pub fn find_speech(&self, utt: UttId) -> Option<Range<u64>> {
         let recording = self.find(utt)?;
@@ -209,9 +250,15 @@ impl Recordings {
         };
         let pieces: Vec<&Piece> = self.pieces.iter().filter(is_inside).collect();
         let from = pieces.iter().map(|piece| piece.from).min();
-        let to = pieces.iter().map(|piece| piece.to.unwrap_or(end)).max();
-        let all = recording.pressed..recording.next_pressed.map_or(end, |next| next.min(end));
-        Some(from.unwrap_or(all.start)..to.unwrap_or(all.end))
+        let to = pieces
+            .iter()
+            .map(|piece| recording.find_end_of(piece))
+            .max();
+        let last_beginning = recording.find_last_beginning();
+        let untold = last_beginning.filter(|_| !recording.is_all_told);
+        let all = recording.next_pressed.map_or(end, |next| next.min(end));
+        let to = to.max(untold).or(last_beginning).unwrap_or(all);
+        Some(from.unwrap_or(recording.pressed)..to)
     }
 
     /// Whether all of this has been recorded, or never will be.
@@ -422,6 +469,108 @@ mod tests {
         assert_eq!(utterances, [SECOND_UTT]);
         recordings.begin(UttId(3), 7 * SECOND, 7 * SECOND);
         assert_eq!(recordings.find_speech(UTT), Some(0..5 * SECOND));
+    }
+
+    #[test]
+    fn a_recording_goes_on_to_its_end_if_the_listener_falls_silent() {
+        let mut recordings = Recordings::default();
+        recordings.begin(UTT, 0, 0);
+        recordings.note_start(SegId(1), SECOND);
+        recordings.note_end(SegId(1), 2 * SECOND);
+        hear(&mut recordings, 0, 5 * SECOND);
+        recordings.note_ended(UTT, 5 * SECOND);
+        // Somebody can have spoken before the key without being told of.
+        recordings.close_finished(5 * SECOND + KEY_LAG - 1);
+        let everything = SECOND..5 * SECOND + KEY_LAG;
+        assert_eq!(recordings.find_speech(UTT), Some(everything.clone()));
+        assert!(!recordings.is_there(UTT, &everything));
+        hear(&mut recordings, 5 * SECOND, 6 * SECOND);
+        assert!(recordings.is_there(UTT, &everything));
+
+        let mut told = Recordings::default();
+        told.begin(UTT, 0, 0);
+        hear(&mut told, 0, 5 * SECOND);
+        told.note_ended(UTT, 5 * SECOND);
+        // Without a word, it is what lies between the two key presses.
+        told.close_finished(5 * SECOND + KEY_LAG);
+        hear(&mut told, 5 * SECOND, 9 * SECOND);
+        assert_eq!(told.find_speech(UTT), Some(0..5 * SECOND + KEY_LAG));
+        told.note_start(SegId(1), SECOND);
+        told.note_end(SegId(1), 2 * SECOND);
+        let words = SECOND..2 * SECOND + SILENCE_AFTER;
+        assert_eq!(told.find_speech(UTT), Some(words));
+
+        // Whoever goes on makes it longer.
+        told.note_reopened(UTT);
+        told.note_ended(UTT, 9 * SECOND);
+        assert_eq!(told.find_speech(UTT), Some(SECOND..9 * SECOND + KEY_LAG));
+    }
+
+    #[test]
+    fn a_recording_stays_open_until_everything_before_its_own_end_is_told() {
+        let mut recordings = Recordings::default();
+        recordings.begin(UTT, 0, 0);
+        hear(&mut recordings, 0, 5 * SECOND);
+        recordings.note_ended(UTT, 5 * SECOND);
+        recordings.begin(SECOND_UTT, 5 * SECOND, 5 * SECOND);
+        recordings.close_finished(5 * SECOND + KEY_LAG - 1);
+        let (utterances, _) = hear(&mut recordings, 5 * SECOND, 6 * SECOND);
+        assert_eq!(utterances, [UTT, SECOND_UTT]);
+        recordings.close_finished(5 * SECOND + KEY_LAG);
+        let (utterances, _) = hear(&mut recordings, 6 * SECOND, 7 * SECOND);
+        assert_eq!(utterances, [SECOND_UTT]);
+    }
+
+    #[test]
+    fn nothing_is_told_any_more_once_the_microphone_is_lost() {
+        let mut recordings = Recordings::default();
+        recordings.begin(UTT, 0, 0);
+        recordings.note_start(SegId(1), SECOND);
+        recordings.note_end(SegId(1), 2 * SECOND);
+        hear(&mut recordings, 0, 5 * SECOND);
+        recordings.note_ended(UTT, 5 * SECOND);
+        recordings.stop();
+        hear(&mut recordings, 20 * SECOND, 21 * SECOND);
+        recordings.close_finished(21 * SECOND);
+        let everything = recordings.find_speech(UTT).unwrap();
+        assert_eq!(everything, SECOND..5 * SECOND + KEY_LAG);
+        let samples = recordings.copy(UTT, &everything).unwrap();
+        assert_eq!(samples.len() as u64, 4 * SECOND);
+    }
+
+    #[test]
+    fn a_word_whose_end_nobody_tells_does_not_go_on_for_ever() {
+        let mut recordings = Recordings::default();
+        recordings.begin(UTT, 0, 0);
+        hear(&mut recordings, 0, 5 * SECOND);
+        recordings.note_start(SegId(1), 4 * SECOND);
+        recordings.note_owner(SegId(1), UTT);
+        recordings.note_ended(UTT, 5 * SECOND);
+        hear(&mut recordings, 5 * SECOND, 8 * SECOND);
+        assert_eq!(recordings.find_speech(UTT).unwrap().end, 8 * SECOND);
+
+        // It does not take the words of the next one.
+        recordings.begin(SECOND_UTT, 8 * SECOND, 8 * SECOND);
+        hear(&mut recordings, 8 * SECOND, 30 * SECOND);
+        recordings.close_finished(30 * SECOND);
+        let speech = recordings.find_speech(UTT);
+        assert_eq!(speech, Some(4 * SECOND..8 * SECOND));
+        // But if somebody tells its end after all, it has everything.
+        let (utterances, _) = hear(&mut recordings, 30 * SECOND, 31 * SECOND);
+        assert_eq!(utterances, [UTT, SECOND_UTT]);
+        recordings.note_end(SegId(1), 9 * SECOND);
+        let all = 4 * SECOND..9 * SECOND + SILENCE_AFTER;
+        assert_eq!(recordings.find_speech(UTT), Some(all));
+
+        let mut alone = Recordings::default();
+        alone.begin(UTT, 0, 0);
+        alone.note_start(SegId(1), 0);
+        hear(&mut alone, 0, 100 * SECOND);
+        assert_eq!(alone.find_speech(UTT), Some(0..RECENT as u64));
+        alone.begin(SECOND_UTT, 100 * SECOND, 100 * SECOND);
+        alone.close_finished(100 * SECOND);
+        let (utterances, _) = hear(&mut alone, 100 * SECOND, 101 * SECOND);
+        assert_eq!(utterances, [SECOND_UTT]);
     }
 
     #[test]
