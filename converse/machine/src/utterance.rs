@@ -15,7 +15,7 @@ use gruve_events::{
 use crate::Machine;
 use crate::capture::Spoken;
 use crate::moments::{Failed, Meant, Unclear, Unconfirmed};
-use crate::notices::TRY_AGAIN;
+use crate::notices::{SURE_YES, TRY_AGAIN};
 use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
 
@@ -510,23 +510,27 @@ impl Machine {
     /// the command line has no name, and cannot say which question it means. So far only the
     /// assistant explains anything.
     pub(crate) fn is_command_now(&self, command: Command, by_name: bool) -> bool {
-        let is_serious = self.asks.open.last().map(|newest| newest.serious);
-        match (command, is_serious) {
+        match (command, self.is_newest_serious()) {
             (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
             (Command::Approve, Some(true)) => by_name,
             _ => true,
         }
     }
 
+    /// Whether the step cannot be undone that the newest question is about. None if no question is open.
+    pub(crate) fn is_newest_serious(&self) -> Option<bool> {
+        self.asks.open.last().map(|newest| newest.serious)
+    }
+
     /// Says why a "yes" did not count. The question stays open.
     pub(crate) fn explain_missing_name(&mut self) {
-        if let Some(newest) = self.asks.open.last() {
-            let text = match newest.serious {
-                true => "This cannot be undone.",
-                false => "It is not certain enough that you said that.",
-            };
-            self.notify_with_hint(text, "number one, do it");
+        if self.is_newest_serious() == Some(true) {
+            self.notify_with_hint("This cannot be undone.", SURE_YES);
         }
+    }
+
+    pub(crate) fn explain_doubtful_yes(&mut self) {
+        self.notify_with_hint("It is not certain enough that you said that.", SURE_YES);
     }
 
     pub(crate) fn typed(&mut self, text: &str) {

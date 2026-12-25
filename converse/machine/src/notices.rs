@@ -5,6 +5,9 @@ use gruve_events::Problem;
 /// What to say to send it once more.
 pub(crate) const TRY_AGAIN: &str = "try again";
 
+/// A "yes" that counts for every step.
+pub(crate) const SURE_YES: &str = "number one, do it";
+
 /// What happened, in words that need no knowledge of GRUVE.
 pub(crate) fn describe(problem: Problem) -> &'static str {
     match problem {

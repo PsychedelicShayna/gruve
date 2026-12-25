@@ -289,6 +289,19 @@ struct Pass {
     words: Vec<String>,
 }
 
+/// What a spoken "yes" is worth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Yes {
+    /// It allows the step.
+    Allows,
+    /// It is surely a "yes", but GRUVE's name is missing, and this step needs it.
+    LacksName,
+    /// Something speaks against it, or nobody can tell whose words they are.
+    IsDoubtful,
+    /// It was not said for the question that is open.
+    IsElsewhere,
+}
+
 /// One way to read a "yes" or "no" to the question that is open.
 struct Reply {
     by_name: bool,
@@ -685,12 +698,7 @@ impl Spoken {
                 Heard::Words => wanted != Command::Approve || has_content(&it.text),
                 Heard::Awaited | Heard::Failed => true,
             });
-            let mut reply = read(text, &pieces).filter(|_| can_have_it);
-            if let Some(reply) = &mut reply {
-                // The word that matters can be in no piece, and then this PC can have said it.
-                let is_in_pieces = !has_more_words(&list_words(text), &self.segments);
-                reply.is_theirs &= is_in_pieces || !self.is_over_sound;
-            }
+            let reply = read(text, &pieces).filter(|_| can_have_it);
             return reply.into_iter().collect();
         }
         let mut said = String::new();
@@ -703,6 +711,55 @@ impl Spoken {
             replies.extend(read(&said, &places));
         }
         replies
+    }
+
+    /// This is the only place that decides about a spoken "yes". Every doubt is looked at first, and
+    /// nothing takes one back, neither GRUVE's name nor an answer that failed. Whoever is not believed
+    /// can say it again. `is_end_unclear` tells that a word in a later recording can belong to it.
+    fn weigh_yes(
+        &self,
+        text: &str,
+        newest: Option<NewestAsk>,
+        is_serious: bool,
+        is_end_unclear: bool,
+    ) -> Yes {
+        let replies = self.list_replies(Command::Approve, text, newest);
+        if replies.is_empty() {
+            return Yes::IsElsewhere;
+        }
+        let is_doubtful = is_end_unclear
+            || self.is_beginning_unclear()
+            || self.is_yes_disputed(text)
+            || !self.is_yes_complete(text);
+        if is_doubtful {
+            return Yes::IsDoubtful;
+        }
+
+        let is_named = replies.iter().any(|it| it.by_name);
+        let is_theirs = replies.iter().any(|it| it.is_theirs);
+        match is_serious {
+            _ if is_named => Yes::Allows,
+            false if is_theirs => Yes::Allows,
+            true if is_unnamed(text) => Yes::LacksName,
+            _ => Yes::IsDoubtful,
+        }
+    }
+
+    /// Whether the person surely said all the words that make this a "yes". The pieces tell that if
+    /// they are one by themselves. If only the whole recording is one, this PC must have been silent,
+    /// and the pieces must have nothing but words of it, in their order: two times "go" is no "go
+    /// ahead".
+    fn is_yes_complete(&self, text: &str) -> bool {
+        let known = self.join_text();
+        if !self.is_text_missing() && is_command(&known, Command::Approve) {
+            return true;
+        }
+        let words = list_words(text);
+        let mut rest = words.iter();
+        !self.is_over_sound
+            && list_words(&known)
+                .iter()
+                .all(|it| rest.any(|word| word == it))
     }
 
     /// Whether any answer that the recogniser ever gave speaks against this "yes". It can be a part
@@ -1117,6 +1174,31 @@ impl Spoken {
         !has_words && self.is_over_sound || pieces.iter().any(|it| it.is_doubtful())
     }
 
+    /// All words of the person by this answer, and by the pieces that came later. What this PC said is
+    /// not among them.
+    fn list_known_words(&self, pass: &Pass) -> Vec<String> {
+        let (before, after) = self.split_after(pass);
+        let heard = self.cut_out_echo(pass).map_or_else(
+            || leave_out_as_many(&pass.words, before),
+            |parts| list_words(&parts.join(" ")),
+        );
+        [heard, list_own_words(after)].concat()
+    }
+
+    /// Whether another answer had a "don't" that this text does not have. "Do send it" has as many words
+    /// as "don't send it", and means the opposite. The commands that wait for every answer look for it
+    /// themselves, and then GRUVE says that it is not clear what was meant.
+    fn lacks_denial(&self, text: &str) -> bool {
+        if find_waiting_command(text).is_some() {
+            return false;
+        }
+        let count = count_denials(&list_words(text));
+        let readings = self.list_readings().into_iter();
+        let mut readings = readings.map(|it| list_words(&it));
+        let mut passes = self.passes.iter().map(|it| self.list_known_words(it));
+        readings.any(|it| count_denials(&it) > count) || passes.any(|it| count_denials(&it) > count)
+    }
+
     /// Whether this text leaves out what another answer had.
     fn lacks_words(&self, text: &str) -> bool {
         let words = list_words(text);
@@ -1169,31 +1251,6 @@ impl Spoken {
     }
 
     /// Up to this sample, everything that was said is in a piece.
-    /// All words of the person by this answer, and by the pieces that came later. What this PC said is
-    /// not among them.
-    fn list_known_words(&self, pass: &Pass) -> Vec<String> {
-        let (before, after) = self.split_after(pass);
-        let heard = self.cut_out_echo(pass).map_or_else(
-            || leave_out_as_many(&pass.words, before),
-            |parts| list_words(&parts.join(" ")),
-        );
-        [heard, list_own_words(after)].concat()
-    }
-
-    /// Whether another answer had a "don't" that this text does not have. "Do send it" has as many words
-    /// as "don't send it", and means the opposite. The commands that wait for every answer look for it
-    /// themselves, and then GRUVE says that it is not clear what was meant.
-    fn lacks_denial(&self, text: &str) -> bool {
-        if find_waiting_command(text).is_some() {
-            return false;
-        }
-        let count = count_denials(&list_words(text));
-        let readings = self.list_readings().into_iter();
-        let mut readings = readings.map(|it| list_words(&it));
-        let mut passes = self.passes.iter().map(|it| self.list_known_words(it));
-        readings.any(|it| count_denials(&it) > count) || passes.any(|it| count_denials(&it) > count)
-    }
-
     pub(crate) fn known_until(&self) -> u64 {
         let ends = self.segments.iter().filter_map(|it| it.to);
         ends.max().unwrap_or(self.from).max(self.from)
@@ -1758,22 +1815,12 @@ impl Machine {
         by_name: bool,
     ) -> bool {
         let newest = self.find_newest_ask();
-        let noises = self.utterances.list_noises();
-        let is_end_elsewhere = self.utterances.may_later_ones_have_end_of(utt);
-        let Some(spoken) = self.find_spoken(utt) else {
-            return false;
-        };
         match command {
-            Command::Approve => {
-                let mut last_words = spoken.maybe_its_end.iter();
-                let is_unclear =
-                    spoken.is_beginning_unclear() || last_words.any(|it| !noises.contains(it));
-                let is_disputed = spoken.is_yes_disputed(text) || is_unclear || is_end_elsewhere;
-                let yeses = spoken.list_replies(command, text, newest);
-                let mut yeses = yeses.iter().filter(|it| it.by_name || it.is_theirs);
-                !is_disputed && yeses.any(|it| self.is_command_now(command, it.by_name))
-            }
+            Command::Approve => self.weigh_spoken_yes(utt, text) == Yes::Allows,
             Command::Refuse => {
+                let Some(spoken) = self.find_spoken(utt) else {
+                    return false;
+                };
                 let is_reply = !spoken.list_replies(command, text, newest).is_empty();
                 is_reply && self.is_command_now(command, by_name)
             }
@@ -1781,16 +1828,27 @@ impl Machine {
         }
     }
 
-    /// Says how to allow it if a "yes" was meant for the question that is open and did not count. The
-    /// name was missing, or not every answer had it.
-    pub(crate) fn explain_spoken_yes(&mut self, utt: UttId, text: &str) {
+    fn weigh_spoken_yes(&mut self, utt: UttId, text: &str) -> Yes {
         let newest = self.find_newest_ask();
-        let spoken = self.find_spoken(utt);
-        let yeses = spoken.map_or_else(Vec::new, |it| {
-            it.list_replies(Command::Approve, text, newest)
-        });
-        if !yeses.is_empty() {
-            self.explain_missing_name();
+        let Some(is_serious) = self.is_newest_serious() else {
+            return Yes::IsElsewhere;
+        };
+        let noises = self.utterances.list_noises();
+        let is_end_elsewhere = self.utterances.may_later_ones_have_end_of(utt);
+        let Some(spoken) = self.find_spoken(utt) else {
+            return Yes::IsElsewhere;
+        };
+        let mut last_words = spoken.maybe_its_end.iter();
+        let is_end_unclear = is_end_elsewhere || last_words.any(|it| !noises.contains(it));
+        spoken.weigh_yes(text, newest, is_serious, is_end_unclear)
+    }
+
+    /// Says how to allow it if a "yes" was meant for the question that is open and did not count.
+    pub(crate) fn explain_spoken_yes(&mut self, utt: UttId, text: &str) {
+        match self.weigh_spoken_yes(utt, text) {
+            Yes::LacksName => self.explain_missing_name(),
+            Yes::IsDoubtful => self.explain_doubtful_yes(),
+            Yes::Allows | Yes::IsElsewhere => {}
         }
     }
 
@@ -2007,6 +2065,10 @@ impl Machine {
         if has_words {
             self.keep(utt, KeptWhy::MicLost);
         } else {
+            // Its last words may be lost with it, and one of them can be a "no" behind a "yes".
+            if self.find_untold_end(utt) > 0 {
+                self.utterances.note_lost_words(utt);
+            }
             self.take_to_rest(utt, Rest::Empty);
             self.act(Effect::DropAudio { utt });
         }
@@ -2065,10 +2127,6 @@ mod tests {
     fn a_name_that_was_heard_in_too_many_ways_does_not_count() {
         let texts = ["Computer, yes.", "Computer: yes.", "Computer yes."];
         assert!(hear(6, &texts).is_named_by_all());
-            // Its last words may be lost with it, and one of them can be a "no" behind a "yes".
-            if self.find_untold_end(utt) > 0 {
-                self.utterances.note_lost_words(utt);
-            }
         assert!(!hear(7, &texts).is_named_by_all());
     }
 
