@@ -151,8 +151,8 @@ impl Machine {
 
     /// This PC does not make a sound any more.
     fn note_silence(&mut self) {
-        let lingers = self.limits.sound_lingers.as_millis() as u64 * SAMPLES_PER_MS;
-        self.ear.sound_until = self.sample + lingers;
+        let lingers = self.limits.sound_lingers + self.limits.sample_lag;
+        self.ear.sound_until = self.sample + lingers.as_millis() as u64 * SAMPLES_PER_MS;
     }
 
     /// The talk key begins an utterance, and pressed again it ends it.

@@ -26,6 +26,8 @@ use player::Player;
 const SAMPLES_PER_MS: u64 = 16;
 /// The microphone can hear a sound of this PC a little longer than it lasts.
 const LINGERS_MS: u64 = 200;
+/// The newest sample that is known can be this old.
+const LAG_MS: u64 = 100;
 /// The end of speech is only noticed after a short silence.
 const SILENCE_MS: u64 = 400;
 /// A conversation that is still busy after so many steps never comes to rest.
@@ -1066,7 +1068,7 @@ impl Conversation {
                 }
             }
             Event::PcAudio { playing } => {
-                self.sound_until_ms = self.now_ms + LINGERS_MS;
+                self.sound_until_ms = self.now_ms + LAG_MS + LINGERS_MS;
                 self.is_pc_playing = *playing;
                 for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
                     piece.is_over_sound |= playing;
