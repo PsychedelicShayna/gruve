@@ -142,10 +142,14 @@ pub struct Order {
     pub pieces: Vec<SegId>,
     /// The event with which it was given, or given again.
     pub given: u64,
+    /// The first of them. Sending a recording again makes nothing newer that was said in it.
+    pub first_given: u64,
     pub rest: Option<Rest>,
     pub was_kept: bool,
     pub is_sent: bool,
     pub times_sent: usize,
+    /// The event with which it was sent last.
+    pub sent: u64,
 
     /// Every time the recording so far was given to the recogniser.
     pub passes: Vec<Pass>,
