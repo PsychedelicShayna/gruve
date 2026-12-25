@@ -187,12 +187,19 @@ impl Utterances {
         }
     }
 
-    /// Words that nobody was told of can have been the end of any earlier recording that is not over.
+    /// This recording has words that nobody was told of. They can have been the end of an earlier one.
     pub(crate) fn note_lost_words(&mut self, gone: UttId) {
-        let earlier = self.open.iter_mut().filter(|it| it.utt < gone);
-        for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
-            spoken.has_lost_end = true;
+        let Some(at) = self.open.iter().position(|it| it.utt == gone) else {
+            return;
+        };
+        let lost = self.open.remove(at);
+        if let Some(later) = &lost.spoken {
+            let earlier = self.open.iter_mut().filter(|it| it.utt < gone);
+            for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
+                spoken.has_lost_end |= spoken.may_have_untold_words_in(later);
+            }
         }
+        self.open.insert(at, lost);
     }
 
     /// These pieces have no words that could belong to any recording.

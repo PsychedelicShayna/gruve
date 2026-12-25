@@ -100,6 +100,11 @@ struct Conversation {
     /// The second half of a phrase, when the person paused in the middle of it.
     rest_of_phrase: Option<&'static str>,
     serious_questions: BTreeSet<AskId>,
+    /// Counts the events, to tell who asked last.
+    events: u64,
+    questions_since: BTreeMap<AskId, u64>,
+    /// When the assistant last asked something itself, or stopped without saying where things stand.
+    assistant_asked: u64,
     /// Those that still work, with the event that gave the job.
     workers: BTreeMap<WorkerId, u64>,
     /// When the assistant is free again.
@@ -162,6 +167,9 @@ impl Conversation {
             newest_question_ms: 0,
             rest_of_phrase: None,
             serious_questions: BTreeSet::new(),
+            events: 0,
+            questions_since: BTreeMap::new(),
+            assistant_asked: 0,
             workers: BTreeMap::new(),
             free_ms: 0,
             stopped: 0,
@@ -695,7 +703,8 @@ impl Conversation {
             };
             self.call(begin_ms + 300, speak);
         }
-        let state = self.dice.pick(&[State::Complete, State::Yes]);
+        let states = [State::Complete, State::Yes, State::NeedsInput];
+        let state = self.dice.pick(&states);
         self.report(end_ms - 100, state);
         let text = "Done.".to_owned();
         let ended = Event::TurnEnded { text, error: None };
@@ -917,10 +926,14 @@ impl Conversation {
         self.demand(has(answer), "a step is answered, and nobody did");
         self.demand(
             match allow {
-                true => hearing.is_yes_to(ask, self.serious_questions.contains(&ask)),
+                true => hearing.is_yes_to(ask, self.needs_name(ask)),
                 false => hearing.is_about(answer, ask),
             },
             "the answer was for another question, or lacks the name",
+        );
+        self.demand(
+            allow || !self.has_assistant_asked_since(ask) || hearing.has_name(),
+            "a no refuses a step, although the assistant has asked since",
         );
         self.demand(
             !allow || hearing.is_clear_yes(self.now_ms),
@@ -934,6 +947,38 @@ impl Conversation {
             !allow || !self.has_words_beyond(utt),
             "a yes counts although a key press divides the words",
         );
+    }
+
+    /// Without the name, a "yes" is not enough for what cannot be undone, and not if the assistant has
+    /// asked something itself since.
+    fn needs_name(&self, ask: AskId) -> bool {
+        self.serious_questions.contains(&ask) || self.has_assistant_asked_since(ask)
+    }
+
+    fn has_assistant_asked_since(&self, ask: AskId) -> bool {
+        self.questions_since[&ask] < self.assistant_asked
+    }
+
+    fn note_who_asks(&mut self, event: &Event, effects: &[Effect]) {
+        self.events += 1;
+        let is_question =
+            |state| matches!(state, State::Holding | State::NeedsInput | State::Unclear);
+        let is_taken = |it: &Effect| matches!(it, Effect::AnswerTool { error: false, .. });
+        let asks = match event {
+            Event::DeskAsk { ask, .. } => {
+                self.questions_since.insert(*ask, self.events);
+                false
+            }
+            Event::ToolCall {
+                tool: Tool::Report(report),
+                ..
+            } => is_question(report.state) && effects.iter().any(is_taken),
+            _ => false,
+        };
+        let is_held = |it: &Effect| matches!(it, Effect::Emit(Event::Held { report: Some(_) }));
+        if asks || effects.iter().any(is_held) {
+            self.assistant_asked = self.events;
+        }
     }
 
     /// A recording that goes to the assistant is no answer. So nobody can have said yes in it clearly
@@ -951,7 +996,7 @@ impl Conversation {
         let newest = Some(Newest { ask, turn });
         let since_ms = self.newest_question_ms + 2 * REACTION_MS;
         let is_in_time = |it: &&Piece| it.asked == newest && it.began_ms >= since_ms;
-        let is_clear = hearing.is_yes_to(ask, self.serious_questions.contains(&ask))
+        let is_clear = hearing.is_yes_to(ask, self.needs_name(ask))
             && hearing.is_clear_yes(self.now_ms)
             && hearing.pieces.iter().all(is_in_time)
             && !self.is_key_near_words(utt);
@@ -1570,6 +1615,7 @@ impl Conversation {
     }
 
     fn follow_effects(&mut self, event: &Event, effects: &[Effect]) {
+        self.note_who_asks(event, effects);
         let cause = self.player.count_events();
         self.voice.now = cause;
         let rows = self.player.list_last_rows();
