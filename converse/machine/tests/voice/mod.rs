@@ -42,6 +42,8 @@ pub struct Voice {
     count: usize,
     /// Those with which the assistant asks something.
     questions: Vec<usize>,
+    /// One of them could be heard before the last step or after it, whether or not it goes on.
+    was_question_read: bool,
     /// The last step brought one of them.
     has_new: bool,
     /// Those that are over and that nobody has asked for yet. If the voices failed, all that were
@@ -131,13 +133,14 @@ impl Voice {
         std::mem::take(&mut self.over)
     }
 
-    /// Whether the person has heard a question to its end since the last time that somebody asked for
-    /// what is over.
+    /// Whether the person can have heard or seen something of a question since the last time that
+    /// somebody asked for what is over.
     #[allow(dead_code)]
     pub fn take_question(&mut self) -> bool {
         let mut over = self.take_over().into_iter();
-        let is_question = |it: &Over| it.texts.iter().any(|text| self.questions.contains(text));
-        over.any(|it| !it.has_failed && is_question(&it))
+        let is_question = |it: &usize| self.questions.contains(it);
+        let was_read = std::mem::take(&mut self.was_question_read);
+        was_read || over.any(|it| it.texts.iter().any(is_question))
     }
 
     /// Before the machine has seen it.
@@ -187,6 +190,7 @@ impl Voice {
         self.note_wish(event, rows, effects);
         let is_by_key = matches!(event, Some(Event::KeyTalk { .. }));
         let mut stopped = None;
+        self.was_question_read |= self.is_question_read();
         for effect in effects {
             match effect {
                 Effect::PauseSpeech { speech } => {
@@ -236,6 +240,7 @@ impl Voice {
             self.check_stopped(&stopped, is_by_key, effects)?;
         }
 
+        self.was_question_read |= self.is_question_read();
         let is_playing = self.reading.as_ref().is_some_and(|it| it.is_playing);
         for effect in effects {
             if let Effect::Emit(Event::VoiceAudible { audible }) = effect {
@@ -253,6 +258,11 @@ impl Voice {
             true => Err("the next text is not read"),
             false => Ok(()),
         }
+    }
+
+    fn is_question_read(&self) -> bool {
+        let mut reading = self.reading.iter();
+        reading.any(|it| it.is_playing && self.questions.contains(&it.number))
     }
 
     fn note_wish(&mut self, event: Option<&Event>, rows: &[&str], effects: &[Effect]) {

@@ -998,7 +998,7 @@ impl Conversation {
             _ => false,
         };
         let is_held = |it: &Effect| matches!(it, Effect::Emit(Event::Held { report: Some(_) }));
-        // The same question aloud for the second time changes nothing that is held.
+        // Many people answer before a question is read to its end.
         let has_asked_aloud = self.voice.take_question();
         if asks || has_asked_aloud || effects.iter().any(is_held) {
             self.assistant_asked = self.events;

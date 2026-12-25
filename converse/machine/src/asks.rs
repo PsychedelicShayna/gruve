@@ -200,7 +200,13 @@ impl Machine {
     /// assistant.
     pub(crate) fn has_assistant_asked_since(&self) -> bool {
         let newest = self.asks.open.last();
-        newest.is_some_and(|ask| ask.asked_seq < self.held_seq)
+        newest.is_some_and(|ask| self.has_assistant_asked_after(ask.asked_seq))
+    }
+
+    /// A question that is being read counts from its first word, because many people answer before
+    /// they have heard it to its end.
+    pub(crate) fn has_assistant_asked_after(&self, seq: u64) -> bool {
+        seq < self.held_seq || self.find_question_heard().is_some_and(|heard| seq < heard)
     }
 
     /// The newest question is the one the person has just heard.

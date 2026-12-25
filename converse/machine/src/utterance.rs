@@ -597,7 +597,7 @@ impl Machine {
 
     fn has_assistant_asked_since_failure(&self) -> bool {
         let failed_seq = self.find_failed().map_or(0, |it| it.since_seq());
-        failed_seq < self.held_seq
+        self.has_assistant_asked_after(failed_seq)
     }
 
     /// Whether the assistant had asked last when somebody began to say this. A question that comes a
