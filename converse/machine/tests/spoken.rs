@@ -1169,9 +1169,11 @@ impl Conversation {
             let is_before = began_ms < self.limit_by_next_key(*ended_ms, *seq);
             let is_waiting = is_open || matches!(order.rest, Some(Rest::Kept(_)));
             let has_begun = is_before || is_waiting && began_ms < self.find_latest(*ended_ms, *seq);
-            // Of what was dropped nothing is needed, so they may be meant for the next one.
+            // Of what was dropped nothing is needed, so they may be meant for the next one. The same goes
+            // for a recording without words, if somebody listened to all of it again.
             let is_needed = is_open
-                || matches!(order.rest, Some(Rest::Empty | Rest::Kept(_)))
+                || matches!(order.rest, Some(Rest::Kept(_)))
+                || order.rest == Some(Rest::Empty) && !order.is_heard_since_kept()
                 || order.times_sent > 0;
             has_begun && to > order.pressed && is_needed
         });
@@ -1294,8 +1296,7 @@ impl Conversation {
                     let is_open = order.rest.is_none() && order.kept < ended;
                     let is_lost = order.rest == Some(Rest::Empty) || order.times_sent > 0;
                     // The recording has them, if anybody listened to it since it was kept.
-                    let is_heard = |it: &Pass| it.asked > order.kept && it.heard.is_some();
-                    let is_lost = is_lost && !(order.was_kept && order.passes.iter().any(is_heard));
+                    let is_lost = is_lost && !order.is_heard_since_kept();
                     self.demand(
                         !is_before || !is_lost,
                         "the last words before the key are lost",
@@ -1317,7 +1318,7 @@ impl Conversation {
                     let is_its_own = is_kept || is_unsent || order.times_sent > 0;
                     let has_begun = is_before || is_late;
                     if is_its_own && !is_open && to > order.pressed && has_begun {
-                        if is_unsent || is_kept && !order.passes.iter().any(is_heard) {
+                        if is_unsent || is_kept && !order.is_heard_since_kept() {
                             self.join_speech(utt, *seg);
                         }
                         return;
