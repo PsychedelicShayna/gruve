@@ -213,7 +213,9 @@ impl Machine {
     pub(crate) fn find_place_of(&self, sample: u64) -> (u64, u64) {
         let oldest = self.ear.passed.first().map_or(self.seq, |it| it.seq);
         let before = self.find_event_before(sample);
-        let noticed = self.find_event_before(sample.saturating_sub(self.count_reaction_samples()));
+        // Before the first sample there is nothing that it could be about.
+        let noticed = sample.checked_sub(self.count_reaction_samples());
+        let noticed = noticed.and_then(|it| self.find_event_before(it));
         (
             before.unwrap_or(oldest.saturating_sub(1)),
             noticed.unwrap_or_default(),

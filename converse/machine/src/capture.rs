@@ -1410,14 +1410,16 @@ impl Machine {
     /// The key has just ended the `still_recorded` ones, but it can still be in their recordings.
     pub(crate) fn note_sound_over_speech(&mut self, still_recorded: &[UttId]) {
         for open in &mut self.utterances.open {
-            let is_recorded = open.stage == Stage::Collecting;
-            let Some(spoken) = &mut open.spoken else {
-                continue;
-            };
-            spoken.is_over_sound |= is_recorded;
-            for segment in &mut spoken.segments {
-                segment.is_over_sound |= segment.is_going_on();
+            if let Some(spoken) = &mut open.spoken {
+                spoken.is_over_sound |= open.stage == Stage::Collecting;
             }
+        }
+        // A recording can be kept before its last word is over.
+        let kept = self.utterances.kept.iter_mut().map(|it| &mut it.utterance);
+        let all = self.utterances.open.iter_mut().chain(kept);
+        let segments = all.filter_map(|it| it.spoken.as_mut());
+        for segment in segments.flat_map(|it| &mut it.segments) {
+            segment.is_over_sound |= segment.is_going_on();
         }
         for utt in still_recorded {
             if let Some(spoken) = self.utterances.find_unsent_speech(*utt) {
