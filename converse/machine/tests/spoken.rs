@@ -55,6 +55,10 @@ struct Conversation {
     number: u64,
     /// Everything is recognised, judged and confirmed, and in good time.
     is_smooth: bool,
+    /// The person now and then does several things in a few hundredths of a second.
+    is_hasty: bool,
+    /// So many of them are still to come.
+    haste: u64,
     dice: Dice,
     player: Player,
     now_ms: u64,
@@ -115,6 +119,8 @@ impl Conversation {
         Conversation {
             number,
             is_smooth,
+            is_hasty: false,
+            haste: 0,
             dice: Dice::new(number),
             player: Player::new(),
             now_ms: 0,
@@ -174,6 +180,7 @@ impl Conversation {
             meanings: &order.meanings,
             given: order.first_given,
             ended: self.find_last_moment_of(utt),
+            lost: order.lost,
         }
     }
 
@@ -227,6 +234,10 @@ impl Conversation {
             let (first, rest) = self.dice.pick(&halves);
             self.rest_of_phrase = Some(rest);
             return list_words(first);
+        }
+        if self.haste > 0 && self.dice.one_in(2) {
+            let commands = ["computer yes", "no", "never mind", "try again", "stop"];
+            return list_words(self.dice.pick(&commands));
         }
         self.think_of_words()
     }
@@ -288,6 +299,7 @@ impl Conversation {
             _ => 0,
         };
         let length_ms = SILENCE_MS + 200 + self.dice.below(2_500);
+        let is_end_withheld = self.is_hasty && self.dice.one_in(20);
         let turn = self.question_turns;
         let asked = self.newest_question.map(|ask| Newest { ask, turn });
         let piece = Piece {
@@ -300,6 +312,7 @@ impl Conversation {
             to: (self.now_ms + length_ms - SILENCE_MS) * SAMPLES_PER_MS,
             is_over_sound: self.is_pc_playing || self.now_ms < self.sound_until_ms,
             is_going_on: true,
+            is_end_withheld,
             is_noticed: false,
             order: None,
             heard: None,
@@ -323,7 +336,12 @@ impl Conversation {
         self.player.unnoticed.push(from);
         let start = Event::SpeechStart { seg, sample: from };
         self.expect(late_ms, Source::Person, 0, start);
-        self.expect(length_ms.max(late_ms + 1), Source::Person, 0, end);
+        // Or it falls silent, and tells of the end when nobody waits for it any more.
+        let end_ms = match is_end_withheld {
+            true => 80_000,
+            false => length_ms.max(late_ms + 1),
+        };
+        self.expect(end_ms, Source::Person, 0, end);
     }
 
     fn is_anybody_speaking(&self) -> bool {
@@ -361,6 +379,23 @@ impl Conversation {
             }),
             3 => Some(Event::KeyTalk { down: true }),
             _ => self.worker_asks(),
+        }
+    }
+
+    /// They press the key several times, and speak or type in between.
+    fn person_hurries(&mut self) -> Option<Event> {
+        self.haste -= 1;
+        match self.dice.below(6) {
+            0 | 1 if !self.is_anybody_speaking() && self.is_mic_up => {
+                self.begin_to_speak();
+                None
+            }
+            2 => {
+                self.words += 1;
+                let text = format!("word{}", self.words);
+                Some(Event::Typed { text })
+            }
+            _ => Some(Event::KeyTalk { down: true }),
         }
     }
 
@@ -930,6 +965,7 @@ impl Conversation {
 
             Effect::Emit(Event::UttBegan { utt, began, .. }) => {
                 let order = self.orders.entry(*utt).or_default();
+                order.pressed_ms = self.now_ms;
                 order.given = cause;
                 order.first_given = cause;
                 order.begin_to_wait(cause);
@@ -965,6 +1001,12 @@ impl Conversation {
             }
             Effect::Emit(Event::UttRest { utt, rest }) => {
                 self.check_rest(event, *utt, *rest, said);
+                let is_dropped = *rest == Rest::Dropped && !is_by_hand(event);
+                let spoken = by.filter(|_| is_dropped && said[0].command == Command::NeverMind);
+                self.demand(
+                    !spoken.is_some_and(|it| self.is_said_in_an_earlier_one(it, *utt)),
+                    "never mind takes back an order that was typed after it",
+                );
             }
             _ => {}
         }
@@ -993,7 +1035,8 @@ impl Conversation {
             let order = &self.orders[utt];
             let is_open = order.rest.is_none() && order.times_sent == 0;
             let is_before = began_ms < self.limit_by_next_key(*ended_ms, *seq);
-            let has_begun = is_before || is_open && began_ms < self.find_latest(*ended_ms, *seq);
+            let is_waiting = is_open || matches!(order.rest, Some(Rest::Kept(_)));
+            let has_begun = is_before || is_waiting && began_ms < self.find_latest(*ended_ms, *seq);
             // Of what was dropped nothing is needed, so they may be meant for the next one.
             let is_needed = is_open
                 || matches!(order.rest, Some(Rest::Empty | Rest::Kept(_)))
@@ -1042,13 +1085,31 @@ impl Conversation {
         let order = &self.orders[&utt];
         let mut own = order.pieces.iter().map(|seg| &self.pieces[seg]);
         let has_early = own.any(|it| {
-            let has_words = it.heard.as_ref().is_some_and(|heard| !heard.is_empty());
+            let heard = it.heard.as_ref().unwrap_or(&it.words);
+            let has_words = !heard.is_empty();
             has_words && !it.is_known_echo() && it.to <= order.pressed_ms * SAMPLES_PER_MS
         });
         let mut ended = self.ended_by_key.iter();
         let ended_ms = ended.rfind(|(it, ..)| *it == utt).map_or(0, |it| it.1);
         let mut others = self.pieces.values().filter(|it| it.order > Some(utt));
         has_early || others.any(|it| it.began_ms < ended_ms && !it.words.is_empty())
+    }
+
+    /// Whether the command began while an earlier recording than this one still went on, and before the
+    /// other order was given. Only from the key press on does it mean everything that was ordered.
+    fn is_said_in_an_earlier_one(&self, utt: UttId, other: UttId) -> bool {
+        let own = self.orders[&utt].pieces.iter();
+        let mut own = own.map(|seg| &self.pieces[seg]);
+        let said = own.find(|it| it.words.iter().any(|word| word == "never"));
+        let given_ms = self.orders[&other].pressed_ms;
+        said.is_some_and(|said| {
+            let mut ended = self.ended_by_key.iter();
+            // What was dropped by hand is as good as never begun.
+            let is_there = |it: &UttId| self.orders[it].rest != Some(Rest::Dropped);
+            let is_in_it =
+                ended.any(|(it, ms, _)| *it < utt && said.began_ms < *ms && is_there(it));
+            is_in_it && said.began_ms < given_ms
+        })
     }
 
     /// If it was only a noise that went on, the order ends a second time, perhaps with a timer.
@@ -1256,6 +1317,12 @@ impl Conversation {
             Event::MicUp { .. } => self.is_mic_up = true,
             Event::MicDown { .. } => {
                 self.is_mic_up = false;
+                let known = self.player.count_events();
+                for (utt, order) in &mut self.orders {
+                    if self.player.is_end_awaited(*utt) {
+                        order.lost = Some(known);
+                    }
+                }
                 for piece in self.pieces.values_mut() {
                     piece.is_going_on = false;
                 }
@@ -1288,8 +1355,8 @@ impl Conversation {
                 let known_ms = self.player.find_sample(self.now_ms) / SAMPLES_PER_MS;
                 self.sound_until_ms = known_ms + LAG_MS + LINGERS_MS;
                 self.is_pc_playing = *playing;
-                for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
-                    piece.is_over_sound |= playing;
+                if *playing {
+                    self.note_sound_over_speech();
                 }
             }
             Event::Dictation { active } => self.is_dictating = *active,
@@ -1385,6 +1452,21 @@ impl Conversation {
         for (utt, _) in self.orders.iter().filter(|(_, order)| is_waiting(order)) {
             let is_known = self.find_hearing(*utt).is_stop_known();
             self.demand(!is_known, "somebody said stop, and it is not obeyed");
+        }
+    }
+
+    /// This PC makes sound. It can be in every recording that is not finished.
+    fn note_sound_over_speech(&mut self) {
+        let utterances = self.player.snapshot().utterances;
+        let is_unfinished = |utt: UttId| {
+            let mut stages = utterances.iter().filter(|it| it.utt == utt);
+            stages.any(|it| matches!(it.stage, Stage::Collecting | Stage::Settling))
+        };
+        // Nobody has told its end, but whoever has the text of the recording has gone on.
+        let is_past = |it: &Piece| it.is_end_withheld && !it.order.is_none_or(is_unfinished);
+        let pieces = self.pieces.values_mut().filter(|it| it.is_going_on);
+        for piece in pieces.filter(|it| !is_past(it)) {
+            piece.is_over_sound = true;
         }
     }
 
@@ -1487,6 +1569,16 @@ impl Conversation {
             };
             let length_ms = self.dice.below(longest_ms);
             self.wait(length_ms);
+            if self.is_hasty && self.dice.one_in(4) {
+                self.haste = 2 + self.dice.below(5);
+            }
+            while self.haste > 0 {
+                if let Some(event) = self.person_hurries() {
+                    self.feed(0, event);
+                }
+                let pause_ms = self.dice.below(60);
+                self.wait(pause_ms);
+            }
             if let Some(event) = self.person_acts() {
                 self.feed(0, event);
             }
@@ -1524,6 +1616,16 @@ fn clean_up(raw: &str) -> String {
 #[test]
 fn no_spoken_conversation_breaks_a_rule() {
     play_all(|number| Conversation::new(number, false).play());
+}
+
+/// Someone in a hurry, where nobody can tell from the sound alone what came first.
+#[test]
+fn no_hasty_spoken_conversation_breaks_a_rule() {
+    play_all(|number| {
+        let mut conversation = Conversation::new(number, false);
+        conversation.is_hasty = true;
+        conversation.play();
+    });
 }
 
 #[test]

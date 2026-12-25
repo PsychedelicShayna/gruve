@@ -75,6 +75,8 @@ pub(crate) struct NewSpeech {
     pub(crate) asked: Option<NewestAsk>,
     /// This PC made sound meanwhile.
     pub(crate) is_over_sound: bool,
+    /// Perhaps they are a part of an earlier utterance than the one that gets them.
+    pub(crate) is_place_unclear: bool,
 }
 
 impl Machine {
@@ -246,16 +248,20 @@ impl Machine {
         })
     }
 
-    /// These words are a part of the next utterance. But the key can have been pressed a moment later
-    /// than its sample says, and then they began before the end of these ones.
-    fn doubt_ends_before(&mut self, sample: u64) {
-        let ended = self.ear.ended.iter().filter(|it| sample < it.until);
+    /// These words are a part of a later utterance than these ones. But the key can have been pressed
+    /// a moment later than its sample says, and then they began before the end of these ones.
+    /// Returns whether there are any.
+    fn doubt_ends_before(&mut self, sample: u64, later: Option<UttId>) -> bool {
+        let ended = self.ear.ended.iter();
+        let ended = ended.take_while(|it| Some(it.utt) != later);
+        let ended = ended.filter(|it| sample < it.until);
         let utterances: Vec<_> = ended.map(|it| it.utt).collect();
-        for utt in utterances {
-            if let Some(spoken) = self.utterances.find_unsent_speech(utt) {
+        for utt in &utterances {
+            if let Some(spoken) = self.utterances.find_unsent_speech(*utt) {
                 spoken.is_end_unclear = true;
             }
         }
+        !utterances.is_empty()
     }
 
     /// Where the microphone can be by now. The newest sample is on its way for so long.
@@ -324,7 +330,7 @@ impl Machine {
         let reaction = self.limits.reaction.as_millis() as u64 * SAMPLES_PER_MS;
         let asked = asked.filter(|it| it.sample + reaction <= sample);
         let oldest = self.ear.passed.first().map_or(self.seq, |it| it.seq);
-        let speech = NewSpeech {
+        let mut speech = NewSpeech {
             seg,
             seq: self
                 .find_event_before(sample)
@@ -335,15 +341,20 @@ impl Machine {
             from: sample,
             asked,
             is_over_sound: self.ear.is_pc_playing || sample < self.ear.sound_until,
+            is_place_unclear: false,
         };
-        if let Some(ended) = self.find_just_ended(sample) {
-            let utt = ended.utt;
-            if !ended.is_given_up {
-                return self.last_words_began(utt, speech);
-            }
-            return self.late_words_began(utt, speech);
+        let ended = self.find_just_ended(sample);
+        let ended = ended.map(|it| (it.utt, it.is_given_up, it.seq));
+        let later = ended.map(|(utt, ..)| utt);
+        speech.is_place_unclear = self.doubt_ends_before(sample, later);
+        if let Some((utt, is_given_up, ended_seq)) = ended {
+            // Then they probably began before the key was pressed, and are not about what came later.
+            speech.noticed_seq = speech.noticed_seq.min(ended_seq);
+            return match is_given_up {
+                true => self.late_words_began(utt, speech),
+                false => self.last_words_began(utt, speech),
+            };
         }
-        self.doubt_ends_before(sample);
         match self.ear.mode {
             Mode::Capturing(utt) => self.speech_goes_on(utt, speech),
             Mode::Tail(utt) if self.can_reopen(utt) => {

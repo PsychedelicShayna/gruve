@@ -83,7 +83,13 @@ impl Utterance {
         let spoken = self.spoken.as_ref();
         let beginnings = spoken.and_then(|it| it.find_beginning_of(command));
         let (first, last) = beginnings.unwrap_or_default();
-        (self.began_seq.max(first), self.began_seq.max(last))
+        // Then the key has not necessarily come between its words and what was ordered before.
+        let is_unclear = spoken.is_some_and(|it| it.is_beginning_unclear);
+        let first = match is_unclear {
+            true => first,
+            false => self.began_seq.max(first),
+        };
+        (first, self.began_seq.max(last))
     }
 
     pub(crate) fn is_denied(&self, command: Command) -> bool {
