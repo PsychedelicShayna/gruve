@@ -125,11 +125,12 @@ There are two such tests. In one, every order is confirmed or refused within a m
 
 In the other, confirmations also get lost or come late. Then nobody can always tell whose turn is running, and 28 of a million conversations still break a rule. In each of them a confirmation never came or took nine seconds or more. Work is given for something that was stopped (11), work is refused for a valid order (8), an order is called missing or unsent although work for it has begun (4), a step is refused for no reason (2), a worker is called busy although it is not (2), or an order is called cancelled while a worker is busy with it (1).
 
-`tests/spoken.rs` does the same with a microphone. The recogniser fails, is late, misses words and makes some up, the listener can notice speech seconds late, sound comes in pieces of up to 0.1 seconds, and the assistant's program sometimes does not start. In a third kind of conversation the person also presses the key several times within a moment and types in between, and the listener now and then tells the end of speech more than a minute late. `tests/hearing` keeps a record of what was really said and by whom, and of what GRUVE got to hear. The test fails when:
+`tests/spoken.rs` does the same with a microphone. The recogniser fails, is late, misses words and makes some up, the listener can notice speech seconds late, sound comes in pieces of up to 0.1 seconds, and the assistant's program sometimes does not start. In a third kind of conversation the person also presses the key several times within a moment and types in between, and the listener now and then tells the end of speech more than a minute late. In a fourth kind they are just as quick, but always understood in good time. `tests/hearing` keeps a record of what was really said and by whom, and of what GRUVE got to hear. The test fails when:
 
 - a word that GRUVE heard gets lost, or one that began before the key ended the order, an order goes out without it, or an order goes out with words that nobody heard,
-- words that are known to be from the PC reach the assistant,
+- words that are known to be from the PC reach the assistant, or words that no piece has although the PC made sound while the recording went on,
 - a "yes" allows a step that it was not said for, or although any answer said something else or was still missing,
+- a "yes" allows nothing although it was clear in every way,
 - somebody says "stop", and GRUVE waits once it knows that,
 - a command ends an order that was given after it, or "never mind" takes back another one than the last,
 - an order goes on that was stopped, or one is sent again that nobody meant,
