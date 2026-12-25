@@ -27,6 +27,8 @@ pub(crate) struct Utterance {
     pub(crate) ordered_seq: u64,
     /// The first of them. What was said is no newer if the same recording is sent again.
     pub(crate) began_seq: u64,
+    /// The one with which it was kept for the first time. Nothing in it was said later.
+    pub(crate) kept_seq: Option<u64>,
     pub(crate) stage: Stage,
     pub(crate) raw: String,
     pub(crate) cleaned: Option<String>,
@@ -52,6 +54,7 @@ impl Utterance {
             began,
             ordered_seq,
             began_seq: ordered_seq,
+            kept_seq: None,
             stage: Stage::Checking,
             raw: String::new(),
             cleaned: None,
@@ -258,7 +261,8 @@ impl Machine {
         {
             why = KeptWhy::MayHaveRun(problem);
         }
-        if let Some(utterance) = self.take_to_rest(utt, Rest::Kept(why)) {
+        if let Some(mut utterance) = self.take_to_rest(utt, Rest::Kept(why)) {
+            utterance.kept_seq.get_or_insert(self.seq);
             self.utterances.kept.push(Kept {
                 utterance,
                 why,
@@ -372,7 +376,10 @@ impl Machine {
         // Words before the talk key count from the key on.
         let mut open = self.utterances.open.iter();
         if open.all(|it| it.spoken.is_none()) {
-            self.moments.forget_earlier();
+            let kept = self.utterances.kept.iter().map(|it| &it.utterance);
+            let kept = kept.filter(|it| it.spoken.is_some());
+            let said = kept.filter_map(|it| Some((it.began_seq, it.kept_seq?)));
+            self.moments.forget_earlier(&said.collect::<Vec<_>>());
         }
     }
 

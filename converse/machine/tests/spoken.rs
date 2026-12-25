@@ -873,6 +873,10 @@ impl Conversation {
             !allow || !self.has_unnoticed_words(utt),
             "a yes counts before everything that was said is known",
         );
+        self.demand(
+            !allow || !self.has_words_beyond(utt),
+            "a yes counts although a key press divides the words",
+        );
     }
 
     /// Whether somebody asked for a stop or a fresh conversation in this step.
@@ -1088,6 +1092,22 @@ impl Conversation {
         })
     }
 
+    /// Whether some of its words were really over before the key began it, or the next recording has
+    /// words that began before the key ended this one. GRUVE learns the time of a key press only from
+    /// the newest sample.
+    fn has_words_beyond(&self, utt: UttId) -> bool {
+        let order = &self.orders[&utt];
+        let mut own = order.pieces.iter().map(|seg| &self.pieces[seg]);
+        let has_early = own.any(|it| {
+            let has_words = it.heard.as_ref().is_some_and(|heard| !heard.is_empty());
+            has_words && !it.is_known_echo() && it.to <= order.pressed_ms * SAMPLES_PER_MS
+        });
+        let mut ended = self.ended_by_key.iter();
+        let ended_ms = ended.rfind(|(it, ..)| *it == utt).map_or(0, |it| it.1);
+        let mut others = self.pieces.values().filter(|it| it.order > Some(utt));
+        has_early || others.any(|it| it.began_ms < ended_ms && !it.words.is_empty())
+    }
+
     /// If it was only a noise that went on, the order ends a second time, perhaps with a timer.
     fn note_key_ends(&mut self, effects: &[Effect]) {
         let seq = self.player.count_events();
@@ -1185,7 +1205,8 @@ impl Conversation {
                 };
                 self.demand(!self.is_dictating, "the key takes words from the dictation");
                 let pressed = self.player.find_sample(self.now_ms);
-                self.orders.entry(utt).or_default().pressed = pressed;
+                let order = self.orders.entry(utt).or_default();
+                (order.pressed, order.pressed_ms) = (pressed, self.now_ms);
                 self.capturing = Some(utt);
                 // Whoever has just begun to speak means the whole sentence.
                 let speaking = self.pieces.iter().filter(|(_, it)| it.to > pressed);
