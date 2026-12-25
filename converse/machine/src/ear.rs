@@ -43,6 +43,8 @@ pub(crate) struct Ear {
 #[derive(Debug)]
 struct Ended {
     utt: UttId,
+    /// The event with which the key was pressed.
+    seq: u64,
     /// The last sample at which that can have been.
     until: u64,
     /// Nobody waits for its last words any more. They still belong to no other utterance.
@@ -191,12 +193,6 @@ impl Machine {
         passed.rfind(|it| it.sample <= sample).map(|it| it.seq)
     }
 
-    /// The same, or the oldest one that is still known.
-    pub(crate) fn find_last_event_before(&self, sample: u64) -> u64 {
-        let oldest = self.ear.passed.first().map_or(self.seq, |it| it.seq);
-        self.find_event_before(sample).unwrap_or(oldest)
-    }
-
     fn count_reaction_samples(&self) -> u64 {
         self.limits.reaction.as_millis() as u64 * SAMPLES_PER_MS
     }
@@ -231,6 +227,7 @@ impl Machine {
         ended.retain(|it| it.is_given_up || timers.is_running(Timer::Heard(it.utt)));
         ended.push(Ended {
             utt,
+            seq: self.seq,
             until,
             is_given_up: false,
         });
@@ -260,10 +257,10 @@ impl Machine {
         }
         let ended = self.ear.ended.iter_mut().find(|it| it.utt == utt)?;
         ended.is_given_up = true;
-        let until = ended.until;
+        let last_seq = ended.seq;
         Some(MissingEnd {
             since_seq,
-            last_seq: self.find_last_event_before(until),
+            last_seq,
             is_over_sound: self.is_over_sound() || known_until < self.ear.sound_until,
         })
     }
@@ -334,6 +331,10 @@ impl Machine {
     fn begin_by_key(&mut self) {
         let overheard = self.ear.overheard.take();
         let utt = self.numbers.next_utterance();
+        // Whoever speaks from now on means the new one.
+        for ended in &mut self.ear.ended {
+            ended.until = ended.until.min(self.sample);
+        }
 
         self.turn_ear(Mode::Capturing(utt));
         self.pause_voice();
@@ -424,9 +425,11 @@ impl Machine {
 
 #[cfg(test)]
 impl Machine {
-    /// Of which utterances the last words can still come: until when, and whether nobody waits.
-    pub(crate) fn list_ended(&self) -> Vec<(UttId, u64, bool)> {
+    /// Of which utterances the last words can still come: which event ended them, until when that can
+    /// be, and whether nobody waits.
+    pub(crate) fn list_ended(&self) -> Vec<(UttId, u64, u64, bool)> {
         let ended = self.ear.ended.iter();
-        ended.map(|it| (it.utt, it.until, it.is_given_up)).collect()
+        let ended = ended.map(|it| (it.utt, it.seq, it.until, it.is_given_up));
+        ended.collect()
     }
 }
