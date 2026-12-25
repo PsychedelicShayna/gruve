@@ -9,6 +9,7 @@
 mod dice;
 mod hearing;
 mod player;
+mod voice;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -16,14 +17,15 @@ use std::ops::Range;
 use dice::{Dice, play_all};
 use gruve_events::{
     AskId, Began, CallId, Command, EarState, Effect, Ending, Event, KeptWhy, Kind, Outcome,
-    Problem, PromptId, Prompting, Report, Rest, SegId, Stage, State, Tool, UttId, Witness,
-    WorkerId,
+    Problem, PromptId, Prompting, Purpose, Report, Rest, SegId, SpeechId, Stage, State, Tool,
+    UttId, Witness, WorkerId,
 };
 use hearing::{
     Final, Hearing, Newest, Order, Pass, Piece, Request, Said, find_first_order, list_words,
     read_command,
 };
 use player::Player;
+use voice::Voice;
 
 const SAMPLES_PER_MS: u64 = 16;
 /// The microphone can hear a sound of this PC a little longer than it lasts.
@@ -44,6 +46,7 @@ enum Source {
     Person,
     Recogniser,
     Assistant,
+    Voice,
     Worker(WorkerId),
 }
 
@@ -72,6 +75,12 @@ struct Conversation {
     /// When the last dictation began and ended, as the machine can know it.
     dictated_ms: Range<u64>,
     is_pc_playing: bool,
+    voice: Voice,
+    was_voice_playing: bool,
+    /// The orders after which the first word of the voice can have been heard, before this event.
+    perhaps_older_than_voice: BTreeSet<UttId>,
+    /// Something waits that can have been ordered after the voice was heard.
+    is_order_perhaps_newest: bool,
     /// Until when the microphone can hear a sound of the PC that is over.
     sound_until_ms: u64,
     is_media_paused: bool,
@@ -142,6 +151,10 @@ impl Conversation {
             is_dictating: false,
             dictated_ms: 0..0,
             is_pc_playing: false,
+            voice: Voice::default(),
+            was_voice_playing: false,
+            perhaps_older_than_voice: BTreeSet::new(),
+            is_order_perhaps_newest: false,
             sound_until_ms: 0,
             is_media_paused: false,
             pieces: BTreeMap::new(),
@@ -334,7 +347,9 @@ impl Conversation {
             began_last: self.player.count_events(),
             began_ms: self.now_ms,
             to: (self.now_ms + length_ms - SILENCE_MS) * SAMPLES_PER_MS,
-            is_over_sound: self.is_pc_playing || self.now_ms < self.sound_until_ms,
+            is_over_sound: self.is_pc_playing
+                || self.voice.is_playing()
+                || self.now_ms < self.sound_until_ms,
             is_going_on: true,
             is_end_withheld,
             is_noticed: false,
@@ -684,6 +699,14 @@ impl Conversation {
             self.call(begin_ms + 200, job);
         }
         let end_ms = begin_ms + 400 + self.dice.below(4_000);
+        if self.dice.one_in(3) {
+            let speak = Tool::Speak {
+                text: voice::TEXT.to_owned(),
+                worker: None,
+                purpose: self.dice.pick(&[Purpose::Answer, Purpose::Question]),
+            };
+            self.call(begin_ms + 300, speak);
+        }
         let states = [State::Complete, State::Yes, State::NeedsInput];
         let state = self.dice.pick(&states);
         self.report(end_ms - 100, state);
@@ -697,6 +720,26 @@ impl Conversation {
         };
         self.expect(end_ms, Source::Assistant, 0, done);
         self.free_ms = self.now_ms + end_ms;
+    }
+
+    /// What was said is over soon, or the voice fails, or nothing is heard of it any more.
+    fn read(&mut self, speech: SpeechId, from: u16) {
+        let is_broken = !self.is_smooth && self.dice.one_in(4);
+        let fails_at = is_broken.then(|| self.dice.below(4) as u16);
+        let mut at_ms = 0;
+        for (after_ms, event) in voice::list_events(speech, from, fails_at) {
+            if is_broken && self.dice.one_in(4) {
+                return;
+            }
+            at_ms += after_ms;
+            // A report can be missing, or come behind the next one.
+            let late_ms = match self.dice.below(12) {
+                0 if !self.is_smooth => continue,
+                1 if !self.is_smooth => self.dice.below(1_500),
+                _ => 0,
+            };
+            self.expect(at_ms + late_ms, Source::Voice, 0, event);
+        }
     }
 
     fn worker_begins(&mut self, cause: u64, worker: WorkerId) {
@@ -812,10 +855,16 @@ impl Conversation {
                     || order.typed.as_deref().and_then(read_command).is_some(),
                 "an order is done that was never sent",
             ),
-            Rest::Dropped => self.demand(
-                is_by_hand(event) || said.iter().any(|it| self.is_meant(order, it)),
-                "an order is dropped, and nobody said so",
-            ),
+            Rest::Dropped => {
+                self.demand(
+                    is_by_hand(event) || said.iter().any(|it| self.is_meant(order, it)),
+                    "an order is dropped, and nobody said so",
+                );
+                self.demand(
+                    !is_never_mind(event) || !self.perhaps_older_than_voice.contains(&utt),
+                    "an order is dropped, and the voice may have been meant",
+                );
+            }
             Rest::Kept(why) => self.demand(
                 !self.is_smooth
                     || why == KeptWhy::MicLost
@@ -931,7 +980,9 @@ impl Conversation {
             _ => false,
         };
         let is_held = |it: &Effect| matches!(it, Effect::Emit(Event::Held { report: Some(_) }));
-        if asks || effects.iter().any(is_held) {
+        // Many people answer before a question is read to its end.
+        let has_asked_aloud = self.voice.take_question();
+        if asks || has_asked_aloud || effects.iter().any(is_held) {
             self.assistant_asked = self.events;
         }
     }
@@ -1067,6 +1118,14 @@ impl Conversation {
             }
             Effect::ProbeAgent => self.expect(50, Source::Assistant, cause, Event::AgentAlive),
             Effect::StartWorker { worker, .. } => self.worker_begins(cause, *worker),
+            Effect::Speak { speech, from, .. } => self.read(*speech, *from),
+            Effect::PauseSpeech { speech } | Effect::StopSpeech { speech } => {
+                // What was on its way already still arrives.
+                let arrives_ms = self.now_ms + 200;
+                let is_told = |due: &Due| voice::is_told_of(&due.event, *speech);
+                self.due
+                    .retain(|due| !is_told(due) || due.at_ms <= arrives_ms);
+            }
             Effect::StopWorker { worker } => {
                 self.workers.remove(worker);
                 self.due.retain(|due| due.source != Source::Worker(*worker));
@@ -1181,8 +1240,9 @@ impl Conversation {
         let known_ms = self.player.find_sample(ended_ms) / SAMPLES_PER_MS;
         let latest = self.limit_by_next_key(known_ms + LAG_MS, seq);
         // A new microphone records nothing for an old recording.
+        // It is counted before its own event, and an ending after.
         let mut new = self.new_microphones.iter();
-        let new = new.find(|(_, event)| *event > seq);
+        let new = new.find(|(_, event)| *event >= seq);
         new.map_or(latest, |(ms, _)| {
             latest.min(self.player.find_sample(*ms) / SAMPLES_PER_MS)
         })
@@ -1363,8 +1423,9 @@ impl Conversation {
                 };
                 self.demand(!self.is_dictating, "the key takes words from the dictation");
                 let pressed = self.player.find_sample(self.now_ms);
-                let is_over_sound =
-                    self.is_pc_playing || pressed < self.sound_until_ms * SAMPLES_PER_MS;
+                let is_over_sound = self.is_pc_playing
+                    || self.was_voice_playing
+                    || pressed < self.sound_until_ms * SAMPLES_PER_MS;
                 let order = self.orders.entry(utt).or_default();
                 (order.pressed, order.pressed_ms) = (pressed, self.now_ms);
                 order.is_over_sound = is_over_sound;
@@ -1505,6 +1566,15 @@ impl Conversation {
 
     /// What the event means for the world, before the machine has seen it.
     fn follow_event(&mut self, event: &Event) {
+        self.voice.now = self.player.count_events() + 1;
+        self.voice.follow_event(event);
+        let orders = self.orders.iter();
+        let is_older = |order: &Order| self.voice.can_be_newer_than(order.given);
+        let older = orders.filter(|(_, order)| is_older(order));
+        self.perhaps_older_than_voice = older.map(|(utt, _)| *utt).collect();
+        // Also one that the assistant has already.
+        let mut waiting = self.orders.values().filter(|it| it.rest.is_none());
+        self.is_order_perhaps_newest = waiting.any(|it| self.voice.can_be_older_than(it.given));
         match event {
             Event::MicUp { .. } => {
                 if !self.is_mic_up {
@@ -1581,6 +1651,21 @@ impl Conversation {
     fn follow_effects(&mut self, event: &Event, effects: &[Effect]) {
         self.note_who_asks(event, effects);
         let cause = self.player.count_events();
+        self.voice.now = cause;
+        let rows = self.player.list_last_rows();
+        let is_listening = self.is_dictating || self.player.snapshot().ear == EarState::Capturing;
+        let result = self
+            .voice
+            .follow_effects(Some(event), &rows, effects, is_listening);
+        self.demand(result.is_ok(), result.err().unwrap_or_default());
+        self.follow_voice();
+        let is_voice_stopped = effects
+            .iter()
+            .any(|it| matches!(it, Effect::StopSpeech { .. }));
+        self.demand(
+            !is_never_mind(event) || !is_voice_stopped || !self.is_order_perhaps_newest,
+            "the voice is taken back, and an order may have been meant",
+        );
         let by = self.find_obeyed(effects);
         let mut said = by.map_or_else(Vec::new, |utt| self.find_hearing(utt).list_commands());
         if let Some(utt) = by {
@@ -1607,6 +1692,19 @@ impl Conversation {
         self.check_stop();
         self.check_settling();
         self.follow_questions();
+    }
+
+    /// Whoever speaks while GRUVE does may be GRUVE.
+    fn follow_voice(&mut self) {
+        let is_playing = self.voice.is_playing();
+        if self.was_voice_playing {
+            let known_ms = self.player.find_sample(self.now_ms) / SAMPLES_PER_MS;
+            self.sound_until_ms = known_ms + LAG_MS + LINGERS_MS;
+        }
+        self.was_voice_playing = is_playing;
+        if is_playing {
+            self.note_sound_over_speech();
+        }
     }
 
     /// Answers can be lost, so nothing may depend on them alone.
@@ -1776,6 +1874,9 @@ impl Conversation {
         self.demand(is_every_rest_known, "nobody hears that an order rests");
         let is_listening = matches!(snapshot.ear, EarState::Capturing | EarState::Tail);
         self.demand(!is_listening, "GRUVE never stops listening");
+        // A dictation that never ends holds it up for good.
+        let is_quiet = self.voice.is_quiet() && snapshot.speaking.is_none();
+        self.demand(is_quiet || self.is_dictating, "a speech never ends");
         self.demand(
             !self.is_media_paused || snapshot.run_open,
             "the music never goes on",
@@ -1828,6 +1929,14 @@ fn is_by_hand(event: &Event) -> bool {
     match event {
         Event::User { .. } | Event::KeptChosen { .. } => true,
         Event::Typed { text } => read_command(&list_words(text)).is_some(),
+        _ => false,
+    }
+}
+
+fn is_never_mind(event: &Event) -> bool {
+    match event {
+        Event::User { command } => *command == Command::NeverMind,
+        Event::Typed { text } => read_command(&list_words(text)) == Some(Command::NeverMind),
         _ => false,
     }
 }

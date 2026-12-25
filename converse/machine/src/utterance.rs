@@ -14,7 +14,7 @@ use gruve_events::{
 
 use crate::Machine;
 use crate::capture::Spoken;
-use crate::moments::{Failed, Meant, Unclear, Unconfirmed};
+use crate::moments::{Failed, Meant, Newest, Unclear, Unconfirmed};
 use crate::notices::{SURE_TRY_AGAIN, SURE_YES, TRY_AGAIN};
 use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
@@ -41,6 +41,8 @@ pub(crate) struct Utterance {
     pub(crate) attempt: Option<PromptId>,
     /// An earlier attempt may have run.
     pub(crate) resend: bool,
+    /// It interrupted a speech at this sentence of so many.
+    pub(crate) speech_stopped: Option<(u16, u16)>,
     /// How it was heard, unless it was typed.
     pub(crate) spoken: Option<Spoken>,
 }
@@ -61,6 +63,7 @@ impl Utterance {
             is_ready: false,
             attempt: None,
             resend: false,
+            speech_stopped: None,
             spoken: None,
         }
     }
@@ -425,14 +428,29 @@ impl Machine {
         orders.collect()
     }
 
-    /// Somebody can begin to say a command at any moment, and it is only understood later.
-    pub(crate) fn note_what_commands_mean(&mut self) {
-        let meant = Meant {
+    /// When the newest order was given that the assistant or a worker is busy with.
+    fn find_newest_sent(&self) -> Option<u64> {
+        let sent = self.utterances.open.iter();
+        let sent = sent.filter(|it| it.stage == Stage::Sent);
+        let sent = sent.map(|it| it.ordered_seq);
+        let origins = self.list_running_origins();
+        let delegated = origins.filter_map(|it| self.attempts.find_newest_seq(&it));
+        sent.chain(delegated).max()
+    }
+
+    fn find_what_is_meant(&self) -> Meant {
+        Meant {
             unconfirmed: self.list_unconfirmed_orders(),
+            sent_seq: self.find_newest_sent(),
+            speech: self.find_reading(),
             failed: self.find_failed(),
             is_answer: self.has_assistant_asked_since_failure(),
-        };
-        self.moments.note(self.seq, meant);
+        }
+    }
+
+    /// Somebody can begin to say a command at any moment, and it is only understood later.
+    pub(crate) fn note_what_commands_mean(&mut self) {
+        self.moments.note(self.seq, self.find_what_is_meant());
         // Words before the talk key count from the key on.
         let mut open = self.utterances.open.iter();
         if open.all(|it| it.spoken.is_none()) {
@@ -445,9 +463,8 @@ impl Machine {
 
     /// It was said with one of these events or in between. An order that may not be meant stays.
     pub(crate) fn never_mind_between(&mut self, first: u64, last: u64) {
-        let find_newest = |it: &Meant| it.unconfirmed.first().copied();
-        match self.moments.find_between(first, last, find_newest) {
-            Ok(meant) => self.take_back_order(meant),
+        match self.moments.find_between(first, last, Meant::find_newest) {
+            Ok(meant) => self.take_back_what_was_meant(meant),
             Err(Unclear) => self.decline_never_mind(),
         }
     }
@@ -459,19 +476,33 @@ impl Machine {
 
     /// It is said now, by hand.
     pub(crate) fn never_mind(&mut self) {
-        let meant = self.list_unconfirmed_orders().first().copied();
-        self.take_back_order(meant);
+        let meant = self.find_what_is_meant().find_newest();
+        self.take_back_what_was_meant(meant);
     }
 
-    /// If the order that was meant is out by now, no other one takes its place.
-    fn take_back_order(&mut self, meant: Option<Unconfirmed>) {
-        if let Some(order) = meant.filter(|it| self.utterances.is_waiting(*it)) {
-            self.cancel_order(order.utt);
-            return;
+    /// If what was meant is over by now, nothing else takes its place.
+    fn take_back_what_was_meant(&mut self, meant: Option<Newest>) {
+        match meant {
+            Some(Newest::Order(order)) if self.utterances.is_waiting(order) => {
+                self.cancel_order(order.utt);
+                return;
+            }
+            Some(Newest::Speech { heard_seq }) if self.stop_speech_heard_at(heard_seq) => return,
+            Some(Newest::SpeechOrOrder) => {
+                self.play(Cue::Say(State::No));
+                let text = "It is not clear whether you mean the order or what is being read.";
+                return self.notify_with_hint(text, "stop");
+            }
+            _ => {}
         }
         self.play(Cue::Say(State::No));
         let mut open = self.utterances.open.iter();
-        if open.any(|open| open.stage == Stage::Sent) {
+        let has_it = match meant {
+            Some(Newest::Sent) => true,
+            Some(Newest::Speech { .. }) => false,
+            _ => open.any(|open| open.stage == Stage::Sent),
+        };
+        if has_it {
             self.notify_with_hint("The assistant already has it.", "stop");
         }
     }
@@ -498,6 +529,7 @@ impl Machine {
         if self.take_to_rest(utt, Rest::Dropped).is_none() {
             if let Some(kept) = self.utterances.take_kept(utt) {
                 self.utterances.note_lost_ends(&kept.utterance);
+                self.forget_end_of_dropped(utt);
             }
             self.emit(Event::UttRest {
                 utt,
@@ -530,7 +562,7 @@ impl Machine {
 
     fn has_assistant_asked_since_failure(&self) -> bool {
         let failed_seq = self.find_failed().map_or(0, |it| it.since_seq());
-        failed_seq < self.held_seq
+        self.has_assistant_asked_after(failed_seq)
     }
 
     /// Whether the assistant had asked last when somebody began to say this. A question that comes a
@@ -688,6 +720,10 @@ impl Machine {
         }
 
         self.row("U20");
+        let stopped = self.mouth.stopped.take();
+        if let Some(utterance) = self.utterances.find_open(utt) {
+            utterance.speech_stopped = stopped.or(utterance.speech_stopped);
+        }
         self.enter_stage(utt, Stage::Sending);
         true
     }

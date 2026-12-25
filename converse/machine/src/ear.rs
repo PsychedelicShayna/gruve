@@ -123,6 +123,15 @@ impl Machine {
         }
     }
 
+    /// Whether what is said now belongs to an order or a dictation.
+    pub(crate) fn is_listening(&self) -> bool {
+        match self.ear.mode {
+            Mode::Capturing(_) => true,
+            Mode::Tail(utt) => self.ear.is_dictating || self.can_reopen(utt),
+            Mode::Off | Mode::Asleep => self.ear.is_dictating,
+        }
+    }
+
     pub(crate) fn microphone_is_up(&mut self) {
         if self.ear.mode == Mode::Off {
             self.row("E1");
@@ -186,11 +195,16 @@ impl Machine {
         }
         self.ear.is_pc_playing = is_playing;
         if is_playing {
-            if let Some(overheard) = &mut self.ear.overheard {
-                overheard.is_over_sound = true;
-            }
-            self.note_sound_over_speech();
+            self.note_sound();
         }
+    }
+
+    /// This PC can be heard now, be it GRUVE's voice or something else.
+    pub(crate) fn note_sound(&mut self) {
+        if let Some(overheard) = &mut self.ear.overheard {
+            overheard.is_over_sound = true;
+        }
+        self.note_sound_over_speech();
     }
 
     /// Speech is noticed a little later than it begins, so what came in between has to be known then.
@@ -281,6 +295,14 @@ impl Machine {
         self.ear.ended.retain(|it| it.utt != utt);
     }
 
+    /// It was dropped by hand long after it ended, so its last words can be meant for the next one. But
+    /// without a microphone nobody can go on speaking to that.
+    pub(crate) fn forget_end_of_dropped(&mut self, utt: UttId) {
+        if self.ear.mode != Mode::Off {
+            self.forget_end_of(utt);
+        }
+    }
+
     /// If somebody can have spoken in this recording without being told of, the sample where it ends.
     /// Whoever is asked for all of it now hears everything up to there. Zero if everything was told,
     /// or if no piece can be added any more.
@@ -351,11 +373,11 @@ impl Machine {
 
     /// Whether the microphone can hear this PC now.
     pub(crate) fn is_over_sound(&self) -> bool {
-        self.ear.is_pc_playing || self.sample < self.ear.sound_until
+        self.ear.is_pc_playing || self.is_voice_audible() || self.sample < self.ear.sound_until
     }
 
     /// This PC does not make a sound any more.
-    fn note_silence(&mut self) {
+    pub(crate) fn note_silence(&mut self) {
         let lingers = self.limits.sound_lingers + self.limits.sample_lag;
         self.ear.sound_until = self.sample + lingers.as_millis() as u64 * SAMPLES_PER_MS;
     }
@@ -366,7 +388,10 @@ impl Machine {
         match self.ear.mode {
             Mode::Capturing(utt) => self.end_by_key(utt),
             Mode::Off => {
-                let text = "Nothing can be heard, because the microphone is off.".to_owned();
+                let mut text = "Nothing can be heard, because the microphone is off.".to_owned();
+                if let Some(unheard) = self.end_speech_by_key() {
+                    text += &format!(" The voice was stopped. These were its words: {unheard}");
+                }
                 self.complain(Cue::ErrorEngine, Problem::NoMicrophone, text, None);
             }
             _ if self.ear.is_dictating => {
@@ -386,6 +411,7 @@ impl Machine {
         }
 
         self.turn_ear(Mode::Capturing(utt));
+        self.pause_voice();
         self.play(Cue::Listening);
         self.pause_media();
         self.begin_speech(utt, Began::Key, overheard);
@@ -408,7 +434,9 @@ impl Machine {
                 .unwrap_or_default(),
             from: sample,
             asked,
-            is_over_sound: self.ear.is_pc_playing || sample < self.ear.sound_until,
+            is_over_sound: self.ear.is_pc_playing
+                || self.is_voice_audible()
+                || sample < self.ear.sound_until,
             is_place_unclear: false,
             may_be_dictated: self.may_be_dictated(sample),
         };

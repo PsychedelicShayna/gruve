@@ -504,6 +504,8 @@ async fn work_and_words_fail_honestly_while_they_do_not_exist() {
             Speak("I cannot search yet."),
             Report("failed", "No helpers."),
         ]),
+        // It learns that nobody heard it.
+        Reply::Turn(vec![Report("failed", "No helpers.")]),
     ])
     .await;
     let events = scene.order("Find out when the library opens.").await;
@@ -511,17 +513,21 @@ async fn work_and_words_fail_honestly_while_they_do_not_exist() {
     let second = scene.read(|script| script.prompts[1].clone());
     assert!(second.contains("There are no scouts here"), "{second}");
     let answers = scene.read(|script| script.answers.clone());
-    assert!(
-        answers
-            .iter()
-            .any(|answer| answer.starts_with("There is no voice yet.")),
-        "{answers:?}"
-    );
+    let is_spoken = |it: &String| it.starts_with("Speaking, ");
+    assert!(answers.iter().any(is_spoken), "{answers:?}");
     let notices = find_notices(&events);
-    assert!(notices.contains("I cannot search yet.\n"), "{notices}");
+    assert!(notices.contains("I cannot search yet."), "{notices}");
     assert_eq!(
         find_cues(&events),
-        ["engine.sent", "say.received", "say.failed"]
+        [
+            "engine.sent",
+            "say.received",
+            "error.action",
+            "say.failed",
+            "say.failed"
+        ]
     );
+    let third = scene.read(|script| script.prompts[2].clone());
+    assert!(third.contains("speech failed"), "{third}");
     assert_eq!(find_rests(&events), [Rest::Done]);
 }

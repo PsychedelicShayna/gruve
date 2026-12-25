@@ -6,11 +6,12 @@
 use std::collections::BTreeSet;
 
 use gruve_events::{
-    CallId, Cue, Effect, Event, KeptWhy, News, Problem, PromptId, Report, Rest, State, Timer, UttId,
+    CallId, Cue, Effect, Event, KeptWhy, News, Problem, PromptId, Report, Rest, State, Timer,
+    UttId, Words,
 };
 
 use crate::Machine;
-use crate::attempts::{Attempts, Origin};
+use crate::attempts::{Attempts, Bond, Origin};
 use crate::notices::{TRY_AGAIN, describe};
 use crate::prompts::Prompted;
 use crate::restart::Fresh;
@@ -62,6 +63,11 @@ pub(crate) struct CurrentOrder {
     pub(crate) prompt: PromptId,
     /// Any report has come since.
     pub(crate) is_acknowledged: bool,
+    /// The person wants to hear words, not only a sound.
+    pub(crate) wants_words: bool,
+    pub(crate) is_spoken: bool,
+    /// The assistant has been told once that it should speak.
+    pub(crate) is_reminded: bool,
     /// Reports that were already heard for it in this turn.
     pub(crate) heard: Vec<State>,
 }
@@ -119,6 +125,9 @@ pub(crate) struct Turn {
     /// What ended without a report but needs no reminder, because a worker goes on, a failure was
     /// heard or a reminder did not help. The next reminder can be taken to be about that too.
     quietly_done: Origin,
+    /// The orders among these whose answer the person wants to hear. The result of a worker brings
+    /// it, also if they have ordered something else since.
+    pub(crate) owes_words: Origin,
     /// What the assistant wrote at the end of its last turn.
     last_words: String,
     /// The event for which the assistant's program was last asked whether it lives, because of a
@@ -133,6 +142,12 @@ impl Turn {
 
     pub(crate) fn is_open(&self) -> bool {
         matches!(self.agent, AgentState::Asked | AgentState::Running)
+    }
+
+    /// Whether the person has learned nothing yet about something that the assistant has now.
+    pub(crate) fn is_unanswered(&self) -> bool {
+        let mut prompts = self.prompts.iter();
+        prompts.any(|it| it.accepted && !it.is_answered && it.is_still_needed())
     }
 
     pub(crate) fn has_waking_news(&self) -> bool {
@@ -255,6 +270,8 @@ impl Machine {
         for prompted in &mut self.turn.prompts {
             prompted.is_answered |= prompted.accepted || !is_beginning_known;
         }
+        let origin = self.turn.find_origin();
+        self.turn.owes_words.remove(&origin);
         self.turn.note_all_reported();
         self.withdraw_reminder();
     }
@@ -262,10 +279,11 @@ impl Machine {
     /// Somebody stopped it, and its turn was over by then. Whoever did that needs no reminder of
     /// it, but may need one of another order.
     fn note_stopped(&mut self, prompt: PromptId) {
-        if self.turn.is_unreported(prompt) {
-            self.turn
-                .unreported
-                .retain(|missing| missing.prompt != prompt);
+        let unreported = &mut self.turn.unreported;
+        if let Some(place) = unreported.iter().position(|it| it.prompt == prompt) {
+            // The assistant still knows that it owes a report.
+            let stopped = unreported.remove(place);
+            self.turn.quietly_done.join(&stopped.origin);
             if self.turn.unreported.is_empty() {
                 self.withdraw_reminder();
             }
@@ -832,6 +850,10 @@ impl Machine {
             self.turn.unreported.push(Unreported { prompt, origin });
         } else if is_unreported {
             self.turn.quietly_done.join(&origin);
+            let ordered = order.and_then(|utt| self.utterances.find_open(utt));
+            if ordered.is_some_and(|it| it.words == Words::Required) {
+                self.turn.owes_words.add(prompt, Bond::Plain);
+            }
         }
         if let Some(utt) = order {
             self.row("U25");

@@ -136,6 +136,11 @@ impl Player {
         self.seq
     }
 
+    /// The rows of the last event.
+    pub fn list_last_rows(&self) -> Vec<&'static str> {
+        self.machine.rows().to_vec()
+    }
+
     /// How many of them had come at this moment.
     #[allow(dead_code)]
     pub fn count_events_until(&self, at_ms: u64) -> u64 {

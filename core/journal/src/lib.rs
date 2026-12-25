@@ -278,6 +278,7 @@ fn belongs_to(event: &Event) -> Home {
         | Event::UttReopened { .. }
         | Event::UttStage { .. }
         | Event::UttRest { .. }
-        | Event::RunOpen { .. } => Home::Log,
+        | Event::RunOpen { .. }
+        | Event::VoiceAudible { .. } => Home::Log,
     }
 }
