@@ -317,6 +317,9 @@ fn a_recording_can_begin_earlier_than_was_known() {
     let recording = journal.recording(UTT).unwrap().unwrap();
     let expected = [vec![2; 100], vec![3; 10], vec![5; 1000], vec![7; 1000]];
     assert_eq!(samples_in(&recording), expected.concat());
+    assert_eq!(journal.order(UTT).unwrap().earlier_samples, 110);
+    drop(journal);
+    assert_eq!(places.open().order(UTT).unwrap().earlier_samples, 110);
 }
 
 #[test]
