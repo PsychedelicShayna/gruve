@@ -80,9 +80,9 @@ struct Conversation {
     orders: BTreeMap<UttId, Order>,
     /// The order that was spoken last.
     capturing: Option<UttId>,
-    /// The order that the key ended last, when that was, and with which event.
-    ended_by_key: Option<(UttId, u64, u64)>,
-    /// This PC could be heard then.
+    /// The orders that the key ended, when that was, and with which event.
+    ended_by_key: Vec<(UttId, u64, u64)>,
+    /// This PC could be heard when it did that last.
     was_sound_at_key: bool,
     words: u64,
     calls: u64,
@@ -141,7 +141,7 @@ impl Conversation {
             revisions: BTreeMap::new(),
             orders: BTreeMap::new(),
             capturing: None,
-            ended_by_key: None,
+            ended_by_key: Vec::new(),
             was_sound_at_key: false,
             words: 0,
             calls: 0,
@@ -828,6 +828,10 @@ impl Conversation {
             !allow || hearing.is_clear_yes(self.now_ms),
             "a yes counts although the recogniser is not sure of it",
         );
+        self.demand(
+            !allow || !self.has_unnoticed_words(utt),
+            "a yes counts before everything that was said is known",
+        );
     }
 
     /// Whether somebody asked for a stop or a fresh conversation in this step.
@@ -987,6 +991,39 @@ impl Conversation {
         })
     }
 
+    /// The first order that the key ended when this speech had already begun, as far as anybody knew
+    /// then, or else the one that it ended last.
+    fn find_ended_before(&self, began_ms: u64, to: u64) -> Option<(UttId, u64, u64)> {
+        let mut ended = self.ended_by_key.iter();
+        let first = ended.find(|(utt, ended_ms, _)| {
+            let order = &self.orders[utt];
+            let known_ms = self.player.find_sample(*ended_ms) / SAMPLES_PER_MS;
+            let is_open = order.rest.is_none() && order.times_sent == 0;
+            let has_begun = began_ms < *ended_ms || is_open && began_ms < known_ms + LAG_MS;
+            // Words are lost only if it went out or was thrown away without them.
+            let matters = is_open || order.rest == Some(Rest::Empty) || order.times_sent > 0;
+            has_begun && to > order.from && matters
+        });
+        first.or(self.ended_by_key.last()).copied()
+    }
+
+    /// Whether the person said more before the key ended this recording than GRUVE can know: nobody has
+    /// told that it began, and nobody was asked for the whole recording since then.
+    fn has_unnoticed_words(&self, utt: UttId) -> bool {
+        let order = &self.orders[&utt];
+        let mut ended = self.ended_by_key.iter();
+        let Some((_, ended_ms, _)) = ended.find(|(it, ..)| *it == utt) else {
+            return false;
+        };
+        let heard = order.passes.iter().filter(|it| it.heard.is_some());
+        let asked_ms = heard.map(|it| it.asked_ms).max().unwrap_or(0);
+        self.pieces.values().any(|it| {
+            let is_in_it = it.began_ms < *ended_ms && it.to > order.from;
+            let is_unknown = !it.is_noticed && it.began_ms > asked_ms;
+            is_in_it && is_unknown && !it.words.is_empty()
+        })
+    }
+
     /// Which order the speech that has just begun is a part of.
     fn place_speech(
         &mut self,
@@ -1003,7 +1040,7 @@ impl Conversation {
                 let (ear, stage) = before;
                 let is_stage_open = matches!(stage, Some(Stage::Settling | Stage::Checking));
                 let (began_ms, to) = (self.pieces[seg].began_ms, self.pieces[seg].to);
-                if let Some((utt, ended_ms, ended)) = self.ended_by_key {
+                if let Some((utt, ended_ms, ended)) = self.find_ended_before(began_ms, to) {
                     let order = &self.orders[&utt];
                     let is_before = began_ms < ended_ms && to > order.from;
                     // One that was kept since then does not wait for them any more.
@@ -1048,9 +1085,9 @@ impl Conversation {
                     _ => None,
                 });
                 if ended.is_some() {
-                    self.ended_by_key = ended;
                     self.was_sound_at_key = self.is_pc_playing || self.voice.is_playing();
                 }
+                self.ended_by_key.extend(ended);
                 let began = effects.iter().find_map(|effect| match effect {
                     Effect::Emit(Event::UttBegan { utt, from, .. }) => Some((*utt, *from)),
                     _ => None,
@@ -1431,11 +1468,12 @@ impl Conversation {
     /// Whether GRUVE dies right behind the key, and nobody has told it yet that the last words were
     /// still going on.
     fn has_unnoticed_end(&self, utt: UttId) -> bool {
-        let ended = self.ended_by_key.filter(|(ended, ..)| *ended == utt);
+        let mut ended = self.ended_by_key.iter();
+        let ended = ended.find(|(ended, ..)| *ended == utt);
         ended.is_some_and(|(_, ended_ms, _)| {
             let mut unnoticed = self.player.unnoticed.iter();
             unnoticed.any(|began| *began < ended_ms * SAMPLES_PER_MS)
-        })
+        }) && self.has_unnoticed_words(utt)
     }
 
     /// Whoever was still speaking to this order may have said more, and nobody knows. If the key had

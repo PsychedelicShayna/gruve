@@ -6,7 +6,7 @@
 
 use gruve_events::{
     Began, Command, Cue, EarState, Effect, Ending, Envelope, Event, KeptWhy, News, Outcome,
-    Problem, Rest, Stage, Tool, UttId, Words, WorkerId,
+    Problem, Rest, Stage, Timer, Tool, UttId, Words, WorkerId,
 };
 
 use crate::attempts::Origin;
@@ -43,7 +43,7 @@ struct Reading {
     speaker: Option<UttId>,
     /// Speech that is going on and belongs to no utterance yet.
     overheard: Option<NewSpeech>,
-    last_words: Option<LastWords>,
+    last_words: Vec<LastWords>,
     is_mic_up: bool,
     is_pc_playing: bool,
     is_voice_audible: bool,
@@ -51,13 +51,22 @@ struct Reading {
     sound_until: u64,
 }
 
-/// The key ended an utterance, and nobody had noticed yet whether its last words were still going on.
-/// The journal does not tell until when that was so.
+/// The key ended an utterance, and GRUVE still waits for words that nobody has noticed yet.
 struct LastWords {
     utt: UttId,
     /// They began before this sample.
     until: u64,
     is_over_sound: bool,
+}
+
+impl LastWords {
+    /// Whoever was asked for the whole recording since this event has them.
+    fn miss(&self, since_seq: u64) -> MissingEnd {
+        MissingEnd {
+            since_seq,
+            is_over_sound: self.is_over_sound,
+        }
+    }
 }
 
 impl Reading {
@@ -68,7 +77,12 @@ impl Reading {
         self.sound_until = 0;
         self.overheard = None;
         self.speaker = None;
-        self.last_words = None;
+        self.last_words.clear();
+    }
+
+    fn take_last_words_of(&mut self, utt: UttId) -> Option<LastWords> {
+        let place = self.last_words.iter().position(|it| it.utt == utt)?;
+        Some(self.last_words.remove(place))
     }
 
     /// Whether what is said now may be from this PC.
@@ -175,7 +189,7 @@ impl Machine {
                 }
             }
             Event::UttReopened { utt } => {
-                reading.last_words = None;
+                reading.take_last_words_of(*utt);
                 self.remember_speaker(*utt, reading);
             }
             Event::UttEnded {
@@ -183,12 +197,22 @@ impl Machine {
                 ending: Ending::Key,
             } => {
                 let lag = self.limits.sample_lag.as_millis() as u64 * SAMPLES_PER_MS;
-                reading.last_words = Some(LastWords {
+                reading.last_words.push(LastWords {
                     utt: *utt,
                     until: self.sample + lag,
                     is_over_sound: reading.is_over_sound() || self.sample < reading.sound_until,
                 });
             }
+            Event::TimerFired {
+                timer: Timer::Heard(utt),
+                ..
+            } => {
+                reading.take_last_words_of(*utt);
+            }
+            Event::TimerFired {
+                timer: Timer::Settle(utt),
+                ..
+            } => self.give_up_remembered_words(reading, |it| it == *utt),
             Event::Shaped { utt, text } => {
                 let is_awaited = |it: &Spoken| it.shaping == Some(asked_by);
                 let utterance = self.utterances.find_open(*utt);
@@ -198,9 +222,6 @@ impl Machine {
                 }
             }
             Event::UttStage { utt, stage } => {
-                if *stage != Stage::Settling {
-                    reading.last_words.take_if(|it| it.utt == *utt);
-                }
                 self.remember_stage(*utt, *stage, asked_by);
                 // An order brings along which ones before it did not arrive. News does not.
                 let is_confirmed =
@@ -267,15 +288,26 @@ impl Machine {
         }
     }
 
+    /// GRUVE did not wait for them any longer, and asked for the whole recording.
+    fn give_up_remembered_words(
+        &mut self,
+        reading: &mut Reading,
+        is_meant: impl Fn(UttId) -> bool,
+    ) {
+        for last_words in reading.last_words.extract_if(.., |it| is_meant(it.utt)) {
+            let missing_end = last_words.miss(self.seq);
+            if let Some(spoken) = self.find_spoken(last_words.utt) {
+                spoken.miss_end(missing_end);
+            }
+        }
+    }
+
     /// If nobody had noticed the last words yet when it came to rest, only an answer about the whole
     /// recording can complete it.
     fn note_missing_end(&self, utterance: &mut Utterance, reading: &mut Reading) {
-        let last_words = reading.last_words.take_if(|it| it.utt == utterance.utt);
+        let last_words = reading.take_last_words_of(utterance.utt);
         if let Some((spoken, last_words)) = utterance.spoken.as_mut().zip(last_words) {
-            spoken.missing_end = Some(MissingEnd {
-                since_seq: self.seq,
-                is_over_sound: last_words.is_over_sound,
-            });
+            spoken.missing_end = Some(last_words.miss(self.seq + 1));
         }
     }
 
@@ -294,8 +326,7 @@ impl Machine {
             _ => {}
         }
         if reading.is_over_sound() && !was_over_sound {
-            let last_words = reading.last_words.as_mut();
-            if let Some(last_words) = last_words.filter(|it| self.sample < it.until) {
+            for last_words in &mut reading.last_words {
                 last_words.is_over_sound = true;
             }
         }
@@ -314,7 +345,7 @@ impl Machine {
             Event::MicDown { .. } => {
                 reading.is_mic_up = false;
                 reading.overheard = None;
-                reading.last_words = None;
+                self.give_up_remembered_words(reading, |_| true);
                 for spoken in self
                     .utterances
                     .open
@@ -336,8 +367,8 @@ impl Machine {
                     asked: None,
                     is_over_sound: reading.is_over_sound() || *sample < reading.sound_until,
                 };
-                let ended = reading.last_words.as_ref();
-                let ended = ended.filter(|it| *sample < it.until).map(|it| it.utt);
+                let mut ended = reading.last_words.iter();
+                let ended = ended.find(|it| *sample < it.until).map(|it| it.utt);
                 let speaker = ended.or(reading.speaker);
                 match speaker.and_then(|utt| self.find_spoken(utt)) {
                     Some(spoken) => spoken.remember_speech(speech),

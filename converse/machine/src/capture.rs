@@ -321,9 +321,11 @@ struct Reply {
     is_theirs: bool,
 }
 
-/// The words that nobody had noticed yet when an utterance was kept.
+/// The words that nobody had noticed yet when an utterance was kept, or when nobody waited for them any
+/// more.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MissingEnd {
+    /// Whoever was asked for the whole recording since this event has them.
     pub(crate) since_seq: u64,
     /// This PC made sound, so it can also have been that.
     pub(crate) is_over_sound: bool,
@@ -1003,17 +1005,25 @@ impl Spoken {
         let mut passes = self.passes.iter();
         passes.any(|it| {
             // The words at the end can be in no piece.
-            let has_end = self.missing_end.is_some_and(|end| it.asked > end.since_seq);
+            let has_end = self
+                .missing_end
+                .is_some_and(|end| it.asked >= end.since_seq);
             has_end && is_more(&it.words, &list_final_words(&self.segments))
                 || has_more_words(&it.words, &self.segments[..it.segments])
         })
+    }
+
+    /// What is known of the whole recording by now is not all of it.
+    pub(crate) fn miss_end(&mut self, missing_end: MissingEnd) {
+        self.missing_end = Some(missing_end);
+        self.whole = Whole::Missing;
     }
 
     /// Whether the end is missing, and nobody has heard the whole recording since then.
     fn is_end_unheard(&self) -> bool {
         self.missing_end.is_some_and(|end| {
             let mut passes = self.passes.iter();
-            !passes.any(|it| it.asked > end.since_seq)
+            !passes.any(|it| it.asked >= end.since_seq)
         })
     }
 
