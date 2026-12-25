@@ -170,7 +170,6 @@ fn interrupt(utterance: &mut Utterance, is_over_sound: bool) {
     let is_being_spoken = utterance.stage == Stage::Collecting;
     if let Some(spoken) = &mut utterance.spoken {
         spoken.cut_off();
-        spoken.give_up_awaited_text();
         if is_being_spoken {
             spoken.expect_unknown_words(utterance.utt, is_over_sound);
         }
