@@ -286,6 +286,10 @@ impl Machine {
     fn begin_by_key(&mut self) {
         let overheard = self.ear.overheard.take();
         let utt = self.numbers.next_utterance();
+        // Whoever speaks from now on means the new one.
+        for ended in &mut self.ear.ended {
+            ended.until = ended.until.min(self.sample);
+        }
 
         self.turn_ear(Mode::Capturing(utt));
         self.play(Cue::Listening);

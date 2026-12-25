@@ -985,11 +985,11 @@ impl Conversation {
     /// then, or else the one that it ended last.
     fn find_ended_before(&self, began_ms: u64, to: u64) -> Option<(UttId, u64, u64)> {
         let mut ended = self.ended_by_key.iter();
-        let first = ended.find(|(utt, ended_ms, _)| {
+        let first = ended.find(|(utt, ended_ms, seq)| {
             let order = &self.orders[utt];
-            let known_ms = self.player.find_sample(*ended_ms) / SAMPLES_PER_MS;
             let is_open = order.rest.is_none() && order.times_sent == 0;
-            let has_begun = began_ms < *ended_ms || is_open && began_ms < known_ms + LAG_MS;
+            let is_before = began_ms < self.limit_by_next_key(*ended_ms, *seq);
+            let has_begun = is_before || is_open && began_ms < self.find_latest(*ended_ms, *seq);
             // Of what was dropped nothing is needed, so they may be meant for the next one.
             let is_needed = is_open
                 || matches!(order.rest, Some(Rest::Empty | Rest::Kept(_)))
@@ -997,6 +997,21 @@ impl Conversation {
             has_begun && to > order.pressed && is_needed
         });
         first.or(self.ended_by_key.last()).copied()
+    }
+
+    /// Before this moment, words that nobody has noticed yet can belong to the recording that the key
+    /// ended then. The machine counts from the newest sample that it knew.
+    fn find_latest(&self, ended_ms: u64, seq: u64) -> u64 {
+        let known_ms = self.player.find_sample(ended_ms) / SAMPLES_PER_MS;
+        self.limit_by_next_key(known_ms + LAG_MS, seq)
+    }
+
+    /// Once the key has begun the next recording, whatever begins then belongs to that one.
+    fn limit_by_next_key(&self, ms: u64, seq: u64) -> u64 {
+        let by_key = self.orders.values().filter(|it| it.typed.is_none());
+        let next = by_key.filter(|it| it.first_given > seq);
+        let pressed = next.map(|it| it.pressed / SAMPLES_PER_MS).min();
+        pressed.map_or(ms, |it| it.min(ms))
     }
 
     /// Whether the person said more before the key ended this recording than GRUVE can know: nobody has
@@ -1054,7 +1069,8 @@ impl Conversation {
                 let (began_ms, to) = (self.pieces[seg].began_ms, self.pieces[seg].to);
                 if let Some((utt, ended_ms, ended)) = self.find_ended_before(began_ms, to) {
                     let order = &self.orders[&utt];
-                    let is_before = began_ms < ended_ms && to > order.pressed;
+                    let is_before = began_ms < self.limit_by_next_key(ended_ms, ended);
+                    let is_before = is_before && to > order.pressed;
                     // One that was kept since then does not wait for them any more.
                     let is_open = order.rest.is_none() && order.kept < ended;
                     let is_lost = order.rest == Some(Rest::Empty) || order.times_sent > 0;
@@ -1069,9 +1085,7 @@ impl Conversation {
                     // Right behind the key, nobody can tell whether it was before.
                     let is_right_behind = began_ms < ended_ms + 2 * LAG_MS && !is_reopened;
                     let is_joined = is_stage_open && is_right_behind && ear == EarState::Tail;
-                    // The machine counts from the newest sample that it knew.
-                    let known_ms = self.player.find_sample(ended_ms) / SAMPLES_PER_MS;
-                    let is_late = began_ms < known_ms + LAG_MS;
+                    let is_late = began_ms < self.find_latest(ended_ms, ended);
                     let is_just_behind = is_late && order.times_sent == 0;
                     let is_joined = is_joined || is_just_behind;
                     if is_open && to > order.pressed && (is_before || is_joined) {
