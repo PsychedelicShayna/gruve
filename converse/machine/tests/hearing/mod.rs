@@ -36,9 +36,16 @@ pub struct Piece {
     pub asked: Option<Newest>,
     /// The event with which it began.
     pub began: u64,
+    /// The last one with which it can have begun, as far as the machine can know.
+    pub began_last: u64,
+    pub began_ms: u64,
+    /// The sample behind its last word.
+    pub to: u64,
     /// The PC made sound at some moment of it.
     pub is_over_sound: bool,
     pub is_going_on: bool,
+    /// The listener has told that it began.
+    pub is_noticed: bool,
     /// The order that it is a part of.
     pub order: Option<UttId>,
 
@@ -130,6 +137,8 @@ impl Piece {
 pub struct Order {
     /// The words, if it was typed.
     pub typed: Option<Vec<String>>,
+    /// The sample with which it began.
+    pub from: u64,
     pub pieces: Vec<SegId>,
     /// The event with which it was given, or given again.
     pub given: u64,
@@ -251,6 +260,8 @@ pub struct Hearing<'a> {
     pub meanings: &'a [(Command, u64)],
     /// The event with which the key was pressed.
     pub given: u64,
+    /// The last event with which its recording can still have gone on.
+    pub ended: u64,
 }
 
 /// The words alone, as somebody would compare two texts by ear.
@@ -817,13 +828,26 @@ impl Hearing<'_> {
         let is_whole = |words: &Vec<String>| !find_whole_commands(words, command).is_empty();
         let mut heard = counts.iter().flat_map(|(_, it)| it.list_heard());
         if matches!(command, Command::Stop | Command::Fresh) && !heard.any(is_whole) {
-            return counts.last().map_or(0, |(_, it)| it.began);
+            return counts.last().map_or(0, |(_, it)| it.began_last);
         }
         let known = counts.iter().map(|(count, _)| count).sum();
         let begun = counts.iter().rfind(|(count, _)| *count > 0);
         let begun = begun.map(|(_, it)| *it);
         let last = begun.into_iter().chain(self.find_in_passes(command, known));
-        last.map(|it| it.began).max().unwrap_or(0)
+        last.map(|it| it.began_last).max().unwrap_or(0)
+    }
+
+    /// An answer that was asked for after the recording had ended can have the command at the end, in
+    /// words that nobody told GRUVE about.
+    fn find_last_in_end(&self, command: Command) -> u64 {
+        let counts = self.count_in_pieces(command);
+        let known: usize = counts.iter().map(|(count, _)| count).sum();
+        let mut passes = self.passes.iter().filter(|it| it.asked > self.ended);
+        let is_in_end = passes.any(|it| {
+            let words = self.use_theirs(it);
+            words.is_some_and(|words| count_first_words(&words, command) > known)
+        });
+        if is_in_end { self.ended } else { 0 }
     }
 
     /// The person's last piece when an answer about several had for the first time every beginning of
@@ -860,15 +884,27 @@ impl Hearing<'_> {
             .iter()
             .filter_map(|text| Some((read_command(text)?, text)));
         let said = commands.filter_map(|(command, text)| {
-            let (first, last) = self.find_beginnings_of(command, text)?;
             let mut others = texts.iter().map(|text| read_command(text));
+            if self.pieces.is_empty() {
+                // Only the whole recording has it, so it can have been at any time.
+                return Some(Said {
+                    command,
+                    began: self.ended,
+                    began_first: self.given,
+                    said_last: self.ended,
+                    is_certain: others.all(|it| it == Some(command)),
+                    is_denied: self.is_denied(command),
+                });
+            }
+            let (first, last) = self.find_beginnings_of(command, text)?;
             Some(Said {
                 command,
                 began: last.began.max(self.given),
                 began_first: first.began.max(self.given),
                 said_last: self
                     .find_last_possible(command)
-                    .max(last.began)
+                    .max(self.find_last_in_end(command))
+                    .max(last.began_last)
                     .max(self.given),
                 is_certain: others.all(|it| it == Some(command)),
                 is_denied: self.is_denied(command),
@@ -889,9 +925,10 @@ impl Hearing<'_> {
         };
         // Only GRUVE's name and a "yes" can lead in to it.
         let has_call = |piece: &&&Piece| {
-            let mut words = piece.heard.iter().flatten();
-            words.find(|word| !["computer", "yes"].contains(&word.as_str()))
-                == Some(&"fresh".into())
+            let words = piece.heard.iter().flatten();
+            let words = words.skip_while(|word| ["computer", "yes"].contains(&word.as_str()));
+            let words: Vec<_> = words.map(String::as_str).take(2).collect();
+            ["fresh", "conversation"].starts_with(&words)
         };
         let first = self.pieces.iter().find(is_word_of_order);
         let place = first.filter(has_call).or(self.pieces.first())?;
@@ -899,12 +936,12 @@ impl Hearing<'_> {
             let heard = piece.heard.as_deref();
             heard.and_then(read_command) == Some(Command::Fresh)
         };
-        let last_call = self.pieces.iter().rfind(is_call).map(|it| it.began);
+        let last_call = self.pieces.iter().rfind(is_call).map(|it| it.began_last);
         Some(Said {
             command: Command::Fresh,
             began: place.began.max(self.given),
             began_first: place.began.max(self.given),
-            said_last: place.began.max(last_call.unwrap_or(0)).max(self.given),
+            said_last: place.began_last.max(last_call.unwrap_or(0)).max(self.given),
             is_certain: texts.iter().all(has_order),
             is_denied: false,
         })
@@ -998,6 +1035,7 @@ impl Hearing<'_> {
         let allows = |words: &[String], pieces: &[&Piece]| {
             let is_theirs = || pieces.iter().all(|it| it.is_surely_theirs());
             read_command(words) == Some(Command::Approve)
+                && !pieces.is_empty()
                 && is_said_to(pieces, ask)
                 && (is_named(words) && self.is_named_everywhere() || !is_serious && is_theirs())
         };

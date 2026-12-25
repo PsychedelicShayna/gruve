@@ -221,6 +221,20 @@ impl Machine {
         if let Some(spoken) = &mut utterance.spoken {
             // If it is sent after all, it goes out as it is.
             spoken.shaping = None;
+            // Of a recording that nobody needs any more, nothing is missing.
+            let is_gone = match rest {
+                Rest::Done => utterance.stage != Stage::Sent,
+                Rest::Empty | Rest::Dropped => true,
+                _ => false,
+            };
+            if is_gone {
+                self.forget_end_of(utt);
+            } else {
+                // Whatever was asked for until now does not have it.
+                let known_until = spoken.known_until();
+                let missing_end = self.stop_waiting_for_last_words(utt, known_until, self.seq + 1);
+                spoken.missing_end = missing_end.or(spoken.missing_end);
+            }
             self.forget_timers_of(utt, utterance.stage, spoken);
         }
         if rest == Rest::Empty || rest == Rest::Done && utterance.stage != Stage::Sent {
@@ -344,7 +358,7 @@ impl Machine {
     fn find_what_is_meant(&self) -> Meant {
         Meant {
             unconfirmed: self.list_unconfirmed_orders(),
-            speech: self.find_heard_speech(),
+            speech: self.find_reading(),
             failed: self.find_failed(),
         }
     }

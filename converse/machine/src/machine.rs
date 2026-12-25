@@ -9,7 +9,7 @@ use gruve_events::{
 
 use crate::asks::Asks;
 use crate::attempts::Attempts;
-use crate::capture::Spoken;
+use crate::capture::{SAMPLES_PER_MS, Spoken};
 use crate::ear::Ear;
 use crate::limits::Limits;
 use crate::moments::Moments;
@@ -66,6 +66,7 @@ fn choose_clock(timer: Timer) -> Clock {
         | Timer::NoWords
         | Timer::UttLong
         | Timer::UttMax
+        | Timer::Heard(_)
         | Timer::Tail => Clock::Audio,
         _ => Clock::Mono,
     }
@@ -193,11 +194,14 @@ impl Machine {
     }
 
     pub(crate) fn start_timer(&mut self, timer: Timer, after: Duration) {
-        let generation = self.timers.start(timer);
+        let clock = choose_clock(timer);
+        let until = self.sample + after.as_millis() as u64 * SAMPLES_PER_MS;
+        let until = (clock == Clock::Audio).then_some(until);
+        let generation = self.timers.start(timer, until);
         self.act(Effect::Set {
             timer,
             generation,
-            clock: choose_clock(timer),
+            clock,
             after,
         });
     }
@@ -237,9 +241,10 @@ impl Machine {
     }
 
     fn timer_fired(&mut self, timer: Timer, generation: u32) {
-        if !self.timers.take_fired(timer, generation) {
+        let Some(until) = self.timers.take_fired(timer, generation) else {
             return;
-        }
+        };
+        self.note_heard_until(until.unwrap_or_default());
 
         match timer {
             Timer::EndPhrase | Timer::JudgePause | Timer::JudgeAgain | Timer::NoWords => {
@@ -248,6 +253,7 @@ impl Machine {
             Timer::UttLong => self.speech_is_long(),
             Timer::UttMax => self.speech_is_too_long(),
             Timer::Segment(seg) => self.segment_failed(seg, Problem::Recognition),
+            Timer::Heard(utt) => self.last_words_are_known(utt),
             Timer::Settle(utt) => self.settling_took_too_long(utt),
             Timer::Whole(utt) => self.whole_took_too_long(utt),
             Timer::Check(utt) => self.checking_took_too_long(utt),
