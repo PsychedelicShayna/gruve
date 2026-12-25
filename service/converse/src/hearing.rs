@@ -627,6 +627,14 @@ mod tests {
         assert_eq!(find_speech(&silent), 0..4_500 * SAMPLES_PER_MS);
         // Without the microphone, nobody could tell of the last words.
         assert_eq!(find_speech(&lost), second..4_500 * SAMPLES_PER_MS);
+        // Nobody told when the last word was over, but the next recording has begun.
+        let endless = [
+            begin(1, 0),
+            start(4_500, 1),
+            at(4_600, mic_down()),
+            begin(2, 5_000),
+        ];
+        assert_eq!(find_speech(&endless), 4_500 * SAMPLES_PER_MS..5 * second);
         // GRUVE died before the key was pressed again, and the recording goes on until then.
         assert_eq!(find_speech(&spoken[..3]), second..8 * second);
     }

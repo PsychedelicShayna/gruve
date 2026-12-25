@@ -132,6 +132,40 @@ async fn the_recogniser_gets_the_same_sound_after_a_restart() {
     assert!(loud.abs_diff(3 * 16_000) <= 1_600, "{loud} samples");
 }
 
+/// The next sentence had begun before the key was pressed for it. So it is also in the sound of the
+/// order before, but it is no part of that one.
+#[tokio::test(start_paused = true)]
+async fn an_order_from_before_a_restart_has_no_words_of_the_next_one() {
+    let (mut world, room, script) = begin(vec![answer_yes()]).await;
+    let utt = UttId(1);
+    let why = KeptWhy::Transcribe(Problem::Recognition);
+    room.answer_wholes(vec![Whole::Fails; 3]);
+    world.press().await;
+    room.sound(None, Duration::from_secs(1)).await;
+    world.press().await;
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some((utt, Rest::Kept(why))));
+    let before = room.list_asked();
+
+    let press = async {
+        sleep(Duration::from_millis(500)).await;
+        world.press().await;
+    };
+    tokio::join!(room.sound(Some(ORDER), Duration::from_secs(3)), press);
+    let (mut world, snapshot) = world.restart(&room, &script).await;
+    assert!(list_kept(&snapshot).contains(&(utt, why)));
+    let asked = room.list_asked().len();
+    room.answer_wholes(vec![Whole::Text(ORDER); 2]);
+    assert_eq!(world.send_again(utt).await, Some((utt, Rest::Done)));
+    let after = room.list_asked();
+    assert!(after.len() > asked);
+    let is_loud = |it: &&i16| **it > 0;
+    for sound in after[asked..].iter().chain(&before) {
+        let loud = sound.iter().filter(is_loud).count();
+        assert!(loud.abs_diff(16_000) <= 1_600, "{loud} samples");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_order_that_the_assistant_had_is_not_sent_twice_by_itself() {
     let (mut world, room, script) = begin(vec![Reply::Turn(vec![Act::Stall])]).await;
