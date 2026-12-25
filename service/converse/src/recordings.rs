@@ -37,9 +37,12 @@ impl Recording {
         self.first + self.samples.len() as u64
     }
 
-    /// Where the last word can have begun that is a part of it.
+    /// Where the last word can have begun that is a part of it. If GRUVE died before its end, that is
+    /// the last sample.
     fn find_last_beginning(&self) -> Option<u64> {
-        self.ended.map(|ended| ended + KEY_LAG)
+        let ended = self.ended.map(|ended| ended + KEY_LAG);
+        let has_died = !self.is_open && self.next_pressed.is_none();
+        ended.or(has_died.then(|| self.end()))
     }
 
     /// Up to where this piece of it can go. If nobody told its end, it does not take the words of the
@@ -101,7 +104,8 @@ impl Recordings {
             next_pressed: None,
             ended: None,
             is_all_told: false,
-            is_open: false,
+            // Until the journal tells otherwise.
+            is_open: true,
             samples: saved.samples,
         });
     }

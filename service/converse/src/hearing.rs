@@ -109,13 +109,23 @@ impl Hearing {
                     hearing.recordings.note_piece(seg, sample, find_owner(seg));
                 }
                 Event::SpeechEnd { seg, to, .. } => hearing.recordings.note_end(seg, to),
+                Event::UttEnded { utt, .. } => {
+                    hearing.recordings.note_ended(utt, envelope.audio);
+                }
+                Event::UttReopened { utt } => hearing.recordings.note_reopened(utt),
+                // It can only come up twice if GRUVE died in between. Either way nobody tells any
+                // more what was said before.
+                Event::MicDown { .. } | Event::MicUp { .. } => hearing.recordings.stop(),
                 Event::TextSegment { seg, rev, .. } => {
                     let known = hearing.revisions.entry(seg).or_default();
                     *known = rev.max(*known);
                 }
                 _ => {}
             }
+            let told_until = hearing.told_until();
+            hearing.recordings.close_finished(told_until);
         }
+        hearing.recordings.stop();
         hearing.first_sample = hearing.newest_sample;
         hearing.recordings.go_on_at(hearing.newest_sample);
         hearing
@@ -448,7 +458,7 @@ impl Hearing {
 
 #[cfg(test)]
 mod tests {
-    use gruve_events::VERSION;
+    use gruve_events::{Ending, VERSION};
 
     use super::*;
 
@@ -585,10 +595,19 @@ mod tests {
             let (utt, began, from) = (UttId(utt), Began::Key, ms * SAMPLES_PER_MS);
             at(ms, Event::UttBegan { utt, began, from })
         };
+        let finish = |utt: u64, ms: u64| {
+            let (utt, ending) = (UttId(utt), Ending::Key);
+            at(ms, Event::UttEnded { utt, ending })
+        };
+        let mic_down = || Event::MicDown {
+            why: Problem::NoMicrophone,
+        };
         let speech = [end(4_500, 6_000, 2), text(6_800, 2)];
         let spoken = [begin(1, 0), start(1_000, 1), end(1_000, 2_000, 1)];
-        let silent = [begin(1, 0), begin(2, 5_000)];
-        let spoken = [&spoken[..], &[start(4_500, 2), begin(2, 5_000)], &speech].concat();
+        let next = [finish(1, 4_400), start(4_500, 2), begin(2, 5_000)];
+        let spoken = [&spoken[..], &next, &speech].concat();
+        let silent = [begin(1, 0), finish(1, 4_400), begin(2, 5_000)];
+        let lost = [&spoken[..4], &[at(4_410, mic_down())], &spoken[4..]].concat();
         let find_speech = |history: &[Envelope]| {
             let recordings = (1..=2).map(|utt| {
                 let samples = vec![500; 8 * second as usize];
@@ -605,7 +624,11 @@ mod tests {
         };
 
         assert_eq!(find_speech(&spoken), second..2 * second + 12_000);
-        assert_eq!(find_speech(&silent), 0..5 * second);
+        assert_eq!(find_speech(&silent), 0..4_500 * SAMPLES_PER_MS);
+        // Without the microphone, nobody could tell of the last words.
+        assert_eq!(find_speech(&lost), second..4_500 * SAMPLES_PER_MS);
+        // GRUVE died before the key was pressed again, and the recording goes on until then.
+        assert_eq!(find_speech(&spoken[..3]), second..8 * second);
     }
 
     #[test]
