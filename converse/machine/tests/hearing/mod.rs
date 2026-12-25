@@ -65,6 +65,9 @@ pub struct Piece {
     pub is_heard_as_echo: bool,
     /// A draft said that it may be from this PC.
     pub is_draft_warned: bool,
+    /// Nobody told of any words here, but there may be some between the last ones and the key, because
+    /// GRUVE died before it could know.
+    pub is_untold_end: bool,
 }
 
 impl Piece {
@@ -570,7 +573,9 @@ impl Hearing<'_> {
         let passes = self.passes.iter();
         let about_everything = passes.filter(|it| it.pieces == self.pieces.len());
         let texts = about_everything.filter_map(|it| self.use_theirs(it));
-        let in_parts = self.combine_answers(self.pieces.len(), &|it| it.counting.clone(), &|it| {
+        // It does not wait for an end that nobody told of.
+        let told = self.pieces.iter().filter(|it| !it.is_untold_end).count();
+        let in_parts = self.combine_answers(told, &|it| it.counting.clone(), &|it| {
             self.use_theirs(it).is_some()
         });
         texts
