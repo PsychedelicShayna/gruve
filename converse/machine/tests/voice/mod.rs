@@ -296,9 +296,14 @@ impl Voice {
                 has_failed: true,
             });
         }
+        let mut notices = effects.iter().filter_map(|it| match it {
+            Effect::Emit(Event::Notice { text, .. }) => Some(text),
+            _ => None,
+        });
+        let is_on_screen = is_by_key && notices.any(|it| it.contains(&stopped.text));
         let is_unwanted = has_cue(effects, State::Cancelled);
         let is_answered = (stopped.is_paused || is_by_key) && stopped.is_heard;
-        match is_shown || is_unwanted || is_answered {
+        match is_shown || is_on_screen || is_unwanted || is_answered {
             true => Ok(()),
             false => Err("an answer is dropped that nobody has heard"),
         }

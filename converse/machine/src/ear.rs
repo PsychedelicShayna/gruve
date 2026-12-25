@@ -175,8 +175,10 @@ impl Machine {
         match self.ear.mode {
             Mode::Capturing(utt) => self.end_by_key(utt),
             Mode::Off => {
-                self.end_speech_by_key();
-                let text = "Nothing can be heard, because the microphone is off.".to_owned();
+                let mut text = "Nothing can be heard, because the microphone is off.".to_owned();
+                if let Some(unheard) = self.end_speech_by_key() {
+                    text += &format!(" The voice was stopped. These were its words: {unheard}");
+                }
                 self.complain(Cue::ErrorEngine, Problem::NoMicrophone, text, None);
             }
             _ if self.ear.is_dictating => {
