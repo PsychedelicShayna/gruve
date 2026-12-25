@@ -132,8 +132,13 @@ impl Machine {
 
         self.row("E2");
         self.ear.overheard = None;
+        let captured = self.find_captured();
         self.turn_ear(Mode::Off);
         self.give_up_last_words();
+        // The last words of this one can be unnoticed too. It rests now, and that gives them up.
+        if let Some(utt) = captured {
+            self.wait_for_last_words(utt);
+        }
 
         let what_happened = describe(problem);
         let (text, hint) = match self.lose_unfinished_speech() {
