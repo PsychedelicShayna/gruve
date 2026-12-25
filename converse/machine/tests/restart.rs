@@ -134,6 +134,10 @@ fn find_doubtful_workers(journal: &[Envelope]) -> BTreeSet<WorkerId> {
                 known.insert(*worker);
             }
             Event::NewSessionWanted => doubtful.extend(&known),
+            // A stop by hand means every one of them.
+            Event::User {
+                command: Command::Stop,
+            } => doubtful.clear(),
             _ => {}
         }
     }
@@ -453,8 +457,16 @@ fn the_next_order_tells_what_the_assistant_missed() {
             let is_told = told.contains(&result.news);
             assert!(is_told || result.has_arrived, "{place}: {:?}", result.news);
         }
-        // It hears nothing a second time once it is done with everything.
         let is_known = |news: &News| results.iter().any(|it| it.news == *news);
+        let is_doubtful = |news: &News| match news {
+            News::Worker { worker, .. } | News::LostInRestart { worker } => {
+                doubtful.contains(worker)
+            }
+            _ => false,
+        };
+        let invented = told.iter().find(|it| !is_known(it) && !is_doubtful(it));
+        assert_eq!(invented, None, "{place}");
+        // It hears nothing a second time once it is done with everything.
         if results.iter().all(|it| it.is_done) {
             assert!(!told.iter().any(is_known), "{place}: {told:?}");
         }

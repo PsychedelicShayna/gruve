@@ -492,7 +492,6 @@ impl Machine {
                 carried_by: None,
             })
             .collect();
-        self.turn.owes_results = self.owes_results();
         if reading.is_voice_audible {
             self.emit(Event::VoiceAudible { audible: false });
         }
