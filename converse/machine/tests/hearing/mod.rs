@@ -1093,6 +1093,11 @@ impl Hearing<'_> {
         asked.any(|it| now_ms < it.max(renewed_ms.unwrap_or(it)) + IN_TIME_MS)
     }
 
+    /// Whether any answer had GRUVE's name.
+    pub fn has_name(&self) -> bool {
+        self.list_texts().iter().any(|it| is_named(it))
+    }
+
     /// Whether GRUVE's name is in the yes in every way in which the recording was ever understood.
     fn is_named_everywhere(&self) -> bool {
         let is_named_yes =

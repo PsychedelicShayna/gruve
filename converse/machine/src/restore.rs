@@ -257,7 +257,12 @@ impl Machine {
                     self.remember_speaker(*utt, reading);
                 }
             }
-            Event::UttReopened { utt } => self.remember_speaker(*utt, reading),
+            Event::UttReopened { utt } => {
+                if let Some(spoken) = self.find_spoken(*utt) {
+                    spoken.take_back_end();
+                }
+                self.remember_speaker(*utt, reading);
+            }
             Event::UttEnded {
                 utt,
                 ending: Ending::Key | Ending::MicLost,
