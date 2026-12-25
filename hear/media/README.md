@@ -18,7 +18,7 @@ Keeps your music out of the way while you talk to GRUVE. When a conversation beg
 - Sound counts at once, silence only after half a second, so that a change of songs says nothing.
 - A paused stream does not count. A program that plays pure silence does, because nobody listens to what it plays. Chromium does this for ten seconds after every pause.
 - An equalizer or a loopback does not count itself. What plays into it does.
-- If PipeWire restarts, it is found again within about a second.
+- If PipeWire restarts, it is found again within about a second. As long as there never was one, it says nothing, because something else may play the sound.
 
 ## Try it
 

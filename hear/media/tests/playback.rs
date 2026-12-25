@@ -107,9 +107,11 @@ fn gruves_own_stream_does_not_count_even_through_an_equalizer() {
 fn a_pipewire_that_is_missing_or_restarts_is_found_again() {
     let session = Session::new();
     let media = session.start_media();
-    expect(&media, SILENT);
+    // Something else may play the sound here, so it does not claim that there is none.
+    expect_nothing(&media);
 
     let pipewire = session.start_pipewire();
+    expect(&media, SILENT);
     let _player = play(&session, "{ node.name = first }");
     expect(&media, PLAYING);
     drop(pipewire);

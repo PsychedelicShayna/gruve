@@ -24,8 +24,8 @@ pub struct Media {
 }
 
 impl Media {
-    /// `publish` receives `pc.audio`: once soon after the start, then with every change. It is
-    /// called from another thread and must not wait.
+    /// `publish` receives `pc.audio`: once as soon as PipeWire was found, then with every change. It
+    /// is called from another thread and must not wait.
     pub fn open(publish: impl Fn(Event) + Send + 'static) -> io::Result<Media> {
         Ok(Media {
             players: Players::open()?,
