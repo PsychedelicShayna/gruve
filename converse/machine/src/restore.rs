@@ -52,6 +52,8 @@ struct Reading {
     /// The newest sample at every event.
     samples: BTreeMap<u64, u64>,
     is_mic_up: bool,
+    /// While somebody dictates, the sample with which that began. It ends what they said to GRUVE.
+    dictated_from: Option<u64>,
     is_pc_playing: bool,
     is_voice_audible: bool,
     /// Speech that began before this sample may still be a sound of this PC that is over.
@@ -97,6 +99,7 @@ struct Misheard {
 impl Reading {
     /// GRUVE died here. Whoever listens tells it anew what can be heard.
     fn listen_anew(&mut self) {
+        self.dictated_from = None;
         self.is_pc_playing = false;
         self.is_voice_audible = false;
         self.sound_until = 0;
@@ -267,10 +270,11 @@ impl Machine {
                 utt,
                 ending: Ending::Key | Ending::MicLost,
             } => {
+                let latest = self.count_latest_sample();
                 reading.last_words.push(LastWords {
                     utt: *utt,
                     seq: asked_by,
-                    until: self.count_latest_sample(),
+                    until: reading.dictated_from.map_or(latest, |it| it.min(latest)),
                     next_from: None,
                     is_given_up: false,
                 });
@@ -434,6 +438,11 @@ impl Machine {
                     ended.until = ended.until.min(self.sample);
                 }
             }
+            Event::Dictation { active: true } => {
+                let from = self.count_latest_sample();
+                reading.dictated_from.get_or_insert(from);
+            }
+            Event::Dictation { active: false } => reading.dictated_from = None,
             Event::PcAudio { playing } => reading.is_pc_playing = *playing,
             Event::VoiceAudible { audible } => reading.is_voice_audible = *audible,
             _ => {}
@@ -669,8 +678,13 @@ impl Machine {
             // Whatever comes back from cleaning up is too late.
             spoken.shaping = None;
         }
-        // The last words of a kept one can still come, and then they belong to no other.
-        if !was_kept && is_gone(rest, utterance.stage) {
+        // The last words of a kept one can still come, and then they belong to no other. If it is dropped
+        // by hand, whoever goes on speaking may mean the next one.
+        let is_over = match was_kept {
+            true => rest == Rest::Dropped && reading.is_mic_up,
+            false => is_gone(rest, utterance.stage),
+        };
+        if is_over {
             reading.last_words.retain(|it| it.utt != utt);
         }
         if let Rest::Kept(why) = rest {
