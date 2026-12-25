@@ -283,7 +283,7 @@ impl Machine {
                 }
             }
             Event::UttStage { utt, stage } => {
-                self.remember_stage(*utt, *stage, asked_by, reading);
+                self.remember_stage(*utt, *stage, asked_by);
                 // An order brings along which ones before it did not arrive. News does not.
                 let is_confirmed =
                     |(seq, _): &(u64, u64)| *stage == Stage::Sent && *seq == asked_by;
@@ -461,6 +461,7 @@ impl Machine {
                     // Every question is gone.
                     asked: None,
                     is_over_sound: reading.is_over_sound() || *sample < reading.sound_until,
+                    // This only matters for taking back what was ordered, and that is over.
                     is_place_unclear: false,
                 };
                 let is_theirs = |it: &LastWords| *sample < it.find_end();
@@ -468,7 +469,6 @@ impl Machine {
                 // They can also belong to any one before that.
                 let earlier = &reading.last_words[..place.unwrap_or(reading.last_words.len())];
                 for ended in earlier.iter().filter(|it| *sample < it.until) {
-                    speech.is_place_unclear = true;
                     if let Some(spoken) = self.utterances.find_unsent_speech(ended.utt) {
                         spoken.maybe_its_end.push(*seg);
                     }
@@ -478,7 +478,7 @@ impl Machine {
                     return self.remember_last_words(ended.utt, speech);
                 }
                 match reading.speaker.and_then(|utt| self.find_spoken(utt)) {
-                    Some(spoken) => spoken.remember_speech(speech),
+                    Some(spoken) => spoken.add_segment(speech),
                     None => reading.overheard = Some(speech),
                 }
             }
@@ -508,7 +508,7 @@ impl Machine {
         }
         let spoken = self.utterances.find_unsent_speech(utt);
         if let Some(spoken) = spoken.filter(|it| !is_kept || it.is_end_unheard()) {
-            spoken.remember_speech(speech);
+            spoken.add_segment(speech);
         }
     }
 
@@ -557,7 +557,7 @@ impl Machine {
     fn remember_speaker(&mut self, utt: UttId, reading: &mut Reading) {
         reading.speaker = Some(utt);
         if let Some((spoken, speech)) = self.find_spoken(utt).zip(reading.overheard.take()) {
-            spoken.remember_speech(speech);
+            spoken.add_segment(speech);
         }
     }
 
@@ -606,18 +606,10 @@ impl Machine {
     }
 
     /// A kept order enters a stage when it goes out again.
-    fn remember_stage(&mut self, utt: UttId, stage: Stage, asked_by: u64, reading: &Reading) {
-        if let Some(mut kept) = self.utterances.take_kept(utt) {
-            if let Some(spoken) = kept
-                .utterance
-                .spoken
-                .as_mut()
-                .filter(|_| stage == Stage::Settling)
-            {
-                spoken.remember_request(asked_by, reading.find_untold_end(utt, asked_by));
-            }
+    fn remember_stage(&mut self, utt: UttId, stage: Stage, asked_by: u64) {
+        if let Some(kept) = self.utterances.take_kept(utt) {
             self.utterances.open.push(Utterance {
-                resend: kept.utterance.resend || kept.may_have_run(),
+                resend: kept.may_have_run(),
                 ordered_seq: asked_by,
                 ..kept.utterance
             });
@@ -780,7 +772,6 @@ impl Machine {
             }
             if let Some(spoken) = &mut kept.utterance.spoken {
                 spoken.give_up_awaited_text();
-                spoken.shaping = None;
             }
         }
         is_any_kept
