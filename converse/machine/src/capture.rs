@@ -337,6 +337,8 @@ pub(crate) struct MissingEnd {
 #[derive(Debug)]
 pub(crate) struct Spoken {
     from: u64,
+    /// The sample at which the key began it. Whoever was still speaking then means all of that.
+    pressed: u64,
     segments: Vec<Segment>,
     requests: Vec<Request>,
     passes: Vec<Pass>,
@@ -383,9 +385,10 @@ pub(crate) struct Spoken {
 }
 
 impl Spoken {
-    pub(crate) fn new(from: u64) -> Spoken {
+    pub(crate) fn new(from: u64, pressed: u64) -> Spoken {
         Spoken {
             from,
+            pressed,
             segments: Vec::new(),
             requests: Vec::new(),
             passes: Vec::new(),
@@ -407,6 +410,16 @@ impl Spoken {
             shaping: None,
             opens_fresh: None,
         }
+    }
+
+    /// Whether speech that lasted until then is no part of it.
+    fn was_over_before(&self, to: u64) -> bool {
+        to <= self.pressed
+    }
+
+    fn forget_early_words(&mut self, seg: SegId) {
+        self.segments.retain(|it| it.seg != seg);
+        self.from = self.pressed;
     }
 
     fn add_segment(&mut self, speech: NewSpeech) {
@@ -437,14 +450,15 @@ impl Spoken {
         self.add_segment(speech);
     }
 
-    pub(crate) fn remember_end(&mut self, seg: SegId, to: u64) {
-        if to <= self.from {
-            // They were over before this began.
-            return self.segments.retain(|it| it.seg != seg);
-        }
-        if let Some(segment) = self.find_segment(seg) {
+    /// Returns whether these words are a part of it.
+    pub(crate) fn remember_end(&mut self, seg: SegId, to: u64) -> bool {
+        let is_part = !self.was_over_before(to);
+        if !is_part {
+            self.forget_early_words(seg);
+        } else if let Some(segment) = self.find_segment(seg) {
             segment.to.get_or_insert(to);
         }
+        is_part
     }
 
     pub(crate) fn remember_draft(&mut self, seg: SegId, rev: u32, text: &str, witness: Witness) {
@@ -690,8 +704,9 @@ impl Spoken {
         let pieces: Vec<_> = self.segments.iter().collect();
         if self.is_text_missing() || list_words(text) != list_words(&self.join_text()) {
             // Nobody can tell in which piece it was said. The missing end comes after all of them. But
-            // without any, it can also have been before the question.
-            let reply = read(text, &pieces).filter(|_| !pieces.is_empty());
+            // if nothing was heard in any, it can also have been before the question.
+            let can_have_it = pieces.iter().any(|it| it.heard != Heard::Nothing);
+            let reply = read(text, &pieces).filter(|_| can_have_it);
             return reply.into_iter().collect();
         }
         let mut said = String::new();
@@ -1299,7 +1314,7 @@ impl Machine {
     pub(crate) fn begin_speech(&mut self, utt: UttId, began: Began, overheard: Option<NewSpeech>) {
         self.row("U1");
         let from = overheard.as_ref().map_or(self.sample, |it| it.from);
-        let mut spoken = Spoken::new(from);
+        let mut spoken = Spoken::new(from, self.sample);
         if let Some(speech) = overheard {
             spoken.add_segment(speech);
         }
@@ -1374,9 +1389,9 @@ impl Machine {
         let Some(spoken) = self.find_spoken(utt) else {
             return self.kept_segment_ended(utt, seg, to);
         };
-        if to <= spoken.from {
-            // They were noticed so late that they were over before this began.
-            spoken.segments.retain(|it| it.seg != seg);
+        if spoken.was_over_before(to) {
+            // Only now anybody tells that they were over before this began.
+            spoken.forget_early_words(seg);
             return match self.find_captured() == Some(utt) {
                 true => self.consider_ending(utt),
                 false => self.consider_settled(utt),
@@ -1406,8 +1421,8 @@ impl Machine {
         let Some(spoken) = self.utterances.find_unsent_speech(utt) else {
             return;
         };
-        if to <= spoken.from {
-            spoken.segments.retain(|it| it.seg != seg);
+        if spoken.was_over_before(to) {
+            spoken.forget_early_words(seg);
         } else if let Some(segment) = spoken.find_segment(seg).filter(|it| !it.is_cut) {
             segment.to = segment.to.or(Some(to));
         }
@@ -1903,7 +1918,9 @@ impl Spoken {
             let asked = find_step(it.asked);
             format!("pass {asked:?} {} {}", it.segments, it.text)
         });
-        end.into_iter().chain(segments).chain(passes).collect()
+        let begin = format!("from {}, pressed at {}", self.from, self.pressed);
+        let facts = end.into_iter().chain(segments).chain(passes);
+        facts.chain([begin]).collect()
     }
 }
 
@@ -1922,7 +1939,7 @@ mod tests {
     }
 
     fn segment() -> Segment {
-        let mut spoken = Spoken::new(0);
+        let mut spoken = Spoken::new(0, 0);
         spoken.add_segment(NewSpeech {
             seg: SegId(1),
             seq: 1,
@@ -1937,7 +1954,7 @@ mod tests {
 
     /// So many pieces, and all of these answers about each of them.
     fn hear(pieces: usize, texts: &[&str]) -> Spoken {
-        let mut spoken = Spoken::new(0);
+        let mut spoken = Spoken::new(0, 0);
         for _ in 0..pieces {
             let mut segment = segment();
             segment.heard = Heard::Words;

@@ -54,6 +54,8 @@ struct Reading {
 /// The key ended an utterance, and nobody had told yet whether somebody still spoke.
 struct LastWords {
     utt: UttId,
+    /// The event with which the key was pressed.
+    seq: u64,
     /// They began before this sample.
     until: u64,
     /// GRUVE did not wait for them any longer. They still belong to no other utterance.
@@ -78,13 +80,13 @@ impl Reading {
         }
     }
 
-    /// Nobody waits any longer to be told of them. Returns whether anybody did, and before which
-    /// sample they began.
+    /// Nobody waits any longer to be told of them. Returns whether anybody did, and which event ended
+    /// the utterance.
     fn give_up_last_words_of(&mut self, utt: UttId) -> Option<u64> {
         let mut waiting = self.last_words.iter_mut().filter(|it| !it.is_given_up);
         let last_words = waiting.find(|it| it.utt == utt)?;
         last_words.is_given_up = true;
-        Some(last_words.until)
+        Some(last_words.seq)
     }
 
     /// Whether what is said now may be from this PC.
@@ -192,6 +194,9 @@ impl Machine {
                 let typed = reading.typed.take().unwrap_or_default();
                 self.remember_utterance(*utt, *began, *from, asked_by, &typed);
                 if *began != Began::Typed {
+                    for ended in &mut reading.last_words {
+                        ended.until = ended.until.min(self.sample);
+                    }
                     self.remember_speaker(*utt, reading);
                 }
             }
@@ -208,6 +213,7 @@ impl Machine {
                 let lag = self.limits.sample_lag.as_millis() as u64 * SAMPLES_PER_MS;
                 reading.last_words.push(LastWords {
                     utt: *utt,
+                    seq: asked_by,
                     until: self.sample + lag,
                     is_given_up: false,
                 });
@@ -315,10 +321,10 @@ impl Machine {
         known_until: u64,
         since_seq: u64,
     ) -> Option<MissingEnd> {
-        let until = reading.give_up_last_words_of(utt)?;
+        let last_seq = reading.give_up_last_words_of(utt)?;
         Some(MissingEnd {
             since_seq,
-            last_seq: self.find_last_event_before(until),
+            last_seq,
             is_over_sound: reading.is_over_sound() || known_until < reading.sound_until,
         })
     }
@@ -405,8 +411,9 @@ impl Machine {
                 reading.overheard.take_if(|it| it.seg == *seg);
                 let speaker = self.find_speaker_of(*seg);
                 if let Some(spoken) = speaker.and_then(|utt| self.find_spoken(utt)) {
-                    spoken.remember_end(*seg, *to);
-                    spoken.remember_request(envelope.seq);
+                    if spoken.remember_end(*seg, *to) {
+                        spoken.remember_request(envelope.seq);
+                    }
                 } else if let Some(spoken) =
                     speaker.and_then(|utt| self.utterances.find_unsent_speech(utt))
                 {
@@ -504,7 +511,7 @@ impl Machine {
             };
         } else {
             utterance.stage = Stage::Collecting;
-            utterance.spoken = Some(Spoken::new(from));
+            utterance.spoken = Some(Spoken::new(from, self.sample));
         }
         self.utterances.open.push(utterance);
     }
@@ -710,6 +717,10 @@ mod tests {
             .collect()
     }
 
+    fn asks_for_everything(effect: &Effect) -> bool {
+        matches!(effect, Effect::TranscribeWhole { .. })
+    }
+
     /// The machine publishes only what it decides. The rest of what it knew about the words has to
     /// follow from the journal at any moment.
     #[test]
@@ -727,7 +738,15 @@ mod tests {
             let steps: Vec<_> = asked.keys().copied().collect();
             let mut machine = Machine::new(Limits::default());
             for (number, seq) in steps.iter().enumerate() {
-                machine.step(&journal[*seq as usize - 1]);
+                let envelope = &journal[*seq as usize - 1];
+                let by = envelope.cause.and_then(|it| asked.get(&it));
+                if matches!(envelope.event, Event::TextWhole { .. })
+                    && by.is_some_and(|it| !it.iter().any(asks_for_everything))
+                {
+                    // Only a recording has an answer that nobody asked for. A journal is believed.
+                    break;
+                }
+                machine.step(envelope);
                 let next = steps.get(number + 1).map(|it| *it as usize - 1);
                 let journal = &journal[..next.unwrap_or(journal.len())];
                 let (read, reading) = Machine::read(journal, &[], Limits::default());
@@ -736,7 +755,7 @@ mod tests {
                 let (known, read) = (describe(&machine, &steps), describe(&read, &steps));
                 assert_eq!(read, known, "{place}");
                 let last_words = reading.last_words.iter();
-                let last_words = last_words.map(|it| (it.utt, it.until, it.is_given_up));
+                let last_words = last_words.map(|it| (it.utt, it.seq, it.until, it.is_given_up));
                 assert_eq!(
                     last_words.collect::<Vec<_>>(),
                     machine.list_ended(),
