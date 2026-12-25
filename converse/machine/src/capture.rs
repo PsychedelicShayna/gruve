@@ -409,8 +409,8 @@ impl Spoken {
     }
 
     /// Whether everybody who was asked has heard no words in this piece. Every word that anybody heard
-    /// around it has to be in another piece. If one is not, it can be in this one, also if a word of
-    /// another piece is missing for that.
+    /// around it has to be in another piece, in the same order and as often. If one is not, it can be
+    /// in this one.
     fn is_noise(&self, piece: &Segment) -> bool {
         let is_silent = piece.heard == Heard::Nothing && piece.awaited.is_empty();
         let mut theirs = piece.list_theirs().into_iter();
@@ -419,15 +419,14 @@ impl Spoken {
         let is_about_it = |pieces: &[Segment]| pieces.iter().any(|it| it.seg == piece.seg);
         let passes: Vec<_> = passes.filter(|(_, pieces)| is_about_it(pieces)).collect();
         let is_explained = |(pass, pieces): &(&Pass, &[Segment])| {
-            let known = list_final_words(pieces);
-            pass.words.iter().all(|word| known.contains(word))
+            let mut known = list_final_words(pieces).into_iter();
+            pass.words.iter().all(|word| known.any(|it| it == *word))
         };
         is_silent
             && theirs.all(|it| it.words.is_empty())
             && self.requests.iter().all(|it| it.is_answered)
             && !passes.is_empty()
             && passes.iter().all(is_explained)
-            && !self.is_piece_incomplete()
     }
 
     /// Those of its pieces.
