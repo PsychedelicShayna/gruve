@@ -321,6 +321,8 @@ pub(crate) struct Spoken {
     pub(crate) maybe_its_end: Vec<SegId>,
     /// The last sample at which the key can have ended it, because sound comes with a delay.
     pub(crate) ended_latest: u64,
+    /// This PC made sound after it had ended. If it goes on after all, that is in it.
+    is_sound_behind_it: bool,
     /// A later recording is gone, and had words that can have been its end.
     pub(crate) has_lost_end: bool,
     /// This PC made sound while it was recorded.
@@ -378,6 +380,7 @@ impl Spoken {
             pressed_latest,
             maybe_its_end: Vec::new(),
             ended_latest: 0,
+            is_sound_behind_it: false,
             has_lost_end: false,
             is_over_sound: false,
             segments: Vec::new(),
@@ -401,6 +404,11 @@ impl Spoken {
             shaping: None,
             opens_fresh: None,
         }
+    }
+
+    /// It goes on, so whatever this PC played since then is in it.
+    pub(crate) fn take_back_end(&mut self) {
+        self.is_over_sound |= self.is_sound_behind_it;
     }
 
     /// Whether speech that lasted until then is no part of it.
@@ -431,9 +439,10 @@ impl Spoken {
     }
 
     /// Whether this later recording has words that no piece tells the place of, and that can have been
-    /// said before the key ended this one.
+    /// said before the key ended this one. As long as an answer about all of it is missing, it may.
     pub(crate) fn may_have_end_in(&self, later: &Spoken) -> bool {
-        later.from < self.ended_latest && later.is_piece_incomplete()
+        let is_awaited = later.requests.iter().any(|it| !it.is_answered);
+        later.from < self.ended_latest && (is_awaited || later.is_piece_incomplete())
     }
 
     /// Whether some of its pieces are perhaps a part of an earlier one.
@@ -669,9 +678,19 @@ impl Spoken {
         let pieces: Vec<_> = self.segments.iter().collect();
         if self.is_text_missing() || list_words(text) != list_words(&self.join_text()) {
             // Nobody can tell in which piece it was said. The missing end comes after all of them. But
-            // if nothing was heard in any, it can also have been before the question.
-            let can_have_it = pieces.iter().any(|it| it.heard != Heard::Nothing);
-            let reply = read(text, &pieces).filter(|_| can_have_it);
+            // if nothing was heard in any, it can also have been before the question. For a "yes",
+            // GRUVE's name alone is nothing.
+            let can_have_it = pieces.iter().any(|it| match it.heard {
+                Heard::Nothing => false,
+                Heard::Words => wanted != Command::Approve || has_content(&it.text),
+                Heard::Awaited | Heard::Failed => true,
+            });
+            let mut reply = read(text, &pieces).filter(|_| can_have_it);
+            if let Some(reply) = &mut reply {
+                // The word that matters can be in no piece, and then this PC can have said it.
+                let is_in_pieces = !has_more_words(&list_words(text), &self.segments);
+                reply.is_theirs &= is_in_pieces || !self.is_over_sound;
+            }
             return reply.into_iter().collect();
         }
         let mut said = String::new();
@@ -1297,7 +1316,10 @@ impl Machine {
     pub(crate) fn note_sound_over_speech(&mut self) {
         for open in &mut self.utterances.open {
             if let Some(spoken) = &mut open.spoken {
-                spoken.is_over_sound |= open.stage == Stage::Collecting;
+                match open.stage {
+                    Stage::Collecting => spoken.is_over_sound = true,
+                    _ => spoken.is_sound_behind_it = true,
+                }
             }
         }
         // A recording can be kept before its last word is over.

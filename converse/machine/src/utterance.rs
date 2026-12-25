@@ -175,7 +175,9 @@ impl Utterances {
 
     /// This recording is gone now, but some of its words can still be the end of an earlier one.
     fn note_lost_ends(&mut self, gone: &Utterance) {
-        let earlier = self.open.iter_mut().filter(|it| it.utt < gone.utt);
+        let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
+        let earlier = self.open.iter_mut().chain(kept);
+        let earlier = earlier.filter(|it| it.utt < gone.utt);
         for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
             let later = gone.spoken.as_ref();
             spoken.has_lost_end |= later.is_some_and(|it| spoken.may_have_end_in(it));

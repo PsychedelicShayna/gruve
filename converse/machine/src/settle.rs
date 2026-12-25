@@ -474,6 +474,9 @@ impl Machine {
     /// The utterance goes on after all.
     pub(crate) fn reopen(&mut self, utt: UttId) {
         self.forget_final_text(utt);
+        if let Some(spoken) = self.find_spoken(utt) {
+            spoken.take_back_end();
+        }
         self.emit(Event::UttReopened { utt });
         self.wait_for_awaited_text(utt);
         self.enter_stage(utt, Stage::Collecting);
