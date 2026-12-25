@@ -27,6 +27,8 @@ It ends in the middle if another window comes to the front, if you press a key o
 
 **What counts as the same window:** the same number, process, program and class. A program that closes its window and opens another one with the same number is not noticed. If you change windows while the display is busy, within 0.2 s after the order began, the new one can count as the one in front.
 
+`finish` ends everything and waits until every job has told its end, so that no picture is written afterwards.
+
 Every job ends with `Ended`, also if the thread that does the work breaks. Only while the display does not answer at all, nothing ends.
 
 `stop` and `stop_all` end the jobs that have begun. A worker can still answer later, and `begin` carries that out like any other job. So whoever calls it has to refuse steps for an order that was stopped.

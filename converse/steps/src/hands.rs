@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -92,6 +92,8 @@ pub struct Hands {
     seen: BTreeMap<UttId, Seen>,
     /// One for all jobs that a worker has got since it was last stopped.
     stops: HashMap<WorkerId, Arc<AtomicBool>>,
+    /// Closed as soon as the thread that does the work has ended.
+    end: Receiver<()>,
 }
 
 impl Hands {
@@ -102,15 +104,20 @@ impl Hands {
     pub fn new(open: OpenDesk, tell: impl Fn(Ended) + Send + Sync + 'static) -> Hands {
         let (looks, to_look) = channel();
         let (jobs, to_do) = channel();
+        let (until_end, end) = channel::<()>();
         let open_to_look = Arc::clone(&open);
         thread::spawn(move || look_at_windows(&open_to_look, &to_look));
-        thread::spawn(move || work(&open, &to_do));
+        thread::spawn(move || {
+            let _until_end = until_end;
+            work(&open, &to_do);
+        });
         Hands {
             looks,
             jobs,
             tell: Arc::new(tell),
             seen: BTreeMap::new(),
             stops: HashMap::new(),
+            end,
         }
     }
 
@@ -156,6 +163,15 @@ impl Hands {
         for (_, stop) in self.stops.drain() {
             stop.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Ends everything and waits until every job has told its end, so that no picture is written
+    /// afterwards. Returns whether that is so. A display that does not answer can keep it waiting.
+    pub fn finish(mut self, longest: Duration) -> bool {
+        self.stop_all();
+        // Without a sender, the thread ends behind its last job.
+        self.jobs = channel().0;
+        self.end.recv_timeout(longest) == Err(RecvTimeoutError::Disconnected)
     }
 }
 
@@ -297,9 +313,12 @@ fn wait_for_window(job: &Job, seen: Option<&Seen>) -> Result<Aim, NotDone> {
 
 /// Looks at the window again, because it can be another one by now, or have a password prompt.
 fn check(desk: &dyn Desk, meant: &Aim, job: &Job) -> Result<Aim, NotDone> {
-    let now = desk.aim().filter(|now| is_same_window(now, meant)).ok_or_else(|| {
-        decline("The window that was in front when the order began is not in front any more.")
-    })?;
+    let now = desk
+        .aim()
+        .filter(|now| is_same_window(now, meant))
+        .ok_or_else(|| {
+            decline("The window that was in front when the order began is not in front any more.")
+        })?;
     match find_objection(&job.steps, &now) {
         Some(why) => Err(NotDone::Declined(why)),
         None if job.is_stopped() => Err(STOPPED),

@@ -653,6 +653,12 @@ impl Conversation {
                 }
             }
         }
+        self.work.end().await;
+        while let Ok(Arrived { input, .. }) = self.inputs.try_recv() {
+            if let Input::Worked(ended) = input {
+                self.work.note_steps(ended);
+            }
+        }
         let _ = self.end.set(self.snapshot());
     }
 }

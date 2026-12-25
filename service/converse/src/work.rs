@@ -5,6 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::mem::take;
+use std::time::Duration;
 
 use gruve_desk::Picture;
 use gruve_events::{Event, Kind, Outcome, Step, UttId, WorkerId};
@@ -21,6 +22,10 @@ const ONLY_SCOUTS: &str = "Only a `scout` can do a task so far. The other kinds 
 const NO_DESKTOP: &str = "GRUVE has no desktop here to press keys on. Nothing was done.";
 const NOTHING_TO_DO: &str = "There was neither a task nor a step. Nothing was done.";
 const NOBODY_LOOKED: &str = " It was only taken, and nobody has seen it.";
+
+/// Encoding a picture takes a moment. If the display does not answer, nobody waits longer than this
+/// for it. Pictures that it still leaves behind are deleted at the next start.
+const LONGEST_END: Duration = Duration::from_secs(3);
 
 /// A scout that works until it is dropped.
 pub trait Worker: Send {
@@ -115,12 +120,14 @@ fn take_pictures(ended: Ended) -> Vec<Vec<u8>> {
     ended.pictures.into_iter().map(read).collect()
 }
 
-fn send(inputs: &mpsc::WeakUnboundedSender<Arrived>, clock: Clock, input: Input) {
-    if let Some(inputs) = inputs.upgrade() {
-        let at_ms = clock.now_ms();
-        // If this fails, the conversation has ended.
-        let _ = inputs.send(Arrived { input, at_ms });
-    }
+/// Gives it back if the conversation has ended.
+fn send(inputs: &mpsc::WeakUnboundedSender<Arrived>, clock: Clock, input: Input) -> Option<Input> {
+    let Some(inputs) = inputs.upgrade() else {
+        return Some(input);
+    };
+    let at_ms = clock.now_ms();
+    let sent = inputs.send(Arrived { input, at_ms });
+    sent.err().map(|unsent| unsent.0.input)
 }
 
 /// The most likely one comes first.
@@ -131,7 +138,11 @@ pub fn list_orders(order: UttId, others: Vec<UttId>) -> Vec<UttId> {
 impl Work {
     pub fn new(helpers: Helpers, inputs: mpsc::WeakUnboundedSender<Arrived>, clock: Clock) -> Work {
         let to = inputs.clone();
-        let tell = move |ended| send(&to, clock, Input::Worked(ended));
+        let tell = move |ended| {
+            if let Some(Input::Worked(ended)) = send(&to, clock, Input::Worked(ended)) {
+                take_pictures(ended);
+            }
+        };
         Work {
             hands: helpers.desktop.map(|open| Hands::new(open, tell)),
             scouts: helpers.scouts,
@@ -213,6 +224,22 @@ impl Work {
     pub fn stop_steps(&mut self) {
         if let Some(hands) = &mut self.hands {
             hands.stop_all();
+        }
+    }
+
+    /// Switches everything off. Whatever was still to be told has arrived by then, so that its
+    /// pictures can be deleted.
+    pub async fn end(&mut self) {
+        let workers: Vec<_> = self.workers.keys().copied().collect();
+        for worker in workers {
+            self.stop(worker);
+        }
+        let Some(hands) = self.hands.take() else {
+            return;
+        };
+        let finish = move || hands.finish(LONGEST_END);
+        if !matches!(tokio::task::spawn_blocking(finish).await, Ok(true)) {
+            complain("switching off", "the desktop does not answer");
         }
     }
 

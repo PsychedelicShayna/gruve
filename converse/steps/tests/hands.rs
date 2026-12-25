@@ -421,3 +421,24 @@ fn whoever_takes_over_is_left_alone_until_a_new_order() {
     hands.begin(WorkerId(1), &[UttId(3)], read(PRESSES));
     assert_eq!(next(&ends).1, Outcome::Finished);
 }
+
+#[test]
+fn the_end_waits_for_every_job() {
+    let (desktop, mut hands, ends) = begin(Some(window(1)));
+    desktop.change(|it| it.is_slow = true);
+    note(&mut hands, 1);
+    hands.begin(WorkerId(1), &[UttId(1)], read(PRESSES));
+    hands.begin(WorkerId(2), &[UttId(1)], read(PRESSES));
+    desktop.wait_for_series(1);
+    assert!(hands.finish(Duration::from_secs(5)));
+    let ended: Vec<_> = ends.try_iter().map(|it| it.outcome).collect();
+    assert_eq!(ended, [Outcome::Stopped; 2]);
+
+    // A display that does not answer keeps nobody waiting for ever.
+    let (desktop, mut hands, _ends) = begin(Some(window(1)));
+    note(&mut hands, 1);
+    desktop.change(|it| it.look = Duration::from_secs(2));
+    hands.begin(WorkerId(1), &[UttId(1)], read(PRESSES));
+    sleep(Duration::from_millis(50));
+    assert!(!hands.finish(Duration::from_millis(100)));
+}
