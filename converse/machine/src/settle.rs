@@ -374,6 +374,12 @@ impl Machine {
             return;
         }
 
+        // As an answer to the assistant, a "yes" is worse than nothing if somebody heard a "no".
+        let is_denied = |it: &mut Spoken| it.is_denied_elsewhere(text);
+        if command.is_none() && self.find_spoken(utt).is_some_and(is_denied) {
+            return self.recognition_failed(utt);
+        }
+
         self.row("U16");
         self.clear_timer(Timer::Settle(utt));
         self.clear_timer(Timer::Whole(utt));
