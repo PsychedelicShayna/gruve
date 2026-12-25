@@ -53,6 +53,13 @@ struct Ended {
     is_given_up: bool,
 }
 
+impl Ended {
+    /// Whatever begins at this sample or later is no part of it.
+    fn find_end(&self) -> u64 {
+        self.next_from.unwrap_or(self.until).min(self.until)
+    }
+}
+
 #[derive(Debug)]
 struct Passed {
     ms: u64,
@@ -238,14 +245,18 @@ impl Machine {
         self.ear.ended.retain(|it| it.utt != utt);
     }
 
+    /// The recordings that the key has ended a moment ago, while what is heard now can still be in them.
+    pub(crate) fn list_still_recorded(&self) -> Vec<UttId> {
+        let ended = self.ear.ended.iter();
+        let ended = ended.filter(|it| self.sample < it.find_end());
+        ended.map(|it| it.utt).collect()
+    }
+
     /// The utterance that had just been ended when these words had already begun.
     fn find_just_ended(&self, sample: u64) -> Option<&Ended> {
         let is_waiting = |utt: UttId| self.timers.is_running(Timer::Heard(utt));
         let mut ended = self.ear.ended.iter();
-        ended.find(|it| {
-            sample < it.next_from.unwrap_or(it.until).min(it.until)
-                && (it.is_given_up || is_waiting(it.utt))
-        })
+        ended.find(|it| sample < it.find_end() && (it.is_given_up || is_waiting(it.utt)))
     }
 
     /// This piece is a part of a later utterance than these ones. But the key can have been pressed

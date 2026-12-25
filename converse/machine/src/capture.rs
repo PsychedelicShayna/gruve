@@ -1252,6 +1252,11 @@ impl Machine {
                 segment.is_over_sound |= segment.is_going_on();
             }
         }
+        for utt in self.list_still_recorded() {
+            if let Some(spoken) = self.utterances.find_unsent_speech(utt) {
+                spoken.is_over_sound = true;
+            }
+        }
     }
 
     /// The utterance with this piece, also if it is kept.
