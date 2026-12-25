@@ -68,6 +68,8 @@ struct Conversation {
     is_pc_playing: bool,
     voice: Voice,
     was_voice_playing: bool,
+    /// The orders after which the first word of the voice can have been heard, before this event.
+    perhaps_older_than_voice: BTreeSet<UttId>,
     /// Until when the microphone can hear a sound of the PC that is over.
     sound_until_ms: u64,
     is_media_paused: bool,
@@ -127,6 +129,7 @@ impl Conversation {
             is_pc_playing: false,
             voice: Voice::default(),
             was_voice_playing: false,
+            perhaps_older_than_voice: BTreeSet::new(),
             sound_until_ms: 0,
             is_media_paused: false,
             pieces: BTreeMap::new(),
@@ -736,10 +739,16 @@ impl Conversation {
                     || order.typed.as_deref().and_then(read_command).is_some(),
                 "an order is done that was never sent",
             ),
-            Rest::Dropped => self.demand(
-                is_by_hand(event) || said.iter().any(|it| self.is_meant(order, it)),
-                "an order is dropped, and nobody said so",
-            ),
+            Rest::Dropped => {
+                self.demand(
+                    is_by_hand(event) || said.iter().any(|it| self.is_meant(order, it)),
+                    "an order is dropped, and nobody said so",
+                );
+                self.demand(
+                    !is_never_mind(event) || !self.perhaps_older_than_voice.contains(&utt),
+                    "an order is dropped, and the voice may have been meant",
+                );
+            }
             Rest::Kept(why) => self.demand(
                 !self.is_smooth || why == KeptWhy::MicLost || order.was_kept,
                 "an order is kept although everything went well",
@@ -1142,7 +1151,12 @@ impl Conversation {
 
     /// What the event means for the world, before the machine has seen it.
     fn follow_event(&mut self, event: &Event) {
+        self.voice.now = self.player.count_events() + 1;
         self.voice.follow_event(event);
+        let orders = self.orders.iter();
+        let is_older = |order: &Order| self.voice.can_be_newer_than(order.given);
+        let older = orders.filter(|(_, order)| is_older(order));
+        self.perhaps_older_than_voice = older.map(|(utt, _)| *utt).collect();
         match event {
             Event::MicUp { .. } => self.is_mic_up = true,
             Event::MicDown { .. } => {
@@ -1197,6 +1211,7 @@ impl Conversation {
 
     fn follow_effects(&mut self, event: &Event, effects: &[Effect]) {
         let cause = self.player.count_events();
+        self.voice.now = cause;
         let rows = self.player.list_last_rows();
         let is_listening = self.is_dictating || self.player.snapshot().ear == EarState::Capturing;
         let result = self
@@ -1418,6 +1433,14 @@ fn is_by_hand(event: &Event) -> bool {
     match event {
         Event::User { .. } | Event::KeptChosen { .. } => true,
         Event::Typed { text } => read_command(&list_words(text)).is_some(),
+        _ => false,
+    }
+}
+
+fn is_never_mind(event: &Event) -> bool {
+    match event {
+        Event::User { command } => *command == Command::NeverMind,
+        Event::Typed { text } => read_command(&list_words(text)) == Some(Command::NeverMind),
         _ => false,
     }
 }

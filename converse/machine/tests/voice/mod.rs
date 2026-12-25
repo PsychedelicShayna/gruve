@@ -19,6 +19,9 @@ struct Reading {
     sentence: u16,
     /// Its first word was heard, also before an interruption.
     is_heard: bool,
+    /// The event by which it was surely heard, and the one with which it was paused.
+    heard: Option<u64>,
+    paused: Option<u64>,
     /// It may be heard at this moment. Nobody can rely on the report of its first word.
     is_playing: bool,
     is_paused: bool,
@@ -28,6 +31,8 @@ struct Reading {
 #[derive(Default)]
 pub struct Voice {
     reading: Option<Reading>,
+    /// The number of the event that is played now, if a test wants to know what is newer.
+    pub now: u64,
     /// What the machine published last about whether it can be heard.
     is_audible: bool,
     waiting: Vec<(usize, String)>,
@@ -92,6 +97,15 @@ impl Voice {
         self.reading.as_ref().is_some_and(|it| it.is_playing)
     }
 
+    /// Whether what is read now can have been heard for the first time after this event. The report of
+    /// its first word can be late.
+    #[allow(dead_code)]
+    pub fn can_be_newer_than(&self, seq: u64) -> bool {
+        let is_before = |it: Option<u64>| it.is_some_and(|it| it <= seq);
+        let mut reading = self.reading.iter();
+        reading.any(|it| !is_before(it.heard) && !is_before(it.paused))
+    }
+
     pub fn is_quiet(&self) -> bool {
         self.reading.is_none() && self.waiting.is_empty()
     }
@@ -132,6 +146,11 @@ impl Voice {
             }
             _ => {}
         }
+        if let Some(reading) = &mut self.reading
+            && reading.is_heard
+        {
+            reading.heard.get_or_insert(self.now);
+        }
     }
 
     /// `rows` are those of this step, and `is_listening` is whether somebody talks to GRUVE or
@@ -154,6 +173,7 @@ impl Voice {
                     let reading = reading.filter(|it| it.speech == *speech && !it.is_paused);
                     let reading = reading.ok_or("nothing is read that could pause")?;
                     (reading.is_paused, reading.is_playing) = (true, false);
+                    reading.paused = Some(self.now);
                 }
                 Effect::StopSpeech { speech } => {
                     let reading = self.reading.take_if(|it| it.speech == *speech);
@@ -172,6 +192,8 @@ impl Voice {
                         is_fallback: *fallback,
                         sentence: *from,
                         is_heard: false,
+                        heard: None,
+                        paused: None,
                         is_playing: true,
                         is_paused: false,
                     };
@@ -269,6 +291,7 @@ impl Voice {
             return Err("a text does not go on where it stopped");
         }
         (begun.number, begun.is_heard) = (before.number, before.is_heard);
+        begun.heard = before.heard;
         self.reading = Some(begun);
         Ok(())
     }
