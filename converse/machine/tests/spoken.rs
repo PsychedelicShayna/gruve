@@ -79,6 +79,8 @@ struct Conversation {
     capturing: Option<UttId>,
     /// The orders that the key or a lost microphone ended, when that was, and with which event.
     ended_by_key: Vec<(UttId, u64, u64)>,
+    /// When there was a new microphone, and with which event.
+    new_microphones: Vec<(u64, u64)>,
     words: u64,
     calls: u64,
     questions: u64,
@@ -138,6 +140,7 @@ impl Conversation {
             orders: BTreeMap::new(),
             capturing: None,
             ended_by_key: Vec::new(),
+            new_microphones: Vec::new(),
             words: 0,
             calls: 0,
             questions: 0,
@@ -1118,7 +1121,13 @@ impl Conversation {
     /// ended then. The machine counts from the newest sample that it knew.
     fn find_latest(&self, ended_ms: u64, seq: u64) -> u64 {
         let known_ms = self.player.find_sample(ended_ms) / SAMPLES_PER_MS;
-        self.limit_by_next_key(known_ms + LAG_MS, seq)
+        let latest = self.limit_by_next_key(known_ms + LAG_MS, seq);
+        // A new microphone records nothing for an old recording.
+        let mut new = self.new_microphones.iter();
+        let new = new.find(|(_, event)| *event > seq);
+        new.map_or(latest, |(ms, _)| {
+            latest.min(self.player.find_sample(*ms) / SAMPLES_PER_MS)
+        })
     }
 
     /// Once the key has begun the next recording, whatever begins then belongs to that one.
@@ -1399,7 +1408,13 @@ impl Conversation {
     /// What the event means for the world, before the machine has seen it.
     fn follow_event(&mut self, event: &Event) {
         match event {
-            Event::MicUp { .. } => self.is_mic_up = true,
+            Event::MicUp { .. } => {
+                if !self.is_mic_up {
+                    let new = (self.now_ms, self.player.count_events());
+                    self.new_microphones.push(new);
+                }
+                self.is_mic_up = true;
+            }
             Event::MicDown { .. } => {
                 self.is_mic_up = false;
                 let known = self.player.count_events();
@@ -1556,6 +1571,9 @@ impl Conversation {
             piece.is_over_sound = true;
         }
 
+        if !self.is_mic_up {
+            return;
+        }
         let known_ms = self.player.find_sample(self.now_ms) / SAMPLES_PER_MS;
         let is_recording = self.player.snapshot().ear == EarState::Capturing;
         let captured = self.capturing.filter(|_| is_recording);

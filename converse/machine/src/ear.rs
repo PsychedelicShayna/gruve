@@ -120,6 +120,10 @@ impl Machine {
     pub(crate) fn microphone_is_up(&mut self) {
         if self.ear.mode == Mode::Off {
             self.row("E1");
+            // Whatever begins from now on is no part of a recording that the old microphone made.
+            for ended in &mut self.ear.ended {
+                ended.until = ended.until.min(self.sample);
+            }
             self.turn_ear(Mode::Asleep);
             self.play(Cue::Closed);
         }
@@ -264,6 +268,9 @@ impl Machine {
 
     /// The recordings that the key has ended a moment ago, while what is heard now can still be in them.
     pub(crate) fn list_still_recorded(&self) -> Vec<UttId> {
+        if self.ear.mode == Mode::Off {
+            return Vec::new();
+        }
         let ended = self.ear.ended.iter();
         let ended = ended.filter(|it| self.sample < it.find_end());
         ended.map(|it| it.utt).collect()
