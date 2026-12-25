@@ -907,13 +907,14 @@ impl Spoken {
     /// Any answer is worth remembering, however late it is. A second one to the same request does not
     /// take back the first.
     /// Without a text the recognition failed. That is no silence, so it says nothing.
-    pub(crate) fn note_pass(&mut self, asked: u64, text: Option<&str>) {
+    /// It cannot be about what was said after the sample `until`.
+    pub(crate) fn note_pass(&mut self, asked: u64, text: Option<&str>, until: u64) {
         let mut requests = self.requests.iter_mut();
         let Some(request) = requests.find(|it| it.asked.seq == asked) else {
             return;
         };
         request.is_answered = true;
-        let (segments, until) = (request.segments, request.until);
+        let (segments, until) = (request.segments, request.until.min(until));
         let Some(text) = text.map(str::trim) else {
             return;
         };
