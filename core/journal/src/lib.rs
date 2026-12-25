@@ -275,6 +275,7 @@ fn belongs_to(event: &Event) -> Home {
         | Event::UttStage { .. }
         | Event::UttRest { .. }
         | Event::RunOpen { .. }
-        | Event::VoiceAudible { .. } => Home::Log,
+        | Event::VoiceAudible { .. }
+        | Event::ResultsTold => Home::Log,
     }
 }

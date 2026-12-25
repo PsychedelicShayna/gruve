@@ -421,6 +421,7 @@ impl Machine {
         self.close_run_that_nobody_can_answer();
         self.note_what_commands_mean();
         self.publish_voice();
+        self.publish_that_results_are_told();
 
         self.take_effects()
     }

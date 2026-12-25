@@ -20,7 +20,7 @@
 {"at":35650,"event":{"type":"turn.started"},"rows":["T5"],"effects":[{"effect":"clear","timer":{"first":4}},{"effect":"set","timer":"silent","clock":"mono","after_ms":90000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000}]}
 {"at":36050,"event":{"type":"tool.call","call":"call_3","tool":{"report":{"state":"received","note":"On it."}}},"rows":["T9","report.received"],"effects":[{"effect":"answer_tool","call":"call_3","text":"Noted.","error":false}]}
 {"at":36450,"event":{"type":"tool.call","call":"call_4","tool":{"delegate":{"task":"Close it.","kind":"hands","steps":[],"worker":null,"folder":null,"stop":false}}},"rows":["T11"],"effects":[{"effect":"emit","type":"worker.began","worker":2,"kind":"hands","order":2},{"effect":"start_worker","worker":2,"kind":"hands","task":"Close it.","steps":[],"folder":null,"order":2},{"effect":"answer_tool","call":"call_4","text":"Worker w2 started. Its result arrives as a message. End your turn unless you have more to start.","error":false}]}
-{"at":36750,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"}]}
+{"at":36750,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"results.told"}]}
 {"at":36750,"event":{"type":"prompt.done","prompt":4,"error":null,"aborted":false},"rows":[],"effects":[]}
 {"at":39800,"fires":{"accept":3},"rows":["U24"],"effects":[{"effect":"cue","cue":"engine.working","trim_db":0},{"effect":"probe_agent"},{"effect":"set","timer":{"accept":3},"clock":"mono","after_ms":25000}]}
 {"until":50000}

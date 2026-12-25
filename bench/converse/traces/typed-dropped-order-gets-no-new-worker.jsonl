@@ -21,6 +21,6 @@
 {"at":9200,"event":{"type":"kept.chosen","utt":1,"send":false},"rows":["U30"],"effects":[{"effect":"emit","type":"utt.rest","utt":1,"rest":"dropped"},{"effect":"cue","cue":"say.cancelled","trim_db":0},{"effect":"drop_audio","utt":1}]}
 {"at":9600,"event":{"type":"tool.call","call":"call_4","tool":{"delegate":{"task":"Page two.","kind":"hands","steps":[],"worker":null,"folder":null,"stop":false}}},"rows":["T11"],"effects":[{"effect":"answer_tool","call":"call_4","text":"There is no order that asks for this. End your turn.","error":true}]}
 {"at":10000,"event":{"type":"tool.call","call":"call_5","tool":{"report":{"state":"declined","note":"Nobody wants it any more."}}},"rows":["T9","report.declined"],"effects":[{"effect":"cue","cue":"say.declined","trim_db":0},{"effect":"answer_tool","call":"call_5","text":"They know. If they ask why, it arrives as your next message. End your turn.","error":false}]}
-{"at":10300,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16","close.silent"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"run.open","open":false},{"effect":"clear","timer":"tick"}]}
+{"at":10300,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16","close.silent"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"run.open","open":false},{"effect":"clear","timer":"tick"},{"effect":"emit","type":"results.told"}]}
 {"at":10300,"event":{"type":"prompt.done","prompt":3,"error":null,"aborted":false},"rows":[],"effects":[]}
 {"until":60000}
