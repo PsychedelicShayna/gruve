@@ -183,6 +183,11 @@ impl Machine {
         self.timers.is_running(Timer::Heard(utt)).then_some(utt)
     }
 
+    /// Whether the microphone can hear this PC now.
+    pub(crate) fn is_over_sound(&self) -> bool {
+        self.ear.is_pc_playing || self.sample < self.ear.sound_until
+    }
+
     /// This PC does not make a sound any more.
     fn note_silence(&mut self) {
         let lingers = self.limits.sound_lingers + self.limits.sample_lag;

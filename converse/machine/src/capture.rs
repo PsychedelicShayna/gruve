@@ -267,6 +267,14 @@ struct Reply {
     is_theirs: bool,
 }
 
+/// The words that nobody had noticed yet when an utterance was kept.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MissingEnd {
+    pub(crate) since_seq: u64,
+    /// This PC made sound, so it can also have been that.
+    pub(crate) is_over_sound: bool,
+}
+
 /// What only a spoken utterance has.
 #[derive(Debug)]
 pub(crate) struct Spoken {
@@ -301,6 +309,8 @@ pub(crate) struct Spoken {
     has_given_up: bool,
     /// It was kept, and somebody wants it to be sent after all.
     pub(crate) is_sent_again: bool,
+    /// It was kept before anybody could know whether there are more words at its end.
+    pub(crate) missing_end: Option<MissingEnd>,
     /// The local recogniser has the last try.
     pub(crate) is_last_try: bool,
     /// All words are known, and the utterance has its final text.
@@ -332,6 +342,7 @@ impl Spoken {
             waits_until_ms: None,
             has_given_up: false,
             is_sent_again: false,
+            missing_end: None,
             is_last_try: false,
             is_final: false,
             settled: String::new(),
@@ -849,7 +860,20 @@ impl Spoken {
     /// Whether some answer has words that the pieces do not have.
     pub(crate) fn is_piece_incomplete(&self) -> bool {
         let mut passes = self.passes.iter();
-        passes.any(|it| has_more_words(&it.words, &self.segments[..it.segments]))
+        passes.any(|it| {
+            // The words at the end can be in no piece.
+            let has_end = self.missing_end.is_some_and(|end| it.asked > end.since_seq);
+            has_end && is_more(&it.words, &list_final_words(&self.segments))
+                || has_more_words(&it.words, &self.segments[..it.segments])
+        })
+    }
+
+    /// Whether the end is missing, and nobody has heard the whole recording since then.
+    fn is_end_unheard(&self) -> bool {
+        self.missing_end.is_some_and(|end| {
+            let mut passes = self.passes.iter();
+            !passes.any(|it| it.asked > end.since_seq)
+        })
     }
 
     /// The best text for everything that was said. None if words are known to be missing.
@@ -883,8 +907,12 @@ impl Spoken {
     /// and it must not leave out what another answer had.
     fn is_usable(&self, text: &str) -> bool {
         let is_echoed = self.segments.iter().any(Segment::is_echo);
-        let is_doubtful = has_more_words(&list_words(text), &self.segments)
+        let words = list_words(text);
+        let is_doubtful = has_more_words(&words, &self.segments)
             && self.segments.iter().any(Segment::is_doubtful);
+        let is_end_over_sound = self.missing_end.is_some_and(|it| it.is_over_sound);
+        let is_doubtful =
+            is_doubtful || is_end_over_sound && is_more(&words, &list_final_words(&self.segments));
         !is_echoed && !is_doubtful && !self.lacks_words(text)
     }
 
@@ -911,7 +939,7 @@ impl Spoken {
     }
 
     pub(crate) fn is_text_missing(&self) -> bool {
-        self.any(Heard::Failed)
+        self.any(Heard::Failed) || self.is_end_unheard()
     }
 
     pub(crate) fn join_text(&self) -> String {
