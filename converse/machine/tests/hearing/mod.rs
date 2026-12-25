@@ -260,6 +260,8 @@ pub struct Hearing<'a> {
     pub meanings: &'a [(Command, u64)],
     /// The event with which the key was pressed.
     pub given: u64,
+    /// The last event with which its recording can still have gone on.
+    pub ended: u64,
 }
 
 /// The words alone, as somebody would compare two texts by ear.
@@ -835,6 +837,19 @@ impl Hearing<'_> {
         last.map(|it| it.began_last).max().unwrap_or(0)
     }
 
+    /// An answer that was asked for after the recording had ended can have the command at the end, in
+    /// words that nobody told GRUVE about.
+    fn find_last_in_end(&self, command: Command) -> u64 {
+        let counts = self.count_in_pieces(command);
+        let known: usize = counts.iter().map(|(count, _)| count).sum();
+        let mut passes = self.passes.iter().filter(|it| it.asked > self.ended);
+        let is_in_end = passes.any(|it| {
+            let words = self.use_theirs(it);
+            words.is_some_and(|words| count_first_words(&words, command) > known)
+        });
+        if is_in_end { self.ended } else { 0 }
+    }
+
     /// The person's last piece when an answer about several had for the first time every beginning of
     /// this command that any of them has. None if they do not have more than these.
     fn find_in_passes(&self, command: Command, known: usize) -> Option<&Piece> {
@@ -869,14 +884,26 @@ impl Hearing<'_> {
             .iter()
             .filter_map(|text| Some((read_command(text)?, text)));
         let said = commands.filter_map(|(command, text)| {
-            let (first, last) = self.find_beginnings_of(command, text)?;
             let mut others = texts.iter().map(|text| read_command(text));
+            if self.pieces.is_empty() {
+                // Only the whole recording has it, so it can have been at any time.
+                return Some(Said {
+                    command,
+                    began: self.ended,
+                    began_first: self.given,
+                    said_last: self.ended,
+                    is_certain: others.all(|it| it == Some(command)),
+                    is_denied: self.is_denied(command),
+                });
+            }
+            let (first, last) = self.find_beginnings_of(command, text)?;
             Some(Said {
                 command,
                 began: last.began.max(self.given),
                 began_first: first.began.max(self.given),
                 said_last: self
                     .find_last_possible(command)
+                    .max(self.find_last_in_end(command))
                     .max(last.began_last)
                     .max(self.given),
                 is_certain: others.all(|it| it == Some(command)),
@@ -1008,6 +1035,7 @@ impl Hearing<'_> {
         let allows = |words: &[String], pieces: &[&Piece]| {
             let is_theirs = || pieces.iter().all(|it| it.is_surely_theirs());
             read_command(words) == Some(Command::Approve)
+                && !pieces.is_empty()
                 && is_said_to(pieces, ask)
                 && (is_named(words) && self.is_named_everywhere() || !is_serious && is_theirs())
         };
