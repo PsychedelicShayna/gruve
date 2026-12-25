@@ -450,6 +450,13 @@ impl Hearing {
     /// now.
     pub fn forget(&mut self, utt: UttId) -> Vec<u64> {
         self.recordings.forget(utt);
+        let waiting: HashSet<SegId> = self.waiting.iter().map(|it| it.seg).collect();
+        let is_known = |seg: &SegId| waiting.contains(seg) || self.recordings.has_piece(*seg);
+        self.numbers.retain(|_, seg| is_known(seg));
+        self.ended_by.retain(|seg, _| is_known(seg));
+        self.revisions.retain(|seg, _| is_known(seg));
+        self.asked.retain(is_known);
+        self.answered.retain(is_known);
         self.requests
             .extract_if(.., |request| request.utt == utt)
             .map(|request| request.id)
@@ -614,6 +621,34 @@ mod tests {
             "{event:?}"
         );
         assert_eq!(cause, 7);
+    }
+
+    #[test]
+    fn nothing_is_remembered_of_orders_that_are_over() {
+        let mut hearing = Hearing::default();
+        hearing.begin_program();
+        for place in 1..=20 {
+            let begun = place * 60_000;
+            let (utt, seg) = (UttId(place), SegId(place));
+            hearing
+                .recordings
+                .begin(utt, begun * SAMPLES_PER_MS, begun * SAMPLES_PER_MS);
+            let second = begun + 1_000;
+            let spoken = [start(begun, place), end(begun, second, place)];
+            follow(&mut hearing, &spoken);
+            hearing.ask_piece(utt, seg, place);
+            follow(&mut hearing, &[text(second + 900, place)]);
+            hearing.add_samples((second + 1_000) * SAMPLES_PER_MS, &[0; 160]);
+            hearing.forget(utt);
+        }
+        let remembered = [
+            hearing.numbers.len(),
+            hearing.ended_by.len(),
+            hearing.revisions.len(),
+            hearing.asked.len(),
+            hearing.answered.len(),
+        ];
+        assert!(remembered.iter().all(|it| *it <= 1), "{remembered:?}");
     }
 
     #[test]

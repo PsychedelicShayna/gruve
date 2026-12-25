@@ -249,6 +249,10 @@ impl Recordings {
         }
     }
 
+    pub fn has_piece(&self, seg: SegId) -> bool {
+        self.pieces.iter().any(|piece| piece.seg == seg)
+    }
+
     pub fn note_own_sound(&mut self, sound: Range<u64>) {
         self.own_sounds.push(sound);
     }
