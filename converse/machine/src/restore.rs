@@ -361,10 +361,9 @@ impl Machine {
         let kept = self.utterances.kept.iter().map(|it| &it.utterance);
         let all = self.utterances.open.iter().chain(kept);
         let mut before = std::mem::take(&mut reading.untold_ends);
-        for (utt, spoken) in all.filter_map(|it| Some((it.utt, it.spoken.as_ref()?))) {
+        for utt in all.filter(|it| it.spoken.is_some()).map(|it| it.utt) {
             let ended = reading.last_words.iter().find(|it| it.utt == utt);
-            let missing = spoken.missing_end.map(|_| u64::MAX);
-            let until = ended.map(LastWords::find_end).or(missing).unwrap_or(0);
+            let until = ended.map_or(0, LastWords::find_end);
             let mut ends = before.remove(&utt).unwrap_or_default();
             if ends.last().map_or(0, |it| it.until) != until {
                 ends.push(UntoldEnd { since_seq, until });
