@@ -466,6 +466,12 @@ impl Machine {
         }
     }
 
+    /// Whether the assistant has not got it yet.
+    pub(crate) fn can_correct(&self, utt: UttId) -> bool {
+        let mut open = self.utterances.open.iter();
+        open.any(|it| it.utt == utt && it.stage != Stage::Sent) && !self.is_on_its_way(utt)
+    }
+
     pub(crate) fn can_reopen(&self, utt: UttId) -> bool {
         self.utterances
             .open
