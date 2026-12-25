@@ -40,6 +40,8 @@ enum Other {
     /// The assistant reads it in the same turn.
     InTheTurn,
     Later,
+    /// The assistant reads it while it puts together what it has learned since.
+    InTheNextTurn,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -157,6 +159,13 @@ impl Scene {
     }
 }
 
+fn list_news(body: &Prompting) -> Vec<News> {
+    match body {
+        Prompting::Order(facts) => facts.news.clone(),
+        Prompting::News(news) => news.clone(),
+    }
+}
+
 fn play(case: Case) {
     let mut scene = Scene {
         case,
@@ -232,20 +241,28 @@ fn play(case: Case) {
     scene.end_voice();
 
     let mut is_result_told = case.worker == Worker::Nobody;
+    let mut is_ordered = false;
     while let Some((prompt, body)) = scene.accept() {
         scene.tell(Event::TurnStarted, None);
-        let news = match &body {
-            Prompting::Order(facts) => &facts.news,
-            Prompting::News(news) => news,
-        };
-        let brings_result = news.iter().any(|it| matches!(it, News::Worker { .. }));
-        let is_reminder = news.contains(&News::Unreported);
+        let mut prompts = vec![prompt];
+        let mut read = list_news(&body);
+        if case.other == Other::InTheNextTurn && !is_ordered {
+            is_ordered = true;
+            scene.order_something_else();
+            // Whatever was sent before it is read in this turn as well.
+            while let Some((prompt, body)) = scene.accept() {
+                prompts.push(prompt);
+                read.extend(list_news(&body));
+            }
+        }
+        let brings_result = read.iter().any(|it| matches!(it, News::Worker { .. }));
+        let is_reminder = read.contains(&News::Unreported);
         is_result_told |= brings_result;
-        scene.check_report(brings_result || is_reminder, &body);
+        scene.check_report(brings_result || is_reminder, &read);
         if case.worker == Worker::DoneInTheNext && !is_result_told {
             scene.end_worker();
         }
-        scene.end_turn(&[prompt]);
+        scene.end_turn(&prompts);
         scene.end_voice();
     }
     if case.worker == Worker::DoneInTheNext && !is_result_told {
@@ -274,16 +291,23 @@ fn whoever_asked_for_words_gets_them_as_the_table_says() {
         Worker::DoneLater,
         Worker::DoneInTheNext,
     ];
+    let others = [
+        Other::Nothing,
+        Other::InTheTurn,
+        Other::Later,
+        Other::InTheNextTurn,
+    ];
     for first in firsts {
         for worker in workers {
-            for other in [Other::Nothing, Other::InTheTurn, Other::Later] {
+            for other in others {
                 for is_voice_over_early in [false, true] {
-                    play(Case {
+                    let case = Case {
                         first,
                         is_voice_over_early,
                         worker,
                         other,
-                    });
+                    };
+                    play(case);
                 }
             }
         }

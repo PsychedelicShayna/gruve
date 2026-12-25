@@ -420,11 +420,17 @@ impl Machine {
         }
     }
 
-    /// Whether the person still waits to hear words about this order.
+    /// Whether the person still waits to hear words about this order: from its own turn, or from a later
+    /// one in which the assistant has learned a result or was reminded.
     fn owes_words(&self, order: &CurrentOrder) -> bool {
+        let brings_answer = |item: &Untold| {
+            item.news == News::Unreported
+                || item.is_result() && item.origin.is_about(&self.turn.owes_words)
+        };
+        let is_about_it =
+            |it: &Prompted| it.prompt == order.prompt || it.news.iter().any(brings_answer);
         let mut prompts = self.turn.prompts.iter();
-        let is_unanswered =
-            prompts.any(|it| it.prompt == order.prompt && !it.is_done && !it.is_answered);
+        let is_unanswered = prompts.any(|it| is_about_it(it) && !it.is_done && !it.is_answered);
         is_unanswered && order.wants_words && !order.is_spoken
     }
 
