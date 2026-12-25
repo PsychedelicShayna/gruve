@@ -1,4 +1,4 @@
-{"about":"The assistant dies before the listener tells of the last words, while this PC makes sound. When the order is sent again, the recording has more words than the piece. They can be from this PC, so the order stays kept."}
+{"about": "The assistant dies before the listener tells of the last words, while this PC makes sound. When the order is sent again, the recording has more words than the piece. They can be from this PC, so the order stays kept."}
 {"at":0,"event":{"type":"mic.up","source":"desk"},"rows":["E1"],"effects":[{"effect":"emit","type":"ear","state":"asleep","until_ms":null},{"effect":"cue","cue":"engine.closed","trim_db":0}]}
 {"at":1,"event":{"type":"pc.audio","playing":true},"rows":[],"effects":[]}
 {"at":1,"event":{"type":"typed","text":"Tidy the folder."},"rows":["U31"],"effects":[{"effect":"emit","type":"utt.began","utt":1,"began":"typed","from":16},{"effect":"keep_audio","utt":1},{"effect":"emit","type":"utt.stage","utt":1,"stage":"checking"},{"effect":"ask_judge","ask":1,"utt":1,"text":"Tidy the folder.","silence_ms":0},{"effect":"set","timer":{"check":1},"clock":"mono","after_ms":4000}]}
