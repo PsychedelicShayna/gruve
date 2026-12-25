@@ -399,10 +399,9 @@ impl Spoken {
         pieces.any(|it| it.heard != Heard::Nothing && is_early(it))
     }
 
-    /// Whether some of its words are perhaps a part of an earlier one.
-    pub(crate) fn has_words_of_another(&self) -> bool {
-        let mut pieces = self.segments.iter();
-        pieces.any(|it| it.is_place_unclear && !self.is_noise(it))
+    /// Whether some of its pieces are perhaps a part of an earlier one.
+    pub(crate) fn has_pieces_of_another(&self) -> bool {
+        self.segments.iter().any(|it| it.is_place_unclear)
     }
 
     /// Whether everybody who was asked has heard no words in this piece.

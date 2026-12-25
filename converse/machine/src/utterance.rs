@@ -84,7 +84,7 @@ impl Utterance {
         let beginnings = spoken.and_then(|it| it.find_beginning_of(command));
         let (first, last) = beginnings.unwrap_or_default();
         // Then the key has not necessarily come between its words and what was ordered before.
-        let is_unclear = spoken.is_some_and(Spoken::has_words_of_another);
+        let is_unclear = spoken.is_some_and(Spoken::has_pieces_of_another);
         let first = match is_unclear {
             true => first,
             false => self.began_seq.max(first),
@@ -150,14 +150,10 @@ impl Utterances {
         unsent.find(|it| it.utt == utt)?.spoken.as_mut()
     }
 
-    /// The pieces in which nobody has heard any words, as far as their recording is still known.
+    /// The pieces in which nobody has heard any words. A recording that came to rest has told its own
+    /// already.
     pub(crate) fn list_noises(&self) -> Vec<SegId> {
-        let kept = self.kept.iter().map(|kept| &kept.utterance);
-        let spoken = self
-            .open
-            .iter()
-            .chain(kept)
-            .filter_map(|it| it.spoken.as_ref());
+        let spoken = self.open.iter().filter_map(|it| it.spoken.as_ref());
         spoken.flat_map(Spoken::list_noises).collect()
     }
 
