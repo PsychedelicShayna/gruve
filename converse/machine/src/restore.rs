@@ -6,11 +6,11 @@
 
 use gruve_events::{
     Began, Command, Cue, EarState, Effect, Ending, Envelope, Event, KeptWhy, News, Outcome,
-    Problem, Rest, Stage, Timer, Tool, UttId, Words, WorkerId,
+    Problem, Rest, SegId, Stage, Timer, Tool, UttId, Words, WorkerId,
 };
 
 use crate::attempts::Origin;
-use crate::capture::{MissingEnd, SAMPLES_PER_MS, Spoken};
+use crate::capture::{MissingEnd, Spoken};
 use crate::ear::NewSpeech;
 use crate::notices::TRY_AGAIN;
 use crate::phrases::{Meaning, understand, wants_words};
@@ -44,6 +44,7 @@ struct Reading {
     /// Speech that is going on and belongs to no utterance yet.
     overheard: Option<NewSpeech>,
     last_words: Vec<LastWords>,
+    misheard: Vec<Misheard>,
     is_mic_up: bool,
     is_pc_playing: bool,
     is_voice_audible: bool,
@@ -58,8 +59,19 @@ struct LastWords {
     seq: u64,
     /// They began before this sample.
     until: u64,
+    /// The key began the next one at this sample. Whatever begins later is a part of that.
+    next_from: Option<u64>,
     /// GRUVE did not wait for them any longer. They still belong to no other utterance.
     is_given_up: bool,
+}
+
+/// Words from before the key press were taken for a part of an utterance.
+struct Misheard {
+    utt: UttId,
+    /// The events with which GRUVE learned of them, and that they were over too early. Whoever was
+    /// asked for the whole recording in between has heard them too.
+    from_seq: u64,
+    until_seq: u64,
 }
 
 impl Reading {
@@ -87,6 +99,12 @@ impl Reading {
         let last_words = waiting.find(|it| it.utt == utt)?;
         last_words.is_given_up = true;
         Some(last_words.seq)
+    }
+
+    /// Whether the machine has forgotten that it asked for the whole recording with this event.
+    fn is_forgotten(&self, utt: UttId, asked: u64) -> bool {
+        let mut misheard = self.misheard.iter().filter(|it| it.utt == utt);
+        misheard.any(|it| it.from_seq < asked && asked < it.until_seq)
     }
 
     /// Whether what is said now may be from this PC.
@@ -195,7 +213,7 @@ impl Machine {
                 self.remember_utterance(*utt, *began, *from, asked_by, &typed);
                 if *began != Began::Typed {
                     for ended in &mut reading.last_words {
-                        ended.until = ended.until.min(self.sample);
+                        ended.next_from.get_or_insert(self.sample);
                     }
                     self.remember_speaker(*utt, reading);
                 }
@@ -210,11 +228,11 @@ impl Machine {
                 utt,
                 ending: Ending::Key,
             } => {
-                let lag = self.limits.sample_lag.as_millis() as u64 * SAMPLES_PER_MS;
                 reading.last_words.push(LastWords {
                     utt: *utt,
                     seq: asked_by,
-                    until: self.sample + lag,
+                    until: self.count_latest_sample(),
+                    next_from: None,
                     is_given_up: false,
                 });
             }
@@ -399,8 +417,15 @@ impl Machine {
                     is_over_sound: reading.is_over_sound() || *sample < reading.sound_until,
                 };
                 let mut ended = reading.last_words.iter();
-                if let Some(ended) = ended.find(|it| *sample < it.until) {
+                let is_theirs =
+                    |it: &&LastWords| *sample < it.next_from.unwrap_or(it.until).min(it.until);
+                if let Some(ended) = ended.find(is_theirs) {
                     return self.remember_last_words(ended.utt, speech);
+                }
+                for ended in reading.last_words.iter().filter(|it| *sample < it.until) {
+                    if let Some(spoken) = self.utterances.find_unsent_speech(ended.utt) {
+                        spoken.is_end_unclear = true;
+                    }
                 }
                 match reading.speaker.and_then(|utt| self.find_spoken(utt)) {
                     Some(spoken) => spoken.remember_speech(speech),
@@ -409,25 +434,17 @@ impl Machine {
             }
             Event::SpeechEnd { seg, to, .. } => {
                 reading.overheard.take_if(|it| it.seg == *seg);
-                let speaker = self.find_speaker_of(*seg);
-                if let Some(spoken) = speaker.and_then(|utt| self.find_spoken(utt)) {
-                    if spoken.remember_end(*seg, *to) {
-                        spoken.remember_request(envelope.seq);
-                    }
-                } else if let Some(spoken) =
-                    speaker.and_then(|utt| self.utterances.find_unsent_speech(utt))
-                {
-                    // Nobody recognises a kept one before it is sent again.
-                    spoken.remember_end(*seg, *to);
+                if let Some(utt) = self.find_speaker_of(*seg) {
+                    self.remember_end_of_words(utt, *seg, *to, reading);
                 }
             }
             Event::TextSegment { seg, .. } | Event::TextFailed { seg, .. } => {
                 if let Some(utt) = self.find_speaker_of(*seg) {
-                    self.remember_answer(utt, envelope);
+                    self.remember_answer(utt, envelope, reading);
                 }
             }
             Event::TextWhole { utt, .. } | Event::TextWholeFailed { utt, .. } => {
-                self.remember_answer(*utt, envelope);
+                self.remember_answer(*utt, envelope, reading);
             }
             _ => {}
         }
@@ -445,12 +462,27 @@ impl Machine {
         }
     }
 
-    fn remember_answer(&mut self, utt: UttId, envelope: &Envelope) {
+    fn remember_end_of_words(&mut self, utt: UttId, seg: SegId, to: u64, reading: &mut Reading) {
+        // What was asked for then shows by its answers.
+        let spoken = self.utterances.find_unsent_speech(utt);
+        if let Some(from_seq) = spoken.and_then(|it| it.remember_end(seg, to)) {
+            reading.misheard.push(Misheard {
+                utt,
+                from_seq,
+                until_seq: self.seq,
+            });
+        }
+    }
+
+    fn remember_answer(&mut self, utt: UttId, envelope: &Envelope, reading: &Reading) {
         let Some(spoken) = self.utterances.find_unsent_speech(utt) else {
             return;
         };
         let asked = envelope.cause;
-        asked.into_iter().for_each(|it| spoken.remember_request(it));
+        let counting = asked.filter(|it| !reading.is_forgotten(utt, *it));
+        counting
+            .into_iter()
+            .for_each(|it| spoken.remember_request(it));
         match &envelope.event {
             Event::TextSegment {
                 seg,
@@ -511,7 +543,7 @@ impl Machine {
             };
         } else {
             utterance.stage = Stage::Collecting;
-            utterance.spoken = Some(Spoken::new(from, self.sample));
+            utterance.spoken = Some(Spoken::new(from, self.sample, self.count_latest_sample()));
         }
         self.utterances.open.push(utterance);
     }
@@ -565,6 +597,7 @@ impl Machine {
             if why == KeptWhy::Restarted {
                 interrupt(&mut utterance, reading.is_over_sound());
             }
+            utterance.kept_seq.get_or_insert(asked_by);
             let kept = Kept::new(utterance, why, asked_by);
             self.utterances.kept.push(kept);
         }
@@ -712,9 +745,14 @@ mod tests {
         let unsent = open.chain(kept).filter(|it| it.stage != Stage::Sent);
         let spoken = unsent.filter_map(|it| Some((it.utt, it.spoken.as_ref()?)));
         let facts = spoken.map(|(utt, it)| (utt, it.list_facts(steps)));
-        facts
-            .flat_map(|(utt, facts)| facts.into_iter().map(move |it| format!("{utt:?} {it}")))
-            .collect()
+        let facts =
+            facts.flat_map(|(utt, facts)| facts.into_iter().map(move |it| format!("{utt:?} {it}")));
+        // Until there is a final text, anything can still be asked without a word in the journal.
+        let open = machine.utterances.open.iter();
+        let ready = open.filter(|it| matches!(it.stage, Stage::Checking | Stage::Sending));
+        let spoken = ready.filter_map(|it| Some((it.utt, it.spoken.as_ref()?)));
+        let texts = spoken.map(|(utt, it)| format!("{utt:?} {:?}", it.list_newest_texts()));
+        facts.chain(texts).collect()
     }
 
     fn asks_for_everything(effect: &Effect) -> bool {
@@ -755,7 +793,8 @@ mod tests {
                 let (known, read) = (describe(&machine, &steps), describe(&read, &steps));
                 assert_eq!(read, known, "{place}");
                 let last_words = reading.last_words.iter();
-                let last_words = last_words.map(|it| (it.utt, it.seq, it.until, it.is_given_up));
+                let last_words =
+                    last_words.map(|it| (it.utt, it.seq, it.until, it.next_from, it.is_given_up));
                 assert_eq!(
                     last_words.collect::<Vec<_>>(),
                     machine.list_ended(),

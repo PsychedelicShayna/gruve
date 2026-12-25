@@ -330,6 +330,9 @@ impl Player {
                     value.get("about").is_some(),
                     "not a line of a trace: {line}"
                 );
+                if let Some(chunk_ms) = value.get("chunk_ms").and_then(Value::as_u64) {
+                    player.chunk_ms = chunk_ms;
+                }
                 player.lines.push(line.to_owned());
             }
         }
