@@ -478,7 +478,7 @@ impl Machine {
                     return self.remember_last_words(ended.utt, speech);
                 }
                 match reading.speaker.and_then(|utt| self.find_spoken(utt)) {
-                    Some(spoken) => spoken.remember_speech(speech),
+                    Some(spoken) => spoken.add_segment(speech),
                     None => reading.overheard = Some(speech),
                 }
             }
@@ -508,7 +508,7 @@ impl Machine {
         }
         let spoken = self.utterances.find_unsent_speech(utt);
         if let Some(spoken) = spoken.filter(|it| !is_kept || it.is_end_unheard()) {
-            spoken.remember_speech(speech);
+            spoken.add_segment(speech);
         }
     }
 
@@ -557,7 +557,7 @@ impl Machine {
     fn remember_speaker(&mut self, utt: UttId, reading: &mut Reading) {
         reading.speaker = Some(utt);
         if let Some((spoken, speech)) = self.find_spoken(utt).zip(reading.overheard.take()) {
-            spoken.remember_speech(speech);
+            spoken.add_segment(speech);
         }
     }
 
@@ -780,7 +780,6 @@ impl Machine {
             }
             if let Some(spoken) = &mut kept.utterance.spoken {
                 spoken.give_up_awaited_text();
-                spoken.shaping = None;
             }
         }
         is_any_kept
