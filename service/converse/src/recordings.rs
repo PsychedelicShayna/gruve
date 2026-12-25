@@ -39,7 +39,8 @@ impl Recording {
 
     /// Where the last word can have begun that is a part of it.
     fn find_last_beginning(&self) -> Option<u64> {
-        self.ended.map(|ended| ended + KEY_LAG)
+        let ended = self.ended? + KEY_LAG;
+        Some(self.next_pressed.map_or(ended, |next| next.min(ended)))
     }
 
     /// Up to where this piece of it can go. If nobody told its end, it does not take the words of the
@@ -512,13 +513,37 @@ mod tests {
         recordings.begin(UTT, 0, 0);
         hear(&mut recordings, 0, 5 * SECOND);
         recordings.note_ended(UTT, 5 * SECOND);
-        recordings.begin(SECOND_UTT, 5 * SECOND, 5 * SECOND);
-        recordings.close_finished(5 * SECOND + KEY_LAG - 1);
+        // What begins after that is a part of the next one.
+        let next = 5 * SECOND + KEY_LAG / 2;
+        recordings.begin(SECOND_UTT, next, next);
+        recordings.close_finished(next - 1);
         let (utterances, _) = hear(&mut recordings, 5 * SECOND, 6 * SECOND);
         assert_eq!(utterances, [UTT, SECOND_UTT]);
-        recordings.close_finished(5 * SECOND + KEY_LAG);
+        recordings.close_finished(next);
         let (utterances, _) = hear(&mut recordings, 6 * SECOND, 7 * SECOND);
         assert_eq!(utterances, [SECOND_UTT]);
+    }
+
+    #[test]
+    fn a_recording_goes_no_further_than_where_the_next_one_begins() {
+        let mut recordings = Recordings::default();
+        recordings.begin(UTT, 0, 0);
+        hear(&mut recordings, 0, 5 * SECOND);
+        recordings.note_ended(UTT, 5 * SECOND);
+        let next = 5 * SECOND + KEY_LAG / 2;
+        recordings.begin(SECOND_UTT, next, next);
+        hear(&mut recordings, 5 * SECOND, 6 * SECOND);
+        assert_eq!(recordings.find_speech(UTT), Some(0..next));
+        recordings.note_start(SegId(1), SECOND);
+        recordings.note_end(SegId(1), 2 * SECOND);
+        // The listener may have told of everything, or not.
+        assert_eq!(recordings.find_speech(UTT), Some(SECOND..next));
+        // The last word can have begun before that and still be going on.
+        recordings.note_start(SegId(2), 5 * SECOND);
+        recordings.note_owner(SegId(2), UTT);
+        recordings.note_end(SegId(2), 6 * SECOND);
+        let words = SECOND..6 * SECOND + SILENCE_AFTER;
+        assert_eq!(recordings.find_speech(UTT), Some(words));
     }
 
     #[test]
