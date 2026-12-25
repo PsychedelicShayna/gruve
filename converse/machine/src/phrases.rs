@@ -29,6 +29,9 @@ const END_PHRASES: &[&[&str]] = &[
     &["number", "one"],
 ];
 
+/// This can stand behind a command too. But it ends no order: "could you please" goes on.
+const PLEASE: &[&[&str]] = &[&["please"]];
+
 /// What can stand between two sentences.
 const SEPARATORS: &[char] = &['.', ',', ':', ';', '!', '?', '…', '—', '–', ')', '"', '”'];
 
@@ -65,13 +68,15 @@ pub(crate) enum Meaning<'a> {
 }
 
 impl Meaning<'_> {
-    pub(crate) fn is_unnamed_yes(&self) -> bool {
-        let command = Command::Approve;
-        *self
-            == Meaning::Command {
-                command,
+    /// Whether it is a "yes" or "no" without GRUVE's name.
+    pub(crate) fn is_unnamed_reply(&self) -> bool {
+        matches!(
+            self,
+            Meaning::Command {
+                command: Command::Approve | Command::Refuse,
                 by_name: false,
             }
+        )
     }
 }
 
@@ -216,6 +221,7 @@ fn find_endings(words: &[Word]) -> Vec<usize> {
     while let Some(phrase) = END_PHRASES
         .iter()
         .chain(WAKE_PHRASES)
+        .chain(PLEASE)
         .find(|phrase| ends_with(&words[..at], phrase))
     {
         at -= phrase.len();
@@ -245,7 +251,7 @@ fn is_only(words: &[Word], beginnings: &[usize], endings: &[usize], wanted: Comm
         let rest = &words[at..];
         if is_said[at] {
             // "Stop, Computer, will you? Stop!"
-            let ends = END_PHRASES.iter().chain(WAKE_PHRASES);
+            let ends = END_PHRASES.iter().chain(WAKE_PHRASES).chain(PLEASE);
             let ends = ends.filter(|it| starts_with(rest, it));
             ends.for_each(|it| is_said[at + it.len()] = true);
             let again = find_beginnings(rest).into_iter();
@@ -305,7 +311,7 @@ pub(crate) fn cut_words(text: &str, range: Range<usize>) -> &str {
 /// with any other word is not that command, whatever stands around it.
 pub(crate) fn fits_into(text: &str, wanted: Command) -> bool {
     let is_around = |word: &str| {
-        let mut phrases = WAKE_PHRASES.iter().chain(END_PHRASES);
+        let mut phrases = WAKE_PHRASES.iter().chain(END_PHRASES).chain(PLEASE);
         phrases.any(|phrase| phrase.contains(&word))
     };
     let words = split_into_words(text);
@@ -330,6 +336,19 @@ pub(crate) fn has_word_of(text: &str, wanted: Command) -> bool {
 /// Whether this word turns round what follows, and is no part of the command itself.
 pub(crate) fn is_denial(word: &str, wanted: Command) -> bool {
     (DENIALS.contains(&word) || word.ends_with("n't")) && !is_word_of(word, wanted)
+}
+
+/// How often these words turn something round. "No, no" does it once, and "No. 1" is a name.
+pub(crate) fn count_denials(words: &[String]) -> usize {
+    let is_any_denial = |at: &usize| {
+        let word = words[*at].as_str();
+        let next = words.get(at + 1).map(String::as_str);
+        match word {
+            "no" => !matches!(next, Some("no" | "1")),
+            _ => DENIALS.contains(&word) || word.ends_with("n't"),
+        }
+    };
+    (0..words.len()).filter(is_any_denial).count()
 }
 
 fn is_word_of(word: &str, wanted: Command) -> bool {
@@ -466,6 +485,7 @@ mod tests {
             ("Fresh conversation, thanks", Command::Fresh, false),
             ("yes", Command::Approve, false),
             ("yes, do it", Command::Approve, false),
+            ("Yes, please.", Command::Approve, false),
             ("Number one, make it so.", Command::Approve, true),
             ("Don’t", Command::Refuse, false),
             ("‘Donʼt.’", Command::Refuse, false),

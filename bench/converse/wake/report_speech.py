@@ -18,10 +18,27 @@ import sys
 RATE = 16_000
 # 95% of the calls are noticed within half a second of their end.
 LATE = RATE
-WORDS = {
-    "Computer": re.compile(r"\bcomputer\b", re.I),
-    "NumberOne": re.compile(r"\bnumber[ -](one|1)\b|\bno\.? ?1\b", re.I),
+# As `words.rs` in `hear/wake` finds them. `phrases.tsv` there tests both.
+WORD = re.compile(r"""
+    \#
+    | (?: (?<![^\W_]) [.-] (?=\d) )?  # "-1" and ".5", but not in "number-1"
+      (?: \d [.,] (?=\d) | [+−] (?=\d) | [^\W_] | ' )+
+""", re.VERBOSE)
+SPELLINGS = {
+    "Computer": [["computer"]],
+    "NumberOne": [["number", "one"], ["number", "1"], ["no", "1"], ["#", "1"], ["number", "ones"]],
 }
+
+
+def split_into_words(text):
+    words = [word.strip("'") for word in WORD.findall(text.lower().replace("’", "'"))]
+    return [word for word in words if word]
+
+
+def count_phrase(text, phrase):
+    words = split_into_words(text)
+    return sum(words[at : at + len(spelling)] == spelling
+               for at in range(len(words)) for spelling in SPELLINGS[phrase])
 
 
 def read_rows(path):
@@ -42,7 +59,7 @@ def excuse_hits(hits, sentences, phrase):
     left = sorted(hits)
     # Whatever ends first has the fewest hits to choose from. Then as many as possible fit.
     for begin, end, words in sorted(sentences, key=lambda sentence: sentence[1]):
-        for _ in WORDS[phrase].findall(words):
+        for _ in range(count_phrase(words, phrase)):
             fitting = next((hit for hit in left if begin <= hit <= end + LATE), None)
             if fitting is not None:
                 left.remove(fitting)
@@ -55,11 +72,11 @@ def count_part(clips_path, hits_path, show):
     hits = read_rows(hits_path)
     counts = collections.Counter()
     counts["seconds"] = sum(int(clip[1]) - int(clip[0]) for clip in clips) / RATE
-    for phrase in WORDS:
+    for phrase in SPELLINGS:
         noticed = [int(hit[1]) for hit in hits if hit[0] == phrase]
         false = excuse_hits(noticed, sentences, phrase)
         # Only what each clip's own speaker says. What others say meanwhile is in several clips.
-        counts[phrase, "in transcript"] = sum(len(WORDS[phrase].findall(clip[3])) for clip in clips)
+        counts[phrase, "in transcript"] = sum(count_phrase(clip[3], phrase) for clip in clips)
         counts[phrase, "said"] = len(noticed) - len(false)
         counts[phrase, "not said"] = len(false)
         for hit in false if show else []:
@@ -79,7 +96,7 @@ def report(sets_folder, hits_folder, prefix, show):
     print("set\thours\tphrase\tmentions in the clips\tnoticed, said\tnoticed, not said\tnot said, per 8 h")
     for name, counts in totals.items():
         hours = counts["seconds"] / 3600
-        rows = [(phrase, [counts[phrase, kind] for kind in ("in transcript", "said", "not said")]) for phrase in WORDS]
+        rows = [(phrase, [counts[phrase, kind] for kind in ("in transcript", "said", "not said")]) for phrase in SPELLINGS]
         rows.append(("both", [sum(column) for column in zip(*(row for _, row in rows))]))
         for phrase, row in rows:
             print(name, f"{hours:.1f}", phrase, *row, f"{row[2] / hours * 8:.2f}", sep="\t")

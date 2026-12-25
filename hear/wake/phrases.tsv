@@ -1,0 +1,32 @@
+# phrase	times	text
+computer	1	Hey, Computer?
+computer	1	I said 'computer'.
+computer	2	Computer, stop. Computer!
+computer	0	computers
+computer	0	the computer's fan
+computer	0	the computer’s fan
+computer	0	minicomputer
+number one	1	Number one.
+number one	1	NUMBER ONE
+number one	1	number 1
+number one	1	number, one
+number one	1	No. 1, please
+number one	1	#1!
+number one	1	Number-one
+number one	1	Number ones.
+number one	0	number one's
+number one	0	number ten
+number one	0	one number
+number one	0	No1
+number one	0	phone number 12
+number one	0	number 1.5
+number one	0	Number 1,000
+number one	0	number -1
+number one	0	number −1
+number one	0	number .1
+number one	0	#-1
+number one	0	phone number: +1 212
+number one	0	number−1
+number one	0	phone number+1 212
+number one	0	number 1.٢
+number one	1	number one. 1.5

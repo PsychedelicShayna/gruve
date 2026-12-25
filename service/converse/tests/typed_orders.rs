@@ -496,25 +496,29 @@ async fn a_fresh_conversation_can_begin_with_an_order() {
 async fn work_and_words_fail_honestly_while_they_do_not_exist() {
     let mut scene = play([
         Reply::Turn(vec![
-            Report("received", "I look."),
+            Report("received", ""),
             Delegate("Find the opening hours."),
-            Speak("I am looking."),
         ]),
-        Reply::Turn(vec![Report("failed", "No helpers.")]),
+        // The machine cannot know that nobody takes the work, so its result wakes the assistant.
+        Reply::Turn(vec![
+            Speak("I cannot search yet."),
+            Report("failed", "No helpers."),
+        ]),
     ])
     .await;
     let events = scene.order("Find out when the library opens.").await;
 
+    let second = scene.read(|script| script.prompts[1].clone());
+    assert!(second.contains("There are no workers yet"), "{second}");
     let answers = scene.read(|script| script.answers.clone());
-    assert_eq!(
-        answers[2],
-        "There is no voice yet. Your words are on their screen. End with a report."
+    assert!(
+        answers
+            .iter()
+            .any(|answer| answer.starts_with("There is no voice yet.")),
+        "{answers:?}"
     );
-    let news = scene.read(|script| script.prompts[1].clone());
-    assert!(news.contains("There are no workers yet"), "{news}");
     let notices = find_notices(&events);
-    assert!(notices.contains("I am looking.\n"), "{notices}");
-    // Nothing went wrong in GRUVE itself.
+    assert!(notices.contains("I cannot search yet.\n"), "{notices}");
     assert_eq!(
         find_cues(&events),
         ["engine.sent", "say.received", "say.failed"]

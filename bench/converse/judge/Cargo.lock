@@ -211,12 +211,11 @@ dependencies = [
 name = "gruve-judge"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "gruve-events",
- "reqwest",
- "rustix",
+ "gruve-openrouter",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -228,6 +227,18 @@ dependencies = [
  "gruve-judge",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "gruve-openrouter"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "gruve-events",
+ "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -9,8 +9,8 @@ struct Candidate {
     encoder: &'static str,
     decoder: &'static str,
     joiner: &'static str,
-    /// Phrases and units.
-    sounds: &'static [(&'static str, &'static str)],
+    /// Lists of phrases and units.
+    sounds: &'static [&'static [(&'static str, &'static str)]],
 }
 
 /// With the soft "t" of American English, and the vowels of British English.
@@ -34,7 +34,7 @@ const CANDIDATES: &[Candidate] = &[
         encoder: "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
         decoder: "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
         joiner: "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-        sounds: &[("Computer", "▁COMP U TER"), ("NumberOne", "▁NUMBER ▁ONE")],
+        sounds: &[&[("Computer", "▁COMP U TER"), ("NumberOne", "▁NUMBER ▁ONE")]],
     },
     Candidate {
         name: "zh-en",
@@ -42,7 +42,23 @@ const CANDIDATES: &[Candidate] = &[
         encoder: "encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
         decoder: "decoder-epoch-13-avg-2-chunk-16-left-64.onnx",
         joiner: "joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
-        sounds: ZH_EN,
+        sounds: &[ZH_EN],
+    },
+    Candidate {
+        name: "zh-en-commands",
+        folder: "zh-en",
+        encoder: "encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
+        decoder: "decoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+        joiner: "joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
+        sounds: &[
+            ZH_EN,
+            &[
+                ("Stop", "S T AA1 P"),
+                ("Stop", "S T AO1 P"),
+                ("Over", "OW1 V ER0"),
+                ("Over", "OW1 V AH0"),
+            ],
+        ],
     },
     Candidate {
         name: "kroko",
@@ -50,12 +66,12 @@ const CANDIDATES: &[Candidate] = &[
         encoder: "encoder.onnx",
         decoder: "decoder.onnx",
         joiner: "joiner.onnx",
-        sounds: &[
+        sounds: &[&[
             ("Computer", "▁comp u ter"),
             ("Computer", "▁C om p u ter"),
             ("NumberOne", "▁number ▁one"),
             ("NumberOne", "▁N um b er ▁one"),
-        ],
+        ]],
     },
     Candidate {
         name: "libri-large",
@@ -63,10 +79,10 @@ const CANDIDATES: &[Candidate] = &[
         encoder: "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
         decoder: "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
         joiner: "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
-        sounds: &[
+        sounds: &[&[
             ("Computer", "▁COMP U TER"),
             ("NumberOne", "▁ N UM B ER ▁ONE"),
-        ],
+        ]],
     },
 ];
 
@@ -91,6 +107,8 @@ pub fn find(settings: &str) -> (&'static str, Model<&'static str>) {
         sounds: candidate
             .sounds
             .iter()
+            .copied()
+            .flatten()
             .map(|(phrase, units)| Sound {
                 phrase: *phrase,
                 units: units.to_string(),

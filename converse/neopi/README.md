@@ -4,7 +4,7 @@ Starts NeoPi, the program that runs the assistant, and talks to it over its RPC 
 
 | Type | What it does |
 |---|---|
-| `NeoPi` | the process and the protocol: start, greet, send a command, receive a frame. It knows nothing about conversations, so any program can use it |
+| `NeoPi` | the process and the protocol: start, greet, send a command, receive a frame. It knows nothing about conversations, so any program can use it. `NeoPi::run` starts one with other tools and settings than the assistant's |
 | `Assistant` | the assistant that directs a hands-free conversation. It turns frames into GRUVE's events and carries out what the conversation machine asks: prompt, stop, answer a tool call, begin a new session |
 | `Conversation` | remembers which session file is the current one |
 
@@ -18,9 +18,9 @@ Starts NeoPi, the program that runs the assistant, and talks to it over its RPC 
 The command line for a conversation in `<state>`, with `--new-session` in place of `--session` the first time:
 
 ```text
-PI_AUTO_QA=0 npi-nightly --mode rpc --exit-with-parent --no-tools --approval-mode yolo --no-title --no-lsp --no-mcp
-  --no-extensions --no-skills --no-rules --no-context-files --config <settings> --session-dir <state>
-  --session <file> --model <model> --thinking <effort> --system-prompt <text>
+PI_AUTO_QA=0 npi-nightly --no-tools --approval-mode yolo --session-dir <state> --session <file>
+  --model <model> --thinking <effort> --system-prompt <text> --mode rpc --exit-with-parent --no-title --no-lsp
+  --no-mcp --no-extensions --no-skills --no-rules --no-context-files --config <settings>
 ```
 
 Most tests play NeoPi's part and need nothing installed. Five start the real program and stand in for the provider. They call no model and cost nothing, and take about two minutes, because that is how long NeoPi tries when the connection is lost:

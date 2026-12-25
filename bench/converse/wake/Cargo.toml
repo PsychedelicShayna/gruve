@@ -13,7 +13,10 @@ cues = ["dep:gruve-sound"]
 [dependencies]
 gruve-sound = { path = "../../../sound", optional = true }
 gruve-wake = { path = "../../../hear/wake" }
-# Speaks the test phrases.
+# The recogniser as the listener runs it. `pkg-config` links the system's ONNX Runtime.
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "api-24", "pkg-config"] }
+parakeet-rs = { version = "=0.3.6", default-features = false, features = ["cpu"] }
+# Finds the stretches with speech, and speaks the test phrases.
 sherpa-onnx = "=2.0.4"
 
 # Self-contained until the root workspace resolves without private dependencies.

@@ -45,7 +45,7 @@ It stays in that terminal. In another one:
 
 Every part that does not exist answers at once and says so, so that nothing waits for it.
 
-**Every start is a new beginning.** The assistant does not remember what was said before it, and orders that were kept can only be read in `kept` and typed again. This ends when the machine can restore itself.
+**Every start is a new beginning.** The assistant does not remember what was said before it, and orders that were kept can only be read in `kept` and typed again. They stay in that list even then. To empty it, end the service and give the folder `~/.local/state/gruve/converse/starts/` another name. The next start makes a new one. Deleting it instead also deletes the orders that were carried out, the logs and what the assistant said. All of this ends when the machine can restore itself.
 
 ## Where things are
 
