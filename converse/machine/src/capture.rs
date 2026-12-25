@@ -1294,11 +1294,20 @@ impl Machine {
                 false => self.consider_settled(utt),
             };
         }
-        let Some(segment) = spoken.find_segment(seg).filter(|it| it.to.is_none()) else {
+        if spoken.find_segment(seg).is_none_or(|it| it.to.is_some()) {
+            return;
+        }
+        if self.can_correct(utt) {
+            // Nobody waited for this end any longer. Now everything can be recognised once more.
+            self.settle_again(utt);
+        }
+        let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
-        segment.to = Some(to);
-        segment.awaited.push(asked);
+        if let Some(segment) = spoken.find_segment(seg) {
+            segment.to = Some(to);
+            segment.awaited.push(asked);
+        }
         spoken.await_whole(asked);
 
         self.row("U3");
