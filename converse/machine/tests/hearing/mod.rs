@@ -44,6 +44,8 @@ pub struct Piece {
     /// The PC made sound at some moment of it.
     pub is_over_sound: bool,
     pub is_going_on: bool,
+    /// The listener has fallen silent, and tells of the end much too late.
+    pub is_end_withheld: bool,
     /// The listener has told that it began.
     pub is_noticed: bool,
     /// The order that it is a part of.
@@ -164,6 +166,8 @@ pub struct Order {
     /// The event with which it was sent last.
     pub sent: u64,
 
+    /// The last event before the microphone was lost, if nobody had told of everything by then.
+    pub lost: Option<u64>,
     /// Every time the recording so far was given to the recogniser.
     pub passes: Vec<Pass>,
     /// The event with which it was kept.
@@ -288,6 +292,8 @@ pub struct Hearing<'a> {
     pub given: u64,
     /// The last event with which its recording can still have gone on.
     pub ended: u64,
+    /// The last event before nobody could tell any more what was said at its end.
+    pub lost: Option<u64>,
 }
 
 /// The words alone, as somebody would compare two texts by ear.
@@ -465,7 +471,8 @@ fn is_said_to(pieces: &[&Piece], ask: AskId) -> bool {
 
 impl Hearing<'_> {
     pub fn is_going_on(&self) -> bool {
-        self.pieces.iter().any(|piece| piece.is_going_on)
+        let mut pieces = self.pieces.iter();
+        pieces.any(|piece| piece.is_going_on && !piece.is_end_withheld)
     }
 
     /// The person's words from piece to piece, unless one of them is unknown.
@@ -705,6 +712,16 @@ impl Hearing<'_> {
         self.find_whole().is_some_and(|it| it.is_awaited(now_ms))
     }
 
+    /// Whether its last words may have been lost with the microphone, and nobody has heard the whole
+    /// recording since then.
+    fn is_end_unknown(&self) -> bool {
+        let is_heard = |lost| {
+            let mut passes = self.passes.iter();
+            passes.any(|it| it.asked > lost && it.heard.is_some())
+        };
+        self.lost.is_some_and(|lost| !is_heard(lost))
+    }
+
     /// Whether every piece has its text, and that or the whole recording says "stop" and nothing
     /// else.
     pub fn is_stop_known(&self) -> bool {
@@ -718,6 +735,7 @@ impl Hearing<'_> {
         let stops = self.list_stops().into_iter().filter(proves_it);
         let mut texts = self.join_pieces().into_iter().chain(whole).chain(stops);
         !self.is_going_on()
+            && !self.is_end_unknown()
             && !self.has_words_of_a_silent_echo()
             && self.pieces.iter().all(|it| it.heard.is_some())
             && texts.any(|it| read_command(&it) == Some(Command::Stop) && !self.loses_words(&it))

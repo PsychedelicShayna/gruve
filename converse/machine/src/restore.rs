@@ -406,7 +406,7 @@ impl Machine {
             }
             Event::SpeechStart { seg, sample } => {
                 let (seq, noticed_seq) = self.find_place_of(*sample);
-                let speech = NewSpeech {
+                let mut speech = NewSpeech {
                     seg: *seg,
                     seq,
                     told_seq: envelope.seq,
@@ -415,17 +415,22 @@ impl Machine {
                     // Every question is gone.
                     asked: None,
                     is_over_sound: reading.is_over_sound() || *sample < reading.sound_until,
+                    is_place_unclear: false,
                 };
-                let mut ended = reading.last_words.iter();
                 let is_theirs =
-                    |it: &&LastWords| *sample < it.next_from.unwrap_or(it.until).min(it.until);
-                if let Some(ended) = ended.find(is_theirs) {
-                    return self.remember_last_words(ended.utt, speech);
-                }
-                for ended in reading.last_words.iter().filter(|it| *sample < it.until) {
+                    |it: &LastWords| *sample < it.next_from.unwrap_or(it.until).min(it.until);
+                let place = reading.last_words.iter().position(is_theirs);
+                // They can also belong to any one before that.
+                let earlier = &reading.last_words[..place.unwrap_or(reading.last_words.len())];
+                for ended in earlier.iter().filter(|it| *sample < it.until) {
+                    speech.is_place_unclear = true;
                     if let Some(spoken) = self.utterances.find_unsent_speech(ended.utt) {
                         spoken.is_end_unclear = true;
                     }
+                }
+                if let Some(ended) = place.map(|it| &reading.last_words[it]) {
+                    speech.noticed_seq = speech.noticed_seq.min(ended.seq);
+                    return self.remember_last_words(ended.utt, speech);
                 }
                 match reading.speaker.and_then(|utt| self.find_spoken(utt)) {
                     Some(spoken) => spoken.remember_speech(speech),
