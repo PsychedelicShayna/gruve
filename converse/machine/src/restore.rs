@@ -257,7 +257,12 @@ impl Machine {
                     self.remember_speaker(*utt, reading);
                 }
             }
-            Event::UttReopened { utt } => self.remember_speaker(*utt, reading),
+            Event::UttReopened { utt } => {
+                if let Some(spoken) = self.find_spoken(*utt) {
+                    spoken.take_back_end();
+                }
+                self.remember_speaker(*utt, reading);
+            }
             Event::UttEnded {
                 utt,
                 ending: Ending::Key | Ending::MicLost,
@@ -480,6 +485,8 @@ impl Machine {
                     is_over_sound: reading.is_over_sound() || *sample < reading.sound_until,
                     // This only matters for taking back what was ordered, and that is over.
                     is_place_unclear: false,
+                    // And this only for a "yes" to one of those questions.
+                    may_be_dictated: false,
                 };
                 let is_theirs = |it: &LastWords| *sample < it.find_end();
                 let place = reading.last_words.iter().position(is_theirs);

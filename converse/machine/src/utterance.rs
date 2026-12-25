@@ -15,7 +15,7 @@ use gruve_events::{
 use crate::Machine;
 use crate::capture::Spoken;
 use crate::moments::{Failed, Meant, Newest, Unclear, Unconfirmed};
-use crate::notices::TRY_AGAIN;
+use crate::notices::{SURE_TRY_AGAIN, SURE_YES, TRY_AGAIN};
 use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
 
@@ -228,11 +228,28 @@ impl Utterances {
 
     /// This recording is gone now, but some of its words can still be the end of an earlier one.
     fn note_lost_ends(&mut self, gone: &Utterance) {
-        let earlier = self.open.iter_mut().filter(|it| it.utt < gone.utt);
+        let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
+        let earlier = self.open.iter_mut().chain(kept);
+        let earlier = earlier.filter(|it| it.utt < gone.utt);
         for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
             let later = gone.spoken.as_ref();
             spoken.has_lost_end |= later.is_some_and(|it| spoken.may_have_end_in(it));
         }
+    }
+
+    /// This recording has words that nobody was told of. They can have been the end of an earlier one.
+    pub(crate) fn note_lost_words(&mut self, gone: UttId) {
+        let Some(at) = self.open.iter().position(|it| it.utt == gone) else {
+            return;
+        };
+        let lost = self.open.remove(at);
+        if let Some(later) = &lost.spoken {
+            let earlier = self.open.iter_mut().filter(|it| it.utt < gone);
+            for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
+                spoken.has_lost_end |= spoken.may_have_untold_words_in(later);
+            }
+        }
+        self.open.insert(at, lost);
     }
 
     /// These pieces have no words that could belong to any recording.
@@ -466,6 +483,7 @@ impl Machine {
             unconfirmed: self.list_unconfirmed_orders(),
             speech: self.find_reading(),
             failed: self.find_failed(),
+            is_answer: self.has_assistant_asked_since_failure(),
         }
     }
 
@@ -546,6 +564,7 @@ impl Machine {
         if self.take_to_rest(utt, Rest::Dropped).is_none() {
             if let Some(kept) = self.utterances.take_kept(utt) {
                 self.utterances.note_lost_ends(&kept.utterance);
+                self.forget_end_of_dropped(utt);
             }
             self.emit(Event::UttRest {
                 utt,
@@ -566,23 +585,62 @@ impl Machine {
     /// the command line has no name, and cannot say which question it means. So far only the
     /// assistant explains anything.
     pub(crate) fn is_command_now(&self, command: Command, by_name: bool) -> bool {
-        let is_serious = self.asks.open.last().map(|newest| newest.serious);
-        match (command, is_serious) {
+        match (command, self.is_newest_serious()) {
             (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
+            (Command::Approve | Command::Refuse, _) if self.has_assistant_asked_since() => by_name,
             (Command::Approve, Some(true)) => by_name,
+            // "Send it" is also what somebody answers who was asked whether to send something.
+            (Command::TryAgain, _) => by_name || !self.has_assistant_asked_since_failure(),
             _ => true,
         }
     }
 
-    /// Says why a "yes" did not count. The question stays open.
-    pub(crate) fn explain_missing_name(&mut self) {
-        if let Some(newest) = self.asks.open.last() {
-            let text = match newest.serious {
-                true => "This cannot be undone.",
-                false => "It is not certain enough that you said that.",
-            };
-            self.notify_with_hint(text, "number one, do it");
+    fn has_assistant_asked_since_failure(&self) -> bool {
+        let failed_seq = self.find_failed().map_or(0, |it| it.since_seq());
+        self.has_assistant_asked_after(failed_seq)
+    }
+
+    /// Whether the assistant had asked last when somebody began to say this. A question that comes a
+    /// moment later is not answered by it.
+    pub(crate) fn is_spoken_answer(&self, utt: UttId, command: Command) -> bool {
+        let mut open = self.utterances.open.iter();
+        let said = open.find(|it| it.utt == utt);
+        said.is_some_and(|said| {
+            let (first, last) = said.find_possible_beginnings_of(command);
+            matches!(
+                self.moments.find_between(first, last, |it| it.is_answer),
+                Ok(true)
+            )
+        })
+    }
+
+    /// Says how to send again what failed, if "try again" went to the assistant as an answer.
+    pub(crate) fn explain_unnamed_try_again(&mut self, text: &str) {
+        let is_meant = understand(text).is_command(Command::TryAgain);
+        if is_meant && self.find_failed().is_some() {
+            let text = "The assistant has asked something since, so it gets that as an answer.";
+            self.notify_with_hint(text, SURE_TRY_AGAIN);
         }
+    }
+
+    /// Whether the step cannot be undone that the newest question is about. None if no question is open.
+    pub(crate) fn is_newest_serious(&self) -> Option<bool> {
+        self.asks.open.last().map(|newest| newest.serious)
+    }
+
+    /// Says why a "yes" or "no" without GRUVE's name did not count. The question stays open.
+    pub(crate) fn explain_missing_name(&mut self) {
+        if self.has_assistant_asked_since() {
+            let text =
+                "The assistant has asked something since. The step on the desktop still waits.";
+            self.notify_with_hint(text, SURE_YES);
+        } else if self.is_newest_serious() == Some(true) {
+            self.notify_with_hint("This cannot be undone.", SURE_YES);
+        }
+    }
+
+    pub(crate) fn explain_doubtful_yes(&mut self) {
+        self.notify_with_hint("It is not certain enough that you said that.", SURE_YES);
     }
 
     pub(crate) fn typed(&mut self, text: &str) {
@@ -613,9 +671,10 @@ impl Machine {
                 self.check_typed(utt, first_order);
             }
             meaning => {
-                if meaning.is_unnamed_yes() {
+                if meaning.is_unnamed_reply() {
                     self.explain_missing_name();
                 }
+                self.explain_unnamed_try_again(text);
                 self.check_typed(utt, text.trim());
             }
         }
