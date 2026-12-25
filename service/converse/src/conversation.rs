@@ -280,6 +280,10 @@ impl Conversation {
                 let samples = self.hearing.recordings.begin(*utt, *from, at.sample);
                 self.save_samples(*utt, &samples, cause);
             }
+            Event::UttEnded { utt, .. } => {
+                self.hearing.recordings.note_ended(*utt, at.sample);
+            }
+            Event::UttReopened { utt } => self.hearing.recordings.note_reopened(*utt),
             // One that is kept can be tried again.
             Event::UttRest { utt, rest } if !matches!(rest, Rest::Kept(_)) => {
                 for request in self.hearing.forget(*utt) {
