@@ -61,11 +61,19 @@ impl Moments {
         }
     }
 
-    /// Nobody is saying anything that could be about an earlier moment.
-    pub(crate) fn forget_earlier(&mut self) {
-        let last = self.changes.pop();
-        self.changes.clear();
-        self.changes.extend(last);
+    /// Nobody is saying anything that could be about an earlier moment. Only what was said between
+    /// these events can still turn out to be a command.
+    pub(crate) fn forget_earlier(&mut self, said: &[(u64, u64)]) {
+        let ends = self.changes.iter().skip(1).map(|(since, _)| *since);
+        let ends: Vec<_> = ends.collect();
+        let mut place = 0;
+        self.changes.retain(|(since, _)| {
+            let end = ends.get(place).copied();
+            place += 1;
+            let is_in =
+                |(first, last): &(u64, u64)| since <= last && end.is_some_and(|it| *first < it);
+            end.is_none() || said.iter().any(is_in)
+        });
     }
 
     /// What a command meant that began with one of these events or in between. An error if that

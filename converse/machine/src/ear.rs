@@ -47,6 +47,8 @@ struct Ended {
     seq: u64,
     /// The last sample at which that can have been.
     until: u64,
+    /// The sample at which the key began the next one. Whatever begins later is a part of that.
+    next_from: Option<u64>,
     /// Nobody waits for its last words any more. They still belong to no other utterance.
     is_given_up: bool,
 }
@@ -184,7 +186,7 @@ impl Machine {
     /// Words that nobody has noticed yet still belong to the utterance.
     pub(crate) fn wait_for_last_words(&mut self, utt: UttId) {
         let lag = self.limits.sample_lag;
-        let until = self.sample + lag.as_millis() as u64 * SAMPLES_PER_MS;
+        let until = self.count_latest_sample();
         let timers = &self.timers;
         let ended = &mut self.ear.ended;
         ended.retain(|it| it.is_given_up || timers.is_running(Timer::Heard(it.utt)));
@@ -192,6 +194,7 @@ impl Machine {
             utt,
             seq: self.seq,
             until,
+            next_from: None,
             is_given_up: false,
         });
         self.start_timer(Timer::Heard(utt), lag);
@@ -237,7 +240,27 @@ impl Machine {
     fn find_just_ended(&self, sample: u64) -> Option<&Ended> {
         let is_waiting = |utt: UttId| self.timers.is_running(Timer::Heard(utt));
         let mut ended = self.ear.ended.iter();
-        ended.find(|it| sample < it.until && (it.is_given_up || is_waiting(it.utt)))
+        ended.find(|it| {
+            sample < it.next_from.unwrap_or(it.until).min(it.until)
+                && (it.is_given_up || is_waiting(it.utt))
+        })
+    }
+
+    /// These words are a part of the next utterance. But the key can have been pressed a moment later
+    /// than its sample says, and then they began before the end of these ones.
+    fn doubt_ends_before(&mut self, sample: u64) {
+        let ended = self.ear.ended.iter().filter(|it| sample < it.until);
+        let utterances: Vec<_> = ended.map(|it| it.utt).collect();
+        for utt in utterances {
+            if let Some(spoken) = self.utterances.find_unsent_speech(utt) {
+                spoken.is_end_unclear = true;
+            }
+        }
+    }
+
+    /// Where the microphone can be by now. The newest sample is on its way for so long.
+    pub(crate) fn count_latest_sample(&self) -> u64 {
+        self.sample + self.limits.sample_lag.as_millis() as u64 * SAMPLES_PER_MS
     }
 
     /// They began before the key ended this utterance, but nobody waited any longer to be told.
@@ -286,9 +309,8 @@ impl Machine {
     fn begin_by_key(&mut self) {
         let overheard = self.ear.overheard.take();
         let utt = self.numbers.next_utterance();
-        // Whoever speaks from now on means the new one.
         for ended in &mut self.ear.ended {
-            ended.until = ended.until.min(self.sample);
+            ended.next_from.get_or_insert(self.sample);
         }
 
         self.turn_ear(Mode::Capturing(utt));
@@ -321,6 +343,7 @@ impl Machine {
             }
             return self.late_words_began(utt, speech);
         }
+        self.doubt_ends_before(sample);
         match self.ear.mode {
             Mode::Capturing(utt) => self.speech_goes_on(utt, speech),
             Mode::Tail(utt) if self.can_reopen(utt) => {

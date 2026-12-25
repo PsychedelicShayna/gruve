@@ -285,6 +285,11 @@ pub(crate) struct Spoken {
     from: u64,
     /// The sample at which the key began it. Whoever was still speaking then means all of that.
     pressed: u64,
+    /// The last one at which that can have been, because sound comes with a delay.
+    pressed_latest: u64,
+    /// Somebody began to speak so close to the next press of the key that it can have been before that.
+    /// The words are in the next recording, but they can also be the end of this one.
+    pub(crate) is_end_unclear: bool,
     segments: Vec<Segment>,
     requests: Vec<Request>,
     passes: Vec<Pass>,
@@ -331,10 +336,12 @@ pub(crate) struct Spoken {
 }
 
 impl Spoken {
-    fn new(from: u64, pressed: u64) -> Spoken {
+    fn new(from: u64, pressed: u64, pressed_latest: u64) -> Spoken {
         Spoken {
             from,
             pressed,
+            pressed_latest,
+            is_end_unclear: false,
             segments: Vec::new(),
             requests: Vec::new(),
             passes: Vec::new(),
@@ -363,9 +370,25 @@ impl Spoken {
         to <= self.pressed
     }
 
-    fn forget_early_words(&mut self, seg: SegId) {
-        self.segments.retain(|it| it.seg != seg);
+    /// Whoever was asked for the whole recording has heard them too, so no answer to that counts.
+    /// Returns whether anybody was asked.
+    fn forget_early_words(&mut self, seg: SegId) -> bool {
         self.from = self.pressed;
+        let Some(place) = self.segments.iter().position(|it| it.seg == seg) else {
+            return false;
+        };
+        self.segments.remove(place);
+        let known = self.requests.len();
+        self.requests.retain(|it| it.segments <= place);
+        self.passes.retain(|it| it.segments <= place);
+        self.requests.len() < known
+    }
+
+    /// Whether nobody can tell on which side of a key press some words were.
+    fn is_place_unclear(&self) -> bool {
+        let mut pieces = self.segments.iter();
+        let is_early = |it: &Segment| it.to.is_some_and(|to| to <= self.pressed_latest);
+        self.is_end_unclear || pieces.any(|it| it.heard != Heard::Nothing && is_early(it))
     }
 
     fn add_segment(&mut self, speech: NewSpeech) {
@@ -1166,7 +1189,7 @@ impl Machine {
     pub(crate) fn begin_speech(&mut self, utt: UttId, began: Began, overheard: Option<NewSpeech>) {
         self.row("U1");
         let from = overheard.as_ref().map_or(self.sample, |it| it.from);
-        let mut spoken = Spoken::new(from, self.sample);
+        let mut spoken = Spoken::new(from, self.sample, self.count_latest_sample());
         if let Some(speech) = overheard {
             spoken.add_segment(speech);
         }
@@ -1243,9 +1266,10 @@ impl Machine {
         };
         if spoken.was_over_before(to) {
             // Only now anybody tells that they were over before this began.
-            spoken.forget_early_words(seg);
+            let is_asked = spoken.forget_early_words(seg);
             return match self.find_captured() == Some(utt) {
                 true => self.consider_ending(utt),
+                false if is_asked => self.recognise_again(utt, false),
                 false => self.consider_settled(utt),
             };
         }
@@ -1540,7 +1564,7 @@ impl Machine {
         };
         match command {
             Command::Approve => {
-                let is_disputed = spoken.is_yes_disputed(text);
+                let is_disputed = spoken.is_yes_disputed(text) || spoken.is_place_unclear();
                 let yeses = spoken.list_replies(command, text, newest);
                 let mut yeses = yeses.iter().filter(|it| it.by_name || it.is_theirs);
                 !is_disputed && yeses.any(|it| self.is_command_now(command, it.by_name))
@@ -1800,7 +1824,7 @@ mod tests {
     }
 
     fn segment() -> Segment {
-        let mut spoken = Spoken::new(0, 0);
+        let mut spoken = Spoken::new(0, 0, 0);
         spoken.add_segment(NewSpeech {
             seg: SegId(1),
             seq: 1,
@@ -1814,7 +1838,7 @@ mod tests {
 
     /// So many pieces, and all of these answers about each of them.
     fn hear(pieces: usize, texts: &[&str]) -> Spoken {
-        let mut spoken = Spoken::new(0, 0);
+        let mut spoken = Spoken::new(0, 0, 0);
         for _ in 0..pieces {
             let mut segment = segment();
             segment.heard = Heard::Words;
