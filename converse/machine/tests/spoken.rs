@@ -998,7 +998,9 @@ impl Conversation {
             _ => false,
         };
         let is_held = |it: &Effect| matches!(it, Effect::Emit(Event::Held { report: Some(_) }));
-        if asks || effects.iter().any(is_held) {
+        // The same question aloud for the second time changes nothing that is held.
+        let has_asked_aloud = self.voice.take_question();
+        if asks || has_asked_aloud || effects.iter().any(is_held) {
             self.assistant_asked = self.events;
         }
     }

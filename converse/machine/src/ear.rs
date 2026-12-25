@@ -321,6 +321,14 @@ impl Machine {
         self.ear.ended.retain(|it| it.utt != utt);
     }
 
+    /// It was dropped by hand long after it ended, so its last words can be meant for the next one. But
+    /// without a microphone nobody can go on speaking to that.
+    pub(crate) fn forget_end_of_dropped(&mut self, utt: UttId) {
+        if self.ear.mode != Mode::Off {
+            self.forget_end_of(utt);
+        }
+    }
+
     /// If somebody can have spoken in this recording without being told of, the sample where it ends.
     /// Whoever is asked for all of it now hears everything up to there. Zero if everything was told,
     /// or if no piece can be added any more.

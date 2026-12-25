@@ -1,7 +1,7 @@
 //! A stand-in for the voices, and what has to be true about them: one speech at a time, nobody is
 //! talked over, and whatever the assistant wanted to say is heard, shown, or not wanted any more.
 
-use gruve_events::{Cue, Effect, Event, Problem, Report, SpeechId, State, Tool};
+use gruve_events::{Cue, Effect, Event, Problem, Purpose, Report, SpeechId, State, Tool};
 
 pub type Broken = &'static str;
 
@@ -40,6 +40,8 @@ pub struct Voice {
     waiting: Vec<(usize, String)>,
     /// How many texts there were.
     count: usize,
+    /// Those with which the assistant asks something.
+    questions: Vec<usize>,
     /// The last step brought one of them.
     has_new: bool,
     /// Those that are over and that nobody has asked for yet. If the voices failed, all that were
@@ -127,6 +129,15 @@ impl Voice {
     #[allow(dead_code)]
     pub fn take_over(&mut self) -> Vec<Over> {
         std::mem::take(&mut self.over)
+    }
+
+    /// Whether the person has heard a question to its end since the last time that somebody asked for
+    /// what is over.
+    #[allow(dead_code)]
+    pub fn take_question(&mut self) -> bool {
+        let mut over = self.take_over().into_iter();
+        let is_question = |it: &Over| it.texts.iter().any(|text| self.questions.contains(text));
+        over.any(|it| !it.has_failed && is_question(&it))
     }
 
     /// Before the machine has seen it.
@@ -250,7 +261,10 @@ impl Voice {
         };
         let is_taken = |it: &Effect| matches!(it, Effect::AnswerTool { text, error: false, .. } if text.contains(", about "));
         match tool {
-            Tool::Speak { text, .. } if effects.iter().any(is_taken) => {
+            Tool::Speak { text, purpose, .. } if effects.iter().any(is_taken) => {
+                if *purpose == Purpose::Question {
+                    self.questions.push(self.count);
+                }
                 self.wish(text);
             }
             // They wanted words, and the assistant only reports for the second time.
