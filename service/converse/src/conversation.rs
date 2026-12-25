@@ -512,6 +512,14 @@ impl Conversation {
         match input {
             Input::End => return false,
             Input::Event { event, number } => {
+                match event {
+                    Event::Dictation { active: true } => {
+                        let heard = self.hearing.begin_dictation(self.clock.now_ms());
+                        self.take_heard(heard);
+                    }
+                    Event::Dictation { active: false } => self.hearing.end_dictation(),
+                    _ => {}
+                }
                 let seq = self.take(event, None);
                 let _ = number.send(seq);
             }

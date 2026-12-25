@@ -74,6 +74,8 @@ pub struct Recordings {
     pieces: Vec<Piece>,
     /// Where only a sound of GRUVE was heard.
     own_sounds: Vec<Range<u64>>,
+    /// Where somebody dictated last. Nobody else needs to hear that, so silence takes its place.
+    dictated: Range<u64>,
 }
 
 impl Recordings {
@@ -85,13 +87,18 @@ impl Recordings {
     /// these, silence takes their place, so that positions stay right.
     pub fn add(&mut self, from: u64, samples: &[i16]) -> (Vec<UttId>, Vec<i16>) {
         let known = self.end.saturating_sub(from) as usize;
-        let samples = samples.get(known..).unwrap_or_default();
+        let mut samples = samples.get(known..).unwrap_or_default().to_vec();
         let gap = from.saturating_sub(self.end) as usize;
+        for (position, sample) in (from.max(self.end)..).zip(&mut samples) {
+            if self.dictated.contains(&position) {
+                *sample = 0;
+            }
+        }
 
         self.end += (gap + samples.len()) as u64;
         // More silence than that would be forgotten at once.
         self.recent.extend(vec![0; gap.min(RECENT)]);
-        self.recent.extend(samples);
+        self.recent.extend(&samples);
         let too_many = self.recent.len().saturating_sub(RECENT);
         self.recent.drain(..too_many);
 
@@ -131,6 +138,22 @@ impl Recordings {
             samples: samples.clone(),
         });
         samples
+    }
+
+    /// Somebody begins to dictate. Returns up to where the words can still be for GRUVE.
+    pub fn begin_dictation(&mut self, newest: u64) -> u64 {
+        let from = newest + KEY_LAG;
+        self.dictated = from..u64::MAX;
+        from
+    }
+
+    pub fn end_dictation(&mut self, newest: u64) {
+        self.dictated.end = newest + KEY_LAG;
+    }
+
+    /// Where the words begin that are being dictated now.
+    pub fn find_dictation(&self) -> Option<u64> {
+        (self.dictated.end == u64::MAX).then_some(self.dictated.start)
     }
 
     pub fn note_ended(&mut self, utt: UttId, at: u64) {
@@ -642,6 +665,25 @@ mod tests {
         assert_eq!(samples.len() as u64, 2 * SECOND + SILENCE_AFTER);
         let words = samples.iter().filter(|sample| **sample != 0).count();
         assert_eq!(words as u64, 2 * SECOND);
+    }
+
+    #[test]
+    fn what_is_dictated_is_not_recorded() {
+        let mut recordings = Recordings::default();
+        recordings.begin(UTT, 0, 0);
+        hear(&mut recordings, 0, SECOND);
+        assert_eq!(recordings.begin_dictation(SECOND), SECOND + KEY_LAG);
+        hear(&mut recordings, SECOND, 2 * SECOND);
+        recordings.end_dictation(2 * SECOND);
+        hear(&mut recordings, 2 * SECOND, 3 * SECOND);
+        let samples = recordings.copy(UTT, &(0..3 * SECOND)).unwrap();
+        let is_silent = |at: u64| samples[at as usize] == 0;
+        let (from, to) = (SECOND + KEY_LAG, 2 * SECOND + KEY_LAG);
+        assert!(!is_silent(from - 1) && is_silent(from));
+        assert!(is_silent(to - 1) && !is_silent(to));
+        // An utterance that begins in the past does not get it either.
+        let before = recordings.begin(SECOND_UTT, SECOND, 3 * SECOND);
+        assert_eq!(before[SECOND as usize / 2], 0);
     }
 
     #[test]

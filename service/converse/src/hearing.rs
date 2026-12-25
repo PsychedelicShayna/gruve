@@ -74,6 +74,8 @@ pub struct Hearing {
     /// The conversation's number for each of the listener's. Without one it was GRUVE's own sound.
     numbers: HashMap<SegId, SegId>,
     last_number: u64,
+    /// The piece that has not ended yet, by its number, and where it began.
+    going_on: Option<(SegId, u64)>,
     /// The end of each piece of speech as an event of the conversation.
     ended_by: HashMap<SegId, u64>,
     /// The newest text of each piece.
@@ -109,6 +111,7 @@ impl Hearing {
         self.first_sample = self.newest_sample;
         self.began_ms = None;
         self.numbers.clear();
+        self.going_on = None;
     }
 
     fn find_ms(&self, sample: u64) -> u64 {
@@ -145,6 +148,12 @@ impl Hearing {
                     end: None,
                     texts: Vec::new(),
                 });
+                self.going_on = Some((number, from));
+                // The last word before a dictation can be noticed after that has begun.
+                let dictated_from = self.recordings.find_dictation();
+                if let Some(until) = dictated_from.filter(|it| from < *it) {
+                    told.extend(self.cut_off(until));
+                }
             }
             Event::SpeechLevel { seg, sample, prob } => {
                 let sample = self.first_sample + sample;
@@ -167,6 +176,7 @@ impl Hearing {
                     return told;
                 };
                 let heard_until = self.first_sample + envelope.audio;
+                self.going_on.take_if(|(number, _)| *number == seg);
                 told.extend(self.note_end(seg, from, End { to, heard_until }));
             }
             Event::TextSegment { seg, .. } | Event::TextFailed { seg, .. } => {
@@ -215,6 +225,29 @@ impl Hearing {
         let End { to, heard_until } = end;
         self.recordings.note_end(seg, to, heard_until);
         Event::SpeechEnd { seg, from, to }
+    }
+
+    /// Ends the piece that goes on, because what follows is not for GRUVE. The listener does not
+    /// notice that, and its text would have those words too. So without a number nobody waits for
+    /// it, and what belongs to the piece is recognised by itself.
+    fn cut_off(&mut self, heard_until: u64) -> Option<Event> {
+        let (seg, from) = self.going_on.take()?;
+        self.numbers.retain(|_, number| *number != seg);
+        let to = self.newest_sample.min(heard_until).max(from);
+        self.note_end(seg, from, End { to, heard_until })
+    }
+
+    /// Somebody begins to dictate, maybe right behind their last word to GRUVE. Returns what the
+    /// conversation has to know before that.
+    pub fn begin_dictation(&mut self, now_ms: u64) -> Vec<Event> {
+        let until = self.recordings.begin_dictation(self.newest_sample);
+        let mut told: Vec<Event> = self.cut_off(until).into_iter().collect();
+        told.extend(self.settle(now_ms));
+        told
+    }
+
+    pub fn end_dictation(&mut self) {
+        self.recordings.end_dictation(self.newest_sample);
     }
 
     fn judge(&self, waiting: &Waiting, now_ms: u64) -> Verdict {
