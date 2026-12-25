@@ -58,7 +58,9 @@ struct Piece {
     /// Known once the machine wants its text.
     utt: Option<UttId>,
     from: u64,
-    /// With the silence after it. Nothing while it goes on.
+    /// Nothing while it goes on.
+    spoken_to: Option<u64>,
+    /// With the silence after it, as far as it was heard. The next piece can follow at once.
     to: Option<u64>,
 }
 
@@ -193,6 +195,7 @@ impl Recordings {
             seg,
             utt: None,
             from,
+            spoken_to: None,
             to: None,
         });
 
@@ -215,9 +218,11 @@ impl Recordings {
         }
     }
 
-    pub fn note_end(&mut self, seg: SegId, to: u64) {
+    /// `heard_until` is where the microphone was when somebody told that it had ended.
+    pub fn note_end(&mut self, seg: SegId, to: u64, heard_until: u64) {
         if let Some(piece) = self.pieces.iter_mut().find(|piece| piece.seg == seg) {
-            piece.to = Some(to + SILENCE_AFTER);
+            piece.spoken_to = Some(to);
+            piece.to = Some((to + SILENCE_AFTER).min(heard_until).max(to));
         }
     }
 
@@ -244,10 +249,12 @@ impl Recordings {
             false => end,
         };
         let last = recording.next_pressed.map_or(last, |next| next.min(last));
-        let pressed = recording.pressed + SILENCE_AFTER;
         let is_inside = |piece: &&Piece| match piece.utt {
             Some(owner) => owner == utt,
-            None => piece.from < last && piece.to.is_none_or(|to| to > pressed),
+            None => {
+                let is_over = piece.spoken_to.is_some_and(|to| to <= recording.pressed);
+                piece.from < last && !is_over
+            }
         };
         let pieces: Vec<&Piece> = self.pieces.iter().filter(is_inside).collect();
         let from = pieces.iter().map(|piece| piece.from).min();
@@ -284,7 +291,17 @@ impl Recordings {
         for sound in &self.own_sounds {
             samples[place(sound.start)..place(sound.end)].fill(0);
         }
+        let lacking = self.find_lacking_silence(stretch.end);
+        samples.extend(vec![0; lacking as usize]);
         Some(samples)
+    }
+
+    /// How much silence was not heard after the piece that ends here.
+    fn find_lacking_silence(&self, end: u64) -> u64 {
+        let ending = self.pieces.iter().filter(|piece| piece.to == Some(end));
+        let heard = ending.filter_map(|piece| Some(end - piece.spoken_to?));
+        let lacking = heard.map(|heard| SILENCE_AFTER.saturating_sub(heard));
+        lacking.max().unwrap_or_default()
     }
 }
 
@@ -353,9 +370,9 @@ mod tests {
 
         recordings.note_start(SegId(1), 2 * SECOND);
         assert_eq!(recordings.find_speech(UTT), Some(2 * SECOND..10 * SECOND));
-        recordings.note_end(SegId(1), 3 * SECOND);
+        recordings.note_end(SegId(1), 3 * SECOND, u64::MAX);
         recordings.note_start(SegId(2), 5 * SECOND);
-        recordings.note_end(SegId(2), 10 * SECOND);
+        recordings.note_end(SegId(2), 10 * SECOND, u64::MAX);
         let speech = recordings.find_speech(UTT).unwrap();
         assert_eq!(speech, 2 * SECOND..10 * SECOND + SILENCE_AFTER);
 
@@ -382,16 +399,16 @@ mod tests {
         hear(&mut recordings, 5 * SECOND, 10 * SECOND);
         assert_eq!(recordings.find_speech(UTT).unwrap().start, SECOND);
 
-        recordings.note_end(SegId(1), 5 * SECOND);
+        recordings.note_end(SegId(1), 5 * SECOND, u64::MAX);
         let nothing = 5 * SECOND..10 * SECOND;
         assert_eq!(recordings.find_speech(UTT), Some(nothing));
         recordings.note_start(SegId(2), 6 * SECOND);
-        recordings.note_end(SegId(2), 7 * SECOND);
+        recordings.note_end(SegId(2), 7 * SECOND, u64::MAX);
         let second = 6 * SECOND..7 * SECOND + SILENCE_AFTER;
         assert_eq!(recordings.find_speech(UTT), Some(second));
 
         // A moment longer, and the sentence went on.
-        recordings.note_end(SegId(1), 5 * SECOND + 1);
+        recordings.note_end(SegId(1), 5 * SECOND + 1, u64::MAX);
         assert_eq!(recordings.find_speech(UTT).unwrap().start, SECOND);
     }
 
@@ -407,7 +424,7 @@ mod tests {
         // Another one behind it lacks nothing.
         assert_eq!(recordings.note_start(SegId(2), 9 * SECOND / 2), None);
 
-        recordings.note_end(SegId(1), 6 * SECOND);
+        recordings.note_end(SegId(1), 6 * SECOND, u64::MAX);
         let speech = recordings.find_speech(UTT).unwrap();
         assert_eq!(speech.start, 4 * SECOND);
         let all = recordings.copy(UTT, &speech).unwrap();
@@ -431,7 +448,7 @@ mod tests {
         let (utterances, _) = hear(&mut recordings, 5 * SECOND, 6 * SECOND);
         assert_eq!(utterances, [UTT, SECOND_UTT]);
 
-        recordings.note_end(SegId(1), 6 * SECOND);
+        recordings.note_end(SegId(1), 6 * SECOND, u64::MAX);
         recordings.note_owner(SegId(1), UTT);
         recordings.note_start(SegId(2), 13 * SECOND / 2);
         recordings.close_finished(6 * SECOND);
@@ -448,7 +465,7 @@ mod tests {
         assert_eq!(recordings.copy(UTT, &speech).unwrap().len() as u64, length);
 
         // The other one has only its own words, although it heard the others too.
-        recordings.note_end(SegId(2), 7 * SECOND);
+        recordings.note_end(SegId(2), 7 * SECOND, u64::MAX);
         let second = 13 * SECOND / 2..7 * SECOND + SILENCE_AFTER;
         assert_eq!(recordings.find_speech(SECOND_UTT), Some(second));
         assert_eq!(recordings.find_speech(UTT), Some(speech));
@@ -477,7 +494,7 @@ mod tests {
         let mut recordings = Recordings::default();
         recordings.begin(UTT, 0, 0);
         recordings.note_start(SegId(1), SECOND);
-        recordings.note_end(SegId(1), 2 * SECOND);
+        recordings.note_end(SegId(1), 2 * SECOND, u64::MAX);
         hear(&mut recordings, 0, 5 * SECOND);
         recordings.note_ended(UTT, 5 * SECOND);
         // Somebody can have spoken before the key without being told of.
@@ -497,7 +514,7 @@ mod tests {
         hear(&mut told, 5 * SECOND, 9 * SECOND);
         assert_eq!(told.find_speech(UTT), Some(0..5 * SECOND + KEY_LAG));
         told.note_start(SegId(1), SECOND);
-        told.note_end(SegId(1), 2 * SECOND);
+        told.note_end(SegId(1), 2 * SECOND, u64::MAX);
         let words = SECOND..2 * SECOND + SILENCE_AFTER;
         assert_eq!(told.find_speech(UTT), Some(words));
 
@@ -535,13 +552,13 @@ mod tests {
         hear(&mut recordings, 5 * SECOND, 6 * SECOND);
         assert_eq!(recordings.find_speech(UTT), Some(0..next));
         recordings.note_start(SegId(1), SECOND);
-        recordings.note_end(SegId(1), 2 * SECOND);
+        recordings.note_end(SegId(1), 2 * SECOND, u64::MAX);
         // The listener may have told of everything, or not.
         assert_eq!(recordings.find_speech(UTT), Some(SECOND..next));
         // The last word can have begun before that and still be going on.
         recordings.note_start(SegId(2), 5 * SECOND);
         recordings.note_owner(SegId(2), UTT);
-        recordings.note_end(SegId(2), 6 * SECOND);
+        recordings.note_end(SegId(2), 6 * SECOND, u64::MAX);
         let words = SECOND..6 * SECOND + SILENCE_AFTER;
         assert_eq!(recordings.find_speech(UTT), Some(words));
     }
@@ -551,7 +568,7 @@ mod tests {
         let mut recordings = Recordings::default();
         recordings.begin(UTT, 0, 0);
         recordings.note_start(SegId(1), SECOND);
-        recordings.note_end(SegId(1), 2 * SECOND);
+        recordings.note_end(SegId(1), 2 * SECOND, u64::MAX);
         hear(&mut recordings, 0, 5 * SECOND);
         recordings.note_ended(UTT, 5 * SECOND);
         recordings.stop();
@@ -583,7 +600,7 @@ mod tests {
         // But if somebody tells its end after all, it has everything.
         let (utterances, _) = hear(&mut recordings, 30 * SECOND, 31 * SECOND);
         assert_eq!(utterances, [UTT, SECOND_UTT]);
-        recordings.note_end(SegId(1), 9 * SECOND);
+        recordings.note_end(SegId(1), 9 * SECOND, u64::MAX);
         let all = 4 * SECOND..9 * SECOND + SILENCE_AFTER;
         assert_eq!(recordings.find_speech(UTT), Some(all));
 
@@ -610,12 +627,30 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_does_not_take_words_of_the_next_one_that_follows_at_once() {
+        let mut recordings = Recordings::default();
+        recordings.begin(UTT, 0, 0);
+        hear(&mut recordings, 0, 3 * SECOND);
+        recordings.note_start(SegId(1), 0);
+        // It was cut because it was so long.
+        recordings.note_end(SegId(1), 2 * SECOND, 2 * SECOND);
+        recordings.note_start(SegId(2), 2 * SECOND);
+        let first = recordings.find_piece(SegId(1)).unwrap();
+        assert_eq!(first, 0..2 * SECOND);
+        // The recogniser still gets its silence.
+        let samples = recordings.copy(UTT, &first).unwrap();
+        assert_eq!(samples.len() as u64, 2 * SECOND + SILENCE_AFTER);
+        let words = samples.iter().filter(|sample| **sample != 0).count();
+        assert_eq!(words as u64, 2 * SECOND);
+    }
+
+    #[test]
     fn nothing_is_left_of_a_forgotten_utterance() {
         let mut recordings = Recordings::default();
         recordings.begin(UTT, 0, 0);
         hear(&mut recordings, 0, SECOND);
         recordings.note_start(SegId(1), 0);
-        recordings.note_end(SegId(1), SECOND / 2);
+        recordings.note_end(SegId(1), SECOND / 2, u64::MAX);
         recordings.note_own_sound(0..10);
         hear(&mut recordings, 100 * SECOND, 101 * SECOND);
         recordings.forget(UTT);

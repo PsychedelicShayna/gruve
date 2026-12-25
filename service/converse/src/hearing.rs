@@ -30,9 +30,16 @@ struct Waiting {
     from: u64,
     /// The newest moment at which somebody surely spoke.
     spoken_until: u64,
-    to: Option<u64>,
+    end: Option<End>,
     /// Its text can come before anybody can tell what it is.
     texts: Vec<Event>,
+}
+
+/// Where a piece of speech ends, and where the microphone was when somebody told so.
+#[derive(Clone, Copy)]
+struct End {
+    to: u64,
+    heard_until: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +142,7 @@ impl Hearing {
                     seg: number,
                     from,
                     spoken_until: from,
-                    to: None,
+                    end: None,
                     texts: Vec::new(),
                 });
             }
@@ -159,10 +166,8 @@ impl Hearing {
                 let Some(seg) = self.numbers.get(seg).copied() else {
                     return told;
                 };
-                match self.waiting.iter_mut().find(|it| it.seg == seg) {
-                    Some(waiting) => waiting.to = Some(to),
-                    None => told.push(self.end_piece(seg, from, to)),
-                }
+                let heard_until = self.first_sample + envelope.audio;
+                told.extend(self.note_end(seg, from, End { to, heard_until }));
             }
             Event::TextSegment { seg, .. } | Event::TextFailed { seg, .. } => {
                 let Some(seg) = self.numbers.get(seg).copied() else {
@@ -195,8 +200,20 @@ impl Hearing {
         event
     }
 
-    fn end_piece(&mut self, seg: SegId, from: u64, to: u64) -> Event {
-        self.recordings.note_end(seg, to);
+    /// Returns it for the conversation, if that knows of the piece.
+    fn note_end(&mut self, seg: SegId, from: u64, end: End) -> Option<Event> {
+        match self.waiting.iter_mut().find(|it| it.seg == seg) {
+            Some(waiting) => {
+                waiting.end = Some(end);
+                None
+            }
+            None => Some(self.end_piece(seg, from, end)),
+        }
+    }
+
+    fn end_piece(&mut self, seg: SegId, from: u64, end: End) -> Event {
+        let End { to, heard_until } = end;
+        self.recordings.note_end(seg, to, heard_until);
         Event::SpeechEnd { seg, from, to }
     }
 
@@ -204,7 +221,7 @@ impl Hearing {
         let stretch = Stretch {
             start_ms: self.find_ms(waiting.from),
             spoken_until_ms: self.find_ms(waiting.spoken_until),
-            end_ms: waiting.to.map(|to| self.find_ms(to)),
+            end_ms: waiting.end.map(|end| self.find_ms(end.to)),
         };
         self.own_sounds.judge(stretch, now_ms)
     }
@@ -229,15 +246,15 @@ impl Hearing {
                     break;
                 }
                 Verdict::OwnSound => {
-                    let to = waiting.to.unwrap_or(self.newest_sample);
+                    let to = waiting.end.map_or(self.newest_sample, |end| end.to);
                     self.recordings.note_own_sound(waiting.from..to);
                     self.numbers.retain(|_, number| *number != waiting.seg);
                 }
                 _ => {
-                    let Waiting { seg, from, to, .. } = waiting;
+                    let Waiting { seg, from, end, .. } = waiting;
                     self.earlier.extend(self.recordings.note_start(seg, from));
                     told.push(Event::SpeechStart { seg, sample: from });
-                    told.extend(to.map(|to| self.end_piece(seg, from, to)));
+                    told.extend(end.map(|end| self.end_piece(seg, from, end)));
                     told.extend(waiting.texts);
                 }
             }
