@@ -596,16 +596,20 @@ impl Conversation {
         }
         let until_ms = self.find_end_of(utt);
         if let Some(order) = self.orders.get_mut(&utt) {
+            let pieces = order.pieces.iter().map(|seg| &self.pieces[seg]);
             order.passes.push(Pass {
                 until_ms,
                 asked: cause,
                 asked_ms: self.now_ms,
-                pieces: order.pieces.len(),
+                pieces: 0,
+                pieces_known: order.pieces.len(),
+                pieces_over: pieces.take_while(|it| !it.is_going_on).count(),
                 is_made_up,
                 heard: None,
                 has_failed: false,
             });
         }
+        self.count_pieces_in_answers(utt);
 
         let text = write_text(&words);
         let problem = Problem::Network;
@@ -1309,12 +1313,26 @@ impl Conversation {
         };
         piece.order = Some(utt);
         if let Some(order) = self.orders.get_mut(&utt) {
-            // Whoever was asked for all of it has heard this piece before anybody told of it.
-            for pass in &mut order.passes {
-                let is_next = pass.pieces == order.pieces.len();
-                pass.pieces += usize::from(is_next && piece.began_ms < pass.until_ms);
-            }
             order.pieces.push(seg);
+        }
+        self.count_pieces_in_answers(utt);
+    }
+
+    /// Whoever was asked for all of it has also heard pieces before anybody told of them. But somebody
+    /// who has only heard the beginning of a piece does not know its words.
+    fn count_pieces_in_answers(&mut self, utt: UttId) {
+        let Some(order) = self.orders.get_mut(&utt) else {
+            return;
+        };
+        for pass in &mut order.passes {
+            let asked = self.player.find_sample(pass.asked_ms);
+            let heard_until = pass.until_ms.saturating_mul(SAMPLES_PER_MS).max(asked);
+            let pieces = order.pieces.iter().map(|seg| &self.pieces[seg]);
+            let is_heard = |(place, it): &(usize, &Piece)| {
+                let has_begun = *place < pass.pieces_known || it.began_ms < pass.until_ms;
+                has_begun && (*place < pass.pieces_over || it.to <= heard_until)
+            };
+            pass.pieces = pieces.enumerate().take_while(is_heard).count();
         }
     }
 
@@ -1335,6 +1353,12 @@ impl Conversation {
     }
 
     fn note_whole(&mut self, utt: UttId, asked: u64, words: Vec<String>) {
+        let known_ms = self.player.find_sample(self.now_ms) / SAMPLES_PER_MS;
+        if let Some(pass) = self.find_pass(utt, asked) {
+            // It cannot be about what was said after it came.
+            pass.until_ms = pass.until_ms.min(known_ms);
+        }
+        self.count_pieces_in_answers(utt);
         let Some(pass) = self.find_pass(utt, asked) else {
             return;
         };

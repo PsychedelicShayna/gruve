@@ -239,6 +239,9 @@ pub struct Pass {
     pub until_ms: u64,
     /// How many of its pieces that are.
     pub pieces: usize,
+    /// How many GRUVE knew when it asked, and of how many it knew that they were over.
+    pub pieces_known: usize,
+    pub pieces_over: usize,
     /// The recogniser made its answer up.
     pub is_made_up: bool,
     /// What GRUVE was told. Empty if there were no words.

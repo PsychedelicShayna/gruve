@@ -85,6 +85,8 @@ pub(crate) struct Asked {
     /// The event for which it was asked.
     pub(crate) seq: u64,
     pub(crate) ms: u64,
+    /// The newest sample then.
+    pub(crate) sample: u64,
 }
 
 /// One stretch of speech between two pauses.
@@ -257,6 +259,13 @@ struct Request {
     is_answered: bool,
 }
 
+impl Request {
+    /// Whoever is asked hears everything up to this moment, or up to that sample if it is later.
+    fn find_end_of_sound(&self, until: u64) -> u64 {
+        until.max(self.asked.sample)
+    }
+}
+
 /// One answer to that. When more is said it is no longer the text, but it still tells whether a
 /// piece has lost words.
 #[derive(Debug)]
@@ -264,6 +273,8 @@ struct Pass {
     asked: u64,
     segments: usize,
     until: u64,
+    /// The last sample that it can have heard.
+    heard_until: u64,
     text: String,
     words: Vec<String>,
 }
@@ -927,6 +938,7 @@ impl Spoken {
         };
         request.is_answered = true;
         let (segments, until) = (request.segments, request.until.min(until));
+        let heard_until = request.find_end_of_sound(until);
         let Some(text) = text.map(str::trim) else {
             return;
         };
@@ -936,6 +948,7 @@ impl Spoken {
                 asked,
                 segments,
                 until,
+                heard_until,
                 text: text.to_owned(),
                 words: list_words(text),
             });
@@ -948,7 +961,8 @@ impl Spoken {
         match self.whole {
             Whole::Asked(awaited) => asked == Some(awaited),
             Whole::Missing => self.requests.last().is_some_and(|it| {
-                let heard = self.count_heard(it.segments, it.until);
+                let heard_until = it.find_end_of_sound(it.until);
+                let heard = self.count_heard(it.segments, it.until, heard_until);
                 Some(it.asked.seq) == asked && heard == self.segments.len()
             }),
             Whole::Text(_) => false,
@@ -1006,14 +1020,19 @@ impl Spoken {
     /// The pieces that an answer is about, and the later ones.
     fn split_after(&self, pass: &Pass) -> (&[Segment], &[Segment]) {
         self.segments
-            .split_at(self.count_heard(pass.segments, pass.until))
+            .split_at(self.count_heard(pass.segments, pass.until, pass.heard_until))
     }
 
     /// How many pieces a request is about: so many that were known then, and those that nobody had
-    /// told of although they began before this sample.
-    fn count_heard(&self, known: usize, until: u64) -> usize {
-        let later = self.segments.iter().skip(known);
-        known + later.take_while(|it| it.from < until).count()
+    /// told of although they began before this sample. Somebody who has only heard the beginning of a
+    /// piece does not know its words. So a piece also has to be over where the sound ends.
+    fn count_heard(&self, known: usize, until: u64, heard_until: u64) -> usize {
+        let is_heard = |(place, it): &(usize, &Segment)| {
+            let has_begun = *place < known || it.from < until;
+            has_begun && it.to.is_none_or(|to| to <= heard_until)
+        };
+        let pieces = self.segments.iter().enumerate();
+        pieces.take_while(is_heard).count()
     }
 
     /// The best text for everything that was said. None if words are known to be missing.
