@@ -461,6 +461,7 @@ impl Machine {
                     // Every question is gone.
                     asked: None,
                     is_over_sound: reading.is_over_sound() || *sample < reading.sound_until,
+                    // This only matters for taking back what was ordered, and that is over.
                     is_place_unclear: false,
                 };
                 let is_theirs = |it: &LastWords| *sample < it.find_end();
@@ -468,7 +469,6 @@ impl Machine {
                 // They can also belong to any one before that.
                 let earlier = &reading.last_words[..place.unwrap_or(reading.last_words.len())];
                 for ended in earlier.iter().filter(|it| *sample < it.until) {
-                    speech.is_place_unclear = true;
                     if let Some(spoken) = self.utterances.find_unsent_speech(ended.utt) {
                         spoken.maybe_its_end.push(*seg);
                     }
