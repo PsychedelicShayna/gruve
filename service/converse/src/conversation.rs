@@ -27,6 +27,7 @@ use crate::earlier_life::recall;
 use crate::handle::{Arrived, Input, NotKept, Start};
 use crate::hearing::{Caused, Hearing};
 use crate::listener::{self, Listener, ListenerLauncher};
+use crate::players::{self, Players};
 use crate::recordings::Saved;
 use crate::repairs::{Repairer, Repairs};
 use crate::speaker::{self, HeardCue, Speaker, Told};
@@ -102,6 +103,7 @@ pub struct Conversation {
     /// The person knows that it does not.
     is_listener_problem_told: bool,
     speaker: Speaker,
+    players: Option<Box<dyn Players>>,
     journal: Journal,
     stream: Stream,
     timers: Timers,
@@ -131,7 +133,7 @@ impl Conversation {
         launcher: Launcher,
         listener: ListenerLauncher,
         repairer: Option<Repairer>,
-        helpers: Helpers,
+        mut helpers: Helpers,
         speaker: Speaker,
         earlier: Vec<EarlierOrder>,
     ) -> io::Result<(Conversation, Handle)> {
@@ -151,6 +153,7 @@ impl Conversation {
         let agent = Agent::new(launcher, sender.downgrade(), clock);
         let listener = Listener::new(listener, sender.downgrade(), clock);
         let repairs = Repairs::new(repairer, sender.downgrade(), clock);
+        let players = players::begin(helpers.players.take(), sender.downgrade(), clock);
         let work = Work::new(helpers, sender.downgrade(), clock);
         let end = Arc::default();
         let handle = Handle::new(sender, clock, Arc::clone(&end));
@@ -165,6 +168,7 @@ impl Conversation {
             is_listener_ready: false,
             is_listener_problem_told: false,
             speaker,
+            players,
             journal,
             stream: Stream::new(last_seq),
             timers: Timers::default(),
@@ -429,11 +433,13 @@ impl Conversation {
                 let known = self.repairs.begin(utt, raw, cause);
                 self.answer_all(known.map(|event| (event, cause)));
             }
+            Effect::PauseMedia | Effect::ResumeMedia => {
+                if let Some(players) = &self.players {
+                    players.carry_out(&effect);
+                }
+            }
             // These end or answer something that has never begun.
-            Effect::CancelJudge { .. }
-            | Effect::AnswerAsk { .. }
-            | Effect::PauseMedia
-            | Effect::ResumeMedia => {}
+            Effect::CancelJudge { .. } | Effect::AnswerAsk { .. } => {}
         }
     }
 
@@ -629,6 +635,10 @@ impl Conversation {
             Input::Scouted(scouted) => {
                 let news = self.work.note_news(scouted);
                 self.take_caused(news);
+            }
+            Input::PcAudio { playing } => {
+                self.hearing.note_pc_audio(playing);
+                self.take(Event::PcAudio { playing }, None);
             }
             Input::Subscribe { after, start } => {
                 let missed = after.map(|after| self.stream.find_missed(after));

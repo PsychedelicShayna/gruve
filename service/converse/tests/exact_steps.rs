@@ -132,6 +132,7 @@ async fn begin_at(
     let helpers = Helpers {
         desktop: Some(open),
         scouts: Some(Box::new(|tell| Box::new(Scout(tell)))),
+        players: None,
     };
     let mut world = begin_with_help(launcher(script.clone()), room.launcher(), helpers).await;
     let is_asleep = |event: &Event| {

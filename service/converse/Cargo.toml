@@ -14,6 +14,7 @@ gruve-events = { path = "../../core/events" }
 gruve-gate = { path = "../../converse/gate" }
 gruve-journal = { path = "../../core/journal" }
 gruve-machine = { path = "../../converse/machine" }
+gruve-media = { path = "../../hear/media" }
 gruve-neopi = { path = "../../converse/neopi" }
 gruve-openrouter = { path = "../../core/openrouter" }
 gruve-orders = { path = "../../converse/orders" }

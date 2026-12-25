@@ -42,6 +42,10 @@ pub enum Input {
     Worked(Ended),
     /// What a scout does, or that it has finished.
     Scouted(Scouted),
+    /// Whether this PC plays anything beside GRUVE's own sounds.
+    PcAudio {
+        playing: bool,
+    },
     Status {
         status: oneshot::Sender<Status>,
     },

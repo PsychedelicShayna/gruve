@@ -10,6 +10,7 @@ use gruve_events::{Began, Cue, Envelope, Event, Problem, SegId, UttId, Witness};
 use gruve_journal::SAMPLE_RATE;
 
 use crate::own_sounds::{OwnSounds, Stretch, Verdict};
+use crate::pc_sound::PcSound;
 use crate::recordings::{Recordings, Saved};
 
 const SAMPLES_PER_MS: u64 = SAMPLE_RATE as u64 / 1000;
@@ -77,6 +78,7 @@ pub struct Hearing {
     answered: HashSet<SegId>,
 
     pub own_sounds: OwnSounds,
+    pc_sound: PcSound,
     waiting: VecDeque<Waiting>,
     pub recordings: Recordings,
     /// What recordings lacked at their beginning, for the disk.
@@ -116,6 +118,9 @@ impl Hearing {
                 // It can only come up twice if GRUVE died in between. Either way nobody tells any
                 // more what was said before.
                 Event::MicDown { .. } | Event::MicUp { .. } => hearing.recordings.stop(),
+                Event::PcAudio { playing } => {
+                    hearing.pc_sound.note(envelope.audio, Some(playing));
+                }
                 Event::TextSegment { seg, rev, .. } => {
                     let known = hearing.revisions.entry(seg).or_default();
                     *known = rev.max(*known);
@@ -126,6 +131,7 @@ impl Hearing {
             hearing.recordings.close_finished(told_until);
         }
         hearing.recordings.stop();
+        hearing.pc_sound.note(hearing.newest_sample, None);
         hearing.first_sample = hearing.newest_sample;
         hearing.recordings.go_on_at(hearing.newest_sample);
         hearing
@@ -216,7 +222,7 @@ impl Hearing {
                 let text = self.renumber_text(&envelope.event, seg);
                 match self.waiting.iter_mut().find(|it| it.seg == seg) {
                     Some(waiting) => waiting.texts.push(text),
-                    None => told.push(text),
+                    None => told.push(self.add_witness(text)),
                 }
             }
             Event::MicDown { .. } => {
@@ -227,6 +233,26 @@ impl Hearing {
         }
         told.extend(self.settle(now_ms));
         told
+    }
+
+    pub fn note_pc_audio(&mut self, is_playing: bool) {
+        self.pc_sound.note(self.newest_sample, Some(is_playing));
+    }
+
+    /// Who said this piece, if the silence of this PC tells it.
+    fn find_witness(&self, seg: SegId) -> Witness {
+        let stretch = self.recordings.find_piece(seg);
+        stretch.map_or(Witness::Unknown, |it| self.pc_sound.judge(&it))
+    }
+
+    /// The listener only knows the microphone.
+    fn add_witness(&self, mut event: Event) -> Event {
+        if let Event::TextSegment { seg, witness, .. } = &mut event
+            && *witness == Witness::Unknown
+        {
+            *witness = self.find_witness(*seg);
+        }
+        event
     }
 
     fn renumber_text(&mut self, event: &Event, number: SegId) -> Event {
@@ -283,7 +309,8 @@ impl Hearing {
                     self.earlier.extend(self.recordings.note_start(seg, from));
                     told.push(Event::SpeechStart { seg, sample: from });
                     told.extend(to.map(|to| self.end_piece(seg, from, to)));
-                    told.extend(waiting.texts);
+                    let texts = waiting.texts.into_iter();
+                    told.extend(texts.map(|text| self.add_witness(text)));
                 }
             }
         }
@@ -344,6 +371,7 @@ impl Hearing {
             (What::Whole, Some(text)) => Event::TextWhole { utt, text },
             (What::Whole, None) => Event::TextWholeFailed { utt, problem },
             (What::Piece(seg), Some(text)) => {
+                let witness = self.find_witness(seg);
                 let rev = self.revisions.entry(seg).or_default();
                 *rev += 1;
                 Event::TextSegment {
@@ -351,8 +379,7 @@ impl Hearing {
                     rev: *rev,
                     text,
                     last: true,
-                    // Nobody knows yet what this PC plays.
-                    witness: Witness::Unknown,
+                    witness,
                 }
             }
             (What::Piece(seg), None) => Event::TextFailed { seg, problem },
@@ -569,6 +596,46 @@ mod tests {
         hearing.own_sounds.end(Cue::Listening, 1);
         assert_eq!(list_segments(&hearing.settle(102_000)), [1]);
         assert_eq!(hearing.told_until(), 2 * second - NOTICED_AFTER);
+    }
+
+    fn list_witnesses(events: &[Event]) -> Vec<Witness> {
+        let find = |event: &Event| match event {
+            Event::TextSegment { witness, .. } => Some(*witness),
+            _ => None,
+        };
+        events.iter().filter_map(find).collect()
+    }
+
+    #[test]
+    fn a_text_that_was_held_back_has_its_witness_too() {
+        let mut hearing = Hearing::default();
+        hearing.begin_program();
+        hearing.note_pc_audio(false);
+        hearing.own_sounds.ask(Cue::Listening, 1, 101_000);
+        let spoken = [start(1_020, 1), end(1_020, 1_800, 1), text(2_900, 1)];
+        assert_eq!(follow(&mut hearing, &spoken), []);
+        hearing.own_sounds.end(Cue::Listening, 1);
+        let told = hearing.settle(103_000);
+        assert_eq!(list_witnesses(&told), [Witness::Clear]);
+    }
+
+    #[test]
+    fn silence_before_a_restart_says_nothing_about_later_words() {
+        let history = [at(0, Event::PcAudio { playing: false })];
+        let mut hearing = Hearing::restore(&history, HashMap::new(), |_| None);
+        hearing.begin_program();
+        let spoken = |ms: u64, seg: u64| {
+            [
+                start(ms, seg),
+                end(ms, ms + 900, seg),
+                text(ms + 2_000, seg),
+            ]
+        };
+        let told = follow(&mut hearing, &spoken(1_000, 1));
+        assert_eq!(list_witnesses(&told), [Witness::Unknown]);
+        hearing.note_pc_audio(false);
+        let told = follow(&mut hearing, &spoken(5_000, 2));
+        assert_eq!(list_witnesses(&told), [Witness::Clear]);
     }
 
     #[test]

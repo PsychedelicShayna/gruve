@@ -116,6 +116,7 @@ fn begin_in(is_broken: bool) -> Scene {
             known.lock().unwrap().tells.push(Arc::new(tell));
             Box::new(Played(known.clone()))
         })),
+        players: None,
     };
     let mut work = Work::new(helpers, inputs.downgrade(), Clock::start());
     work.note_window(UttId(1));

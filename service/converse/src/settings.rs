@@ -20,6 +20,7 @@ struct Settings {
     scout_model: Option<String>,
     scout_model_at: Option<String>,
     voice_model: Option<PathBuf>,
+    pause_media: Option<bool>,
 }
 
 /// The rest of the file belongs to other parts of GRUVE.
@@ -50,6 +51,8 @@ pub struct Choices {
     pub scout_model_at: Option<Target>,
     /// The folder with the model of GRUVE's own voice. Without it, words are only shown.
     pub voice_model: Option<PathBuf>,
+    /// Whether music and videos pause while somebody speaks. They do unless the person says no.
+    pub pause_media: bool,
 }
 
 /// People write a path as in a shell.
@@ -119,6 +122,7 @@ pub fn load(path: &Path) -> anyhow::Result<Choices> {
             scout_model,
             scout_model_at,
             voice_model: voice_model.map(expand_home),
+            pause_media: settings.pause_media.unwrap_or(true),
         }),
         _ => bail!(
             "Conversations are not set up yet. In {}, under [converse], this is missing:\n\n    {}\n",
@@ -179,6 +183,7 @@ mod tests {
             scout_model: None,
             scout_model_at: None,
             voice_model: None,
+            pause_media: true,
         };
         assert_eq!(load_text(content).unwrap(), expected);
         let empty = format!("{content}repair_model = \"\"\n");
@@ -201,6 +206,10 @@ mod tests {
         let with_voice = format!("{with_scout}voice_model = \"/models/phonon\"\n");
         expected.voice_model = Some("/models/phonon".into());
         assert_eq!(load_text(&with_voice).unwrap(), expected);
+
+        let undisturbed = format!("{with_voice}pause_media = false\n");
+        expected.pause_media = false;
+        assert_eq!(load_text(&undisturbed).unwrap(), expected);
     }
 
     #[test]
