@@ -1038,8 +1038,10 @@ impl Hearing<'_> {
     pub fn is_yes_to(&self, ask: AskId, is_serious: bool) -> bool {
         let allows = |words: &[String], pieces: &[&Piece]| {
             let is_theirs = || pieces.iter().all(|it| it.is_surely_theirs());
+            // With no words in any piece, they can also have been said before the question.
+            let can_have_it = |it: &&Piece| it.heard.as_ref().is_none_or(|heard| !heard.is_empty());
             read_command(words) == Some(Command::Approve)
-                && !pieces.is_empty()
+                && pieces.iter().any(can_have_it)
                 && is_said_to(pieces, ask)
                 && (is_named(words) && self.is_named_everywhere() || !is_serious && is_theirs())
         };

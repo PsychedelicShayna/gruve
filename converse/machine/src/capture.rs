@@ -562,8 +562,9 @@ impl Spoken {
         let pieces: Vec<_> = self.segments.iter().collect();
         if self.is_text_missing() || list_words(text) != list_words(&self.join_text()) {
             // Nobody can tell in which piece it was said. The missing end comes after all of them. But
-            // without any, it can also have been before the question.
-            let reply = read(text, &pieces).filter(|_| !pieces.is_empty());
+            // if nothing was heard in any, it can also have been before the question.
+            let can_have_it = pieces.iter().any(|it| it.heard != Heard::Nothing);
+            let reply = read(text, &pieces).filter(|_| can_have_it);
             return reply.into_iter().collect();
         }
         let mut said = String::new();
