@@ -102,6 +102,8 @@ struct Conversation {
     workers: BTreeMap<WorkerId, u64>,
     /// When the assistant is free again.
     free_ms: u64,
+    /// The last event with which everything ended that the assistant did.
+    stopped: u64,
 }
 
 /// The last word is taken for another one that could be a command, or for none.
@@ -159,6 +161,7 @@ impl Conversation {
             serious_questions: BTreeSet::new(),
             workers: BTreeMap::new(),
             free_ms: 0,
+            stopped: 0,
         }
     }
 
@@ -192,7 +195,7 @@ impl Conversation {
             pieces: order.pieces.iter().map(|seg| &self.pieces[seg]).collect(),
             passes: &order.passes,
             meanings: &order.meanings,
-            given: order.given,
+            given: order.first_given,
             ended: self.find_last_moment_of(utt),
         }
     }
@@ -697,7 +700,7 @@ impl Conversation {
 
     // What has to be true
 
-    fn check_order(&mut self, utt: UttId, raw: &str, cleaned: Option<&str>) {
+    fn check_order(&mut self, utt: UttId, resend: bool, raw: &str, cleaned: Option<&str>) {
         let order = &self.orders[&utt];
         let mut others = self.orders.range(..utt);
         let is_waiting = |order: &Order| order.rest.is_none() && !order.is_sent && !order.was_kept;
@@ -706,7 +709,7 @@ impl Conversation {
             "a later order overtakes an earlier one",
         );
         self.demand(
-            order.times_sent == 0 || order.was_kept,
+            order.times_sent == 0 || order.was_kept || (resend && order.sent < self.stopped),
             "an order is sent twice",
         );
         let hearing = self.find_hearing(utt);
@@ -753,6 +756,7 @@ impl Conversation {
 
         if let Some(order) = self.orders.get_mut(&utt) {
             order.times_sent += 1;
+            order.sent = self.player.count_events();
         }
     }
 
@@ -948,11 +952,17 @@ impl Conversation {
             }
             Effect::Prompt { prompt, body } => {
                 if let Prompting::Order(facts) = body {
-                    self.check_order(facts.utt, &facts.raw, facts.cleaned.as_deref());
+                    self.check_order(
+                        facts.utt,
+                        facts.resend,
+                        &facts.raw,
+                        facts.cleaned.as_deref(),
+                    );
                 }
                 self.assistant_takes(*prompt);
             }
             Effect::StopAgent => {
+                self.stopped = cause;
                 self.due.retain(|due| due.source != Source::Assistant);
                 self.free_ms = self.now_ms;
             }
@@ -987,6 +997,7 @@ impl Conversation {
                 let order = self.orders.entry(*utt).or_default();
                 order.from = *from;
                 order.given = cause;
+                order.first_given = cause;
                 order.begin_to_wait(cause);
                 if let Event::Typed { text } = event {
                     order.typed = Some(list_words(text));
