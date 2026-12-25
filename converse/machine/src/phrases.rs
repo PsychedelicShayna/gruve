@@ -338,10 +338,17 @@ pub(crate) fn is_denial(word: &str, wanted: Command) -> bool {
     (DENIALS.contains(&word) || word.ends_with("n't")) && !is_word_of(word, wanted)
 }
 
-/// How often these words turn something round.
+/// How often these words turn something round. "No, no" does it once, and "No. 1" is a name.
 pub(crate) fn count_denials(words: &[String]) -> usize {
-    let is_any_denial = |word: &&String| DENIALS.contains(&word.as_str()) || word.ends_with("n't");
-    words.iter().filter(is_any_denial).count()
+    let is_any_denial = |at: &usize| {
+        let word = words[*at].as_str();
+        let next = words.get(at + 1).map(String::as_str);
+        match word {
+            "no" => !matches!(next, Some("no" | "1")),
+            _ => DENIALS.contains(&word) || word.ends_with("n't"),
+        }
+    };
+    (0..words.len()).filter(is_any_denial).count()
 }
 
 fn is_word_of(word: &str, wanted: Command) -> bool {
