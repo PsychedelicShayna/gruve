@@ -259,12 +259,13 @@ impl Machine {
     /// Asks for everything that is missing.
     pub(crate) fn recognise_again(&mut self, utt: UttId, is_last_try: bool) {
         let asked = self.ask_now();
+        let until = self.find_untold_end(utt);
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
         spoken.is_last_try = is_last_try;
         spoken.begin_wait_anew();
-        spoken.await_whole(asked);
+        spoken.await_whole(asked, until);
 
         let missing = spoken.await_missing_text(asked);
 

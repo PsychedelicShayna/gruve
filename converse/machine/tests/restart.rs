@@ -229,6 +229,28 @@ fn what_was_interrupted_goes_out_on_request() {
     });
 }
 
+/// Whoever deleted the recording or the text does not want the order any more.
+#[test]
+fn an_order_without_its_text_is_dropped() {
+    kill_after_every_event(|killed| {
+        let place = &killed.place;
+        let open = find_rests(killed.journal)
+            .into_iter()
+            .filter(|(_, rest)| rest.is_none_or(|rest| matches!(rest, Rest::Kept(_))));
+        let open: BTreeSet<_> = open.map(|(utt, _)| utt).collect();
+        let (machine, effects) = Machine::restore(killed.journal, &[], Limits::default());
+        let dropped = effects.iter().filter_map(|effect| match effect {
+            Effect::Emit(Event::UttRest {
+                utt,
+                rest: Rest::Dropped,
+            }) => Some(*utt),
+            _ => None,
+        });
+        assert_eq!(dropped.collect::<BTreeSet<_>>(), open, "{place}");
+        assert!(machine.snapshot().kept.is_empty(), "{place}");
+    });
+}
+
 /// What the assistant received by now, with the number of the event for which it was sent.
 fn list_received<'a>(killed: &'a Killed) -> Vec<(u64, u64, &'a Prompting)> {
     let mut received = Vec::new();
