@@ -33,6 +33,8 @@ pub(crate) struct Ear {
     overheard: Option<NewSpeech>,
     /// The latest events, each with the sample at which it came.
     passed: Vec<Passed>,
+    /// Everything that began before this sample has been told.
+    heard_until: u64,
 }
 
 #[derive(Debug)]
@@ -147,6 +149,16 @@ impl Machine {
         let before = before.map(|it| it.seq);
         // Everything older came before it too.
         before.unwrap_or_else(|| passed.first().map_or(self.seq, |it| it.seq) - 1)
+    }
+
+    /// Everything that began before this sample has been told.
+    pub(crate) fn note_heard_until(&mut self, sample: u64) {
+        self.ear.heard_until = self.ear.heard_until.max(sample);
+    }
+
+    /// What was said until then is known. After that, somebody may have begun to speak.
+    pub(crate) fn heard_until(&self) -> u64 {
+        self.ear.heard_until.min(self.sample)
     }
 
     /// This PC does not make a sound any more.

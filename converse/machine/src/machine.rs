@@ -9,7 +9,7 @@ use gruve_events::{
 
 use crate::asks::Asks;
 use crate::attempts::Attempts;
-use crate::capture::Spoken;
+use crate::capture::{SAMPLES_PER_MS, Spoken};
 use crate::ear::Ear;
 use crate::limits::Limits;
 use crate::moments::Moments;
@@ -184,11 +184,14 @@ impl Machine {
     }
 
     pub(crate) fn start_timer(&mut self, timer: Timer, after: Duration) {
-        let generation = self.timers.start(timer);
+        let clock = choose_clock(timer);
+        let until = self.sample + after.as_millis() as u64 * SAMPLES_PER_MS;
+        let until = (clock == Clock::Audio).then_some(until);
+        let generation = self.timers.start(timer, until);
         self.act(Effect::Set {
             timer,
             generation,
-            clock: choose_clock(timer),
+            clock,
             after,
         });
     }
@@ -228,9 +231,10 @@ impl Machine {
     }
 
     fn timer_fired(&mut self, timer: Timer, generation: u32) {
-        if !self.timers.take_fired(timer, generation) {
+        let Some(until) = self.timers.take_fired(timer, generation) else {
             return;
-        }
+        };
+        self.note_heard_until(until.unwrap_or_default());
 
         match timer {
             Timer::EndPhrase | Timer::JudgePause | Timer::JudgeAgain | Timer::NoWords => {

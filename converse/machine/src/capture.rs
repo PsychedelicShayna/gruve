@@ -117,6 +117,15 @@ struct Segment {
     has_renewed_wait: bool,
 }
 
+/// How long nobody has said anything.
+#[derive(Clone, Copy, Debug)]
+struct Silence {
+    so_far: Duration,
+    /// The part of it in which surely nobody began to speak. Whoever did that a moment ago has not
+    /// been noticed yet.
+    certain: Duration,
+}
+
 impl Segment {
     fn is_going_on(&self) -> bool {
         self.to.is_none() && !self.is_cut
@@ -1346,7 +1355,7 @@ impl Machine {
     /// that it is looked at again after the next silence that counts.
     pub(crate) fn consider_ending(&mut self, utt: UttId) {
         self.note_meaning(utt);
-        let now = self.sample;
+        let (now, heard_until) = (self.sample, self.heard_until());
         let Some(spoken) = self.find_spoken(utt) else {
             return;
         };
@@ -1354,7 +1363,10 @@ impl Machine {
             return;
         }
 
-        let silence = spoken.measure_silence(now);
+        let silence = Silence {
+            so_far: spoken.measure_silence(now),
+            certain: spoken.measure_silence(heard_until),
+        };
         let text = spoken.join_text();
         let is_text_missing = spoken.is_text_missing();
         let is_incomplete = spoken.is_piece_incomplete();
@@ -1371,8 +1383,8 @@ impl Machine {
 
         if !has_words {
             let may_have_words = spoken.is_whole_awaited() || is_incomplete;
-            if silence < self.limits.no_words {
-                self.wait_for_silence(Timer::NoWords, self.limits.no_words, silence);
+            if silence.certain < self.limits.no_words {
+                self.wait_for_silence(Timer::NoWords, self.limits.no_words, silence.so_far);
             } else if may_have_words {
                 self.row("U11");
                 self.end_speech(utt, Ending::NoWords);
@@ -1398,8 +1410,8 @@ impl Machine {
             return;
         }
 
-        if silence < self.limits.no_words {
-            self.wait_for_silence(Timer::NoWords, self.limits.no_words, silence);
+        if silence.certain < self.limits.no_words {
+            self.wait_for_silence(Timer::NoWords, self.limits.no_words, silence.so_far);
         } else {
             self.row("U11");
             self.end_speech(utt, Ending::NoWords);
@@ -1448,13 +1460,13 @@ impl Machine {
     }
 
     /// "Stop" cannot wait. Everything else may be the beginning of a sentence.
-    fn consider_command(&mut self, utt: UttId, command: Command, silence: Duration) {
+    fn consider_command(&mut self, utt: UttId, command: Command, silence: Silence) {
         let pause = match command {
             Command::Stop => Duration::ZERO,
             _ => self.limits.judge_pause,
         };
-        if silence < pause {
-            self.wait_for_silence(Timer::JudgePause, pause, silence);
+        if silence.certain < pause {
+            self.wait_for_silence(Timer::JudgePause, pause, silence.so_far);
             return;
         }
         if needs_every_answer(command) && self.wait_for_answers(utt) {
@@ -1475,12 +1487,12 @@ impl Machine {
     }
 
     /// Returns whether the utterance has ended.
-    fn consider_phrase(&mut self, utt: UttId, text: &str, silence: Duration) -> bool {
+    fn consider_phrase(&mut self, utt: UttId, text: &str, silence: Silence) -> bool {
         let Some(phrase) = find_end_phrase(text) else {
             return false;
         };
-        if silence < self.limits.end_phrase {
-            self.wait_for_silence(Timer::EndPhrase, self.limits.end_phrase, silence);
+        if silence.certain < self.limits.end_phrase {
+            self.wait_for_silence(Timer::EndPhrase, self.limits.end_phrase, silence.so_far);
             return false;
         }
 
@@ -1490,13 +1502,13 @@ impl Machine {
     }
 
     /// Returns whether the utterance has ended.
-    fn consider_judge(&mut self, utt: UttId, text: &str, silence: Duration) -> bool {
+    fn consider_judge(&mut self, utt: UttId, text: &str, silence: Silence) -> bool {
         let Some(spoken) = self.find_spoken(utt) else {
             return false;
         };
         if !spoken.is_judged(text, 0.0) {
             spoken.is_asked_again = false;
-            self.ask_about_speech(utt, text, silence);
+            self.ask_about_speech(utt, text, silence.so_far);
             return false;
         }
         let Some(complete) = spoken.complete else {
@@ -1505,8 +1517,8 @@ impl Machine {
         let is_asked_again = spoken.is_asked_again;
 
         if complete >= self.limits.complete {
-            if silence < self.limits.judge_pause {
-                self.wait_for_silence(Timer::JudgePause, self.limits.judge_pause, silence);
+            if silence.certain < self.limits.judge_pause {
+                self.wait_for_silence(Timer::JudgePause, self.limits.judge_pause, silence.so_far);
                 return false;
             }
             self.row("U9");
@@ -1517,15 +1529,15 @@ impl Machine {
         if is_asked_again {
             return false;
         }
-        if silence < self.limits.judge_again {
-            if self.wait_for_silence(Timer::JudgeAgain, self.limits.judge_again, silence) {
+        if silence.so_far < self.limits.judge_again {
+            if self.wait_for_silence(Timer::JudgeAgain, self.limits.judge_again, silence.so_far) {
                 self.row("U10");
             }
         } else {
             if let Some(spoken) = self.find_spoken(utt) {
                 spoken.is_asked_again = true;
             }
-            self.ask_about_speech(utt, text, silence);
+            self.ask_about_speech(utt, text, silence.so_far);
         }
         false
     }
