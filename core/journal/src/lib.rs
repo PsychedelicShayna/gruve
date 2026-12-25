@@ -145,9 +145,19 @@ impl Journal {
         Ok(())
     }
 
+    /// The utterance that the segment was attached to.
+    pub fn owner_of(&self, seg: SegId) -> Option<UttId> {
+        self.folders.owner_of(seg)
+    }
+
     /// Adds 16 kHz mono samples to the utterance's recording.
     pub fn record(&mut self, utt: UttId, samples: &[i16]) -> io::Result<()> {
         self.folders.record(utt, samples)
+    }
+
+    /// Adds samples from before those that the recording has, because it turned out to begin earlier.
+    pub fn record_before(&mut self, utt: UttId, samples: &[i16]) -> io::Result<()> {
+        self.folders.record_before(utt, samples)
     }
 
     /// The utterance is meant for the assistant: from now on it is on disk. If the disk refuses

@@ -6,11 +6,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
-use gruve_events::{Cue, Envelope, Event, Problem, SegId, UttId, Witness};
+use gruve_events::{Began, Cue, Envelope, Event, Problem, SegId, UttId, Witness};
 use gruve_journal::SAMPLE_RATE;
 
 use crate::own_sounds::{OwnSounds, Stretch, Verdict};
-use crate::recordings::Recordings;
+use crate::recordings::{Recordings, Saved};
 
 const SAMPLES_PER_MS: u64 = SAMPLE_RATE as u64 / 1000;
 
@@ -79,28 +79,34 @@ pub struct Hearing {
     pub own_sounds: OwnSounds,
     waiting: VecDeque<Waiting>,
     pub recordings: Recordings,
+    /// What recordings lacked at their beginning, for the disk.
+    earlier: Vec<(UttId, Vec<i16>)>,
     requests: Vec<Request>,
     last_request: u64,
 }
 
 impl Hearing {
     /// Goes on where the conversation was before a restart, so that nothing new has the place or the
-    /// number of something old. `recordings` are the orders that can still be recognised again.
-    pub fn restore(history: &[Envelope], mut recordings: HashMap<UttId, Vec<i16>>) -> Hearing {
+    /// number of something old. `recordings` are the orders that can still be recognised again, and
+    /// `find_owner` tells to which order a piece of speech belongs.
+    pub fn restore(
+        history: &[Envelope],
+        mut recordings: HashMap<UttId, Saved>,
+        find_owner: impl Fn(SegId) -> Option<UttId>,
+    ) -> Hearing {
         let mut hearing = Hearing::default();
         for envelope in history {
             hearing.newest_sample = hearing.newest_sample.max(envelope.audio);
             match envelope.event {
-                Event::UttBegan { utt, from, .. } => {
-                    if let Some(samples) = recordings.remove(&utt) {
-                        hearing
-                            .recordings
-                            .restore(utt, from, envelope.audio, samples);
+                Event::UttBegan { utt, began, from } if began != Began::Typed => {
+                    hearing.recordings.note_next(envelope.audio);
+                    if let Some(saved) = recordings.remove(&utt) {
+                        hearing.recordings.restore(utt, from, envelope.audio, saved);
                     }
                 }
                 Event::SpeechStart { seg, sample } => {
                     hearing.last_number = hearing.last_number.max(seg.0);
-                    hearing.recordings.note_start(seg, sample);
+                    hearing.recordings.note_piece(seg, sample, find_owner(seg));
                 }
                 Event::SpeechEnd { seg, to, .. } => hearing.recordings.note_end(seg, to),
                 Event::TextSegment { seg, rev, .. } => {
@@ -264,7 +270,7 @@ impl Hearing {
                 }
                 _ => {
                     let Waiting { seg, from, to, .. } = waiting;
-                    self.recordings.note_start(seg, from);
+                    self.earlier.extend(self.recordings.note_start(seg, from));
                     told.push(Event::SpeechStart { seg, sample: from });
                     told.extend(to.map(|to| self.end_piece(seg, from, to)));
                     told.extend(waiting.texts);
@@ -296,11 +302,18 @@ impl Hearing {
         }
     }
 
-    /// Returns what the microphone heard of the utterance that is being recorded.
-    pub fn add_samples(&mut self, from: u64, samples: &[i16]) -> Option<(UttId, Vec<i16>)> {
+    /// Returns what the microphone heard that is new, and the utterances that it is recorded for.
+    pub fn add_samples(&mut self, from: u64, samples: &[i16]) -> (Vec<UttId>, Vec<i16>) {
         let from = self.first_sample + from;
         self.newest_sample = self.newest_sample.max(from + samples.len() as u64);
-        self.recordings.add(from, samples)
+        let new = self.recordings.add(from, samples);
+        self.recordings.close_finished(self.told_until());
+        new
+    }
+
+    /// What some recordings turned out to lack before their first sample.
+    pub fn take_earlier(&mut self) -> Vec<(UttId, Vec<i16>)> {
+        std::mem::take(&mut self.earlier)
     }
 
     fn ask(&mut self, utt: UttId, what: What, stretch: Range<u64>, cause: u64) {
@@ -339,6 +352,7 @@ impl Hearing {
 
     /// The conversation wants the text of this piece. The listener brings the first one by itself.
     pub fn ask_piece(&mut self, utt: UttId, seg: SegId, cause: u64) -> Option<Caused> {
+        self.recordings.note_owner(seg, utt);
         let is_first = self.asked.insert(seg) && !self.answered.contains(&seg);
         if is_first && self.numbers.values().any(|number| *number == seg) {
             return None;

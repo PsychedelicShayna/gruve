@@ -46,6 +46,13 @@ fn find_rest(events: &[Envelope]) -> Option<Rest> {
         })
 }
 
+/// The microphone hands over a tenth of a second at a time.
+#[track_caller]
+fn assert_loud_for(samples: &[i16], ms: usize) {
+    let loud = samples.iter().filter(|sample| **sample != 0).count() / 16;
+    assert!(loud.abs_diff(ms) <= 100, "{loud} ms");
+}
+
 impl World {
     /// The key goes down and up, and the sound that answers it is over.
     async fn press(&self) {
@@ -53,11 +60,12 @@ impl World {
         sleep(Duration::from_secs(1)).await;
     }
 
-    /// The recording of the only order on disk.
+    /// The recording of the newest order on disk.
     fn read_recording(&self) -> Vec<i16> {
         let orders = self.folder.path().join("state/orders");
-        let folder = std::fs::read_dir(orders).unwrap().next().unwrap().unwrap();
-        let file = std::fs::read(folder.path().join("audio.wav")).unwrap();
+        let folders = std::fs::read_dir(orders).unwrap();
+        let newest = folders.map(|it| it.unwrap().path()).max().unwrap();
+        let file = std::fs::read(newest.join("audio.wav")).unwrap();
         let samples = file[44..].as_chunks().0.iter();
         samples.map(|pair| i16::from_le_bytes(*pair)).collect()
     }
@@ -203,9 +211,64 @@ async fn words_that_were_over_before_the_key_are_not_recognised_again() {
     let prompts = script.lock().unwrap().prompts.clone();
     assert!(prompts[0].contains(ORDER) && !prompts[0].contains("See you"));
     for samples in room.list_asked() {
-        let loud = samples.iter().filter(|sample| **sample != 0).count();
-        assert!(loud.abs_diff(3 * 16_000) < 1_600, "{loud} samples");
+        assert_loud_for(&samples, 3_000);
     }
+}
+
+/// The listener is sure of speech only after a moment, and the key can come before that. By then the
+/// recording has begun without the first sound of the sentence.
+#[tokio::test(start_paused = true)]
+async fn a_sentence_that_began_before_the_key_is_recorded_from_its_first_sound() {
+    let (mut world, room, script) = begin(answer_yes()).await;
+    room.answer_wholes([Whole::Text(ORDER)]);
+    room.notice_speech_after(Duration::from_millis(600));
+    world.press().await;
+    world.tell(Event::KeyTalk { down: true }).await;
+    let command = Command::NeverMind;
+    world.tell(Event::User { command }).await;
+    world.wait_for(is_rest).await;
+
+    let press = async {
+        sleep(Duration::from_millis(500)).await;
+        world.tell(Event::KeyTalk { down: true }).await;
+    };
+    tokio::join!(room.sound(Some(ORDER), Duration::from_secs(3)), press);
+    world.press().await;
+
+    let events = world.wait_for(is_rest).await;
+    assert_eq!(find_rest(&events), Some(Rest::Done));
+    assert!(script.lock().unwrap().prompts[0].contains(ORDER));
+    assert_eq!(room.list_asked().len(), 1);
+    assert_loud_for(&room.list_asked()[0], 3_000);
+    assert_loud_for(&world.read_recording(), 3_000);
+}
+
+/// Whoever is still speaking when the key is pressed twice says the end of the first order.
+#[tokio::test(start_paused = true)]
+async fn an_order_is_recorded_to_its_end_although_the_next_one_has_begun() {
+    let answers = [answer_yes(), answer_yes()].concat();
+    let (mut world, room, script) = begin(answers).await;
+    room.answer_wholes([Whole::Text(ORDER), Whole::Text("Feed the cat.")]);
+    world.press().await;
+    let press_twice = async {
+        sleep(Duration::from_millis(1_000)).await;
+        world.tell(Event::KeyTalk { down: true }).await;
+        sleep(Duration::from_millis(200)).await;
+        world.tell(Event::KeyTalk { down: true }).await;
+    };
+    tokio::join!(room.sound(Some(ORDER), Duration::from_secs(3)), press_twice);
+    room.sound(Some("Feed the cat."), Duration::from_secs(2))
+        .await;
+    world.press().await;
+
+    world.wait_for(is_rest).await;
+    world.wait_for(is_rest).await;
+    let asked = room.list_asked();
+    assert_eq!(asked.len(), 2);
+    assert_loud_for(&asked[0], 3_000);
+    assert_loud_for(&asked[1], 2_000);
+    let prompts = script.lock().unwrap().prompts.clone();
+    assert!(prompts[0].contains(ORDER) && prompts[1].contains("Feed the cat."));
 }
 
 #[tokio::test(start_paused = true)]
