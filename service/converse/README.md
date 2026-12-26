@@ -4,7 +4,7 @@ You speak or type an order, and an assistant answers with short sounds. This ser
 
 ## Try it
 
-It needs PipeWire, `clang` to build, and NeoPi as `npi-nightly`. It is off until you set it up, and you choose the model. In `~/.config/bnuuy-stt/config.toml`:
+It needs PipeWire, `clang` and `libdbus` to build, and NeoPi as `npi-nightly`. It is off until you set it up, and you choose the model. In `~/.config/bnuuy-stt/config.toml`:
 
 ```toml
 [converse]
@@ -35,6 +35,12 @@ voice_model = "~/.local/share/bnuuy-tts/phonon-31m-en"    # under [converse]
 ```
 
 It is silent while the microphone is open, and then goes on with the sentence where it stopped. An order that you speak meanwhile ends it, and so does `stop`. Without a voice, or if it fails, the words are shown and you hear a buzz.
+
+[Music and videos pause](../../hear/media) while you talk or something is read to you, and then go on, also if you switch GRUVE off meanwhile. If it crashes, they stay paused. To leave them alone:
+
+```toml
+pause_media = false    # under [converse]
+```
 
 To speak, it also needs [`gruve-listen`](../../hear/listener) and its models. It takes the program that lies beside `gruve-converse`, or the one in `PATH`. Without it, typed orders still work.
 
@@ -83,7 +89,7 @@ It has a network of its own with one guarded way out. A system that allows no un
 - How well a real model does the scout's work has not been tried.
 - It does not wake up when you call it. The talk key does that.
 - Nobody judges yet whether a sentence is complete, so an order ends with the key, an end phrase such as "thank you", or ten seconds without words.
-- It cannot tell your voice from what your PC plays. To be safe, an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. "Yes" counts only together with GRUVE's name.
+- While your PC plays something, it cannot tell your voice from that. To be safe, "yes" then counts only together with GRUVE's name, and an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. In silence neither is needed. A browser counts as silent only ten seconds after a pause.
 
 Every part that does not exist answers at once and says so, so that nothing waits for it.
 
@@ -92,7 +98,7 @@ Every part that does not exist answers at once and says so, so that nothing wait
 The conversation goes on where it was, whether you switched GRUVE off, it crashed, or the PC was started anew. The assistant still knows what was said, and the numbers of orders go on.
 
 - An order that was not finished is in `kept`, also one that you were just speaking, up to its last second. **Nothing is sent again by itself**, because the assistant can have done a part of it. `kept send` or "try again" does that, and the assistant is told that it may know the order already.
-- If you were cut off in the second sentence or later, the order is there, but sending it keeps it again: GRUVE cannot tell yet whether you or your PC said the last words. Say it anew.
+- If you were cut off in the second sentence or later while your PC played something, sending the order keeps it again: GRUVE cannot tell whether you or your PC said the last words. Say it anew.
 - Workers and steps end with GRUVE. The assistant learns which ones with your next order.
 - A question that the assistant had asked you is still open. A question about a step on the desktop is not, and what was being read aloud ends.
 
@@ -122,6 +128,8 @@ an event ─► number ─► journal ─► everyone who follows ─► machine
 | `listener.rs`, `listener_program.rs` | the listener's program: starts it, starts it again when it ends, opens its microphone, and gives it recordings to recognise |
 | `hearing.rs` | makes the listener's events ready for the machine, and knows what has to be recognised |
 | `own_sounds.rs` | tells GRUVE's own sounds from speech, by the time at which they were heard |
+| `players.rs` | music and videos: lets them pause and go on, and hears whether they play |
+| `pc_sound.rs` | whether this PC was silent while something was said. Then a person said it |
 | `recordings.rs` | what was heard for each order, so that it can be recognised as a whole and again |
 | `repairs.rs` | spoken orders whose mistakes are being repaired |
 | `work.rs` | the jobs that the assistant gives away: exact steps, then the scout's task, and their ends in the right order |
@@ -163,7 +171,7 @@ What the machine does by itself after a restart has no event that asked for it, 
 
 ## Tests
 
-They need PipeWire's headers and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, `tests/aloud.rs` lets a tone speak in place of the voice, and `tests/exact_steps.rs` does so with a desktop and a scout that are only played. No test opens a microphone.
+They need the headers of PipeWire and D-Bus and `clang` to build, but nothing is played aloud: sounds are recorded in memory. `tests/commands.rs` runs the real command in a home of its own, without NeoPi and without PipeWire. `tests/typed_orders.rs` and `tests/spoken_orders.rs` run whole orders against a scripted NeoPi and a scripted listener that speak the real protocols, `tests/aloud.rs` lets a tone speak in place of the voice, `tests/exact_steps.rs` does so with a desktop and a scout that are only played, and `tests/music.rs` with music that is only played. No test opens a microphone.
 
 ```sh
 cargo test

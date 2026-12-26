@@ -417,7 +417,10 @@ fn follow_orders(mut orders: PipeReader) -> io::Result<()> {
             continue;
         }
 
-        conductor = conductor.or_else(connect);
+        if order[0] == PAUSE {
+            // Without it nobody was told to pause, so nobody has to go on.
+            conductor = conductor.or_else(connect);
+        }
         match (&mut conductor, order[0]) {
             (Some(conductor), PAUSE) => conductor.pause_all(),
             (Some(conductor), RESUME) => conductor.resume_all(),

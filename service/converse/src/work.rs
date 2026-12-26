@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use crate::clock::Clock;
 use crate::complain::complain;
 use crate::handle::{Arrived, Input};
+use crate::players::FollowPlayers;
 
 pub const NO_SCOUTS: &str = "There are no scouts here. Nothing was done.";
 const ONLY_SCOUTS: &str = "Only a `scout` can do a task so far. The other kinds can only do exact steps, with an empty task. Nothing was done.";
@@ -47,11 +48,12 @@ pub fn launch_scouts(setup: Setup) -> ScoutLauncher {
     Box::new(move |tell| Box::new(Scout::new(setup.clone(), tell)))
 }
 
-/// What jobs can be done with. Nothing of it has to be there.
+/// What GRUVE finds on this PC. Nothing of it has to be there.
 #[derive(Default)]
 pub struct Helpers {
     pub desktop: Option<OpenDesk>,
     pub scouts: Option<ScoutLauncher>,
+    pub players: Option<FollowPlayers>,
 }
 
 /// What a scout tells. After a stop, news of the one before can still arrive.

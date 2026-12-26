@@ -10,9 +10,10 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
+use common::music::Music;
 use common::neopi::{Act, Reply, Shared, launcher};
-use common::{begin_listening, find_cues};
-use gruve_converse::launch_listener;
+use common::{begin_listening, begin_with_help, find_cues};
+use gruve_converse::{Helpers, launch_listener};
 use gruve_events::{Cue, EarState, Event, KeptWhy, Rest, UttId};
 use tokio::time::timeout;
 
@@ -80,7 +81,11 @@ async fn a_recorded_voice_reaches_the_assistant() {
 
 /// GRUVE is killed when this happens after the first words of so much of the recording. Then the person
 /// wants what was kept to be sent. Returns what became of it, and what the assistant got.
-async fn send_after_crash(length: usize, is_time: fn(&Event) -> bool) -> (Vec<Event>, Vec<String>) {
+async fn send_after_crash(
+    length: usize,
+    is_time: fn(&Event) -> bool,
+    help: impl Fn() -> Helpers,
+) -> (Vec<Event>, Vec<String>) {
     let folder = tempfile::tempdir().unwrap();
     let recording = folder.path().join("voice.wav");
     write_recording(&recording, length);
@@ -93,7 +98,8 @@ async fn send_after_crash(length: usize, is_time: fn(&Event) -> bool) -> (Vec<Ev
             vec!["--source".to_owned(), source],
         )
     };
-    let mut world = begin_listening(launcher(script.clone()), launch("first.sock")).await;
+    let first = launch("first.sock");
+    let mut world = begin_with_help(launcher(script.clone()), first, help()).await;
 
     let is_asleep = |event: &Event| {
         let state = EarState::Asleep;
@@ -106,7 +112,7 @@ async fn send_after_crash(length: usize, is_time: fn(&Event) -> bool) -> (Vec<Ev
     timeout(LIMIT, world.wait_for(is_time)).await.unwrap();
 
     let (mut world, snapshot) = world
-        .crash(launcher(script.clone()), launch("second.sock"))
+        .crash_with_help(launcher(script.clone()), launch("second.sock"), help())
         .await;
     let kept: Vec<_> = snapshot.kept.iter().map(|it| (it.utt, it.why)).collect();
     assert_eq!(kept, [(UttId(1), KeptWhy::Restarted)]);
@@ -125,20 +131,23 @@ async fn send_after_crash(length: usize, is_time: fn(&Event) -> bool) -> (Vec<Ev
 #[tokio::test]
 #[ignore = "needs the real listener and its models"]
 async fn an_order_survives_a_restart() {
-    let (events, prompts) = send_after_crash(FIRST_WORDS, |_| true).await;
+    let (events, prompts) = send_after_crash(FIRST_WORDS, |_| true, Helpers::default).await;
 
     let (utt, rest) = (UttId(1), Rest::Done);
     assert_eq!(events.last(), Some(&Event::UttRest { utt, rest }));
     assert!(prompts[0].contains("fellow Americans"), "{}", prompts[0]);
 }
 
-/// Nobody could tell GRUVE of the word that it was killed in, but the recording has it. As long as
-/// GRUVE does not know what this PC plays, that word can be from a video, so the order is not sent.
+fn is_speaking(event: &Event) -> bool {
+    matches!(event, Event::SpeechStart { .. })
+}
+
+/// Nobody could tell GRUVE of the word that it was killed in, but the recording has it. If GRUVE does
+/// not know what this PC plays, that word can be from a video, so the order is not sent.
 #[tokio::test]
 #[ignore = "needs the real listener and its models"]
 async fn half_a_sentence_is_kept_after_a_restart() {
-    let is_speaking = |event: &Event| matches!(event, Event::SpeechStart { .. });
-    let (events, prompts) = send_after_crash(usize::MAX, is_speaking).await;
+    let (events, prompts) = send_after_crash(usize::MAX, is_speaking, Helpers::default).await;
 
     let is_kept = |event: &Event| {
         let rest = |it: &Rest| matches!(it, Rest::Kept(_));
@@ -151,4 +160,16 @@ async fn half_a_sentence_is_kept_after_a_restart() {
     };
     assert!(events.iter().any(has_last_word), "{events:?}");
     assert!(prompts.is_empty(), "{prompts:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs the real listener and its models"]
+async fn half_a_sentence_from_a_silent_pc_goes_out_with_its_last_word() {
+    let silence = || Music::new(false).helpers();
+    let (events, prompts) = send_after_crash(usize::MAX, is_speaking, silence).await;
+
+    let (utt, rest) = (UttId(1), Rest::Done);
+    assert_eq!(events.last(), Some(&Event::UttRest { utt, rest }));
+    let prompt = prompts[0].to_lowercase();
+    assert!(prompt.contains("americans, ask"), "{prompt}");
 }

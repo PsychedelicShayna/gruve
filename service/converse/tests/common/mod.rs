@@ -2,6 +2,7 @@
 
 #![allow(dead_code, reason = "every test file uses its own part of this")]
 
+pub mod music;
 pub mod neopi;
 pub mod room;
 
@@ -162,10 +163,19 @@ impl World {
     /// The service dies in the middle of whatever it does, and is started again. What it publishes
     /// at once is in the snapshot.
     pub async fn crash(self, launcher: Launcher, listener: ListenerLauncher) -> (World, Snapshot) {
+        self.crash_with_help(launcher, listener, Helpers::default())
+            .await
+    }
+
+    pub async fn crash_with_help(
+        self,
+        launcher: Launcher,
+        listener: ListenerLauncher,
+        helpers: Helpers,
+    ) -> (World, Snapshot) {
         let running = self.running.expect("it runs on its own");
         running.abort();
         let _ = running.await;
-        let helpers = Helpers::default();
         let (conversation, handle) = prepare_with(&self.folder, launcher, listener, None, helpers);
         let running = tokio::spawn(conversation.run());
         let mut events = handle.subscribe(None).await.unwrap();

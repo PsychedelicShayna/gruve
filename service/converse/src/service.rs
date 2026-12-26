@@ -27,8 +27,8 @@ use crate::folders::Folders;
 use crate::programs::find_program;
 use crate::settings::{Model, load};
 use crate::{
-    Conversation, Handle, Helpers, Launcher, Repairer, Speaker, launch_listener, launch_scouts,
-    repair_with, serve,
+    Conversation, Handle, Helpers, Launcher, Repairer, Speaker, follow_players, launch_listener,
+    launch_scouts, repair_with, serve,
 };
 
 const PROGRAM: &str = "npi-nightly";
@@ -175,6 +175,7 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     let helpers = Helpers {
         desktop: find_desktop(folders),
         scouts: Some(scouts),
+        players: Some(follow_players(choices.pause_media)),
     };
     let (conversation, handle) = Conversation::new(
         journal, launcher, microphone, repairer, helpers, speaker, earlier,

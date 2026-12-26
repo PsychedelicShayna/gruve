@@ -110,8 +110,9 @@ impl Session {
         command
     }
 
+    /// Its input stays open, because an older `pw-cat` ends with its input.
     pub fn start(&self, mut command: Command) -> Running {
-        Running(command.stdin(Stdio::null()).spawn().unwrap())
+        Running(command.stdin(Stdio::piped()).spawn().unwrap())
     }
 
     fn bus_socket(&self) -> String {

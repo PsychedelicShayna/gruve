@@ -176,7 +176,8 @@ fn wait_until(next_look: Option<Instant>) -> Timeout {
     Timeout::Finite(left + Duration::from_millis(1))
 }
 
-/// Tells about every change until told to quit. While PipeWire is not there, nothing plays.
+/// Tells about every change until told to quit. Nothing plays any more once PipeWire is gone. As long
+/// as it was never there, nobody knows, because something else can play the sound.
 fn watch(quit: pw::channel::Receiver<Quit>, publish: impl Fn(Event)) -> Result<(), pw::Error> {
     pw::init();
     let main_loop = LoopRc::new(None)?;
@@ -190,6 +191,7 @@ fn watch(quit: pw::channel::Receiver<Quit>, publish: impl Fn(Event)) -> Result<(
     let mut steady = Steady::default();
     let mut connection: Option<Connection> = None;
     let mut next_try = Instant::now();
+    let mut was_there = false;
 
     while !is_over.get() {
         if connection.as_ref().is_some_and(|open| open.is_lost.get()) {
@@ -202,8 +204,9 @@ fn watch(quit: pw::channel::Receiver<Quit>, publish: impl Fn(Event)) -> Result<(
             next_try = Instant::now() + RETRY;
         }
 
+        was_there |= connection.is_some();
         let is_playing = connection.as_ref().is_some_and(Connection::is_playing);
-        if let Some(playing) = steady.update(is_playing, Instant::now()) {
+        if was_there && let Some(playing) = steady.update(is_playing, Instant::now()) {
             publish(Event::PcAudio { playing });
         }
 
