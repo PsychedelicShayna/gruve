@@ -734,7 +734,12 @@ impl Conversation {
                 }
             }
         }
+        if let Some(players) = &self.players {
+            players.carry_out(&Effect::ResumeMedia);
+        }
         tokio::join!(self.speaker.end(), self.work.end());
+        // Waits until they are told, a second at most.
+        self.players = None;
         while let Ok(Arrived { input, .. }) = self.inputs.try_recv() {
             if let Input::Worked(ended) = input {
                 self.work.note_steps(ended);

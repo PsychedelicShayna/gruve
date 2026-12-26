@@ -120,6 +120,18 @@ async fn silence_from_before_a_restart_still_counts() {
     assert!(script.lock().unwrap().prompts[0].contains(ORDER));
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_music_goes_on_if_gruve_is_switched_off_meanwhile() {
+    let music = Music::new(true);
+    let (world, _room, _script) = begin(&music).await;
+    press(&world).await;
+    assert_eq!(music.list_orders(), [Effect::PauseMedia]);
+
+    world.handle.end().await;
+    let orders = [Effect::PauseMedia, Effect::ResumeMedia];
+    assert_eq!(music.list_orders(), orders);
+}
+
 /// GRUVE dies in the middle of the second sentence, and the order is sent again.
 async fn send_after_cut(has_video: bool) -> (Rest, usize) {
     let music = Music::new(false);

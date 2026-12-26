@@ -36,7 +36,7 @@ voice_model = "~/.local/share/bnuuy-tts/phonon-31m-en"    # under [converse]
 
 It is silent while the microphone is open, and then goes on with the sentence where it stopped. An order that you speak meanwhile ends it, and so does `stop`. Without a voice, or if it fails, the words are shown and you hear a buzz.
 
-[Music and videos pause](../../hear/media) while you talk or something is read to you, and then go on. To leave them alone:
+[Music and videos pause](../../hear/media) while you talk or something is read to you, and then go on, also if you switch GRUVE off meanwhile. If it crashes, they stay paused. To leave them alone:
 
 ```toml
 pause_media = false    # under [converse]

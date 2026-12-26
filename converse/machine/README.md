@@ -114,7 +114,7 @@ The journal is every event that went in, and every one that the machine publishe
 - What was decided is taken from what the machine had published. What was said is taken from the answers of the recogniser, with the functions that the running machine uses. So an order that had its final text goes out with exactly that, and without being recognised again.
 - One thing is not in the journal: a request to the recogniser that nobody answered. If GRUVE gave up waiting for one and took the text from the pieces, and an older answer about everything had other words but as many of them, the kept order shows that answer after a restart. This is rare, once in 250,000 random conversations, and nothing goes out before the person sends it.
 - Whoever was still speaking may have said more. Then "try again" recognises the whole recording. The same holds if the key ended the order just before, because nobody may have noticed the last words yet.
-- If they were cut off in a later sentence, that answer has more words than the pieces. They only count if this PC is known to have been silent. Otherwise the order is kept again, each time, and only saying or typing it anew helps.
+- If they were cut off in a later sentence, that answer has more words than the pieces. They only count if this PC is known to have been silent while the sentences were said. Otherwise the order is kept again, each time, and only saying or typing it anew helps.
 - What "never mind" or "try again" would have meant before the restart is gone. If such a recording is sent again, GRUVE only says no.
 - An order that may have reached the assistant is sent again with a note that says so.
 - Every worker died too. The assistant learns which ones with the next order.
