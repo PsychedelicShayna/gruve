@@ -12,8 +12,8 @@
 {"at":6050,"event":{"type":"prompt.accepted","prompt":2},"rows":["T4"],"effects":[{"effect":"clear","timer":{"accept":2}},{"effect":"set","timer":{"first":2},"clock":"mono","after_ms":20000}]}
 {"at":6100,"event":{"type":"turn.started"},"rows":["T5"],"effects":[{"effect":"clear","timer":{"first":2}},{"effect":"set","timer":"silent","clock":"mono","after_ms":90000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000}]}
 {"at":6500,"event":{"type":"tool.call","call":"call_3","tool":{"report":{"state":"complete","note":""}}},"rows":["T9","report.complete","close.reported"],"effects":[{"effect":"cue","cue":"say.complete","trim_db":0},{"effect":"emit","type":"run.open","open":false},{"effect":"clear","timer":"tick"},{"effect":"answer_tool","call":"call_3","text":"Noted. End your turn.","error":false}]}
-{"at":6700,"event":{"type":"turn.ended","text":"","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"}]}
+{"at":6700,"event":{"type":"turn.ended","text":"","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"results.told"}]}
 {"at":6700,"event":{"type":"prompt.done","prompt":2,"error":null,"aborted":false},"rows":[],"effects":[]}
-{"at":9000,"event":{"type":"user","command":"fresh"},"rows":["T25"],"effects":[{"effect":"stop_worker","worker":1},{"effect":"new_session"},{"effect":"set","timer":"new_session","clock":"mono","after_ms":5000},{"effect":"cue","cue":"say.yes","trim_db":0}]}
+{"at":9000,"event":{"type":"user","command":"fresh"},"rows":["T25"],"effects":[{"effect":"emit","type":"new_session.wanted"},{"effect":"stop_worker","worker":1},{"effect":"new_session"},{"effect":"set","timer":"new_session","clock":"mono","after_ms":5000},{"effect":"cue","cue":"say.yes","trim_db":0}]}
 {"at":9500,"cause":16,"event":{"type":"new_session.done","ok":true},"rows":[],"effects":[{"effect":"clear","timer":"new_session"}]}
 {"until":11000}

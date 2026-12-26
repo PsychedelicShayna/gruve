@@ -100,10 +100,43 @@ impl Utterance {
         spoken.any(|it| it.is_denied(command))
     }
 
+    /// All words are known. For this event they also go to be cleaned up.
+    pub(crate) fn settle_on(&mut self, text: &str, seq: u64) {
+        let (raw, opens_fresh) = match understand(text) {
+            Meaning::FreshThen(first_order) => (first_order, true),
+            _ => (text, false),
+        };
+        self.raw = raw.to_owned();
+        let said_seq = self.find_order_since(Spoken::find_beginning_of_fresh);
+        if let Some(spoken) = &mut self.spoken {
+            spoken.settle_on(text);
+            spoken.opens_fresh = opens_fresh.then_some(said_seq);
+            spoken.shaping = Some(seq);
+        }
+    }
+
+    /// Everything that was concluded from the words is void.
+    pub(crate) fn forget_text(&mut self) {
+        let Some(spoken) = &mut self.spoken else {
+            return;
+        };
+        spoken.is_final = false;
+        spoken.is_last_try = false;
+        spoken.shaping = None;
+        spoken.opens_fresh = None;
+        spoken.begin_wait_anew();
+        self.raw.clear();
+        self.cleaned = None;
+        self.is_ready = false;
+    }
+
     /// The final text, or as much of it as is known.
     pub(crate) fn text(&self) -> String {
         match &self.spoken {
-            Some(spoken) if !spoken.is_final => spoken.join_text(),
+            Some(spoken) if !spoken.is_final => {
+                let best = spoken.choose_text();
+                best.unwrap_or_else(|| spoken.join_text())
+            }
             _ => self.raw.clone(),
         }
     }
@@ -114,12 +147,29 @@ impl Utterance {
 pub(crate) struct Kept {
     pub(crate) utterance: Utterance,
     pub(crate) why: KeptWhy,
-    since_seq: u64,
+    /// The event with which it failed.
+    pub(crate) since_seq: u64,
     /// The assistant knows that it did not arrive, or must not hear of it.
     pub(crate) is_mentioned: bool,
 }
 
 impl Kept {
+    pub(crate) fn new(utterance: Utterance, why: KeptWhy, since_seq: u64) -> Kept {
+        Kept {
+            utterance,
+            why,
+            since_seq,
+            is_mentioned: false,
+        }
+    }
+
+    /// Whether the assistant may have carried it out. One that never went out has not run, whatever
+    /// it is kept for.
+    pub(crate) fn may_have_run(&self) -> bool {
+        let may_have_run = matches!(self.why, KeptWhy::MaybeSent | KeptWhy::MayHaveRun(_));
+        self.utterance.resend || may_have_run
+    }
+
     /// Whether nothing can have come of it, in any attempt.
     pub(crate) fn did_not_arrive(&self) -> bool {
         matches!(self.why, KeptWhy::NotSent(_))
@@ -203,7 +253,7 @@ impl Utterances {
     }
 
     /// These pieces have no words that could belong to any recording.
-    fn forget_noises(&mut self, noises: &[SegId]) {
+    pub(crate) fn forget_noises(&mut self, noises: &[SegId]) {
         let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
         let spoken = self.open.iter_mut().chain(kept);
         for spoken in spoken.filter_map(|it| it.spoken.as_mut()) {
@@ -245,7 +295,7 @@ impl Utterances {
         all.any(|it| it.utt == order.utt && it.ordered_seq == order.ordered_seq)
     }
 
-    fn take_kept(&mut self, utt: UttId) -> Option<Kept> {
+    pub(crate) fn take_kept(&mut self, utt: UttId) -> Option<Kept> {
         let mut kept = self.kept.iter();
         let place = kept.position(|kept| kept.utterance.utt == utt)?;
         Some(self.kept.remove(place))
@@ -263,6 +313,15 @@ impl Utterances {
     /// The order that is being sent. There is at most one.
     pub(crate) fn find_sending(&self) -> Option<&Utterance> {
         self.open.iter().find(|open| open.stage == Stage::Sending)
+    }
+}
+
+/// Whether nobody needs the recording any more when it comes to rest like that in this stage.
+pub(crate) fn is_gone(rest: Rest, stage: Stage) -> bool {
+    match rest {
+        Rest::Done => stage != Stage::Sent,
+        Rest::Empty | Rest::Dropped => true,
+        Rest::Kept(_) | Rest::Parked => false,
     }
 }
 
@@ -293,12 +352,7 @@ impl Machine {
             // If it is sent after all, it goes out as it is.
             spoken.shaping = None;
             // Of a recording that nobody needs any more, nothing is missing.
-            let is_gone = match rest {
-                Rest::Done => utterance.stage != Stage::Sent,
-                Rest::Empty | Rest::Dropped => true,
-                _ => false,
-            };
-            if is_gone {
+            if is_gone(rest, utterance.stage) {
                 self.forget_end_of(utt);
             } else {
                 // Whatever was asked for until now does not have it.
@@ -329,12 +383,8 @@ impl Machine {
         }
         if let Some(mut utterance) = self.take_to_rest(utt, Rest::Kept(why)) {
             utterance.kept_seq.get_or_insert(self.seq);
-            self.utterances.kept.push(Kept {
-                utterance,
-                why,
-                since_seq: self.seq,
-                is_mentioned: false,
-            });
+            let kept = Kept::new(utterance, why, self.seq);
+            self.utterances.kept.push(kept);
         }
     }
 
@@ -795,12 +845,11 @@ impl Machine {
         };
         self.row("U28");
 
-        // One that never went out has not run, whatever it is kept for.
-        let may_have_run = matches!(kept.why, KeptWhy::MaybeSent | KeptWhy::MayHaveRun(_));
+        let resend = kept.may_have_run();
         let mut utterance = Utterance {
             stage: Stage::Checking,
             ordered_seq: self.seq,
-            resend: kept.utterance.resend || may_have_run,
+            resend,
             ..kept.utterance
         };
         let mut is_unfinished = false;

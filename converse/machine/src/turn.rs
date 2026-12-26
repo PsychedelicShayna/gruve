@@ -91,6 +91,8 @@ pub(crate) struct Turn {
 
     /// News that waits for the next prompt.
     pub(crate) unsent_news: Vec<Untold>,
+    /// Whether the journal knows that the assistant has something to learn about workers.
+    pub(crate) owes_results: bool,
     /// There is something in it that has not been tried yet.
     pub(crate) news_is_due: bool,
     pub(crate) news_failed_seq: u64,
@@ -261,6 +263,26 @@ impl Turn {
 }
 
 impl Machine {
+    /// What workers brought back counts as told once the turn that was about it is over. A turn
+    /// that fails, or dies with GRUVE, may have come to nothing.
+    pub(crate) fn owes_results(&self) -> bool {
+        let is_result =
+            |item: &Untold| matches!(item.news, News::Worker { .. } | News::LostInRestart { .. });
+        let unfinished = self.turn.prompts.iter().filter(|it| !it.is_done);
+        let mut news = unfinished
+            .flat_map(|prompted| &prompted.news)
+            .chain(&self.turn.unsent_news);
+        news.any(is_result)
+    }
+
+    /// After every event. The journal would not know it otherwise.
+    pub(crate) fn publish_that_results_are_told(&mut self) {
+        let owes_results = self.owes_results();
+        if std::mem::replace(&mut self.turn.owes_results, owes_results) && !owes_results {
+            self.emit(Event::ResultsTold);
+        }
+    }
+
     pub(crate) fn answer(&mut self, call: &CallId, text: impl Into<String>, error: bool) {
         self.act(Effect::AnswerTool {
             call: call.clone(),

@@ -87,13 +87,22 @@ It has a network of its own with one guarded way out. A system that allows no un
 
 Every part that does not exist answers at once and says so, so that nothing waits for it.
 
-**Every start is a new beginning.** The assistant does not remember what was said before it, and orders that were kept can only be read in `kept` and typed again. They stay in that list even then. To empty it, end the service and give the folder `~/.local/state/gruve/converse/starts/` another name. The next start makes a new one. Deleting it instead also deletes the orders that were carried out, the logs and what the assistant said. All of this ends when the machine can restore itself.
+## After a restart
+
+The conversation goes on where it was, whether you switched GRUVE off, it crashed, or the PC was started anew. The assistant still knows what was said, and the numbers of orders go on.
+
+- An order that was not finished is in `kept`, also one that you were just speaking, up to its last second. **Nothing is sent again by itself**, because the assistant can have done a part of it. `kept send` or "try again" does that, and the assistant is told that it may know the order already.
+- If you were cut off in the second sentence or later, the order is there, but sending it keeps it again: GRUVE cannot tell yet whether you or your PC said the last words. Say it anew.
+- Workers and steps end with GRUVE. The assistant learns which ones with your next order.
+- A question that the assistant had asked you is still open. A question about a step on the desktop is not, and what was being read aloud ends.
+
+GRUVE's own sounds are not cut out of a recording from before the restart any more.
 
 ## Where things are
 
 | Place | What |
 |---|---|
-| `~/.local/state/gruve/converse/starts/` | one folder per start: the orders, a log, and the assistant's conversation |
+| `~/.local/state/gruve/converse/starts/` | one folder with the orders, a log, and the assistant's conversation. Older folders beside it are from the time when every start had its own |
 | `$XDG_RUNTIME_DIR/gruve/` | the socket, a lock so that only one service runs, what could not be saved yet, an empty folder in which the assistant works, and pictures for a moment |
 
 ## How it works
@@ -106,7 +115,9 @@ an event ─► number ─► journal ─► everyone who follows ─► machine
 |---|---|
 | `conversation.rs` | the loop, and what each effect leads to |
 | `main.rs`, `client.rs`, `story.rs` | the command, its side of the socket, and the words that `say` prints |
-| `service.rs`, `settings.rs`, `folders.rs`, `earlier.rs` | start and end, the settings, where the files are, and orders from earlier starts |
+| `service.rs`, `settings.rs`, `folders.rs` | start and end, the settings, and where the files are |
+| `earlier_life.rs` | what the journal knows of the conversation from before a restart |
+| `earlier.rs` | orders in older folders, which can only be listed |
 | `agent.rs` | the assistant's program: starts it, stops it, and keeps what belongs to a stopped turn away from the machine |
 | `listener.rs`, `listener_program.rs` | the listener's program: starts it, starts it again when it ends, opens its microphone, and gives it recordings to recognise |
 | `hearing.rs` | makes the listener's events ready for the machine, and knows what has to be recognised |
@@ -148,7 +159,7 @@ One JSON object per line in both directions.
 
 If the disk is full, orders go on and a notice says that they are not saved.
 
-Later the machine can restore itself after a restart. What it then does has no event that asked for it, so it goes into the journal without a `cause`. A `worker.done` without a `cause` means that the worker was lost in the restart.
+What the machine does by itself after a restart has no event that asked for it, so it goes into the journal without a `cause`. A `worker.done` without a `cause` means that the worker was lost in the restart.
 
 ## Tests
 

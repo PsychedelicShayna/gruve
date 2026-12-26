@@ -1,6 +1,6 @@
 //! Ending things on purpose: stop, and a fresh conversation.
 
-use gruve_events::{Cue, Effect, News, Problem, State, Timer};
+use gruve_events::{Cue, Effect, Event, News, Problem, State, Timer};
 
 use crate::Machine;
 use crate::attempts::Origin;
@@ -80,6 +80,8 @@ impl Machine {
 
     pub(crate) fn start_fresh_conversation(&mut self) {
         self.row("T25");
+        // The words that asked for it can be gone when GRUVE restarts, but not this.
+        self.emit(Event::NewSessionWanted);
         self.forget_speech();
         if self.turn.is_open() || !self.turn.prompts.is_empty() || !self.turn.unawaited.is_empty() {
             self.stop_turn();

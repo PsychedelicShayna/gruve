@@ -17,6 +17,6 @@
 {"at":6800,"fires":{"check":2},"rows":["U21"],"effects":[{"effect":"cancel_judge","ask":2}]}
 {"at":7500,"event":{"type":"agent.up"},"rows":["T2"],"effects":[]}
 {"at":7550,"fires":"tail","rows":[],"effects":[]}
-{"at":8800,"fires":{"check":1},"rows":["U21","T25","U20"],"effects":[{"effect":"cancel_judge","ask":4},{"effect":"emit","type":"utt.rest","utt":2,"rest":"dropped"},{"effect":"new_session"},{"effect":"set","timer":"new_session","clock":"mono","after_ms":5000},{"effect":"emit","type":"utt.stage","utt":1,"stage":"sending"}]}
+{"at":8800,"fires":{"check":1},"rows":["U21","T25","U20"],"effects":[{"effect":"cancel_judge","ask":4},{"effect":"emit","type":"new_session.wanted"},{"effect":"emit","type":"utt.rest","utt":2,"rest":"dropped"},{"effect":"new_session"},{"effect":"set","timer":"new_session","clock":"mono","after_ms":5000},{"effect":"emit","type":"utt.stage","utt":1,"stage":"sending"}]}
 {"at":13800,"fires":"new_session","rows":["T26","T1"],"effects":[{"effect":"start_agent"},{"effect":"set","timer":"start","clock":"mono","after_ms":60000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000},{"effect":"emit","type":"notice","text":"Waking the assistant up.","hint":null,"problem":null}]}
 {"until":20000}

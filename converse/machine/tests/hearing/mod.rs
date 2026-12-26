@@ -67,6 +67,9 @@ pub struct Piece {
     pub is_heard_as_echo: bool,
     /// A draft said that it may be from this PC.
     pub is_draft_warned: bool,
+    /// Nobody told of any words here, but there may be some between the last ones and the key, because
+    /// GRUVE died before it could know.
+    pub is_untold_end: bool,
 }
 
 impl Piece {
@@ -130,6 +133,14 @@ impl Piece {
         !self.is_known_echo() && self.heard.as_ref().is_some_and(|heard| !heard.is_empty())
     }
 
+    /// Whoever would have answered is gone, and so is the person's place in the sentence.
+    pub fn lose_answers(&mut self) {
+        self.is_going_on = false;
+        for request in &mut self.requests {
+            request.is_answered = true;
+        }
+    }
+
     fn is_surely_theirs(&self) -> bool {
         self.heard.is_some() && !self.is_doubted && !self.is_over_sound
     }
@@ -154,6 +165,8 @@ pub struct Order {
     pub first_given: u64,
     pub rest: Option<Rest>,
     pub was_kept: bool,
+    /// The words that it had after a restart, and the last event before that.
+    pub restored: Option<(u64, Vec<String>)>,
     pub is_sent: bool,
     pub times_sent: usize,
     /// The event with which it was sent last.
@@ -165,6 +178,8 @@ pub struct Order {
     pub passes: Vec<Pass>,
     /// The event with which it was kept.
     pub kept: u64,
+    /// The last event with an answer about it.
+    pub answered: u64,
 
     /// When it waited to be sent, and when it was kept: from one event until before another.
     pub waiting: Vec<(u64, u64)>,
@@ -207,6 +222,13 @@ impl Order {
     pub fn stop_all(&mut self, seq: u64) {
         end_last(&mut self.waiting, seq);
         end_last(&mut self.resting, seq);
+    }
+
+    /// Whoever would have answered is gone.
+    pub fn lose_answers(&mut self) {
+        for pass in self.passes.iter_mut().filter(|it| it.is_unanswered()) {
+            pass.has_failed = true;
+        }
     }
 
     /// It was a command or a noise.
@@ -579,7 +601,9 @@ impl Hearing<'_> {
         let passes = self.passes.iter();
         let about_everything = passes.filter(|it| it.pieces == self.pieces.len());
         let texts = about_everything.filter_map(|it| self.use_theirs(it));
-        let in_parts = self.combine_answers(self.pieces.len(), &|it| it.counting.clone(), &|it| {
+        // It does not wait for an end that nobody told of.
+        let told = self.pieces.iter().filter(|it| !it.is_untold_end).count();
+        let in_parts = self.combine_answers(told, &|it| it.counting.clone(), &|it| {
             self.use_theirs(it).is_some()
         });
         texts

@@ -424,6 +424,7 @@ async fn order_before_a_busy_minute(
     let mut world = World {
         folder,
         handle,
+        running: None,
         events,
     };
     tokio::select! {

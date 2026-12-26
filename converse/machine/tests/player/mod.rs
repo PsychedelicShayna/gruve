@@ -2,14 +2,19 @@
 //!
 //! A trace is a file of JSON lines. The first says what it is `about`. Every other line is an
 //! `event` with the time at which it arrives, or `until`, which only lets time pass. An event may
-//! name its `cause`, the number of the event it answers, counted from 1. The player
+//! name its `cause`, the number of the event it answers, counted from 1. Where a line `restarts`,
+//! GRUVE was killed, and a new machine reads the journal. That counts as an event. The player
 //! adds what the machine did: the table `rows` it went through, its `effects`, and a line for
 //! each timer that `fires`.
 
 // Every test file is a program of its own and uses only some of this.
 #![allow(dead_code)]
 
-use gruve_events::{Clock, Effect, Envelope, Event, Snapshot, Timer, UttId, VERSION};
+use std::collections::{BTreeMap, BTreeSet};
+
+use gruve_events::{
+    Clock, Effect, Envelope, Event, Report, Snapshot, Timer, UttId, VERSION, WorkerId,
+};
 use gruve_machine::{Limits, Machine};
 use serde_json::Value;
 
@@ -26,10 +31,20 @@ struct RunningTimer {
 
 pub struct Player {
     machine: Machine,
-    seq: u64,
-    /// When each of them came.
-    times: Vec<u64>,
     timers: Vec<RunningTimer>,
+    /// Everything that came in and that the machine published, in one order.
+    pub journal: Vec<Envelope>,
+    /// Where each event of the trace stands in the journal. What the machine published stands
+    /// between them.
+    places: Vec<u64>,
+    /// The orders whose recording or text still exists.
+    pub folders: BTreeSet<UttId>,
+    /// The same, and the workers that were busy, when the journal had this many entries.
+    pub known: BTreeMap<usize, (BTreeSet<UttId>, BTreeSet<WorkerId>)>,
+    /// What was held back when the journal had this many entries.
+    pub held: BTreeMap<usize, Option<Report>>,
+    /// What each step asked for, under the number of the event it was a step for.
+    pub asked: BTreeMap<u64, Vec<Effect>>,
     now_ms: u64,
     /// The microphone brings its samples in pieces of this length.
     pub chunk_ms: u64,
@@ -55,9 +70,13 @@ impl Player {
     pub fn new() -> Player {
         Player {
             machine: Machine::new(Limits::default()),
-            seq: 0,
-            times: Vec::new(),
             timers: Vec::new(),
+            journal: Vec::new(),
+            places: Vec::new(),
+            folders: BTreeSet::new(),
+            known: BTreeMap::new(),
+            held: BTreeMap::new(),
+            asked: BTreeMap::new(),
             now_ms: 0,
             chunk_ms: 1,
             unnoticed: Vec::new(),
@@ -101,25 +120,79 @@ impl Player {
         }
     }
 
-    fn feed(&mut self, at_ms: u64, input: &str, cause: Option<u64>, event: Event) -> Vec<Effect> {
-        self.seq += 1;
-        self.times.push(at_ms);
-        self.now_ms = self.now_ms.max(at_ms);
-        match &event {
-            Event::SpeechStart { sample, .. } => self.unnoticed.retain(|it| it != sample),
-            // Nobody will notice it any more.
-            Event::MicDown { .. } => self.unnoticed.retain(|it| *it > at_ms * SAMPLES_PER_MS),
-            _ => {}
-        }
-        let effects = self.machine.step(&Envelope {
+    /// The next entry of the journal.
+    fn write_down(&mut self, at_ms: u64, cause: Option<u64>, event: Event) -> Envelope {
+        let envelope = Envelope {
             v: VERSION,
-            seq: self.seq,
+            seq: self.journal.len() as u64 + 1,
             mono_ms: at_ms,
             audio: self.find_sample(at_ms),
             cause,
             event,
-        });
+        };
+        self.journal.push(envelope.clone());
+        envelope
+    }
+
+    fn publish(&mut self, at_ms: u64, cause: Option<u64>, effects: &[Effect]) {
+        for effect in effects {
+            match effect {
+                Effect::Emit(event) => {
+                    self.write_down(at_ms, cause, event.clone());
+                }
+                Effect::KeepAudio { utt } => {
+                    self.folders.insert(*utt);
+                }
+                Effect::DropAudio { utt } => {
+                    self.folders.remove(utt);
+                }
+                _ => {}
+            }
+        }
+        if let Some(seq) = cause {
+            self.asked.insert(seq, effects.to_vec());
+        }
+        let snapshot = self.machine.snapshot();
+        self.held.insert(self.journal.len(), snapshot.held);
+        let busy = snapshot.workers.iter().map(|it| it.worker).collect();
+        self.known
+            .insert(self.journal.len(), (self.folders.clone(), busy));
+    }
+
+    /// Nobody will notice it any more.
+    fn forget_unnoticed(&mut self, at_ms: u64) {
+        self.unnoticed.retain(|it| *it > at_ms * SAMPLES_PER_MS);
+    }
+
+    /// The assistant always tells what it accepts. The recordings leave that out.
+    fn find_accepted(&self, event: &Event) -> Option<u64> {
+        let Event::PromptAccepted { prompt: accepted } = event else {
+            return None;
+        };
+        let is_it = |effect: &Effect| match effect {
+            Effect::Prompt { prompt, .. } => prompt == accepted,
+            _ => false,
+        };
+        let mut asked = self.asked.iter().rev();
+        let (seq, _) = asked.find(|(_, effects)| effects.iter().any(is_it))?;
+        Some(*seq)
+    }
+
+    fn feed(&mut self, at_ms: u64, input: &str, cause: Option<u64>, event: Event) -> Vec<Effect> {
+        self.now_ms = self.now_ms.max(at_ms);
+        match &event {
+            Event::SpeechStart { sample, .. } => self.unnoticed.retain(|it| it != sample),
+            Event::MicDown { .. } => self.forget_unnoticed(at_ms),
+            _ => {}
+        }
+        let find_place = |number: u64| self.places.get((number as usize).checked_sub(1)?).copied();
+        let cause = cause.and_then(find_place);
+        let cause = cause.or_else(|| self.find_accepted(&event));
+        let envelope = self.write_down(at_ms, cause, event);
+        self.places.push(envelope.seq);
+        let effects = self.machine.step(&envelope);
         self.follow_timers(at_ms, &effects);
+        self.publish(at_ms, Some(envelope.seq), &effects);
 
         let written: Vec<_> = effects.iter().map(write_effect).collect();
         self.lines.push(format!(
@@ -133,7 +206,26 @@ impl Player {
 
     /// What a later answer to this moment has to name as its cause.
     pub fn count_events(&self) -> u64 {
-        self.seq
+        self.places.len() as u64
+    }
+
+    /// GRUVE is killed and starts again. What was not in the journal is gone, and so are the timers.
+    pub fn restart(&mut self, at_ms: u64) -> Vec<Effect> {
+        let orders: Vec<_> = self.folders.iter().copied().collect();
+        let (machine, effects) = Machine::restore(&self.journal, &orders, Limits::default());
+        self.machine = machine;
+        self.timers.clear();
+        self.places.push(self.journal.len() as u64);
+        self.now_ms = self.now_ms.max(at_ms);
+        self.forget_unnoticed(at_ms);
+
+        self.publish(at_ms, None, &effects);
+        let written: Vec<_> = effects.iter().map(write_effect).collect();
+        self.lines.push(format!(
+            "{{\"at\":{at_ms},\"restarts\":true,\"effects\":[{}]}}",
+            written.join(",")
+        ));
+        effects
     }
 
     /// The rows of the last event.
@@ -144,7 +236,8 @@ impl Player {
     /// How many of them had come at this moment.
     #[allow(dead_code)]
     pub fn count_events_until(&self, at_ms: u64) -> u64 {
-        self.times.partition_point(|it| *it <= at_ms) as u64
+        let has_come = |place: &u64| self.journal[*place as usize - 1].mono_ms <= at_ms;
+        self.places.partition_point(has_come) as u64
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -226,6 +319,10 @@ impl Player {
             } else if let Some(until_ms) = value.get("until").and_then(Value::as_u64) {
                 player.let_time_pass(until_ms);
                 player.lines.push(line.to_owned());
+            } else if value.get("restarts").is_some() {
+                let at_ms = value["at"].as_u64().expect("a restart has a time");
+                player.let_time_pass(at_ms);
+                player.restart(at_ms);
             } else if let Some(event) = value.get("event") {
                 let at_ms = value["at"].as_u64().expect("an event has a time");
                 let event: Event = serde_json::from_value(event.clone())

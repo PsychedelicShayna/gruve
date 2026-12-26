@@ -31,7 +31,7 @@ What this asks of whoever records. Positions count samples, and an end is the fi
 
 - `from` of `utt.began` is what is known at that moment. If `speech.start` tells of a word later that began before the key, the recording has to have it from its first sample. So keep the last seconds of sound from before a recording.
 - `transcribe_segment` tells to which utterance a piece of speech belongs. It can go on after the key has ended that utterance, or after the next one has begun. The recording needs all of it, so two recordings can have the same sound.
-- Each recording has two bounds. It **begins** at `audio` of the event that caused `utt.began`. It is **over** at `audio` of the event that caused `utt.ended` and 1,600 samples (0.1 seconds) more, or where the next one begins if that is earlier. The clock does not matter: two key presses can have the same `audio`, and then there is nothing between them. Whatever begins where it is over, or later, is no part of it. A `utt.reopened` takes the end back.
+- Each recording has two bounds. It **begins** at `audio` of the event that caused `utt.began`. It is **over** at `audio` of the event that caused `utt.ended` and 1,600 samples (0.1 seconds) more, or where the next one begins if that is earlier. `audio` never goes back, also not if GRUVE or the listener starts anew: whoever tells the machine counts on from there. The clock does not matter: two key presses can have the same `audio`, and then there is nothing between them. Whatever begins where it is over, or later, is no part of it. A `utt.reopened` takes the end back.
 - `transcribe_whole` means the recording from the first sample of its first piece to the end of its last one. Leave out pieces that ended where it begins or before, and those that belong to another utterance.
 - Sometimes `transcribe_whole` is asked for although not everything has been told: the microphone was lost, the assistant died, or the listener fell silent. Only the sound knows then whether there were more words.
   - If nobody told of any piece, it means the sound from where the recording begins.
@@ -76,7 +76,9 @@ Whether somebody who asked for words still waits for them:
 | the assistant reported how that goes, and a worker goes on with it or its result is not told yet | yes, for its result |
 | the assistant was told once and has only a sound again | no, its note is read instead, and without a note there is the sound |
 
-Still to come, each in its own part: waking up by voice, listening for an answer without the key, being talked over, restoring everything after a restart. GRUVE cannot explain its own failures aloud yet; the notice on the screen says why.
+Restarts: if GRUVE dies, the journal has everything that is needed to go on. Nothing is sent by itself. Whatever was under way is kept, and "try again" sends it.
+
+Still to come, each in its own part: waking up by voice, listening for an answer without the key, being talked over. GRUVE cannot explain its own failures aloud yet; the notice on the screen says why.
 
 ## Where things are
 
@@ -93,12 +95,33 @@ Still to come, each in its own part: waking up by voice, listening for an answer
 | `asks.rs` | questions about a desktop step, and who may still ask |
 | `attempts.rs` | for which order something is done, and whether that is still allowed |
 | `restart.rs` | "stop" and "fresh conversation" |
+| `restore.rs` | what is left after GRUVE itself was restarted |
 | `reports.rs` | what each report sounds like and leads to |
 | `mouth.rs` | what is read aloud, when it is silent, and what happens when a voice fails |
 | `run.rs` | when a matter is over, and the soft sign that work goes on |
 | `phrases.rs`, `limits.rs` | what GRUVE understands by itself, and how long it waits for what |
 
 The rules are tables with numbered rows. `self.row("U22")` stands where row U22 is carried out, and `Machine::rows()` tells which rows a step used.
+
+## After a restart
+
+```rust
+let (mut machine, effects) = Machine::restore(&journal, &orders, Limits::default());
+```
+
+The journal is every event that went in, and every one that the machine published, in one order and each with its cause. `orders` are those whose recording or text is still on the disk. The effects are to be carried out before the first step.
+
+- What was decided is taken from what the machine had published. What was said is taken from the answers of the recogniser, with the functions that the running machine uses. So an order that had its final text goes out with exactly that, and without being recognised again.
+- One thing is not in the journal: a request to the recogniser that nobody answered. If GRUVE gave up waiting for one and took the text from the pieces, and an older answer about everything had other words but as many of them, the kept order shows that answer after a restart. This is rare, once in 250,000 random conversations, and nothing goes out before the person sends it.
+- Whoever was still speaking may have said more. Then "try again" recognises the whole recording. The same holds if the key ended the order just before, because nobody may have noticed the last words yet.
+- If they were cut off in a later sentence, that answer has more words than the pieces, and they can be from this PC. So the order is kept again, each time. Then only saying or typing it anew helps.
+- What "never mind" or "try again" would have meant before the restart is gone. If such a recording is sent again, GRUVE only says no.
+- An order that may have reached the assistant is sent again with a note that says so.
+- Every worker died too. The assistant learns which ones with the next order.
+- What workers brought back is told again unless the assistant had surely finished a turn about it. Now and then it hears something twice, but nothing is lost.
+- A question that the assistant asked at the end of its turn is still open. Questions about the desktop, and what waited to be read aloud, are gone with the turn that they belonged to.
+
+The numbers of orders and workers go on where they were. Those of prompts, speeches and questions go on behind the highest one that the journal has, so one that nobody had answered can come again. Whatever still answers to a request from before the restart must therefore not be given to the new machine. It also has to take at least 0.3 seconds until the microphone is open again, or a sound from before the restart can count for what is said behind it. If GRUVE had paused a player, the service has to let it go on, because the journal does not know about it.
 
 ## Traces
 
@@ -111,6 +134,8 @@ To add one, write only what happens, with the time in milliseconds:
 {"at":0,"event":{"type":"typed","text":"Is the library open on Sundays?"}}
 {"until":30000}
 ```
+
+`{"at":5000,"restarts":true}` kills GRUVE at that moment and goes on with what the journal has. It counts as an event for the causes behind it.
 
 With `"chunk_ms":100` in the first line, the microphone brings its sound only every 0.1 seconds.
 
@@ -151,7 +176,9 @@ The machine relies on two things that the assistant's program has to keep, and t
 
 It relies on one more thing that GRUVE's service has to keep: a timer that counts sound fires only when the listener has told everything that began before that moment.
 
-There are two such tests. In one, every order is confirmed or refused within a moment, as it usually is, while results are still doubled or late. No rule may be broken there, and in 2.5 million conversations none is.
+`tests/restart.rs` kills GRUVE after every single entry of every trace. The random conversations, spoken ones too, also come in a kind where it dies now and then.
+
+There are two such tests without restarts. In one, every order is confirmed or refused within a moment, as it usually is, while results are still doubled or late. No rule may be broken there, and in 2.5 million conversations none is.
 
 In the other, confirmations also get lost or come late. Then nobody can always tell whose turn is running, and 45 of a million conversations still break a rule. Work is given for something that was stopped (23), work is refused for a valid order (11), a worker is called busy although it is not (4), an order is called missing or new although work for it has begun (3), an order is called cancelled too early (2), a question stays open although its order was stopped (1), or a question is refused for no reason (1).
 

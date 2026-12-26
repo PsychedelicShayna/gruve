@@ -56,4 +56,6 @@
 {"v":1,"seq":56,"mono_ms":5600,"audio":89600,"cause":55,"event":{"type":"tool.call","call":"call_4","tool":{"speak":{"text":"","worker":1,"purpose":"reading"}}}}
 {"v":1,"seq":57,"mono_ms":5700,"audio":91200,"cause":56,"event":{"type":"tool.call","call":"call_5","tool":{"invalid":{"name":"report","why":"`note` is missing"}}}}
 {"v":1,"seq":58,"mono_ms":5800,"audio":92800,"cause":57,"event":{"type":"worker.began","worker":1,"kind":"scout","order":1}}
-{"v":1,"seq":59,"mono_ms":5900,"audio":94400,"cause":58,"event":{"type":"voice.audible","audible":true}}
+{"v":1,"seq":59,"mono_ms":5900,"audio":94400,"cause":58,"event":{"type":"new_session.wanted"}}
+{"v":1,"seq":60,"mono_ms":6000,"audio":96000,"cause":59,"event":{"type":"voice.audible","audible":true}}
+{"v":1,"seq":61,"mono_ms":6100,"audio":97600,"cause":60,"event":{"type":"results.told"}}

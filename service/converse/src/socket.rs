@@ -161,7 +161,8 @@ mod tests {
             Helpers::default(),
             speaker,
             Vec::new(),
-        );
+        )
+        .unwrap();
         tokio::spawn(conversation.run());
 
         let (mut client, server) = UnixStream::pair().unwrap();

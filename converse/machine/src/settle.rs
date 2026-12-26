@@ -102,10 +102,9 @@ impl Machine {
             known_until.and_then(|it| self.stop_waiting_for_last_words(utt, it, self.seq));
         self.clear_timer(Timer::Heard(utt));
         if let Some(spoken) = self.find_spoken(utt)
-            && missing_end.is_some()
+            && let Some(missing_end) = missing_end
         {
-            spoken.missing_end = missing_end;
-            spoken.whole = Whole::Missing;
+            spoken.miss_end(missing_end);
         }
         missing_end.is_some()
     }
@@ -389,21 +388,13 @@ impl Machine {
         }
         self.explain_spoken_reply(utt, text);
         self.explain_unnamed_try_again(text);
-        let (raw, opens_fresh) = match meaning {
-            Meaning::FreshThen(first_order) => (first_order, true),
-            _ => (text, false),
+        let raw = match meaning {
+            Meaning::FreshThen(first_order) => first_order,
+            _ => text,
         };
-
         let seq = self.seq;
-        let mut said_seq = None;
         if let Some(utterance) = self.utterances.find_open(utt) {
-            utterance.raw = raw.to_owned();
-            said_seq = Some(utterance.find_order_since(Spoken::find_beginning_of_fresh));
-        }
-        if let Some(spoken) = self.find_spoken(utt) {
-            spoken.settle_on(text);
-            spoken.opens_fresh = said_seq.filter(|_| opens_fresh);
-            spoken.shaping = Some(seq);
+            utterance.settle_on(text, seq);
         }
 
         self.enter_stage(utt, Stage::Checking);
@@ -466,16 +457,7 @@ impl Machine {
         }
 
         if let Some(utterance) = self.utterances.find_open(utt) {
-            utterance.raw.clear();
-            utterance.cleaned = None;
-            utterance.is_ready = false;
-        }
-        if let Some(spoken) = self.find_spoken(utt) {
-            spoken.is_final = false;
-            spoken.is_last_try = false;
-            spoken.shaping = None;
-            spoken.opens_fresh = None;
-            spoken.begin_wait_anew();
+            utterance.forget_text();
         }
     }
 

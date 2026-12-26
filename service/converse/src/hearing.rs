@@ -6,11 +6,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
-use gruve_events::{Cue, Envelope, Event, Problem, SegId, UttId, Witness};
+use gruve_events::{Began, Cue, Envelope, Event, Problem, SegId, UttId, Witness};
 use gruve_journal::SAMPLE_RATE;
 
 use crate::own_sounds::{OwnSounds, Stretch, Verdict};
-use crate::recordings::Recordings;
+use crate::recordings::{Recordings, Saved};
 
 const SAMPLES_PER_MS: u64 = SAMPLE_RATE as u64 / 1000;
 
@@ -99,6 +99,53 @@ pub struct Hearing {
 }
 
 impl Hearing {
+    /// Goes on where the conversation was before a restart, so that nothing new has the place or the
+    /// number of something old. `recordings` are the orders that can still be recognised again, and
+    /// `find_owner` tells to which order a piece of speech belongs.
+    pub fn restore(
+        history: &[Envelope],
+        mut recordings: HashMap<UttId, Saved>,
+        find_owner: impl Fn(SegId) -> Option<UttId>,
+    ) -> Hearing {
+        let mut hearing = Hearing::default();
+        for envelope in history {
+            hearing.newest_sample = hearing.newest_sample.max(envelope.audio);
+            match envelope.event {
+                Event::UttBegan { utt, began, from } if began != Began::Typed => {
+                    hearing.recordings.note_next(envelope.audio);
+                    if let Some(saved) = recordings.remove(&utt) {
+                        hearing.recordings.restore(utt, from, envelope.audio, saved);
+                    }
+                }
+                Event::SpeechStart { seg, sample } => {
+                    hearing.last_number = hearing.last_number.max(seg.0);
+                    hearing.recordings.note_piece(seg, sample, find_owner(seg));
+                }
+                Event::SpeechEnd { seg, to, .. } => {
+                    hearing.recordings.note_end(seg, to, envelope.audio);
+                }
+                Event::UttEnded { utt, .. } => {
+                    hearing.recordings.note_ended(utt, envelope.audio);
+                }
+                Event::UttReopened { utt } => hearing.recordings.note_reopened(utt),
+                // It can only come up twice if GRUVE died in between. Either way nobody tells any
+                // more what was said before.
+                Event::MicDown { .. } | Event::MicUp { .. } => hearing.recordings.stop(),
+                Event::TextSegment { seg, rev, .. } => {
+                    let known = hearing.revisions.entry(seg).or_default();
+                    *known = rev.max(*known);
+                }
+                _ => {}
+            }
+            let told_until = hearing.told_until();
+            hearing.recordings.close_finished(told_until);
+        }
+        hearing.recordings.stop();
+        hearing.first_sample = hearing.newest_sample;
+        hearing.recordings.go_on_at(hearing.newest_sample);
+        hearing
+    }
+
     pub fn newest_sample(&self) -> u64 {
         self.newest_sample
     }
@@ -110,8 +157,15 @@ impl Hearing {
         held_back.map_or(noticed, |from| from.min(noticed))
     }
 
-    /// A new program of the listener counts from the beginning.
+    /// The piece of speech that has not ended yet.
+    pub fn find_going_on(&self) -> Option<SegId> {
+        self.going_on.map(|(seg, _)| seg)
+    }
+
+    /// A new program of the listener counts from the beginning. Sound can be newer than the last thing
+    /// that somebody told, and nothing new may have its place.
     pub fn begin_program(&mut self) {
+        self.newest_sample = self.newest_sample.max(self.recordings.find_end());
         self.first_sample = self.newest_sample;
         self.began_ms = None;
         self.numbers.clear();
@@ -496,7 +550,7 @@ impl Hearing {
 
 #[cfg(test)]
 mod tests {
-    use gruve_events::VERSION;
+    use gruve_events::{Ending, VERSION};
 
     use super::*;
 
@@ -624,6 +678,82 @@ mod tests {
         let seg = SegId(1);
         assert_eq!(failed, [(Event::TextFailed { seg, problem }, 2)]);
         assert!(hearing.lose_program().is_empty());
+    }
+
+    #[test]
+    fn two_recordings_from_before_a_restart_share_no_words() {
+        let second = u64::from(SAMPLE_RATE);
+        let begin = |utt: u64, ms: u64| {
+            let (utt, began, from) = (UttId(utt), Began::Key, ms * SAMPLES_PER_MS);
+            at(ms, Event::UttBegan { utt, began, from })
+        };
+        let finish = |utt: u64, ms: u64| {
+            let (utt, ending) = (UttId(utt), Ending::Key);
+            at(ms, Event::UttEnded { utt, ending })
+        };
+        let mic_down = || Event::MicDown {
+            why: Problem::NoMicrophone,
+        };
+        let speech = [end(4_500, 6_000, 2), text(6_800, 2)];
+        let spoken = [begin(1, 0), start(1_000, 1), end(1_000, 2_000, 1)];
+        let next = [finish(1, 4_400), start(4_500, 2), begin(2, 5_000)];
+        let spoken = [&spoken[..], &next, &speech].concat();
+        let silent = [begin(1, 0), finish(1, 4_400), begin(2, 5_000)];
+        let lost = [&spoken[..4], &[at(4_410, mic_down())], &spoken[4..]].concat();
+        let find_speech = |history: &[Envelope]| {
+            let recordings = (1..=2).map(|utt| {
+                let samples = vec![500; 8 * second as usize];
+                (
+                    UttId(utt),
+                    Saved {
+                        samples,
+                        earlier: 0,
+                    },
+                )
+            });
+            let hearing = Hearing::restore(history, recordings.collect(), |seg| Some(UttId(seg.0)));
+            hearing.recordings.find_speech(UTT).unwrap()
+        };
+
+        assert_eq!(find_speech(&spoken), second..2 * second + 12_000);
+        assert_eq!(find_speech(&silent), 0..4_500 * SAMPLES_PER_MS);
+        // Without the microphone, nobody could tell of the last words.
+        assert_eq!(find_speech(&lost), second..4_500 * SAMPLES_PER_MS);
+        // Nobody told when the last word was over, but the next recording has begun.
+        let endless = [
+            begin(1, 0),
+            start(4_500, 1),
+            at(4_600, mic_down()),
+            begin(2, 5_000),
+        ];
+        assert_eq!(find_speech(&endless), 4_500 * SAMPLES_PER_MS..5 * second);
+        // GRUVE died before the key was pressed again, and the recording goes on until then.
+        assert_eq!(find_speech(&spoken[..3]), second..8 * second);
+    }
+
+    #[test]
+    fn what_was_over_before_the_key_stays_out_after_a_restart() {
+        let began = Event::UttBegan {
+            utt: UTT,
+            began: Began::Key,
+            from: 3_000 * SAMPLES_PER_MS,
+        };
+        // Somebody presses the key right behind a remark. Its end is told only later, and until then
+        // it seemed to be the beginning of the order.
+        let history = [
+            start(3_000, 1),
+            at(4_000, began),
+            end(3_000, 3_900, 1),
+            start(5_000, 2),
+            end(5_000, 6_000, 2),
+        ];
+        let saved = Saved {
+            samples: vec![500; 5_000 * SAMPLES_PER_MS as usize],
+            earlier: 0,
+        };
+        let hearing = Hearing::restore(&history, [(UTT, saved)].into(), |_| Some(UTT));
+        let speech = hearing.recordings.find_speech(UTT).unwrap();
+        assert_eq!(speech.start, 5_000 * SAMPLES_PER_MS);
     }
 
     #[test]

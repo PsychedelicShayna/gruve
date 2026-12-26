@@ -17,7 +17,7 @@
 {"at":6000,"event":{"type":"voice.ended","speech":1},"rows":["M5"],"effects":[{"effect":"clear","timer":{"voice_stall":1}},{"effect":"emit","type":"voice.audible","audible":false}]}
 {"at":6500,"event":{"type":"tool.call","call":"call_4","tool":{"report":{"state":"complete","note":"The fuse blew."}}},"rows":["T19"],"effects":[{"effect":"answer_tool","call":"call_4","text":"They asked to hear this. Call speak instead.","error":true}]}
 {"at":6800,"event":{"type":"tool.call","call":"call_5","tool":{"report":{"state":"complete","note":"The fuse blew."}}},"rows":["T9","report.complete","T19","M1"],"effects":[{"effect":"answer_tool","call":"call_5","text":"Speaking. End your turn. Their reply, if any, arrives as your next message.","error":false},{"effect":"speak","speech":2,"text":"The fuse blew.","fallback":false,"from":1},{"effect":"set","timer":{"first_audio":2},"clock":"mono","after_ms":5000},{"effect":"emit","type":"voice.audible","audible":true}]}
-{"at":7000,"event":{"type":"turn.ended","text":"","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"}]}
+{"at":7000,"event":{"type":"turn.ended","text":"","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"results.told"}]}
 {"at":7000,"event":{"type":"prompt.done","prompt":2,"error":null,"aborted":false},"rows":[],"effects":[]}
 {"at":7200,"event":{"type":"voice.first","speech":2},"rows":["M3"],"effects":[{"effect":"clear","timer":{"first_audio":2}},{"effect":"set","timer":{"voice_stall":2},"clock":"mono","after_ms":3000}]}
 {"at":7200,"event":{"type":"voice.sentence","speech":2,"index":1,"of":1},"rows":[],"effects":[{"effect":"set","timer":{"voice_stall":2},"clock":"mono","after_ms":3000}]}

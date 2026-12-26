@@ -28,6 +28,7 @@ use gruve_events::{Ending, Envelope, Event, SegId, UttId};
 
 use folders::Folders;
 use log::Log;
+use recording::read_samples;
 use words::without_words;
 
 pub use folders::Order;
@@ -144,6 +145,11 @@ impl Journal {
         Ok(())
     }
 
+    /// The utterance that the segment was attached to.
+    pub fn owner_of(&self, seg: SegId) -> Option<UttId> {
+        self.folders.owner_of(seg)
+    }
+
     /// Adds 16 kHz mono samples to the utterance's recording.
     pub fn record(&mut self, utt: UttId, samples: &[i16]) -> io::Result<()> {
         self.folders.record(utt, samples)
@@ -187,6 +193,12 @@ impl Journal {
     /// The recording so far as a WAV file, if anything was recorded.
     pub fn recording(&mut self, utt: UttId) -> io::Result<Option<PathBuf>> {
         self.folders.recording(utt)
+    }
+
+    /// The samples of the recording so far, if anything was recorded.
+    pub fn samples(&mut self, utt: UttId) -> io::Result<Option<Vec<i16>>> {
+        let path = self.recording(utt)?;
+        path.map(|path| read_samples(&path)).transpose()
     }
 
     /// Removes what is old. Orders that were not carried out always stay. An order that
@@ -260,6 +272,7 @@ fn belongs_to(event: &Event) -> Home {
         | Event::TurnStarted
         | Event::AgentRetry { .. }
         | Event::AgentAlive
+        | Event::NewSessionWanted
         | Event::NewSessionDone { .. }
         | Event::WorkerBegan { .. }
         | Event::DeskAskGone { .. }
@@ -279,6 +292,7 @@ fn belongs_to(event: &Event) -> Home {
         | Event::UttStage { .. }
         | Event::UttRest { .. }
         | Event::RunOpen { .. }
-        | Event::VoiceAudible { .. } => Home::Log,
+        | Event::VoiceAudible { .. }
+        | Event::ResultsTold => Home::Log,
     }
 }

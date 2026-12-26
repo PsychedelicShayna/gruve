@@ -26,5 +26,5 @@
 {"at":8350,"event":{"type":"prompt.accepted","prompt":4},"rows":["T4"],"effects":[{"effect":"clear","timer":{"accept":4}},{"effect":"set","timer":{"first":4},"clock":"mono","after_ms":20000}]}
 {"at":8400,"event":{"type":"turn.started"},"rows":["T5"],"effects":[{"effect":"clear","timer":{"first":4}},{"effect":"set","timer":"silent","clock":"mono","after_ms":90000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000}]}
 {"at":8800,"event":{"type":"tool.call","call":"call_4","tool":{"report":{"state":"complete","note":"It is empty."}}},"rows":["T9","report.complete","close.reported"],"effects":[{"effect":"emit","type":"held","report":null},{"effect":"cue","cue":"say.complete","trim_db":0},{"effect":"emit","type":"run.open","open":false},{"effect":"clear","timer":"tick"},{"effect":"answer_tool","call":"call_4","text":"Noted. End your turn.","error":false}]}
-{"at":9100,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"}]}
+{"at":9100,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"results.told"}]}
 {"at":9100,"event":{"type":"prompt.done","prompt":4,"error":null,"aborted":false},"rows":[],"effects":[]}

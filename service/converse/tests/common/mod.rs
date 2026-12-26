@@ -15,6 +15,7 @@ use gruve_events::{Cue, Envelope, Event, Line, Snapshot};
 use gruve_journal::Journal;
 use gruve_sound::{Pack, Tape};
 use tempfile::TempDir;
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 /// Longer than any sound lasts, and shorter than anything the machine waits for twice.
@@ -23,6 +24,8 @@ const QUIET: Duration = Duration::from_secs(4);
 pub struct World {
     pub folder: TempDir,
     pub handle: Handle,
+    /// Nothing if the test runs the conversation itself.
+    pub running: Option<JoinHandle<()>>,
     pub events: Subscription,
 }
 
@@ -88,6 +91,7 @@ fn prepare_speaking(
         speaker,
         Vec::new(),
     )
+    .unwrap()
 }
 
 pub async fn begin_with(launcher: Launcher) -> World {
@@ -142,18 +146,39 @@ pub async fn begin_with_voice(
 }
 
 async fn run(folder: TempDir, conversation: Conversation, handle: Handle) -> World {
-    tokio::spawn(conversation.run());
+    let running = tokio::spawn(conversation.run());
 
     let mut events = handle.subscribe(None).await.unwrap();
     read_snapshot(&mut events).await;
     World {
         folder,
         handle,
+        running: Some(running),
         events,
     }
 }
 
 impl World {
+    /// The service dies in the middle of whatever it does, and is started again. What it publishes
+    /// at once is in the snapshot.
+    pub async fn crash(self, launcher: Launcher, listener: ListenerLauncher) -> (World, Snapshot) {
+        let running = self.running.expect("it runs on its own");
+        running.abort();
+        let _ = running.await;
+        let helpers = Helpers::default();
+        let (conversation, handle) = prepare_with(&self.folder, launcher, listener, None, helpers);
+        let running = tokio::spawn(conversation.run());
+        let mut events = handle.subscribe(None).await.unwrap();
+        let snapshot = read_snapshot(&mut events).await;
+        let world = World {
+            folder: self.folder,
+            handle,
+            running: Some(running),
+            events,
+        };
+        (world, snapshot)
+    }
+
     pub async fn tell(&self, event: Event) -> u64 {
         self.handle.tell(event).await.expect("it goes on")
     }

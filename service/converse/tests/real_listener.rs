@@ -13,17 +13,21 @@ use std::time::Duration;
 use common::neopi::{Act, Reply, Shared, launcher};
 use common::{begin_listening, find_cues};
 use gruve_converse::launch_listener;
-use gruve_events::{Cue, EarState, Event, Rest};
+use gruve_events::{Cue, EarState, Event, KeptWhy, Rest, UttId};
 use tokio::time::timeout;
 
 const RECORDING: &str = "../../hear/listener/fixtures/known/jfk.wav";
 const LIMIT: Duration = Duration::from_secs(60);
+/// "And so, my fellow Americans", and nothing of "ask not", as a number of samples.
+const FIRST_WORDS: usize = 44_000;
 
-/// The recording and then silence, because the end of the file would be the end of the microphone.
-fn write_recording(path: &Path) {
+/// So many samples of the recording and then silence, because the end of the file would be the end of
+/// the microphone.
+fn write_recording(path: &Path, length: usize) {
     let mut file = std::fs::read(RECORDING).unwrap();
-    file.extend(vec![0; 2 * 16_000 * 20]);
     let samples_begin = file.windows(4).position(|four| four == b"data").unwrap() + 8;
+    file.truncate(samples_begin.saturating_add(length.saturating_mul(2)));
+    file.extend(vec![0; 2 * 16_000 * 20]);
     for begin in [8, samples_begin] {
         let size = (file.len() - begin) as u32;
         file[begin - 4..begin].copy_from_slice(&size.to_le_bytes());
@@ -36,7 +40,7 @@ fn write_recording(path: &Path) {
 async fn a_recorded_voice_reaches_the_assistant() {
     let folder = tempfile::tempdir().unwrap();
     let recording = folder.path().join("voice.wav");
-    write_recording(&recording);
+    write_recording(&recording, usize::MAX);
     let script = Shared::default();
     script.lock().unwrap().replies = [Reply::Turn(vec![Act::Report("yes", "Noted.")])].into();
     let source = format!("file:{}", recording.display());
@@ -72,4 +76,79 @@ async fn a_recorded_voice_reaches_the_assistant() {
     let prompts = script.lock().unwrap().prompts.clone();
     let words = "ask what you can do for your country";
     assert!(prompts[0].to_lowercase().contains(words), "{}", prompts[0]);
+}
+
+/// GRUVE is killed when this happens after the first words of so much of the recording. Then the person
+/// wants what was kept to be sent. Returns what became of it, and what the assistant got.
+async fn send_after_crash(length: usize, is_time: fn(&Event) -> bool) -> (Vec<Event>, Vec<String>) {
+    let folder = tempfile::tempdir().unwrap();
+    let recording = folder.path().join("voice.wav");
+    write_recording(&recording, length);
+    let script = Shared::default();
+    script.lock().unwrap().replies = [Reply::Turn(vec![Act::Report("yes", "Noted.")])].into();
+    let launch = |name: &str| {
+        let source = format!("file:{}", recording.display());
+        launch_listener(
+            folder.path().join(name),
+            vec!["--source".to_owned(), source],
+        )
+    };
+    let mut world = begin_listening(launcher(script.clone()), launch("first.sock")).await;
+
+    let is_asleep = |event: &Event| {
+        let state = EarState::Asleep;
+        matches!(event, Event::Ear { state: it, .. } if *it == state)
+    };
+    timeout(LIMIT, world.wait_for(is_asleep)).await.unwrap();
+    world.tell(Event::KeyTalk { down: true }).await;
+    let has_words = |event: &Event| matches!(event, Event::UttText { .. });
+    timeout(LIMIT, world.wait_for(has_words)).await.unwrap();
+    timeout(LIMIT, world.wait_for(is_time)).await.unwrap();
+
+    let (mut world, snapshot) = world
+        .crash(launcher(script.clone()), launch("second.sock"))
+        .await;
+    let kept: Vec<_> = snapshot.kept.iter().map(|it| (it.utt, it.why)).collect();
+    assert_eq!(kept, [(UttId(1), KeptWhy::Restarted)]);
+    assert!(script.lock().unwrap().prompts.is_empty());
+
+    let (utt, send) = (UttId(1), true);
+    world.tell(Event::KeptChosen { utt, send }).await;
+    let is_rest = |event: &Event| matches!(event, Event::UttRest { .. });
+    let events = timeout(LIMIT, world.wait_for(is_rest)).await.unwrap();
+    let events = events.into_iter().map(|envelope| envelope.event).collect();
+    let prompts = script.lock().unwrap().prompts.clone();
+    (events, prompts)
+}
+
+/// The recogniser has only what was written to the disk before GRUVE was killed.
+#[tokio::test]
+#[ignore = "needs the real listener and its models"]
+async fn an_order_survives_a_restart() {
+    let (events, prompts) = send_after_crash(FIRST_WORDS, |_| true).await;
+
+    let (utt, rest) = (UttId(1), Rest::Done);
+    assert_eq!(events.last(), Some(&Event::UttRest { utt, rest }));
+    assert!(prompts[0].contains("fellow Americans"), "{}", prompts[0]);
+}
+
+/// Nobody could tell GRUVE of the word that it was killed in, but the recording has it. As long as
+/// GRUVE does not know what this PC plays, that word can be from a video, so the order is not sent.
+#[tokio::test]
+#[ignore = "needs the real listener and its models"]
+async fn half_a_sentence_is_kept_after_a_restart() {
+    let is_speaking = |event: &Event| matches!(event, Event::SpeechStart { .. });
+    let (events, prompts) = send_after_crash(usize::MAX, is_speaking).await;
+
+    let is_kept = |event: &Event| {
+        let rest = |it: &Rest| matches!(it, Rest::Kept(_));
+        matches!(event, Event::UttRest { rest: it, .. } if rest(it))
+    };
+    assert!(events.last().is_some_and(is_kept), "{events:?}");
+    let has_last_word = |event: &Event| match event {
+        Event::TextWhole { text, .. } => text.to_lowercase().contains("americans, ask"),
+        _ => false,
+    };
+    assert!(events.iter().any(has_last_word), "{events:?}");
+    assert!(prompts.is_empty(), "{prompts:?}");
 }

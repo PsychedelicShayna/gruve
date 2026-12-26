@@ -15,6 +15,14 @@ const BYTES_PER_SAMPLE: u32 = 2;
 /// Samples are written at least this often, so a crash loses no more than that.
 const WRITE_EVERY: usize = SAMPLE_RATE as usize / 2;
 
+/// What a complete file holds.
+pub fn read_samples(path: &Path) -> io::Result<Vec<i16>> {
+    let bytes = std::fs::read(path)?;
+    let samples = bytes.get(HEADER_BYTES as usize..).unwrap_or_default();
+    let (samples, _) = samples.as_chunks::<{ BYTES_PER_SAMPLE as usize }>();
+    Ok(samples.iter().copied().map(i16::from_le_bytes).collect())
+}
+
 pub struct Recording {
     file: File,
     unwritten: Vec<u8>,

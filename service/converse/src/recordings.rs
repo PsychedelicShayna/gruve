@@ -37,10 +37,12 @@ impl Recording {
         self.first + self.samples.len() as u64
     }
 
-    /// Where the last word can have begun that is a part of it.
+    /// Where the last word can have begun that is a part of it. If GRUVE died before its end, that is
+    /// the last sample, whatever was recorded since.
     fn find_last_beginning(&self) -> Option<u64> {
-        let ended = self.ended? + KEY_LAG;
-        Some(self.next_pressed.map_or(ended, |next| next.min(ended)))
+        let ended = self.ended.map(|ended| ended + KEY_LAG);
+        let last = ended.or((!self.is_open).then(|| self.end()))?;
+        Some(self.next_pressed.map_or(last, |next| next.min(last)))
     }
 
     /// Up to where this piece of it can go. If nobody told its end, it does not take the words of the
@@ -50,6 +52,13 @@ impl Recording {
         let limit = self.next_pressed.unwrap_or(self.end()).min(longest);
         piece.to.unwrap_or(limit.min(self.end()))
     }
+}
+
+/// What the journal has of a recording.
+pub struct Saved {
+    pub samples: Vec<i16>,
+    /// So many of them were put in front of the others, because it turned out to begin earlier.
+    pub earlier: u64,
 }
 
 /// One piece of speech.
@@ -83,6 +92,41 @@ pub struct Recordings {
 impl Recordings {
     fn find(&self, utt: UttId) -> Option<&Recording> {
         self.all.iter().find(|recording| recording.utt == utt)
+    }
+
+    /// Behind everything that was recorded.
+    pub fn find_end(&self) -> u64 {
+        let ends = self.all.iter().map(Recording::end);
+        ends.max().unwrap_or_default()
+    }
+
+    /// Nothing of what was heard before this position is known, except whole utterances.
+    pub fn go_on_at(&mut self, sample: u64) {
+        self.end = sample;
+    }
+
+    /// Takes back an utterance from before a restart. No more than what was recent when the key
+    /// was pressed is in it, except what it turned out to lack later.
+    pub fn restore(&mut self, utt: UttId, from: u64, pressed: u64, saved: Saved) {
+        let oldest = pressed.saturating_sub(RECENT as u64);
+        self.all.push(Recording {
+            utt,
+            first: from.clamp(oldest, pressed).saturating_sub(saved.earlier),
+            pressed,
+            next_pressed: None,
+            ended: None,
+            is_all_told: false,
+            // Until the journal tells otherwise.
+            is_open: true,
+            samples: saved.samples,
+        });
+    }
+
+    /// The key began the next recording at this sample.
+    pub fn note_next(&mut self, pressed: u64) {
+        for recording in &mut self.all {
+            recording.next_pressed.get_or_insert(pressed);
+        }
     }
 
     /// Returns what is new, and the utterances that it is recorded for. If samples are missing before
@@ -127,9 +171,7 @@ impl Recordings {
             .copied()
             .collect();
         self.is_hearing = true;
-        for recording in &mut self.all {
-            recording.next_pressed.get_or_insert(pressed);
-        }
+        self.note_next(pressed);
         self.all.push(Recording {
             utt,
             first,
@@ -233,17 +275,20 @@ impl Recordings {
         self.own_sounds.retain(|sound| sound.end > oldest);
     }
 
-    /// Somebody can have begun before the key was pressed, although it is only told now. Returns what
-    /// the newest recording lacked of that.
-    pub fn note_start(&mut self, seg: SegId, from: u64) -> Option<(UttId, Vec<i16>)> {
+    pub fn note_piece(&mut self, seg: SegId, from: u64, utt: Option<UttId>) {
         self.pieces.push(Piece {
             seg,
-            utt: None,
+            utt,
             from,
             spoken_to: None,
             to: None,
         });
+    }
 
+    /// Somebody can have begun before the key was pressed, although it is only told now. Returns what
+    /// the newest recording lacked of that.
+    pub fn note_start(&mut self, seg: SegId, from: u64) -> Option<(UttId, Vec<i16>)> {
+        self.note_piece(seg, from, None);
         let oldest = self.end - self.recent.len() as u64;
         let from = from.max(oldest);
         let newest = self.all.last_mut()?;
@@ -263,11 +308,17 @@ impl Recordings {
         }
     }
 
-    /// `heard_until` is where the microphone was when somebody told that it had ended.
+    /// `heard_until` is where the microphone was when somebody told that it had ended. It can turn out
+    /// that it was over before the key was pressed. Then it is no part of what the key began, although
+    /// it seemed to go on.
     pub fn note_end(&mut self, seg: SegId, to: u64, heard_until: u64) {
         if let Some(piece) = self.pieces.iter_mut().find(|piece| piece.seg == seg) {
             piece.spoken_to = Some(to);
             piece.to = Some((to + SILENCE_AFTER).min(heard_until).max(to));
+            let owner = self.all.iter().find(|it| Some(it.utt) == piece.utt);
+            if owner.is_some_and(|it| to <= it.pressed) {
+                piece.utt = None;
+            }
         }
     }
 
@@ -383,6 +434,26 @@ mod tests {
         let all = recordings.copy(UTT, &(0..9 * SECOND)).unwrap();
         assert_eq!(all.len() as u64, 2 * SECOND);
         assert_eq!((all[0], all[all.len() - 1]), (101, 300));
+    }
+
+    /// Somebody can have begun to speak just before GRUVE died, and nobody was told of it.
+    #[test]
+    fn a_recording_that_was_cut_off_goes_on_to_its_last_sample() {
+        let mut recordings = Recordings::default();
+        let saved = Saved {
+            samples: vec![1; 3 * SECOND as usize],
+            earlier: 0,
+        };
+        recordings.restore(UTT, 0, 0, saved);
+        recordings.note_piece(SegId(1), 0, Some(UTT));
+        recordings.note_end(SegId(1), SECOND, 2 * SECOND);
+        recordings.stop();
+        assert_eq!(recordings.find_end(), 3 * SECOND);
+        assert_eq!(recordings.find_speech(UTT), Some(0..3 * SECOND));
+
+        recordings.go_on_at(3 * SECOND);
+        recordings.begin(SECOND_UTT, 4 * SECOND, 4 * SECOND);
+        assert_eq!(recordings.find_speech(UTT), Some(0..3 * SECOND));
     }
 
     #[test]
@@ -749,5 +820,62 @@ mod tests {
         assert_eq!(recordings.find_piece(SegId(1)), None);
         assert!(recordings.own_sounds.is_empty());
         assert_eq!(hear(&mut recordings, 101 * SECOND, 102 * SECOND).0, []);
+    }
+
+    #[test]
+    fn an_utterance_from_before_a_restart_has_its_old_place() {
+        let recent = RECENT as u64;
+        for from in [100, recent + 500] {
+            let mut recordings = Recordings::default();
+            recordings.add(0, &vec![1; RECENT + 1_000]);
+            let pressed = recent + 1_000;
+            let samples = recordings.begin(UttId(1), from, pressed);
+            let everything = 0..2 * recent;
+
+            let mut restored = Recordings::default();
+            let earlier = 0;
+            restored.restore(UttId(1), from, pressed, Saved { samples, earlier });
+            assert_eq!(restored.copy(UttId(1), &everything).map(|it| it.len()), {
+                recordings.copy(UttId(1), &everything).map(|it| it.len())
+            });
+            // The words that it began with seem to go on, and then they were over before the key.
+            let find_start = |it: &Recordings| it.find_speech(UttId(1)).unwrap().start;
+            for (to, start) in [(pressed + 1, from), (pressed, pressed)] {
+                for it in [&mut recordings, &mut restored] {
+                    it.note_piece(SegId(1), from, None);
+                    it.note_end(SegId(1), to, u64::MAX);
+                    assert_eq!(find_start(it), start);
+                    it.pieces.clear();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_recording_that_got_an_earlier_beginning_has_its_old_place() {
+        let mut recordings = Recordings::default();
+        hear(&mut recordings, 0, 5 * SECOND);
+        let mut samples = recordings.begin(UTT, 5 * SECOND, 5 * SECOND);
+        let (_, before) = recordings.note_start(SegId(1), 4 * SECOND).unwrap();
+        samples.extend(hear(&mut recordings, 5 * SECOND, 7 * SECOND).1);
+
+        let mut restored = Recordings::default();
+        let earlier = before.len() as u64;
+        let samples = [before, samples].concat();
+        restored.restore(UTT, 5 * SECOND, 5 * SECOND, Saved { samples, earlier });
+        restored.note_next(6 * SECOND);
+        restored.note_piece(SegId(1), 4 * SECOND, Some(UTT));
+        restored.note_piece(SegId(2), 5 * SECOND, Some(SECOND_UTT));
+        // Not over before the key was pressed.
+        let end = 5 * SECOND + 1;
+        for seg in [SegId(1), SegId(2)] {
+            restored.note_end(seg, end, u64::MAX);
+        }
+        // Another order can have words in the same sound.
+        let speech = 4 * SECOND..end + SILENCE_AFTER;
+        assert_eq!(restored.find_speech(UTT), Some(speech.clone()));
+        assert_eq!(restored.copy(UTT, &speech), recordings.copy(UTT, &speech));
+        restored.pieces.clear();
+        assert_eq!(restored.find_speech(UTT), Some(5 * SECOND..6 * SECOND));
     }
 }

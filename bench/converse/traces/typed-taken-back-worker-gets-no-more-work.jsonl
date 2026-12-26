@@ -27,5 +27,5 @@
 {"at":10000,"event":{"type":"turn.started"},"rows":["T5"],"effects":[{"effect":"clear","timer":{"first":4}},{"effect":"set","timer":"silent","clock":"mono","after_ms":90000},{"effect":"set","timer":"tick","clock":"mono","after_ms":20000}]}
 {"at":10400,"event":{"type":"tool.call","call":"call_5","tool":{"delegate":{"task":"Fill in page two.","kind":null,"steps":[],"worker":1,"folder":null,"stop":false}}},"rows":["T11"],"effects":[{"effect":"answer_tool","call":"call_5","text":"There is no order that asks for this. End your turn.","error":true}]}
 {"at":10800,"event":{"type":"tool.call","call":"call_6","tool":{"report":{"state":"cancelled","note":"It was stopped."}}},"rows":["T9","report.cancelled","close.reported"],"effects":[{"effect":"cue","cue":"say.cancelled","trim_db":0},{"effect":"emit","type":"run.open","open":false},{"effect":"clear","timer":"tick"},{"effect":"answer_tool","call":"call_6","text":"Noted. End your turn.","error":false}]}
-{"at":11100,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"}]}
+{"at":11100,"event":{"type":"turn.ended","text":"Done.","error":null},"rows":["T16"],"effects":[{"effect":"clear","timer":"silent"},{"effect":"emit","type":"results.told"}]}
 {"at":11100,"event":{"type":"prompt.done","prompt":4,"error":null,"aborted":false},"rows":[],"effects":[]}
