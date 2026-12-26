@@ -1,8 +1,7 @@
 // Filter Studio: edit one dictation filter as a linear chain of steps.
 // The transcript enters at the Transcript capsule, runs through every step in order, and leaves either at the
 // paste destination (the active input method) or at an endpoint script that takes over delivery.
-// Nothing here runs scripts or writes code: built-in steps are previewed on a sample phrase in the page,
-// scripts and other filters are referenced by name and only ever run by GRUVE itself.
+// The chain preview only runs built-ins. The Python workspace runs samples on request.
 // The DOM is built with textContent and createElement only; no HTML strings, no inline handlers.
 (() => {
 'use strict';
@@ -1167,6 +1166,7 @@ function stagePanel(it) {
       d.action ? ' It ends in an endpoint, so it has to be the last step.' : ''),
     field('Filter', null, refSelect(it, 'preset')));
   }
+  if (s.name?.endsWith('.py')) kids.push(h('button', { class: 'btn', onclick: () => python.open(s) }, 'Edit Python Node'));
   if (describe(s).kc === 'unknown') kids.push(h('p', { class: 'says e' }, 'This step type is not supported here. Remove it before saving.'));
   const pv = h('div', { class: 'pv' });
   const iss = h('div');
@@ -1386,6 +1386,7 @@ function loadRemote() {
   replaceAll(remote.stages, null, 'Loaded the disk version');
 }
 async function refresh() {
+  if ($('pythonDialog').open) return;
   if (!S.doc || S.saving || S.dead || S.drag || S.sheet) return;
   let fresh;
   try { fresh = normalizeDoc(await api('GET', '/api/chain')); }
@@ -1453,6 +1454,7 @@ function openDrawer(which, open) {
 
 /* ───────────── keyboard ───────────── */
 document.addEventListener('keydown', e => {
+  if ($('pythonDialog').open) return;
   if (!S.doc) return;
   const mod = e.ctrlKey || e.metaKey, k = e.key;
   if (S.sheet) {
@@ -1547,6 +1549,9 @@ function fatal(title, text) {
   $('boot').replaceChildren(h('div', {}, h('h2', { text: title }), h('p', { text })));
   $('boot').hidden = false;
 }
+
+const python = pythonWorkspace({ api, h, $, addStage, revision: () => S.doc.revision, saved(doc) { adopt(normalizeDoc(doc), false); renderAll(); } });
+$('python').onclick = () => python.open();
 
 async function boot() {
   buildChrome();

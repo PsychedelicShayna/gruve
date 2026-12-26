@@ -6,10 +6,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import nodes
 from ...shape.filters import chain
 
 _ASSETS = {'/': ('index.html', 'text/html'), '/studio.js': ('studio.js', 'text/javascript'),
-           '/studio.css': ('studio.css', 'text/css')}
+           '/studio.css': ('studio.css', 'text/css'), '/nodes.js': ('nodes.js', 'text/javascript'),
+           '/nodes.css': ('nodes.css', 'text/css')}
 
 
 class Studio(ThreadingHTTPServer):
@@ -61,7 +63,8 @@ class _Handler(BaseHTTPRequestHandler):
         server.last_seen = time.monotonic()
         if self.path == '/api/ping' and self.command == 'GET':
             return self._reply(200, {'ok': True})
-        if self.path != '/api/chain':
+        node = self.command == 'POST' and self.path.startswith('/api/node/')
+        if not node and self.path != '/api/chain':
             return self._reply(404, {'error': 'Unknown resource'})
         try:
             if self.command == 'GET':
@@ -69,12 +72,14 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 size = int(self.headers.get('Content-Length', '0'))
                 if not 0 < size <= 512 * 1024 or self.headers.get_content_type() != 'application/json':
-                    raise ValueError('Expected a JSON chain of at most 512 KiB')
+                    raise ValueError('Expected JSON of at most 512 KiB')
                 body = json.loads(self.rfile.read(size))
+                if node and isinstance(body, dict):
+                    return self._reply(200, nodes.request(server.home, server.name, self.path[10:], body))
                 if not isinstance(body, dict) or set(body) != {'revision', 'stages'}:
                     raise ValueError('Expected a revision and stages')
                 doc = chain.save(server.home, server.name, body['revision'], body['stages'])
-        except (OSError, ValueError, RecursionError) as exc:
+        except (OSError, ValueError, RecursionError, SyntaxError, KeyError, TypeError) as exc:
             return self._reply(400, {'error': str(exc)})
         self._reply(200, doc)
 
