@@ -308,11 +308,17 @@ impl Recordings {
         }
     }
 
-    /// `heard_until` is where the microphone was when somebody told that it had ended.
+    /// `heard_until` is where the microphone was when somebody told that it had ended. It can turn out
+    /// that it was over before the key was pressed. Then it is no part of what the key began, although
+    /// it seemed to go on.
     pub fn note_end(&mut self, seg: SegId, to: u64, heard_until: u64) {
         if let Some(piece) = self.pieces.iter_mut().find(|piece| piece.seg == seg) {
             piece.spoken_to = Some(to);
             piece.to = Some((to + SILENCE_AFTER).min(heard_until).max(to));
+            let owner = self.all.iter().find(|it| Some(it.utt) == piece.utt);
+            if owner.is_some_and(|it| to <= it.pressed) {
+                piece.utt = None;
+            }
         }
     }
 
@@ -860,11 +866,13 @@ mod tests {
         restored.note_next(6 * SECOND);
         restored.note_piece(SegId(1), 4 * SECOND, Some(UTT));
         restored.note_piece(SegId(2), 5 * SECOND, Some(SECOND_UTT));
+        // Not over before the key was pressed.
+        let end = 5 * SECOND + 1;
         for seg in [SegId(1), SegId(2)] {
-            restored.note_end(seg, 5 * SECOND, u64::MAX);
+            restored.note_end(seg, end, u64::MAX);
         }
         // Another order can have words in the same sound.
-        let speech = 4 * SECOND..5 * SECOND + SILENCE_AFTER;
+        let speech = 4 * SECOND..end + SILENCE_AFTER;
         assert_eq!(restored.find_speech(UTT), Some(speech.clone()));
         assert_eq!(restored.copy(UTT, &speech), recordings.copy(UTT, &speech));
         restored.pieces.clear();

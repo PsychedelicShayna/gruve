@@ -732,6 +732,31 @@ mod tests {
     }
 
     #[test]
+    fn what_was_over_before_the_key_stays_out_after_a_restart() {
+        let began = Event::UttBegan {
+            utt: UTT,
+            began: Began::Key,
+            from: 3_000 * SAMPLES_PER_MS,
+        };
+        // Somebody presses the key right behind a remark. Its end is told only later, and until then
+        // it seemed to be the beginning of the order.
+        let history = [
+            start(3_000, 1),
+            at(4_000, began),
+            end(3_000, 3_900, 1),
+            start(5_000, 2),
+            end(5_000, 6_000, 2),
+        ];
+        let saved = Saved {
+            samples: vec![500; 5_000 * SAMPLES_PER_MS as usize],
+            earlier: 0,
+        };
+        let hearing = Hearing::restore(&history, [(UTT, saved)].into(), |_| Some(UTT));
+        let speech = hearing.recordings.find_speech(UTT).unwrap();
+        assert_eq!(speech.start, 5_000 * SAMPLES_PER_MS);
+    }
+
+    #[test]
     fn a_text_that_was_told_before_anybody_asked_is_recognised_again() {
         let mut hearing = Hearing::default();
         hearing.begin_program();
