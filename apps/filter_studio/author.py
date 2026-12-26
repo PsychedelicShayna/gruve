@@ -1,0 +1,232 @@
+"""One ephemeral NeoPi RPC conversation per open draft. No built-in agent tools."""
+import base64
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+import threading
+
+from . import nodes
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNBOOK = Path(__file__).with_name('python-node.md')
+SETTINGS = '''memory:
+  backend: 'off'
+autolearn:
+  enabled: false
+speechgen:
+  enabled: false
+dev:
+  autoqa: false
+'''
+
+
+def _tool(name, description, field):
+    return {'name': name, 'label': name, 'description': description, 'loadMode': 'essential',
+            'parameters': {'type': 'object', 'required': [field], 'additionalProperties': False,
+                           'properties': {field: {'type': 'string'}}}}
+
+
+TOOLS = [_tool('read_reference', 'Read or list draft/node.py, source/ or presets/ by relative path.', 'path'),
+         _tool('write_node', 'Replace the entire Python draft. Never publishes it.', 'source'),
+         _tool('try_node', 'Run the draft on sample text in isolation. Returns stdout, stderr and exit status.', 'sample')]
+
+
+def models():
+    with tempfile.TemporaryDirectory() as folder:
+        result = subprocess.run(['npi-nightly', 'models', '--json', '--no-extensions'], cwd=folder,
+                                capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise ValueError(result.stderr or f'NeoPi exited {result.returncode}')
+    return [m['selector'] for m in json.loads(result.stdout)['models']]
+
+
+def reference(home, name):
+    root, _, child = name.partition('/')
+    base = {'source': ROOT, 'presets': home.presets}.get(root)
+    if base is None or base.is_symlink() or Path(child).is_absolute():
+        raise ValueError('Use source/ or presets/')
+    path = base
+    for part in Path(child).parts:
+        path /= part
+        if part.startswith('.') or part in ('target', '__pycache__', 'node_modules') or path.is_symlink():
+            raise ValueError('Not a reference path')
+    if path.is_dir():
+        return '\n'.join(sorted(p.name + ('/' if p.is_dir() else '') for p in path.iterdir()
+                                if not p.name.startswith('.') and not p.is_symlink()))
+    if not path.is_file() or path.suffix not in {'.py', '.md', '.txt', '.rs', '.js', '.css', '.html', '.toml', '.action'}:
+        raise ValueError('Expected source or a text prompt')
+    return nodes._read(path)[:100000]
+
+
+def _frames(stream):
+    chunks = bytearray()
+    for line in stream:
+        try:
+            frame = json.loads(line)
+        except ValueError:
+            continue  # Native dependencies sometimes print startup notices.
+        if frame['type'] == 'rpc_chunk':
+            chunks.extend(base64.b64decode(frame['data']))
+            if frame['index'] + 1 < frame['count']:
+                continue
+            frame = json.loads(chunks)
+            chunks.clear()
+        yield frame
+
+
+class Chat:
+    def __init__(self, home, model):
+        self.home = home
+        self.model = model
+        self.folder = tempfile.TemporaryDirectory(prefix='gruve-node-')
+        self.path = Path(self.folder.name) / 'node.py'
+        config = self.path.with_name('settings.yml')
+        config.write_text(SETTINGS)
+        self.events = []
+        self.working = False
+        self.ready = False
+        self.lock = threading.Lock()
+        self.errors = tempfile.TemporaryFile()
+        self.process = subprocess.Popen([
+            'npi-nightly', '--mode', 'rpc', '--no-session', '--exit-with-parent', '--no-tools',
+            '--no-extensions', '--no-mcp', '--no-skills', '--no-context-files', '--no-rules',
+            '--no-lsp', '--no-title', '--approval-mode', 'yolo', '--config', config,
+            '--append-system-prompt', RUNBOOK, '--model=' + model], cwd=self.folder.name,
+            env={**os.environ, 'PI_AUTO_QA': '0'}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=self.errors, start_new_session=True)
+        self.thread = threading.Thread(target=self._listen, daemon=True)
+
+    def _send(self, kind, **fields):
+        data = {'type': kind, 'id': kind, **fields}
+        self.process.stdin.write((json.dumps(data) + '\n').encode())
+        self.process.stdin.flush()
+
+    def prompt(self, source, message):
+        with self.lock:
+            if self.working:
+                raise ValueError('Wait for the current turn or stop it first')
+            self.path.write_text(source, encoding='utf-8')
+            self.working = True
+            self.message = message
+            if self.ready:
+                self._send('prompt', message=message)
+            else:
+                self.thread.start()
+
+    def poll(self, cursor):
+        with self.lock:
+            return {'events': self.events[cursor:], 'working': self.working}
+
+    def _call(self, frame):
+        name, args = frame['toolName'], frame['arguments']
+        error = False
+        try:
+            if name == 'read_reference':
+                path = args['path']
+                result = self.path.read_text() if path == 'draft/node.py' else reference(self.home, path)
+            elif name == 'write_node':
+                source = args['source']
+                if len(source.encode()) > 192 * 1024:
+                    raise ValueError('Draft exceeds 192 KiB')
+                self.path.write_text(source, encoding='utf-8')
+                self.events.append({'source': source})
+                result = 'Draft updated.'
+            elif name == 'try_node':
+                result = json.dumps(nodes._try(self.path.read_text(), args['sample'], isolated=True))[:12000]
+            else:
+                raise ValueError('Unknown tool')
+        except (KeyError, ValueError, OSError, TypeError) as exc:
+            error, result = True, str(exc)
+            self.events.append({'error': result})
+        self._send('host_tool_result', id=frame['id'], isError=error,
+                   result={'content': [{'type': 'text', 'text': result}]})
+
+    def _listen(self):
+        try:
+            streaming = False
+            for f in _frames(self.process.stdout):
+                kind = f['type']
+                if kind == 'ready':
+                    self._send('negotiate_protocol', protocolVersion=2)
+                elif kind == 'response':
+                    if not f['success']:
+                        raise ValueError(f['error'])
+                    if f['id'] == 'negotiate_protocol':
+                        self._send('set_host_tools', tools=TOOLS)
+                    elif f['id'] == 'set_host_tools':
+                        self._send('get_state', includeDump=True)
+                    elif f['id'] == 'get_state':
+                        if {t['name'] for t in f['data']['dumpTools']} != {t['name'] for t in TOOLS}:
+                            raise ValueError('NeoPi did not restrict tools to the draft workspace')
+                        self.ready = True
+                        self._send('prompt', message=self.message)
+                elif kind == 'host_tool_call':
+                    self._call(f)
+                elif kind == 'message_update':
+                    update = f.get('assistantMessageEvent', {})
+                    if update.get('type') == 'text_delta':
+                        self.events.append({'text': update['delta']})
+                        streaming = True
+                elif kind == 'message_end' and f['message']['role'] == 'assistant':
+                    message = f['message']
+                    if not streaming:
+                        self.events.extend({'text': c['text']} for c in message['content'] if c['type'] == 'text')
+                    if message.get('errorMessage'):
+                        self.events.append({'error': message['errorMessage']})
+                    self.events.append({'text': '\n'})
+                    streaming = False
+                elif kind == 'agent_end' and f.get('yielded', True):
+                    self.working = False
+            status = self.process.wait()
+            self.errors.seek(0)
+            raise ValueError(self.errors.read().decode(errors='replace') or f'NeoPi exited {status}')
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            self.events.append({'error': str(exc)})
+            self.process.kill()
+            self.process.wait()
+            self.working = False
+
+    def close(self):
+        self.process.kill()
+        self.process.wait()
+        if self.thread.ident is not None:
+            self.thread.join()
+        self.process.stdin.close()
+        self.process.stdout.close()
+        self.errors.close()
+        self.folder.cleanup()
+
+
+class Conversations:
+    def __init__(self, home):
+        self.home = home
+        self.chats = {}
+        self.lock = threading.Lock()
+
+    def request(self, action, body):
+        if action == 'models':
+            return {'models': models()}
+        with self.lock:
+            key = body.get('chat')
+            if action == 'send':
+                if not key:
+                    key = secrets.token_urlsafe(16)
+                    self.chats[key] = Chat(self.home, body['model'])
+                chat = self.chats[key]
+                chat.prompt(body['source'], body['message'])
+                return {'chat': key}
+            if action == 'stop':
+                self.chats.pop(key).close()
+                return {}
+            if action == 'poll':
+                return self.chats[key].poll(body['cursor'])
+            raise ValueError('Unknown chat request')
+
+    def close(self):
+        with self.lock:
+            for chat in self.chats.values():
+                chat.close()
+            self.chats.clear()

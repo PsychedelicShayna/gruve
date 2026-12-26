@@ -20,4 +20,12 @@
 .pySamples :is(pre,textarea){flex:1;resize:none;min-height:0;margin:0;padding:12px;background:var(--surface);color:var(--ink);font:13px/1.55 var(--mono);white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere;border:1px solid var(--line2);border-radius:8px}
 .pySamples pre{color:var(--flow)}
 .pyError:not(:empty){padding:10px 18px;color:var(--err);font:13px/1.4 var(--mono);white-space:pre-wrap;max-height:22vh;overflow:auto}
-@media(max-width:760px){.pyBody{display:block}.pyEdit{min-height:550px}.pyRow{gap:6px}}
+.pyChat{width:35%;min-width:320px;display:flex;flex-direction:column;gap:12px;padding:18px;border-left:1px solid var(--line2);background:var(--surface)}
+.pyLog{flex:1;min-height:100px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.6}
+.pyLog p:first-child{color:var(--ink3)}
+.pyLog .pyUser{padding:10px 14px;border-left:2px solid var(--tf);background:var(--tf-d)}
+.pyChat textarea{resize:vertical;border:1px solid var(--line3);background:var(--bg);border-radius:8px;padding:12px}
+.pyChat [role=status]{margin-right:auto;color:var(--flow)}
+.pyConflict{color:var(--warn)}
+.pyConflict button{margin:6px 4px 0 0;color:var(--ink)}
+@media(max-width:760px){.pyBody{display:block}.pyEdit{min-height:550px}.pyRow{gap:6px}.pyChat{width:100%;min-width:0;height:540px}}

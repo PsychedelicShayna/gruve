@@ -85,11 +85,19 @@ def request(home, selected, action, body):
         return {'stage': stage, 'doc': chain.load(home, selected)}
 
 
-def _try(source, sample):
+def _try(source, sample, *, isolated=False):
     with tempfile.TemporaryDirectory(prefix='gruve-sample-') as folder:
         path = Path(folder) / 'node.py'
         path.write_text(source, encoding='utf-8')
-        with subprocess.Popen([sys.executable, path], cwd=folder, start_new_session=True,
+        command = [sys.executable, path]
+        env = None
+        if isolated:
+            env = {'PATH': '/usr/bin', 'LC_ALL': 'C.UTF-8'}
+            command = ['bwrap', '--unshare-all', '--die-with-parent', '--ro-bind', '/usr', '/usr',
+                       '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib', '/lib64',
+                       '--dev', '/dev', '--tmpfs', '/tmp', '--ro-bind', path, '/draft/node.py',
+                       '--chdir', '/draft', '/usr/bin/python3', '-I', 'node.py']
+        with subprocess.Popen(command, env=env, cwd=folder, start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             try:
                 out, err = child.communicate(sample.encode(), timeout=10)

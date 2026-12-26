@@ -17,9 +17,13 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
   const run = button('Try sample', preview);
   let stage, original, starter, choices, busy = false;
   const dirty = () => code.value !== original || (!stage && name.value !== '');
-  const discard = () => !busy && (!dirty() || confirm('Discard unsaved Python edits?'));
+  const discard = () => !busy && !author.working && (!dirty() || confirm('Discard unsaved Python edits?'));
   const row = (...kids) => h('div', { class: 'pyRow' }, kids);
+  const author = nodeAuthor({ api, h, button, row, code, highlight, error });
+  dialog.onclose = author.close;
   const clone = button('Clone', () => {
+    if (author.working) return;
+    author.reset();
     name.value = (name.value || 'node.py').replace(/\.py$/, '') + '-copy.py';
     stage = null;
     original = starter;
@@ -32,7 +36,7 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
     row(run, 'Python runs locally. Review before running or saving.'),
     h('div', { class: 'pySamples' }, h('label', {}, 'Sample text', sample), h('label', {}, 'Output', output)));
   dialog.append(row(h('strong', {}, 'Python Node'), list, button('New', () => choose(null)), clone,
-    button('Close', () => { if (discard()) dialog.close(); })), error, h('div', { class: 'pyBody' }, editor));
+    button('Close', () => { if (discard()) dialog.close(); })), error, h('div', { class: 'pyBody' }, editor, author.panel));
   document.body.append(dialog);
 
   function update() {
@@ -89,6 +93,7 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
   async function load(next) {
     const source = next ? (await post('open', { stage: next })).source : starter;
     stage = next;
+    author.reset();
     selectStage();
     name.value = stage?.name || '';
     original = code.value = source;
@@ -127,7 +132,7 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
   }
   function preview() {
     work(async () => {
-      output.textContent = 'Running…';
+      output.textContent = '';
       const result = await post('try', { source: code.value, sample: sample.value });
       output.textContent = result.output || 'No output';
       error.textContent = [result.exit ? 'Exit ' + result.exit : '', result.stderr].filter(Boolean).join('\n');
