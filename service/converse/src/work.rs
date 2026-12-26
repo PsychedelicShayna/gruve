@@ -20,6 +20,8 @@ use crate::players::FollowPlayers;
 
 pub const NO_SCOUTS: &str = "There are no scouts here. Nothing was done.";
 const ONLY_SCOUTS: &str = "Only a `scout` can do a task so far. The other kinds can only do exact steps, with an empty task. Nothing was done.";
+/// A model likes to describe the steps in the task as well. Doing them is quicker than asking again.
+const ONLY_STEPS: &str = " Only the steps were done, and nobody did anything else that the `task` asks for.";
 const NO_DESKTOP: &str = "GRUVE has no desktop here to press keys on. Nothing was done.";
 const NOTHING_TO_DO: &str = "There was neither a task nor a step. Nothing was done.";
 const NOBODY_LOOKED: &str = " It was only taken, and nobody has seen it.";
@@ -85,6 +87,8 @@ struct Job {
     cause: u64,
     /// Empty if there are only steps.
     task: String,
+    /// There was a task beside the steps, for a kind of worker that cannot do one yet.
+    is_task_left_out: bool,
     stage: Stage,
 }
 
@@ -178,13 +182,18 @@ impl Work {
     pub fn begin(&mut self, worker: WorkerId, job: NewJob) -> Vec<Caused> {
         let NewJob {
             orders,
-            task,
+            mut task,
             steps,
             cause,
         } = job;
         let Some(known) = self.workers.get_mut(&worker) else {
             return Vec::new();
         };
+        let is_task_left_out =
+            known.kind != Kind::Scout && !steps.is_empty() && !task.trim().is_empty();
+        if is_task_left_out {
+            task.clear();
+        }
         let is_task = !task.trim().is_empty();
         let refuse = |why: &str| Stage::Ended {
             outcome: Outcome::Failed,
@@ -204,7 +213,12 @@ impl Work {
                 Stage::Steps
             }
         };
-        known.jobs.push_back(Job { cause, task, stage });
+        known.jobs.push_back(Job {
+            cause,
+            task,
+            is_task_left_out,
+            stage,
+        });
         self.go_on(worker)
     }
 
@@ -257,6 +271,7 @@ impl Work {
             return Vec::new();
         };
 
+        let left_out = if job.is_task_left_out { ONLY_STEPS } else { "" };
         job.stage = match (outcome, job.task.trim().is_empty()) {
             // The steps can end just before the hands hear of the stop.
             (Outcome::Finished, false) if !known.is_stopped => Stage::Task {
@@ -265,7 +280,11 @@ impl Work {
             },
             (Outcome::Finished, true) if !pictures.is_empty() => Stage::Ended {
                 outcome,
-                report: report + NOBODY_LOOKED,
+                report: report + NOBODY_LOOKED + left_out,
+            },
+            (Outcome::Finished, true) => Stage::Ended {
+                outcome,
+                report: report + left_out,
             },
             (_, true) => Stage::Ended { outcome, report },
             (_, false) => Stage::Ended {

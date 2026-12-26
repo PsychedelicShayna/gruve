@@ -328,14 +328,26 @@ async fn letting_go_of_the_keys_does_not_stop_a_scout() {
 #[tokio::test]
 async fn only_a_scout_can_do_a_task() {
     let mut scene = begin();
-    let answers = scene.work.start(ONE, Kind::Hands, job(1, "Read.", LEFT));
+    let answers = scene.work.start(ONE, Kind::Hands, job(1, "Read.", "[]"));
     assert_eq!(
         read(answers),
         [(1, Outcome::Failed, ONLY_SCOUTS.to_owned())]
     );
+    assert_eq!(scene.list_tasks(), [""; 0]);
+}
+
+#[tokio::test]
+async fn hands_do_the_steps_beside_a_task_and_say_that_it_was_left_out() {
+    let mut scene = begin();
+    let answers = scene.work.start(ONE, Kind::Hands, job(1, "Press left.", LEFT));
+    assert_eq!(answers, []);
+    let ended = read(scene.take().await);
+    assert_eq!((ended[0].0, ended[0].1), (1, Outcome::Finished));
+    assert!(ended[0].2.ends_with(ONLY_STEPS), "{ended:?}");
+
+    // The next job of the same worker has no task, so nothing was left out.
     assert_eq!(scene.work.begin(ONE, job(2, "", LEFT)), []);
-    assert_eq!(read(scene.take().await)[0].1, Outcome::Finished);
-    let answers = scene.work.begin(ONE, job(3, "Read.", "[]"));
-    assert_eq!(read(answers)[0].1, Outcome::Failed);
+    let ended = read(scene.take().await);
+    assert!(!ended[0].2.contains(ONLY_STEPS), "{ended:?}");
     assert_eq!(scene.list_tasks(), [""; 0]);
 }
