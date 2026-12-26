@@ -166,7 +166,7 @@ One JSON object per line in both directions.
 
 If the disk is full, orders go on and a notice says that they are not saved.
 
-Later the machine can restore itself after a restart. What it then does has no event that asked for it, so it goes into the journal without a `cause`. A `worker.done` without a `cause` means that the worker was lost in the restart.
+What the machine does by itself after a restart has no event that asked for it, so it goes into the journal without a `cause`. A `worker.done` without a `cause` means that the worker was lost in the restart.
 
 ## Tests
 
