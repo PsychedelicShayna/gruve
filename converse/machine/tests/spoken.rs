@@ -361,7 +361,6 @@ impl Conversation {
                 || self.voice.is_playing()
                 || self.now_ms < self.sound_until_ms,
             is_going_on: true,
-            is_cut: false,
             is_end_withheld,
             is_noticed: false,
             order: None,
@@ -1633,7 +1632,7 @@ impl Conversation {
                     }
                 }
                 for piece in self.pieces.values_mut() {
-                    piece.cut_off();
+                    piece.is_going_on = false;
                 }
                 let is_speech = |due: &Due| {
                     matches!(
@@ -1947,7 +1946,6 @@ impl Conversation {
             to: self.now_ms * SAMPLES_PER_MS,
             is_over_sound,
             is_going_on: false,
-            is_cut: !is_known_to_end,
             is_end_withheld: false,
             is_noticed: is_known_to_end,
             order: Some(utt),

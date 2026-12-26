@@ -192,7 +192,9 @@ async fn a_new_recording_cuts_nothing_off_an_older_one() {
     let is_theirs =
         |event: &Event| matches!(event, Event::UttRest { utt: rested, .. } if *rested == utt);
     let events = world.wait_for(is_theirs).await;
-    assert_eq!(find_rest(&events), Some((utt, Rest::Done)));
+    // Nobody can tell whether this PC said the words that only the whole has.
+    let rest = find_rest(&events);
+    assert!(matches!(rest, Some((_, Rest::Kept(_)))), "{rest:?}");
     let found = room.list_asked()[asked..]
         .iter()
         .map(|it| count_loud_ms(it))
@@ -235,7 +237,9 @@ async fn an_unfinished_sentence_is_known_after_two_restarts() {
     }
     let asked = room.list_asked().len();
     room.answer_wholes(vec![Whole::Text(ORDER); 2]);
-    assert_eq!(world.send_again(utt).await, Some((utt, Rest::Done)));
+    // Nobody can tell whether this PC said the words that only the whole has.
+    let rest = world.send_again(utt).await;
+    assert!(matches!(rest, Some((_, Rest::Kept(_)))), "{rest:?}");
     let found = room.list_asked()[asked..]
         .iter()
         .map(|it| count_loud_ms(it))
