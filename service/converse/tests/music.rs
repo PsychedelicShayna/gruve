@@ -119,3 +119,38 @@ async fn silence_from_before_a_restart_still_counts() {
     assert_eq!(rest, Rest::Done);
     assert!(script.lock().unwrap().prompts[0].contains(ORDER));
 }
+
+/// GRUVE dies in the middle of the second sentence, and the order is sent again.
+async fn send_after_cut(has_video: bool) -> (Rest, usize) {
+    let music = Music::new(false);
+    let (world, room, script) = begin(&music).await;
+    press(&world).await;
+    room.say("Is the library").await;
+    let speaker = room.clone();
+    tokio::spawn(async move { speaker.say("open on Sundays?").await });
+    sleep(Duration::from_millis(500)).await;
+    if has_video {
+        music.play(true);
+    }
+    sleep(Duration::from_secs(1)).await;
+
+    room.crash();
+    let launch = launcher(script.clone());
+    let silence = Music::new(false);
+    let (mut world, _) = world
+        .crash_with_help(launch, room.launcher(), silence.helpers())
+        .await;
+    room.answer_wholes(vec![Whole::Text(ORDER); 2]);
+    let (utt, send) = (UttId(1), true);
+    world.tell(Event::KeptChosen { utt, send }).await;
+    let (_, rest) = wait_for_rest(&mut world).await;
+    let sent = script.lock().unwrap().prompts.len();
+    (rest, sent)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sentence_that_was_cut_off_goes_out_if_this_pc_was_silent() {
+    assert_eq!(send_after_cut(false).await, (Rest::Done, 1));
+    let why = KeptWhy::Transcribe(Problem::Recognition);
+    assert_eq!(send_after_cut(true).await, (Rest::Kept(why), 0));
+}
