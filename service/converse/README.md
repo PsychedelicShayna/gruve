@@ -98,6 +98,7 @@ Every part that does not exist answers at once and says so, so that nothing wait
 The conversation goes on where it was, whether you switched GRUVE off, it crashed, or the PC was started anew. The assistant still knows what was said, and the numbers of orders go on.
 
 - An order that was not finished is in `kept`, also one that you were just speaking, up to its last second. **Nothing is sent again by itself**, because the assistant can have done a part of it. `kept send` or "try again" does that, and the assistant is told that it may know the order already.
+- If you were cut off in the second sentence or later, the order is there, but sending it keeps it again: GRUVE cannot tell yet whether you or your PC said the last words. Say it anew.
 - Workers and steps end with GRUVE. The assistant learns which ones with your next order.
 - A question that the assistant had asked you is still open. A question about a step on the desktop is not, and what was being read aloud ends.
 
