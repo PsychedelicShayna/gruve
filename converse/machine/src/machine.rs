@@ -248,12 +248,13 @@ impl Machine {
         u128::from(self.now_ms.saturating_sub(since_ms)) > limit.as_millis()
     }
 
+    /// The same question asked again is a newer one, and a restart has to know that too.
     pub(crate) fn hold(&mut self, report: Option<Report>) {
         self.held_is_answered = false;
         if report.is_some() {
             self.held_seq = self.seq;
         }
-        if self.held != report {
+        if report.is_some() || self.held != report {
             self.held = report.clone();
             self.emit(Event::Held { report });
         }
