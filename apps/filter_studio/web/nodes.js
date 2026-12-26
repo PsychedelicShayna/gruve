@@ -19,7 +19,7 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
   const dirty = () => code.value !== original || (!stage && name.value !== '');
   const discard = () => !busy && !author.working && (!dirty() || confirm('Discard unsaved Python edits?'));
   const row = (...kids) => h('div', { class: 'pyRow' }, kids);
-  const author = nodeAuthor({ api, h, button, row, code, highlight, error });
+  const author = nodeAuthor({ api, h, button, row, code, highlight, error, dirty: () => code.value !== original });
   dialog.onclose = author.close;
   const clone = button('Clone', () => {
     if (author.working) return;

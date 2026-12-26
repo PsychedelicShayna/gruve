@@ -1,9 +1,10 @@
 'use strict';
 
-function nodeAuthor({ api, h, button, row, code, highlight, error }) {
+function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
   const post = (action, data) => api('POST', '/api/chat/' + action, data || {});
   const model = h('input', { class: 'in', value: 'author', list: 'pyModels', 'aria-label': 'Model or role' });
   const models = h('datalist', { id: 'pyModels' });
+  const alias = h('small', { hidden: true, text: 'author uses the configured agent-author role' });
   const log = h('div', { class: 'pyLog', role: 'log' });
   const status = h('span', { role: 'status' });
   const message = h('textarea', { rows: 4, placeholder: 'Describe what the node should do…', 'aria-label': 'Message' });
@@ -11,7 +12,25 @@ function nodeAuthor({ api, h, button, row, code, highlight, error }) {
   const stop = button('Stop', () => end(false));
   const conflict = h('div', { class: 'pyConflict', hidden: true }, 'Your edits differ from the agent’s draft. ',
     button('Keep mine', () => resolve(false)), button('Use agent draft', () => resolve(true)));
-  const panel = h('aside', { class: 'pyChat' }, row('Model or role', model, models), log, conflict, message, row(status, stop, send));
+  const files = h('input', { type: 'file', multiple: true, 'aria-label': 'Attach text files' });
+  const search = h('input', { type: 'search', class: 'in', placeholder: 'Find a preset prompt' });
+  const prompts = h('div', { class: 'pyPrompts' });
+  const summary = h('summary', {}, 'References');
+  const refs = h('details', { class: 'pyRefs' }, summary, search, prompts, files);
+  search.oninput = () => {
+    const query = search.value.toLowerCase();
+    for (const label of prompts.children) label.hidden = !label.textContent.toLowerCase().includes(query);
+  };
+  refs.onchange = () => { summary.textContent = `References (${files.files.length + prompts.querySelectorAll(':checked').length})`; };
+  function clearReferences() {
+    files.value = '';
+    search.value = '';
+    for (const box of prompts.querySelectorAll('input[type="checkbox"]')) box.checked = false;
+    search.oninput();
+    refs.open = false;
+    summary.textContent = 'References';
+  }
+  const panel = h('aside', { class: 'pyChat' }, row('Model or role', model, models), alias, log, conflict, refs, message, row(status, stop, send));
   let chat, cursor, working, baseline, incoming, turn, loadingModels;
   function state(active) {
     working = active;
@@ -42,9 +61,14 @@ function nodeAuthor({ api, h, button, row, code, highlight, error }) {
   function showError(err) { error.textContent = err.message; }
   function reset() {
     end(true);
+    clearReferences();
+    post('prompts').then(({ prompts: paths }) => prompts.replaceChildren(...paths.map(path =>
+      h('label', {}, h('input', { type: 'checkbox', value: path }), path)))).catch(showError);
     if (!loadingModels) {
       loadingModels = true;
       post('models').then(data => {
+        model.oninput = () => { alias.hidden = !data.alias || model.value !== 'author'; };
+        model.oninput();
         for (const value of data.models) models.append(h('option', { value }));
       }).catch(err => { loadingModels = false; showError(err); });
     }
@@ -67,21 +91,26 @@ function nodeAuthor({ api, h, button, row, code, highlight, error }) {
       }
       if (result.events.length) log.scrollTop = log.scrollHeight;
       state(result.working);
+      if (!working && result.events.some(e => e.error)) end(false);
       if (working) setTimeout(() => poll(key), 300);
     } catch (err) { if (key === chat) { showError(err); end(false); } }
   }
   async function submit() {
     const text = message.value;
     if (!text.trim()) return;
-    baseline = code.value;
+    const source = code.value;
+    baseline = dirty() ? null : source;
     state(true);
     error.textContent = '';
     try {
-      const result = await post('send', { chat, model: model.value || 'author', source: baseline, message: text });
+      const selected = [...prompts.querySelectorAll(':checked')].map(box => box.value);
+      const attached = await Promise.all([...files.files].map(async file => ({ name: file.name, text: await file.text() })));
+      const result = await post('send', { chat, model: model.value || 'author', source, prompts: selected, files: attached, message: text });
       chat = result.chat;
+      clearReferences();
       if (message.value === text) message.value = '';
       turn = h('p');
-      log.append(h('p', { class: 'pyUser', text }), turn);
+      log.append(h('p', { class: 'pyUser', text: [text, ...selected, ...attached.map(file => file.name)].join('\n') }), turn);
       state(true);
       poll(chat);
     } catch (err) { showError(err); state(false); }

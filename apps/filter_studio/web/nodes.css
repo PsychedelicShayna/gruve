@@ -28,4 +28,8 @@
 .pyChat [role=status]{margin-right:auto;color:var(--flow)}
 .pyConflict{color:var(--warn)}
 .pyConflict button{margin:6px 4px 0 0;color:var(--ink)}
+.pyRefs{color:var(--ink2);max-height:40%;overflow:auto}
+.pyRefs summary{color:var(--tf);cursor:pointer}
+.pyRefs input{margin:5px 5px 5px 0;max-width:100%}
+.pyPrompts label{display:block;overflow-wrap:anywhere}
 @media(max-width:760px){.pyBody{display:block}.pyEdit{min-height:550px}.pyRow{gap:6px}.pyChat{width:100%;min-width:0;height:540px}}

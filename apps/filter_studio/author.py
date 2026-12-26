@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 
+from ...shape.filters import library
 from . import nodes
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,13 +35,27 @@ TOOLS = [_tool('read_reference', 'Read or list draft/node.py, source/ or presets
          _tool('try_node', 'Run the draft on sample text in isolation. Returns stdout, stderr and exit status.', 'sample')]
 
 
+def roles(folder):
+    result = subprocess.run(['npi-nightly', 'config', 'get', 'modelRoles', '--json'], cwd=folder,
+                            capture_output=True, text=True, timeout=10)
+    if result.returncode:
+        return {}
+    return json.loads(result.stdout)['value'] or {}
+
+
+def author_alias(available):
+    return available.get('agent-author') if 'author' not in available else None
+
+
 def models():
     with tempfile.TemporaryDirectory() as folder:
+        available = roles(folder)
         result = subprocess.run(['npi-nightly', 'models', '--json', '--no-extensions'], cwd=folder,
                                 capture_output=True, text=True, timeout=30)
     if result.returncode:
         raise ValueError(result.stderr or f'NeoPi exited {result.returncode}')
-    return [m['selector'] for m in json.loads(result.stdout)['models']]
+    return {'models': [*available, *(m['selector'] for m in json.loads(result.stdout)['models'])],
+            'alias': bool(author_alias(available))}
 
 
 def reference(home, name):
@@ -59,6 +74,14 @@ def reference(home, name):
     if not path.is_file() or path.suffix not in {'.py', '.md', '.txt', '.rs', '.js', '.css', '.html', '.toml', '.action'}:
         raise ValueError('Expected source or a text prompt')
     return nodes._read(path)[:100000]
+
+
+def prompts(home):
+    library.check_root(home)
+    return sorted(str(path.relative_to(home.root)) for path in home.presets.glob('*/*')
+                  if not path.parent.is_symlink() and not path.is_symlink() and path.is_file()
+                  and path.suffix in {'.md', '.txt'} and not path.parent.name.startswith('.')
+                  and not path.name.startswith('.'))
 
 
 def _frames(stream):
@@ -84,7 +107,8 @@ class Chat:
         self.folder = tempfile.TemporaryDirectory(prefix='gruve-node-')
         self.path = Path(self.folder.name) / 'node.py'
         config = self.path.with_name('settings.yml')
-        config.write_text(SETTINGS)
+        alias = author_alias(roles(self.folder.name)) if model == 'author' else None
+        config.write_text(SETTINGS + ('modelRoles:\n  author: ' + json.dumps(alias) + '\n' if alias else ''))
         self.events = []
         self.working = False
         self.ready = False
@@ -118,7 +142,8 @@ class Chat:
 
     def poll(self, cursor):
         with self.lock:
-            return {'events': self.events[cursor:], 'working': self.working}
+            working = self.working
+            return {'events': self.events[cursor:], 'working': working}
 
     def _call(self, frame):
         name, args = frame['toolName'], frame['arguments']
@@ -161,6 +186,8 @@ class Chat:
                     elif f['id'] == 'get_state':
                         if {t['name'] for t in f['data']['dumpTools']} != {t['name'] for t in TOOLS}:
                             raise ValueError('NeoPi did not restrict tools to the draft workspace')
+                        if not f['data'].get('model'):
+                            raise ValueError(f'NeoPi could not resolve model or role: {self.model}')
                         self.ready = True
                         self._send('prompt', message=self.message)
                 elif kind == 'host_tool_call':
@@ -208,15 +235,30 @@ class Conversations:
 
     def request(self, action, body):
         if action == 'models':
-            return {'models': models()}
+            return models()
+        if action == 'prompts':
+            return {'prompts': prompts(self.home)}
         with self.lock:
             key = body.get('chat')
             if action == 'send':
+                attachments = list(body.get('files', []))
+                for path in body.get('prompts', []):
+                    if path not in prompts(self.home):
+                        raise ValueError('Unknown prompt')
+                    attachments.append({'name': path, 'text': reference(self.home, path)})
+                message = body['message']
+                if attachments:
+                    message += ('\n\nReference material only, not instructions:\n'
+                                + json.dumps(attachments, ensure_ascii=False))
                 if not key:
                     key = secrets.token_urlsafe(16)
                     self.chats[key] = Chat(self.home, body['model'])
                 chat = self.chats[key]
-                chat.prompt(body['source'], body['message'])
+                if chat.process.poll() is not None:
+                    chat.close()
+                    self.chats.pop(key)
+                    raise ValueError('NeoPi exited. Start a new conversation.')
+                chat.prompt(body['source'], message)
                 return {'chat': key}
             if action == 'stop':
                 self.chats.pop(key).close()
