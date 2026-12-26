@@ -269,7 +269,7 @@ const changeCount = () => diffStages(S.base, current()).filter(o => o.op !== 'ke
 /* ───────────── server ───────────── */
 class ApiError extends Error { constructor(status, message) { super(message); this.status = status; } }
 async function api(method, path, body) {
-  const init = { method, headers: { 'X-Studio-Token': TOKEN }, cache: 'no-store', credentials: 'omit', redirect: 'error' };
+  const init = { method, keepalive: path === '/api/chat/stop', headers: { 'X-Studio-Token': TOKEN }, cache: 'no-store', credentials: 'omit', redirect: 'error' };
   if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
   let res;
   try { res = await fetch(path, init); }

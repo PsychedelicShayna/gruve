@@ -91,7 +91,7 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
       }
       if (result.events.length) log.scrollTop = log.scrollHeight;
       state(result.working);
-      if (!working && result.events.some(e => e.error)) end(false);
+      if (result.ended) end(false);
       if (working) setTimeout(() => poll(key), 300);
     } catch (err) { if (key === chat) { showError(err); end(false); } }
   }
@@ -118,5 +118,6 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
   message.onkeydown = e => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send.click(); }
   };
+  window.addEventListener('pagehide', () => { if (chat) end(false); });
   return { panel, reset, close: () => end(true), get working() { return working; } };
 }

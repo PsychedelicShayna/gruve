@@ -13,11 +13,18 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
   const error = h('div', { class: 'pyError', role: 'alert' });
   const state = h('span');
   const save = button('Save node', publish, true);
-  const add = button('Add to chain', () => { dialog.close(); addStage(stage); });
+  const add = button('Add to chain', () => {
+    if (author.working) { error.textContent = 'Stop the agent before adding the node.'; return; }
+    dialog.close();
+    addStage(stage);
+  });
   const run = button('Try sample', preview);
   let stage, original, starter, choices, busy = false;
   const dirty = () => code.value !== original || (!stage && name.value !== '');
-  const discard = () => !busy && !author.working && (!dirty() || confirm('Discard unsaved Python edits?'));
+  function discard() {
+    if (author.working) error.textContent = 'Stop the agent before leaving this draft.';
+    return !busy && !author.working && (!dirty() || confirm('Discard unsaved Python edits?'));
+  }
   const row = (...kids) => h('div', { class: 'pyRow' }, kids);
   const author = nodeAuthor({ api, h, button, row, code, highlight, error, dirty: () => code.value !== original });
   dialog.onclose = author.close;
@@ -120,6 +127,7 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
       const source = code.value;
       const filename = name.value.trim();
       if (!filename) throw Error('Give this node a name.');
+      if (stage && !confirm('Replace ' + stage.name + ' in every chain that uses it, including active chains?')) return;
       const result = await post('save', { revision: revision(), original, stage: stage || null, source,
         name: filename.endsWith('.py') ? filename : filename + '.py' });
       saved(result.doc);
