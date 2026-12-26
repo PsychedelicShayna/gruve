@@ -44,6 +44,8 @@ pub struct Piece {
     /// The PC made sound at some moment of it.
     pub is_over_sound: bool,
     pub is_going_on: bool,
+    /// GRUVE died or the microphone was lost while it went on, so nobody has told where it ends.
+    pub is_cut: bool,
     /// The listener has fallen silent, and tells of the end much too late.
     pub is_end_withheld: bool,
     /// The listener has told that it began.
@@ -133,9 +135,14 @@ impl Piece {
         !self.is_known_echo() && self.heard.as_ref().is_some_and(|heard| !heard.is_empty())
     }
 
+    pub fn cut_off(&mut self) {
+        self.is_cut |= self.is_going_on;
+        self.is_going_on = false;
+    }
+
     /// Whoever would have answered is gone, and so is the person's place in the sentence.
     pub fn lose_answers(&mut self) {
-        self.is_going_on = false;
+        self.cut_off();
         for request in &mut self.requests {
             request.is_answered = true;
         }
@@ -622,9 +629,16 @@ impl Hearing<'_> {
         if has_more && self.is_from_silence(pieces) {
             return None;
         }
-        let is_doubtful = |piece: &&Piece| {
-            piece.is_known_echo() || has_more && (piece.is_over_sound || piece.is_warned())
+        // Somebody was cut off. Then more words are theirs, unless this PC surely made a sound.
+        let is_unfinished =
+            |it: &&Piece| it.is_cut && it.heard.is_none() && !it.is_over_sound && !it.is_warned();
+        let has_unfinished = pieces.iter().any(is_unfinished);
+        let is_near_sound = |piece: &Piece| match has_unfinished {
+            true => piece.is_over_sound || piece.is_heard_as_echo,
+            false => piece.is_over_sound || piece.is_warned(),
         };
+        let is_doubtful =
+            |piece: &&Piece| piece.is_known_echo() || has_more && is_near_sound(piece);
         (!pieces.iter().any(is_doubtful)).then_some(whole)
     }
 

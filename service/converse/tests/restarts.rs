@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::neopi::{Act, Reply, Shared, launcher};
 use common::room::{Room, Whole};
 use common::{World, begin_listening};
-use gruve_events::{Command, Cue, Envelope, Event, KeptWhy, Problem, Rest, Snapshot, UttId};
+use gruve_events::{Command, Cue, Envelope, Event, KeptWhy, Problem, Rest, Snapshot, Timer, UttId};
 use tokio::time::sleep;
 
 const ORDER: &str = "Is the library open on Sundays?";
@@ -164,6 +164,86 @@ async fn an_order_from_before_a_restart_has_no_words_of_the_next_one() {
         let loud = sound.iter().filter(is_loud).count();
         assert!(loud.abs_diff(16_000) <= 1_600, "{loud} samples");
     }
+}
+
+fn count_loud_ms(samples: &[i16]) -> usize {
+    samples.iter().filter(|it| **it > 0).count() / 16
+}
+
+/// One sentence is over and the next one goes on when GRUVE dies. Then somebody presses the key again,
+/// and GRUVE dies once more.
+#[tokio::test(start_paused = true)]
+async fn a_new_recording_cuts_nothing_off_an_older_one() {
+    let (world, room, script) = begin(vec![answer_yes()]).await;
+    world.press().await;
+    room.say("Is the library").await;
+    let speaker = room.clone();
+    tokio::spawn(async move { speaker.say("open on Sundays?").await });
+    sleep(Duration::from_millis(1_500)).await;
+
+    let (mut world, _) = world.restart(&room, &script).await;
+    world.settle().await;
+    let asked = room.list_asked().len();
+    room.answer_wholes(vec![Whole::Text("Try again."), Whole::Text(ORDER)]);
+    world.press().await;
+    room.say("Try again.").await;
+    world.press().await;
+    let utt = UttId(1);
+    let is_theirs =
+        |event: &Event| matches!(event, Event::UttRest { utt: rested, .. } if *rested == utt);
+    let events = world.wait_for(is_theirs).await;
+    assert_eq!(find_rest(&events), Some((utt, Rest::Done)));
+    let found = room.list_asked()[asked..]
+        .iter()
+        .map(|it| count_loud_ms(it))
+        .max();
+    assert!(
+        found.is_some_and(|it| (2_900..3_600).contains(&it)),
+        "{found:?} ms"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unfinished_sentence_is_known_after_two_restarts() {
+    let (mut world, room, script) = begin(vec![answer_yes()]).await;
+    let utt = UttId(1);
+    // The key comes in the middle of the second sentence, and all beginnings are known when GRUVE
+    // dies.
+    world.press().await;
+    room.say("Is the library").await;
+    let speaker = room.clone();
+    tokio::spawn(async move { speaker.sound(None, Duration::from_secs(9)).await });
+    sleep(Duration::from_millis(1_000)).await;
+    world.tell(Event::KeyTalk { down: true }).await;
+    let is_all_told = |event: &Event| {
+        let Event::TimerFired { timer, .. } = event else {
+            return false;
+        };
+        *timer == Timer::Heard(utt)
+    };
+    world.wait_for(is_all_told).await;
+    sleep(Duration::from_millis(600)).await;
+
+    for _ in 0..2 {
+        (world, _) = world.restart(&room, &script).await;
+        world.settle().await;
+        // Something else that is dropped again.
+        world.press().await;
+        let command = Command::Stop;
+        world.tell(Event::User { command }).await;
+        world.settle().await;
+    }
+    let asked = room.list_asked().len();
+    room.answer_wholes(vec![Whole::Text(ORDER); 2]);
+    assert_eq!(world.send_again(utt).await, Some((utt, Rest::Done)));
+    let found = room.list_asked()[asked..]
+        .iter()
+        .map(|it| count_loud_ms(it))
+        .max();
+    assert!(
+        found.is_some_and(|it| (2_900..4_000).contains(&it)),
+        "{found:?} ms"
+    );
 }
 
 #[tokio::test(start_paused = true)]

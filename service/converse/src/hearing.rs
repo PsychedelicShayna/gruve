@@ -163,8 +163,15 @@ impl Hearing {
         held_back.map_or(noticed, |from| from.min(noticed))
     }
 
-    /// A new program of the listener counts from the beginning.
+    /// The piece of speech that has not ended yet.
+    pub fn find_going_on(&self) -> Option<SegId> {
+        self.going_on.map(|(seg, _)| seg)
+    }
+
+    /// A new program of the listener counts from the beginning. Sound can be newer than the last thing
+    /// that somebody told, and nothing new may have its place.
     pub fn begin_program(&mut self) {
+        self.newest_sample = self.newest_sample.max(self.recordings.find_end());
         self.first_sample = self.newest_sample;
         self.began_ms = None;
         self.numbers.clear();

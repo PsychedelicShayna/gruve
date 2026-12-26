@@ -195,6 +195,11 @@ impl Segment {
         self.witness == Some(Witness::Clear) && !self.is_doubtful()
     }
 
+    /// Whether this PC made a sound then. A recogniser that cannot tell who spoke is no sign of that.
+    fn is_near_sound(&self) -> bool {
+        self.is_over_sound || self.find_newest_witness() == Some(Witness::Echo)
+    }
+
     /// Whether this PC may have said it.
     fn is_doubtful(&self) -> bool {
         self.is_over_sound
@@ -1317,31 +1322,52 @@ impl Spoken {
         let has_end = |it: &Pass| self.missing_end.is_none_or(|end| it.asked >= end.since_seq);
         let is_newest = |it: &&Pass| self.whole == Whole::Text(it.asked) && has_end(it);
         let passes = self.passes.iter().filter(is_newest);
-        let texts = passes.map(|it| it.text.as_str());
-        let usable = texts.filter(|text| self.is_usable(text));
+        let usable = passes
+            .filter(|it| self.is_usable(it))
+            .map(|it| it.text.as_str());
         // If two answers to one request differ, it is always the same one, whichever came first.
         usable.max()
     }
 
     /// Whether this can be the text of everything. It must not bring back what this PC may have said,
     /// and it must not leave out what another answer had.
-    fn is_usable(&self, text: &str) -> bool {
+    fn is_usable(&self, pass: &Pass) -> bool {
+        let text = pass.text.as_str();
         let is_echoed = self.segments.iter().any(Segment::is_echo);
         let words = list_words(text);
-        let is_doubtful = has_more_words(&words, &self.segments)
-            && self.can_be_from_pc(&self.segments.iter().collect::<Vec<_>>());
+        let can_be_from_pc = match self.has_unfinished_words(pass) {
+            true => {
+                self.is_from_silence(&self.segments)
+                    || self.segments.iter().any(Segment::is_near_sound)
+            }
+            false => self.can_be_from_pc(&self.segments.iter().collect::<Vec<_>>()),
+        };
+        let is_doubtful = has_more_words(&words, &self.segments) && can_be_from_pc;
         let is_end_over_sound = self.missing_end.is_some_and(|it| it.is_over_sound);
         let is_doubtful =
             is_doubtful || is_end_over_sound && is_more(&words, &list_final_words(&self.segments));
         !is_echoed && !is_doubtful && !self.lacks_words(text) && !self.lacks_denial(text)
     }
 
+    /// Whether somebody was cut off in the middle, because GRUVE died or the microphone was lost, and
+    /// this answer is about that too. Then the words that no piece has are theirs, unless this PC made
+    /// a sound.
+    fn has_unfinished_words(&self, pass: &Pass) -> bool {
+        let mut pieces = self.list_heard_by(pass).iter();
+        pieces.any(|it| it.is_cut && !it.has_final_text() && !it.is_doubtful())
+    }
+
     /// Whether words that none of these pieces has can be from this PC. The pieces tell that. If none
     /// of them has more than GRUVE's name, nobody knows when they were said.
     fn can_be_from_pc(&self, pieces: &[&Segment]) -> bool {
-        let mut known = pieces.iter().map(|it| slice::from_ref(*it));
+        self.is_from_silence(pieces.iter().copied()) || pieces.iter().any(|it| it.is_doubtful())
+    }
+
+    /// Whether this PC made a sound while it was recorded, and none of these pieces has words.
+    fn is_from_silence<'a>(&self, pieces: impl IntoIterator<Item = &'a Segment>) -> bool {
+        let mut known = pieces.into_iter().map(slice::from_ref);
         let has_words = known.any(|it| has_content(&list_final_words(it).join(" ")));
-        !has_words && self.is_over_sound || pieces.iter().any(|it| it.is_doubtful())
+        self.is_over_sound && !has_words
     }
 
     /// All words of the person by this answer, and by the pieces that came later. What this PC said is
@@ -1587,8 +1613,9 @@ impl Machine {
         }
     }
 
-    /// The utterance with this piece, also if it is kept.
-    pub(crate) fn find_speaker_of(&self, seg: SegId) -> Option<UttId> {
+    /// The utterance with this piece, also if it is kept. The journal needs it as soon as the piece
+    /// has begun, because GRUVE can die before its end.
+    pub fn find_speaker_of(&self, seg: SegId) -> Option<UttId> {
         let has_segment = |spoken: &Spoken| spoken.segments.iter().any(|it| it.seg == seg);
         let kept = self.utterances.kept.iter().map(|kept| &kept.utterance);
         let mut all = self.utterances.open.iter().chain(kept);
