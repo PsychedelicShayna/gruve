@@ -6,13 +6,16 @@ import sys
 import tempfile
 from pathlib import Path
 
+from ...core.paths import python_path
 from ...shape.filters import chain, library
 
 STARTER = '''#!/usr/bin/env python3
-import sys
+from gruve.shape.filters.prelude import filter_text
 
-text = sys.stdin.read()
-sys.stdout.write(text)
+def transform(text):
+    return text
+
+filter_text(transform)
 '''
 
 
@@ -90,13 +93,15 @@ def _try(source, sample, *, isolated=False):
         path = Path(folder) / 'node.py'
         path.write_text(source, encoding='utf-8')
         command = [sys.executable, path]
-        env = None
+        env = {**os.environ, 'PYTHONPATH': python_path()}
         if isolated:
+            prelude = Path(__file__).resolve().parents[2] / 'shape/filters/prelude.py'
             env = {'PATH': '/usr/bin', 'LC_ALL': 'C.UTF-8'}
             command = ['bwrap', '--unshare-all', '--die-with-parent', '--ro-bind', '/usr', '/usr',
                        '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib', '/lib64',
                        '--dev', '/dev', '--tmpfs', '/tmp', '--ro-bind', path, '/draft/node.py',
-                       '--chdir', '/draft', '/usr/bin/python3', '-I', 'node.py']
+                       '--ro-bind', prelude, '/draft/gruve/shape/filters/prelude.py',
+                       '--chdir', '/draft', '/usr/bin/python3', '-B', 'node.py']
         with subprocess.Popen(command, env=env, cwd=folder, start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             try:

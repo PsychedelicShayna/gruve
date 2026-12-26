@@ -13,3 +13,9 @@ Work with the person in Filter Studio. Build one Python 3 **script**, not a proj
 Start with `#!/usr/bin/env python3`. Read all UTF-8 text from stdin once. Write only the transformed text to stdout, preserving whitespace unless asked otherwise. No added newline, logging or Markdown fences. Put diagnostics on stderr. Use standard library code and the GRUVE prelude when useful. Keep configuration visible near the top; no dependency installs or companion files. Preserve unmatched input.
 
 Save creates an executable `presets/<name>.py`, or replaces the selected script. At dictation time GRUVE runs it in its parent folder, passing stdout to the next step. The stage has 90 seconds. Failure or blank output ends processing and falls back to the raw transcript; in a chain ending in an action it cancels delivery instead. Do not use blank output to suppress a transcript. The chain permits 128 expanded stages and 32 levels, with an action only at the end.
+
+## Python reference
+
+See source/shape/filters/prelude.py. Import with `from gruve.shape.filters.prelude import filter_text, unwrap_transcript`. `filter_text(transform)` reads all stdin, calls transform(str) once and writes its string result without adding a newline. For example, `filter_text(lambda text: ' '.join(text.split()))` collapses whitespace. `unwrap_transcript(reply)` trims a cleanup reply, removes optional outer <transcript> and </transcript> tags, and trims again.
+
+Prefer deterministic code. Only when asked for inference, use `from gruve.shape.inference import generate` and `generate(instructions, prompt)` for a string response at runtime. This service is not available inside try_node. Never retrieve credentials.
