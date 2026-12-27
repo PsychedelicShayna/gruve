@@ -386,6 +386,8 @@ impl Machine {
             Event::TurnEnded { text, error } => self.turn_ended(text, *error),
             Event::AgentRetry { delay_ms, usage } => self.agent_retries(*delay_ms, *usage),
             Event::AgentAlive => self.agent_is_alive(),
+            Event::ShellStarted { call } => self.shell_started(call),
+            Event::ShellEnded { call } => self.shell_ended(call),
             Event::NewSessionDone { ok } => self.fresh_conversation_done(*ok),
             Event::ReportSeen { call, report } => self.report_seen(call, report),
             Event::ToolCall { call, tool } => self.tool_called(call, tool),

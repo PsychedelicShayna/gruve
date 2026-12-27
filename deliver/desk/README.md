@@ -6,7 +6,7 @@ Presses keys and takes pictures in the window in front of you, with exact timing
 [{"do": "key", "key": "Left", "times": 3, "gap_ms": 250}, {"do": "wait", "ms": 250}, {"do": "picture"}]
 ```
 
-It is the only part of the assistant that touches the desktop, and it works on X11. It does not decide what is allowed; that is [`converse/permit`](../../converse/permit).
+This is the X11 driver for timed steps. The assistant can also use its own shell to operate the desktop.
 
 **It stops at once when**
 

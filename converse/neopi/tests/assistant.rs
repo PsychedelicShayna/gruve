@@ -98,7 +98,11 @@ async fn a_neopi_that_cannot_withdraw_prompts_is_refused() {
         script.say(json!({"type": "ready"})).await;
         script.grant("negotiate_protocol", json!({})).await;
         let tools = script.grant("set_host_tools", json!({})).await;
-        let state = json!({"dumpTools": tools["tools"]});
+        let mut state = json!({"dumpTools": tools["tools"]});
+        state["dumpTools"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!({"name":"bash"}), json!({"name":"read"})]);
         script.grant("get_state", state).await;
         script.grant("set_event_filter", json!({})).await;
     };
@@ -116,12 +120,12 @@ async fn an_assistant_with_other_tools_is_refused() {
         |names: &[&str]| -> Value { names.iter().map(|name| json!({"name": name})).collect() };
     let cases = [
         (
-            json!({"dumpTools": names(&["report", "speak", "delegate", "report_issue"])}),
-            r#"the assistant should have the tools {"delegate", "report", "speak"}, but NeoPi gives it {"delegate", "report", "report_issue", "speak"}"#,
+            json!({"dumpTools": names(&["report", "speak", "delegate", "bash", "read", "report_issue"])}),
+            r#"the assistant should have the tools {"bash", "delegate", "read", "report", "speak"}, but NeoPi gives it {"bash", "delegate", "read", "report", "report_issue", "speak"}"#,
         ),
         (
-            json!({"dumpTools": names(&["report", "speak"])}),
-            r#"the assistant should have the tools {"delegate", "report", "speak"}, but NeoPi gives it {"report", "speak"}"#,
+            json!({"dumpTools": names(&["report", "speak", "delegate"])}),
+            r#"the assistant should have the tools {"bash", "delegate", "read", "report", "speak"}, but NeoPi gives it {"delegate", "report", "speak"}"#,
         ),
         (
             json!({}),
@@ -583,6 +587,27 @@ async fn a_new_session_is_done_once_its_file_is_noted() {
         [Event::NewSessionDone { ok: false }]
     );
     assert_eq!(conversation.find_current().unwrap(), Some(second));
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_bash_execution_is_work_and_its_contents_stay_private() {
+    let (mut assistant, mut script) = assistant(None).await;
+    for tool in ["read", "report", "bash"] {
+        for kind in ["tool_execution_start", "tool_execution_end"] {
+            script
+                .say(json!({"type": kind, "toolName": tool, "toolCallId": "abc",
+                               "args": {"command": "private"}, "result": "private"}))
+                .await;
+        }
+    }
+    let call = CallId("abc".to_owned());
+    assert_eq!(
+        hear_all(&mut assistant).await,
+        [
+            Event::ShellStarted { call: call.clone() },
+            Event::ShellEnded { call }
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]

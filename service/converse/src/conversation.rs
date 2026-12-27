@@ -15,8 +15,6 @@ use gruve_events::{
 };
 use gruve_journal::Journal;
 use gruve_machine::{Limits, Machine};
-use gruve_neopi::Delivery;
-use gruve_orders::{Surroundings, render};
 use gruve_sound::meaning;
 use tokio::sync::mpsc;
 
@@ -56,19 +54,6 @@ fn make_data_mark() -> io::Result<String> {
     let mut random = [0; 4];
     File::open("/dev/urandom")?.read_exact(&mut random)?;
     Ok(format!("{:08x}", u32::from_le_bytes(random)))
-}
-
-/// What the assistant reads, and how it reaches one that is busy.
-fn write_prompt(body: &Prompting) -> io::Result<(String, Delivery)> {
-    let surroundings = Surroundings {
-        data_mark: make_data_mark()?,
-        ..Surroundings::default()
-    };
-    let delivery = match body {
-        Prompting::Order(_) => Delivery::Interrupt,
-        Prompting::News(_) => Delivery::AfterTurn,
-    };
-    Ok((render(body, &surroundings), delivery))
 }
 
 fn gives_an_order(event: &Event) -> bool {
@@ -402,13 +387,20 @@ impl Conversation {
             Effect::Cue { cue, trim_db } => self.play(cue, trim_db, cause),
 
             Effect::StartAgent => self.agent.start(cause),
-            Effect::Prompt { prompt, body } => match write_prompt(&body) {
-                Ok((message, delivery)) => self.agent.send(Errand::Prompt {
-                    prompt,
-                    message,
-                    delivery,
-                    cause,
-                }),
+            Effect::Prompt { prompt, body } => match make_data_mark() {
+                Ok(data_mark) => {
+                    let target = match &body {
+                        Prompting::Order(order) => self.work.target(order.utt),
+                        Prompting::News(_) => None,
+                    };
+                    self.agent.send(Errand::Prompt {
+                        prompt,
+                        body: Box::new(body),
+                        data_mark,
+                        target,
+                        cause,
+                    });
+                }
                 Err(why) => {
                     complain("no random numbers", why);
                     let problem = Problem::Unknown;

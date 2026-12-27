@@ -226,7 +226,7 @@ fn what_was_seen_too_late_does_not_count() {
 }
 
 #[test]
-fn a_window_is_judged_again_behind_a_wait() {
+fn the_target_is_checked_again_after_a_wait() {
     // Steps that do nothing do not hide the wait.
     for wait in [
         r#"{"do":"wait","ms":900}"#,
@@ -234,17 +234,13 @@ fn a_window_is_judged_again_behind_a_wait() {
     ] {
         let (desktop, mut hands, ends) = begin(Some(window(1)));
         note(&mut hands, 1);
-        let runs_terminal = true;
-        let becomes = Some(Aim {
-            runs_terminal,
-            ..window(1)
-        });
+        let becomes = Some(window(2));
         desktop.change(|it| it.becomes = becomes);
         let steps = format!(r#"[{wait},{{"do":"key","key":"Left"}}]"#);
         hands.begin(WorkerId(1), &[UttId(1)], read(&steps));
         let (_, outcome, report) = next(&ends);
         assert_eq!(outcome, Outcome::Failed);
-        assert!(report.contains("needs the person's permission"), "{report}");
+        assert_eq!(report, NOT_IN_FRONT);
         let waited = (1, read(&format!("[{wait}]")));
         assert_eq!(desktop.0.lock().unwrap().done, [waited]);
     }
@@ -293,19 +289,19 @@ fn old_orders_are_forgotten() {
 }
 
 #[test]
-fn the_window_is_judged_as_it_is_now() {
-    let (desktop, mut hands, ends) = begin(Some(window(1)));
-    note(&mut hands, 1);
-    let asks_password = true;
-    desktop.show(Some(Aim {
-        asks_password,
+fn explicit_keys_and_text_run_in_the_target_without_an_approval_round() {
+    let (desktop, mut hands, ends) = begin(Some(Aim {
+        runs_terminal: true,
         ..window(1)
     }));
-    hands.begin(WorkerId(1), &[UttId(1)], read(PRESSES));
+    note(&mut hands, 1);
+    let steps = read(
+        r#"[{"do":"text","text":"hello"},{"do":"key","key":"space"},{"do":"key","key":"Return"}]"#,
+    );
+    hands.begin(WorkerId(1), &[UttId(1)], steps.clone());
     let (_, outcome, report) = next(&ends);
-    assert_eq!(outcome, Outcome::Failed);
-    assert!(report.contains("is never allowed"), "{report}");
-    assert_eq!(desktop.count_series(), 0);
+    assert_eq!(outcome, Outcome::Finished, "{report}");
+    assert_eq!(desktop.0.lock().unwrap().done, [(1, steps)]);
 }
 
 #[test]

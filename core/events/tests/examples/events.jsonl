@@ -59,3 +59,5 @@
 {"v":1,"seq":59,"mono_ms":5900,"audio":94400,"cause":58,"event":{"type":"new_session.wanted"}}
 {"v":1,"seq":60,"mono_ms":6000,"audio":96000,"cause":59,"event":{"type":"voice.audible","audible":true}}
 {"v":1,"seq":61,"mono_ms":6100,"audio":97600,"cause":60,"event":{"type":"results.told"}}
+{"v":1,"seq":62,"mono_ms":6200,"audio":99200,"cause":null,"event":{"type":"shell.started","call":"call_6"}}
+{"v":1,"seq":63,"mono_ms":6300,"audio":100800,"cause":62,"event":{"type":"shell.ended","call":"call_6"}}

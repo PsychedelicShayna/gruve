@@ -48,9 +48,14 @@ impl Script {
     /// Everything up to the first prompt. Returns the tools and the event filter.
     pub async fn greet(&mut self) -> (Value, Value) {
         let tools = self.take_tools().await;
+        let mut available = tools["tools"].clone();
+        available
+            .as_array_mut()
+            .unwrap()
+            .extend([json!({"name":"bash"}), json!({"name":"read"})]);
         self.grant(
             "get_state",
-            json!({"sessionFile": "/nowhere/first.jsonl", "dumpTools": tools["tools"]}),
+            json!({"sessionFile": "/nowhere/first.jsonl", "dumpTools": available}),
         )
         .await;
         let filter = self

@@ -589,13 +589,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gruve-permit"
-version = "0.1.0"
-dependencies = [
- "gruve-events",
-]
-
-[[package]]
 name = "gruve-sound"
 version = "0.1.0"
 dependencies = [
@@ -626,7 +619,6 @@ version = "0.1.0"
 dependencies = [
  "gruve-desk",
  "gruve-events",
- "gruve-permit",
 ]
 
 [[package]]

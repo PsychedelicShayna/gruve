@@ -11,8 +11,10 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gruve_events::{CallId, Event, Problem, PromptId};
+use gruve_events::{CallId, Event, Problem, PromptId, Prompting};
 use gruve_neopi::{Assistant, Delivery, Heard};
+use gruve_orders::{Surroundings, WindowThen, render};
+use gruve_steps::WindowAtStart;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, WeakUnboundedSender};
 use tokio::task::JoinHandle;
@@ -49,8 +51,9 @@ pub type Launcher = Box<dyn Fn(u64) -> Launching + Send + Sync>;
 pub enum Errand {
     Prompt {
         prompt: PromptId,
-        message: String,
-        delivery: Delivery,
+        body: Box<Prompting>,
+        data_mark: String,
+        target: Option<WindowAtStart>,
         cause: u64,
     },
     AbortRetry,
@@ -123,10 +126,36 @@ async fn run_errand(assistant: &mut Assistant, errand: Errand) -> anyhow::Result
     match errand {
         Errand::Prompt {
             prompt,
-            message,
-            delivery,
+            body,
+            data_mark,
+            target,
             cause,
-        } => assistant.prompt(prompt, &message, delivery, cause).await,
+        } => {
+            let window = target
+                .as_ref()
+                .and_then(WindowAtStart::aim)
+                .map(|aim| WindowThen {
+                    xid: aim.window,
+                    pid: aim.process,
+                    title: aim.title.clone(),
+                    program: if aim.program.is_empty() {
+                        aim.class.clone()
+                    } else {
+                        aim.program.clone()
+                    },
+                });
+            let surroundings = Surroundings {
+                window,
+                data_mark,
+                ..Surroundings::default()
+            };
+            let delivery = match &*body {
+                Prompting::Order(_) => Delivery::Interrupt,
+                Prompting::News(_) => Delivery::AfterTurn,
+            };
+            let message = render(&body, &surroundings);
+            assistant.prompt(prompt, &message, delivery, cause).await
+        }
         Errand::AbortRetry => assistant.abort_retry().await,
         Errand::Probe { cause } => assistant.probe(cause).await,
         Errand::NewSession { cause } => assistant.new_session(cause).await,
@@ -323,7 +352,12 @@ impl Attendant {
             return Ok(());
         }
         match &errand {
-            Errand::Prompt { prompt, .. } => {
+            Errand::Prompt { prompt, target, .. } => {
+                // A typed order can arrive before the X11 reply. Keep the prompt
+                // withdrawable and the audio loop free while waiting for that one look.
+                while target.as_ref().is_some_and(WindowAtStart::pending) {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
                 if !self.unsent.take(*prompt) {
                     return Ok(());
                 }

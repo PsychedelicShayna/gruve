@@ -311,6 +311,10 @@ impl Program {
             }
             "set_host_tools" => {
                 self.tools = command["tools"].clone();
+                self.tools
+                    .as_array_mut()
+                    .unwrap()
+                    .extend([json!({"name":"bash"}), json!({"name":"read"})]);
                 self.grant(command, json!({})).await;
             }
             "get_state" => {

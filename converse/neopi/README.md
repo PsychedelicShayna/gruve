@@ -11,14 +11,16 @@ Starts NeoPi, the program that runs the assistant, and talks to it over its RPC 
 - A finished `report` is announced as `report.seen` while the assistant is still writing, before NeoPi runs it. The `tool.call` that follows has the same call id.
 - NeoPi's own `--continue` is not used. After "fresh conversation" and a restart it brings the old conversation back, and if another process holds the session it silently begins an empty one. The file is named instead, so the first cannot happen and the second is an error that says who holds it.
 - NeoPi ends when our end of its input closes, however GRUVE ends. To start it again with the same conversation, wait for `end` first, or the old process may still hold the session.
-- The assistant has only the tools that it is given. NeoPi 19.1.1 adds one of its own in spite of `--no-tools`: `report_issue`, which can send reports to NeoPi's makers. `PI_AUTO_QA=0` turns it off. The person's NeoPi settings can add more: `autolearn`, `speechgen`, and a memory when it is switched on while NeoPi runs. A memory would also keep what is said, and can hold up the first turn. All of them are off for the assistant and stay as they are for the person. Another version may add another tool, so NeoPi is asked at the start which ones there are, and if there is any other, the start fails and names it. NeoPi is not asked again later.
+- Number One has NeoPi’s native `bash` and `read` alongside GRUVE’s `report`, `speak` and `delegate`. Bash runs as the user, with access to their files and desktop. NeoPi will not ask for confirmation. Only enable the assistant if you want it to have that authority.
+- Long Bash calls stay in the foreground. NeoPi would otherwise report the end of the tool call while its command kept running. Keeping the call open lets Stop reach it and prevents a second order from overtaking it. A script that starts its own background children can still outlive the call.
+- NeoPi rejects `set_host_tools` with a restricted `--tools` list. An explicit, temporary [session extension](src/number-one.js) selects the built-ins. Automatic extension discovery stays off. GRUVE checks the names in `get_state` before the first prompt. The scout starts separately and gets neither the extension nor shell access.
 - After a lost connection NeoPi tries twice more and gives up after about 100 seconds. By default it would try ten times. This and the settings above are in a small file that only our process gets, on top of the person's own settings. The rest of those still count: if they name other models to fall back on, each of these gets its own tries, and if they switch the repeats off, there are none.
 - A used-up quota can take about 16 seconds to be noticed. Some providers are asked six times before NeoPi says anything, and nothing that can be passed at the start changes that. It is faster when the provider says that the quota comes back in more than a minute.
 
 The command line for a conversation in `<state>`, with `--new-session` in place of `--session` the first time:
 
 ```text
-PI_AUTO_QA=0 npi-nightly --no-tools --approval-mode yolo --session-dir <state> --session <file>
+PI_AUTO_QA=0 npi-nightly --approval-mode yolo -e <temporary number-one.js> --session-dir <state> --session <file>
   --model <model> --thinking <effort> --system-prompt <text> --mode rpc --exit-with-parent --no-title --no-lsp
   --no-mcp --no-extensions --no-skills --no-rules --no-context-files --config <settings>
 ```

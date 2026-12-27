@@ -35,6 +35,8 @@ pub struct Surroundings {
 
 #[derive(Clone, Debug)]
 pub struct WindowThen {
+    pub xid: u32,
+    pub pid: Option<u32>,
     pub title: String,
     pub program: String,
 }
@@ -180,10 +182,14 @@ fn render_order(order: &OrderFacts, surroundings: &Surroundings) -> String {
     ];
 
     if let Some(window) = &surroundings.window {
-        let program = make_one_line(&window.program, LINE_LIMIT);
+        let owner = window
+            .pid
+            .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string());
         lines.push(format!(
-            "window then: {} ({program})",
-            quote(&window.title, LINE_LIMIT)
+            "window then: {} (program {}, X11 id {}, owner PID {owner})",
+            quote(&window.title, LINE_LIMIT),
+            quote(&window.program, LINE_LIMIT),
+            window.xid
         ));
     }
 
