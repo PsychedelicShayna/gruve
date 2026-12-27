@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from .pipeline import Home
 from ..core.control import request, subscribe
-from ..core.paths import DICTATION, python_path, runtime_folder, state_home
+from ..core.paths import DICTATION, python_path, runtime_folder, state_folder
 from ..core.settings import config_path, load_config
 
 
@@ -15,10 +15,17 @@ def main():
     parser = argparse.ArgumentParser(prog='gruve', epilog='`gruve speak` chooses voices and reads the selected text aloud; see `gruve speak --help`. `gruve listen` starts the always-on listener. `gruve pair` connects a phone, and `gruve link` runs its receiver. Delivery is configured by the directory holding --config: presets/, input-methods/, and the active-preset / active-input-method symlinks.')
     parser.add_argument('--runtime', type=Path, default=runtime_folder(DICTATION))
     parser.add_argument('--config', type=Path, default=config_path())
-    parser.add_argument('--state', type=Path, default=state_home()/DICTATION/'selection.json')
+    parser.add_argument('--state', type=Path, default=state_folder()/'selection.json')
     sub = parser.add_subparsers(dest='command', required=True)
     for name in ('daemon', 'start', 'stop', 'toggle', 'status', 'subscribe'):
         sub.add_parser(name)
+    keys = sub.add_parser('keys', help='Check stored API keys without displaying them, or enter one privately')
+    key_actions = keys.add_subparsers(dest='operation')
+    key_actions.add_parser('list', help='List provider names and local key status')
+    enter = key_actions.add_parser('set', help='Read a single key from a hidden prompt or standard input')
+    enter.add_argument('provider')
+    migrate = sub.add_parser('migrate', help='Show the move into GRUVE folders. Add --apply when idle.')
+    migrate.add_argument('--apply', action='store_true')
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
     hold = sub.add_parser('hold', help='Keep a stopped dictation in history and release the next paste')
     hold.add_argument('id', type=int, help='Queue number from gruve status')
@@ -56,6 +63,18 @@ def main():
     args = parser.parse_args()
     home = Home(args.config.parent)
     try:
+        if args.command == 'keys':
+            from ..core.signin import keys
+            if args.operation == 'set':
+                return keys.main(['--direct', args.provider])
+            for provider, status in keys.availability().items():
+                print(f'{provider:<14} {status}')
+            return 0
+        if args.command == 'migrate':
+            from .migrate import migrate
+            for line in migrate(apply=args.apply):
+                print(line)
+            return 0
         if args.command in ('retry-pause', 'retry-resume', 'retry-status'):
             from ..transcribe.retries import retry_paused_file
             flag = retry_paused_file()

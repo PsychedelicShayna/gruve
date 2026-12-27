@@ -32,7 +32,7 @@ Still to come: `apps/overlay`, for an assistant that needs no hands.
 
 `gruve --help`, `gruve listen --help`, `gruve speak --help` and `gruve pair --help` list the commands.
 
-**Some names on disk are older than GRUVE**, for example `~/.config/bnuuy-stt`. They are temporary. Running installations depend on them, so they change in one planned step, not one by one.
+**Settings and sign-ins** live under `~/.config/gruve`. Models and the xAI sign-in live under `~/.local/share/gruve`. Run `gruve migrate` to preview the [upgrade from an existing installation](docs/dictation.md#moving-an-existing-installation).
 
 ## Documentation
 

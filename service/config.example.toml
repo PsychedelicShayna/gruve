@@ -1,7 +1,7 @@
 # No recording starts when the controller starts.
 # Capture is unlimited by default: the xAI engine passes no --sample-count /
 # --duration unless you opt into a cap here. Every recording (success or
-# failure) is kept under $XDG_STATE_HOME/bnuuy-stt/recordings/ (min 10 files,
+# failure) is kept under $XDG_STATE_HOME/gruve/dictation/recordings/ (min 10 files,
 # 2 GiB budget); failures are additionally pinned in failed-audio/ (min 3).
 # A failed transcription is retried for up to 15 minutes; `gruve retry-pause` /
 # `gruve retry-resume` pauses the loop without dropping the recording.

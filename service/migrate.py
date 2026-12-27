@@ -1,0 +1,161 @@
+"""Move the old installation in place. Never export or duplicate credentials.
+
+The old folder itself becomes the new one, preserving locks, relative paths,
+and the active-preset inode to which Luna consent is bound. Other GRUVE apps
+may already have created siblings such as canvas.json or converse/. No name
+may be present on both sides, including a second, partial set of keys.
+"""
+import fcntl
+import os
+import stat
+from contextlib import ExitStack
+
+from ..core import paths
+from ..shape.filters.library import rename
+
+_MOVING = ".gruve-migration"
+
+
+def _owned(path, *, directory=True, private=False):
+    st = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if not kind(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+        raise ValueError(f"Expected a user-owned {'folder' if directory else 'file'} at {path}")
+    if private and stat.S_IMODE(st.st_mode) != (0o700 if directory else 0o600):
+        raise ValueError(f"Check the permissions on {path}")
+
+
+def _lock(stack, path, *, directory=False):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    if directory:
+        flags |= os.O_DIRECTORY
+    else:
+        flags |= os.O_CREAT
+    fd = os.open(path, flags, 0o600)
+    stack.callback(os.close, fd)
+    if not directory:
+        _owned(path, directory=False, private=True)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise ValueError(f"{path} is in use. Finish work and stop the dictation service before migrating.") from None
+
+
+def _check_keys(folder):
+    # A later release may know providers we do not. Move them all together.
+    if os.path.lexists(folder):
+        _owned(folder, private=True)
+        for key in folder.iterdir():
+            _owned(key, directory=False, private=True)
+
+
+def _plan():
+    for role, home, relative in (
+        ("settings", paths.config_home(), "gruve"),
+        ("data", paths.data_home(), "gruve"),
+        ("state", paths.state_home(), "gruve/dictation"),
+    ):
+        old, new = home / paths.DICTATION, home / relative
+        if not home.is_absolute():
+            raise ValueError("Migration requires absolute XDG paths")
+        if old.is_symlink():
+            if old.resolve() != new or not new.is_dir() or new.is_symlink():
+                raise ValueError(f"Unexpected compatibility link at {old}")
+            if not (new / _MOVING).exists():
+                continue
+        if not os.path.lexists(old) and not (new / _MOVING).exists():
+            continue
+        if new.parent != home and os.path.lexists(new.parent):
+            _owned(new.parent)
+        if os.path.lexists(new):
+            _owned(new)
+        # An interrupted rename can leave the final alias still to be made.
+        if (new / _MOVING).exists():
+            if os.path.lexists(old) and not old.is_symlink():
+                raise ValueError(f"Two installations at {new} and {old}. Resolve the conflict before continuing.")
+            source = new
+        else:
+            _owned(old)
+            source = old
+            if new.exists():
+                for item in new.iterdir():
+                    if os.path.lexists(old / item.name):
+                        raise ValueError(f"Both folders contain {item.name}. Kept both. Resolve the conflict before moving {role}.")
+        if role == "settings":
+            _check_keys(source / "keys")
+            if new.exists() and source != new:
+                _check_keys(new / "keys")
+        if role == "data":
+            for filename in ("auth.json", "auth.lock", "refresh-worker.lock", "refresh-result.json", ".env"):
+                for folder in {source, new}:
+                    if os.path.lexists(folder / filename):
+                        _owned(folder / filename, directory=False, private=filename != ".env")
+        if os.path.lexists(source / _MOVING):
+            _owned(source / _MOVING, directory=False, private=True)
+            if (source / _MOVING).read_bytes() != role.encode():
+                raise ValueError(f"Invalid migration marker in {source}")
+        yield role, old, new, source
+
+
+def _sync(folder):
+    fd = os.open(folder, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _move(role, old, new, source):
+    marker = source / _MOVING
+    if source == old:
+        if not marker.exists():
+            with open(marker, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
+                stream.write(role.encode())
+                stream.flush()
+                os.fsync(stream.fileno())
+        source.chmod(0o700)
+        new.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with ExitStack() as revert:
+            # Keep every path relative to the old root unchanged, including
+            # unknown future files. The destination must be empty at rename.
+            if new.exists():
+                for item in list(new.iterdir()):
+                    rename(item, old / item.name)
+                    revert.callback(rename, old / item.name, item)
+            if role == "data" and (old / ".env").exists():
+                (old / ".env").chmod(0o600)
+            _sync(old)
+            os.rename(old, new)
+            revert.pop_all()
+    if not os.path.lexists(old):
+        old.symlink_to(os.path.relpath(new, old.parent), target_is_directory=True)
+    if not old.is_symlink() or old.resolve() != new:
+        raise ValueError(f"Another installation appeared at {old}. Kept both folders.")
+    _sync(new.parent)
+    _sync(old.parent)
+    (new / _MOVING).unlink()
+    _sync(new)
+
+
+def migrate(*, apply=False):
+    plan = list(_plan())
+    if not plan:
+        return ["GRUVE folders are already in use."]
+    if apply:
+        with ExitStack() as locks:
+            runtime = paths.runtime_folder(paths.DICTATION)
+            runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
+            _lock(locks, runtime / "controller.lock")
+            for role, old, new, source in plan:
+                _lock(locks, source, directory=True)
+                if role == "data":
+                    # The detached refresh worker takes these in this order.
+                    for filename in ("refresh-worker.lock", "auth.lock"):
+                        _lock(locks, source / filename)
+                if role == "settings" and (source / "presets").is_dir():
+                    _lock(locks, source / "presets", directory=True)
+            if list(_plan()) != plan:
+                raise ValueError("The installation changed. Review the migration again.")
+            for entry in plan:
+                _move(*entry)
+    return [f"{'Moved' if apply else 'Would move'} {role} from {old} to {new}" for role, old, new, _ in plan]
