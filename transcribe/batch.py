@@ -169,10 +169,13 @@ def serve(args, provider) -> int:
             if text:
                 peer.sendall((json.dumps({"text": text, "start_ms": 0, "end_ms": duration, "label": "speech"}, ensure_ascii=False) + "\n").encode())
                 emitted_segments += 1
-            warning = {}
+            warnings = []
             if finished.untrimmed is not None:
-                warning["warning"] = f"silence not removed, sent the uncut recording: {finished.untrimmed}"
-            emit("idle", type="completion", emitted_segments=emitted_segments, **warning)
+                warnings.append(f"silence not removed, sent the uncut recording: {finished.untrimmed}")
+            if message := getattr(finished.cleanup, "model_warning", None):
+                warnings.append(message)
+            emit("idle", type="completion", emitted_segments=emitted_segments,
+                 **({"warning": "; ".join(warnings)} if warnings else {}))
         except Exception as error:
             message = str(error)
             if audio is not None:

@@ -6,12 +6,12 @@ from pathlib import Path
 import sys
 
 from . import compress, remote, selected
-from ...core.engines import models
+from ...core.engines import RECOGNITION, models
 from ...core.signin.keys import load_key
 
 HOST = "api.soniox.com"
 PROVIDER = "soniox"
-DEFAULT_MODEL = models(PROVIDER)[0]
+DEFAULT_MODEL = RECOGNITION[PROVIDER].model
 TRIM_SILENCE = True
 
 
@@ -45,7 +45,8 @@ def transcribe_recording(path: Path, timeout: float, key: str | None,
         cleanup.callback(remote.delete, HOST, authorization, file)
         raise
     job = "/v1/transcriptions/" + remote.identifier(result, "Soniox submission")
-    remote.poll(HOST, authorization, job, timeout, 0.5, cleanup, file=file, minimum=poll_minimum)
+    completed = remote.poll(HOST, authorization, job, timeout, 0.5, cleanup, file=file, minimum=poll_minimum)
+    remote.check_model(cleanup, HOST, model, completed.get("model"))
     result = remote.request(HOST, authorization, "GET", job + "/transcript", timeout=timeout)
     return remote.text(result, "Soniox")
 

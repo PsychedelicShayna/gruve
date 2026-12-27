@@ -99,8 +99,8 @@ pub fn span(color: Color) -> Span {
 pub fn engine_label(engine: &str) -> Cow<'static, str> {
     Cow::Borrowed(match engine {
         "" => "?",
-        "assemblyai" => "AssemblyAI",
-        "soniox" => "Soniox",
+        "assemblyai" => "AssemblyAI 3.7",
+        "soniox" => "Soniox v6",
         "openai/gpt-transcribe" => "GPT Transcribe",
         "openai/gpt-4o-mini-transcribe" => "4o Mini STT",
         "openai/gpt-4o-transcribe" => "4o STT",
@@ -117,7 +117,7 @@ pub fn engine_label(engine: &str) -> Cow<'static, str> {
         "assemblyai/universal-3-pro" => "Universal 3 Pro",
         "assemblyai/universal-3-5-pro" => "Universal 3.5 Pro",
         "soniox/stt-async-v5" => "Soniox v5",
-        "openai/gpt-4o-transcribe-diarize" => "4o Speakers",
+        "openai/gpt-4o-transcribe-diarize" => "4o Diarize",
         custom => return Cow::Owned(truncate_cells(&sanitize_ascii(custom), 16)),
     })
 }

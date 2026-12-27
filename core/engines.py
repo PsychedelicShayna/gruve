@@ -9,7 +9,11 @@ class Recognition:
     model: str
     mode: str
     label: str
-    legacy: bool = False
+    retires: str | None = None  # Published target date, subject to change by the provider.
+
+    @property
+    def legacy(self):
+        return self.retires is not None
 
 
 # Engine ids are part of the control protocol. In particular, keep the original
@@ -20,12 +24,12 @@ STREAMING = 'Streaming'
 PROVIDERS = {'soniox': 'Soniox', 'assemblyai': 'AssemblyAI', 'xai': 'Grok',
              'openai': 'OpenAI', 'local': 'On device', 'listener': 'Parakeet listener'}
 RECOGNITION = {
-    'assemblyai': Recognition('assemblyai', 'assemblyai-stt-3-7', AFTER_STOP, 'AssemblyAI'),
-    'soniox': Recognition('soniox', 'stt-async-v6', AFTER_STOP, 'Soniox'),
+    'assemblyai': Recognition('assemblyai', 'assemblyai-stt-3-7', AFTER_STOP, 'AssemblyAI 3.7'),
+    'soniox': Recognition('soniox', 'stt-async-v6', AFTER_STOP, 'Soniox v6'),
     'openai/gpt-transcribe': Recognition('openai', 'gpt-transcribe', AFTER_STOP, 'GPT Transcribe'),
-    'openai/gpt-4o-mini-transcribe': Recognition('openai', 'gpt-4o-mini-transcribe', AFTER_STOP, '4o Mini STT', True),
-    'openai/gpt-4o-transcribe': Recognition('openai', 'gpt-4o-transcribe', AFTER_STOP, '4o STT', True),
-    'openai/whisper-1': Recognition('openai', 'whisper-1', AFTER_STOP, 'Whisper API', True),
+    'openai/gpt-4o-mini-transcribe': Recognition('openai', 'gpt-4o-mini-transcribe', AFTER_STOP, '4o Mini STT', '2027-02-26'),
+    'openai/gpt-4o-transcribe': Recognition('openai', 'gpt-4o-transcribe', AFTER_STOP, '4o STT', '2027-02-26'),
+    'openai/whisper-1': Recognition('openai', 'whisper-1', AFTER_STOP, 'Whisper API', '2027-02-26'),
     'parakeet': Recognition('listener', 'parakeet', 'Buffered phrases', 'Parakeet'),
     'parakeet-classic': Recognition('listener', 'parakeet', 'Each phrase', 'Parakeet phrases'),
     'local/nemotron-streaming-en-0.6b': Recognition('local', 'nemotron-streaming-en-0.6b', STREAMING, 'Nemotron EN'),
@@ -35,10 +39,10 @@ RECOGNITION = {
     'local/whisper-small': Recognition('local', 'whisper-small', AFTER_STOP, 'Whisper Small'),
     'xai': Recognition('xai', 'grok-stt', AFTER_STOP, 'Grok'),
     'assemblyai/universal-2': Recognition('assemblyai', 'universal-2', AFTER_STOP, 'Universal 2'),
-    'assemblyai/universal-3-pro': Recognition('assemblyai', 'universal-3-pro', AFTER_STOP, 'Universal 3 Pro', True),
-    'assemblyai/universal-3-5-pro': Recognition('assemblyai', 'universal-3-5-pro', AFTER_STOP, 'Universal 3.5 Pro', True),
-    'soniox/stt-async-v5': Recognition('soniox', 'stt-async-v5', AFTER_STOP, 'Soniox v5', True),
-    'openai/gpt-4o-transcribe-diarize': Recognition('openai', 'gpt-4o-transcribe-diarize', AFTER_STOP, '4o Speakers', True),
+    'assemblyai/universal-3-pro': Recognition('assemblyai', 'universal-3-pro', AFTER_STOP, 'Universal 3 Pro', '2027-02-01'),
+    'assemblyai/universal-3-5-pro': Recognition('assemblyai', 'universal-3-5-pro', AFTER_STOP, 'Universal 3.5 Pro', '2027-03-01'),
+    'soniox/stt-async-v5': Recognition('soniox', 'stt-async-v5', AFTER_STOP, 'Soniox v5', '2027-02-01'),
+    'openai/gpt-4o-transcribe-diarize': Recognition('openai', 'gpt-4o-transcribe-diarize', AFTER_STOP, '4o Diarize', '2027-02-26'),
 }
 
 

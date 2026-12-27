@@ -7,12 +7,12 @@ import sys
 from urllib.parse import urlsplit
 
 from . import compress, remote, selected
-from ...core.engines import models
+from ...core.engines import RECOGNITION, models
 from ...core.signin.keys import load_key
 
 HOST = "api.assemblyai.com"
 PROVIDER = "assemblyai"
-DEFAULT_MODEL = models(PROVIDER)[0]
+DEFAULT_MODEL = RECOGNITION[PROVIDER].model
 TRIM_SILENCE = True
 # At most 59 requests in any minute, even if every answer were instant. The limit is 60 for one transcript:
 # https://www.assemblyai.com/docs/faq/what-are-my-concurrency-limits
@@ -56,7 +56,9 @@ def transcribe_recording(path: Path, timeout: float, key: str | None,
         payload["language_code"] = language
     result = remote.request(HOST, key, "POST", "/v2/transcript", payload=payload, timeout=timeout)
     job = "/v2/transcript/" + remote.identifier(result, "AssemblyAI submission")
-    return remote.text(remote.poll(HOST, key, job, timeout, POLL_LONGEST, cleanup), "AssemblyAI")
+    completed = remote.poll(HOST, key, job, timeout, POLL_LONGEST, cleanup)
+    remote.check_model(cleanup, HOST, model, completed.get("speech_model_used"))
+    return remote.text(completed, "AssemblyAI")
 
 
 if __name__ == "__main__":

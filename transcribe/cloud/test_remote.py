@@ -280,6 +280,25 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.run_provider(selected.FileProvider(soniox, "stt-async-v5", "en")), "hi")
         self.assertEqual(json.loads(self.sockets[-5].parse()[2])["model"], "stt-async-v5")
 
+    def test_replaced_or_unconfirmed_model_keeps_text_and_names_safe_choices(self):
+        self.responses = [reply({"upload_url": URL}), reply({"id": "job"}),
+                          reply({"status": "completed", "text": "hello", "speech_model_used": "assemblyai-stt-3-7"}),
+                          reply(b"", 204)]
+        with contextlib.ExitStack() as cleanup:
+            text = assemblyai.transcribe_recording(self.path, 17, KEY, cleanup, "en", model="universal-3-pro")
+            self.assertEqual(text, "hello")
+            self.assertEqual(cleanup.model_warning, "AssemblyAI used assemblyai-stt-3-7 instead of universal-3-pro")
+        for reported, message in (("stt-async-v5", None), ("stt-async-v6", "Soniox used stt-async-v6 instead of stt-async-v5"),
+                                  (None, "Soniox did not confirm stt-async-v5"),
+                                  (KEY, "Soniox reported a different model for stt-async-v5")):
+            self.responses = [reply({"id": "f"}), reply({"id": "j"}),
+                              reply({"status": "completed", "model": reported}),
+                              reply({"text": "hello"}), reply(b"", 204), reply(b"", 204)]
+            with contextlib.ExitStack() as cleanup:
+                text = soniox.transcribe_recording(self.path, 17, KEY, cleanup, "en", model="stt-async-v5")
+                self.assertEqual(text, "hello")
+                self.assertEqual(getattr(cleanup, "model_warning", None), message)
+
     def test_wrong_provider_or_mode_fails_before_upload(self):
         for module, model in ((soniox, "stt-rt-v6"), (assemblyai, "stt-async-v6")):
             with self.assertRaises(ValueError):
