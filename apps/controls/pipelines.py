@@ -23,7 +23,7 @@ def pipeline_name(name):
 def listener_busy(data):
     # A process engine can choose the pipeline for each phrase right up to delivery.
     return bool(data and not data.get("queue") and
-                (data.get("state") not in ("idle", "error") or data.get("pipeline", "idle") != "idle"))
+                (data.get("state") not in ("idle", "error") or data.get("pipeline", "idle") not in ("idle", "error")))
 
 
 class Pipelines(Page):

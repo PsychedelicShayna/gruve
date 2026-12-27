@@ -292,9 +292,10 @@ class MenuTests(unittest.TestCase):
                     with patch.object(page, "confirm", return_value=True):
                         page.activate()
                     self.assertEqual(self.home.preset(), current)
-                self.session.data.update(state="idle")
-                self.session.changed.emit(self.session.data)
-                self.assertTrue(page.use.isEnabled())
+                for ended in ("error", "idle"):
+                    self.session.data.update(state=ended, pipeline=ended)
+                    self.session.changed.emit(self.session.data)
+                    self.assertTrue(page.use.isEnabled())
 
     def test_pipeline_that_gains_an_action_requires_a_second_review(self):
         self.home.select_preset(None)
