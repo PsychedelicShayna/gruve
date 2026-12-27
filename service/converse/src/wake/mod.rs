@@ -379,6 +379,15 @@ impl HandsFree {
             });
             return;
         }
+        if let Some(order) = &self.pending {
+            if order.text == "Stop." {
+                return;
+            }
+            if order.began == Began::Window(Window::Short) && call.is_some() {
+                // A new address starts a new request with its own window target.
+                self.pending = None;
+            }
+        }
         if self.pending.is_none() {
             let began = match (call, piece.reply) {
                 (Some((phrase, _)), _) => Began::Wake(phrase),
@@ -410,6 +419,14 @@ impl HandsFree {
             pending.text.push(' ');
         }
         pending.text.push_str(order);
+        // The detector can split a single reply at a pause. A permitted opening
+        // must not admit unrelated speech before the silence timer fires.
+        if pending.began == Began::Window(Window::Short)
+            && !words::follow_up(&words::plain(&pending.text))
+        {
+            self.cancel();
+            return;
+        }
         let silence = at.sample.saturating_sub(piece.end.unwrap_or(at.sample)) / SAMPLE_MS;
         pending.due = at.mono_ms + words::silence_ms(&words).saturating_sub(silence);
     }
