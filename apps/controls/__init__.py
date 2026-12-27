@@ -42,8 +42,7 @@ def launch(args, home):
     elif args.command == "filters":
         dialog.open(Pipelines)
     x11 = app.platformName() == "xcb"
-    previous = _x11("getactivewindow") if x11 else ""
-    with register(args.runtime, dialog.winId(), previous if previous.isdecimal() else "") as running:
+    with register(args.runtime, dialog.winId()) as running:
         if running is not None:
             session.close()
             if running and x11 and _x11("getwindowpid", running[1]) == running[0]:

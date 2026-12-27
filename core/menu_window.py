@@ -16,9 +16,8 @@ def _open(runtime, flags):
 
 def _read(fd):
     parts = os.pread(fd, 128, 0).split()
-    if len(parts) == 3 and all(v.isdigit() for v in parts):
-        pid, window, previous = (v.decode("ascii") for v in parts)
-        return pid, window, "" if previous == "0" else previous
+    if len(parts) == 2 and all(v.isdigit() for v in parts):
+        return tuple(v.decode("ascii") for v in parts)
     return None
 
 
@@ -35,7 +34,7 @@ def current(runtime):
 
 
 @contextmanager
-def register(runtime, window, previous):
+def register(runtime, window):
     """Register before mapping the dialog. A repeated shortcut raises the first instance."""
     runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
     if runtime.is_symlink() or runtime.stat().st_uid != os.getuid():
@@ -46,7 +45,7 @@ def register(runtime, window, previous):
         except BlockingIOError:
             yield _read(file.fileno()) or ()
             return
-        record = f"{os.getpid()} {int(window)} {int(previous or 0)}\n"
+        record = f"{os.getpid()} {int(window)}\n"
         file.truncate(0)
         file.write(record.encode("ascii"))
         file.flush()

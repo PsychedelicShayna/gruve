@@ -23,25 +23,27 @@ MAX_LOCAL = 2  # A local recognizer can occupy several GiB.
 MENU_WAIT = 20
 
 
-async def behind_menu(runtime, window):
-    """Return None for an ordinary window and an empty id for a menu without a target."""
+async def in_menu(runtime, window):
+    """The menu is never a destination or a source of destinations."""
     if window and (menu := controls_window(runtime)):
-        pid, main, previous = menu
+        pid, main = menu
         if window == main:
-            return previous
+            return True
         try:
             # A confirmation dialog can take focus on behalf of the menu.
             if (await run(["xdotool", "getwindowpid", window], "", timeout=1)).strip() == pid:
-                return previous
+                return True
         except (OSError, RuntimeError):
-            return ""  # The window disappeared or has no reliable owner.
-    return None
+            return None  # The window disappeared or has no reliable owner.
+    return False
 
 
-async def capture_target(runtime):
+async def capture_target(runtime, earlier=""):
     window = await focus()
-    prior = await behind_menu(runtime, window)
-    return window if prior is None else prior
+    controls = await in_menu(runtime, window)
+    if controls is None:
+        return ""
+    return earlier if controls else window
 
 
 async def ready_to_deliver(owner, target, turn):
@@ -55,7 +57,7 @@ async def ready_to_deliver(owner, target, turn):
         active = await focus()
         if active == target:
             return
-        if (not waiting or active) and await behind_menu(owner.runtime, active) is None:
+        if (not waiting or active) and not await in_menu(owner.runtime, active):
             break
         if not waiting:
             await owner.publish(pipeline="waiting for you to return to the original window")
@@ -379,7 +381,7 @@ class OrderedController(Controller):
                 take.cut_off = True
             if take.capture_active and not self.cut_off:
                 # You can move to the intended editor while dictating.
-                target = await capture_target(self.runtime)
+                target = await capture_target(self.runtime, take.target)
                 if (take not in self.pending_takes or not take.capture_active
                         or take._cleanup_active or take.retirement_lock.locked()):
                     return  # Failure or natural stop while finding the window.
@@ -394,7 +396,7 @@ class OrderedController(Controller):
             return
         if (self.listener and self.listener.segments is not None and self.capture_active
                 and not self.cut_off):
-            self.listener.target = await capture_target(self.runtime)
+            self.listener.target = await capture_target(self.runtime, self.listener.target)
         await super().stop()
 
     async def accept(self, text, session=None, *, clip=None):

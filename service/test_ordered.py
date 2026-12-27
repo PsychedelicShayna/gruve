@@ -331,9 +331,12 @@ sys.stdout.write(text.upper())''')
             self.assertEqual(self.history.recent()[-1]["status"], "Kept in history")
 
     async def test_stop_in_controls_waits_for_original_target(self):
-        with register(self.run_dir, 88, "42"), patch("gruve.service.ordered.focus", return_value="88") as active:
+        with register(self.run_dir, 88), patch("gruve.service.ordered.focus", return_value="42") as active, \
+                patch("gruve.service.ordered.run", return_value="0"):
             self.ready("mine")
-            await self.record("mine")
+            await self.begin("mine")
+            active.return_value = "88"   # Raise the already running menu over this editor.
+            await self.call("toggle")
             await self.until(lambda: "original window" in self.controller.state["queue"][0]["pipeline"])
             self.assertFalse(self.file.exists())
             self.assertTrue(self.controller.state["queue"][0]["can_hold"])
@@ -343,9 +346,11 @@ sys.stdout.write(text.upper())''')
         self.assertIsNone(current(self.run_dir))
 
     async def test_hold_in_controls_releases_delivery_without_pasting(self):
-        with register(self.run_dir, 88, "42"), patch("gruve.service.ordered.focus", return_value="88"):
+        with patch("gruve.service.ordered.focus", return_value="42"):
+            await self.begin("mine")
+        with register(self.run_dir, 88), patch("gruve.service.ordered.focus", return_value="88"):
             self.ready("mine")
-            await self.record("mine")
+            await self.call("toggle")
             await self.until(lambda: "original window" in self.controller.state["queue"][0]["pipeline"])
             entry = self.controller.state["queue"][0]
             await self.call("hold", id=entry["id"], started=entry["started"])
@@ -355,14 +360,33 @@ sys.stdout.write(text.upper())''')
 
     async def test_controls_timeout_never_changes_the_destination(self):
         self.ready("mine")
-        with register(self.run_dir, 88, "42"), patch("gruve.service.ordered.focus", return_value="88"), \
-                patch("gruve.service.ordered.MENU_WAIT", 0):
-            with register(self.run_dir, 89, "33") as previous:
-                self.assertEqual(previous[1:], ("88", "42"))
+        with register(self.run_dir, 88), patch("gruve.service.ordered.focus", side_effect=["42", "88", "88"]), \
+                patch("gruve.service.ordered.run", return_value="0"), patch("gruve.service.ordered.MENU_WAIT", 0):
+            with register(self.run_dir, 89) as previous:
+                self.assertEqual(previous[1], "88")
             await self.record("mine")
             await self.delivered()
         self.assertFalse(self.file.exists())
         self.assertEqual(self.history.recent()[0]["status"], "Not delivered")
+
+    async def test_start_and_stop_inside_controls_has_no_implicit_destination(self):
+        self.ready("mine")
+        with register(self.run_dir, 88), patch("gruve.service.ordered.focus", return_value="88"):
+            await self.record("mine")
+            await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]["text"], "mine")
+
+    async def test_unknown_window_cannot_redirect_to_an_earlier_editor(self):
+        self.ready("mine")
+        with patch("gruve.service.ordered.focus", return_value="42") as active:
+            await self.begin("mine")
+            with register(self.run_dir, 88), patch("gruve.service.ordered.run", side_effect=RuntimeError):
+                active.return_value = "77"
+                await self.call("toggle")
+                active.return_value = "42"
+                await self.delivered()
+        self.assertFalse(self.file.exists())
 
     async def test_changed_target_keeps_the_text_and_never_executes_input(self):
         self.ready("mine")
