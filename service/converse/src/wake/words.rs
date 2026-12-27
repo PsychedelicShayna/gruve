@@ -106,6 +106,13 @@ pub(super) fn address(text: &str) -> Option<(Phrase, &str)> {
 }
 
 pub(super) fn follow_up(words: &str) -> bool {
+    // A connector alone says nothing about the addressee. Even after one,
+    // require a complete, recognisable follow-up rather than a matching prefix.
+    let words = ["now ", "and then ", "instead "]
+        .iter()
+        .find_map(|prefix| words.strip_prefix(prefix))
+        .unwrap_or(words);
+    let words = words.strip_prefix("please ").unwrap_or(words);
     matches!(
         words,
         "why"
@@ -137,25 +144,26 @@ pub(super) fn follow_up(words: &str) -> bool {
             | "more"
             | "say that again"
             | "go ahead"
-    ) || [
-        "explain",
-        "elaborate",
-        "please explain",
-        "please elaborate",
-        "can you explain",
-        "could you explain",
-        "please repeat",
-        "now ",
-        "and then ",
-        "instead ",
-        "read it ",
-        "why did ",
-        "why didn ",
-        "why can ",
-        "why not ",
-    ]
-    .iter()
-    .any(|start| words.starts_with(start))
+            | "explain"
+            | "explain it"
+            | "explain that"
+            | "explain what happened"
+            | "can you explain"
+            | "could you explain"
+            | "elaborate"
+            | "elaborate on that"
+            | "repeat"
+            | "repeat it"
+            | "read it aloud"
+            | "read it to me"
+            | "read it out loud"
+            | "why did you do that"
+            | "why didn t that work"
+            | "why can t you"
+            | "restore the current window"
+            | "full screen the current window"
+            | "full screen this window"
+    )
 }
 
 /// Give an unfinished thought room to continue. The detector has already waited

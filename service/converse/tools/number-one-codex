@@ -1,6 +1,8 @@
 #!/usr/bin/python3 -I
 """Run a separate conversation on the current desktop, with a matching listener and panel."""
+from contextlib import ExitStack
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -78,7 +80,24 @@ def wait_for_audio(service):
     raise RuntimeError("No microphone audio arrived. Check the selected input and the local models.")
 
 
-def pause_regular(runtime):
+def regular_matches():
+    identity = HERE.parent / "regular.sha256"
+    if not LEGACY.is_file() or not identity.is_file():
+        return False
+    with LEGACY.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest() == identity.read_text().strip()
+
+
+def regular_unit():
+    result = subprocess.run(
+        ["systemctl", "--user", "show", UNIT, "--property=MainPID,Transient"],
+        capture_output=True, text=True, check=True, timeout=4,
+    )
+    props = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    return int(props["MainPID"]), props["Transient"] == "yes"
+
+
+def pause_regular(runtime, recovery):
     # Inspect and end the very same service on the very same connection. Avoid
     # stopping another trial or taking over in the middle of a job.
     path = runtime / "gruve/converse.sock"
@@ -87,10 +106,15 @@ def pause_regular(runtime):
         try:
             conn.connect(str(path))
         except (FileNotFoundError, ConnectionRefusedError):
-            return False
+            return
         pid, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        if uid != os.getuid() or not LEGACY.is_file() or not LEGACY.samefile(f"/proc/{pid}/exe"):
-            raise RuntimeError("Another assistant owns the microphone. End it before starting a trial.")
+        if (uid != os.getuid() or regular_unit() != (pid, True)
+                or not LEGACY.samefile(f"/proc/{pid}/exe")
+                or Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") != [os.fsencode(LEGACY), b"on", b""]):
+            raise RuntimeError("Another assistant is running. End it in its own menu before starting a trial.")
+        if not regular_matches():
+            raise RuntimeError("The installed assistant differs from the recorded build. "
+                               "Switch it off in the regular menu before using this trial.")
         with conn.makefile("rb") as reply:
             conn.sendall(b'{"status":true}\n')
             status = json.loads(reply.readline(1_048_576))["status"]
@@ -101,20 +125,36 @@ def pause_regular(runtime):
             # The socket can close a moment before the process releases its lock.
             fd = os.pidfd_open(pid)
             try:
+                # The peer can exit even if the acknowledgement times out.
+                recovery.callback(restore_regular, pid)
                 conn.sendall(b'{"end":true}\n')
                 if reply.readline():
                     raise RuntimeError("The regular assistant declined to end.")
                 exited = select.poll()
                 exited.register(fd, select.POLLIN)
-                exited.poll(5000)
+                if not exited.poll(20000):
+                    raise RuntimeError("The regular assistant is still shutting down. Check it in the GRUVE menu.")
             finally:
                 os.close(fd)
-    return True
 
 
-def restore_regular():
+def restore_regular(paused_pid):
     # The normal desktop menu owns this transient unit. Restart only if this
     # process previously paused its service. Keep the original configuration.
+    # A slow exit can race the timeout in pause_regular. Never stop a
+    # replacement, retry the end request or compete for the microphone.
+    for _ in range(20):
+        current = regular_unit()[0]
+        if current != paused_pid:
+            break
+        time.sleep(.1)
+    else:
+        raise RuntimeError("The original assistant has not exited. Check the regular menu before restarting it.")
+    if current or active():
+        tell("An assistant has already started. Leaving it alone.")
+        return
+    if not regular_matches():
+        raise RuntimeError("The regular assistant changed during the trial. Start it from its own menu.")
     args = ["systemd-run", "--user", "--quiet", f"--unit={UNIT}"]
     for key in ("DISPLAY", "XAUTHORITY", "I3SOCK", "PATH", "GRUVE_LISTENER_MODELS"):
         if os.environ.get(key):
@@ -139,9 +179,22 @@ def panel():
     return feed, view
 
 
+def finish_child(child, grace):
+    if child.poll() is not None:
+        return
+    child.terminate()
+    try:
+        child.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        # Only a child started here, never the regular service.
+        child.kill()
+        child.wait(timeout=3)
+        tell("A trial process had to be stopped forcibly. Its last entry may be missing.")
+
+
 def run_trial(switch):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
-    with (runtime / "gruve-codex-trial.lock").open("a") as lock:
+    with (runtime / "gruve-codex-trial.lock").open("a") as lock, ExitStack() as recovery:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if active():
             raise RuntimeError("Codex is already on.")
@@ -150,7 +203,6 @@ def run_trial(switch):
         for name in ("gruve-converse", "gruve-listen", "gruve-overlay"):
             if not os.access(HERE / name, os.X_OK):
                 raise RuntimeError(f"The trial is missing {name}.")
-        stopped = False
         service = None
         children = []
         ending = False
@@ -161,11 +213,19 @@ def run_trial(switch):
             if service and service.poll() is None:
                 service.terminate()
 
+        def until_exit():
+            while not ending:
+                try:
+                    return service.wait(timeout=.5)
+                except subprocess.TimeoutExpired:
+                    pass
+            return 0
+
         signal.signal(signal.SIGINT, end)
         signal.signal(signal.SIGTERM, end)
         try:
             if switch:
-                stopped = pause_regular(runtime)
+                pause_regular(runtime, recovery)
             if ending:
                 return 0
             service = subprocess.Popen([*CONTROL, "on"], start_new_session=True)
@@ -177,23 +237,19 @@ def run_trial(switch):
                     tell(wait_for_audio(service))
                     if children[-1].poll() is not None:
                         tell("The overlay could not start. Voice control is still available.")
-                    return service.wait()
+                    return until_exit()
                 time.sleep(.1)
             if ending:
                 return 0
             raise RuntimeError("The trial did not start. Check settings or use try to switch assistants.")
         finally:
-            if service and service.poll() is None:
-                service.terminate()
-                service.wait(timeout=20)
-            for child in children:
-                try:
-                    child.wait(timeout=4)
-                except subprocess.TimeoutExpired:
-                    child.terminate()
-                    child.wait(timeout=3)
-            if stopped:
-                restore_regular()
+            # Recovery is registered before shutdown, outside this cleanup.
+            # A failed panel must not prevent the original assistant returning.
+            with ExitStack() as cleanup:
+                for child in children:
+                    cleanup.callback(finish_child, child, 4)
+                if service is not None:
+                    cleanup.callback(finish_child, service, 20)
 
 
 def main(args):

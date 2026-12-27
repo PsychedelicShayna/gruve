@@ -248,6 +248,12 @@ fn window_step(order: &OrderFacts, window: &WindowThen) -> Option<String> {
     Some(format!("window step: {action} {} {pid}", window.xid))
 }
 
+/// Does the renderer give the startup hook a chance to act on this prompt?
+pub fn offers_window_step(body: &Prompting, surroundings: &Surroundings) -> bool {
+    matches!((body, &surroundings.window), (Prompting::Order(order), Some(window))
+        if window_step(order, window).is_some())
+}
+
 fn render_order(order: &OrderFacts, surroundings: &Surroundings) -> String {
     let mut lines = vec![
         format!("[gruve order {}]", order.utt.0),
