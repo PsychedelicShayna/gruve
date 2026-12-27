@@ -161,6 +161,40 @@ fn no_echo_during_speech_or_its_tail_and_replies_get_the_full_window() {
 }
 
 #[test]
+fn microphone_audio_is_not_proof_that_the_decoder_loaded() {
+    let mut wake = listener();
+    wake.loading = true;
+    assert!(!wake.listener_ready());
+    wake.decoder_loaded(false);
+    assert!(!wake.listener_ready());
+    assert!(
+        wake.description(EarState::Asleep)
+            .unwrap()
+            .contains("failed")
+    );
+    say(&mut wake, 1, "Computer, move it.", 10);
+    assert!(wake.ready_order(3_000, false).is_none());
+    wake.decoder_loaded(true);
+    assert!(wake.listener_ready());
+}
+
+#[test]
+fn a_connector_cannot_admit_a_conversation_or_an_extra_instruction() {
+    for text in [
+        "Now I need to tell you about the doctor.",
+        "Instead pay the invoice.",
+        "And then we went shopping.",
+        "Explain that and erase my files.",
+    ] {
+        let mut wake = listener();
+        wake.observe(&report(State::Complete), at(20));
+        say(&mut wake, 1, text, 300);
+        assert!(wake.ready_order(4_000, false).is_none(), "{text}");
+    }
+    assert!(words::follow_up("now please restore this window"));
+}
+
+#[test]
 fn short_reply_requires_a_follow_up_and_checks_its_onset() {
     let mut wake = listener();
     wake.observe(&report(State::Complete), at(20));

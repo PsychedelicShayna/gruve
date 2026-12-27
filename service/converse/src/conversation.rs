@@ -702,7 +702,7 @@ impl Conversation {
                 self.take_heard(heard);
                 self.fire_due_timers(now_ms);
             }
-            listener::Report::Text(u64::MAX, _) => self.wake.loading = false,
+            listener::Report::Text(u64::MAX, text) => self.wake.decoder_loaded(text.is_some()),
             listener::Report::Text(request, text) if request > u64::MAX / 2 => {
                 let at = self.now();
                 if let Some(text) = text
@@ -811,7 +811,7 @@ impl Conversation {
                 let _ = status.send(Status {
                     snapshot: self.snapshot(),
                     is_waiting: self.is_waiting(),
-                    listener_ready: self.wake.ready && !self.wake.loading,
+                    listener_ready: self.wake.listener_ready(),
                     listening: self
                         .wake
                         .description(self.snapshot().ear)
