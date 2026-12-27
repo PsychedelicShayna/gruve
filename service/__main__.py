@@ -14,8 +14,8 @@ def main():
     os.environ['PYTHONPATH'] = python_path()  # Engines and filters import this package too.
     parser = argparse.ArgumentParser(prog='gruve', epilog='`gruve speak` chooses voices and reads the selected text aloud; see `gruve speak --help`. `gruve listen` starts the always-on listener. `gruve pair` connects a phone, and `gruve link` runs its receiver. Delivery is configured by the directory holding --config: presets/, input-methods/, and the active-preset / active-input-method symlinks.')
     parser.add_argument('--runtime', type=Path, default=None)
-    parser.add_argument('--config', type=Path, default=config_path())
-    parser.add_argument('--state', type=Path, default=state_folder()/'selection.json')
+    parser.add_argument('--config', type=Path)
+    parser.add_argument('--state', type=Path)
     sub = parser.add_subparsers(dest='command', required=True)
     for name in ('daemon', 'start', 'stop', 'toggle', 'status', 'subscribe'):
         sub.add_parser(name)
@@ -61,10 +61,16 @@ def main():
     usage = sub.add_parser('usage')
     usage.add_argument('json', help='Optional usage object, e.g. input_tokens/output_tokens')
     args = parser.parse_args()
-    home = Home(args.config.parent)
     try:
-        if args.command != 'migrate' and args.runtime is None:
-            args.runtime = runtime_folder(DICTATION)
+        if args.command == 'migrate':
+            from .migrate import migrate
+            for line in migrate(apply=args.apply, runtime=args.runtime):
+                print(line)
+            return 0
+        args.config = args.config or config_path()
+        args.state = args.state or state_folder()/'selection.json'
+        args.runtime = args.runtime or runtime_folder(DICTATION)
+        home = Home(args.config.parent)
         if args.command in ('keys', 'daemon'):
             from ..core.paths import check_installation
             check_installation()
@@ -74,11 +80,6 @@ def main():
                 return keys.main(['--direct', args.provider])
             for provider, status in keys.availability().items():
                 print(f'{provider:<14} {status}')
-            return 0
-        if args.command == 'migrate':
-            from .migrate import migrate
-            for line in migrate(apply=args.apply, runtime=args.runtime):
-                print(line)
             return 0
         if args.command in ('retry-pause', 'retry-resume', 'retry-status'):
             from ..transcribe.retries import retry_paused_file

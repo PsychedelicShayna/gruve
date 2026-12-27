@@ -171,6 +171,36 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Dictation files in both"):
             paths.check_installation()
 
+    def test_existing_destination_locks_are_reused(self):
+        current = paths.data_home() / "gruve"
+        for name in ("auth.lock", "auth.json"):
+            (self.data / name).rename(current / name)
+        (current / "refresh-worker.lock").touch(mode=0o600)
+        lock = current / "auth.lock"
+        inode = lock.stat()
+        with lock.open() as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, "in use"):
+                migrate(apply=True)
+        self.assertFalse((self.data / "auth.lock").exists())
+        self.assertEqual(len(migrate(apply=True)), 3)
+        self.assertTrue(os.path.samestat(inode, lock.stat()))
+        self.assertEqual(signin.load(self.data / "auth.json"), {"test": "first"})
+
+    def test_direct_credentials_refuse_two_different_stores(self):
+        (self.config / "keys").mkdir(mode=0o700)
+        original = (self.old / "keys/anthropic.b64").read_bytes()
+        with self.assertRaises(RuntimeError):
+            keys.load_key("anthropic")
+        with self.assertRaisesRegex(ValueError, "Dictation files in both"):
+            keys._store("anthropic", b"changed")
+        self.assertEqual((self.old / "keys/anthropic.b64").read_bytes(), original)
+        self.assertFalse((self.config / "keys/anthropic.b64").exists())
+        (paths.data_home() / "gruve/auth.json").touch(mode=0o600)
+        with self.assertRaisesRegex(ValueError, "Dictation files in both"):
+            with signin.locked_store():
+                self.fail("must not open either store")
+
     def test_ambiguous_runtime_requires_an_explicit_folder(self):
         with patch.dict(os.environ, XDG_RUNTIME_DIR=""):
             with self.assertRaisesRegex(ValueError, "runtime"):

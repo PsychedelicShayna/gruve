@@ -136,6 +136,8 @@ def _move(role, old, new, source):
             _sync(old)
             os.rename(old, new)
             revert.pop_all()
+    elif role == "data" and (new / ".env").exists():
+        (new / ".env").chmod(0o600)
     if not os.path.lexists(old):
         old.symlink_to(os.path.relpath(new, old.parent), target_is_directory=True)
     if not old.is_symlink() or old.resolve() != new.resolve():
@@ -167,13 +169,23 @@ def migrate(*, apply=False, runtime=None):
                     new.mkdir(mode=0o700, parents=True, exist_ok=True)
                     _owned(new)
                     new.chmod(0o700)
-                _lock(locks, source, directory=True)
+                folders = [source]
+                if source != new and new.is_dir():
+                    folders.append(new)
+                for folder in folders:
+                    _lock(locks, folder, directory=True)
                 if role == "data":
-                    # The detached refresh worker takes these in this order.
+                    # Reuse each lock inode, even when the old folder is
+                    # empty and a newer sign-in already lives at the target.
                     for filename in ("refresh-worker.lock", "auth.lock"):
-                        _lock(locks, source / filename)
-                if role == "settings" and (source / "presets").is_dir():
-                    _lock(locks, source / "presets", directory=True)
+                        existing = next((root / filename for root in folders
+                                         if os.path.lexists(root / filename)), None)
+                        owner = new if (new / "auth.json").is_file() else source
+                        _lock(locks, existing or owner / filename)
+                if role == "settings":
+                    for folder in folders:
+                        if (folder / "presets").is_dir():
+                            _lock(locks, folder / "presets", directory=True)
             if list(_plan()) != plan:
                 raise ValueError("The installation changed. Review the migration again.")
             for entry in plan:

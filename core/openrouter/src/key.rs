@@ -15,8 +15,9 @@ use rustix::fs::{CWD, Mode, OFlags, openat};
 #[path = "../../config_folder.rs"]
 mod config_folder;
 
-fn key_folder(home: &Path) -> PathBuf {
-    config_folder::settings(home).join("keys")
+fn key_folder(home: &Path) -> Result<PathBuf, KeyUnavailable> {
+    let settings = config_folder::settings(home).map_err(|_| KeyUnavailable)?;
+    Ok(settings.join("keys"))
 }
 
 const PERMISSION_BITS: u32 = 0o7777;
@@ -76,7 +77,7 @@ impl Key {
 
     /// The key that the person has stored for OpenRouter.
     pub fn load() -> Result<Self, KeyUnavailable> {
-        let folder = key_folder(&find_config_home().ok_or(KeyUnavailable)?);
+        let folder = key_folder(&find_config_home().ok_or(KeyUnavailable)?)?;
         Self::load_from(&folder)
     }
 
@@ -134,17 +135,26 @@ mod tests {
         let root = make_private_folder();
         let old = root.path().join("bnuuy-stt");
         let new = root.path().join("gruve");
-        assert_eq!(key_folder(root.path()), new.join("keys"));
+        assert_eq!(key_folder(root.path()).unwrap(), new.join("keys"));
         let custom = root.path().join("dotfiles");
         fs::create_dir(&custom).unwrap();
         symlink(&custom, &old).unwrap();
-        assert_eq!(key_folder(root.path()), old.join("keys"));
+        assert_eq!(key_folder(root.path()).unwrap(), old.join("keys"));
         fs::remove_file(&old).unwrap();
         fs::create_dir(&old).unwrap();
-        assert_eq!(key_folder(root.path()), old.join("keys"));
+        assert_eq!(key_folder(root.path()).unwrap(), old.join("keys"));
         fs::rename(&old, &new).unwrap();
         symlink(&new, &old).unwrap();
-        assert_eq!(key_folder(root.path()), new.join("keys"));
+        assert_eq!(key_folder(root.path()).unwrap(), new.join("keys"));
+    }
+
+    #[test]
+    fn two_key_stores_are_never_resolved_by_preference() {
+        let root = make_private_folder();
+        for name in ["bnuuy-stt", "gruve"] {
+            fs::create_dir_all(root.path().join(name).join("keys")).unwrap();
+        }
+        assert_eq!(key_folder(root.path()), Err(KeyUnavailable));
     }
 
     #[test]

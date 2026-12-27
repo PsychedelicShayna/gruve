@@ -144,7 +144,7 @@ struct App {
 }
 
 fn main() -> io::Result<()> {
-    let args = parse_args();
+    let args = parse_args()?;
     if args.print_paths {
         println!("{}", args.runtime.display());
         println!("{}", args.config_dir.display());
@@ -185,7 +185,7 @@ fn main() -> io::Result<()> {
     }
 }
 
-fn parse_args() -> Args {
+fn parse_args() -> io::Result<Args> {
     let mut runtime = None;
     let mut config_dir = None;
     let mut launcher = None;
@@ -206,15 +206,15 @@ fn parse_args() -> Args {
             _ => {}
         }
     }
-    Args {
+    Ok(Args {
         runtime: runtime.unwrap_or_else(default_runtime),
-        config_dir: config_dir.unwrap_or_else(default_config_dir),
+        config_dir: config_dir.map_or_else(default_config_dir, Ok)?,
         launcher: launcher.unwrap_or_else(default_launcher),
         print_paths,
         tts,
         voice_runtime: voice_runtime.unwrap_or_else(|| tts::runtime("bnuuy-voice")),
         tts_control: tts_control.unwrap_or_else(|| tts::runtime("bnuuy-tts").join("sockets/control.sock")),
-    }
+    })
 }
 
 /// A folder of the XDG base directory rules, by which an empty variable counts as unset.
@@ -233,7 +233,7 @@ fn default_runtime() -> PathBuf {
 #[path = "../../../core/config_folder.rs"]
 mod config_folder;
 
-fn default_config_dir() -> PathBuf {
+fn default_config_dir() -> io::Result<PathBuf> {
     let home = folder("XDG_CONFIG_HOME").unwrap_or_else(|| home_dir().join(".config"));
     config_folder::settings(&home)
 }

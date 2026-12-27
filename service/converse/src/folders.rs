@@ -59,7 +59,7 @@ impl Folders {
     pub fn find() -> anyhow::Result<Folders> {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
         let config = find_folder("XDG_CONFIG_HOME", ".config")?;
-        let settings = config_folder::settings(&config).join("config.toml");
+        let settings = config_folder::settings(&config)?.join("config.toml");
         Ok(Folders {
             settings,
             state: find_folder("XDG_STATE_HOME", ".local/state")?.join("gruve/converse"),

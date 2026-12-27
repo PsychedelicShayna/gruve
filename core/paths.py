@@ -67,19 +67,17 @@ def _dictation(home: Path, markers, destination: str = GRUVE) -> Path:
     # left behind by an older program must not hide newer sign-ins.
     if not old.is_dir() or (new.is_dir() and old.samefile(new)):
         return new
-    if _populated(new, markers) and not _populated(old, markers):
+    if _populated(new, markers):
+        if _populated(old, markers):
+            raise ValueError(f"Dictation files in both {old} and {new}. Run gruve migrate to check for conflicts.")
         return new
     return old
 
 
 def check_installation():
-    for home, destination, markers in ((config_home(), GRUVE, _SETTINGS),
-                                       (data_home(), GRUVE, _DATA),
-                                       (state_home(), "gruve/dictation", _STATE)):
-        old, new = home / DICTATION, home / destination
-        if (old.is_dir() and new.is_dir() and not old.samefile(new)
-                and _populated(old, markers) and _populated(new, markers)):
-            raise ValueError(f"Dictation files in both {old} and {new}. Run gruve migrate to check for conflicts.")
+    settings_folder()
+    data_folder()
+    state_folder()
 
 
 def settings_folder() -> Path:
