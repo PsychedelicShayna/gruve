@@ -262,6 +262,28 @@ fn short_reply_requires_a_follow_up_and_checks_its_onset() {
 }
 
 #[test]
+fn every_segment_of_an_unnamed_short_reply_must_fit_the_follow_up() {
+    for (second, wanted) in [
+        ("And pay the invoice.", None),
+        ("Stop.", Some("Stop.")),
+        ("Number One, show my calendar.", Some("show my calendar.")),
+    ] {
+        let mut wake = listener();
+        wake.observe(&report(State::Complete), at(20));
+        say(&mut wake, 1, "Elaborate on that.", 300);
+        assert!(wake.ready_order(2_200, false).is_none());
+        assert!(wake.pending.is_some());
+        say(&mut wake, 2, second, 2_300);
+        let result = wake.ready_order(8_000, false);
+        assert_eq!(result.as_ref().map(|o| o.text.as_str()), wanted, "{second}");
+        if let Some(order) = result.filter(|_| second.starts_with("Number One")) {
+            assert_eq!(order.began, Began::Wake(Phrase::NumberOne));
+            assert_eq!(order.from, at(2_300).sample);
+        }
+    }
+}
+
+#[test]
 fn stop_discards_the_pending_order_instead_of_appending_to_it() {
     let mut wake = listener();
     say(&mut wake, 1, "Number one, delete the", 0);

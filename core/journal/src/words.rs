@@ -52,6 +52,7 @@ pub fn without_words(envelope: &Envelope) -> Envelope {
         Event::Held {
             report: Some(report),
         } => empty_note(report),
+        Event::ShellStarted { call } | Event::ShellEnded { call } => call.0.clear(),
         Event::ReportSeen { call, report } => {
             call.0.clear();
             empty_note(report);
