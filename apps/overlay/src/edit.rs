@@ -97,17 +97,21 @@ impl Draft {
             Tone::Listening
         };
         let mut line = StatusLine::new(tone, format!("{name}  /  {action}"));
+        let mut hints = Vec::new();
         if let Some(score) = self.score {
-            let hint = if let Some(complete) = self.complete {
-                format!(
-                    "Request {:.0}%   Complete {:.0}%",
-                    score * 100.0,
-                    complete * 100.0
-                )
-            } else {
-                format!("Word score {:.0}%", score * 100.0)
+            let what = match self.label.as_str() {
+                "Request" | "Checking request" => "Request",
+                "Word" | "Checking word" => "Word score",
+                _ if self.complete.is_some() => "Request",
+                _ => "Score",
             };
-            line = line.with_hint(hint);
+            hints.push(format!("{what} {:.0}%", score * 100.));
+        }
+        if let Some(complete) = self.complete {
+            hints.push(format!("Complete {:.0}%", complete * 100.));
+        }
+        if !hints.is_empty() {
+            line = line.with_hint(hints.join("   "));
         } else if self.mark.is_some() && self.active {
             line = line.with_hint("Luna, undo  ·  Luna, confirm");
         }
@@ -658,6 +662,31 @@ mod tests {
             frame.glyphs.iter().find(|g| g.letter == 'B').unwrap().row,
             6.
         );
+    }
+
+    #[test]
+    fn labels_and_completeness_have_independent_meanings() {
+        for (label, score, complete, hint) in [
+            ("Request", Some(0.94), None, "Request 94%"),
+            ("Word", Some(0.52), None, "Word score 52%"),
+            (
+                "Word",
+                Some(0.52),
+                Some(0.26),
+                "Word score 52%   Complete 26%",
+            ),
+            ("Request", None, Some(0.42), "Complete 42%"),
+        ] {
+            let line = format!(
+                "{}\n",
+                json!({"active":true,"text":"A kite","label":label,"score":score,"complete":complete})
+            );
+            follow_edits(line.as_bytes(), |d, _| {
+                assert_eq!(d.status(104).line.hint.as_deref(), Some(hint));
+                true
+            })
+            .unwrap();
+        }
     }
 
     #[test]
