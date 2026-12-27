@@ -275,6 +275,10 @@ impl Hearing {
         self.pc_sound.note(self.newest_sample, Some(is_playing));
     }
 
+    pub fn quiet_since(&self, from: u64) -> bool {
+        self.pc_sound.judge(&(from..self.newest_sample)) == Witness::Clear
+    }
+
     /// Who said this piece, if the silence of this PC tells it.
     fn find_witness(&self, seg: SegId) -> Witness {
         let stretch = self.recordings.find_piece(seg);

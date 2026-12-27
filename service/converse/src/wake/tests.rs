@@ -184,3 +184,71 @@ fn stop_discards_the_pending_order_instead_of_appending_to_it() {
     assert_eq!(wake.ready_order(2900, false).unwrap().text, "Stop.");
     assert!(wake.ready_order(6_000, false).is_none());
 }
+
+#[test]
+fn a_preview_can_light_the_display_but_only_final_words_may_start_an_order() {
+    let mut wake = listener();
+    let seg = SegId(22);
+    wake.listen(&Event::SpeechStart { seg, sample: 0 }, true, at(0), || None);
+    assert_eq!(wake.prefix(seg, at(500).sample), None);
+    let (request, _) = wake.prefix(seg, at(1100).sample).unwrap();
+    assert_eq!(wake.prefix(seg, at(1500).sample), None);
+    let event = wake
+        .preview(request, "Computer, close", at(1500), |_| true)
+        .unwrap();
+    assert!(
+        matches!(event,Event::WakeHeard{before,after,..} if before.is_empty() && after.is_empty())
+    );
+    assert!(wake.take_cue());
+    assert!(wake.show_level(seg));
+    assert!(wake.ready_order(1800, false).is_none());
+    wake.listen(
+        &Event::SpeechEnd {
+            seg,
+            from: 0,
+            to: at(2000).sample,
+        },
+        true,
+        at(2750),
+        || None,
+    );
+    answer(
+        &mut wake,
+        22,
+        "Computer science is fascinating.",
+        Witness::Clear,
+        3200,
+    );
+    assert!(wake.ready_order(20_000, false).is_none());
+    assert_eq!(wake.showing(), None);
+    assert!(!wake.show_level(seg));
+}
+
+#[test]
+fn a_late_probe_cannot_steal_the_next_turn() {
+    let mut wake = listener();
+    let seg = SegId(18);
+    wake.listen(&Event::SpeechStart { seg, sample: 0 }, true, at(0), || None);
+    let (request, _) = wake.prefix(seg, at(1100).sample).unwrap();
+    assert!(
+        wake.preview(request, "Number One", at(1300), |_| false)
+            .is_none()
+    );
+    wake.observe(
+        &Event::User {
+            command: Command::Stop,
+        },
+        at(1440),
+    );
+    assert!(
+        wake.preview(request, "Number One", at(1660), |_| true)
+            .is_none()
+    );
+    say(&mut wake, 19, "Computer.", 34_000);
+    assert_eq!(wake.expire(36_000), vec![seg]);
+    assert!(wake.showing().is_some());
+    assert!(
+        wake.preview(request, "Number One", at(36_001), |_| true)
+            .is_none()
+    );
+}

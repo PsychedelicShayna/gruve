@@ -543,6 +543,18 @@ impl Conversation {
                 let asleep = self.machine.snapshot().ear == EarState::Asleep;
                 let at = self.now();
                 if self.wake.listen(&event, asleep, at, || self.work.look()) {
+                    if let Event::SpeechLevel { seg, sample, .. } = event {
+                        if let Some((request, from)) = self.wake.prefix(seg, sample)
+                            && self.hearing.quiet_since(from)
+                            && let Some(samples) = self.hearing.recordings.prefix(from, sample)
+                        {
+                            self.listener.recognise(request, samples);
+                        }
+                        if self.wake.show_level(seg) {
+                            self.show_live(event, at);
+                        }
+                        continue;
+                    }
                     if let Event::TextSegment {
                         seg, last: true, ..
                     }
@@ -558,6 +570,13 @@ impl Conversation {
             let seq = self.take(event.clone(), cause);
             self.hearing.note_told(&event, seq);
         }
+    }
+
+    /// Provisional cues and volume for the display never enter the journal
+    /// or the machine. They contain no words or data from the window.
+    fn show_live(&mut self, event: Event, at: Moment) {
+        let envelope = self.stream.number(event, None, at);
+        self.stream.publish(&envelope);
     }
 
     fn service_wake(&mut self) {
@@ -625,6 +644,8 @@ impl Conversation {
                 self.announce_microphone();
                 if self.wake.enabled {
                     self.agent.prepare(self.stream.last_seq());
+                    // Load the local decoder without sending anybody's words.
+                    self.listener.recognise(u64::MAX, vec![0; 16_000]);
                 }
             }
             listener::Report::Event(envelope) => {
@@ -649,6 +670,16 @@ impl Conversation {
                 let heard = self.hearing.settle(now_ms);
                 self.take_heard(heard);
                 self.fire_due_timers(now_ms);
+            }
+            listener::Report::Text(request, text) if request > u64::MAX / 2 => {
+                let at = self.now();
+                if let Some(text) = text
+                    && let Some(event) = self
+                        .wake
+                        .preview(request, &text, at, |from| self.hearing.quiet_since(from))
+                {
+                    self.show_live(event, at);
+                }
             }
             listener::Report::Text(request, text) => {
                 let answer = self.hearing.note_answer(request, text);

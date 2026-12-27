@@ -160,6 +160,22 @@ impl Recordings {
         (open.iter().map(|it| it.utt).collect(), new)
     }
 
+    /// Only the start of this piece, for a local check while the person is
+    /// still speaking. Do not pad it with anyone's words before the onset.
+    pub fn prefix(&self, from: u64, until: u64) -> Option<Vec<i16>> {
+        let oldest = self.end - self.recent.len() as u64;
+        let end = until.min(self.end);
+        if from < oldest || end < from + 14_400 {
+            return None;
+        }
+        Some(
+            self.recent
+                .range((from - oldest) as usize..(end - oldest) as usize)
+                .copied()
+                .collect(),
+        )
+    }
+
     /// Records the utterance from here on. Returns what was heard of it before. Whoever was speaking
     /// when the key was pressed had begun earlier.
     pub fn begin(&mut self, utt: UttId, from: u64, pressed: u64) -> Vec<i16> {

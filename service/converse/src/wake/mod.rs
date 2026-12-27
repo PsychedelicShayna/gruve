@@ -42,6 +42,8 @@ struct Piece {
     end: Option<u64>,
     began_ms: u64,
     blocked: bool,
+    checked: bool,
+    heard_name: bool,
     reply: Option<Window>,
     target: Option<WindowAtStart>,
 }
@@ -81,6 +83,7 @@ impl HandsFree {
         // identity until then so that it cannot enter a later manual turn.
         for piece in self.pieces.values_mut() {
             piece.blocked = true;
+            piece.heard_name = false;
             piece.target = None;
         }
     }
@@ -185,12 +188,77 @@ impl HandsFree {
         if let Some(pending) = &self.pending {
             return Some((EarState::Capturing, Some(pending.due)));
         }
+        if self.pieces.values().any(|p| p.heard_name) {
+            return Some((EarState::Capturing, None));
+        }
         self.reply.map(|reply| {
             let ear = match reply.kind {
                 Window::Short => EarState::OpenShort,
                 Window::Long => EarState::OpenLong,
             };
             (ear, Some(reply.until))
+        })
+    }
+
+    /// Reserve high request numbers for short local probes. The ordinary
+    /// transcription queue starts at one and counts up. Limit the extra work
+    /// to one pass over the first second of a piece.
+    pub fn prefix(&mut self, seg: SegId, sample: u64) -> Option<(u64, u64)> {
+        let piece = self.pieces.get_mut(&seg)?;
+        if piece.blocked
+            || piece.checked
+            || piece.end.is_some()
+            || self.pending.is_some()
+            || piece.reply.is_some()
+            || sample < piece.from + 1050 * SAMPLE_MS
+        {
+            return None;
+        }
+        piece.checked = true;
+        Some((u64::MAX - seg.0, piece.from))
+    }
+
+    /// A partial match can start a cue and an animation. It can never authorise
+    /// the order, even if it sounded complete. The final text must match again.
+    pub fn preview(
+        &mut self,
+        request: u64,
+        text: &str,
+        at: Moment,
+        quiet: impl FnOnce(u64) -> bool,
+    ) -> Option<Event> {
+        let seg = SegId(u64::MAX - request);
+        let (phrase, _) = words::address(text)?;
+        if self.blocked(at.mono_ms) || self.pending.is_some() {
+            return None;
+        }
+        let piece = self.pieces.get_mut(&seg)?;
+        if !piece.checked
+            || piece.blocked
+            || piece.heard_name
+            || !quiet(piece.from)
+            || at.mono_ms > piece.began_ms + 2_700
+        {
+            return None;
+        }
+        piece.heard_name = true;
+        self.cue = true;
+        Some(Event::WakeHeard {
+            seg,
+            phrase,
+            onset: piece.from,
+            before: vec![],
+            after: vec![],
+            quiet_ms: 0,
+            witness: Witness::Clear,
+            closed: false,
+        })
+    }
+
+    pub fn show_level(&self, seg: SegId) -> bool {
+        self.pieces.get(&seg).is_some_and(|piece| {
+            !piece.blocked
+                && (piece.heard_name || self.pending.is_some() || piece.reply == Some(Window::Long))
         })
     }
 
@@ -221,6 +289,8 @@ impl HandsFree {
                         end: None,
                         began_ms: at.mono_ms,
                         blocked,
+                        checked: false,
+                        heard_name: false,
                         reply,
                         target: if blocked { None } else { look() },
                     },
@@ -308,7 +378,7 @@ impl HandsFree {
                 text: String::new(),
                 due: at.mono_ms + CALL_MS,
             });
-            self.cue = true;
+            self.cue = !piece.heard_name;
         }
         let pending = self.pending.as_mut().unwrap();
         if order.is_empty() {
