@@ -33,6 +33,13 @@ def unique(text, needle):
     return start
 
 
+def ends_in_list(value):
+    """Keep continuing speech out of the last item without breaking prose."""
+    lines = value.rstrip().splitlines()
+    return len(lines) >= 2 and all(
+        re.match(r"^[ \t]*(?:[-*+•]|[0-9]+[.)])[ \t]+\S", line) for line in lines[-2:])
+
+
 def join(left, right):
     """Close the gap left by a spoken instruction, preserving dictated newlines."""
     if not left:
@@ -182,7 +189,13 @@ class Frame:
                     pos = len(source[:pos].rstrip(" "))
                 removed = source[pos:len(source)-len(right)]
                 return source[:pos] + right, Mark(pos, removed, "")
-            return source[:pos] + edit.replace + right, Mark(pos, edit.find, edit.replace)
+            # The writer may append a block by repeating the last sentence
+            # as an anchor, instead of using an insert at the same boundary.
+            value = edit.replace
+            append = value.startswith(edit.find + "\n") and "\n" in value[len(edit.find):].strip()
+            if not right and not value.endswith("\n") and (append or ends_in_list(value)):
+                value += "\n"
+            return source[:pos] + value + right, Mark(pos, edit.find, value)
         if edit.kind == "insert" and not edit.find and edit.replace.strip():
             value = edit.replace
             if "\n" in value.strip():
@@ -203,7 +216,17 @@ class Frame:
             m = self.mark
             if m.start > len(source) or not source.startswith(m.after, m.start):
                 raise Refused
-            return source[:m.start] + m.before + source[m.start + len(m.after):], None
+            left = source[:m.start] + m.before
+            end = m.start + len(m.after)
+            # A newline at the end of a block absorbed the leading space
+            # before later speech. Rejoin that boundary when restoring it.
+            # A retained instruction also used join() at that boundary.
+            tail = self.previous.output[end:]
+            prior = self.previous.edit
+            retained = prior.retain and tail == prior.instruction.lstrip(" \t")
+            if m.after.endswith("\n") and (not tail or retained):
+                return join(left, source[end:]), None
+            return left + source[end:], None
         raise Refused
 
 

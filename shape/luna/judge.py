@@ -3,9 +3,11 @@ import asyncio
 from dataclasses import asdict, dataclass
 import re
 
+from .client import Unavailable
 from .draft import Edit, Frame, Refused, Revision
-from .policy import (CHECK_POLICY, CUT, CUT_POLICY, DELETION, LATER, LATER_POLICY, MASK, MASK_POLICY, REACTION,
-                     REACTION_POLICY, REPAIR, REPLY, ROUTE, SCOPE, SETTING, SPELLING, VERIFY, WRITE)
+from .policy import (AUTOMATIC, CHECK_POLICY, CUT, CUT_POLICY, DELETION, LATER, LATER_POLICY, MASK, MASK_POLICY, REACTION,
+                     REACTION_POLICY, REPAIR, REPLY, ROUTE, SCOPE, SETTING, SHORT_REPLY_POLICY,
+                     SPELLING, TARGET, TARGET_POLICY, VERIFY, WORD, WORD_POLICY, WRITE, with_context)
 
 ADDRESS = re.compile(r"\b(?:luna|decisions)\b", re.IGNORECASE)
 
@@ -23,6 +25,25 @@ def passage(frame, context):
 
 
 def reaction(frame, text):
+    # "Undo the folder color" can only be judged if the reader sees the
+    # folder. Keep both excerpts aligned around the one reversible span.
+    mark = frame.mark
+    page = frame.previous.output
+    left = page[max(0, mark.start - 160):mark.start]
+    end = mark.start + len(mark.after)
+    right = page[end:end + 160]
+    if frame.previous.edit.kind == "repair":
+        # A passive revision consumes only through the corrected term.
+        # Complete its excerpt from that snapshot, never from later speech.
+        revision = frame.previous
+        suffix = revision.evidence[revision.consumed:]
+        right = suffix.partition(text)[0][:160]
+    return dict(original=left + mark.before + right, revised=left + mark.after + right,
+                automatic=frame.previous.edit.kind == "repair", speech=text)
+
+
+def highlighted_word(frame, text):
+    # The deletion question needs the exact highlight, not the whole sentence.
     return dict(original=frame.mark.before, replacement=frame.mark.after,
                 automatic=frame.previous.edit.kind == "repair", speech=text)
 
@@ -44,6 +65,22 @@ async def prefer(api, frame, revision, context):
     forward, back = await pair(compare(edited, source), compare(source, edited))
     return (forward["better"] >= .9 and back["better"] <= .1
             and max(forward["deliberate"], back["deliberate"]) <= .15)
+
+
+async def verify_reply(api, evidence, gap, kind):
+    # Direct "undo that" and descriptive "restore the folder color" replies
+    # score differently. Neither reading can waive the independent vetoes.
+    async with asyncio.TaskGroup() as group:
+        detailed = group.create_task(api.score(REACTION_POLICY, evidence, REPLY))
+        brief = group.create_task(api.score(SHORT_REPLY_POLICY, evidence, REPLY))
+        target = group.create_task(api.score(TARGET_POLICY, evidence, TARGET))
+        quote = group.create_task(api.score(MASK_POLICY, gap, MASK))
+    checks = detailed.result(), brief.result()
+    support = [check[kind] for check in checks]
+    opposite = "accept" if kind == "undo" else "undo"
+    return (max(support) >= .8 and min(support) >= .1
+            and max(target.result().values()) < .2 and max(quote.result().values()) < .35
+            and all(max(c[opposite], c["quoted"], c["extra"]) < .35 for c in checks))
 
 
 async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False, removal=False):
@@ -80,15 +117,13 @@ async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False, r
         return (check["word"] >= .9 and check["only"] >= .96
                 and max(check["other"], *quote.values()) < .2)
     if rev.edit.kind in ("accept", "undo"):
-        check, quote = await pair(api.score(REACTION_POLICY, reaction(frame, data["aside"]), REPLY),
-                                  api.score(MASK_POLICY, gap, MASK))
-        opposite = "accept" if rev.edit.kind == "undo" else "undo"
-        return (not rev.edit.retain and check[rev.edit.kind] >= .8
-                and max(check[opposite], check["quoted"], check["extra"], *quote.values()) < .35)
+        return not rev.edit.retain and await verify_reply(
+            api, reaction(frame, data["aside"]), gap, rev.edit.kind)
     if rev.mark and rev.edit.kind in ("change", "remove"):
         result = Frame(frame.raw, rev).text
         data["edited_excerpt"] = result[max(0, rev.mark.start-100):rev.mark.start+len(rev.mark.after)+100]
-    check, quote = await pair(api.score(CHECK_POLICY, data, VERIFY), api.score(MASK_POLICY, gap, MASK))
+    check, quote = await pair(api.score(with_context(CHECK_POLICY, context), data, VERIFY),
+                              api.score(MASK_POLICY, gap, MASK))
     confidence = min(check["direct"], check["faithful"], check["bounded"])
     # A destructive edit needs stronger agreement. A score is a signal, not
     # a calibrated probability of user satisfaction.
@@ -120,6 +155,14 @@ async def still_valid(api, raw, rev, later):
     return max(check.values()) < .5
 
 
+async def speculative_word(api, data):
+    try:
+        return await api.score(WORD_POLICY, data, WORD)
+    except Unavailable:
+        # A failed spelling lookup must not cancel a valid reply.
+        return None
+
+
 async def consider(api, frame, context, repairs, report, *, visible=True, published=None):
     """A new snapshot re-scores all unconsumed speech, including doubtful requests."""
     named = bool(ADDRESS.search(frame.fresh))
@@ -128,50 +171,75 @@ async def consider(api, frame, context, repairs, report, *, visible=True, publis
     followup = frame.raw[len(published):] if published and frame.raw.startswith(published) else ""
     if len(followup) > 480:
         followup = ""  # Distant prose no longer answers an old mark implicitly.
-    if not frame.fresh.strip() or not (named or followup.strip() or repairs):
+    if not (named or followup.strip() or repairs) or not any(c.isalnum() for c in frame.fresh):
         return None
     data = passage(frame, context)
     reaction_ready = False
+    route_policy = with_context(SETTING, context)
+    scores = None
+    spelling = None
     if followup.strip():
-        scores, reply = await pair(api.score(SETTING, data, ROUTE), api.score(
-            REACTION_POLICY, reaction(frame, followup), REACTION))
-        support = max(reply.values())
-        if support >= .85 and min(reply.values()) < .2:
-            reaction_ready = True
+        async with asyncio.TaskGroup() as group:
+            route = group.create_task(api.score(route_policy, data, ROUTE))
+            reply_check = group.create_task(api.score(REACTION_POLICY, reaction(frame, followup), REACTION))
+            if repairs and not named:
+                spelling = group.create_task(speculative_word(api, data))
+            scores, reply = await route, await reply_check
+            reaction_ready = max(reply.values()) >= .85 and min(reply.values()) < .2
+            if spelling and (scores["address"] >= .35 or (reaction_ready and scores["quotation"] < .4)):
+                spelling.cancel()
+        if reaction_ready:
             data["reaction"] = max(reply, key=reply.get)
         if scores["address"] >= .9 and scores["remove"] >= .9:
-            resolution = await api.score(SETTING, reaction(frame, followup), DELETION)
+            resolution = await api.score(SETTING, highlighted_word(frame, followup), DELETION)
             if resolution["remove"] >= .95 and resolution["dismiss"] < .15:
                 reaction_ready = True
                 data["reaction"] = "remove"
-    else:
-        scores = await api.score(SETTING, data, ROUTE)
-    address, complete = scores["address"], scores["complete"]
-    if (named or followup.strip()) and (address >= .55 or reaction_ready) and scores["quotation"] < .4:
+    elif named:
+        scores = await api.score(route_policy, data, ROUTE)
+    removal = False
+    if scores and (scores["address"] >= .55 or reaction_ready) and scores["quotation"] < .4:
+        address, complete = scores["address"], scores["complete"]
         if complete < .65 and not reaction_ready:
             report(Reading("Listening", address, complete))
             return None
         mode = "command"
+        removal = scores["remove"] >= .9
         reading = Reading("Checking request", address, complete)
-    elif repairs and not named and address < .35 and scores["quotation"] < .35 and scores["repair"] >= .6:
+    elif repairs and not named and (not scores or scores["address"] < .35):
+        # A question about quoting a command has no useful answer in plain
+        # dictation. Ask about intentional wording before proposing a repair.
+        word = spelling.result() if spelling else await api.score(WORD_POLICY, data, WORD)
+        if word is None:
+            raise Unavailable
+        if word["repair"] < .6 or max(word["verbatim"], word["deliberate"]) >= .35:
+            report(Reading(""))
+            return None
         mode = "repair"
-        reading = Reading("Checking word", scores["repair"])
+        reading = Reading("Checking word", word["repair"])
     else:
-        report(Reading("Kept as spoken", address, complete) if named or address >= .25 else Reading(""))
+        if scores and (named or scores["address"] >= .25):
+            report(Reading("Kept as spoken", scores["address"], scores["complete"]))
+        else:
+            report(Reading(""))
         return None
     report(reading)
     try:
-        edit = Edit.parse(await api.write(WRITE, dict(**data, mode=mode)))
+        policy = with_context(WRITE, context) if mode == "command" else WRITE
+        if mode == "command" and frame.mark and frame.previous.edit.kind == "repair":
+            data["automatic"] = True
+            policy += "\n" + AUTOMATIC
+        edit = Edit.parse(await api.write(policy, dict(**data, mode=mode)))
         if (edit.kind == "repair") != (mode == "repair"):
             raise Refused
-        if edit.drops_words() and scores["remove"] < .9:
+        if edit.drops_words() and not removal:
             raise Refused
         if mode == "command" and not (ADDRESS.search(edit.instruction)
                                       or edit.instruction and edit.instruction in followup):
             raise Refused
         revision = frame.propose(edit)
         if not await verify(api, frame, revision, context, resolved=data.get("reaction") == "remove",
-                            removal=scores["remove"] >= .9):
+                            removal=removal):
             raise Refused
     except Refused:
         report(Reading("Kept as spoken", reading.score, reading.complete))

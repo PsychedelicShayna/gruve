@@ -6,7 +6,8 @@ from unittest.mock import patch
 from .__main__ import replay
 from .client import Unavailable
 from .session import Session
-from .policy import CUT, DELETION, LATER, MASK, REACTION, REPAIR, REPLY, ROUTE, SCOPE, VERIFY
+from .policy import (AUTOMATIC, CUT, DELETION, LATER, MASK, PREVIOUS_TERM, REACTION, REPAIR, REPLY,
+                     ROUTE, SCOPE, SHORT_REPLY_POLICY, TARGET, VERIFY, WORD)
 
 
 class Model:
@@ -14,6 +15,7 @@ class Model:
         self.scores = scores
         self.writes = []
         self.reads = []
+        self.policies = []
         self.closed = False
         self.wait = None
         self.writing = asyncio.Event()
@@ -21,9 +23,12 @@ class Model:
 
     async def score(self, policy, data, qs):
         self.reads.append((qs, data))
+        self.policies.append((qs, policy))
         if qs is ROUTE:
             answer = dict(address=.93, complete=.98, quotation=.03,
-                          remove=.95 if self.change["kind"] == "remove" else .02, repair=.9)
+                          remove=.95 if self.change["kind"] == "remove" else .02)
+        elif qs is WORD:
+            answer = dict(repair=.9, verbatim=.01, deliberate=.01)
         elif qs is MASK:
             answer = dict(missing=.01, reported=.04)
         elif qs is REPAIR:
@@ -38,20 +43,24 @@ class Model:
             answer = dict(remove=.99, dismiss=.01)
         elif qs is SCOPE:
             answer = dict(larger=.02, highlight=.98)
+        elif qs is TARGET:
+            answer = dict(different=.01, indirect=.01)
         elif qs is REACTION or qs is REPLY:
             answer = dict(accept=.01, undo=.99, extra=.01, quoted=.01)
         else:
             raise AssertionError
-        return {k:self.scores.get(k, v) for k, v in answer.items()}
+        overrides = self.scores.get("brief", {}) if policy == SHORT_REPLY_POLICY else {}
+        return {k:overrides.get(k, self.scores.get(k, v)) for k, v in answer.items()}
 
     async def write(self, policy, data):
         self.writes.append(data)
+        self.policies.append(("write", policy))
         self.writing.set()
         if self.wait:
             await self.wait.wait()
         if data["mode"] == "repair":
             return dict(kind="repair", instruction="", find="cloud code", replace="Claude Code")
-        if data["fresh"].strip() == "Undo that.":
+        if data["fresh"].endswith("Undo that."):
             return dict(kind="undo", instruction="Undo that.", find="", replace="")
         if self.change["instruction"] in data["fresh"]:
             return self.change
@@ -87,6 +96,44 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await s.finish(raw + " Undo that.")).text, "It was red.")
         self.assertIsNone(self.views[-1][0].mark)
         self.assertTrue(api.closed)
+
+    async def test_replies_see_what_changed_without_including_the_following_speech(self):
+        api = Model()
+        s = self.editor(api)
+        head = "Other notes. " * 20
+        left = head + "I opened the "
+        right = " folder on the desktop."
+        raw = left + "red" + right + " Luna fix red."
+        s.update(raw, stable=True)
+        await s.task
+        self.assertEqual((await s.finish(raw + " Undo that.")).text, left + "red" + right)
+        for kind in (REACTION, REPLY, TARGET):
+            readings = [d for q, d in api.reads if q is kind]
+            self.assertEqual(len(readings), 2 if kind is REPLY else 1)
+            data = readings[0]
+            self.assertEqual(readings[-1], data)
+            self.assertEqual(data["original"], left[-160:] + "red" + right)
+            self.assertEqual(data["revised"], left[-160:] + "blue" + right)
+            self.assertFalse(data["automatic"])
+            self.assertEqual(data["speech"].strip(), "Undo that.")
+
+    async def test_agreement_can_strengthen_a_reply_but_never_override_a_veto(self):
+        raw = "A red box. Luna fix red."
+        for scores, restored in ((dict(undo=.65, brief=dict(undo=.94)), True),
+                                 (dict(brief=dict(undo=.71)), True),
+                                 (dict(brief=dict(undo=.05)), False),
+                                 (dict(brief=dict(accept=.45)), False),
+                                 (dict(brief=dict(quoted=.8)), False),
+                                 (dict(extra=.5), False), (dict(indirect=.7), False),
+                                 (dict(different=.2), False)):
+            with self.subTest(scores):
+                api = Model()
+                s = self.editor(api)
+                s.update(raw, stable=True)
+                await s.task
+                api.scores.update(scores)
+                result = await s.finish(raw + " Undo that.")
+                self.assertEqual(result.text, "A red box." if restored else "A blue box. Undo that.")
 
     async def test_late_quote_reverts_verified_edit(self):
         api = Model()
@@ -169,6 +216,138 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len([q for q, _ in api.reads if q is REPAIR]), 2)
             self.assertEqual(len(api.writes[0]["context"]), 3000)
 
+    async def test_spelling_checks_protect_literals_without_asking_about_commands(self):
+        raw = "I used cloud code."
+        for scores, edit in ((dict(quotation=.99), True), (dict(verbatim=.7), False),
+                             (dict(deliberate=.8), False), (dict(repair=.59), False)):
+            with self.subTest(scores):
+                api = Model(**scores)
+                s = self.editor(api, repairs=True, context="Anthropic makes Claude Code.")
+                result = await s.finish(raw)
+                self.assertEqual(result.text, "I used Claude Code." if edit else raw)
+                self.assertEqual(len(api.writes), int(edit))
+                self.assertIs(api.reads[0][0], WORD)
+                self.assertFalse(any(q is ROUTE for q, _ in api.reads))
+
+    async def test_an_ambiguous_address_never_falls_through_to_spelling(self):
+        api = Model(address=.1)
+        s = self.editor(api, repairs=True)
+        raw = "I showed Luna how to type cloud code."
+        self.assertEqual((await s.finish(raw)).text, raw)
+        self.assertFalse(api.writes)
+        self.assertEqual([q for q, _ in api.reads], [ROUTE])
+
+    async def test_previous_term_is_read_only_and_only_for_an_opted_in_draft(self):
+        prior = "We chose blue yesterday."
+        command = "Luna, change red to the color from my last dictation."
+        for context in ("", prior):
+            api = Model()
+            api.change["instruction"] = command
+            if not context:
+                api.change.update(kind="wait", find="", replace="")
+            s = self.editor(api, context=context)
+            raw = "A red box. " + command
+            result = await s.finish(raw)
+            self.assertEqual(result.text, "A blue box." if context else raw)
+            self.assertEqual(api.writes[0]["context"], context)
+            self.assertEqual([q for q, p in api.policies if PREVIOUS_TERM in p],
+                             [ROUTE, "write", VERIFY] if context else [])
+        api = Model()
+        api.change.update(instruction=command, find="yesterday")
+        raw = "A red box. " + command
+        result = await self.editor(api, context=prior).finish(raw)
+        self.assertEqual(result.text, raw)
+
+    async def test_reply_writer_knows_a_name_was_changed_automatically(self):
+        api = Model()
+        s = self.editor(api, repairs=True)
+        s.update("I used cloud code.", stable=True)
+        await s.task
+        self.assertEqual(s.document.frame.text, "I used Claude Code.")
+        result = await s.finish("I used cloud code. Undo that.")
+        self.assertEqual(result.text, "I used cloud code.")
+        self.assertNotIn("automatic", api.writes[0])
+        self.assertTrue(api.writes[1]["automatic"])
+        self.assertEqual([AUTOMATIC in p for q, p in api.policies if q == "write"], [False, True])
+
+    async def test_automatic_reply_has_the_subject_after_the_name_but_no_later_speech(self):
+        api = Model(repair=.9)
+        raw = "The cloud code extension in my editor keeps crashing."
+        s = self.editor(api, repairs=True)
+        s.update(raw, stable=True)
+        await s.task
+        await s.finish(raw + " Undo that.")
+        seen = [data for q, data in api.reads if q is TARGET]
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["original"], raw)
+        self.assertEqual(seen[0]["revised"], raw.replace("cloud code", "Claude Code"))
+        self.assertEqual(seen[0]["speech"], "Undo that.")
+
+    async def test_unnamed_followup_starts_word_check_in_parallel_with_reply(self):
+        api = Model()
+        raw = "A red box. Luna fix red."
+        s = self.editor(api, repairs=True)
+        s.update(raw, stable=True)
+        await s.task
+        started = asyncio.Event()
+        score = api.score
+
+        async def concurrent(policy, data, questions):
+            if questions is WORD:
+                started.set()
+                raise Unavailable
+            if questions is ROUTE:
+                await asyncio.wait_for(started.wait(), .5)
+            return await score(policy, data, questions)
+
+        api.score = concurrent
+        result = await s.finish(raw + " Undo that.")
+        self.assertTrue(started.is_set())
+        self.assertEqual(result.text, "A red box.")
+        self.assertIsNone(result.warning)
+
+    async def test_speculative_spelling_failure_is_reported_if_it_is_needed(self):
+        api = Model()
+        raw = "A red box. Luna fix red."
+        s = self.editor(api, repairs=True)
+        s.update(raw, stable=True)
+        await s.task
+        api.scores.update(address=.01, undo=.01)
+        score = api.score
+
+        async def unavailable(policy, data, questions):
+            if questions is WORD:
+                raise Unavailable
+            return await score(policy, data, questions)
+
+        api.score = unavailable
+        result = await s.finish(raw + " We met at noon.")
+        self.assertIn("unavailable", result.warning)
+        self.assertEqual(result.text, "A blue box. We met at noon.")
+
+    async def test_a_slow_speculative_spelling_question_cannot_delay_a_clear_reply(self):
+        api = Model()
+        raw = "A red box. Luna fix red."
+        s = self.editor(api, repairs=True)
+        s.update(raw, stable=True)
+        await s.task
+        cancelled = asyncio.Event()
+        score = api.score
+
+        async def slow(policy, data, questions):
+            if questions is WORD:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            return await score(policy, data, questions)
+
+        api.score = slow
+        result = await s.finish(raw + " Undo that.", timeout=.8)
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(result.text, "A red box.")
+        self.assertIsNone(result.warning)
+
     async def test_timeout_or_failure_keeps_original(self):
         api = Model()
         api.wait = asyncio.Event()
@@ -230,6 +409,75 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.text, text)
         self.assertIn("unavailable", result.warning)
         self.assertTrue(api.closed)
+
+    async def test_finish_retries_a_failed_live_read_once_on_the_same_words(self):
+        text = "It was red. Luna fix red."
+        for recover in (True, False):
+            with self.subTest(recover=recover):
+                api = Model()
+                calls = []
+                score = api.score
+
+                async def interrupted(policy, data, questions):
+                    if questions is VERIFY:
+                        calls.append(data["before"])
+                        if not recover or len(calls) == 1:
+                            raise Unavailable
+                    return await score(policy, data, questions)
+
+                api.score = interrupted
+                s = self.editor(api)
+                s.update(text, stable=True)
+                await s.task
+                self.assertEqual(len(calls), 1)
+                result = await s.finish(text)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(result.text, "It was blue." if recover else text)
+                self.assertEqual(bool(result.warning), not recover)
+
+    async def test_finish_retries_the_latest_snapshot_skipped_during_backoff(self):
+        api = Model()
+        score = api.score
+
+        async def down(*args):
+            raise Unavailable
+
+        api.score = down
+        s = self.editor(api)
+        s.update("A red balloon. Luna fix red.", stable=True)
+        await s.task
+        api.score = score
+        s.retry_at = asyncio.get_running_loop().time() + 60
+        text = "A red kite. Luna fix red."
+        s.update(text, stable=True)
+        await s.task
+        self.assertFalse(api.writes)
+        result = await s.finish(text)
+        self.assertEqual(result.text, "A blue kite.")
+        self.assertIsNone(result.warning)
+        self.assertEqual([item["fresh"] for item in api.writes], [text])
+
+    async def test_finish_never_retries_a_declined_edit_or_a_superseded_snapshot(self):
+        for first_unavailable in (False, True):
+            with self.subTest(first_unavailable=first_unavailable):
+                api = Model(address=.01)
+                score = api.score
+                seen = []
+
+                async def check(policy, data, questions):
+                    seen.append(data["fresh"])
+                    if first_unavailable:
+                        raise Unavailable
+                    return await score(policy, data, questions)
+
+                api.score = check
+                s = self.editor(api)
+                text = "A red kite. Luna fix red."
+                s.update(text, stable=True)
+                await s.task
+                final = "A red kite." if first_unavailable else text
+                self.assertEqual((await s.finish(final)).text, final)
+                self.assertEqual(seen, [text])
 
     async def test_unavailable_overlay_does_not_interrupt_processing(self):
         def broken(*args):
