@@ -58,6 +58,55 @@ fn a_snapshot_shows_everything_that_is_open() {
 }
 
 #[test]
+fn the_wake_name_still_counts_when_retry_might_be_an_answer() {
+    use gruve_events::{Began, Command, Effect, Ending, Phrase, Window};
+    for (began, named) in [
+        (Began::Wake(Phrase::NumberOne), true),
+        (Began::Wake(Phrase::Computer), true),
+        (Began::Window(Window::Long), false),
+    ] {
+        let mut machine = Machine::new(Limits::default());
+        feed(
+            &mut machine,
+            &[
+                json!({"type": "typed", "text": "Order one."}),
+                json!({"type": "judge.failed", "ask": 1, "problem": "timeout"}),
+                json!({"type": "agent.down", "problem": "usage"}),
+                json!({"type": "typed", "text": "Order two."}),
+                json!({"type": "judge.failed", "ask": 2, "problem": "timeout"}),
+                json!({"type": "agent.up"}),
+                json!({"type": "prompt.accepted", "prompt": 1}),
+                json!({"type": "turn.started"}),
+                json!({"type": "tool.call", "call": "a",
+                "tool": {"report": {"state": "holding", "note": "A result."}}}),
+            ],
+        );
+        let effects = machine.step(&Envelope {
+            v: VERSION,
+            seq: 10,
+            mono_ms: 1_000,
+            audio: 0,
+            cause: None,
+            event: Event::Addressed {
+                began,
+                from: 0,
+                text: "Try again.".into(),
+            },
+        });
+        assert_eq!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::Emit(Event::UttEnded {
+                    ending: Ending::Command(Command::TryAgain),
+                    ..
+                })
+            )),
+            named
+        );
+    }
+}
+
+#[test]
 fn a_snapshot_shows_who_is_working_and_what_is_asked() {
     let mut machine = Machine::new(Limits::default());
     feed(

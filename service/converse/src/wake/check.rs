@@ -90,6 +90,7 @@ pub async fn check_wake(folders: &Folders, duration: Duration) -> anyhow::Result
     follow_dictation(&folders.dictation(), handle)?;
     let mut wake = HandsFree {
         enabled: true,
+        loading: true,
         ..Default::default()
     };
     wake.screen(screen, clock.now_ms());
@@ -106,16 +107,16 @@ pub async fn check_wake(folders: &Folders, duration: Duration) -> anyhow::Result
         sender.downgrade(),
         clock,
     );
-    println!("Opening the microphone for a local check. No commands will run. Ctrl+C ends it.");
+    println!("Loading local speech recognition. No commands will run. Ctrl+C ends the check.");
     listener.start();
-    listener.open(true);
-    let mut until = Instant::now() + Duration::from_secs(30);
+    let mut until = Instant::now() + Duration::from_secs(90);
     loop {
         let Arrived { input: next, at_ms } = tokio::select! {
             _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
             _ = sleep_until(until) => {
-                ensure!(wake.ready, "No audio arrived. Check the selected microphone and local models.");
+                ensure!(!wake.loading, "Local speech recognition did not finish loading. Check the models.");
+                ensure!(wake.ready, "No audio arrived. Check the selected microphone.");
                 break;
             }
             Some(arrived) = input.recv() => arrived,
@@ -130,12 +131,23 @@ pub async fn check_wake(folders: &Folders, duration: Duration) -> anyhow::Result
                 listener.recognise(u64::MAX, vec![0; 16_000]);
                 continue;
             }
+            Input::Listener(Report::Text(u64::MAX, text)) => {
+                ensure!(
+                    text.is_some(),
+                    "Local speech recognition failed to load. Check the models."
+                );
+                wake.decoder_loaded(true);
+                println!("Opening the microphone for a local check.");
+                listener.open(true);
+                until = Instant::now() + Duration::from_secs(10);
+                continue;
+            }
             Input::Listener(Report::Gone(_)) => {
                 bail!("The local listener stopped. Check the models and microphone.")
             }
             Input::Listener(Report::Event(envelope)) => {
                 match envelope.event {
-                    Event::MicUp { .. } if !wake.ready => {
+                    Event::MicUp { .. } if !wake.loading && !wake.ready => {
                         wake.ready = true;
                         until = Instant::now() + duration;
                         println!(

@@ -13,7 +13,13 @@ fn request(player: &mut Player, at: u64) -> u64 {
             text: "Compact yourself".into(),
         },
     );
-    assert!(effects.contains(&Effect::Compact));
+    // The player numbers input lines separately from emitted journal entries.
+    assert!(
+        effects.contains(&Effect::Compact {
+            request: player.snapshot().seq
+        }),
+        "{effects:?}"
+    );
     assert!(
         !effects
             .iter()
@@ -41,6 +47,73 @@ fn done() -> Event {
 }
 
 #[test]
+fn stop_before_launch_cannot_leave_an_rpc_behind() {
+    for stopped in [true, false] {
+        let mut player = Player::new();
+        let effects = player.play_event(
+            1,
+            None,
+            Event::Typed {
+                text: "Compact yourself.".into(),
+            },
+        );
+        assert!(effects.contains(&Effect::StartAgent));
+        let rpc = Effect::Compact { request: 1 };
+        assert!(!effects.contains(&rpc));
+        if stopped {
+            let stop = player.play_event(
+                2,
+                None,
+                Event::User {
+                    command: Command::Stop,
+                },
+            );
+            assert!(stop.contains(&Effect::CancelCompact));
+        }
+        let ready = player.play_event(3, None, Event::AgentUp);
+        assert_eq!(ready.contains(&rpc), !stopped);
+        assert!(!player.play_event(4, None, Event::AgentUp).contains(&rpc));
+    }
+}
+
+#[test]
+fn stop_retires_an_inflight_summary_before_reusing_the_session() {
+    let mut p = Player::new();
+    p.play_event(1, None, Event::AgentUp);
+    let old = request(&mut p, 2);
+    let stopped = p.play_event(
+        3,
+        None,
+        Event::User {
+            command: Command::Stop,
+        },
+    );
+    assert!(stopped.contains(&Effect::CancelCompact));
+    let order = p.play_event(
+        4,
+        None,
+        Event::Typed {
+            text: "Explain".into(),
+        },
+    );
+    assert!(order.contains(&Effect::StartAgent));
+    assert!(
+        !order
+            .iter()
+            .any(|e| matches!(e, Effect::Prompt { .. } | Effect::NewSession))
+    );
+    assert!(!completed(&p.play_event(5, Some(old), done())));
+    let ready = p.play_event(6, None, Event::AgentUp);
+    assert_eq!(
+        ready
+            .iter()
+            .filter(|e| matches!(e, Effect::Prompt { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn old_success_cannot_complete_a_new_request() {
     let mut player = Player::new();
     player.play_event(1, None, Event::AgentUp);
@@ -52,6 +125,7 @@ fn old_success_cannot_complete_a_new_request() {
             command: Command::Stop,
         },
     );
+    player.play_event(4, None, Event::AgentUp);
     let new = request(&mut player, 4);
     assert!(!completed(&player.play_event(5, Some(old), done())));
     assert!(completed(&player.play_event(6, Some(new), done())));

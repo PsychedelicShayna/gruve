@@ -83,6 +83,7 @@ pub struct HandsFree {
     pub display: Option<String>,
     pub meter_active: Arc<AtomicBool>,
     screen: Screen,
+    decoder_failed: bool,
     pub dictating: bool,
     pub playing: Option<bool>,
     pub speaking: bool,
@@ -99,6 +100,7 @@ pub struct HandsFree {
     reply: Option<Reply>,
     after_voice: Option<Window>,
     cue: bool,
+    final_wake: Option<Event>,
 }
 
 impl HandsFree {
@@ -130,6 +132,7 @@ impl HandsFree {
         self.reply = None;
         self.after_voice = None;
         self.cue = false;
+        self.final_wake = None;
         // The local recogniser can still owe a final transcript. Keep its
         // identity until then so that it cannot enter a later manual turn.
         for piece in self.pieces.values_mut() {
@@ -141,9 +144,39 @@ impl HandsFree {
         }
     }
 
+    /// Keep the confirmed part of an explicit sequence, never a guess or
+    /// an automatic step across a gap. Privacy boundaries still cancel it.
+    fn missed_piece(&mut self, now: u64) {
+        let held = self
+            .pending
+            .take()
+            .filter(|order| self.sequence.is_some() && !order.text.is_empty());
+        self.cancel();
+        if let Some(mut order) = held {
+            order.image = None;
+            order.changed = true;
+            order.due = now + sequence::PAUSE_MS;
+            self.pending = Some(order);
+            self.sequence = Some(Mode::Together);
+            self.notice =
+                Some("Kept the earlier steps. Repeat the last part, then say “end sequence”.");
+        }
+    }
+
+    pub fn decoder_loaded(&mut self, success: bool) {
+        self.loading = false;
+        self.decoder_failed = !success;
+        if !success {
+            self.cancel();
+        }
+    }
+
+    pub fn listener_ready(&self) -> bool {
+        self.ready && !self.loading && !self.decoder_failed && !self.paused()
+    }
+
     fn blocked(&self, ms: u64) -> bool {
-        !self.ready
-            || self.paused()
+        !self.listener_ready()
             || self.dictating
             || self.speaking
             || self.playing != Some(false)
@@ -169,7 +202,7 @@ impl HandsFree {
             Event::PcAudio { playing } => {
                 self.playing = Some(*playing);
                 if *playing {
-                    self.cancel();
+                    self.missed_piece(now);
                 } else if self.ready {
                     self.quiet_after = now + TAIL_MS;
                 }
@@ -283,9 +316,13 @@ impl HandsFree {
             _ if self.speaking => "Speaking. Say “Number One, stop” to interrupt.",
             _ if !self.ready => "Waiting for microphone audio.",
             _ if self.loading => "Loading local speech recognition.",
+            _ if self.decoder_failed => {
+                "Local speech recognition failed to load. Restart the listener."
+            }
             _ if self.playing.is_none() => "Wake words paused until playback can be checked.",
             _ if self.playing == Some(true) => "Wake words paused during playback.",
-            _ if let Some(mode) = self.sequence => mode.status(),
+            _ if self.sequence == Some(Mode::Together) => Mode::Together.status(),
+            _ if self.sequence == Some(Mode::Each) => Mode::Each.status(),
             EarState::Asleep => "Listening locally for “Number One” or “Computer”.",
             EarState::OpenShort => "Listening for a short follow-up such as “explain”.",
             EarState::OpenLong => "Listening for your answer.",
@@ -385,16 +422,26 @@ impl HandsFree {
         piece.heard_name = true;
         self.knock = None;
         self.cue = true;
-        Some(Event::WakeHeard {
+        Some(Self::wake_event(seg, phrase, piece.from))
+    }
+
+    fn wake_event(seg: SegId, phrase: gruve_events::Phrase, onset: u64) -> Event {
+        Event::WakeHeard {
             seg,
             phrase,
-            onset: piece.from,
+            onset,
             before: vec![],
             after: vec![],
             quiet_ms: 0,
             witness: Witness::Clear,
             closed: false,
-        })
+        }
+    }
+
+    /// A short name can finish before an early recognition pass runs. The
+    /// live panel still needs a fresh onset after its privacy screen closed.
+    pub fn take_wake_event(&mut self) -> Option<Event> {
+        self.final_wake.take()
     }
 
     pub fn show_level(&self, seg: SegId) -> bool {
@@ -505,8 +552,9 @@ impl HandsFree {
                 let Some(piece) = self.pieces.remove(seg) else {
                     return false;
                 };
+                // Speech can finish while the final words are being decoded.
+                // Admission was fixed at onset and is revoked by cancel().
                 if piece.interrupt_only
-                    && self.speaking
                     && !self.paused()
                     && !self.echo_stop
                     && asleep
@@ -523,9 +571,15 @@ impl HandsFree {
                     self.interrupt = true;
                 }
                 if asleep && self.clear(&piece, at.mono_ms, *witness) {
+                    if !piece.heard_name
+                        && self.pending.is_none()
+                        && let Some((phrase, _)) = words::final_address(text, piece.reply.is_some())
+                    {
+                        self.final_wake = Some(Self::wake_event(*seg, phrase, piece.from));
+                    }
                     self.accept(piece, text, at);
                 } else if !piece.blocked && asleep && !self.blocked(at.mono_ms) {
-                    self.cancel();
+                    self.missed_piece(at.mono_ms);
                 }
             }
             Event::TextFailed { seg, .. } => {
@@ -533,7 +587,7 @@ impl HandsFree {
                     return false;
                 };
                 if !piece.blocked {
-                    self.cancel();
+                    self.missed_piece(at.mono_ms);
                 }
             }
             _ => return false,
@@ -624,7 +678,7 @@ impl HandsFree {
                 pending.image = None;
                 pending.changed = true;
                 self.sequence = Some(Mode::Together);
-                "Removed the last unsent part."
+                "Removed the last unsent part. Still collecting until you say “end sequence”."
             } else {
                 "Nothing waiting to be removed."
             });
@@ -690,6 +744,13 @@ impl HandsFree {
             pending.image = piece
                 .glance
                 .and_then(|candidate| candidate.confirm(&pending.text));
+            if glance::request(&pending.text, true).is_some() {
+                self.notice = Some(if pending.image.is_some() {
+                    "Including the requested screen corner with this step."
+                } else {
+                    "No screen preview was ready. Sending words only."
+                });
+            }
         }
         let silence = at.sample.saturating_sub(piece.end.unwrap_or(at.sample)) / SAMPLE_MS;
         pending.due = at.mono_ms + words::silence_ms(&words).saturating_sub(silence);
@@ -709,7 +770,7 @@ impl HandsFree {
             false
         });
         if interrupted {
-            self.cancel();
+            self.missed_piece(now);
         }
         stale
     }
@@ -721,6 +782,12 @@ impl HandsFree {
             && self.pieces.is_empty()
         {
             self.sequence = None;
+        }
+        // A long playback pause must not hold private words indefinitely.
+        if self.playing == Some(true) && self.pending.as_ref().is_some_and(|order| order.due <= now)
+        {
+            self.cancel();
+            self.notice = Some("Sequence timed out. Nothing pending was sent.");
         }
         if in_speech || self.pieces.values().any(|p| !p.blocked) || self.blocked(now) {
             return None;

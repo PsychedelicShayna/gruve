@@ -62,6 +62,7 @@ pub struct Script {
     pub programs: usize,
     pub fresh_conversations: usize,
     pub compactions: usize,
+    pub holds_compaction: bool,
     /// Told to stop, it says yes and goes on.
     pub ignores_stops: bool,
     /// The next program that is asked for a fresh conversation ends after this long instead.
@@ -303,9 +304,11 @@ impl Program {
             }
             "compact" => {
                 self.script.lock().unwrap().compactions += 1;
-                sleep(PACE).await;
-                self.grant(command, json!({"summary":"Private summary."}))
-                    .await;
+                if !self.script.lock().unwrap().holds_compaction {
+                    sleep(PACE).await;
+                    self.grant(command, json!({"summary":"Private summary."}))
+                        .await;
+                }
             }
             "new_session" => {
                 let dies_after = self.script.lock().unwrap().dies_opening.take();
