@@ -64,6 +64,22 @@ class NodeTest(unittest.TestCase):
         self.assertEqual(original.read_text(), nodes.STARTER + '# external edit\n')
         self.assertEqual((self.home.presets / 'mine.py').read_text(), body['source'])
 
+    def test_sample_drains_both_pipes_and_bounds_their_combined_size(self):
+        sample = 'é' * 150000
+        result = nodes._try("import sys; sys.stderr.write('e'*300000); print(sys.stdin.read())", sample)
+        self.assertEqual(result['output'], sample + '\n')
+        self.assertEqual(result['stderr'], 'e' * 300000)
+        with self.assertRaisesRegex(ValueError, '1 MiB'):
+            nodes._try("import sys; sys.stderr.write('e'*600000); print('x'*600000)", '')
+
+    def test_stop_interrupts_a_sample_even_if_it_closed_its_output(self):
+        stop = threading.Event()
+        timer = threading.Timer(0.15, stop.set)
+        timer.start()
+        self.addCleanup(timer.join)
+        with self.assertRaisesRegex(ValueError, 'Sample stopped'):
+            nodes._try("import os, time; os.close(1); os.close(2); time.sleep(5)", '', cancelled=stop)
+
     def test_unsaved_sample_does_not_change_active_delivery(self):
         result = self.save('clean.py', nodes.STARTER.replace('return text', 'return text.upper()'))
         chain.save(self.home, 'demo', result['doc']['revision'], [result['stage'], {'type': 'suffix', 'text': '!'}])

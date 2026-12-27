@@ -143,6 +143,7 @@ class Chat:
         self.writing = ''
         self.working = False
         self.ready = False
+        self.cancelled = threading.Event()
         self.lock = threading.Lock()
         self.errors = tempfile.TemporaryFile()
         self.process = subprocess.Popen([
@@ -210,7 +211,8 @@ class Chat:
                 self.events.append({'source': source})
                 result = 'Draft updated.'
             elif name == 'try_node':
-                result = json.dumps(nodes._try(self.path.read_text(), args['sample'], isolated=True))[:12000]
+                sample = nodes._try(self.path.read_text(), args['sample'], isolated=True, cancelled=self.cancelled)
+                result = json.dumps(sample)[:12000]
             else:
                 raise ValueError('Unknown tool')
         except (KeyError, ValueError, OSError, TypeError) as exc:
@@ -273,6 +275,7 @@ class Chat:
             self.working = False
 
     def close(self):
+        self.cancelled.set()
         self.process.kill()
         self.process.wait()
         if self.thread.ident is not None:

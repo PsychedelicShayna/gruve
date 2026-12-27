@@ -4,7 +4,7 @@ Open **Python Node** in a filter or run `gruve-node-codex` to open a draft for t
 
 1. Give the script a name. Describe the transformation in the chat, write Python yourself, or do both. Enter sends a message and Shift+Enter inserts a line break.
 2. Check the draft. The agent can read GRUVE source, existing nodes and prompts. **References** lets you attach text or select prompts. These and the current draft can be sent to the selected model. Keep private material out of the request.
-3. The agent can try samples in a temporary Linux environment with no home or network. **Try sample** runs the visible script locally with your account's access. Review the code first.
+3. The agent can try samples in a temporary Linux environment with no home or network. **Try sample** runs the visible script locally with your account's access. Review the code first. Both sample modes stop after 10 seconds or 1 MiB of combined output. Agent samples also have a 512 MiB address space limit per process.
 4. **Save node** writes the executable script. Replacing a shared node changes every chain using it, including active chains. A new node only joins the selected chain after **Add to chain** and **Review and save**.
 
 The chat uses the lowercase `codegen` role when configured. Otherwise it uses `openai-codex/gpt-6.3-astra` on low. Pick a different model or role in the field above the chat. Changing it ends the current conversation. If you edit while the agent writes, compare the two versions and choose which to keep. **Stop** leaves the last complete draft in the editor. Closing the tab ends the draft session.

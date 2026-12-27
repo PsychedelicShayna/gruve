@@ -1,9 +1,12 @@
 """Python nodes are ordinary executable presets, not a second chain format."""
 import os
+import selectors
 import signal
 import subprocess
 import sys
 import tempfile
+import time
+from contextlib import suppress
 from pathlib import Path
 
 from ...core.paths import python_path
@@ -89,7 +92,43 @@ def request(home, selected, action, body):
         return {'stage': stage, 'doc': chain.load(home, selected), 'changed': changed}
 
 
-def _try(source, sample, *, isolated=False):
+def _sample_io(child, sample, cancelled):
+    """Drain both pipes while writing so neither a noisy child nor a large sample can block Stop."""
+    deadline = time.monotonic() + 10
+    pending = memoryview(sample.encode())
+    out, err = bytearray(), bytearray()
+    with selectors.DefaultSelector() as pipes:
+        for stream in (child.stdin, child.stdout, child.stderr):
+            os.set_blocking(stream.fileno(), False)
+        pipes.register(child.stdin, selectors.EVENT_WRITE)
+        pipes.register(child.stdout, selectors.EVENT_READ, out)
+        pipes.register(child.stderr, selectors.EVENT_READ, err)
+        while pipes.get_map() or child.poll() is None:
+            if cancelled is not None and cancelled.is_set():
+                raise ValueError('Sample stopped')
+            if time.monotonic() >= deadline:
+                raise ValueError('Sample timed out after 10 seconds')
+            for key, _ in pipes.select(0.05):
+                if key.fileobj is child.stdin:
+                    try:
+                        pending = pending[os.write(key.fd, pending[:65536]):]
+                        if pending:
+                            continue
+                    except BrokenPipeError:
+                        pass
+                else:
+                    chunk = os.read(key.fd, 65536)
+                    if chunk:
+                        key.data.extend(chunk)
+                        if len(out) + len(err) > 1024 * 1024:
+                            raise ValueError('Sample output exceeded 1 MiB')
+                        continue
+                pipes.unregister(key.fileobj)
+                key.fileobj.close()
+    return out, err
+
+
+def _try(source, sample, *, isolated=False, cancelled=None):
     with tempfile.TemporaryDirectory(prefix='gruve-sample-') as folder:
         path = Path(folder) / 'node.py'
         path.write_text(source, encoding='utf-8')
@@ -102,13 +141,15 @@ def _try(source, sample, *, isolated=False):
                        '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib', '/lib64',
                        '--dev', '/dev', '--tmpfs', '/tmp', '--ro-bind', path, '/draft/node.py',
                        '--ro-bind', prelude, '/draft/gruve/shape/filters/prelude.py',
-                       '--chdir', '/draft', '/usr/bin/python3', '-B', 'node.py']
+                       '--chdir', '/draft', '/usr/bin/python3', '-B', '-c',
+                       'import resource, runpy; resource.setrlimit(resource.RLIMIT_AS, (512 << 20,) * 2); '
+                       'runpy.run_path("node.py", run_name="__main__")']
         with subprocess.Popen(command, env=env, cwd=folder, start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             try:
-                out, err = child.communicate(sample.encode(), timeout=10)
-            except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
-                child.communicate()
-                raise ValueError('Sample timed out after 10 seconds') from None
+                out, err = _sample_io(child, sample, cancelled)
+            finally:
+                if child.returncode is None:
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
         return {'output': out.decode(errors='replace'), 'stderr': err.decode(errors='replace'), 'exit': child.returncode}
