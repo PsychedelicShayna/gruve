@@ -1,6 +1,7 @@
 //! Decide locally which complete words are for the assistant. Idle speech stays
 //! behind this boundary, including while a result is in flight or a key is pressed.
 
+mod sequence;
 #[cfg(test)]
 mod tests;
 mod words;
@@ -11,6 +12,7 @@ use gruve_events::{Began, Command, EarState, Ending, Event, SegId, State, Window
 use gruve_steps::WindowAtStart;
 
 use crate::timers::Moment;
+use sequence::Mode;
 
 const SAMPLE_MS: u64 = 16;
 const CALL_MS: u64 = 10_000;
@@ -69,6 +71,8 @@ pub struct HandsFree {
     busy: bool,
     pieces: BTreeMap<SegId, Piece>,
     pending: Option<Order>,
+    sequence: Option<Mode>,
+    notice: Option<&'static str>,
     reply: Option<Reply>,
     after_voice: Option<Window>,
     cue: bool,
@@ -77,6 +81,8 @@ pub struct HandsFree {
 impl HandsFree {
     fn cancel(&mut self) {
         self.pending = None;
+        self.sequence = None;
+        self.notice = None;
         self.reply = None;
         self.after_voice = None;
         self.cue = false;
@@ -157,6 +163,11 @@ impl HandsFree {
                     }
                     State::Received | State::Progress => return,
                 };
+                let kind = if self.sequence == Some(Mode::Each) {
+                    Window::Long
+                } else {
+                    kind
+                };
                 if self.speaking {
                     self.after_voice = Some(kind);
                 } else if self.pending.is_none() {
@@ -179,6 +190,7 @@ impl HandsFree {
             _ if self.loading => "Loading local speech recognition.",
             _ if self.playing.is_none() => "Wake words paused until playback can be checked.",
             _ if self.playing == Some(true) => "Wake words paused during playback.",
+            _ if let Some(mode) = self.sequence => mode.status(),
             EarState::Asleep => "Listening locally for “Number One” or “Computer”.",
             EarState::OpenShort => "Listening for a short follow-up such as “explain”.",
             EarState::OpenLong => "Listening for your answer.",
@@ -266,6 +278,10 @@ impl HandsFree {
 
     pub fn take_cue(&mut self) -> bool {
         std::mem::take(&mut self.cue)
+    }
+
+    pub fn take_notice(&mut self) -> Option<&'static str> {
+        self.notice.take()
     }
 
     /// Returns true if this piece belongs to the private, hands-free path.
@@ -380,9 +396,33 @@ impl HandsFree {
                 text: String::new(),
                 due: at.mono_ms + CALL_MS,
             });
-            self.cue = !piece.heard_name;
+            self.cue = !piece.heard_name && self.sequence.is_none();
         }
         let pending = self.pending.as_mut().unwrap();
+        // "End sequence" can sound like "and sequence". Accept this only
+        // as a way to close an empty window, never to submit held work.
+        let close_empty =
+            self.sequence == Some(Mode::Each) && pending.text.is_empty() && words == "and sequence";
+        if close_empty || self.sequence.is_some() && sequence::finish(&words) {
+            self.sequence = None;
+            self.reply = None;
+            pending.due = at.mono_ms;
+            self.notice = Some(if pending.text.is_empty() {
+                "Sequence ended."
+            } else {
+                "Sending the instructions."
+            });
+            return;
+        }
+        let mut order = order;
+        if pending.text.is_empty()
+            && let Some((mode, rest)) = sequence::begin(order)
+        {
+            self.sequence = Some(mode);
+            pending.due = at.mono_ms + sequence::PAUSE_MS;
+            self.notice = Some(mode.status());
+            order = rest;
+        }
         if order.is_empty() {
             return;
         }
@@ -394,6 +434,21 @@ impl HandsFree {
             pending.text.push(' ');
         }
         pending.text.push_str(order);
+        let words = words::plain(&pending.text);
+        if self.sequence == Some(Mode::Each) && !sequence::independent(&words) {
+            // Keep a fragment open for its target. For a complete but dependent
+            // step, wait for the rest of the sequence and send it as a unit.
+            if words::silence_ms(&words) < 3_500 {
+                self.sequence = Some(Mode::Together);
+                self.notice = Some(Mode::Together.status());
+            }
+            pending.due = at.mono_ms + sequence::PAUSE_MS;
+            return;
+        }
+        if self.sequence == Some(Mode::Together) {
+            pending.due = at.mono_ms + sequence::PAUSE_MS;
+            return;
+        }
         let silence = at.sample.saturating_sub(piece.end.unwrap_or(at.sample)) / SAMPLE_MS;
         pending.due = at.mono_ms + words::silence_ms(&words).saturating_sub(silence);
     }
@@ -418,12 +473,25 @@ impl HandsFree {
     }
 
     pub fn ready_order(&mut self, now: u64, in_speech: bool) -> Option<Order> {
-        self.reply.take_if(|reply| reply.until <= now);
+        if self.reply.take_if(|reply| reply.until <= now).is_some()
+            && self.pending.is_none()
+            && !in_speech
+            && self.pieces.is_empty()
+        {
+            self.sequence = None;
+        }
         if in_speech || self.pieces.values().any(|p| !p.blocked) || self.blocked(now) {
             return None;
         }
-        self.pending
-            .take_if(|order| order.due <= now)
-            .filter(|order| !order.text.is_empty())
+        let order = self.pending.take_if(|order| order.due <= now)?;
+        if let Some(mode) = self.sequence {
+            if mode == Mode::Together || !sequence::independent(&words::plain(&order.text)) {
+                self.cancel();
+                self.notice = Some("Sequence timed out. Nothing pending was sent.");
+                return None;
+            }
+            self.reply = Some(Reply::new(Window::Long, now));
+        }
+        (!order.text.is_empty()).then_some(order)
     }
 }

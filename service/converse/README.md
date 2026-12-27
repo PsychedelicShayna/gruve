@@ -62,6 +62,12 @@ Set **`wake_words = true`** under `[converse]` to keep the microphone open. This
 
 Ordinary sentences need about a second of silence. An incomplete phrase gets more time. After the result, you have ten seconds for a short follow-up such as “Please elaborate.” If the assistant asks a question or holds a result for you, the next answer can be free-form for thirty seconds. After that, use a name again. Use `stop` at any time to cancel. The service pauses wake detection during dictation, computer playback and its own speech. Wait for audio to stop before calling it.
 
+For a sequence, say the direction first, then pause between steps.
+
+- “Number One, listen to all the instructions first.” Give each part, then say “That’s all” in a sentence of its own. The assistant receives one order with the window from the beginning.
+- “Computer, execute as I speak.” A complete request like “Focus the editor” can begin at the next pause. Incomplete steps wait. For other work, including changes to files, the panel asks you to finish the sequence before sending the rest. Say “End sequence” when done.
+- “Cancel” discards anything pending. Thirty seconds of silence discards unsent steps. This cannot undo steps that have run.
+
 **Anyone the microphone picks up can give orders.** Wake names are fallible and there is no speaker identification. Use this only in a trusted room. Idle audio is decoded on this computer. Its words stay out of the journal, overlay and assistant. Accepted text is stored in conversation history and sent to the chosen model. Hands-free audio is not kept as an order recording.
 
 ### Separate desktop trial

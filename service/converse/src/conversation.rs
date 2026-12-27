@@ -605,6 +605,17 @@ impl Conversation {
             );
             self.original = None;
         }
+        if let Some(text) = self.wake.take_notice() {
+            self.publish(
+                Event::Notice {
+                    text: text.into(),
+                    hint: None,
+                    problem: None,
+                },
+                None,
+                now,
+            );
+        }
         let showing = self.wake.showing();
         if self.shown != showing {
             self.shown = showing;
