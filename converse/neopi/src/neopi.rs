@@ -57,7 +57,7 @@ impl NeoPi {
         command.arg("-e").arg(extension);
         Self::run_in(
             command,
-            "tools:\n  xdev: false\nbash:\n  enabled: true\n",
+            "tools:\n  xdev: false\nbash:\n  enabled: true\n  autoBackground:\n    enabled: false\n",
             folder,
         )
     }
