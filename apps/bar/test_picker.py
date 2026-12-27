@@ -30,12 +30,14 @@ class PickerTest(unittest.TestCase):
     def test_catalog_order_and_extras(self):
         names = engine_names(['zulu', 'xai', 'alpha', 'zulu', 'parakeet'])
         self.assertEqual(names, [*ENGINE_ORDER, 'alpha', 'zulu'])
-        self.assertEqual([ENGINE_LABELS[name] for name in ENGINE_ORDER], [
+        self.assertEqual([ENGINE_LABELS[name] for name in ENGINE_ORDER[:19]], [
             'AssemblyAI 3.7', 'Soniox v6', 'GPT Transcribe', '4o Mini STT', '4o STT', 'Whisper API',
             'Parakeet', 'Parakeet phrases', 'Nemotron EN', 'Parakeet v3', 'Whisper Base',
             'Whisper Turbo', 'Whisper Small', 'Grok',
             'Universal 2', 'Universal 3 Pro', 'Universal 3.5 Pro', 'Soniox v5', '4o Diarize',
         ])
+        self.assertEqual(ENGINE_LABELS['segments-soniox'], 'Soniox v6 · Segmented')
+        self.assertEqual(ENGINE_LABELS['segments-assemblyai'], 'AssemblyAI 3.7 · Segmented')
 
     @patch('gruve.apps.bar.picker.request')
     def test_engine_rows_preselect_current_and_send_id(self, request):

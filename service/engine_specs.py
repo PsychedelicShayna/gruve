@@ -1,7 +1,7 @@
 """How to start each engine."""
 import sys
 
-from ..core.engines import RECOGNITION
+from ..core.engines import RECOGNITION, SEGMENTED
 from ..core.paths import OLD_LISTENER, listener_options
 from ..core.process import argv, installed
 
@@ -36,6 +36,11 @@ def _program(name):
     route = RECOGNITION.get(name)
     if route is None:
         raise ValueError(f'unknown engine or invalid protocol: {name}')
+    if route.mode == SEGMENTED:
+        args = ['gruve.transcribe.dictation.engine', '--provider', route.provider, '--model', route.model]
+        if route.provider == 'local':
+            args.extend(['--timeout', '540'])
+        return args
     module = ('gruve.transcribe.local.worker' if route.provider == 'local'
               else f'gruve.transcribe.cloud.{route.provider}')
     if name == route.provider:  # Keep old launch commands and external wrappers valid.
