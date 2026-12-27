@@ -25,6 +25,11 @@ the archived recording again to the same model, which can incur another
 charge. It never appends that answer to a half-finished transcript.
 Local recognizers use one worker, so slower models can build up a backlog.
 
+The service can change the recording gate and the pause finder separately.
+The gate decides what reaches the archive, while the pause finder decides
+when to submit pieces. Use the level pause finder with the speech model off
+for fully model-free cuts. See [Audio controls](../../docs/dictation.md#audio-controls).
+
 ## Standalone recorder
 
 This standalone command only records when started with `--mic`. It prints one
