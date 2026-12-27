@@ -19,7 +19,7 @@ mod view;
 mod window;
 mod wrap;
 
-pub use frame::{Frame, GREEN, GREY, Glyph, Ink, Panel, ShownSound, ShownStatus, WHITE, frame};
+pub use frame::{Accent, Frame, GREEN, GREY, Glyph, Ink, Panel, ShownSound, ShownStatus, WHITE, frame};
 pub use lettering::load_font;
 pub use line::VISIBLE_ROWS;
 pub use status::{STATUS_SIZE, StatusLine, StatusRow, Tone, part_columns};

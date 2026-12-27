@@ -19,7 +19,7 @@ pub struct StreamClock {
 }
 
 impl StreamClock {
-    fn starting_at(began_ms: u64) -> StreamClock {
+    pub(crate) fn starting_at(began_ms: u64) -> StreamClock {
         StreamClock {
             began: Instant::now(),
             began_ms,

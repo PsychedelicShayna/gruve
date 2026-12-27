@@ -25,6 +25,13 @@ pub struct Ink {
     pub opacity: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accent {
+    Speech,
+    Change,
+    Removal,
+}
+
 /// One letter. Column and row count from the top left of the panel; they are fractions while
 /// the letter moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,8 +40,9 @@ pub struct Glyph {
     pub column: f32,
     pub row: f32,
     pub ink: Ink,
-    /// How visible the green line below it is.
+    /// Visibility of the underline, or strike for a deletion.
     pub underline: f32,
+    pub accent: Accent,
 }
 
 /// What everything stands on, measured in letters and rows of text. The rows of the status
@@ -103,6 +111,7 @@ impl Drawing<'_> {
                 row,
                 ink: Ink { opacity, ..ink },
                 underline: underline * inside * self.opacity,
+                accent: Accent::Speech,
             });
         }
     }

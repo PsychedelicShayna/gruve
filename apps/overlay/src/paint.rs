@@ -3,7 +3,7 @@
 use ab_glyph::FontArc;
 
 use crate::{
-    Frame, GREEN, GREY, Ink, Panel, ShownSound, ShownStatus, Tone, WHITE,
+    Accent, Frame, GREEN, GREY, Ink, Panel, ShownSound, ShownStatus, Tone, WHITE,
     lettering::Lettering,
     picture::{Picture, premultiplied},
     status::{STATUS_SIZE, part_columns},
@@ -244,9 +244,14 @@ impl Painter {
             put_letter(picture, &mut self.text, glyph.letter, x, baseline, ink);
 
             if glyph.underline > 0.0 {
-                let y = (baseline + 0.28 * self.size).round();
+                let (color, offset) = match glyph.accent {
+                    Accent::Speech => (GREEN, 0.28),
+                    Accent::Change => ([0xff, 0xd1, 0x60], 0.28),
+                    Accent::Removal => ([0xff, 0x72, 0x70], -0.23),
+                };
+                let y = (baseline + offset * self.size).round();
                 let edges = x.round()..(x + self.text.advance).round();
-                picture.fill(edges, y..y + thickness, GREEN, glyph.underline * inside);
+                picture.fill(edges, y..y + thickness, color, glyph.underline * inside);
             }
         }
     }
