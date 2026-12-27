@@ -67,7 +67,8 @@ def active_path(home):
 def rename_filter(home, source, name):
     with chain.lock(home):
         chain.check_unreferenced(home, source.name)
-        _move(home, source, name)
+        with chain.scripts_in_use(home, replacing=True):
+            _move(home, source, name)
 
 
 def _move(home, source, name):

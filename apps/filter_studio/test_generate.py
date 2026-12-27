@@ -138,6 +138,15 @@ class GenerateTest(unittest.TestCase):
                     generate.edit(self.home, 'reviewed')
             self.assertEqual(path.read_text(), STAGE + '# concurrent\n')
 
+    def test_approved_prompt_edit_waits_for_queued_executables(self):
+        self.script(self.target)
+        self.propose({'reviewed': STAGE + '# edited\n'}, 1, 0, 1)
+        with generate.chain.scripts_in_use(self.home):
+            with self.assertRaisesRegex(ValueError, "Dictation started"):
+                generate.edit(self.home, 'reviewed')
+        self.assertEqual(self.target.read_text(), STAGE)
+        self.assertTrue(self.diffs)
+
     def test_single_executable_edited_in_place(self):
         self.script(self.target)
         self.propose({'reviewed': STAGE + '# edited\n'}, 1, 0, 1)

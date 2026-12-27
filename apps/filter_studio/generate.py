@@ -166,7 +166,7 @@ def _snapshot(target):
     return entries
 
 
-def _publish(target, single, creating, changes, sources, action, parent):
+def _publish(home, target, single, creating, changes, sources, action, parent):
     if not os.path.samestat(parent, target.parent.lstat()):
         raise ValueError('Presets directory changed during review')
     # Stage only after review. Hard-link unchanged files, including private/binary
@@ -203,7 +203,11 @@ def _publish(target, single, creating, changes, sources, action, parent):
                 raise ValueError('Preset changed while staging; no changes applied')
         if not os.path.samestat(parent, target.parent.lstat()):
             raise ValueError('Presets directory changed while staging')
-        library.rename(staged, target, exchange=not creating)
+        if creating:
+            library.rename(staged, target)
+        else:
+            with chain.scripts_in_use(home, replacing=True):
+                library.rename(staged, target, exchange=True)
 
 
 def _author(home, target, creating):
@@ -280,7 +284,7 @@ def _author(home, target, creating):
     with chain.lock(home):
         if not creating and visual != os.path.lexists(chain.manifest(target)):
             raise ValueError('Filter routing changed during review; try again')
-        _publish(target, single, creating, changes, sources, action, parent)
+        _publish(home, target, single, creating, changes, sources, action, parent)
     return True
 
 
