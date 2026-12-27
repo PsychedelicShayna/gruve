@@ -28,7 +28,7 @@ def disclosure(mode, repairs, context):
 class Settings(Page):
     title = "Filter Studio   /   Luna"
     width_hint = 746
-    height_hint = 831
+    height_hint = 757
     hint = "Changes stay in the timeline until you save the pipeline."
 
     def __init__(self, shell, stage, accept, *, adding):
@@ -62,11 +62,11 @@ class Settings(Page):
         self.repairs = QCheckBox("Also check spelling as I dictate")
         self.repairs.setChecked(stage["repairs"])
         mode.addWidget(self.repairs)
-        mode.addWidget(note("Off by default. Turn on to check likely names and terms without asking Luna."))
+        mode.addWidget(note("Luna can correct names and terms even when you don’t address it."))
         self.context = QCheckBox("Remember the last result for 60 seconds")
         self.context.setChecked(stage["context"])
         mode.addWidget(self.context)
-        mode.addWidget(note("Same pipeline and X11 window only. Tabs can share a window. Up to 3,000 characters."))
+        mode.addWidget(note("Up to 3,000 characters in the same pipeline and window. Tabs can share a window."))
         current = panel(self.body, gap=8)
         self.timing = label("", 15, MINT, 500, wrap=True)
         current.addLayout(line((self.timing, 1), Button("Overlay settings", self.overlay, "link")))
@@ -102,7 +102,7 @@ class Settings(Page):
             timing = f"{route.label}   ·   While speaking and at stop"
             detail = ("Say “Luna” for feedback. Streaming revisions do not identify when you spoke each word."
                       if route.mode == STREAMING else
-                      "A visible edit can take a reply in a later segment. You can always address Luna by name.")
+                      "You can respond to a visible edit in a later segment, or address Luna by name.")
             if not words:
                 detail = "Edits still run with the overlay off. Address Luna by name to give feedback."
         else:
@@ -139,6 +139,14 @@ async def sample(text, repairs):
         await session.close()
 
 
+def score(value):
+    if 0 < value < .01:
+        return "<1%"
+    if .99 < value < 1:
+        return ">99%"
+    return f"{value:.0%}"
+
+
 class Example(Page):
     title = "Luna   /   Try with text"
     width_hint = 745
@@ -170,7 +178,8 @@ class Example(Page):
         self.status = note()
         result.addWidget(self.status)
         self.body.addWidget(note("Request estimates whether you’re addressing Luna. Complete estimates whether the "
-                                 "instruction has ended. Neither score measures the quality of the edit."))
+                                 "instruction has ended. Word flags a possible spelling issue. These scores don’t "
+                                 "measure the quality of an edit."))
         self.serial = 0
         self.busy = False
         self.changed()
@@ -238,9 +247,9 @@ class Example(Page):
         signal = []
         if reading:
             kind = "Request" if reading.complete is not None else "Word"
-            signal.append(f"{kind} {reading.score:.0%}")
+            signal.append(f"{kind} {score(reading.score)}")
             if reading.complete is not None:
-                signal.append(f"Complete {reading.complete:.0%}")
+                signal.append(f"Complete {score(reading.complete)}")
         signal.append(f"{elapsed:.2f} s")
         self.signal.setText("    ·    ".join(signal))
         cursor = self.output.textCursor()

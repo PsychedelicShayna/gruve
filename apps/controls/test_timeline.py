@@ -158,6 +158,11 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(trial.send.isEnabled())
         self.assertFalse(trial.signal.text() or trial.output.toPlainText())
 
+    def test_luna_scores_keep_near_certainty_distinct_from_endpoints(self):
+        from .luna import score
+        self.assertEqual([score(n) for n in (0, .001, .01, .99, .999, 1)],
+                         ["0%", "<1%", "1%", "99%", ">99%", "100%"])
+
     def test_luna_gallery_never_inserts_a_second_step_or_bypasses_an_action(self):
         t = self.timeline
         for _ in range(2):
