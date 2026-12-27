@@ -142,7 +142,6 @@ impl Machine {
     /// A stopped worker is gone. It cannot be given more work, and what it still says is stale.
     fn stop_worker(&mut self, id: WorkerId) {
         self.workers.retain(|worker| worker.id != id);
-        self.forget_asks_of(id);
         self.act(Effect::StopWorker { worker: id });
     }
 
@@ -162,19 +161,17 @@ impl Machine {
     }
 
     /// The order was dropped or aborted, so nothing may be done in its name any more.
-    pub(crate) fn take_permission_from(&mut self, order: UttId) {
+    pub(crate) fn withdraw_order(&mut self, order: UttId) {
         self.attempts.take_back(order);
         let attempts = &self.attempts;
         self.turn
             .order
             .take_if(|current| attempts.find_order(current.prompt) == Some(order));
-        self.refuse_what_is_not_allowed();
     }
 
     /// The assistant never got the attempt, so nothing was meant for it.
     pub(crate) fn forget_attempt(&mut self, attempt: PromptId) {
         self.attempts.forget(attempt);
-        self.refuse_what_is_not_allowed();
     }
 
     fn check_that_another_may_run(&self) -> Result<(), String> {
@@ -291,15 +288,15 @@ impl Machine {
             ));
         }
 
-        let permission = self.attempts.keep_allowed(&self.turn.find_known_origin());
-        let Some(order) = self.attempts.find_newest_order(&permission) else {
+        let active = self.attempts.keep_allowed(&self.turn.find_known_origin());
+        let Some(order) = self.attempts.find_newest_order(&active) else {
             return Err("There is no order that asks for this. End your turn.".to_owned());
         };
         let order_lives = self.limits.order_lives;
         if !steps.is_empty()
             && self
                 .attempts
-                .is_older_than(&permission, order_lives, self.now_ms)
+                .is_older_than(&active, order_lives, self.now_ms)
         {
             return Err(
                 "The order is too old for exact steps. Report \"needs_input\" and ask.".to_owned(),
@@ -392,11 +389,6 @@ impl Machine {
         }
         worker.finish(finished, now_ms, aloud);
         let from_before = worker.is_from_before;
-        let is_finished = !worker.is_running();
-
-        if is_finished {
-            self.refuse_asks_of(id);
-        }
         self.note_activity();
         let news = News::Worker {
             worker: id,

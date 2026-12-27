@@ -35,8 +35,6 @@ impl Desk for PlayedDesk {
                 width: 1,
                 height: 1,
             },
-            runs_terminal: false,
-            asks_password: false,
         })
     }
 
@@ -339,7 +337,9 @@ async fn only_a_scout_can_do_a_task() {
 #[tokio::test]
 async fn hands_do_the_steps_beside_a_task_and_say_that_it_was_left_out() {
     let mut scene = begin();
-    let answers = scene.work.start(ONE, Kind::Hands, job(1, "Press left.", LEFT));
+    let answers = scene
+        .work
+        .start(ONE, Kind::Hands, job(1, "Press left.", LEFT));
     assert_eq!(answers, []);
     let ended = read(scene.take().await);
     assert_eq!((ended[0].0, ended[0].1), (1, Outcome::Finished));

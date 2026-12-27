@@ -17,11 +17,10 @@ const ORDERS: &str = r#"{"at":0,"event":{"type":"mic.up","source":"desk"}}
 {"at":1000,"event":{"type":"mic.up","source":"desk"}}
 {"at":1100,"event":{"type":"typed","text":"Tidy the folder."}}
 {"at":1100,"event":{"type":"judge.answer","ask":2,"complete":1.0,"for_us":1.0,"needs_speech":0.1}}"#;
-/// The assistant works on it, and a helper asks something serious.
-const QUESTION: &str = r#"{"at":1200,"event":{"type":"agent.up"}}
+/// The assistant has begun the order.
+const RUNNING: &str = r#"{"at":1200,"event":{"type":"agent.up"}}
 {"at":1300,"event":{"type":"prompt.accepted","prompt":1}}
-{"at":1400,"event":{"type":"turn.started"}}
-{"at":1500,"event":{"type":"desk.ask","ask":1,"worker":null,"what":"click \"Move\"","serious":true}}"#;
+{"at":1400,"event":{"type":"turn.started"}}"#;
 /// The person speaks again.
 const SPEECH: &str = r#"{"at":2000,"event":{"type":"key.talk","down":true}}
 {"at":2100,"event":{"type":"speech.start","seg":2,"sample":33600}}
@@ -50,22 +49,6 @@ enum Answer {
 
 use Answer::{Next, Piece, Whole};
 use Witness::{Clear, Echo};
-
-/// Every order in which these can come.
-fn list_orders<T: Copy>(items: &[T]) -> Vec<Vec<T>> {
-    let Some((first, rest)) = items.split_first() else {
-        return vec![Vec::new()];
-    };
-    let mut orders = Vec::new();
-    for order in list_orders(rest) {
-        for place in 0..=order.len() {
-            let mut order = order.clone();
-            order.insert(place, *first);
-            orders.push(order);
-        }
-    }
-    orders
-}
 
 struct Talk {
     player: Player,
@@ -133,7 +116,6 @@ impl Talk {
     /// When this command did what it is for.
     fn find_time_of(&self, command: Command) -> Option<u64> {
         self.find_time(|effect| match (command, effect) {
-            (Command::Approve, Effect::AnswerAsk { allow, .. }) => *allow,
             (Command::NeverMind, Effect::Emit(Event::UttRest { utt, rest })) => {
                 (*utt, *rest) == (WAITING, Rest::Dropped)
             }
@@ -161,100 +143,12 @@ impl Talk {
     }
 }
 
-#[test]
-fn a_serious_yes_does_not_depend_on_the_order_of_the_answers() {
-    let named = "Computer, yes.";
-    let cases: &[(&str, bool, &[Answer])] = &[
-        (
-            "the name is in all of them",
-            true,
-            &[Piece(1, named, Clear), Piece(2, named, Clear), Whole(named)],
-        ),
-        (
-            "a try without words says nothing about the others",
-            true,
-            &[Piece(1, "", Clear), Piece(2, named, Clear), Whole(named)],
-        ),
-        (
-            "the name is missing once",
-            false,
-            &[
-                Piece(1, "Yes.", Clear),
-                Piece(2, named, Clear),
-                Piece(3, named, Clear),
-                Whole(named),
-            ],
-        ),
-        (
-            "the name is missing before an echo and before silence",
-            false,
-            &[
-                Piece(1, "Yes.", Clear),
-                Piece(2, "Yes.", Echo),
-                Piece(3, "", Clear),
-                Whole(named),
-            ],
-        ),
-        (
-            "the name is missing before two echoes",
-            false,
-            &[
-                Piece(1, "Yes.", Clear),
-                Piece(2, named, Echo),
-                Piece(3, "", Echo),
-                Piece(4, named, Clear),
-                Whole(named),
-            ],
-        ),
-        (
-            "this PC may have said it",
-            false,
-            &[Piece(1, named, Clear), Piece(2, named, Echo), Whole(named)],
-        ),
-        (
-            "one of them is a no",
-            false,
-            &[
-                Piece(1, named, Clear),
-                Piece(2, "Computer, no.", Clear),
-                Piece(3, named, Clear),
-                Whole(named),
-            ],
-        ),
-        (
-            "the whole recording is a no",
-            false,
-            &[Piece(1, "", Clear), Piece(2, named, Clear), Whole("No.")],
-        ),
-    ];
-
-    for (about, is_allowed, answers) in cases {
-        for order in list_orders(answers) {
-            let mut talk = Talk::begin(&[ORDERS, QUESTION], SPEECH);
-            let mut at_ms = ENDED_MS;
-            for answer in &order {
-                at_ms += 50;
-                talk.answer(at_ms, *answer);
-            }
-            talk.release(at_ms + 50);
-            talk.wait(at_ms + 20_000);
-            let is_done = talk.find_time_of(Command::Approve).is_some();
-            assert_eq!(is_done, *is_allowed, "{}", talk.show(about));
-        }
-    }
-}
-
 /// Whatever was heard before the command, a noise or only a part of it, has a time limit of its own.
 /// The command can be complete just before that, just after it, or while the part of it is already
 /// being checked as an order. It always gets its whole time from then on.
 #[test]
 fn a_command_waits_its_whole_time_for_a_denial() {
-    let commands: [(Command, [&str; 3], &[&str]); 3] = [
-        (
-            Command::Approve,
-            ["Computer, do it.", "Computer, do", "it."],
-            &[ORDERS, QUESTION],
-        ),
+    let commands: [(Command, [&str; 3], &[&str]); 2] = [
         (
             Command::NeverMind,
             ["Never mind.", "Never", "mind."],
@@ -284,12 +178,8 @@ fn a_command_waits_its_whole_time_for_a_denial() {
                 Next(2, rest, Clear),
             ),
         ];
-        let needs_name = meaning == Command::Approve;
         for (way, (speech, heard, completes)) in ways.into_iter().enumerate() {
             let is_noise = matches!(heard, [Piece(_, "", _)]);
-            // An answer about the same words that is no yes is enough to doubt a serious one.
-            let is_doubted =
-                needs_name && matches!(heard, [Piece(_, "Computer, do", _)] | [_, Next(_, "", _)]);
             for later_ms in [1, 1000, WAIT_MS - 1, WAIT_MS, WAIT_MS + 1, WAIT_MS + 1000] {
                 // Nobody waits longer for the words of a noise.
                 if is_noise && later_ms >= WAIT_MS {
@@ -308,7 +198,7 @@ fn a_command_waits_its_whole_time_for_a_denial() {
                         "{command} way {way}, complete after {later_ms}, denied after {denied_ms}"
                     );
                     let is_done = talk.find_time_of(meaning).is_some();
-                    assert_eq!(is_done, wanted && !is_doubted, "{}", talk.show(&about));
+                    assert_eq!(is_done, wanted, "{}", talk.show(&about));
                 }
             }
         }
@@ -316,8 +206,7 @@ fn a_command_waits_its_whole_time_for_a_denial() {
 }
 
 /// What the recogniser can take the same words for, one after the other.
-const READINGS: [(&str, Witness, Option<Command>); 5] = [
-    ("Computer, yes.", Clear, Some(Command::Approve)),
+const READINGS: [(&str, Witness, Option<Command>); 4] = [
     ("Never mind.", Clear, Some(Command::NeverMind)),
     ("Try again.", Clear, Some(Command::TryAgain)),
     ("Open it.", Clear, None),
@@ -328,11 +217,11 @@ const READINGS: [(&str, Witness, Option<Command>); 5] = [
 /// never answered: a command counts once the words have meant it for two seconds.
 fn foretell(
     answers: &[(u64, usize)],
-    has_question: bool,
+    has_started: bool,
     is_released: bool,
 ) -> Option<(Command, u64)> {
     let mut meaning = None;
-    let (mut is_yes_doubted, mut has_never) = (false, false);
+    let mut has_never = false;
     // When nobody waits for the whole recording any more.
     let mut ends_ms = answers[0].0 + WAIT_MS;
     let (mut is_theirs, mut has_given_up) = (false, false);
@@ -343,7 +232,6 @@ fn foretell(
     for ((at_ms, reading), next_ms) in answers.iter().zip(ends) {
         let (_, witness, command) = READINGS[*reading];
         is_theirs |= witness == Clear;
-        is_yes_doubted |= witness == Clear && command != Some(Command::Approve);
         has_never |= command == Some(Command::NeverMind);
         has_given_up |= ends_ms <= *at_ms;
         if command != meaning {
@@ -358,9 +246,8 @@ fn foretell(
         }
         match meaning.filter(|_| is_over) {
             None => {}
-            Some(Command::Approve) if !has_question || is_yes_doubted => {}
             // The assistant already has the order.
-            Some(Command::NeverMind) if has_question => return None,
+            Some(Command::NeverMind) if has_started => return None,
             // It can have been "never try again".
             Some(Command::TryAgain) if has_never => return None,
             Some(command) => return Some((command, ends_ms)),
@@ -380,7 +267,7 @@ fn a_command_counts_exactly_when_the_words_have_meant_it_for_its_time() {
             rest /= end;
             drawn
         };
-        let (has_question, is_released) = (draw(2) == 1, draw(2) == 1);
+        let (has_started, is_released) = (draw(2) == 1, draw(2) == 1);
         let mut at_ms = ENDED_MS + 100;
         let mut answers = vec![(at_ms, draw(count))];
         for _ in 0..2 {
@@ -388,8 +275,8 @@ fn a_command_counts_exactly_when_the_words_have_meant_it_for_its_time() {
             answers.push((at_ms, draw(count)));
         }
 
-        let before: &[&str] = match has_question {
-            true => &[ORDERS, QUESTION],
+        let before: &[&str] = match has_started {
+            true => &[ORDERS, RUNNING],
             false => &[ORDERS],
         };
         let mut talk = Talk::begin(before, SPEECH);
@@ -402,9 +289,9 @@ fn a_command_counts_exactly_when_the_words_have_meant_it_for_its_time() {
         }
         talk.wait(at_ms + 60_000);
 
-        let about = format!("{answers:?}, question {has_question}, released {is_released}");
-        let wanted = foretell(&answers, has_question, is_released);
-        for command in [Command::Approve, Command::NeverMind, Command::TryAgain] {
+        let about = format!("{answers:?}, started {has_started}, released {is_released}");
+        let wanted = foretell(&answers, has_started, is_released);
+        for command in [Command::NeverMind, Command::TryAgain] {
             let wanted_ms = wanted.filter(|it| it.0 == command).map(|it| it.1);
             let done_ms = talk.find_time_of(command);
             assert_eq!(done_ms, wanted_ms, "{command:?} {}", talk.show(&about));

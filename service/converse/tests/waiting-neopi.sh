@@ -13,6 +13,6 @@ while read -r command; do
     # Between the two, a command can hold whole descriptions of tools.
     id=$(find_text id head)
     type=$(find_text type tail)
-    data='{"dumpTools":[{"name":"delegate"},{"name":"report"},{"name":"speak"}]}'
+    data='{"dumpTools":[{"name":"bash"},{"name":"read"},{"name":"delegate"},{"name":"report"},{"name":"speak"}]}'
     echo "{\"type\":\"response\",\"id\":\"$id\",\"command\":\"$type\",\"success\":true,\"data\":$data}"
 done

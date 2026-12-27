@@ -23,7 +23,6 @@ struct DelegateArguments {
     #[serde(default)]
     steps: Vec<Value>,
     worker: Option<String>,
-    folder: Option<String>,
     #[serde(default)]
     stop: bool,
 }
@@ -133,7 +132,6 @@ fn read_delegate(arguments: DelegateArguments) -> Result<Tool, String> {
         .map(|(index, step)| read_step(index, step))
         .collect::<Result<_, _>>()?;
     let worker = read_worker(arguments.worker)?;
-    let folder = rm_blank(arguments.folder);
     let has_task = !is_blank(&arguments.task);
     let is_new = worker.is_none();
 
@@ -156,11 +154,7 @@ fn read_delegate(arguments: DelegateArguments) -> Result<Tool, String> {
     };
 
     if is_new && kind.is_none() {
-        return Err("A new worker needs a `kind`: scout, hands or builder.".to_owned());
-    }
-
-    if is_new && kind == Some(Kind::Builder) && folder.is_none() {
-        return Err("A builder needs the `folder` they named.".to_owned());
+        return Err("A new worker needs a `kind`: scout or hands.".to_owned());
     }
 
     Ok(Tool::Delegate {
@@ -168,7 +162,7 @@ fn read_delegate(arguments: DelegateArguments) -> Result<Tool, String> {
         kind,
         steps,
         worker,
-        folder,
+        folder: None,
         stop: arguments.stop,
     })
 }

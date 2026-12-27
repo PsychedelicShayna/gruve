@@ -8,7 +8,7 @@ mod facts;
 mod judge;
 mod service;
 
-pub use facts::{DeskStep, Earlier, Heard};
+pub use facts::{Earlier, Heard};
 pub use gruve_openrouter::{Key, KeyUnavailable};
 pub use judge::{Dictation, Judge, Unusable};
 pub use service::Service;

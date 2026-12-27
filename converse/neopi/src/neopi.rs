@@ -108,7 +108,9 @@ impl NeoPi {
         self.request(json!({"type": "set_host_tools", "tools": tools}))
             .await?;
 
-        let state = self.check_tools(name_tools(&tools)).await?;
+        let mut wanted = name_tools(&tools);
+        wanted.extend(["bash", "read"]);
+        let state = self.check_tools(wanted).await?;
         self.choose_events(events).await?;
         Ok(state)
     }

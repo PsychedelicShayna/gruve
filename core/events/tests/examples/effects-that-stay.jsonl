@@ -12,7 +12,6 @@
 {"effect":"new_session"}
 {"effect":"answer_tool","call":"call_1","text":"Noted.","error":false}
 {"effect":"stop_worker","worker":1}
-{"effect":"answer_ask","ask":2,"allow":true}
 {"effect":"release_desk"}
 {"effect":"speak","speech":1,"text":"It has twelve sections.","fallback":true,"from":2}
 {"effect":"pause_speech","speech":1}

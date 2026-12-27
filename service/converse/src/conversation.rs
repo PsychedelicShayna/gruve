@@ -59,8 +59,12 @@ fn make_data_mark() -> io::Result<String> {
 }
 
 /// What the assistant reads, and how it reaches one that is busy.
-fn write_prompt(body: &Prompting) -> io::Result<(String, Delivery)> {
+fn write_prompt(body: &Prompting, work: &Work) -> io::Result<(String, Delivery)> {
     let surroundings = Surroundings {
+        window: match body {
+            Prompting::Order(order) => work.window(order.utt),
+            Prompting::News(_) => None,
+        },
         data_mark: make_data_mark()?,
         ..Surroundings::default()
     };
@@ -402,7 +406,7 @@ impl Conversation {
             Effect::Cue { cue, trim_db } => self.play(cue, trim_db, cause),
 
             Effect::StartAgent => self.agent.start(cause),
-            Effect::Prompt { prompt, body } => match write_prompt(&body) {
+            Effect::Prompt { prompt, body } => match write_prompt(&body, &self.work) {
                 Ok((message, delivery)) => self.agent.send(Errand::Prompt {
                     prompt,
                     message,
@@ -447,7 +451,7 @@ impl Conversation {
                 }
             }
             // These end or answer something that has never begun.
-            Effect::CancelJudge { .. } | Effect::AnswerAsk { .. } => {}
+            Effect::CancelJudge { .. } => {}
         }
     }
 

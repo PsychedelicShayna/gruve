@@ -766,7 +766,6 @@ impl Machine {
         self.stop_awaiting_a_turn();
         self.turn.agent = AgentState::Idle;
         self.turn.forget_what_was_read();
-        self.forget_asks_of_assistant();
 
         let prompts = std::mem::take(&mut self.turn.prompts);
         let (ended, later) = prompts.into_iter().partition(|item| ends(item));
@@ -801,7 +800,6 @@ impl Machine {
     fn is_work_going_on(&self) -> bool {
         let mut unsent = self.turn.unsent_news.iter();
         self.is_a_worker_running()
-            || self.asks.is_a_worker_asking()
             || self.turn.news_is_due
                 && unsent.any(|item| item.wakes && item.news != News::Unreported)
     }
@@ -926,7 +924,7 @@ impl Machine {
             self.note_stopped(prompt);
         }
         if let Some(utt) = self.attempts.take_result(prompt).filter(|_| aborted) {
-            self.take_permission_from(utt);
+            self.withdraw_order(utt);
         }
         let Some(prompted) = self.find_prompt(prompt) else {
             self.finish_unawaited(prompt, aborted);
@@ -953,7 +951,7 @@ impl Machine {
             if let Some(utt) = order {
                 self.row("U27");
                 self.finish(utt);
-                self.take_permission_from(utt);
+                self.withdraw_order(utt);
             }
         } else {
             self.finish_prompt(prompt);
@@ -991,7 +989,6 @@ impl Machine {
             self.clear_timer(Timer::Silent);
             self.turn.keeps_calls = true;
             self.turn.forget_what_was_read();
-            self.forget_asks_of_assistant();
             self.look_for_another_turn();
         }
     }
@@ -1041,7 +1038,6 @@ impl Machine {
             self.fail_in_turn(failed, problem);
         }
         self.turn.forget_what_was_read();
-        self.forget_asks_of_assistant();
         self.finish_orders_of_turn();
         self.look_for_another_turn();
     }

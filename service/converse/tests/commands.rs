@@ -101,7 +101,7 @@ impl Drop for Service {
 fn nothing_runs_until_it_is_set_up() {
     let home = Home::new();
     let why = home.complaint(&["on"]);
-    assert!(why.contains("model = "), "{why}");
+    assert!(why.contains("enabled = true"), "{why}");
     assert!(!home.folder.path().join("state").exists());
 
     let why = home.complaint(&["status"]);

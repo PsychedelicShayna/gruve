@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gruve_desk::{Aim, Desk, DeskStop, Picture};
 use gruve_events::{Outcome, Step, UttId, WorkerId};
 
-use crate::words::{describe_end, find_objection};
+use crate::words::describe_end;
 
 /// Connects to the desktop. Each thread does that for itself, and again after a failure.
 pub type OpenDesk = Arc<dyn Fn() -> Result<Box<dyn Desk>, DeskStop> + Send + Sync>;
@@ -134,6 +134,11 @@ impl Hands {
         while self.seen.len() > MOST_ORDERS {
             self.seen.pop_first();
         }
+    }
+
+    /// The foreground window observed at the beginning of this order, never the current focus.
+    pub fn window(&self, order: UttId) -> Option<&Aim> {
+        self.seen.get(&order)?.window.get()?.as_ref()
     }
 
     /// Returns at once. If nobody can tell for which of several orders this is, they are all named.
@@ -311,7 +316,7 @@ fn wait_for_window(job: &Job, seen: Option<&Seen>) -> Result<Aim, NotDone> {
     window.ok_or_else(|| decline(UNKNOWN))
 }
 
-/// Looks at the window again, because it can be another one by now, or have a password prompt.
+/// Check that the original window is still in front.
 fn check(desk: &dyn Desk, meant: &Aim, job: &Job) -> Result<Aim, NotDone> {
     let now = desk
         .aim()
@@ -319,10 +324,10 @@ fn check(desk: &dyn Desk, meant: &Aim, job: &Job) -> Result<Aim, NotDone> {
         .ok_or_else(|| {
             decline("The window that was in front when the order began is not in front any more.")
         })?;
-    match find_objection(&job.steps, &now) {
-        Some(why) => Err(NotDone::Declined(why)),
-        None if job.is_stopped() => Err(STOPPED),
-        None => Ok(now),
+    if job.is_stopped() {
+        Err(STOPPED)
+    } else {
+        Ok(now)
     }
 }
 

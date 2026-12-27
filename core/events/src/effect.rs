@@ -105,10 +105,6 @@ pub enum Effect {
     StopWorker {
         worker: WorkerId,
     },
-    AnswerAsk {
-        ask: AskId,
-        allow: bool,
-    },
     /// Let go of every key and button.
     ReleaseDesk,
     /// `fallback` uses the local voice. `from` is the sentence to begin with,
@@ -164,7 +160,6 @@ impl Effect {
             | Effect::ProbeAgent
             | Effect::NewSession
             | Effect::StopWorker { .. }
-            | Effect::AnswerAsk { .. }
             | Effect::ReleaseDesk
             | Effect::PauseSpeech { .. }
             | Effect::StopSpeech { .. }

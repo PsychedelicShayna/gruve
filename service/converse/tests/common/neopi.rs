@@ -20,6 +20,7 @@ const PACE: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug)]
 pub enum Act {
     Report(&'static str, &'static str),
+    Bash(fn(&str) -> String),
     Speak(&'static str),
     Delegate(&'static str),
     /// Gives away exact steps, written as the tool takes them, and a task that can be empty.
@@ -59,6 +60,7 @@ pub struct Script {
     pub prompts: Vec<String>,
     /// What the tool calls returned.
     pub answers: Vec<String>,
+    pub bash: Vec<String>,
     pub programs: usize,
     pub fresh_conversations: usize,
     /// Told to stop, it says yes and goes on.
@@ -191,48 +193,70 @@ impl Program {
     /// The next act. Returns whether the program goes on living.
     async fn act(&mut self) -> bool {
         sleep(PACE).await;
-        let Some(turn) = &mut self.turn else {
+        loop {
+            let Some(turn) = &mut self.turn else {
+                return true;
+            };
+            match turn.acts.pop_front() {
+                Some(Act::Bash(choose)) => {
+                    // Native calls stay inside NeoPi, not on the host_tool_call channel.
+                    let command = {
+                        let mut script = self.script.lock().unwrap();
+                        let command = choose(script.prompts.last().unwrap());
+                        script.bash.push(command.clone());
+                        command
+                    };
+                    self.say(json!({
+                        "type": "tool_execution_start", "toolCallId": "native", "toolName": "bash",
+                        "args": {"command": command},
+                    }))
+                    .await;
+                    self.say(json!({
+                    "type": "tool_execution_end", "toolCallId": "native", "toolName": "bash",
+                    "isError": false, "result": {"content": [{"type": "text", "text": "[{\"success\":true}]"}]},
+                })).await;
+                    continue;
+                }
+                Some(Act::Report(state, note)) => {
+                    self.call("report", json!({"state": state, "note": note}))
+                        .await;
+                }
+                Some(Act::Speak(text)) => {
+                    self.call("speak", json!({"text": text, "purpose": "answer"}))
+                        .await;
+                }
+                Some(Act::Delegate(task)) => {
+                    self.call("delegate", json!({"task": task, "kind": "scout"}))
+                        .await;
+                }
+                Some(Act::GiveSteps(steps, task)) => {
+                    let steps: Value = serde_json::from_str(steps).unwrap();
+                    let kind = if task.is_empty() { "hands" } else { "scout" };
+                    let arguments = json!({"kind": kind, "task": task, "steps": steps});
+                    self.call("delegate", arguments).await;
+                }
+                Some(Act::Fail(status, message)) => {
+                    let error =
+                        json!({"message": message, "httpStatus": status, "retryable": false});
+                    self.say_message("error", "", error.clone()).await;
+                    self.end_turn("error", error).await;
+                }
+                Some(Act::LoseConnection) => self.lose_connection().await,
+                Some(Act::Stall) => {}
+                Some(Act::Hang) => std::future::pending().await,
+                Some(Act::StopListening) => {
+                    let (closed, _) = duplex(1);
+                    self.commands = BufReader::new(closed).lines();
+                    std::future::pending().await
+                }
+                Some(Act::Die) => return false,
+                None => {
+                    self.say_message("stop", "That is all.", Value::Null).await;
+                    self.end_turn("completed", Value::Null).await;
+                }
+            }
             return true;
-        };
-        match turn.acts.pop_front() {
-            Some(Act::Report(state, note)) => {
-                self.call("report", json!({"state": state, "note": note}))
-                    .await;
-            }
-            Some(Act::Speak(text)) => {
-                self.call("speak", json!({"text": text, "purpose": "answer"}))
-                    .await;
-            }
-            Some(Act::Delegate(task)) => {
-                self.call("delegate", json!({"task": task, "kind": "scout"}))
-                    .await;
-            }
-            Some(Act::GiveSteps(steps, task)) => {
-                let steps: Value = serde_json::from_str(steps).unwrap();
-                let kind = if task.is_empty() { "hands" } else { "scout" };
-                let arguments = json!({"kind": kind, "task": task, "steps": steps});
-                self.call("delegate", arguments).await;
-            }
-            Some(Act::Fail(status, message)) => {
-                let error = json!({"message": message, "httpStatus": status, "retryable": false});
-                self.say_message("error", "", error.clone()).await;
-                self.end_turn("error", error).await;
-            }
-            Some(Act::LoseConnection) => self.lose_connection().await,
-            Some(Act::Stall) => {}
-            Some(Act::Hang) => std::future::pending().await,
-            Some(Act::StopListening) => {
-                let (closed, _) = duplex(1);
-                self.commands = BufReader::new(closed).lines();
-                std::future::pending().await
-            }
-            Some(Act::Die) => return false,
-            None => {
-                self.say_message("stop", "That is all.", Value::Null).await;
-                self.end_turn("completed", Value::Null).await;
-            }
         }
-        true
     }
 
     async fn begin(&mut self, turn: Turn, is_accepted: bool) -> bool {
@@ -311,6 +335,10 @@ impl Program {
             }
             "set_host_tools" => {
                 self.tools = command["tools"].clone();
+                self.tools
+                    .as_array_mut()
+                    .unwrap()
+                    .extend([json!({"name":"bash"}), json!({"name":"read"})]);
                 self.grant(command, json!({})).await;
             }
             "get_state" => {

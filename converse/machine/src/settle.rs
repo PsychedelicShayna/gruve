@@ -141,7 +141,7 @@ impl Machine {
         }
     }
 
-    /// The command allows, takes back or sends something, so nothing that is still to come in time
+    /// The command takes back or sends something, so nothing that is still to come in time
     /// may say otherwise. Returns whether anything is.
     pub(crate) fn wait_for_answers(&mut self, utt: UttId) -> bool {
         let (now_ms, time) = (self.now_ms, self.limits.whole);
@@ -181,8 +181,7 @@ impl Machine {
         }
     }
 
-    /// An answer that is not the text itself can still speak against a "yes" that waits for it, or
-    /// against a text that seemed to be final.
+    /// An earlier answer can still contradict a text that seemed to be final.
     pub(crate) fn weigh_earlier_answer(&mut self, utt: UttId) {
         if self.find_spoken(utt).is_some_and(|it| it.is_final) {
             self.check_final_text(utt);
@@ -365,7 +364,7 @@ impl Machine {
         let meaning = understand(text);
         let command = match meaning {
             Meaning::Command { command, by_name } => self
-                .is_spoken_command_now(utt, text, command, by_name)
+                .is_spoken_command_now(utt, command, by_name)
                 .then_some(command),
             _ => None,
         };
@@ -386,7 +385,6 @@ impl Machine {
         if let Some(command) = command {
             return self.obey_spoken(utt, command);
         }
-        self.explain_spoken_reply(utt, text);
         self.explain_unnamed_try_again(text);
         let raw = match meaning {
             Meaning::FreshThen(first_order) => first_order,

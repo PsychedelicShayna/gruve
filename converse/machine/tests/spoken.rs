@@ -21,8 +21,7 @@ use gruve_events::{
     Tool, UttId, Witness, WorkerId,
 };
 use hearing::{
-    Final, Hearing, Newest, Order, Pass, Piece, Request, Said, find_first_order, list_words,
-    read_command,
+    Final, Hearing, Order, Pass, Piece, Request, Said, find_first_order, list_words, read_command,
 };
 use player::Player;
 use voice::Voice;
@@ -34,8 +33,6 @@ const LINGERS_MS: u64 = 200;
 const LAG_MS: u64 = 100;
 /// The beginning of speech is usually noticed within this time.
 const NOTICED_MS: u64 = 5_000;
-/// Nobody answers a question sooner than this.
-const REACTION_MS: u64 = 200;
 /// The end of speech is only noticed after a short silence.
 const SILENCE_MS: u64 = 400;
 /// A conversation that is still busy after so many steps never comes to rest.
@@ -102,19 +99,8 @@ struct Conversation {
     new_microphones: Vec<(u64, u64)>,
     words: u64,
     calls: u64,
-    questions: u64,
-    /// How many times another question became the newest one.
-    question_turns: u64,
-    newest_question: Option<AskId>,
-    newest_question_ms: u64,
     /// The second half of a phrase, when the person paused in the middle of it.
     rest_of_phrase: Option<&'static str>,
-    serious_questions: BTreeSet<AskId>,
-    /// Counts the events, to tell who asked last.
-    events: u64,
-    questions_since: BTreeMap<AskId, u64>,
-    /// When the assistant last asked something itself, or stopped without saying where things stand.
-    assistant_asked: u64,
     /// Those that still work, with the event that gave the job.
     workers: BTreeMap<WorkerId, u64>,
     /// When the assistant is free again.
@@ -175,15 +161,7 @@ impl Conversation {
             new_microphones: Vec::new(),
             words: 0,
             calls: 0,
-            questions: 0,
-            question_turns: 0,
-            newest_question: None,
-            newest_question_ms: 0,
             rest_of_phrase: None,
-            serious_questions: BTreeSet::new(),
-            events: 0,
-            questions_since: BTreeMap::new(),
-            assistant_asked: 0,
             workers: BTreeMap::new(),
             free_ms: 0,
             stopped: 0,
@@ -278,9 +256,6 @@ impl Conversation {
             self.rest_of_phrase = Some(rest);
             return list_words(first);
         }
-        if self.haste > 0 && self.newest_question.is_some() && self.dice.one_in(2) {
-            return list_words("computer yes");
-        }
         if self.haste > 0 && self.dice.one_in(2) {
             let commands = ["computer yes", "no", "never mind", "try again", "stop"];
             return list_words(self.dice.pick(&commands));
@@ -347,12 +322,9 @@ impl Conversation {
         };
         let length_ms = SILENCE_MS + 200 + self.dice.below(2_500);
         let is_end_withheld = self.is_hasty && !self.is_smooth && self.dice.one_in(20);
-        let turn = self.question_turns;
-        let asked = self.newest_question.map(|ask| Newest { ask, turn });
         let piece = Piece {
             words,
             witness,
-            asked,
             began: self.player.count_events(),
             began_last: self.player.count_events(),
             began_ms: self.now_ms,
@@ -398,23 +370,6 @@ impl Conversation {
         self.pieces.values().any(|piece| piece.is_going_on)
     }
 
-    fn worker_asks(&mut self) -> Option<Event> {
-        let workers: Vec<_> = self.workers.keys().copied().collect();
-        let worker = self.dice.maybe_pick(&workers)?;
-        self.questions += 1;
-        let ask = AskId(self.questions);
-        let serious = self.dice.one_in(3);
-        if serious {
-            self.serious_questions.insert(ask);
-        }
-        Some(Event::DeskAsk {
-            ask,
-            worker: Some(worker),
-            what: format!("click {}", ask.0),
-            serious,
-        })
-    }
-
     /// What happens before the listener tells of the last words is the hardest, and it would be rare.
     fn disturb_last_words(&mut self) -> Option<Event> {
         let is_waiting = !self.is_smooth && !self.player.unnoticed.is_empty();
@@ -428,7 +383,7 @@ impl Conversation {
                 why: Problem::NoMicrophone,
             }),
             3 => Some(Event::KeyTalk { down: true }),
-            _ => self.worker_asks(),
+            _ => None,
         }
     }
 
@@ -503,7 +458,6 @@ impl Conversation {
                     send: !self.dice.one_in(3),
                 }
             }
-            20..=22 => self.worker_asks()?,
             23 if !self.is_smooth && self.dice.one_in(8) => Event::AgentDown {
                 problem: Problem::Agent,
             },
@@ -929,132 +883,6 @@ impl Conversation {
         !said.is_denied && order.kept <= said.began_first && !self.orders.values().any(is_newer)
     }
 
-    /// A "yes" or "no" has to be about the question that was open when it was said.
-    fn check_answer(&self, ask: AskId, allow: bool, spoken: Option<UttId>) {
-        let Some(utt) = spoken else {
-            return self.demand(!allow, "a step is allowed, and nobody said yes");
-        };
-        let hearing = self.find_hearing(utt);
-        let commands = hearing.list_commands();
-        let has = |command| commands.iter().any(|said| said.command == command);
-        if !allow && (has(Command::Stop) || has(Command::Fresh)) {
-            return;
-        }
-
-        let answer = match allow {
-            true => Command::Approve,
-            false => Command::Refuse,
-        };
-        self.demand(has(answer), "a step is answered, and nobody did");
-        self.demand(
-            match allow {
-                true => hearing.is_yes_to(ask, self.needs_name(ask)),
-                false => hearing.is_about(answer, ask),
-            },
-            "the answer was for another question, or lacks the name",
-        );
-        self.demand(
-            allow || !self.has_assistant_asked_since(ask) || hearing.has_name(),
-            "a no refuses a step, although the assistant has asked since",
-        );
-        self.demand(
-            !allow || hearing.is_clear_yes(self.now_ms),
-            "a yes counts although the recogniser is not sure of it",
-        );
-        self.demand(
-            !allow || !self.has_unnoticed_words(utt),
-            "a yes counts before everything that was said is known",
-        );
-        self.demand(
-            !allow || !self.has_words_beyond(utt),
-            "a yes counts although a key press divides the words",
-        );
-    }
-
-    /// Without the name, a "yes" is not enough for what cannot be undone, and not if the assistant has
-    /// asked something itself since.
-    fn needs_name(&self, ask: AskId) -> bool {
-        self.serious_questions.contains(&ask) || self.has_assistant_asked_since(ask)
-    }
-
-    fn has_assistant_asked_since(&self, ask: AskId) -> bool {
-        self.questions_since[&ask] < self.assistant_asked
-    }
-
-    fn note_who_asks(&mut self, event: &Event, effects: &[Effect]) {
-        self.events += 1;
-        let is_question =
-            |state| matches!(state, State::Holding | State::NeedsInput | State::Unclear);
-        let is_taken = |it: &Effect| matches!(it, Effect::AnswerTool { error: false, .. });
-        let asks = match event {
-            Event::DeskAsk { ask, .. } => {
-                self.questions_since.insert(*ask, self.events);
-                false
-            }
-            Event::ToolCall {
-                tool: Tool::Report(report),
-                ..
-            } => is_question(report.state) && effects.iter().any(is_taken),
-            _ => false,
-        };
-        let is_held = |it: &Effect| matches!(it, Effect::Emit(Event::Held { report: Some(_) }));
-        // Many people answer before a question is read to its end.
-        let has_asked_aloud = self.voice.take_question();
-        if asks || has_asked_aloud || effects.iter().any(is_held) {
-            self.assistant_asked = self.events;
-        }
-    }
-
-    /// A recording that goes to the assistant is no answer. So nobody can have said yes in it clearly
-    /// and in good time.
-    fn check_no_yes(&self, utt: UttId) {
-        let order = &self.orders[&utt];
-        if order.typed.is_some() || order.was_kept || !self.is_smooth {
-            return;
-        }
-        let Some(ask) = self.newest_question else {
-            return;
-        };
-        let hearing = self.find_hearing(utt);
-        let turn = self.question_turns;
-        let newest = Some(Newest { ask, turn });
-        let since_ms = self.newest_question_ms + 2 * REACTION_MS;
-        let is_in_time = |it: &&Piece| it.asked == newest && it.began_ms >= since_ms;
-        let is_clear = hearing.is_yes_to(ask, self.needs_name(ask))
-            && hearing.is_clear_yes(self.now_ms)
-            && hearing.pieces.iter().all(is_in_time)
-            && !self.is_key_near_words(utt);
-        self.demand(
-            !is_clear,
-            "somebody clearly said yes, and it does not count",
-        );
-    }
-
-    /// Whether there can be words next to one of the keys around this recording, or to the dictation
-    /// that ended it.
-    fn is_key_near_words(&self, utt: UttId) -> bool {
-        let near_ms = 3 * LAG_MS;
-        let order = &self.orders[&utt];
-        let mut own = order.pieces.iter().map(|seg| &self.pieces[seg]);
-        let dictated_ms = self.dictated_ms.start;
-        let is_early = |it: &Piece| it.to <= (order.pressed_ms + near_ms) * SAMPLES_PER_MS;
-        let is_at_dictation =
-            |it: &Piece| (it.began_ms..it.began_ms + near_ms).contains(&dictated_ms);
-        let has_early = own.any(|it| is_early(it) || is_at_dictation(it));
-        let mut ended = self.ended_by_key.iter();
-        let ended = ended.rfind(|(it, ..)| *it == utt);
-        let is_late = |it: &Piece| ended.is_some_and(|(_, ms, _)| it.began_ms < ms + near_ms);
-        let is_noise = |it: &Piece| {
-            let of = it.order.map(|utt| &self.orders[&utt]);
-            let mut passes = of.into_iter().flat_map(|it| &it.passes);
-            it.words.is_empty()
-                && it.heard.as_ref().is_some_and(Vec::is_empty)
-                && passes.all(|it| it.heard.as_ref().is_some_and(Vec::is_empty))
-        };
-        let mut others = self.pieces.values().filter(|it| it.order != Some(utt));
-        has_early || others.any(|it| is_late(it) && !is_noise(it) && it.to > order.pressed)
-    }
-
     /// Whether somebody asked for a stop or a fresh conversation in this step.
     fn is_stop_wanted(&self, event: &Event, effects: &[Effect], said: &[Said]) -> bool {
         // The order that "never mind" takes back may already be on its way.
@@ -1148,7 +976,6 @@ impl Conversation {
                 self.workers.remove(worker);
                 self.due.retain(|due| due.source != Source::Worker(*worker));
             }
-            Effect::AnswerAsk { ask, allow } => self.check_answer(*ask, *allow, by),
 
             Effect::PauseMedia => {
                 self.demand(!self.is_media_paused, "the music is paused twice");
@@ -1186,9 +1013,6 @@ impl Conversation {
                         || said.iter().any(is_wanted),
                     "an order is sent again, and nobody meant it",
                 );
-                if *stage == Stage::Checking {
-                    self.check_no_yes(*utt);
-                }
                 if let Some(order) = self.orders.get_mut(utt) {
                     order.is_sent = *stage == Stage::Sent;
                     if order.rest.take().is_some() && !order.is_sent {
@@ -1290,23 +1114,6 @@ impl Conversation {
             let is_unknown = !it.is_noticed && it.began_ms > asked_ms;
             is_in_it && is_unknown && !it.words.is_empty()
         })
-    }
-
-    /// Whether some of its words were really over before the key began it, or the next recording has
-    /// words that began before the key ended this one. GRUVE learns the time of a key press only from
-    /// the newest sample.
-    fn has_words_beyond(&self, utt: UttId) -> bool {
-        let order = &self.orders[&utt];
-        let mut own = order.pieces.iter().map(|seg| &self.pieces[seg]);
-        let has_early = own.any(|it| {
-            let heard = it.heard.as_ref().unwrap_or(&it.words);
-            let has_words = !heard.is_empty();
-            has_words && !it.is_known_echo() && it.to <= order.pressed_ms * SAMPLES_PER_MS
-        });
-        let mut ended = self.ended_by_key.iter();
-        let ended_ms = ended.rfind(|(it, ..)| *it == utt).map_or(0, |it| it.1);
-        let mut others = self.pieces.values().filter(|it| it.order > Some(utt));
-        has_early || others.any(|it| it.began_ms < ended_ms && !it.words.is_empty())
     }
 
     /// Whether the command began while an earlier recording than this one still went on, and before the
@@ -1687,7 +1494,6 @@ impl Conversation {
     }
 
     fn follow_effects(&mut self, event: &Event, effects: &[Effect]) {
-        self.note_who_asks(event, effects);
         let cause = self.player.count_events();
         self.voice.now = cause;
         let rows = self.player.list_last_rows();
@@ -1729,7 +1535,6 @@ impl Conversation {
         self.check_ended(&said);
         self.check_stop();
         self.check_settling();
-        self.follow_questions();
     }
 
     /// Whoever speaks while GRUVE does may be GRUVE.
@@ -1831,20 +1636,6 @@ impl Conversation {
         }
     }
 
-    /// A question that comes or goes while somebody speaks leaves open which one they mean.
-    fn follow_questions(&mut self) {
-        let asks = self.player.snapshot().asks;
-        let newest = asks.last().map(|ask| ask.ask);
-        if newest != self.newest_question {
-            self.question_turns += 1;
-            self.newest_question_ms = self.now_ms;
-        }
-        self.newest_question = newest;
-        for piece in self.pieces.values_mut().filter(|it| it.is_going_on) {
-            piece.asked = piece.asked.filter(|asked| Some(asked.ask) == newest);
-        }
-    }
-
     fn note_meanings(&mut self) {
         let spoken = self.orders.iter().filter(|(_, it)| !it.pieces.is_empty());
         let spoken: Vec<_> = spoken.map(|(utt, _)| *utt).collect();
@@ -1939,7 +1730,6 @@ impl Conversation {
         let piece = Piece {
             words: Vec::new(),
             witness: Witness::Unknown,
-            asked: None,
             began: self.orders[&utt].given,
             began_last: self.orders[&utt].given,
             began_ms: self.now_ms,
@@ -2036,7 +1826,6 @@ impl Conversation {
         let mut orders = self.orders.values();
         let is_at_rest = orders.all(|order| order.rest.is_some());
         self.demand(is_at_rest, "a restart forgets an order");
-        self.follow_questions();
 
         // The listener tells how things are as soon as it is there again.
         let source = "desk".to_owned();
@@ -2067,10 +1856,6 @@ impl Conversation {
             }
             if self.is_hasty && self.dice.one_in(4) {
                 self.haste = 2 + self.dice.below(5);
-                if let Some(event) = self.worker_asks().filter(|_| self.is_smooth) {
-                    self.feed(0, event);
-                    self.wait(3 * REACTION_MS);
-                }
             }
             while self.haste > 0 {
                 if let Some(event) = self.person_hurries() {

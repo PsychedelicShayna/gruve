@@ -30,7 +30,7 @@ struct Configuration {
     converse: Settings,
 }
 
-/// The model that directs, chosen by the person. There is no default for either.
+/// The model that directs and its reasoning level.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
     pub name: String,
@@ -94,8 +94,14 @@ fn read(path: &Path) -> anyhow::Result<Settings> {
 pub fn load(path: &Path) -> anyhow::Result<Choices> {
     let settings = read(path)?;
     let is_chosen = |choice: &String| !choice.trim().is_empty();
-    let name = settings.model.filter(is_chosen);
-    let thinking = settings.thinking.filter(is_chosen);
+    let name = settings
+        .model
+        .filter(is_chosen)
+        .unwrap_or_else(|| "openai-codex/gpt-6.3-astra".into());
+    let thinking = settings
+        .thinking
+        .filter(is_chosen)
+        .unwrap_or_else(|| "low".into());
     let repair_model = settings.repair_model.filter(is_chosen);
     let scout_model = settings.scout_model.filter(is_chosen);
     let scout_model_at = settings.scout_model_at.filter(is_chosen);
@@ -103,33 +109,20 @@ pub fn load(path: &Path) -> anyhow::Result<Choices> {
 
     let voice_model = settings.voice_model;
     let voice_model = voice_model.filter(|it| !it.as_os_str().is_empty());
-
-    let mut missing = Vec::new();
     if !settings.enabled {
-        missing.push("enabled = true");
+        bail!(
+            "Conversations are not set up yet. In {}, under [converse], set enabled = true",
+            path.display()
+        );
     }
-    if name.is_none() {
-        missing.push("model = \"…\"       # which model directs, as NeoPi names it");
-    }
-    if thinking.is_none() {
-        missing.push("thinking = \"…\"    # how much it thinks, such as \"low\" or \"high\"");
-    }
-
-    match (name, thinking) {
-        (Some(name), Some(thinking)) if missing.is_empty() => Ok(Choices {
-            model: Model { name, thinking },
-            repair_model,
-            scout_model,
-            scout_model_at,
-            voice_model: voice_model.map(expand_home),
-            pause_media: settings.pause_media.unwrap_or(true),
-        }),
-        _ => bail!(
-            "Conversations are not set up yet. In {}, under [converse], this is missing:\n\n    {}\n",
-            path.display(),
-            missing.join("\n    ")
-        ),
-    }
+    Ok(Choices {
+        model: Model { name, thinking },
+        repair_model,
+        scout_model,
+        scout_model_at,
+        voice_model: voice_model.map(expand_home),
+        pause_media: settings.pause_media.unwrap_or(true),
+    })
 }
 
 #[cfg(test)]
@@ -143,32 +136,22 @@ mod tests {
         load(&path)
     }
 
-    fn complaint(content: &str) -> String {
-        format!("{:#}", load_text(content).unwrap_err())
-    }
-
     #[test]
-    fn without_a_file_everything_is_missing() {
+    fn conversations_still_need_to_be_enabled() {
         let why = load(Path::new("/nowhere/config.toml")).unwrap_err();
         let why = why.to_string();
-        for name in ["enabled = true", "model = ", "thinking = "] {
-            assert!(why.contains(name), "{why}");
-        }
+        assert!(why.contains("enabled = true"), "{why}");
     }
 
     #[test]
-    fn only_what_is_missing_is_named() {
-        let why = complaint("[converse]\nenabled = true\nmodel = \"some/model\"\n");
-        assert!(why.contains("thinking = "), "{why}");
-        assert!(!why.contains("model = "), "{why}");
-        assert!(!why.contains("enabled"), "{why}");
-    }
-
-    #[test]
-    fn an_empty_choice_is_none() {
-        let why = complaint("[converse]\nenabled = true\nmodel = \"\"\nthinking = \" \"\n");
-        assert!(why.contains("model = "), "{why}");
-        assert!(why.contains("thinking = "), "{why}");
+    fn model_and_reasoning_can_be_chosen_independently() {
+        let load = |choice: &str| {
+            load_text(&format!("[converse]\nenabled = true\n{choice}"))
+                .unwrap()
+                .model
+        };
+        assert_eq!(load("thinking = 'high'").name, "openai-codex/gpt-6.3-astra");
+        assert_eq!(load("model = 'other/model'").thinking, "low");
     }
 
     #[test]
@@ -235,7 +218,10 @@ mod tests {
 
     #[test]
     fn a_misspelt_setting_is_an_error() {
-        let why = complaint("[converse]\nenabled = true\nthinkin = \"low\"\n");
+        let why = format!(
+            "{:#}",
+            load_text("[converse]\nenabled = true\nthinkin = \"low\"\n").unwrap_err()
+        );
         assert!(why.contains("thinkin"), "{why}");
     }
 }

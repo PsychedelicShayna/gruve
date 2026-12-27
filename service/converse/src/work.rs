@@ -21,7 +21,8 @@ use crate::players::FollowPlayers;
 pub const NO_SCOUTS: &str = "There are no scouts here. Nothing was done.";
 const ONLY_SCOUTS: &str = "Only a `scout` can do a task so far. The other kinds can only do exact steps, with an empty task. Nothing was done.";
 /// A model likes to describe the steps in the task as well. Doing them is quicker than asking again.
-const ONLY_STEPS: &str = " Only the steps were done, and nobody did anything else that the `task` asks for.";
+const ONLY_STEPS: &str =
+    " Only the steps were done, and nobody did anything else that the `task` asks for.";
 const NO_DESKTOP: &str = "GRUVE has no desktop here to press keys on. Nothing was done.";
 const NOTHING_TO_DO: &str = "There was neither a task nor a step. Nothing was done.";
 const NOBODY_LOOKED: &str = " It was only taken, and nobody has seen it.";
@@ -164,6 +165,15 @@ impl Work {
         if let Some(hands) = &mut self.hands {
             hands.note_window(order);
         }
+    }
+
+    pub fn window(&self, order: UttId) -> Option<gruve_orders::WindowThen> {
+        let aim = self.hands.as_ref()?.window(order)?;
+        Some(gruve_orders::WindowThen {
+            id: aim.window,
+            title: aim.title.clone(),
+            program: aim.program.clone(),
+        })
     }
 
     /// The first job of a worker.

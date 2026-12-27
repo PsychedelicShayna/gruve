@@ -1,5 +1,5 @@
 //! Numbers that name one thing each. A number is never used twice for the same kind of thing in
-//! one journal. The judge's questions and the desk's are counted separately.
+//! one journal.
 
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +16,7 @@ numbered! {
     UttId(u64);
     /// One stretch of speech between two pauses.
     SegId(u64);
-    /// A question to the judge, or to the person about a desk step.
+    /// A question to the judge.
     AskId(u64);
     /// One prompt sent to the assistant.
     PromptId(u64);

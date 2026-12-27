@@ -7,7 +7,6 @@ Asks a decision model about what you said, while you may still be talking:
 | `complete` | Have you finished, or are you only thinking? |
 | `for_us` | Did you mean the assistant, or somebody else in the room? |
 | `needs_speech` | Does it take spoken words to answer you, or is a sound enough? |
-| `asked_for` | Did you ask for exactly this step on your desktop? |
 
 Each answer is a probability from 0 to 1. The judge decides nothing itself.
 

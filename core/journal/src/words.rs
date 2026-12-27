@@ -18,17 +18,6 @@ pub fn without_words(envelope: &Envelope) -> Envelope {
             worker: _,
             line: text,
         }
-        | Event::DeskAsk {
-            ask: _,
-            worker: _,
-            what: text,
-            serious: _,
-        }
-        | Event::DeskDone {
-            ask: _,
-            ok: _,
-            why: text,
-        }
         | Event::Typed { text } => text.clear(),
         Event::WorkerDone {
             worker: _,

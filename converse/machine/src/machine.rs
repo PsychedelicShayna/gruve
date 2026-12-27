@@ -3,11 +3,10 @@
 use std::time::Duration;
 
 use gruve_events::{
-    AskId, CallId, Clock, Command, Cue, Effect, Envelope, Event, KeptOrder, OpenAsk, OpenUtterance,
-    Problem, PromptId, Report, RunningWorker, Snapshot, SpeechId, Timer, Tool, UttId, WorkerId,
+    AskId, CallId, Clock, Command, Cue, Effect, Envelope, Event, KeptOrder, OpenUtterance, Problem,
+    PromptId, Report, RunningWorker, Snapshot, SpeechId, Timer, Tool, UttId, WorkerId,
 };
 
-use crate::asks::Asks;
 use crate::attempts::Attempts;
 use crate::capture::{SAMPLES_PER_MS, Spoken};
 use crate::ear::Ear;
@@ -118,7 +117,6 @@ pub struct Machine {
     pub(crate) mouth: Mouth,
     pub(crate) attempts: Attempts,
     pub(crate) workers: Vec<Worker>,
-    pub(crate) asks: Asks,
     /// The last report that waits for the person.
     pub(crate) held: Option<Report>,
     /// An order has been sent since, so the next answer may let go of what is held.
@@ -150,7 +148,6 @@ impl Machine {
             mouth: Mouth::default(),
             attempts: Attempts::default(),
             workers: Vec::new(),
-            asks: Asks::default(),
             held: None,
             held_is_answered: false,
             held_seq: 0,
@@ -270,8 +267,6 @@ impl Machine {
                 self.start_fresh_conversation();
                 self.confirm_fresh_conversation();
             }
-            Command::Approve => self.answer_newest_ask(true),
-            Command::Refuse => self.answer_newest_ask(false),
             _ => {}
         }
     }
@@ -334,8 +329,6 @@ impl Machine {
                 let is_retry = *command == Command::TryAgain;
                 if is_retry || self.is_command_now(*command, false) {
                     self.obey(*command);
-                } else if matches!(command, Command::Approve | Command::Refuse) {
-                    self.explain_missing_name();
                 }
             }
             Event::KeptChosen { utt, send } => self.choose_kept(*utt, *send),
@@ -397,14 +390,6 @@ impl Machine {
                 report,
                 aloud,
             } => self.worker_done(*worker, *outcome, report, aloud.as_deref()),
-            Event::DeskAsk {
-                ask,
-                worker,
-                what,
-                serious,
-            } => self.desk_asked(*ask, *worker, what, *serious),
-            Event::DeskAskGone { ask } => self.desk_ask_gone(*ask),
-            Event::DeskDone { ask, ok, why } => self.desk_done(*ask, *ok, why),
 
             Event::VoiceFirst { speech } => self.voice_began(*speech),
             Event::VoiceSentence { speech, index, of } => self.voice_goes_on(*speech, *index, *of),
@@ -427,7 +412,6 @@ impl Machine {
         self.note_when_it_came();
 
         self.take(&envelope.event);
-        self.note_newest_ask();
         self.end_interrupted_speech();
         self.send_what_is_ready();
         self.let_voice_follow();
@@ -458,11 +442,6 @@ impl Machine {
             why: kept.why,
             text: kept.utterance.text(),
         });
-        let asks = self.asks.open.iter().map(|ask| OpenAsk {
-            ask: ask.ask,
-            what: ask.what.clone(),
-            serious: ask.serious,
-        });
         let workers = self
             .workers
             .iter()
@@ -481,7 +460,6 @@ impl Machine {
             parked: Vec::new(),
             kept: kept.collect(),
             held: self.held.clone(),
-            asks: asks.collect(),
             workers: workers.collect(),
             run_open: self.run.open,
             speaking: self.describe_speech(),

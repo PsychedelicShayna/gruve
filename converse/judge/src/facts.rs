@@ -85,14 +85,3 @@ pub struct Heard {
     pub silence_ms: u32,
     pub pc_is_playing_sound: bool,
 }
-
-/// A step on the desktop that the assistant proposes.
-#[derive(Serialize)]
-pub struct DeskStep {
-    /// The person's words as they were heard.
-    pub said: String,
-    /// What GRUVE itself knows about the step, never what the assistant calls it.
-    pub action: String,
-    /// Title and program.
-    pub window: String,
-}

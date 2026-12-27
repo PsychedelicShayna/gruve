@@ -449,7 +449,7 @@ mod tests {
             (show.surface.followed, show.surface.drawn)
         };
 
-        let ask = r#"{"type":"desk.ask","ask":1,"worker":null,"what":"open it","serious":true}"#;
+        let ask = r#"{"type":"notice","text":"Reading.","hint":null,"problem":null}"#;
         let began = r#"{"type":"utt.began","utt":1,"began":"key","from":0}"#;
         assert_eq!(happens(1000, ask), (1, 1));
         assert_eq!(happens(10_000, r#"{"type":"agent.alive"}"#), (1, 1));

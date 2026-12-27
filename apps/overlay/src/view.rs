@@ -4,8 +4,8 @@
 //! another event, such as a message that disappears after a while.
 
 use gruve_events::{
-    AskId, EarState, Envelope, Event, Line as StreamLine, Report, Rest, SegId, Snapshot, Stage,
-    UttId, Witness,
+    EarState, Envelope, Event, Line as StreamLine, Report, Rest, SegId, Snapshot, Stage, UttId,
+    Witness,
 };
 
 use crate::{
@@ -80,7 +80,6 @@ pub struct View {
     ear: EarState,
     window: Option<(u64, u64)>,
     held: Option<Report>,
-    asks: Vec<(AskId, StatusLine)>,
     run_open: bool,
     notice: Option<Notice>,
     pub(crate) sound: Option<SoundName>,
@@ -114,7 +113,6 @@ impl View {
             ear: EarState::Asleep,
             window: None,
             held: None,
-            asks: Vec::new(),
             run_open: false,
             notice: None,
             sound: None,
@@ -330,12 +328,6 @@ impl View {
             }
             Event::Held { report } => self.held = report.clone(),
             Event::RunOpen { open } => self.run_open = *open,
-            Event::DeskAsk {
-                ask, what, serious, ..
-            } => self.asks.push((*ask, describe_ask(what, *serious))),
-            Event::DeskAskGone { ask } | Event::DeskDone { ask, .. } => {
-                self.asks.retain(|(open, _)| open != ask);
-            }
             Event::Notice {
                 text,
                 hint,
@@ -423,11 +415,6 @@ impl View {
         self.window = snapshot.window_until_ms.map(|until| (now, until));
         self.held = snapshot.held.clone();
         self.run_open = snapshot.run_open;
-        self.asks = snapshot
-            .asks
-            .iter()
-            .map(|open| (open.ask, describe_ask(&open.what, open.serious)))
-            .collect();
 
         let Some(newest) = snapshot.utterances.last() else {
             if let Some(parked) = snapshot.parked.last() {
@@ -448,9 +435,6 @@ impl View {
     }
 
     fn describe_situation(&self, has_text: bool, now: u64) -> Option<StatusLine> {
-        if let Some((_, ask)) = self.asks.last() {
-            return Some(ask.clone());
-        }
         if let Some(notice) = self.notice.as_ref().filter(|notice| now < notice.until) {
             return Some(notice.status.clone());
         }
@@ -607,12 +591,3 @@ impl View {
 
 /// How long a status line takes to go, and then the next one to come.
 pub(crate) const STATUS_FADES_MS: u64 = 120;
-
-fn describe_ask(what: &str, serious: bool) -> StatusLine {
-    let answer = if serious {
-        "say: number one, do it"
-    } else {
-        "say: yes"
-    };
-    StatusLine::new(Tone::Waiting, what).with_hint(answer)
-}

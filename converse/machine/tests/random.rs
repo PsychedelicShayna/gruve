@@ -58,8 +58,6 @@ struct Conversation {
     asked: Asked,
     calls: u64,
     last_call: Option<Event>,
-    questions: u64,
-    serious_questions: BTreeSet<AskId>,
     accepted: BTreeSet<PromptId>,
     /// The calls of the running turn.
     called: BTreeSet<String>,
@@ -87,8 +85,6 @@ impl Conversation {
             asked: Asked::default(),
             calls: 0,
             last_call: None,
-            questions: 0,
-            serious_questions: BTreeSet::new(),
             accepted: BTreeSet::new(),
             called: BTreeSet::new(),
             rests: BTreeMap::new(),
@@ -122,8 +118,6 @@ impl Conversation {
             Command::Fresh,
             Command::NeverMind,
             Command::NeverMind,
-            Command::Approve,
-            Command::Refuse,
         ];
         let texts = [
             "do a thing",
@@ -144,12 +138,6 @@ impl Conversation {
             return Event::KeptChosen {
                 utt: self.dice.pick(&snapshot.kept).utt,
                 send: self.dice.one_in(2),
-            };
-        }
-        if !snapshot.asks.is_empty() && self.dice.one_in(3) {
-            let answers = [Command::Approve, Command::Approve, Command::Refuse];
-            return Event::User {
-                command: self.dice.pick(&answers),
             };
         }
         match self.dice.one_in(5) {
@@ -279,50 +267,18 @@ impl Conversation {
     }
 
     fn work_goes_on(&mut self) -> Option<(u64, Event)> {
-        if self.truth.is_turn_running() && self.dice.one_in(6) {
-            return Some((0, self.ask_for(None)));
-        }
         let recent: Vec<_> = self.asked.jobs.iter().rev().take(3).copied().collect();
         let (cause, worker) = self.dice.maybe_pick(&recent)?;
-        Some(match self.dice.below(5) {
+        Some(match self.dice.below(3) {
             0 | 1 => (cause, finish_job(worker, cause, Outcome::Finished)),
-            2 => (
+            _ => (
                 0,
                 Event::WorkerProgress {
                     worker,
                     line: "page 3".to_owned(),
                 },
             ),
-            _ => (0, self.ask_for(Some(worker))),
         })
-    }
-
-    /// A question of a worker, or of the assistant itself.
-    fn ask_for(&mut self, worker: Option<WorkerId>) -> Event {
-        self.questions += 1;
-        let ask = AskId(self.questions);
-        let serious = self.dice.one_in(2);
-        if serious {
-            self.serious_questions.insert(ask);
-        }
-        Event::DeskAsk {
-            ask,
-            worker,
-            what: format!("click {}", ask.0),
-            serious,
-        }
-    }
-
-    fn question_goes_on(&mut self) -> Event {
-        let ask = AskId(self.questions.saturating_sub(self.dice.below(2)));
-        match self.dice.one_in(2) {
-            true => Event::DeskAskGone { ask },
-            false => Event::DeskDone {
-                ask,
-                ok: self.dice.one_in(2),
-                why: "nothing moved".to_owned(),
-            },
-        }
     }
 
     /// Mostly the answer that is due, now and then a later one, or one that comes twice.
@@ -352,7 +308,6 @@ impl Conversation {
             3 => (0, self.judge_answers()),
             4 | 5 => (0, self.assistant_calls()),
             6 | 7 => self.assistant_goes_on(),
-            8 if self.questions > 0 && self.dice.one_in(2) => (0, self.question_goes_on()),
             _ => match self.work_goes_on() {
                 Some(event) => event,
                 None => (0, self.person_acts()),
@@ -370,10 +325,6 @@ impl Conversation {
                     aborted: self.dice.one_in(8),
                 };
                 self.asked.expect(0, [Event::TurnStarted, done]);
-            }
-            Event::DeskAsk { .. } if self.dice.one_in(2) => {
-                let command = Command::Approve;
-                self.asked.expect(0, [Event::User { command }]);
             }
             Event::TurnStarted => {
                 let calls: Vec<_> = (0..self.dice.below(5))
@@ -422,10 +373,6 @@ impl Conversation {
             }
             Effect::StartWorker { worker, .. } | Effect::TellWorker { worker, .. } => {
                 self.asked.jobs.push((cause, *worker));
-                if self.dice.one_in(3) {
-                    let question = self.ask_for(Some(*worker));
-                    self.asked.expect(0, [question]);
-                }
                 let result = finish_job(*worker, cause, Outcome::Finished);
                 self.asked.expect(cause, [result]);
             }
@@ -469,8 +416,6 @@ impl Conversation {
                 self.demand(!self.is_complete, "one run is complete twice");
                 self.is_complete = true;
                 self.demand_truth(self.truth.check_complete());
-                let is_asking = !self.player.snapshot().asks.is_empty();
-                self.demand(!is_asking, "complete is heard while a question is open");
                 self.demand(self.voice.is_quiet(), "complete is heard during a speech");
             }
 
@@ -528,8 +473,6 @@ impl Conversation {
             self.demand_truth(result);
             self.check_effect(seq, effect);
         }
-        let asks = self.player.snapshot().asks;
-        self.demand_truth(self.truth.check_open_asks(asks.iter().map(|ask| ask.ask)));
     }
 
     /// What GRUVE says about an order has to be so.
@@ -561,23 +504,6 @@ impl Conversation {
                     self.demand_truth(self.truth.check_refused_work(text));
                 }
                 _ => {}
-            }
-        }
-    }
-
-    fn check_answers(&mut self, event: &Event, effects: &[Effect]) {
-        let is_bare_yes = matches!(event, Event::Typed { text } if text == "yes");
-        for effect in effects {
-            let Effect::AnswerAsk { ask, allow } = effect else {
-                continue;
-            };
-            self.demand(
-                !(is_bare_yes && *allow && self.serious_questions.contains(ask)),
-                "a bare yes allows what cannot be undone",
-            );
-            let is_its_own = matches!(event, Event::DeskAsk { ask: asked, .. } if asked == ask);
-            if is_its_own && !allow {
-                self.demand_truth(self.truth.check_refused_ask(*ask));
             }
         }
     }
@@ -614,8 +540,7 @@ impl Conversation {
         let is_every_rest_known = self.rests.values().all(Option::is_some);
         self.demand(is_every_rest_known, "nobody hears that an order rests");
 
-        let is_waiting =
-            snapshot.held.is_some() || !snapshot.asks.is_empty() || !snapshot.workers.is_empty();
+        let is_waiting = snapshot.held.is_some() || !snapshot.workers.is_empty();
         if snapshot.run_open && !is_waiting {
             // News that did not get through waits until the person asks for it.
             let command = Command::TryAgain;
@@ -662,21 +587,7 @@ impl Conversation {
             self.called.clear();
         }
 
-        let owner = match &event {
-            Event::DeskAsk { ask, worker, .. } => {
-                let owners = match worker {
-                    Some(worker) => self.truth.list_owners(*worker),
-                    None => self.truth.list_askers(),
-                };
-                Some((*ask, *worker, owners))
-            }
-            _ => None,
-        };
         self.truth.follow_event(self.now_ms, cause, &event);
-        if let Some((ask, worker, owners)) = owner {
-            let owner = self.dice.maybe_pick(&owners).flatten();
-            self.truth.note_ask(ask, worker, owner);
-        }
         if matches!(event, Event::ToolCall { .. }) {
             let intents = self.truth.list_intents();
             let intent = self.dice.maybe_pick(&intents);
@@ -709,7 +620,6 @@ impl Conversation {
             self.truth.note_work();
         }
         self.check_words(&event, &effects);
-        self.check_answers(&event, &effects);
         self.check_repetition(&event, &effects);
         self.expect_after(&event);
     }

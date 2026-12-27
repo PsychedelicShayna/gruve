@@ -84,7 +84,7 @@ async fn it_has_only_our_tools_and_does_not_outlive_us() {
     let arguments = last_words(&launch("arguments", None)).await;
     for needed in [
         "--exit-with-parent",
-        "--no-tools",
+        "--tools=bash,read",
         "--no-session",
         "--approval-mode yolo",
     ] {

@@ -6,10 +6,9 @@ use gruve_events::{AskId, Event, Problem};
 use serde_json::value::RawValue;
 
 use crate::service::Connection;
-use crate::{DeskStep, Heard, Service};
+use crate::{Heard, Service};
 
 const ABOUT_UTTERANCE: &str = include_str!("../questions/utterance.json");
-const ABOUT_DESK_STEP: &str = include_str!("../questions/desk-step.json");
 const AT_START_UP: &str = include_str!("../questions/start-up.json");
 
 fn read_questions(text: &'static str) -> &'static RawValue {
@@ -79,15 +78,6 @@ impl Judge {
         self.connection
             .ask(pair, questions, ["join", "context", "correct"])
             .await
-    }
-
-    /// How likely it is that the person asked for exactly this step.
-    pub async fn was_asked_for(&self, step: &DeskStep) -> Result<f32, Problem> {
-        let [asked_for] = self
-            .connection
-            .ask(step, read_questions(ABOUT_DESK_STEP), ["asked_for"])
-            .await?;
-        Ok(asked_for as f32)
     }
 }
 

@@ -494,23 +494,12 @@ impl Machine {
                     told_seq: envelope.seq,
                     noticed_seq,
                     from: *sample,
-                    // Every question is gone.
-                    asked: None,
                     is_over_sound: reading.is_over_sound() || *sample < reading.sound_until,
                     // This only matters for taking back what was ordered, and that is over.
                     is_place_unclear: false,
-                    // And this only for a "yes" to one of those questions.
-                    may_be_dictated: false,
                 };
                 let is_theirs = |it: &LastWords| *sample < it.find_end();
                 let place = reading.last_words.iter().position(is_theirs);
-                // They can also belong to any one before that.
-                let earlier = &reading.last_words[..place.unwrap_or(reading.last_words.len())];
-                for ended in earlier.iter().filter(|it| *sample < it.until) {
-                    if let Some(spoken) = self.utterances.find_unsent_speech(ended.utt) {
-                        spoken.maybe_its_end.push(*seg);
-                    }
-                }
                 if let Some(ended) = place.map(|it| &reading.last_words[it]) {
                     speech.noticed_seq = speech.noticed_seq.min(ended.seq);
                     return self.remember_last_words(ended.utt, speech);
@@ -638,7 +627,7 @@ impl Machine {
             };
         } else {
             utterance.stage = Stage::Collecting;
-            utterance.spoken = Some(Spoken::new(from, self.sample, self.count_latest_sample()));
+            utterance.spoken = Some(Spoken::new(from, self.sample));
         }
         self.utterances.open.push(utterance);
     }
@@ -681,7 +670,6 @@ impl Machine {
             return;
         };
         if let Some(spoken) = &mut utterance.spoken {
-            self.utterances.forget_noises(&spoken.list_noises());
             // Whatever comes back from cleaning up is too late.
             spoken.shaping = None;
         }

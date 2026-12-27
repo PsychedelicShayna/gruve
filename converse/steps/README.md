@@ -18,12 +18,11 @@ hands.stop(worker);                    // or stop_all()
 - you took over the keyboard or the mouse during a series, and this waited already or is for the same order or an older one. Only a new order can press keys again,
 - the display took longer than 0.2 s to say which window was in front when the order began, because it can be another one by then,
 - the whole series is too long, or has a key that the keyboard lacks,
-- one of the steps needs permission: `Return`, typing, clicks, or anything in a terminal. The space bar does too, because it presses the button that has the focus, and that can be "Send". GRUVE cannot ask for that yet, so the whole series is declined, also its harmless steps,
 - somebody stopped it while it waited for another series.
 
 It ends in the middle if another window comes to the front, if you press a key or move the mouse, or if somebody stops it. The report then says how many presses were done. Pictures that were taken before are deleted, and it says that none came back. If one cannot be deleted, it names the file.
 
-[`gruve-permit`](../permit) decides what is allowed, and [`gruve-desk`](../../deliver/desk) presses the keys. The window is judged right before the first press and after a wait at the beginning, not again before each press: a password field that appears in the same window during a series is not noticed.
+[`gruve-desk`](../../deliver/desk) checks the target before pressing keys, including after an initial wait.
 
 **What counts as the same window:** the same number, process, program and class. A program that closes its window and opens another one with the same number is not noticed. If you change windows while the display is busy, within 0.2 s after the order began, the new one can count as the one in front.
 

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AskId, Began, Outcome, Report, UttId, Words, WorkerId};
+use crate::{Began, Outcome, Report, UttId, Words, WorkerId};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,14 +51,6 @@ pub enum News {
     },
     SpeechFinished,
     SpeechFailed,
-    Asked {
-        ask: AskId,
-        what: String,
-    },
-    Refused {
-        what: String,
-        why: String,
-    },
     /// The turn ended and the person learned nothing.
     Unreported,
     LostInRestart {
