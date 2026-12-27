@@ -82,6 +82,7 @@ class Controller:
         self.control_clients = set()
         self.tasks = set()
         self.capture_active = False
+        self.can_standby = False
         self.engine_failed = False
         self.engine_failure_seq = 0
         self.start_outstanding = False
@@ -147,6 +148,9 @@ class Controller:
                     # recording ack before start() resumes and sets this flag.
                     if obj.get('state') == 'recording':
                         self.capture_active = True
+                elif (ident is None and obj.get('state') == 'idle'
+                      and obj.get('type') is None and obj.get('standby') is True):
+                    self.can_standby = True
                 elif obj.get('type') == 'completion':
                     if self.completion_task is not None and self.engine_completion is not None and not self.engine_completion.done():
                         self.engine_completion.set_result(obj)
@@ -302,6 +306,7 @@ class Controller:
     async def spawn(self):
         spec = self.spec()
         self.generation += 1
+        self.can_standby = False
         self.received_segments = 0
         self.speech_error = None
         command = [x.replace('{socket}', str(self.runtime/'speech.sock')) for x in spec['argv']]

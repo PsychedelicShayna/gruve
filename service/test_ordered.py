@@ -23,6 +23,8 @@ speech.connect(sys.argv[1])
 sent = 0
 def send(**fields):
     print(json.dumps(fields), flush=True)
+if (root/"allows-standby").exists():
+    send(state="idle", standby=True)
 for line in sys.stdin:
     cmd = json.loads(line)
     if cmd["command"] == "start":
@@ -246,6 +248,27 @@ sys.stdout.write(text.upper())''')
         await asyncio.wait_for(self.serving, 4)
         self.assertFalse(self.file.exists())
         self.assertEqual(self.history.recent()[0]["text"], "saved")
+
+    async def test_opt_in_standby_preserves_one_mic_and_resets_on_selection(self):
+        self.ready("allows-standby")
+        await self.begin("one")
+        first = self.controller.pending_takes[0]
+        await self.until(lambda: self.controller.standby)
+        standby = self.controller.standby
+        self.assertIsNot(first, standby)
+        self.assertFalse(standby.capture_active)
+        self.assertEqual(self.controller.pending_takes, [first])
+        await self.call("stop")
+        await self.begin("two")
+        self.assertIs(self.controller.pending_takes[-1], standby)
+        await self.call("stop")
+        await self.until(lambda: self.controller.standby)
+        self.ready("one", "two")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture one\ncapture two\n")
+        await self.call("engine", name="soniox")
+        await self.until(lambda: not self.controller.engines)
+        self.assertIsNone(self.controller.standby)
 
     async def test_warm_local_reuse_keeps_the_announcement_count(self):
         await self.call("engine", name="local/whisper-base")

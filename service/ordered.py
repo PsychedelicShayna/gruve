@@ -123,6 +123,8 @@ class OrderedController(Controller):
         self.engines = set()
         self.monitors = set()
         self.standby = None
+        self.priming = False
+        self.selection = 0
         self.problem = None
         self.failure = None
         self.state["queue"] = []
@@ -130,9 +132,10 @@ class OrderedController(Controller):
 
     def persist(self, name):
         super().persist(name)
+        self.selection += 1
         if not self.pending_takes:
             self.failure = self.problem = None
-        if self.standby and self.standby.state["engine"] != name:
+        if self.standby:
             old, self.standby = self.standby, None
             self.monitor(self.retire(old, graceful=True))
 
@@ -140,6 +143,27 @@ class OrderedController(Controller):
         monitor = asyncio.create_task(coroutine)
         self.monitors.add(monitor)
         monitor.add_done_callback(self.monitors.discard)
+
+    async def prime(self, selection):
+        """Prepare at most one idle cloud process. Never start a recording."""
+        take = None
+        try:
+            if selection != self.selection or self.shutdown_deadline is not None:
+                return
+            take = Take(self)
+            self.engines.add(take)
+            async with asyncio.timeout(4):
+                await take.spawn()
+            if (selection == self.selection and self.standby is None
+                    and not self.abandoned and self.shutdown_deadline is None):
+                self.standby = take
+                take = None
+        except (OSError, RuntimeError, ValueError, TimeoutError):
+            pass  # A failed optimization must not interrupt a real take.
+        finally:
+            self.priming = False
+            if take:
+                await self.retire(take)
 
     async def speech(self, reader, writer):
         # The speech socket stays stable for configured engine wrappers.
@@ -225,6 +249,9 @@ class OrderedController(Controller):
             await self.refresh()
             raise
         self.monitor(self.finish_take(take, local))
+        if take.can_standby and not local and not self.priming:
+            self.priming = True
+            self.monitor(self.prime(self.selection))
 
     async def stop(self):
         if self.pending_takes:
@@ -271,7 +298,8 @@ class OrderedController(Controller):
         await self.refresh()
         # Keep a single expensive local ASR resident. Cloud cleanup must
         # never delay the next start, so it retires on its own engine.
-        if (local and self.standby is None and take.state["state"] == "idle"
+        if (local and take.state["engine"] == self.state["engine"]
+                and self.standby is None and take.state["state"] == "idle"
                 and not self.abandoned and take.connected.is_set()):
             self.standby = take
         else:

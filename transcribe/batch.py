@@ -200,7 +200,8 @@ def serve(args, provider) -> int:
 
     try:
         peer.connect(args.socket)
-        emit("idle")
+        # No credentials, recognizer session or microphone until "start".
+        emit("idle", standby=True)
         pending = b""
         while True:
             if recording is not None:
