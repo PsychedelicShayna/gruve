@@ -10,9 +10,11 @@ import os
 import time
 
 from .controller import Controller
+from .editing import Editors
 from .history import History
 from .pipeline import deliver
 from ..core.control import peer
+from ..core.engines import RECOGNITION, SEGMENTED, STREAMING
 from ..core.menu_window import current as controls_window
 from ..core.process import run
 from ..deliver.guarded import Destination, focus
@@ -79,6 +81,7 @@ class HistoryOnly(Exception):
 
 async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     plan = owner.selected_pipeline if turn else owner.home.resolve()
+    editor = owner.editor if turn and plan.luna and owner.editor and not owner.editor.done else None
     if plan.action:
         await owner._permit_action(phrase)
     history = History(owner.state_path)
@@ -115,9 +118,16 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     async def send(method, text):
         destination = owner.parent.destination if turn else owner.destination
         await destination.send(method, text, target)
+        if editor and editor.remembered == text:
+            # Never feed text added by a later script back to the model.
+            owner.parent.editors.remember(editor, text)
 
     try:
-        warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before, send=send)
+        edited = None
+        if editor:
+            await owner.publish(pipeline="finishing Luna preview" if editor.preview else "finishing Luna edits")
+            edited = await editor.finish(phrase.text, target)
+        warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before, send=send, edited=edited)
     except HistoryOnly:
         if not await save(history.update, ident, "Kept in history"):
             raise RuntimeError(history_problem or "Held dictation cleared or expired before it finished")
@@ -142,6 +152,29 @@ class Take(Controller):
         self.turn = asyncio.Event()
         self.settled = asyncio.Event()
         self.history_only = self.committed = False
+        self.editor = None
+
+    def start_options(self, ident):
+        route = RECOGNITION.get(self.state["engine"])
+        streaming = bool(route and route.mode == STREAMING)
+        self.editor = self.parent.editors.begin(ident, self.selected_pipeline, self.target,
+                                                (self.home.root / "show-words").exists(), streaming=streaming)
+        if self.editor and route and route.mode in (SEGMENTED, STREAMING):
+            return {"draft": True}
+        return {}
+
+    def draft_update(self, packet):
+        if not self.abandoned and self.editor:
+            try:
+                self.editor.update(packet)
+            except Exception:
+                # A malformed preview must not close the final speech socket.
+                self.editor.invalid = True
+
+    async def close_editor(self):
+        if self.editor:
+            await self.editor.close()
+            self.editor = None
 
     def holdable(self):
         return (not self.capture_active and not self.history_only and not self.committed
@@ -166,6 +199,7 @@ class Take(Controller):
         return await deliver_recording(self, phrase, started=self.started, turn=self.turn, target=self.target)
 
     async def close(self, *, graceful=False):
+        await self.close_editor()
         if graceful and self.proc:
             # A provider may still be deleting uploaded audio on this engine.
             with contextlib.suppress(Exception):
@@ -201,6 +235,7 @@ class OrderedController(Controller):
         self.failure = None
         self.state["queue"] = []
         self.destination = Destination()
+        self.editors = Editors()
         self.script_lock = None
 
     async def publish(self, **changes):
@@ -371,6 +406,7 @@ class OrderedController(Controller):
         if self.spec()["protocol"] != "jsonl":
             if self.pending_takes:
                 raise RuntimeError("Wait for queued dictation before starting the listener")
+            self.editors.begin(None, None, None, False)
             return await super().start()
         name = self.state["engine"]
         local = local_model(name)
@@ -458,6 +494,7 @@ class OrderedController(Controller):
             if task:
                 await asyncio.shield(task)
         await take.queue.join()
+        await take.close_editor()
         if take.state["error"]:
             self.problem = take.state["error"]
         if take.state["state"] == "error":
@@ -495,5 +532,6 @@ class OrderedController(Controller):
             task.cancel()
         await asyncio.gather(*self.monitors, return_exceptions=True)
         await asyncio.gather(*(take.close() for take in tuple(self.engines)))
+        await self.editors.close()
         self.release_scripts()
         await self.destination.close()

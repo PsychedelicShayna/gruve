@@ -37,6 +37,11 @@ for line in sys.stdin:
             send(state="error", error="start failed", id=cmd["id"])
             continue
         send(state="recording", id=cmd["id"])
+        if cmd.get("draft"):
+            for ident in ("old-start", cmd["id"]):
+                draft = word if ident == cmd["id"] else "unrelated. Luna fix red."
+                part = dict(type="segment",id=1,state="text",text=draft)
+                speech.sendall((json.dumps(dict(label="draft",id=ident,segment=part))+"\n").encode())
         if word == "explode":
             while not (root/"explode").exists():
                 time.sleep(.005)
@@ -242,6 +247,56 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         configure["revision"] = revision(path)
         await self.call("configure", **configure)
         self.assertEqual(json.loads(path.read_text())["max_seconds"], 12)
+
+    def luna(self, *more):
+        (self.home.presets/"editor").mkdir()
+        step = dict(type="luna", mode="apply", repairs=False, context=True)
+        chain.save(self.home, "editor", chain.load(self.home, "editor")["revision"], [step, *more])
+        self.home.select_preset("editor")
+        self.controller.config["engines"]["segments-soniox"] = self.controller.config["engines"]["soniox"]
+
+    async def test_early_edit_only_reaches_destination_after_stop_and_history_retains_raw(self):
+        from ..shape.luna.test_session import Model
+        api = Model()
+        self.enterContext(patch("gruve.shape.luna.session.OpenAI", return_value=api))
+        self.enterContext(patch("gruve.service.ordered.focus", return_value="43"))
+        self.luna()
+        await self.call("engine", name="segments-soniox")
+        word = "A red kite. Luna fix red."
+        await self.begin(word)
+        await self.until(lambda: api.writes)
+        take = self.controller.pending_takes[-1]
+        await take.editor.session.task
+        self.assertEqual(take.editor.session.document.frame.text, "A blue kite.")
+        self.assertEqual(take.received_segments, 0)
+        self.assertEqual([d["fresh"] for d in api.writes], [word])
+        self.assertFalse(self.history.recent() or self.file.exists())
+        self.assertNotIn("kite", json.dumps(await self.call("status")))
+        self.ready(word)
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture A blue kite.\n")
+        ident = self.history.recent()[0]["id"]
+        self.assertEqual(self.history.text(ident, raw=True), word)
+        self.assertEqual(self.history.text(ident), "A blue kite.")
+        self.assertEqual(self.controller.editors.previous.text, "A blue kite.")
+        self.assertIsNone(take.editor)
+        self.assertTrue(api.closed)
+
+    async def test_after_stop_never_feeds_script_additions_to_the_followup(self):
+        from ..shape.luna.test_session import Model
+        api = Model()
+        self.enterContext(patch("gruve.shape.luna.session.OpenAI", return_value=api))
+        self.enterContext(patch("gruve.service.ordered.focus", return_value="43"))
+        self.luna({"type":"suffix", "text":" Private."})
+        word = "A red kite. Luna fix red."
+        await self.begin(word)
+        self.assertFalse(api.reads)
+        self.ready(word)
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture A blue kite. Private.\n")
+        self.assertIsNone(self.controller.editors.previous)
 
     async def test_reverse_completion_mixed_engines_captures_settings_and_hides_text(self):
         await self.record("a-long-private-phrase")
