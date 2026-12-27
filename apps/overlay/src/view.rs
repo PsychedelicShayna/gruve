@@ -69,6 +69,9 @@ pub struct View {
     /// Speech up to this piece belongs to earlier lines, or to none. Its late texts are ignored.
     left_behind: Option<SegId>,
     utt: Option<UttId>,
+    /// A local wake can light the display well before it has accepted words.
+    preview: bool,
+    addressed: bool,
     stage: Option<Stage>,
     /// The number of the event with which the utterance went on after an ending.
     reopened_by: Option<u64>,
@@ -106,6 +109,8 @@ impl View {
             unclaimed: Line::new(columns),
             left_behind: None,
             utt: None,
+            preview: false,
+            addressed: false,
             stage: None,
             reopened_by: None,
             is_parked: false,
@@ -246,6 +251,8 @@ impl View {
             self.line.follow_after(before, now);
         }
 
+        self.preview = false;
+        self.addressed = false;
         self.lines_begun += 1;
         self.is_parked = false;
         self.text_until = None;
@@ -269,13 +276,56 @@ impl View {
 
     fn take_in(&mut self, envelope: &Envelope, now: u64) {
         match &envelope.event {
+            Event::WakeHeard {
+                seg,
+                onset,
+                closed: false,
+                ..
+            } if !self.dictating => {
+                self.begin_line(*onset, now);
+                self.preview = true;
+                self.utt = None;
+                self.stage = Some(Stage::Collecting);
+                self.line.start(*seg, now);
+            }
+            Event::Addressed { from, text, .. } if !self.dictating => {
+                if !self.preview {
+                    self.begin_line(*from, now);
+                }
+                self.preview = false;
+                self.addressed = true;
+                self.utt = None;
+                self.stage = Some(Stage::Collecting);
+                if self.line.newest().is_some() {
+                    self.line.clean_up(text, now);
+                } else {
+                    self.line.write(SegId(0), 1, text, false, now);
+                }
+            }
             Event::SpeechStart { seg, .. } => {
                 if let Some(line) = self.line_of(*seg) {
                     line.start(*seg, now);
                 }
                 self.unclaimed.keep_newest(UNCLAIMED_PIECES);
             }
-            Event::SpeechLevel { seg, prob, .. } => {
+            Event::SpeechLevel { seg, sample, prob } => {
+                // A call followed by a pause, or a direct answer to a question,
+                // can have a new piece before there is an utterance number.
+                if !self.dictating
+                    && !self.preview
+                    && self.stage != Some(Stage::Collecting)
+                    && matches!(self.ear, EarState::Capturing | EarState::OpenLong)
+                    && !self.line.contains(*seg)
+                {
+                    self.begin_line(*sample, now);
+                    self.preview = true;
+                    self.utt = None;
+                    self.stage = Some(Stage::Collecting);
+                }
+                if self.preview && !self.line.contains(*seg) {
+                    self.line.presume_over(now);
+                    self.line.start(*seg, now);
+                }
                 if let Some(line) = self.line_of(*seg) {
                     line.hear(*seg, *prob, now);
                 }
@@ -308,8 +358,16 @@ impl View {
             }
             Event::Dictation { active } => self.dictate(*active, now),
 
-            Event::UttBegan { utt, from, .. } => {
-                self.begin_line(*from, now);
+            Event::UttBegan { utt, from, began } => {
+                if !(self.addressed
+                    && matches!(
+                        began,
+                        gruve_events::Began::Wake(_) | gruve_events::Began::Window(_)
+                    ))
+                {
+                    self.begin_line(*from, now);
+                }
+                self.addressed = false;
                 self.utt = Some(*utt);
                 self.stage = Some(Stage::Collecting);
                 self.reopened_by = None;
@@ -325,6 +383,12 @@ impl View {
             Event::UttRest { utt, rest } => self.rest(*utt, *rest, now),
 
             Event::Ear { state, until_ms } => {
+                if self.preview && matches!(state, EarState::Asleep | EarState::Off) {
+                    self.preview = false;
+                    self.stage = None;
+                    self.line.give_up_unknown(now);
+                    self.end_line(0, now);
+                }
                 self.ear = *state;
                 self.window = until_ms.map(|until| (now, until));
             }
@@ -472,6 +536,7 @@ impl View {
         }
 
         match self.ear {
+            EarState::Capturing => Some(StatusLine::new(Tone::Listening, "listening")),
             EarState::Knocked => {
                 let text = match note {
                     "" => "waiting for you".to_owned(),

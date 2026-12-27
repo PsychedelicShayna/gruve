@@ -266,3 +266,42 @@ fn a_new_subscriber_sees_everything_at_once() {
         Some("click \"Send\"")
     );
 }
+
+#[test]
+fn a_wake_grows_into_one_spoken_line_without_a_second_beginning() {
+    let events = [
+        (
+            100,
+            r#"{"type":"wake.heard","seg":4,"phrase":"computer","onset":1600,"before":[],"after":[],"quiet_ms":0,"witness":"clear","closed":false}"#,
+        ),
+        (101, r#"{"type":"ear","state":"capturing","until_ms":null}"#),
+        (
+            380,
+            r#"{"type":"speech.level","seg":4,"sample":6000,"prob":0.97}"#,
+        ),
+        (
+            740,
+            r#"{"type":"speech.level","seg":4,"sample":11500,"prob":0.97}"#,
+        ),
+        (
+            1010,
+            r#"{"type":"addressed","began":{"wake":"computer"},"from":1600,"text":"Full screen."}"#,
+        ),
+        (
+            1011,
+            r#"{"type":"utt.began","utt":7,"began":{"wake":"computer"},"from":1600}"#,
+        ),
+        (1012, r#"{"type":"utt.stage","utt":7,"stage":"checking"}"#),
+    ];
+    let mut player = Player::over(events.into_iter().enumerate().map(|(index, (ms, event))| {
+        serde_json::from_str::<Line>(&format!(
+            r#"{{"v":1,"seq":{index},"mono_ms":{ms},"audio":0,"cause":null,"event":{event}}}"#
+        ))
+        .unwrap()
+    }));
+    player.advance_to(900);
+    assert!(!player.frame().glyphs.is_empty());
+    player.advance_to(2300);
+    assert_eq!(player.view.lines_begun(), 1);
+    assert_eq!(rows(&player.frame()).join(""), "Full screen.");
+}

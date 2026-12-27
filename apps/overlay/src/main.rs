@@ -207,12 +207,14 @@ impl<S: Surface> Show<S> {
 struct Privacy {
     interrupted: bool,
     first_public: Option<SegId>,
+    first_sample: Option<u64>,
 }
 
 impl Privacy {
     fn interrupt(&mut self) {
         self.interrupted = true;
         self.first_public = None;
+        self.first_sample = None;
     }
 
     fn accepts(&mut self, line: &Line) -> bool {
@@ -223,9 +225,16 @@ impl Privacy {
             return false;
         };
         match envelope.event {
-            SpeechEvent::SpeechStart { seg, .. } => {
+            SpeechEvent::SpeechStart { seg, sample }
+            | SpeechEvent::WakeHeard {
+                seg, onset: sample, ..
+            } => {
                 self.first_public.get_or_insert(seg);
+                self.first_sample.get_or_insert(sample);
                 true
+            }
+            SpeechEvent::Addressed { from, .. } => {
+                self.first_sample.is_some_and(|first| from >= first)
             }
             SpeechEvent::Shaped { .. } => self.first_public.is_some(),
             SpeechEvent::SpeechLevel { seg, .. }
@@ -371,6 +380,9 @@ mod tests {
         };
         let late = r#"{"type":"text.segment","seg":2,"rev":2,"text":"private","last":true,"witness":"clear"}"#;
         assert!(!accepts(late));
+        assert!(!accepts(
+            r#"{"type":"addressed","began":{"wake":"computer"},"from":3,"text":"old"}"#
+        ));
         assert!(!accepts(r#"{"type":"shaped","utt":1,"text":"old"}"#));
         assert!(accepts(r#"{"type":"speech.start","seg":3,"sample":0}"#));
         assert!(!accepts(late));
