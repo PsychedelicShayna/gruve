@@ -96,10 +96,11 @@ class _Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = _handle
 
 
-def open_editor(home, name):
+def open_editor(home, name, *, python_node=False):
     chain.load(home, name)  # Surface invalid filters in rofi before launching a tab.
     with Studio(home, name) as server:
-        opener = subprocess.Popen(['xdg-open', server.url], start_new_session=True)
+        url = server.url + ('/python' if python_node else '')
+        opener = subprocess.Popen(['xdg-open', url], start_new_session=True)
         server.timeout = 2
         while time.monotonic() - server.last_seen < 3600:
             if opener.poll():

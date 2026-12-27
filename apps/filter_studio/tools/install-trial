@@ -1,0 +1,69 @@
+#!/usr/bin/python3 -I
+"""Install the committed editor separately, without changing the running GRUVE release."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[3]
+NAME = 'gruve-node-codex'
+LAUNCH = Path('apps/filter_studio/tools') / NAME
+
+
+def install(prefix):
+    os.umask(0o077)
+    rev = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    base = prefix / 'lib' / NAME
+    dest = prefix / 'bin' / NAME
+    desktop = prefix / 'share/applications' / (NAME + '.desktop')
+    release = base / rev
+    current = base / 'current'
+    target = current / LAUNCH
+    if os.path.lexists(dest) and (not dest.is_symlink() or dest.readlink() != target):
+        raise SystemExit(f'Another program owns {dest}')
+    if os.path.lexists(current) and (not current.is_symlink() or current.resolve().parent != base.resolve()):
+        raise SystemExit(f'Unrecognised installation at {current}')
+    if os.path.lexists(desktop) and (desktop.is_symlink() or 'X-GRUVE-Trial=node-codex\n' not in desktop.read_text()):
+        raise SystemExit(f'Another application owns {desktop}')
+    if any(c in str(dest) for c in '\n\r"$\x60\\%'):
+        raise SystemExit('Special character in launcher path.')
+    for folder in (base, dest.parent, desktop.parent):
+        folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=base) as temp:
+        work = Path(temp)
+        if not release.exists():
+            archive = work / 'source.tar'
+            subprocess.run(['git', 'archive', '-o', archive, rev, 'LICENSE', 'README.md',
+                            'apps/filter_studio', 'core', 'deliver', 'service', 'shape'], cwd=ROOT, check=True)
+            with tarfile.open(archive) as files:
+                files.extractall(work / 'editor', filter='data')
+            if not os.access(work / 'editor' / LAUNCH, os.X_OK):
+                raise SystemExit('Commit the executable launcher before installing.')
+            (work / 'editor').rename(release)
+        if release.is_symlink() or not os.access(release / LAUNCH, os.X_OK):
+            raise SystemExit(f'Invalid release at {release}')
+        link = work / 'current'
+        link.symlink_to(rev)
+        link.replace(current)
+    if not dest.is_symlink():
+        dest.symlink_to(target)
+    desktop.write_text(f"""[Desktop Entry]
+Type=Application
+Name=GRUVE Python Node (Codex trial)
+Comment=Create, try or edit a Python filter with NeoPi
+Exec="{dest}"
+Icon=accessories-text-editor
+Terminal=false
+StartupNotify=false
+Categories=Development;Utility;
+X-GRUVE-Trial=node-codex
+""")
+    print(f'Installed {dest} from {rev[:12]}. No preset was changed.')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--prefix', type=Path, default=Path.home() / '.local')
+    install(parser.parse_args().prefix.resolve())

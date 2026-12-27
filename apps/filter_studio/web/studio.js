@@ -9,7 +9,7 @@
 /* ───────────── small helpers ───────────── */
 const $ = id => document.getElementById(id);
 const SVGNS = 'http://www.w3.org/2000/svg';
-const TOKEN = location.hash.slice(1);
+const [TOKEN, START] = location.hash.slice(1).split('/');
 const MAXSTR = 16384;
 const MAXSTEPS = 128;
 const DEFAULT_SAMPLE = '  okay so   remind me to water the plants tomorrow  ';
@@ -1566,6 +1566,7 @@ async function boot() {
   requestAnimationFrame(() => canvas.classList.remove('still'));
   $('boot').hidden = true;
   canvas.focus({ preventScroll: true });
+  if (START === 'python') python.open();
   let resizeTimer = 0;
   new ResizeObserver(() => {
     canvas.classList.add('still');
