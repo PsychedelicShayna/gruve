@@ -114,6 +114,8 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reverse_completion_mixed_engines_captures_settings_and_hides_text(self):
         await self.record("a-long-private-phrase")
+        self.assertTrue((await self.call("status"))["queue_start"])
+        self.assertFalse((await self.call("engine", name="parakeet"))["queue_start"])
         await self.call("engine", name="soniox")
         self.home.select_input("changed")
         self.ready("short")
@@ -124,11 +126,13 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["engine"] for r in state["queue"]], ["xai", "soniox"])
         self.assertNotIn("short", json.dumps(state))
         self.assertNotIn("clip", json.dumps(state))
+        self.assertTrue(state["queue_start"])
         self.ready("a-long-private-phrase")
         await self.delivered()
         self.assertEqual(self.file.read_text(), "capture a-long-private-phrase\nchanged short\n")
         self.assertEqual([row["text"] for row in self.history.recent()], ["short", "a-long-private-phrase"])
         self.assertEqual(self.history.recent()[0]["clip"], {"ms": 100, "peaks": [3, 5]})
+        self.assertFalse((await self.call("status"))["queue_start"])
         self.assertTrue(all(row["status"] == "Delivered" for row in self.history.recent()))
 
     async def test_filter_can_finish_while_recording_again(self):

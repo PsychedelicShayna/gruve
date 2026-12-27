@@ -227,6 +227,9 @@ fn a3_intent_gating() {
         Case { name: "starting", line: Some(r#"{"state":"starting"}"#), glyph: GLYPH_STARTING, expect: None },
         Case { name: "transcribing", line: Some(r#"{"state":"transcribing"}"#), glyph: GLYPH_ACTIVE, expect: None },
         Case { name: "delivering", line: Some(r#"{"state":"delivering"}"#), glyph: GLYPH_ACTIVE, expect: None },
+        Case { name: "pasting in order", line: Some(r#"{"state":"delivering","queue_start":true}"#), glyph: GLYPH_IDLE, expect: Some("start") },
+        Case { name: "recognizing in order", line: Some(r#"{"state":"transcribing","queue_start":true}"#), glyph: GLYPH_IDLE, expect: Some("start") },
+        Case { name: "already recording", line: Some(r#"{"state":"recording","queue_start":true}"#), glyph: GLYPH_ACTIVE, expect: Some("stop") },
         Case { name: "unknown", line: Some(r#"{"state":"nope"}"#), glyph: GLYPH_UNKNOWN, expect: None },
         Case { name: "malformed", line: Some("not-json"), glyph: GLYPH_UNKNOWN, expect: None },
     ];

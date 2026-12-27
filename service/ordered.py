@@ -20,6 +20,10 @@ MAX_PENDING = 8
 MAX_LOCAL = 2  # A local recognizer can occupy several GiB.
 
 
+def local_model(name):
+    return name.startswith(("local/", "segmented/local/"))
+
+
 class HistoryOnly(Exception):
     """The user released a slow job's place in the paste order."""
 
@@ -210,7 +214,9 @@ class OrderedController(Controller):
             phase = current.state["state"]
             if phase in ("idle", "error") and not self.capture_active:
                 phase = "delivering"
-        await self.publish(state=phase, connected=bool(current and current.connected.is_set()),
+        start = bool(takes and not self.capture_active and not self.shutdown_deadline
+                     and self.spec()["protocol"] == "jsonl" and not self.queue_limit())
+        await self.publish(state=phase, queue_start=start, connected=bool(current and current.connected.is_set()),
                            pipeline=current.state["pipeline"] if current else "idle",
                            error=(current and current.state["error"]) or self.problem,
                            queue=[dict(id=t.recording, started=t.started, engine=t.state["engine"],
@@ -225,7 +231,11 @@ class OrderedController(Controller):
 
     async def dispatch(self, request):
         if request.get("command") != "hold":
-            return await super().dispatch(request)
+            result = await super().dispatch(request)
+            if request.get("command") in ("engine", "engine-cycle", "configure") and self.pending_takes:
+                await self.refresh()
+                return self.state.copy()
+            return result
         async with self.lock:
             if self.shutdown_deadline is not None or self.abandoned:
                 raise RuntimeError("Controller is shutting down")
@@ -257,6 +267,13 @@ class OrderedController(Controller):
         self.destination.unconfirmed.clear()
         await super().spawn(target=self.process_target)
 
+    def queue_limit(self):
+        if len(self.pending_takes) >= MAX_PENDING:
+            return "Dictation queue is full. Wait for an earlier recording to finish."
+        if local_model(self.state["engine"]) and sum(
+                local_model(t.state["engine"]) for t in self.pending_takes) >= MAX_LOCAL:
+            return "Two on-device recognizers are already busy"
+
     async def start(self):
         if self.capture_active:
             return
@@ -265,12 +282,9 @@ class OrderedController(Controller):
                 raise RuntimeError("Wait for queued dictation before starting the listener")
             return await super().start()
         name = self.state["engine"]
-        local = name.startswith(("local/", "segmented/local/"))
-        if len(self.pending_takes) >= MAX_PENDING:
-            raise RuntimeError("Dictation queue is full. Wait for an earlier recording to finish.")
-        if local and sum(t.state["engine"].startswith(("local/", "segmented/local/"))
-                         for t in self.pending_takes) >= MAX_LOCAL:
-            raise RuntimeError("Two on-device recognizers are already busy")
+        local = local_model(name)
+        if reason := self.queue_limit():
+            raise RuntimeError(reason)
         if not self.pending_takes:
             self.problem = self.failure = None
             self.destination.unconfirmed.clear()
