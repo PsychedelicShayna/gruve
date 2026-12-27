@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Run a separate conversation on the current desktop, with a matching listener and panel."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,23 @@ def wait_for_audio(service):
     raise RuntimeError("No microphone audio arrived. Check the selected input and the local models.")
 
 
+def regular_matches():
+    identity = HERE.parent / "regular.sha256"
+    if not LEGACY.is_file() or not identity.is_file():
+        return False
+    with LEGACY.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest() == identity.read_text().strip()
+
+
+def regular_unit():
+    result = subprocess.run(
+        ["systemctl", "--user", "show", UNIT, "--property=MainPID,Transient"],
+        capture_output=True, text=True, check=True, timeout=4,
+    )
+    props = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    return int(props["MainPID"]), props["Transient"] == "yes"
+
+
 def pause_regular(runtime):
     # Inspect and end the very same service on the very same connection. Avoid
     # stopping another trial or taking over in the middle of a job.
@@ -89,8 +107,10 @@ def pause_regular(runtime):
         except (FileNotFoundError, ConnectionRefusedError):
             return False
         pid, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        if uid != os.getuid() or not LEGACY.is_file() or not LEGACY.samefile(f"/proc/{pid}/exe"):
-            raise RuntimeError("Another assistant owns the microphone. End it before starting a trial.")
+        if (uid != os.getuid() or regular_unit() != (pid, True) or not regular_matches()
+                or not LEGACY.samefile(f"/proc/{pid}/exe")
+                or Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") != [os.fsencode(LEGACY), b"on", b""]):
+            raise RuntimeError("Another assistant is running. End it in its own menu before starting a trial.")
         with conn.makefile("rb") as reply:
             conn.sendall(b'{"status":true}\n')
             status = json.loads(reply.readline(1_048_576))["status"]
@@ -106,7 +126,8 @@ def pause_regular(runtime):
                     raise RuntimeError("The regular assistant declined to end.")
                 exited = select.poll()
                 exited.register(fd, select.POLLIN)
-                exited.poll(5000)
+                if not exited.poll(20000):
+                    raise RuntimeError("The regular assistant is still shutting down. Check it in the GRUVE menu.")
             finally:
                 os.close(fd)
     return True
@@ -115,6 +136,11 @@ def pause_regular(runtime):
 def restore_regular():
     # The normal desktop menu owns this transient unit. Restart only if this
     # process previously paused its service. Keep the original configuration.
+    if regular_unit()[0]:
+        tell("An assistant has already started. Leaving it alone.")
+        return
+    if not regular_matches():
+        raise RuntimeError("The regular assistant changed during the trial. Start it from its own menu.")
     args = ["systemd-run", "--user", "--quiet", f"--unit={UNIT}"]
     for key in ("DISPLAY", "XAUTHORITY", "I3SOCK", "PATH", "GRUVE_LISTENER_MODELS"):
         if os.environ.get(key):

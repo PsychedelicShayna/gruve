@@ -82,7 +82,7 @@ In hands-free mode, the service checks the local logind session. When logind rep
 
 To try this alongside an existing installation, build `gruve-converse`, `gruve-listen` and `gruve-overlay` from the same revision. Put the three executables in one directory and run `service/converse/tools/install-trial /path/to/binaries`. It installs a terminal command and an application entry without starting any service. It uses a signed-in `npi-nightly`, the local listener models and an X11 desktop.
 
-- `number-one-codex try` temporarily pauses an idle regular assistant. Ctrl+C or `number-one-codex off` ends the trial and restores it through the systemd user session. `on` only works if the conversation service lock is free.
+- `number-one-codex try` temporarily pauses the idle assistant started by the regular menu. Ctrl+C or `number-one-codex off` ends the trial and restores it through the systemd user session. The installer records the regular executable's checksum locally. If that build changes or another assistant is running, switch manually using its own menu. `on` only works if the conversation service lock is free.
 - In the application launcher choose **Number One (Codex trial)** to start. Choose it again to end.
 - `number-one-codex status` checks readiness. `stop` interrupts work without ending the trial. `say`, `talk`, `events` and `kept` work as in the table above.
 - The trial enables hands-free mode and selects Astra on low reasoning in `~/.config/gruve/converse/codex.toml`. Upgrading preserves this file. The other profile's settings and history stay separate. The regular menu controls the regular profile.

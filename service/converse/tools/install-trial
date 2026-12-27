@@ -58,6 +58,15 @@ def install(directory, prefix, config):
     dest.parent.mkdir(parents=True, exist_ok=True)
     desktop.parent.mkdir(parents=True, exist_ok=True)
     prepare_settings(config)
+    # The desktop menu can change its build independently of this installation.
+    # Updating the trial must never silently authorise a different assistant.
+    regular = Path.home() / ".local/bin/gruve-converse"
+    identity = root / "regular.sha256"
+    if regular.is_file() and not os.path.lexists(identity):
+        with regular.open("rb") as source:
+            original = hashlib.file_digest(source, "sha256").hexdigest()
+        with identity.open("x") as output:
+            print(original, file=output)
     if not release.exists():
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             stage = Path(tmp) / "release"
