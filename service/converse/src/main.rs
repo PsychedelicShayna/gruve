@@ -134,7 +134,7 @@ fn describe_kept(status: &Status) -> String {
         );
     }
     if !status.snapshot.kept.is_empty() {
-        text += "\nSend one with: gruve-converse kept send <number>\n";
+        text += "\nUse `kept send <number>` in this profile to send an order.\n";
     }
 
     if !status.earlier.is_empty() {
@@ -180,7 +180,7 @@ fn describe_status(status: &Status) -> String {
     let kept = snapshot.kept.len() + status.earlier.len();
     if kept > 0 {
         lines.push(format!(
-            "Orders not carried out: {kept}. See: gruve-converse kept"
+            "{kept} unfinished order(s). Use `kept` in this profile to see them."
         ));
     }
     lines.join("\n") + "\n"

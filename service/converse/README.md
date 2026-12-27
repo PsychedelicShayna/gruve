@@ -42,19 +42,38 @@ It is silent while the microphone is open, and then goes on with the sentence wh
 pause_media = false    # under [converse]
 ```
 
-To speak, it also needs [`gruve-listen`](../../hear/listener) and its models. It takes the program that lies beside `gruve-converse`, or the one in `PATH`. Without it, typed orders still work.
+For spoken orders you also need [`gruve-listen`](../../hear/listener) and its models. It takes the program that lies beside `gruve-converse`, or the one in `PATH`. Without it, typed orders still work.
 
 It stays in that terminal. In another one:
 
 | Command `gruve-converse …` | What it does |
 |---|---|
 | `say "what can you do?"` | gives an order and follows it to its end: each sound with its meaning, and the notes of the assistant |
-| `talk` | the talk key. The first time it opens the microphone, and you speak. The second time you are done; ten seconds without words do the same. Bind it to a key in your window manager |
+| `talk` | starts a manual turn. Press it again when done, or wait for the end of the turn |
 | `stop` | stops everything that is going on |
 | `status` | shows where things stand |
 | `kept` | lists orders that were not carried out. `kept send 3` sends one again, `kept drop 3` gives it up |
 | `events` | prints everything that happens as JSON, one object per line |
 | `off` | ends it, as Ctrl+C does in the first terminal |
+
+## Hands-free use
+
+Set **`wake_words = true`** under `[converse]` to keep the microphone open. This is off by default. After `status` says the service is listening locally, say “Number One, full-screen the current window” or say “Computer,” wait for the cue and give the order within ten seconds. A short local preview can light up the panel before the sentence ends. Only the complete recognition can start an order.
+
+Ordinary sentences need about a second of silence. An incomplete phrase gets more time. After the result, you have ten seconds for a short follow-up such as “Please elaborate.” If the assistant asks a question or holds a result for you, the next answer can be free-form for thirty seconds. After that, use a name again. Use `stop` at any time to cancel. The service pauses wake detection during dictation, computer playback and its own speech. Wait for audio to stop before calling it.
+
+**Anyone the microphone picks up can give orders.** Wake names are fallible and there is no speaker identification. Use this only in a trusted room. Idle audio is decoded on this computer. Its words stay out of the journal, overlay and assistant. Accepted text is stored in conversation history and sent to the chosen model. Hands-free audio is not kept as an order recording.
+
+### Separate desktop trial
+
+To try this alongside an existing installation, build `gruve-converse`, `gruve-listen` and `gruve-overlay` from the same revision. Put the three executables in one directory and run `service/converse/tools/install-trial /path/to/binaries`. It installs a terminal command and an application entry without starting any service. It uses a signed-in `npi-nightly`, the local listener models and an X11 desktop.
+
+- `number-one-codex try` temporarily pauses an idle regular assistant. Ctrl+C or `number-one-codex off` ends the trial and restores it through the systemd user session. `on` only works if the conversation service lock is free.
+- In the application launcher choose **Number One (Codex trial)** to start. Choose it again to end.
+- `number-one-codex status` checks readiness. `stop` interrupts work without ending the trial. `say`, `talk`, `events` and `kept` work as in the table above.
+- The trial enables hands-free mode and selects Astra on low reasoning in `~/.config/gruve/converse/codex.toml`. Upgrading preserves this file. The other profile's settings and history stay separate. The regular menu controls the regular profile.
+
+For another name, pass `--profile NAME` before the command. Profiles use `$XDG_CONFIG_HOME/gruve/converse/NAME.toml`, `$XDG_STATE_HOME/gruve/converse/profiles/NAME/` and `$XDG_RUNTIME_DIR/gruve/profiles/NAME/` with the usual XDG defaults. They share the single service lock and the dictation connection.
 
 ## Computer control
 
@@ -86,9 +105,8 @@ It has a network of its own with one guarded way out. A system that allows no un
 - The voice speaks English only, and there is no cloud voice yet.
 - Only the scout runs in a second assistant. The main assistant handles local work.
 - How well a real model does the scout's work has not been tried.
-- It does not wake up when you call it. The talk key does that.
-- Nobody judges yet whether a sentence is complete, so an order ends with the key, an end phrase such as "thank you", or ten seconds without words.
-- While your PC plays something, it cannot tell your voice from that. To be safe, "yes" then counts only together with GRUVE's name, and an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. In silence neither is needed. A browser counts as silent only ten seconds after a pause.
+- Manual Talk still waits for the key, an end phrase or ten seconds without words.
+- During manual Talk, while your PC plays something, it cannot tell your voice from that. To be safe, "yes" then counts only together with GRUVE's name, and an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. In silence neither is needed. A browser counts as silent only ten seconds after a pause.
 
 Every part that does not exist answers at once and says so, so that nothing waits for it.
 
@@ -140,7 +158,7 @@ an event ─► number ─► journal ─► everyone who follows ─► machine
 
 ## The microphone
 
-The listener's program runs all the time, but its microphone is only open from the talk key to the end of the order. What it hears goes to memory and into the order's folder on this computer.
+The listener stays running. By default it opens the microphone only for manual Talk. Manual orders have a local audio recording for recognition and retry. With hands-free mode enabled the same listener also decodes idle speech in memory.
 
 While the dictation service listens or delivers a text, the talk key says so and opens nothing. A dictation that begins during an order ends that order like the key does, so dictated words do not go to the assistant. That also holds for whoever dictates right behind their last word, without a pause. While somebody dictates, GRUVE records silence in place of their words. Whoever presses the talk key and goes on speaking right behind a dictation gives an order that begins there. Without the key, the rest of their sentence still belongs to the dictation. GRUVE only follows what the dictation service publishes, and changes nothing about it.
 
