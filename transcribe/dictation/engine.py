@@ -37,7 +37,7 @@ class Segments(FollowingProvider):
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         options = SimpleNamespace(provider=self.provider, model=self.model, language=self.language,
                                   soft=self.settings.soft, hard=self.settings.hard, wav=None, events=True,
-                                  feed=session.feed, ready=session.ready, warn=session.warn)
+                                  feed=session.feed, ready=session.ready, warn=session.warn, aborted=session.aborted)
         with tempfile.TemporaryDirectory(dir=root, ignore_cleanup_errors=True) as directory:
             async with dictation.Workers(options) as workers:
                 return await dictation.dictate(options, Path(directory).resolve(), session.stop,

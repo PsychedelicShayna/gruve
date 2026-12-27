@@ -248,6 +248,35 @@ class GrowingFile(unittest.TestCase):
 
 
 class ProcessOwnership(unittest.IsolatedAsyncioTestCase):
+    async def test_newly_freed_slot_never_starts_another_request_during_cancellation(self):
+        for provider, limit in (("local", 1), ("soniox", 4)):
+            active, release = asyncio.Event(), asyncio.Event()
+            started = []
+
+            async def capture(options, folder, draft, stop, submit):
+                for i in range(1, 7):
+                    draft.heard({"id": i, "from": 0, "to": i, "state": "pending"})
+                    submit(i)
+
+            async def request(options, path, accept):
+                started.append(path.stem)
+                if len(started) == limit:
+                    active.set()
+                await release.wait()
+                accept("word")
+
+            with tempfile.TemporaryDirectory() as root, patch.object(engine.dictation, "capture", capture):
+                owner = asyncio.create_task(engine.dictation.dictate(
+                    SimpleNamespace(provider=provider, events=True), Path(root), asyncio.Event(),
+                    lambda event: None, request))
+                await asyncio.wait_for(active.wait(), 1)
+                # Queue the active workers' wakeups before cancelling gather.
+                release.set()
+                owner.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await owner
+                self.assertEqual(len(started), limit)
+
     async def test_terminate_closes_the_native_child_as_well_as_the_job(self):
         # The native stand-in inherits stdout. Killing just its parent leaves
         # that descriptor open and would keep the reader waiting.

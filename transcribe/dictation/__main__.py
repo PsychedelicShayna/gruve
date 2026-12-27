@@ -45,6 +45,7 @@ class Workers:
             env=dict(os.environ, PYTHONPATH=python_path()), start_new_session=True)
 
     async def __aenter__(self):
+        self.owner = asyncio.current_task()
         self.idle.append(await self.start())
         return self
 
@@ -66,6 +67,9 @@ class Workers:
         worker = self.idle.pop() if self.idle else await self.start()
         accepted = False
         try:
+            # Starting another process can yield to a stop or timeout.
+            if cancelled(self.owner, options):
+                raise asyncio.CancelledError
             # Cloud calls already enforce their own retry budget, excluding
             # retry-pause. Do not kill them on a shorter wall clock here.
             async with asyncio.timeout(150 if options.provider == "local" else None):
@@ -175,7 +179,13 @@ async def capture(options, directory, draft, stop, submit):
         await terminate(cutter)
 
 
+def cancelled(owner, options):
+    aborted = getattr(options, "aborted", None)
+    return owner.cancelling() or (aborted is not None and aborted.is_set())
+
+
 async def dictate(options, directory, stop, emit, request):
+    owner = asyncio.current_task()
     draft = Draft(emit, resolve_corrections=getattr(options, "resolve_corrections", False))
     decisions = Decisions(draft) if getattr(options, "judge", False) else None
     slots = asyncio.Semaphore(1 if getattr(options, "provider", None) == "local" else 4)
@@ -191,6 +201,10 @@ async def dictate(options, directory, stop, emit, request):
 
         try:
             async with slots:
+                # A worker can free its slot before the cancelled parent has
+                # resumed from gather() to cancel this queue.
+                if cancelled(owner, options):
+                    raise asyncio.CancelledError
                 await request(options, directory / f"{number}.wav", accept)
         except (ValueError, OSError, TimeoutError):
             print(f"Segment {number} failed", file=sys.stderr)
