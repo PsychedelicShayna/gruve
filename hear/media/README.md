@@ -16,9 +16,13 @@ Keeps your music out of the way while you talk to GRUVE. When a conversation beg
 `pc.audio` tells whether another program plays something, as PipeWire sees it. GRUVE's own sounds and voice do not count: `sound/` plays them through a stream with the node name `gruve-sound`. A second stream of GRUVE's own needs the same name.
 
 - Sound counts at once, silence only after half a second, so that a change of songs says nothing.
-- A paused stream does not count. A program that plays pure silence does, because nobody listens to what it plays. Chromium does this for ten seconds after every pause.
+- By default, a paused stream does not count but a running stream playing pure silence does. Chromium can keep one running for ten seconds after a pause.
 - An equalizer or a loopback does not count itself. What plays into it does.
 - If PipeWire restarts, it is found again within about a second. As long as there never was one, it says nothing, because something else may play the sound.
+
+Hands-free listening uses `Media::for_wake`. This mode treats a lost connection as possible playback. While the desktop is active and dictation is idle, it attaches passive PipeWire meters to other programs’ running mono and stereo output streams. Each must have direct links to all its channels and carry sound before continuous digital zeros can count as a pause. A missing, empty, stale or unrecognised block keeps the playback guard on. Silence in one program cannot hide sound from another. A stream already silent when the meter connects may keep blocking until it stops.
+
+Each meter checks playback samples locally, then immediately returns the buffer. It saves no audio and sends only the ordinary playback state. The command-line option `--check-silence` enables these meters for the lifetime of the media test program.
 
 ## Try it
 

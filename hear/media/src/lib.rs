@@ -5,11 +5,14 @@
 //! exactly those go on afterwards.
 
 mod bus;
+mod meter;
 mod playback;
 mod players;
 mod steady;
 
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use gruve_events::{Effect, Event};
 
@@ -29,7 +32,19 @@ impl Media {
     pub fn open(publish: impl Fn(Event) + Send + 'static) -> io::Result<Media> {
         Ok(Media {
             players: Players::open()?,
-            _playback: Playback::open(publish)?,
+            _playback: Playback::open(publish, None)?,
+        })
+    }
+
+    /// For hands-free control, allow a paused browser to keep its stream
+    /// open. Check only for exact digital silence while the desktop is active.
+    pub fn for_wake(
+        publish: impl Fn(Event) + Send + 'static,
+        active: Arc<AtomicBool>,
+    ) -> io::Result<Media> {
+        Ok(Media {
+            players: Players::open()?,
+            _playback: Playback::open(publish, Some(active))?,
         })
     }
 
