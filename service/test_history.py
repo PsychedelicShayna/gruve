@@ -47,3 +47,5 @@ class HistoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.start(50, "xai", None, "speech")
         self.assertEqual(h.path.read_text(), "malformed")
+        h.clear()
+        self.assertEqual(h.recent(), [])

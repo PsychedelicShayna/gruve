@@ -29,7 +29,7 @@ class History:
         with open(self.path.with_suffix(".lock"), "a",
                   opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW, 0o600)) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            rows = edit(self.recent())
+            rows = edit(self.recent()) if edit else []
             rows.sort(key=lambda row: row["started"], reverse=True)
             save(self.path, json.dumps(rows[:LIMIT], ensure_ascii=False))
 
@@ -52,7 +52,7 @@ class History:
         self._change(edit)
 
     def clear(self):
-        self._change(lambda rows: [])
+        self._change(None)
 
     def text(self, ident, *, raw=False):
         for row in self.recent():
