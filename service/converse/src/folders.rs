@@ -32,6 +32,8 @@ pub struct Folders {
     state: PathBuf,
     /// In memory, and private to the person.
     runtime: PathBuf,
+    /// All profiles use the same microphone and must share the service lock.
+    lock: PathBuf,
     /// The control socket of the dictation service.
     dictation: PathBuf,
 }
@@ -59,8 +61,27 @@ impl Folders {
             settings: find_folder("XDG_CONFIG_HOME", ".config")?.join(SETTINGS),
             state: find_folder("XDG_STATE_HOME", ".local/state")?.join("gruve/converse"),
             runtime: Path::new(&runtime).join("gruve"),
+            lock: Path::new(&runtime).join("gruve/converse.lock"),
             dictation: Path::new(&runtime).join(DICTATION),
         })
+    }
+
+    /// A separate control endpoint, configuration and conversation history. The
+    /// dictation service and the single-instance lock still belong to the desktop.
+    pub fn profile(mut self, name: &str) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            (1..=24).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+            "profile must be 1 to 24 letters, digits, underscores or hyphens"
+        );
+        self.settings = find_folder("XDG_CONFIG_HOME", ".config")?
+            .join("gruve/converse")
+            .join(format!("{name}.toml"));
+        self.runtime = self.runtime.join("profiles").join(name);
+        self.state = self.state.join("profiles").join(name);
+        Ok(self)
     }
 
     pub fn create(&self) -> anyhow::Result<()> {
@@ -84,7 +105,7 @@ impl Folders {
 
     /// Whoever holds the lock on this file is the only service.
     pub fn lock(&self) -> PathBuf {
-        self.runtime.join("converse.lock")
+        self.lock.clone()
     }
 
     /// The assistant works here, so that no project's settings apply to it.
@@ -168,6 +189,7 @@ impl Folders {
             settings: folder.join("config.toml"),
             state: folder.join("state"),
             runtime: folder.join("run"),
+            lock: folder.join("run/converse.lock"),
             dictation: folder.join(DICTATION),
         };
         folders.create().unwrap();

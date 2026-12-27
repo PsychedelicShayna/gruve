@@ -51,7 +51,11 @@ fn announce(words: &str) {
 /// Fails if another service has it. The lock ends with the process, whatever ends it.
 fn take_lock(folders: &Folders) -> anyhow::Result<File> {
     let path = folders.lock();
-    let file = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+    let file = File::options()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => bail!("Conversations are already on."),

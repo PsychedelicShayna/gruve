@@ -22,6 +22,9 @@ const SWITCHED_OFF: &str = "Conversations were switched off.";
 #[derive(Parser)]
 #[command(name = "gruve-converse", version)]
 struct Arguments {
+    /// Use a separate conversation and settings in gruve/converse/NAME.toml
+    #[arg(long, value_name = "NAME")]
+    profile: Option<String>,
     #[command(subcommand)]
     action: Action,
 }
@@ -234,7 +237,7 @@ fn print_events(client: &mut Client, after: Option<u64>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn act(action: Action) -> anyhow::Result<()> {
+fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
     if let Action::Window {
         xid,
         pid,
@@ -243,7 +246,10 @@ fn act(action: Action) -> anyhow::Result<()> {
     {
         return window::apply(xid, pid, operation);
     }
-    let folders = Folders::find()?;
+    let mut folders = Folders::find()?;
+    if let Some(name) = profile {
+        folders = folders.profile(&name)?;
+    }
     if let Action::On = action {
         // Two, so that the assistant is still heard while the disk is slow.
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -281,7 +287,7 @@ fn act(action: Action) -> anyhow::Result<()> {
 }
 
 fn main() -> ExitCode {
-    match act(Arguments::parse().action) {
+    match act(Arguments::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         // Whoever read the output has seen enough, for example `head`.
         Err(why) if is_closed_pipe(&why) => ExitCode::SUCCESS,
