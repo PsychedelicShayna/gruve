@@ -147,13 +147,13 @@ argv = ["python3", "-P", "-m", "gruve.transcribe.cloud.openai", "--model", "gpt-
 
 ## Managing filters
 
-**Command+Control+Menu** opens `gruve filters`. The picker is centered on the monitor under the pointer. Its first row creates a filter; choose an existing one to make it active, edit with a prompt, open in the web UI, open a file in Neovim, open its directory in a fresh NeoPi session, rename, or delete with confirmation. Raw transcript disables filtering. These are the same presets selected by the status bar and the dictation picker, not a separate profile database.
+`gruve filters` opens the Pipeline page. Choose a preset and **Use pipeline** to activate it, or **Raw words** to turn filtering off. The menu waits until a phrase listener has finished delivering before allowing a switch. **Manage…** or `gruve filters --classic` opens the rofi manager for prompt edits, web editing, Neovim, NeoPi, rename or deletion with confirmation. The status bar and both pickers share the same presets.
 
 Manual creation opens an executable Python stage in Neovim. The editor and NeoPi actions launch `alacritty` with `nvim` or `npi-nightly`. For prompt-based authoring, import a dedicated NeoProxy inference key from a terminal with `PYTHONPATH=core/python python3 -m gruve.core.signin.keys neoproxy` (hidden input, or pipe one token line). Never put a key in a prompt, script, or command argument. The client verifies `https://127.0.0.1:8800/v1/responses` with `$XDG_CONFIG_HOME/neoproxy/tls/root-ca.crt` (default `~/.config`). It requests GPT-6.3 Astra at medium reasoning and priority service. Prompt edits send selected filter source to the model; review the diff and treat generated executables as code running under your account.
 
 ### Filter Studio
 
-Choose a filter → **Open in web UI**, or **Create new filter → Build a chain in web UI** to start with an empty directory. The editor opens in your default browser using `xdg-open`. Its loopback server is scoped to that filter, uses a private session URL and expires after an hour without contact. Don't share the URL. Opening the editor doesn't activate the filter or run its scripts.
+Run `gruve studio NAME`, or in the classic manager choose a filter → **Open in web UI** or **Create new filter → Build a chain in web UI**. The editor opens in your default browser using `xdg-open`. Its loopback server is scoped to that filter, uses a private session URL and expires after an hour without contact. Don't share the URL. Opening the editor doesn't activate the filter or run its scripts.
 
 Add a local executable, another preset, or a built-in text operation. For example, collapse spaces, replace a spoken term, then send the result to `vim-jev`. Reorder the stages and review the chain before saving. A terminal action must be last and replaces the normal input method. Removing a stage leaves the original script on disk. Referenced presets are live, not copies: editing one affects every chain that uses it. Remove those references before renaming or deleting it.
 

@@ -144,6 +144,12 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(self.sent[0]["command"], "configure")
         self.assertEqual(path.read_text(), "corrupt")
 
+    def test_mode_tabs_are_inert_until_a_catalog_arrives(self):
+        self.session.data = {}
+        self.shell.open(Recognize)
+        for button in self.shell.current.segments.values():
+            self.assertFalse(button.isEnabled())
+
     def test_unchanged_controls_only_switch_engine(self):
         self.shell.open(Recognize)
         page = self.shell.current
@@ -246,6 +252,36 @@ class MenuTests(unittest.TestCase):
         with patch.object(page, "confirm", return_value=False):
             page.activate()
         self.assertIsNone(self.home.preset())
+
+    def test_missing_pipeline_is_not_silently_replaced_by_raw(self):
+        self.home.active_preset.symlink_to(self.home.presets / "missing")
+        self.shell.open(Pipelines)
+        page = self.shell.current
+        self.assertEqual(page.picker.currentData(), "missing")
+        self.assertFalse(page.use.isEnabled())
+        page.activate()
+        self.assertEqual(self.home.preset(), "missing")
+
+    def test_listener_blocks_switching_into_or_out_of_an_action(self):
+        action = self.home.presets / "demo.action"
+        action.write_text("#!/bin/sh\nexit 7\n")
+        action.chmod(0o700)
+        self.shell.open(Pipelines)
+        page = self.shell.current
+        for engine in ("parakeet", "parakeet-classic"):
+            for current, desired in ((None, "demo.action"), ("demo.action", None)):
+                self.home.select_preset(current)
+                page.load(desired)
+                for phase in ("recording", "transcribing", "delivering"):
+                    self.session.data.update(state=phase, engine=engine)
+                    self.session.changed.emit(self.session.data)
+                    self.assertFalse(page.use.isEnabled())
+                    with patch.object(page, "confirm", return_value=True):
+                        page.activate()
+                    self.assertEqual(self.home.preset(), current)
+                self.session.data.update(state="idle")
+                self.session.changed.emit(self.session.data)
+                self.assertTrue(page.use.isEnabled())
 
     def test_pipeline_that_gains_an_action_requires_a_second_review(self):
         self.home.select_preset(None)

@@ -20,10 +20,16 @@ def pipeline_name(name):
     return name or "Raw words"
 
 
+def listener_busy(data):
+    # A process engine can choose the pipeline for each phrase right up to delivery.
+    return bool(data and not data.get("queue") and
+                (data.get("state") not in ("idle", "error") or data.get("pipeline", "idle") != "idle"))
+
+
 class Pipelines(Page):
     title = "Pipeline"
     height_hint = 642
-    hint = "A recording uses the processing steps and destination selected when it begins."
+    hint = "Queued recordings keep their steps. Phrase listeners select steps at delivery."
 
     def __init__(self, shell):
         super().__init__(shell)
@@ -45,15 +51,26 @@ class Pipelines(Page):
         delivery.addWidget(self.method)
         delivery.addWidget(self.delivery)
         self.use = Button("Use pipeline", self.activate, "primary")
-        self.body.addLayout(line(None, self.use))
+        self.reason = note("")
+        self.body.addLayout(line((self.reason, 1), self.use))
         self.method.fill([(delivery_name(n), n) for n in self.home.input_names()], self.home.input_method())
         self.picker.currentIndexChanged.connect(self.describe)
+        self.session.changed.connect(self.status)
         self.load(self.home.preset())
 
     def load(self, selection):
         names = self.home.preset_names()
-        self.picker.fill([("Raw words", None), *((n, n) for n in names)], selection)
+        self.unavailable = selection if selection and selection not in names else None
+        choices = [("Raw words", None), *((n, n) for n in names)]
+        if self.unavailable:
+            choices.insert(0, (f"{selection}  ·  Outside the library", selection))
+        self.picker.fill(choices, selection)
         self.describe()
+
+    def status(self, data):
+        busy = listener_busy(data)
+        self.use.setEnabled(not busy and self.stages is not None)
+        self.reason.setText("Wait for the listener to finish its pending phrases." if busy else "")
 
     def describe(self):
         name = self.picker.currentData()
@@ -61,6 +78,10 @@ class Pipelines(Page):
         self.edit.setEnabled(bool(name))
         self.script.setEnabled(bool(name))
         try:
+            if name and name == self.unavailable:
+                self.edit.setEnabled(False)
+                self.script.setEnabled(False)
+                raise ValueError("Active pipeline unavailable here. Select a different pipeline explicitly.")
             stages = preset_stages(self.home.presets / name) if name else ()
             self.stages = stages
             action = bool(stages and stages[-1].suffix == ".action")
@@ -70,7 +91,7 @@ class Pipelines(Page):
             self.method.setEnabled(not action)
             self.delivery.setText("This pipeline ends in an action. It will not paste automatically or save a history entry."
                                   if action else "Used by all text pipelines. A final action bypasses this method.")
-            self.use.setEnabled(True)
+            self.status(self.session.data)
         except (OSError, ValueError) as error:
             self.detail.setText(str(error))
             self.method.setEnabled(False)
@@ -94,7 +115,11 @@ class Pipelines(Page):
             return
         action = bool(self.stages and self.stages[-1].suffix == ".action")
         if action and not self.confirm(
-                "Enable the final action?", "The last step runs a command instead of pasting text."):
+                "Enable the final action?", "The last step runs a command instead of pasting text. "
+                "An active phrase listener can apply this to speech already recorded and awaiting delivery."):
+            return
+        if listener_busy(self.session.data):
+            self.shell.warn("Wait for the listener to finish before changing the pipeline.")
             return
         selected = False
         try:
@@ -120,7 +145,14 @@ class Pipelines(Page):
     def launch(self, args):
         command = [COMMAND, "--config", str(self.session.config), "--state", str(self.session.state),
                    "--runtime", str(self.session.runtime), *args]
-        self.run(lambda: detach(command), lambda _: self.shell.notify("Opened Filter Studio"))
+
+        def start():
+            if args[0] == "studio":
+                chain.load(self.home, args[-1])
+            detach(command)
+
+        self.run(start, lambda _: self.shell.notify("Starting Filter Studio…" if args[0] == "studio"
+                                                   else "Starting the classic manager…"))
 
     def studio(self, python):
         if name := self.picker.currentData():

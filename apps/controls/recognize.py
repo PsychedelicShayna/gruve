@@ -115,6 +115,7 @@ class Recognize(Page):
         for mode in MODES:
             tab = Button(mode, lambda m=mode: self.set_mode(m))
             tab.setCheckable(True)
+            tab.setEnabled(False)
             self.tabs.addWidget(tab, 1)
             self.segments[mode] = tab
         header.addLayout(self.tabs)
