@@ -310,18 +310,18 @@ impl Machine {
         }
     }
 
-    fn tool_called(&mut self, call: &CallId, tool: &Tool) {
+    fn tool_called(&mut self, call: &CallId, tool: &Tool, quiet: bool) {
         if !self.admit_call(call) {
             return;
         }
 
         match tool {
-            Tool::Report(report) => self.report(call, report),
+            Tool::Report(report) => self.report(call, report, quiet),
             Tool::Speak {
                 text,
                 worker,
                 purpose,
-            } => self.speak(call, text, *worker, *purpose),
+            } => self.speak(call, text, *worker, *purpose, quiet),
             Tool::Delegate { .. } => self.delegate(call, tool),
             Tool::Invalid { why, .. } => {
                 self.row("T13");
@@ -330,7 +330,7 @@ impl Machine {
         }
     }
 
-    fn take(&mut self, event: &Event) {
+    fn take(&mut self, event: &Event, quiet: bool) {
         match event {
             Event::Typed { text } => self.transcript(Began::Typed, self.sample, text),
             Event::Addressed {
@@ -405,7 +405,7 @@ impl Machine {
             Event::NewSessionDone { ok } => self.fresh_conversation_done(*ok),
             Event::CompactDone { result } => self.compact_done(*result),
             Event::ReportSeen { call, report } => self.report_seen(call, report),
-            Event::ToolCall { call, tool } => self.tool_called(call, tool),
+            Event::ToolCall { call, tool } => self.tool_called(call, tool, quiet),
 
             Event::WorkerProgress { worker, line } => self.worker_progressed(*worker, line),
             Event::WorkerDone {
@@ -436,6 +436,12 @@ impl Machine {
 
     /// Takes one event and returns what to do about it, in this order.
     pub fn step(&mut self, envelope: &Envelope) -> Vec<Effect> {
+        self.step_with_quiet(envelope, false)
+    }
+
+    /// The service can defer a new spoken reply without publishing ambient
+    /// speech, its timing or its contents as a conversation input.
+    pub fn step_with_quiet(&mut self, envelope: &Envelope, quiet: bool) -> Vec<Effect> {
         self.seq = envelope.seq;
         self.now_ms = envelope.mono_ms;
         self.sample = envelope.audio;
@@ -443,7 +449,7 @@ impl Machine {
         self.rows.clear();
         self.note_when_it_came();
 
-        self.take(&envelope.event);
+        self.take(&envelope.event, quiet);
         self.note_newest_ask();
         self.end_interrupted_speech();
         self.send_what_is_ready();

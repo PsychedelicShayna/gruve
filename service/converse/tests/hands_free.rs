@@ -53,6 +53,35 @@ fn is_input(event: &Event) -> bool {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_spoken_answer_is_held_instead_of_talking_over_someone() {
+    let (mut world, room, _, agent) = setup().await;
+    agent.lock().unwrap().replies = [Reply::Turn(vec![
+        Act::Report("received", "On it."),
+        Act::Speak("The library opens at nine."),
+    ])]
+    .into();
+    world.type_in("When does the library open?").await;
+    sleep(Duration::from_millis(250)).await;
+    room.sound(Some("I am on another call."), Duration::from_secs(5))
+        .await;
+    let events = timeout(
+        Duration::from_secs(8),
+        world.wait_for(|e| matches!(e, Event::CuePlayed { cue } if cue.name() == "say.attention")),
+    )
+    .await
+    .unwrap();
+    let status = world.handle.ask_status().await.unwrap().snapshot;
+    assert!(status.speaking.is_none());
+    assert_eq!(status.held.unwrap().note, "The library opens at nine.");
+    assert!(!events.iter().any(|e| matches!(
+        e.event,
+        Event::VoiceFirst { .. } | Event::VoiceFailed { .. } | Event::Addressed { .. }
+    )));
+    assert!(!format!("{events:?}").contains("another call"));
+    assert_eq!(agent.lock().unwrap().prompts.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_question_during_other_speech_gets_one_quiet_cue_and_needs_a_name() {
     let (mut world, room, _, agent) = setup().await;
     world.type_in("Find the library.").await;

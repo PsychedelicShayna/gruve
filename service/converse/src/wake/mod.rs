@@ -250,43 +250,57 @@ impl HandsFree {
             Event::Held { report } => {
                 self.holding_result = report.as_ref().is_some_and(|r| r.state == State::Holding);
             }
-            Event::ReportSeen { report, .. } if !self.dictating && !self.paused() => {
-                let kind = match report.state {
-                    State::Holding | State::NeedsInput | State::Unclear => Window::Long,
-                    // A quick check like “Do you have it?” leaves the result
-                    // in hand. The next instruction can still be free-form.
-                    State::Yes | State::No if self.holding_result => Window::Long,
-                    State::Complete | State::Yes | State::No | State::Declined | State::Failed => {
-                        Window::Short
-                    }
-                    State::Cancelled => {
-                        self.cancel();
-                        return;
-                    }
-                    State::Received | State::Progress => return,
-                };
-                let kind = if self.sequence == Some(Mode::Each) {
-                    Window::Long
-                } else {
-                    kind
-                };
-                if self.speaking {
-                    self.after_voice = Some(kind);
-                } else if self.pending.is_none() && self.playing == Some(false) {
-                    if self.sequence.is_none()
-                        && (self.knock.is_some()
-                            || self.pieces.values().any(|piece| {
-                                !piece.blocked && !piece.heard_name && piece.reply.is_none()
-                            }))
-                    {
-                        self.reply = None;
-                        self.knock.get_or_insert_with(|| Knock::new(now));
-                    } else {
-                        self.reply = Some(Reply::new(kind, now));
-                    }
-                }
-            }
             _ => {}
+        }
+    }
+
+    /// An early name is just a cue. Until final recognition, the piece
+    /// might still be unrelated speech. Keep a pending notification intact.
+    pub fn hold_spoken_reply(&self) -> bool {
+        self.enabled
+            && self.pending.is_none()
+            && self.sequence.is_none()
+            && (self.knock.is_some()
+                || self
+                    .pieces
+                    .values()
+                    .any(|piece| !piece.blocked && piece.reply != Some(Window::Long)))
+    }
+
+    /// Called only after the machine has accepted the actual tool call.
+    pub fn reported(&mut self, state: State, at: Moment) {
+        if !self.enabled || self.dictating || self.paused() {
+            return;
+        }
+        let now = at.mono_ms;
+        let kind = match state {
+            State::Holding | State::NeedsInput | State::Unclear => Window::Long,
+            // A quick check like “Do you have it?” leaves the result
+            // in hand. The next instruction can still be free-form.
+            State::Yes | State::No if self.holding_result => Window::Long,
+            State::Complete | State::Yes | State::No | State::Declined | State::Failed => {
+                Window::Short
+            }
+            State::Cancelled => {
+                self.cancel();
+                return;
+            }
+            State::Received | State::Progress => return,
+        };
+        let kind = if self.sequence == Some(Mode::Each) {
+            Window::Long
+        } else {
+            kind
+        };
+        if self.speaking {
+            self.after_voice = Some(kind);
+        } else if self.pending.is_none() && self.playing == Some(false) {
+            if self.hold_spoken_reply() {
+                self.reply = None;
+                self.knock.get_or_insert_with(|| Knock::new(now));
+            } else {
+                self.reply = Some(Reply::new(kind, now));
+            }
         }
     }
 
@@ -420,7 +434,6 @@ impl HandsFree {
             return None;
         }
         piece.heard_name = true;
-        self.knock = None;
         self.cue = true;
         Some(Self::wake_event(seg, phrase, piece.from))
     }
