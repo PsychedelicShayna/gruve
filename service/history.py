@@ -67,6 +67,11 @@ class History:
     def clear(self):
         self._change(None)
 
+    def clear_finished(self, reviewed):
+        """Clear only completed versions the user saw. Filters may finish during confirmation."""
+        approved = {row["id"]: row for row in reviewed if row["status"] not in ("Processing", "Waiting")}
+        self._change(lambda rows: [row for row in rows if row != approved.get(row["id"])])
+
     def text(self, ident, *, raw=False):
         for row in self.recent():
             if row["id"] == ident:

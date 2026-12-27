@@ -33,8 +33,10 @@ gruve hold 3             # release queue item 3 to history without pasting
 gruve history            # local results, most recent recording first
 gruve history copy ID    # copy a result, add --raw to get the original words
 gruve history clear      # clear the list, including both versions
-gruve configure          # rofi: engine / input method / preset / folder
-gruve filters            # rofi: manage or author post-processing pipelines
+gruve menu               # voice controls, queue, history and settings
+gruve configure          # open Provider → Mode → Model
+gruve filters            # select or edit a pipeline and its delivery method
+gruve studio NAME        # browser editor, add --python for the Python gallery
 gruve input [NAME]       # show or select the input method
 gruve preset [NAME|none] # show or select the preset
 gruve cancel             # listener engines only: end at once, deliver nothing
@@ -42,6 +44,16 @@ gruve shutdown
 ```
 
 Only start/toggle activate recording. `engine parakeet` (Parakeet) buffers phrases until a clean stop. `engine parakeet-classic` (Parakeet phrases) sends each phrase immediately. Both use the listener in `hear/listener/`, with the same tuning unless overridden. `connected` means the speech socket connected, not microphone readiness. Stop lets the listener transcribe everything it has recorded before draining delivery, however slow the machine is, as long as it keeps working. It is ended after 15 seconds without a new line or any processor time, or after 10 minutes; the status then says that the end may be missing. It keeps no recording. `cancel` ends it at once, also during that wait: nothing more is delivered, and text it had already sent stays in `last-transcript.txt`. On failure, validated buffered text is saved instead of automatically pasted.
+
+### Voice controls
+
+The native menu uses PySide6. Type a name or setting to search, use the arrow keys and Enter to choose, and Escape to go back. Ctrl+K returns to search. Use `--classic` after `menu`, `configure` or `filters` for the rofi picker. The classic pickers also work without Qt.
+
+Provider, mode and exact model are separate choices. After stop processes a recording, Segmented is GRUVE's pause-based method, and Streaming sends continuous audio to a recognizer with its own boundaries. Unsupported modes are dimmed. The separate phrase listeners and custom engines can have their own controls. A custom launcher can ignore built-in settings.
+
+Set capture limits, speech detection and sound gates where available. In Segmented mode you can also tune the cuts. Switching between providers keeps drafts while this page is open. Reset defaults loads the built-in values for the visible provider and mode. **Use for dictation** saves just that selection and its displayed settings. If another editor changed the settings, reopen the page to load them. Changes apply to future recordings.
+
+**Pipeline** chooses the text processing steps. Delivery is shared across ordinary pipelines. A terminal action replaces pasting and requires confirmation when selected. The preset and input method are separate links, so check both after a storage error. **Overlay** controls word preview and lets you hide the latest result on the home page. **History** still stores both versions for review and copying. The menu can also control read-aloud voices, phone input, sounds and installed Number One assistants. Opening it never turns on an assistant.
 
 ### Queue and history
 
@@ -51,7 +63,7 @@ A mint ring in the i3 block means GRUVE is finishing earlier recordings and the 
 
 Each recording keeps the preset stages and input method selected at its start. You can change engines between recordings. Recognition and text filters run independently. Pasting, typing and terminal actions run in recording order. A failed job releases its place. If an earlier job is slow, get its queue number from `gruve status` and use `gruve hold NUMBER`. A held job can finish in history while later pastes proceed. Only stopped dictations marked `can_hold` qualify. Terminal actions and pastes already in progress cannot be held. Up to eight recordings can be outstanding, including held ones and at most two on-device recognizers. The separate Parakeet listener needs an empty queue and resolves its filters per delivery.
 
-On X11 select the intended window before stopping. A natural end uses the window active at start. The continuous Parakeet listener follows the window active when each phrase arrives, before filters run. A different or unavailable window at delivery withholds the result. Built-in typing addresses that window in short chunks. The two built-in clipboard methods wait up to four seconds for that application's process to request text. An unconfirmed paste holds subsequent built-in pastes to that window in the same queue for manual recovery. Check the destination before copying from history. A request cannot prove insertion or detect a different tab or field. Customized scripts own their handoff. Wayland uses the focused destination at delivery.
+On X11 select the intended window before stopping. A natural end uses the window active at start. The continuous Parakeet listener follows the window active when each phrase arrives, before filters run. While the native menu has focus, GRUVE waits up to 20 seconds for you to return to the original window. Stopping within the menu keeps the window where that recording began. Starting and stopping entirely in the menu has no destination, so recover the text in History. A different or unavailable window at delivery withholds the result. Built-in typing addresses that window in short chunks. The two built-in clipboard methods wait up to four seconds for that application's process to request text. An unconfirmed paste holds subsequent built-in pastes to that window in the same queue for manual recovery. Check the destination before copying from history. A request cannot prove insertion or detect a different tab or field. Customized scripts own their handoff. Wayland uses the focused destination at delivery.
 
 The 100 most recently saved results, displayed by recording start time, are stored as plain text in `dictations.json` with owner-only permissions alongside `selection.json`. Each includes the raw and filtered text, even if delivery failed. Terminal commands are excluded. `gruve history clear` clears this list. Existing WAV archives and the independent `last-transcript.txt` recovery file have their own lifetimes. In-flight recognition can create a new entry after clearing. Queue progress is in memory and a restart never replays pending actions.
 
@@ -135,13 +147,13 @@ argv = ["python3", "-P", "-m", "gruve.transcribe.cloud.openai", "--model", "gpt-
 
 ## Managing filters
 
-**Command+Control+Menu** opens `gruve filters`. The picker is centered on the monitor under the pointer. Its first row creates a filter; choose an existing one to make it active, edit with a prompt, open in the web UI, open a file in Neovim, open its directory in a fresh NeoPi session, rename, or delete with confirmation. Raw transcript disables filtering. These are the same presets selected by the status bar and the dictation picker, not a separate profile database.
+`gruve filters` opens the Pipeline page. Choose a preset and **Use pipeline** to activate it, or **Raw words** to turn filtering off. The menu waits until a phrase listener has finished delivering before allowing a switch. **Manage…** or `gruve filters --classic` opens the rofi manager for prompt edits, web editing, Neovim, NeoPi, rename or deletion with confirmation. The status bar and both pickers share the same presets.
 
 Manual creation opens an executable Python stage in Neovim. The editor and NeoPi actions launch `alacritty` with `nvim` or `npi-nightly`. For prompt-based authoring, import a dedicated NeoProxy inference key from a terminal with `PYTHONPATH=core/python python3 -m gruve.core.signin.keys neoproxy` (hidden input, or pipe one token line). Never put a key in a prompt, script, or command argument. The client verifies `https://127.0.0.1:8800/v1/responses` with `$XDG_CONFIG_HOME/neoproxy/tls/root-ca.crt` (default `~/.config`). It requests GPT-6.3 Astra at medium reasoning and priority service. Prompt edits send selected filter source to the model; review the diff and treat generated executables as code running under your account.
 
 ### Filter Studio
 
-Choose a filter → **Open in web UI**, or **Create new filter → Build a chain in web UI** to start with an empty directory. The editor opens in your default browser using `xdg-open`. Its loopback server is scoped to that filter, uses a private session URL and expires after an hour without contact. Don't share the URL. Opening the editor doesn't activate the filter or run its scripts.
+Run `gruve studio NAME`, or in the classic manager choose a filter → **Open in web UI** or **Create new filter → Build a chain in web UI**. The editor opens in your default browser using `xdg-open`. Its loopback server is scoped to that filter, uses a private session URL and expires after an hour without contact. Don't share the URL. Opening the editor doesn't activate the filter or run its scripts.
 
 Add a local executable, another preset, or a built-in text operation. For example, collapse spaces, replace a spoken term, then send the result to `vim-jev`. Reorder the stages and review the chain before saving. A terminal action must be last and replaces the normal input method. Removing a stage leaves the original script on disk. Referenced presets are live, not copies: editing one affects every chain that uses it. Remove those references before renaming or deleting it.
 

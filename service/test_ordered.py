@@ -14,6 +14,7 @@ from .selection import settings_path, revision
 from ..core.segmentation import Segmentation
 from .test_pipeline import script
 from ..core.control import request
+from ..core.menu_window import register, current
 
 
 ENGINE = r'''
@@ -329,6 +330,64 @@ sys.stdout.write(text.upper())''')
             self.assertEqual([r["text"] for r in self.history.recent()], ["z", "late"])
             self.assertEqual(self.history.recent()[-1]["status"], "Kept in history")
 
+    async def test_stop_in_controls_waits_for_original_target(self):
+        with register(self.run_dir, 88), patch("gruve.service.ordered.focus", return_value="42") as active, \
+                patch("gruve.service.ordered.run", return_value="0"):
+            self.ready("mine")
+            await self.begin("mine")
+            active.return_value = "88"   # Raise the already running menu over this editor.
+            await self.call("toggle")
+            await self.until(lambda: "original window" in self.controller.state["queue"][0]["pipeline"])
+            self.assertFalse(self.file.exists())
+            self.assertTrue(self.controller.state["queue"][0]["can_hold"])
+            active.return_value = "42"
+            await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture mine\n")
+        self.assertIsNone(current(self.run_dir))
+
+    async def test_hold_in_controls_releases_delivery_without_pasting(self):
+        with patch("gruve.service.ordered.focus", return_value="42"):
+            await self.begin("mine")
+        with register(self.run_dir, 88), patch("gruve.service.ordered.focus", return_value="88"):
+            self.ready("mine")
+            await self.call("toggle")
+            await self.until(lambda: "original window" in self.controller.state["queue"][0]["pipeline"])
+            entry = self.controller.state["queue"][0]
+            await self.call("hold", id=entry["id"], started=entry["started"])
+            await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]["status"], "Kept in history")
+
+    async def test_controls_timeout_never_changes_the_destination(self):
+        self.ready("mine")
+        with register(self.run_dir, 88), patch("gruve.service.ordered.focus", side_effect=["42", "88", "88"]), \
+                patch("gruve.service.ordered.run", return_value="0"), patch("gruve.service.ordered.MENU_WAIT", 0):
+            with register(self.run_dir, 89) as previous:
+                self.assertEqual(previous[1], "88")
+            await self.record("mine")
+            await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]["status"], "Not delivered")
+
+    async def test_start_and_stop_inside_controls_has_no_implicit_destination(self):
+        self.ready("mine")
+        with register(self.run_dir, 88), patch("gruve.service.ordered.focus", return_value="88"):
+            await self.record("mine")
+            await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]["text"], "mine")
+
+    async def test_unknown_window_cannot_redirect_to_an_earlier_editor(self):
+        self.ready("mine")
+        with patch("gruve.service.ordered.focus", return_value="42") as active:
+            await self.begin("mine")
+            with register(self.run_dir, 88), patch("gruve.service.ordered.run", side_effect=RuntimeError):
+                active.return_value = "77"
+                await self.call("toggle")
+                active.return_value = "42"
+                await self.delivered()
+        self.assertFalse(self.file.exists())
+
     async def test_changed_target_keeps_the_text_and_never_executes_input(self):
         self.ready("mine")
         with patch("gruve.service.ordered.focus", side_effect=["42", "42", "99"]):
@@ -443,6 +502,33 @@ sys.stdout.write(sys.stdin.read())''')
         await asyncio.wait_for(self.serving, 4)
         self.assertFalse(self.file.exists())
         self.assertEqual(self.history.recent()[0]["text"], "saved")
+
+    async def test_warm_reselection_clears_a_drained_failure(self):
+        name = "local/whisper-small"
+        await self.call("engine", name=name)
+        self.controller.failure = self.controller.problem = "old failure"
+        selection = self.controller.selection
+        await self.call("engine", name=name)
+        self.assertEqual(self.controller.selection, selection)
+        self.assertIsNone(self.controller.problem)
+        self.assertIsNone(self.controller.failure)
+        await self.call("shutdown", timeout=4)
+
+    async def test_stop_rechecks_engine_cleanup_after_focus_lookup(self):
+        await self.begin("one")
+        take = self.controller.pending_takes[0]
+        async def failing():
+            take._cleanup_active = True
+            return "new-window"
+        try:
+            with patch("gruve.service.ordered.focus", failing), patch.object(take, "stop") as stop:
+                await self.call("stop")
+                stop.assert_not_called()
+        finally:
+            take._cleanup_active = False
+            self.ready("one")
+        await self.call("stop")
+        await self.delivered()
 
     async def test_opt_in_standby_preserves_one_mic_and_resets_on_selection(self):
         self.ready("allows-standby")
