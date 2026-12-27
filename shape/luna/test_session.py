@@ -208,6 +208,17 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await s.finish(raw+" Undo that.")).text, "A blue box. Undo that.")
         self.assertEqual(len(api.writes), 1)
 
+    async def test_a_page_in_the_pipe_is_not_a_displayed_edit(self):
+        raw = "A red box. Luna fix red."
+        later = raw + " Undo that."
+        for shown in ("", later, raw):
+            api = Model()
+            s = self.editor(api, displayed=lambda frame: shown if frame.mark else "")
+            s.update(raw, stable=True)
+            await s.task
+            self.assertEqual((await s.finish(later)).text,
+                             "A red box." if shown == raw else "A blue box. Undo that.")
+
     async def test_provider_failure(self):
         text = "A red balloon. Luna fix red."
         async def unavailable(*args):

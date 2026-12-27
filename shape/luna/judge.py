@@ -120,10 +120,11 @@ async def still_valid(api, raw, rev, later):
     return max(check.values()) < .5
 
 
-async def consider(api, frame, context, repairs, report, *, visible=True):
+async def consider(api, frame, context, repairs, report, *, visible=True, published=None):
     """A new snapshot re-scores all unconsumed speech, including doubtful requests."""
     named = bool(ADDRESS.search(frame.fresh))
-    published = frame.previous.shown if frame.mark and visible else ""
+    if published is None:
+        published = frame.previous.shown if frame.mark and visible else ""
     followup = frame.raw[len(published):] if published and frame.raw.startswith(published) else ""
     if len(followup) > 480:
         followup = ""  # Distant prose no longer answers an old mark implicitly.

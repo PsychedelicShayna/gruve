@@ -15,10 +15,11 @@ class Result:
 
 
 class Session:
-    def __init__(self, observe, *, repairs=False, context="", api=None, visible=True):
+    def __init__(self, observe, *, repairs=False, context="", api=None, visible=True, displayed=None):
         self.observe = observe
         self.repairs = repairs
         self.visible = visible
+        self.displayed = displayed
         self.context = context[-3000:]
         self.api = api or OpenAI()
         self.document = Document()
@@ -95,7 +96,9 @@ class Session:
                 if not self.ending and asyncio.get_running_loop().time() < self.retry_at:
                     continue
                 try:
-                    rev = await consider(self.api, frame, self.context, self.repairs, report, visible=self.visible)
+                    shown = self.displayed(frame) if self.displayed and self.visible else None
+                    rev = await consider(self.api, frame, self.context, self.repairs, report,
+                                         visible=self.visible, published=shown)
                 except (Unavailable, ExceptionGroup):
                     self.skipped = "Luna unavailable for part of this recording"
                     self.retry_at = asyncio.get_running_loop().time() + 1

@@ -6,7 +6,7 @@ mod session;
 use std::{
     error::Error,
     fs::File,
-    io::{self, BufReader, Read},
+    io::{self, BufReader, Read, Write},
     ops::RangeInclusive,
     process::ExitCode,
     sync::{
@@ -19,8 +19,8 @@ use std::{
 
 use gruve_events::{Event as SpeechEvent, Line, SegId};
 use gruve_overlay::{
-    Draft, Editor, Frame, StreamClock, Surface, View, X11Window, follow, follow_edits, frame,
-    load_font,
+    Accent, Draft, Editor, Frame, StreamClock, Surface, View, X11Window, follow, follow_edits,
+    frame, load_font,
 };
 use x11rb::{
     connection::{Connection, RequestConnection},
@@ -28,8 +28,7 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-const USAGE: &str =
-    "usage: gruve-overlay play|edit <stream.jsonl or -> [--font <family>] [--size <pixels>]";
+const USAGE: &str = "usage: gruve-overlay play|edit <stream.jsonl or -> [--font <family>] [--size <pixels>] [--receipts (edit only)]";
 
 /// On a narrow monitor, or with big letters, there are fewer.
 const MOST_COLUMNS: usize = 64;
@@ -44,6 +43,7 @@ type Failure = Box<dyn Error + Send + Sync>;
 
 struct Options {
     edit: bool,
+    receipts: bool,
     stream: String,
     font: String,
     size: f32,
@@ -67,12 +67,17 @@ fn read_options(mut words: impl Iterator<Item = String>) -> Option<Options> {
     };
     let mut options = Options {
         edit,
+        receipts: false,
         stream: words.next()?,
         font: DEFAULT_FONT.to_owned(),
         size: DEFAULT_SIZE,
     };
 
     while let Some(name) = words.next() {
+        if edit && name == "--receipts" {
+            options.receipts = true;
+            continue;
+        }
         let value = words.next()?;
         match name.as_str() {
             "--font" => options.font = value,
@@ -308,8 +313,14 @@ fn run(options: &Options) -> Result<(), Failure> {
     follow_screen(connection, sender);
     let mut schedule = Schedule::new(Instant::now());
     let mut ends: Option<Instant> = None;
+    let mut page = 0u64;
+    let mut sent = 0u64;
 
     loop {
+        if options.receipts && privacy.interrupted {
+            // EOF disables references to a highlight for this entire take.
+            return show.surface.hide();
+        }
         if ends.is_some_and(|ends| schedule.due.is_none() || ends <= Instant::now()) {
             return show.surface.hide();
         }
@@ -326,6 +337,7 @@ fn run(options: &Options) -> Result<(), Failure> {
                         && let Some(editor) = &mut show.editor
                     {
                         editor.update(update, clock.now_ms());
+                        page += 1;
                         show.clock = Some(clock);
                         schedule.draw_soon();
                     }
@@ -386,6 +398,23 @@ fn run(options: &Options) -> Result<(), Failure> {
             }
             let now = Instant::now();
             let valid = show.draw()?;
+            // Report only a sequence number and only after drawing an
+            // actual change. An early, transparent animation frame or a
+            // full pipe is no evidence of a visible highlight.
+            if options.receipts
+                && page != sent
+                && show.shown.as_ref().is_some_and(|frame| {
+                    frame.glyphs.iter().any(|g| {
+                        g.accent != Accent::Speech
+                            && !g.letter.is_whitespace()
+                            && g.ink.opacity > 0.25
+                            && g.underline > 0.
+                    })
+                })
+            {
+                writeln!(io::stdout().lock(), "{page}")?;
+                sent = page;
+            }
             schedule.has_drawn(now, valid);
         }
     }

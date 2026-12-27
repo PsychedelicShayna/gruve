@@ -33,11 +33,12 @@ fn eventually(mut condition: impl FnMut() -> bool) {
 
 #[test]
 fn lock_discards_the_picture_and_late_corrections() {
-    exercise_lock(false);
-    exercise_lock(true);
+    exercise_lock(false, false);
+    exercise_lock(true, false);
+    exercise_lock(true, true);
 }
 
-fn exercise_lock(edit: bool) {
+fn exercise_lock(edit: bool, receipts: bool) {
     let display = format!(":{}", 1000 + std::process::id() % 30000);
     let mut server = match Command::new("Xvfb")
         .args([
@@ -72,6 +73,8 @@ fn exercise_lock(edit: bool) {
             .env("DISPLAY", display)
             .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/dev/null")
             .args([if edit { "edit" } else { "play" }, "-"])
+            .args(receipts.then_some("--receipts"))
+            .stdout(Stdio::piped())
             .stdin(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -183,6 +186,13 @@ fn exercise_lock(edit: bool) {
     x.unmap_window(locker).unwrap();
     x.destroy_window(client).unwrap();
     x.map_window(locker).unwrap().check().unwrap();
+    if receipts {
+        eventually(|| player.0.try_wait().unwrap().is_some());
+        let output = std::io::read_to_string(player.0.stdout.take().unwrap()).unwrap();
+        assert_eq!(output.lines().last(), Some("2"));
+        assert!(output.lines().all(|s| s == "1" || s == "2"));
+        return;
+    }
     eventually(|| !visible(panel));
     send(begin);
     send(r#"{"type":"speech.start","seg":2,"sample":0}"#);
