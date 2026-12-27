@@ -236,6 +236,9 @@ impl Conversation {
     /// The voice can be needed again and again, so its failure is an answer and no notice. The machine
     /// shows the words in place of it.
     fn speak(&mut self, speech: SpeechId, text: &str, with_local: bool, from: u16, cause: u64) {
+        if self.wake.enabled {
+            self.wake.reading(text);
+        }
         let begun = self.speaker.speak(speech, text, with_local, from, cause);
         if let Err(why) = begun {
             complain("the voice", format!("{why:#}"));
@@ -352,6 +355,14 @@ impl Conversation {
                 self.check_saved(saved, cause);
             }
 
+            Effect::AskJudge {
+                ask,
+                text,
+                silence_ms,
+                ..
+            } if self.wake.enabled => {
+                self.answer(crate::wake::local_decision(ask, &text, silence_ms), cause);
+            }
             Effect::AskJudge { ask, .. } => {
                 let problem = Problem::Unknown;
                 self.answer(Event::JudgeFailed { ask, problem }, cause);
@@ -586,6 +597,14 @@ impl Conversation {
         let now = self.now();
         for seg in self.wake.expire(now.mono_ms) {
             self.hearing.discard(seg);
+        }
+        if self.wake.take_interrupt() {
+            self.take(
+                Event::User {
+                    command: Command::Stop,
+                },
+                None,
+            );
         }
         if self.wake.take_cue() {
             self.play(Cue::Listening, 0, self.stream.last_seq());

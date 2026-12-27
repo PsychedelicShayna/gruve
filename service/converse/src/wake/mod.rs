@@ -8,7 +8,7 @@ mod words;
 
 use std::collections::BTreeMap;
 
-use gruve_events::{Began, Command, EarState, Ending, Event, SegId, State, Window, Witness};
+use gruve_events::{AskId, Began, Command, EarState, Ending, Event, SegId, State, Window, Witness};
 use gruve_steps::WindowAtStart;
 
 use crate::timers::Moment;
@@ -44,6 +44,7 @@ struct Piece {
     end: Option<u64>,
     began_ms: u64,
     blocked: bool,
+    interrupt_only: bool,
     checked: bool,
     heard_name: bool,
     reply: Option<Window>,
@@ -67,6 +68,8 @@ pub struct HandsFree {
     pub dictating: bool,
     pub playing: Option<bool>,
     pub speaking: bool,
+    echo_stop: bool,
+    interrupt: bool,
     quiet_after: u64,
     busy: bool,
     pieces: BTreeMap<SegId, Piece>,
@@ -81,6 +84,7 @@ pub struct HandsFree {
 impl HandsFree {
     fn cancel(&mut self) {
         self.pending = None;
+        self.interrupt = false;
         self.sequence = None;
         self.notice = None;
         self.reply = None;
@@ -90,6 +94,7 @@ impl HandsFree {
         // identity until then so that it cannot enter a later manual turn.
         for piece in self.pieces.values_mut() {
             piece.blocked = true;
+            piece.interrupt_only = false;
             piece.heard_name = false;
             piece.target = None;
         }
@@ -185,7 +190,7 @@ impl HandsFree {
         Some(match ear {
             EarState::Off => "Waiting for the local listener.",
             _ if self.dictating => "Wake words paused during dictation.",
-            _ if self.speaking => "Wake words paused while Number One is speaking.",
+            _ if self.speaking => "Speaking. Say “Number One, stop” to interrupt.",
             _ if !self.ready => "Waiting for microphone audio.",
             _ if self.loading => "Loading local speech recognition.",
             _ if self.playing.is_none() => "Wake words paused until playback can be checked.",
@@ -284,6 +289,26 @@ impl HandsFree {
         self.notice.take()
     }
 
+    /// Only a named stop is allowed through while the assistant is speaking.
+    /// Do not interrupt an explanation that actually quotes that command.
+    pub fn reading(&mut self, text: &str) {
+        let text = words::plain(text);
+        self.echo_stop = ["number one", "number 1", "no 1", "computer"]
+            .iter()
+            .any(|name| {
+                text.match_indices(name).any(|(at, found)| {
+                    let rest = text[at + found.len()..].trim_start();
+                    ["stop", "please stop", "cancel"]
+                        .iter()
+                        .any(|cmd| rest.starts_with(cmd))
+                })
+            });
+    }
+
+    pub fn take_interrupt(&mut self) -> bool {
+        std::mem::take(&mut self.interrupt)
+    }
+
     /// Returns true if this piece belongs to the private, hands-free path.
     /// A piece is assigned once at onset. Manual talk has its own recording.
     pub fn listen(
@@ -307,6 +332,11 @@ impl HandsFree {
                         end: None,
                         began_ms: at.mono_ms,
                         blocked,
+                        interrupt_only: self.speaking
+                            && !self.echo_stop
+                            && self.ready
+                            && !self.dictating
+                            && self.playing == Some(false),
                         checked: false,
                         heard_name: false,
                         reply,
@@ -334,6 +364,22 @@ impl HandsFree {
                 let Some(piece) = self.pieces.remove(seg) else {
                     return false;
                 };
+                if piece.interrupt_only
+                    && self.speaking
+                    && !self.echo_stop
+                    && asleep
+                    && piece.end.is_some()
+                    && *witness == Witness::Clear
+                    && !self.dictating
+                    && self.playing == Some(false)
+                    && let Some((_, order)) = words::address(text)
+                    && matches!(
+                        words::plain(order).as_str(),
+                        "stop" | "please stop" | "stop talking" | "stop speaking" | "cancel"
+                    )
+                {
+                    self.interrupt = true;
+                }
                 if !piece.blocked && asleep && !self.blocked(at.mono_ms) {
                     if *witness == Witness::Clear && piece.end.is_some() {
                         self.accept(piece, text, at);
@@ -493,5 +539,43 @@ impl HandsFree {
             self.reply = Some(Reply::new(Window::Long, now));
         }
         (!order.text.is_empty()).then_some(order)
+    }
+}
+
+/// A local decision for already addressed or manually started input. The
+/// machine separately enforces its minimum silence and notices new speech.
+/// Zero and one are decisions, not estimates from a language model.
+pub fn local_decision(ask: AskId, text: &str, silence_ms: u32) -> Event {
+    let plain = words::plain(text);
+    let spoken = plain.strip_prefix("please ").unwrap_or(&plain);
+    let explain = [
+        "explain",
+        "elaborate",
+        "tell me",
+        "read aloud",
+        "read it",
+        "say that again",
+        "what did you do",
+        "what happened",
+        "what went wrong",
+        "why did",
+        "why didn",
+        "why not",
+        "how did",
+    ]
+    .iter()
+    .any(|start| {
+        spoken == *start
+            || spoken
+                .strip_prefix(start)
+                .is_some_and(|s| s.starts_with(' '))
+    });
+    let pause = words::silence_ms(&plain);
+    let complete = !plain.is_empty() && (pause <= 1_200 || u64::from(silence_ms) >= pause);
+    Event::JudgeAnswer {
+        ask,
+        complete: if complete { 1.0 } else { 0.0 },
+        for_us: 1.0,
+        needs_speech: if explain { 1.0 } else { 0.5 },
     }
 }

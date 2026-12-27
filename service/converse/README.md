@@ -60,7 +60,7 @@ It stays in that terminal. In another one:
 
 Set **`wake_words = true`** under `[converse]` to keep the microphone open. This is off by default. After `status` says the service is listening locally, say “Number One, full-screen the current window” or say “Computer,” wait for the cue and give the order within ten seconds. A short local preview can light up the panel before the sentence ends. Only the complete recognition can start an order.
 
-Ordinary sentences need about a second of silence. An incomplete phrase gets more time. After the result, you have ten seconds for a short follow-up such as “Please elaborate.” If the assistant asks a question or holds a result for you, the next answer can be free-form for thirty seconds. After that, use a name again. Use `stop` at any time to cancel. The service pauses wake detection during dictation, computer playback and its own speech. Wait for audio to stop before calling it.
+Ordinary sentences need about a second of silence. An incomplete phrase gets more time. After the result, you have ten seconds for a short follow-up such as “Please elaborate.” If the assistant asks a question or holds a result for you, the next answer can be free-form for thirty seconds. After that, use a name again. Use `stop` at any time to cancel. The service pauses wake detection during dictation and computer playback. During its own speech, it can hear only a named interruption such as “Number One, stop.” It ignores interruptions while reading those words itself. If speech overlaps or the microphone misses you, use the stop command.
 
 For a sequence, say the direction first, then pause between steps.
 
@@ -111,7 +111,7 @@ It has a network of its own with one guarded way out. A system that allows no un
 - The voice speaks English only, and there is no cloud voice yet.
 - Only the scout runs in a second assistant. The main assistant handles local work.
 - How well a real model does the scout's work has not been tried.
-- Manual Talk still waits for the key, an end phrase or ten seconds without words.
+- Hands-free mode uses local word and pause rules for both spoken orders and manual Talk. It cannot judge intonation. With hands-free mode off, Talk waits for the key, an end phrase or ten seconds without words.
 - During manual Talk, while your PC plays something, it cannot tell your voice from that. To be safe, "yes" then counts only together with GRUVE's name, and an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. In silence neither is needed. A browser counts as silent only ten seconds after a pause.
 
 Every part that does not exist answers at once and says so, so that nothing waits for it.

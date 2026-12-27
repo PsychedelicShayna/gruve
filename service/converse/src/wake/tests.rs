@@ -347,3 +347,47 @@ fn a_misheard_end_can_close_an_empty_window_but_never_send_a_sequence() {
     assert!(wake.showing().is_some());
     assert!(wake.ready_order(45_000, false).is_none());
 }
+
+#[test]
+fn while_speaking_only_a_named_stop_can_get_through() {
+    let mut wake = listener();
+    wake.reading("Let me describe the computer.");
+    wake.observe(&Event::VoiceAudible { audible: true }, at(0));
+    say(&mut wake, 1, "Computer, open a terminal.", 10);
+    say(&mut wake, 2, "Stop.", 2_000);
+    say(&mut wake, 3, "Number one, stop the browser.", 4_000);
+    assert!(!wake.take_interrupt());
+    say(&mut wake, 4, "Number one, stop.", 6_000);
+    assert!(wake.take_interrupt());
+    assert!(!wake.take_interrupt());
+    assert!(wake.ready_order(8_000, false).is_none());
+    wake.reading("You can say Number One, stop to end the answer.");
+    say(&mut wake, 5, "Number one, stop.", 9_000);
+    assert!(!wake.take_interrupt());
+    wake.reading("Going on.");
+    speech(&mut wake, 6, 12_000);
+    wake.observe(&Event::Dictation { active: true }, at(13_300));
+    answer(&mut wake, 6, "Number one, stop.", Witness::Clear, 13_500);
+    assert!(!wake.take_interrupt());
+}
+
+#[test]
+fn local_endings_respect_incomplete_phrases_and_requested_explanations() {
+    let decision = |text, silence| {
+        let Event::JudgeAnswer {
+            complete,
+            needs_speech,
+            ..
+        } = local_decision(AskId(1), text, silence)
+        else {
+            unreachable!()
+        };
+        (complete, needs_speech)
+    };
+    assert_eq!(decision("Full screen the current window.", 800), (1.0, 0.5));
+    assert_eq!(decision("Move it to", 2_000), (0.0, 0.5));
+    assert_eq!(decision("Close the editor.", 900), (0.0, 0.5));
+    assert_eq!(decision("Close the editor.", 3000), (1.0, 0.5));
+    assert_eq!(decision("Please elaborate.", 0), (1.0, 1.0));
+    assert_eq!(decision("Explainable AI.", 0), (1.0, 0.5));
+}
