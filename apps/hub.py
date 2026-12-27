@@ -16,7 +16,12 @@ from ..transcribe.dictation.engine import show_words
 BIN = Path.home() / '.local/bin'
 SOUNDS = 'gruve-sound-follow.service'
 SERVICES = ('gruve.service', 'gruve-voices.service', 'gruve-speak.service')
-RECEIVER = 'voiceportald.service'
+RECEIVERS = ('voiceportald.service', *(f'voiceportald-src{i}.service' for i in range(1, 5)))
+SENDING = 'sending audio to this PC'
+IDLE = 'sending audio, no app listening'
+BUSY = 'sending audio, receiver busy'
+REJECTED = 'packets rejected'
+QUIET = 'no recent audio'
 
 
 def _systemctl(*args, timeout=20):
@@ -42,22 +47,48 @@ def _voice():
 
 
 def phone(line, age):
-    """What the receiver's last report, `age` seconds old, says about the phone."""
-    counts = dict(re.findall(r'(\w+)=(\d+)', line))
-    if age > 45 or not int(counts.get('frames', 0)):
-        return 'not sending'
-    if int(counts.get('rejected', 0)) > 100:
-        return 'two apps are sending, close one'
-    return 'sending audio to this PC'
+    """The receiver reports every 30 seconds. Only a successful FIFO write increments frames."""
+    counts = dict(re.findall(r'\b(frames|no_consumer_frames|dropped|rejected)=(\d{1,20})\b', line))
+    if 'frames' not in counts or age < 0:
+        return None
+    if age > 45:
+        return QUIET
+    if int(counts['frames']):
+        return SENDING
+    if int(counts.get('no_consumer_frames', 0)):
+        return IDLE
+    if int(counts.get('dropped', 0)):
+        return BUSY
+    if int(counts.get('rejected', 0)):
+        return REJECTED
+    return QUIET
+
+
+def phone_reports(lines, now):
+    """Take the newest actual report per receiver, regardless of journal ordering."""
+    latest = {}
+    for line in lines:
+        try:
+            entry = json.loads(line)
+            unit = entry['_SYSTEMD_USER_UNIT']
+            at = int(entry['__REALTIME_TIMESTAMP']) / 1e6
+            report = phone(entry['MESSAGE'], now - at)
+        except (ValueError, KeyError, TypeError, OverflowError):
+            continue
+        if unit in RECEIVERS and report and (unit not in latest or at > latest[unit][0]):
+            latest[unit] = at, report
+    states = {report for _, report in latest.values()}
+    return next((state for state in (SENDING, IDLE, BUSY, REJECTED) if state in states), QUIET)
 
 
 def _phone():
-    result = subprocess.run(['journalctl', '--user', '-u', RECEIVER, '-n', '1', '-o', 'json', '--no-pager'],
-                            capture_output=True, text=True, timeout=5)
+    units = [part for unit in RECEIVERS for part in ('-u', unit)]
     try:
-        entry = json.loads(result.stdout)
-        return phone(entry['MESSAGE'], time.time() - int(entry['__REALTIME_TIMESTAMP']) / 1e6)
-    except (ValueError, KeyError, TypeError):
+        result = subprocess.run(['journalctl', '--user', '--boot', *units, '--since=-75s', '-n', '80',
+                                 '-o', 'json', '--output-fields=MESSAGE,_SYSTEMD_USER_UNIT', '--no-pager'],
+                                capture_output=True, text=True, timeout=2, check=True)
+        return phone_reports(result.stdout.splitlines(), time.time())
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return 'unknown'
 
 

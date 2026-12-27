@@ -1,3 +1,5 @@
+import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,9 +14,39 @@ class PhoneTest(unittest.TestCase):
 
     def test_says_which_way_the_audio_goes(self):
         self.assertEqual(hub.phone(self.LINE.format(0), 5), 'sending audio to this PC')
-        self.assertEqual(hub.phone(self.LINE.format(1500), 5), 'two apps are sending, close one')
-        self.assertEqual(hub.phone(self.LINE.format(0), 90), 'not sending')
-        self.assertEqual(hub.phone('voiceportald: listening on [::]:47225', 5), 'not sending')
+        self.assertEqual(hub.phone(self.LINE.format(1500), 5), hub.SENDING)
+        self.assertEqual(hub.phone(self.LINE.format(0), 90), hub.QUIET)
+        self.assertIsNone(hub.phone('voiceportald: listening on [::]:47225', 5))
+
+    def test_counts_accepted_audio_even_when_there_is_no_reader(self):
+        self.assertEqual(hub.phone('frames=0 rejected=0 no_consumer_frames=1501 output=no_consumer', 10),
+                         'sending audio, no app listening')
+        self.assertEqual(hub.phone('frames=0 dropped=2', 45), hub.BUSY)
+        self.assertEqual(hub.phone('frames=0 rejected=700', 0), hub.REJECTED)
+        self.assertEqual(hub.phone('frames=0 late=3', 0), hub.QUIET)
+        self.assertEqual(hub.phone('frames=0 no_consumer_frames=1', 46), hub.QUIET)
+        self.assertIsNone(hub.phone('no_consumer_frames=999', 10))
+
+    def test_uses_the_last_report_of_each_receiver_and_skips_unrelated_lines(self):
+        def entry(unit, age, message):
+            return json.dumps({'_SYSTEMD_USER_UNIT': unit, '__REALTIME_TIMESTAMP': str((100 - age) * 1000000),
+                               'MESSAGE': message})
+        main, extra = hub.RECEIVERS[0], hub.RECEIVERS[-1]
+        reports = [entry(main, 35, 'frames=10'), entry(main, 5, 'frames=0 rejected=600'),
+                   entry(extra, 31, 'frames=0 no_consumer_frames=200'), entry(extra, 1, 'stream from a phone'),
+                   entry('another.service', 1, 'frames=999'), entry(extra, -10, 'frames=80'),
+                   'broken', '[]', '{}', entry(extra, 3, [42])]
+        self.assertEqual(hub.phone_reports(reports, 100), hub.IDLE)
+        self.assertEqual(hub.phone_reports(reversed(reports), 100), hub.IDLE)
+        self.assertEqual(hub.phone_reports(reports[:2], 100), hub.REJECTED)
+        self.assertEqual(hub.phone_reports([], 100), hub.QUIET)
+
+    def test_one_bounded_query_and_journal_failure_is_not_a_phone_failure(self):
+        with patch.object(hub.subprocess, 'run', side_effect=subprocess.TimeoutExpired('journalctl', 2)) as run:
+            self.assertEqual(hub._phone(), 'unknown')
+            run.assert_called_once()
+            for unit in hub.RECEIVERS:
+                self.assertIn(unit, run.call_args.args[0])
 
 
 class HubTest(unittest.TestCase):
