@@ -20,9 +20,10 @@ class Follower:
     Keep a descriptor across the recorder's rename/unlink. Only stop signals EOF.
     A read returning no bytes during recording just means we have caught up.
     """
-    def __init__(self, path, work, *, overlay=None):
+    def __init__(self, path, work, *, overlay=None, updates=None):
         self.source = path.open("rb", buffering=0)
         self.work = work
+        self.updates = updates
         self.overlay = show_words().exists() if overlay is None else overlay
         self.loop = asyncio.new_event_loop()
         self.stop = asyncio.Event()
@@ -54,6 +55,8 @@ class Follower:
         self.task = asyncio.current_task()
         if self.aborted.is_set():
             raise asyncio.CancelledError
+        if self.updates is not None:
+            return await self.work(self, self.updates)
         with window() if self.overlay else contextlib.nullcontext() as preview:
             emit = preview.update if preview else lambda event: None
             return await self.work(self, emit)
@@ -124,9 +127,9 @@ class FollowingProvider:
     TRIM_SILENCE = False
     session = None
 
-    def begin_capture(self, raw):
+    def begin_capture(self, raw, *, updates=None):
         self.cancel_capture()
-        self.session = Follower(raw, self.recognize)
+        self.session = Follower(raw, self.recognize, updates=updates)
 
     def cancel_capture(self):
         session, self.session = self.session, None

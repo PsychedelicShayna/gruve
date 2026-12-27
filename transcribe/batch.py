@@ -12,8 +12,9 @@ replaces it. Sound without words has an empty text. If failed, it is tried
 again at the next pause. With --segments=each, every pause of half a second
 makes a segment final and the next one starts after it; otherwise segments grow
 to about 20 s, or with Whisper to 28 s, after which it reports nothing more.
-Nothing goes to the socket before stop, and nothing more is
-reported after it.
+Only a start with draft=true can request provisional segment updates on
+the private speech socket. They carry the start id and never count toward
+emitted_segments. Only the speech packet after stop represents delivery.
 Shutdown discards an unfinished recording. Losing the controller (EOF or a
 signal) keeps its raw PCM in the recordings directory.
 """
@@ -28,7 +29,9 @@ import select
 import signal
 import socket
 import sys
+import threading
 
+from .follow import FollowingProvider
 from ..hear.recorder import Capture, rejection_warning
 from ..hear.envelope import preview
 from ..hear.recordings import retained_path
@@ -65,7 +68,7 @@ def capture_options(provider):
 class Recording:
     """One capture and its credentials, scan, and post-completion cleanup."""
 
-    def __init__(self, args, provider):
+    def __init__(self, args, provider, updates=None):
         self.key = provider.preflight()
         options = capture_options(provider)
         self.timeout = options.timeout
@@ -99,7 +102,10 @@ class Recording:
                     self.untrimmed = str(error)
             begin = getattr(provider, "begin_capture", None)
             if begin is not None:
-                begin(self.capture.feed)
+                if updates and isinstance(provider, FollowingProvider):
+                    begin(self.capture.feed, updates=updates)
+                else:
+                    begin(self.capture.feed)
                 cancel = getattr(provider, "cancel_capture", None)
                 if cancel is not None:
                     # Silence, shutdown or a failed stop can skip transcribe_recording.
@@ -178,6 +184,19 @@ def serve(args, provider) -> int:
     emitted_segments = 0
     peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     peer.settimeout(10)
+    writing = threading.Lock()
+
+    def packet(obj):
+        data = (json.dumps(obj, ensure_ascii=False) + "\n").encode()
+        # A follower thread may be completing a segment at the same time
+        # the recorder thread reports a final transcript.
+        with writing:
+            peer.sendall(data)
+
+    def forward(ident):
+        def update(segment):
+            packet(dict(label="draft", id=ident, segment=segment))
+        return update
 
     def finish_capture(command_id=None):
         nonlocal recording, emitted_segments
@@ -204,7 +223,7 @@ def serve(args, provider) -> int:
                     clip = preview(finished.capture.final_path or audio)
                     if clip:
                         phrase["clip"] = clip
-                peer.sendall((json.dumps(phrase, ensure_ascii=False) + "\n").encode())
+                packet(phrase)
                 emitted_segments += 1
             warnings = []
             if isinstance(getattr(finished.capture, "gate_warning", None), str):
@@ -260,7 +279,8 @@ def serve(args, provider) -> int:
                     if command == "start":
                         if recording is not None:
                             raise ValueError("Already recording")
-                        recording = Recording(args, provider)
+                        updates = forward(command_id) if request.get("draft") is True else None
+                        recording = Recording(args, provider, updates)
                         emit("recording", command_id)
                     elif command == "stop":
                         if recording is None:

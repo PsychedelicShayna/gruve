@@ -475,6 +475,12 @@ class Controller:
                 await asyncio.shield(self.completion_task)
         return self.state.copy()
 
+    def start_options(self, ident):
+        return {}
+
+    def draft_update(self, packet):
+        """Only a recording that requested draft updates consumes them."""
+
     async def command(self, command, expected):
         if not self.proc or not self.proc.stdin:
             raise RuntimeError('engine is not running')
@@ -482,7 +488,8 @@ class Controller:
         future = asyncio.get_running_loop().create_future()
         self.pending[ident] = future
         try:
-            self.proc.stdin.write((json.dumps(dict(command=command, id=ident))+'\n').encode())
+            options = self.start_options(ident) if command == 'start' else {}
+            self.proc.stdin.write((json.dumps(dict(command=command, id=ident, **options))+'\n').encode())
             await self.proc.stdin.drain()
             timeout = self.spec().get('command_timeout', 180)
             if command == 'stop':
@@ -774,6 +781,9 @@ class Controller:
                 if session is not None:
                     session.lines += 1
                 obj = json.loads(line)
+                if session is None and obj.get('label') == 'draft':
+                    self.draft_update(obj)
+                    continue
                 if obj.get('label') != 'speech':
                     continue
                 text = obj.get('text')

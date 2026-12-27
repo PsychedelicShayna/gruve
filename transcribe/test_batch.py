@@ -65,6 +65,32 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(source.readframes(source.getnframes()), self.pcm)
         return audio
 
+    def test_drafts_are_opt_in_scoped_to_start_and_never_counted_as_speech(self):
+        segment = dict(type="segment", id=1, state="pending", text="private draft")
+
+        class Provider(batch.FollowingProvider):
+            def preflight(self):
+                pass
+
+            def begin_capture(self, raw, *, updates=None):
+                if updates:
+                    updates(segment)
+
+            def transcribe_recording(self, *args):
+                return "spoken"
+
+        commands = [dict(id="one", command="start", draft=True), dict(id="end1", command="stop"),
+                    dict(id="two", command="start"), dict(id="end2", command="stop"),
+                    dict(id="bye", command="shutdown")]
+        data = b"".join((json.dumps(cmd)+"\n").encode() for cmd in commands)
+        with patch.object(batch.os, "read", return_value=data), contextlib.redirect_stdout(self.output):
+            self.assertEqual(batch.serve(self.args, Provider()), 0)
+        messages = [json.loads(c.args[0]) for c in self.peer.sendall.call_args_list]
+        self.assertEqual(messages[0], dict(label="draft", id="one", segment=segment))
+        self.assertEqual([p["label"] for p in messages], ["draft", "speech", "speech"])
+        self.assertEqual([e["emitted_segments"] for e in self.events() if e.get("type") == "completion"], [1, 2])
+        self.assertNotIn("private draft", self.output.getvalue())
+
     def test_silence_skips_provider_and_preserves_original(self):
         events = self.drive("start", "stop")
         self.assertEqual(events[1:4], [{"state": "recording", "id": "0"},
