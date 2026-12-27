@@ -68,7 +68,9 @@ def active():
 
 
 def wait_for_audio(service):
-    for _ in range(200):
+    deadline = time.monotonic() + 90
+    last = None
+    while time.monotonic() < deadline:
         if service.poll() is not None:
             raise RuntimeError("The trial stopped before the microphone opened.")
         result = subprocess.run([*CONTROL, "status", "--json"], capture_output=True, timeout=3)
@@ -76,10 +78,14 @@ def wait_for_audio(service):
             status = json.loads(result.stdout)
             if status.get("listening") is None:
                 return "Talk is available. Wake words are off in the trial settings."
+            last = status["listening"]
+            if last.startswith("Local speech recognition failed"):
+                raise RuntimeError(last)
             if status.get("listener_ready") or status.get("wake_paused"):
-                return status["listening"]
+                return last
         time.sleep(.15)
-    raise RuntimeError("No microphone audio arrived. Check the selected input and the local models.")
+    detail = last or "No status arrived from the trial."
+    raise RuntimeError(f"The listener did not become ready. {detail}")
 
 
 def regular_matches():

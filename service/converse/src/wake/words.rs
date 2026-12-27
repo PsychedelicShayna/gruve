@@ -81,6 +81,8 @@ pub(super) fn address(text: &str) -> Option<(Phrase, &str)> {
         Phrase::Computer => matches!(
             after.as_str(),
             "science"
+                | "repair"
+                | "repairs"
                 | "scientists"
                 | "programming"
                 | "engineering"
@@ -336,6 +338,8 @@ mod tests {
             "my computer",
             "The number one song",
             "Computer science is fun.",
+            "Well, computer repair is expensive.",
+            "Computer repairs can take a while.",
             "Number one on my list",
             "Computer’s mouse",
             "No one can tell.",
