@@ -271,6 +271,21 @@ sys.stdout.write(sys.stdin.read())''')
         await asyncio.wait_for(self.serving, 4)
         self.assertEqual(self.file.read_text(), "capture earlier\n")
 
+    async def test_classic_listener_can_change_windows_between_phrases(self):
+        from .test_controller import LISTENER_ENGINE
+        self.controller.config["engines"]["parakeet"] = dict(
+            protocol="process", connect_timeout=3,
+            argv=[sys.executable, "-c", LISTENER_ENGINE, "{socket}", str(self.root)])
+        await self.call("engine", name="parakeet-classic")
+        with patch("gruve.service.ordered.focus", return_value="42") as active:
+            await self.call("start")
+            await self.until(lambda: self.controller.received_segments == 1)
+            await self.controller.queue.join()
+            active.return_value = "99"
+            await self.call("stop")
+            await asyncio.wait_for(self.controller.completion_task, 4)
+        self.assertEqual(self.file.read_text(), "capture one\ncapture two\n")
+
     async def test_shutdown_waits_for_cleanup_after_the_engine_replies(self):
         self.ready("one", "check-retirement")
         await self.record("one")

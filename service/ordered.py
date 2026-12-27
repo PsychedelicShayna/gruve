@@ -323,10 +323,19 @@ class OrderedController(Controller):
             self.listener.target = await focus()
         await super().stop()
 
+    async def accept(self, text, session=None):
+        if session is not None and session.segments is None:
+            # Classic can keep listening while the user moves between apps.
+            # Bind each phrase when it arrives, before any slow text filters.
+            if not self.delivering and self.queue.empty():
+                self.destination.unconfirmed.clear()
+            target = await focus()
+        else:
+            target = session.target if session is not None else self.process_target
+        await super().accept(text, session, target=target)
+
     async def _deliver(self, phrase):
-        # The continuous listener keeps its own phrase-by-phrase lifecycle.
-        target = phrase.session.target if phrase.session is not None else self.process_target
-        return await deliver_recording(self, phrase, started=time.time(), target=target)
+        return await deliver_recording(self, phrase, started=time.time(), target=phrase.target)
 
     async def retire(self, take, *, graceful=False):
         await take.close(graceful=graceful)

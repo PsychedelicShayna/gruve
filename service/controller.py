@@ -58,6 +58,7 @@ class Phrase:
     recording: int
     session: ListenerSession | None = None
     stray: bool = False  # Belongs to no recording.
+    target: str | None = None
 
 
 class Controller:
@@ -810,12 +811,12 @@ class Controller:
         # Last raw transcript survives any preset or input-method failure.
         save(self.state_path.with_name('last-transcript.txt'), text)
 
-    async def accept(self, text, session=None):
+    async def accept(self, text, session=None, *, target=None):
         """Queue speech with the recording it belongs to, for _permit_action."""
         owed = self.completion_task is not None and not self.completion_task.done()
         stray = (self.spec()['protocol'] == 'jsonl'
                  and not (self.capture_active or self.start_outstanding or owed))
-        await self.queue.put(Phrase(text, self.recording, session, stray))
+        await self.queue.put(Phrase(text, self.recording, session, stray, target))
 
     async def _permit_action(self, phrase):
         """Refuse a command unless its recording was ended by an accepted stop.
