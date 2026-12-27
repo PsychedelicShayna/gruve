@@ -33,8 +33,10 @@ gruve hold 3             # release queue item 3 to history without pasting
 gruve history            # local results, most recent recording first
 gruve history copy ID    # copy a result, add --raw to get the original words
 gruve history clear      # clear the list, including both versions
-gruve configure          # rofi: engine / input method / preset / folder
-gruve filters            # rofi: manage or author post-processing pipelines
+gruve menu               # voice controls, queue, history and settings
+gruve configure          # open Provider → Mode → Model
+gruve filters            # select or edit a pipeline and its delivery method
+gruve studio NAME        # browser editor, add --python for the Python gallery
 gruve input [NAME]       # show or select the input method
 gruve preset [NAME|none] # show or select the preset
 gruve cancel             # listener engines only: end at once, deliver nothing
@@ -42,6 +44,16 @@ gruve shutdown
 ```
 
 Only start/toggle activate recording. `engine parakeet` (Parakeet) buffers phrases until a clean stop. `engine parakeet-classic` (Parakeet phrases) sends each phrase immediately. Both use the listener in `hear/listener/`, with the same tuning unless overridden. `connected` means the speech socket connected, not microphone readiness. Stop lets the listener transcribe everything it has recorded before draining delivery, however slow the machine is, as long as it keeps working. It is ended after 15 seconds without a new line or any processor time, or after 10 minutes; the status then says that the end may be missing. It keeps no recording. `cancel` ends it at once, also during that wait: nothing more is delivered, and text it had already sent stays in `last-transcript.txt`. On failure, validated buffered text is saved instead of automatically pasted.
+
+### Voice controls
+
+The native menu uses PySide6. Type a name or setting to search, use the arrow keys and Enter to choose, and Escape to go back. Ctrl+K returns to search. Use `--classic` after `menu`, `configure` or `filters` for the rofi picker. The classic pickers also work without Qt.
+
+Provider, mode and exact model are separate choices. After stop processes a recording, Segmented is GRUVE's pause-based method, and Streaming sends continuous audio to a recognizer with its own boundaries. Unsupported modes are dimmed. The separate phrase listeners and custom engines can have their own controls. A custom launcher can ignore built-in settings.
+
+Set capture limits, speech detection and sound gates where available. In Segmented mode you can also tune the cuts. Switching between providers keeps drafts while this page is open. Reset defaults loads the built-in values for the visible provider and mode. **Use for dictation** saves just that selection and its displayed settings. If another editor changed the settings, reopen the page to load them. Changes apply to future recordings.
+
+**Pipeline** chooses the text processing steps. Delivery is shared across ordinary pipelines. A terminal action replaces pasting and requires confirmation when selected. The preset and input method are separate links, so check both after a storage error. **Overlay** controls word preview and lets you hide the latest result on the home page. **History** still stores both versions for review and copying. The menu can also control read-aloud voices, phone input, sounds and installed Number One assistants. Opening it never turns on an assistant.
 
 ### Queue and history
 

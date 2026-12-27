@@ -22,8 +22,17 @@ def main():
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
     hold = sub.add_parser('hold', help='Keep a stopped dictation in history and release the next paste')
     hold.add_argument('id', type=int, help='Queue number from gruve status')
-    sub.add_parser('configure', help='rofi picker for the engine, input method and preset')
-    sub.add_parser('filters', help='Manage dictation filters and generate or edit stages with a prompt')
+    for command, help_text in (('menu', 'Open GRUVE voice controls'),
+                               ('configure', 'Choose provider, mode, model and capture controls'),
+                               ('filters', 'Select or edit the active pipeline')):
+        picker = sub.add_parser(command, help=help_text)
+        picker.add_argument('--classic', action='store_true', help='Use the classic rofi picker')
+    studio = sub.add_parser('studio', help='Edit a pipeline in Filter Studio')
+    studio.add_argument('name')
+    studio.add_argument('--python', action='store_true', help='Open the Python node editor')
+    from importlib.util import find_spec
+    if find_spec('gruve.apps.hub'):
+        sub.add_parser('revert', help='Return to the previous desktop installation')
     history = sub.add_parser('history', help='List, copy or clear local dictation history')
     actions = history.add_subparsers(dest='operation')
     actions.add_parser('clear', help='Remove all saved history entries')
@@ -74,12 +83,15 @@ def main():
             asyncio.run(OrderedController(load_config(args.config), args.runtime, args.state, home.root).serve())
         elif args.command == 'subscribe':
             subscribe(args.runtime)
-        elif args.command == 'configure':
-            from ..apps.bar.picker import configure
-            configure(home, args.runtime)
-        elif args.command == 'filters':
-            from ..apps.filter_studio.manage import manage
-            manage(home)
+        elif args.command in ('menu', 'configure', 'filters'):
+            from ..apps.controls import launch
+            return launch(args, home)
+        elif args.command == 'studio':
+            from ..apps.filter_studio.studio import open_editor
+            open_editor(home, args.name, python_node=args.python)
+        elif args.command == 'revert':
+            from ..apps.hub import revert
+            revert()
         elif args.command == 'input':
             home.ensure()
             if args.name:
