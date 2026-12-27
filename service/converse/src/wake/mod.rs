@@ -62,6 +62,7 @@ pub struct HandsFree {
     /// Only true after the listener has actually read from the source.
     pub ready: bool,
     pub loading: bool,
+    decoder_failed: bool,
     pub dictating: bool,
     pub playing: Option<bool>,
     pub speaking: bool,
@@ -89,8 +90,20 @@ impl HandsFree {
         }
     }
 
+    pub fn decoder_loaded(&mut self, success: bool) {
+        self.loading = false;
+        self.decoder_failed = !success;
+        if !success {
+            self.cancel();
+        }
+    }
+
+    pub fn listener_ready(&self) -> bool {
+        self.ready && !self.loading && !self.decoder_failed
+    }
+
     fn blocked(&self, ms: u64) -> bool {
-        !self.ready
+        !self.listener_ready()
             || self.dictating
             || self.speaking
             || self.playing != Some(false)
@@ -177,6 +190,9 @@ impl HandsFree {
             _ if self.speaking => "Wake words paused while Number One is speaking.",
             _ if !self.ready => "Waiting for microphone audio.",
             _ if self.loading => "Loading local speech recognition.",
+            _ if self.decoder_failed => {
+                "Local speech recognition failed to load. Restart the listener."
+            }
             _ if self.playing.is_none() => "Wake words paused until playback can be checked.",
             _ if self.playing == Some(true) => "Wake words paused during playback.",
             EarState::Asleep => "Listening locally for “Number One” or “Computer”.",

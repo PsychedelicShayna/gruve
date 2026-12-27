@@ -137,6 +137,11 @@ pub enum Event {
     /// that the turn makes progress.
     #[serde(rename = "agent.alive")]
     AgentAlive,
+    /// NeoPi runs Bash directly. Keep only the call ID, never the command or its output.
+    #[serde(rename = "shell.started")]
+    ShellStarted { call: CallId },
+    #[serde(rename = "shell.ended")]
+    ShellEnded { call: CallId },
     #[serde(rename = "new_session.done")]
     NewSessionDone { ok: bool },
     /// A complete `report` call seen in the stream, before the agent runs it.
