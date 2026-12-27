@@ -251,3 +251,28 @@ class MenuTests(unittest.TestCase):
             with patch.object(page, "confirm", return_value=False):
                 page.act(TRIAL, ["try"])
             order.assert_not_called()
+
+    def test_stop_available_during_order_and_no_repeat_on_lost_receipt(self):
+        with patch("gruve.apps.controls.devices.assistant_state", return_value={REGULAR:"Off", TRIAL:"On"}):
+            self.shell.open(Assistant)
+        page = self.shell.current
+        page.typed.setText("say hi")
+        with patch.object(page, "run") as run:
+            page.submit()
+            page.submit()
+            run.assert_called_once()
+            self.assertFalse(page.can_leave())
+            self.assertTrue(page.controls[TRIAL][1]["stop"].isEnabled())
+            task = run.call_args
+            with patch("gruve.apps.controls.devices.order", return_value=12) as send:
+                self.assertEqual(task.args[0](), 12)
+                send.assert_called_once_with(TRIAL, ["say", "say hi"])
+            page.controls[TRIAL][1]["stop"].click()
+            with patch("gruve.apps.controls.devices.order") as stop:
+                run.call_args.args[0]()
+                stop.assert_called_once_with(TRIAL, ["stop"])
+            task.kwargs["failed"]("No receipt. The order may be running.")
+            task.kwargs["finally_"]()
+            self.assertTrue(page.can_leave())
+            self.assertFalse(page.typed.text())
+            self.assertIn("may be running", self.shell.footer.text())

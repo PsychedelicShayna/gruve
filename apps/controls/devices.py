@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import time
 
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import QLineEdit
 
 from .theme import Button, GOLD, MINT, caption, label, line, note, panel
 from .ui import Page
+from ...core.control import peer
 from ...core.process import detach, refuse_in_test, testing
 
 BIN = Path.home() / ".local/bin"
@@ -72,9 +74,36 @@ def phone_status():
         return "Unknown"
 
 
+def submit_event(path, text):
+    """Return the conversation event number. Never follow a long-running order or retry."""
+    payload = json.dumps({"event": {"type": "typed", "text": text}}).encode() + b"\n"
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(3)
+        connection.connect(str(path))
+        if peer(connection)[1] != os.getuid():
+            raise RuntimeError("The assistant belongs to a different user.")
+        try:
+            connection.sendall(payload)
+            with connection.makefile("rb") as stream:
+                reply = json.loads(stream.readline(65536))
+            if isinstance(reply, dict):
+                if reply.get("error"):
+                    raise RuntimeError(f"Order declined. {reply['error']}")
+                if type(reply.get("seq")) is int and reply["seq"] >= 0:
+                    return reply["seq"]
+        except (OSError, ValueError):
+            pass
+    raise RuntimeError("No receipt. The order may be running. Check Number One before sending again.")
+
+
 def order(program, args):
     if testing():
         raise RuntimeError("Assistant actions are disabled in tests")
+    if args[0] == "say":
+        runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "gruve"
+        if program == TRIAL:
+            runtime = runtime / "profiles/codex"
+        return submit_event(runtime / "converse.sock", args[1])
     if args == ["on"] and find_spec("gruve.apps.number_one"):
         from ..number_one import turn_on
         turn_on()
@@ -99,6 +128,8 @@ class Assistant(Page):
     def __init__(self, shell):
         super().__init__(shell)
         self.working = False
+        self.refreshing = False
+        self.submitting = False
         self.controls = {}
         self.info = {}
         self.body.addWidget(label("Voice control", 21, weight=500))
@@ -138,14 +169,16 @@ class Assistant(Page):
         self.refresh()
 
     def refresh(self):
-        if not self.working:
-            self.working = True
+        if not self.working and not self.refreshing:
+            self.refreshing = True
             self.run(assistant_state, self.loaded, finally_=self.finished)
 
     def finished(self):
-        self.working = False
+        self.refreshing = False
 
     def loaded(self, states):
+        if self.working:
+            return
         self.info = states
         current = assistant_name(states)
         for program, (status, buttons) in self.controls.items():
@@ -156,7 +189,7 @@ class Assistant(Page):
                 button.setVisible(start == off)
                 button.setEnabled(states[program] not in ("Unknown", "Unavailable") and
                                   not (action == "on" and current == "Codex trial"))
-        self.send.setEnabled(current in ("Regular", "Codex trial"))
+        self.send.setEnabled(not self.submitting and current in ("Regular", "Codex trial"))
 
     def act(self, program, args):
         if self.working:
@@ -169,22 +202,48 @@ class Assistant(Page):
         def complete():
             self.working = False
             self.inner.setEnabled(True)
-            self.refresh()
+            if self.refreshing:
+                QTimer.singleShot(8500, self, self.refresh)
+            else:
+                self.refresh()
         def accepted(_):
-            if args[0] == "say":
-                self.typed.clear()
             if args[0] in ("check", "try", "on"):
                 self.shell.notify("Starting the local wake check…" if args[0] == "check" else "Starting Number One…")
                 for delay in (900, 3500, 8000, 19000):
                     QTimer.singleShot(delay, self, self.refresh)
             else:
-                self.shell.notify("Order sent" if args[0] == "say" else "Request accepted")
+                self.shell.notify("Request accepted")
         self.run(lambda: order(program, args), accepted, finally_=complete)
 
     def submit(self):
         if self.typed.text().strip() and self.send.isEnabled():
             program = TRIAL if assistant_name(self.info) == "Codex trial" else REGULAR
-            self.act(program, ["say", "--", self.typed.text()])
+            text = self.typed.text()
+            self.submitting = True
+            self.send.setEnabled(False)
+            self.typed.clear()
+            self.typed.setReadOnly(True)
+            self.shell.notify("Sending order…")
+
+            def complete():
+                self.submitting = False
+                self.typed.setReadOnly(False)
+                self.send.setEnabled(assistant_name(self.info) in ("Regular", "Codex trial"))
+
+            def failed(message):
+                if not message.startswith("No receipt"):
+                    self.typed.setText(text)
+                self.shell.warn(message)
+
+            self.run(lambda: order(program, ["say", text]),
+                     lambda seq: self.shell.notify(f"Number One accepted order #{seq}"),
+                     failed=failed, finally_=complete)
+
+    def can_leave(self):
+        if self.submitting:
+            self.shell.notify("Waiting for the order receipt…")
+            return False
+        return True
 
 
 class Phone(Page):
