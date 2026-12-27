@@ -274,6 +274,7 @@ fn belongs_to(event: &Event) -> Home {
         | Event::AgentAlive
         | Event::ShellStarted { .. }
         | Event::ShellEnded { .. }
+        | Event::WindowStepOffered { .. }
         | Event::NewSessionWanted
         | Event::NewSessionDone { .. }
         | Event::WorkerBegan { .. }

@@ -142,6 +142,9 @@ pub enum Event {
     ShellStarted { call: CallId },
     #[serde(rename = "shell.ended")]
     ShellEnded { call: CallId },
+    /// The pre-turn hook can act before a tool or prompt acknowledgement.
+    #[serde(rename = "window.step.offered")]
+    WindowStepOffered { prompt: PromptId },
     #[serde(rename = "new_session.done")]
     NewSessionDone { ok: bool },
     /// A complete `report` call seen in the stream, before the agent runs it.
