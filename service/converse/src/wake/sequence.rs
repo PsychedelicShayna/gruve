@@ -104,8 +104,11 @@ pub(super) fn independent(words: &str) -> bool {
         return false;
     };
     let action = match first {
-        "full" | "fullscreen" | "restore" | "focus" | "move" | "switch" | "look" | "inspect"
-        | "show" | "zoom" | "scroll" | "find" | "screenshot" => true,
+        "restore" | "move" => words
+            .split_whitespace()
+            .any(|s| matches!(s, "window" | "workspace" | "cursor" | "pointer")),
+        "full" | "fullscreen" | "focus" | "switch" | "look" | "inspect" | "show" | "zoom"
+        | "scroll" | "find" | "screenshot" => true,
         "take" | "open" => words
             .split_whitespace()
             .any(|s| matches!(s, "screenshot" | "image" | "picture" | "feh")),
@@ -117,6 +120,14 @@ pub(super) fn independent(words: &str) -> bool {
             matches!(
                 s,
                 "delete"
+                    | "file"
+                    | "files"
+                    | "directory"
+                    | "folder"
+                    | "trash"
+                    | "rename"
+                    | "save"
+                    | "write"
                     | "erase"
                     | "remove"
                     | "send"
@@ -143,6 +154,27 @@ pub(super) fn independent(words: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_operations_and_compound_requests_wait() {
+        for request in [
+            "move this file to the trash",
+            "move the file to the window",
+            "restore the backups",
+            "open the image after i finish",
+            "look at this and save the changes",
+            "full screen the current window then close the editor",
+        ] {
+            assert!(!independent(request), "{request}");
+        }
+        for request in [
+            "move the window to workspace 2",
+            "open that screenshot in feh",
+            "look at the top left",
+        ] {
+            assert!(independent(request), "{request}");
+        }
+    }
 
     #[test]
     fn only_leading_directions_and_no_rewriting_the_order() {
