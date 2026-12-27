@@ -229,8 +229,8 @@ fn belongs_to(event: &Event) -> Home {
     match event {
         // Many per second, and only good for drawing.
         Event::SpeechLevel { .. } => Home::Nowhere,
-        // Nothing may be written about speech that was not meant for us.
-        Event::WakeRefused { .. } => Home::Nowhere,
+        // Unaddressed speech and unsent drafts never belong to the journal.
+        Event::WakeRefused { .. } | Event::OrderDraft { .. } => Home::Nowhere,
         Event::SpeechStart { seg, .. }
         | Event::SpeechEnd { seg, .. }
         | Event::WakeHeard { seg, .. }

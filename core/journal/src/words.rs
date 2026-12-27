@@ -30,6 +30,7 @@ pub fn without_words(envelope: &Envelope) -> Envelope {
             why: text,
         }
         | Event::Typed { text }
+        | Event::OrderDraft { text, .. }
         | Event::Addressed { text, .. } => text.clear(),
         Event::WorkerDone {
             worker: _,

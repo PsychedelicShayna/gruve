@@ -61,3 +61,4 @@
 {"v":1,"seq":61,"mono_ms":6100,"audio":97600,"cause":60,"event":{"type":"results.told"}}
 {"v":1,"seq":62,"mono_ms":6200,"audio":99200,"cause":null,"event":{"type":"addressed","began":{"wake":"number_one"},"from":72000,"text":"Full screen."}}
 {"v":1,"seq":63,"mono_ms":6300,"audio":100800,"cause":62,"event":{"type":"compact.done","result":"unneeded"}}
+{"v":1,"seq":64,"mono_ms":6400,"audio":102400,"cause":null,"event":{"type":"order.draft","from":101120,"text":"Focus the editor."}}
