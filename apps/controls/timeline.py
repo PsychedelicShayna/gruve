@@ -1,6 +1,7 @@
 """Native processing timeline. Rendering a pipeline must never execute a stage."""
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QApplication
 
 from .arrange import Draft, TOOLS, detail, title
 from .gallery import Fields, Gallery
@@ -29,14 +30,17 @@ class Timeline(Page):
         self.draft = None
         self.loading = False
         self.load_error = ""
+        self.external_open = False
         self.pending = False
         self.last_engine = None
         self.heading = label(single(name, 52), 21, weight=500)
         self.heading.setMinimumWidth(1)
         self.badge = label("Loading…", 14, MINT, 500)
         self.reload = Button("Reload", self.reset, "link")
+        self.compare = Button("Compare", self.check_version)
+        self.compare.hide()
         self.commit = Button("Save pipeline", self.save, "primary")
-        self.body.addLayout(line((self.heading, 1), self.badge, self.reload, self.commit))
+        self.body.addLayout(line((self.heading, 1), self.badge, self.compare, self.reload, self.commit))
         self.info = note()
         self.body.addWidget(self.info)
         graph = panel(self.body, margin=(6, 2, 6, 6), gap=0)
@@ -71,6 +75,7 @@ class Timeline(Page):
             shortcut.activated.connect(callback)
         self.session.changed.connect(self.status)
         self.session.results.connect(self.results)
+        QApplication.instance().applicationStateChanged.connect(self.activated)
         self.clear()
         self.load()
 
@@ -102,7 +107,15 @@ class Timeline(Page):
         elif self.draft:
             self.redraw(self.chart.key)
 
-    def load(self):
+    def activated(self, state):
+        if state == Qt.ApplicationActive and self.external_open and self.shell.current is self and self.editable:
+            self.external_open = False
+            self.load(review=self.draft.dirty)
+
+    def check_version(self):
+        self.load(review=True)
+
+    def load(self, *, review=False):
         if self.loading or self.pending:
             return
         old_key = self.chart.key
@@ -113,8 +126,13 @@ class Timeline(Page):
         self.badge.setText("Loading…")
 
         def loaded(doc):
+            if review and self.draft and self.draft.dirty:
+                from .conflict import Compare
+                self.shell.open(Compare, self, doc)
+                return
             self.draft = Draft(doc)
             self.load_error = ""
+            self.compare.hide()
             self.redraw(old_key if old_key is not None else 0 if self.draft.steps else "recognition")
 
         def failed(error):
@@ -160,6 +178,8 @@ class Timeline(Page):
 
         def applied(doc):
             self.draft = Draft(doc)
+            self.load_error = ""
+            self.compare.hide()
             parent = self.parent_timeline
             while parent:
                 parent.link_changed = True
@@ -169,6 +189,10 @@ class Timeline(Page):
             self.session.saved.emit()
             self.shell.notify("Saved pipeline · " + self.name)
 
+        def failed(message):
+            self.compare.show()
+            self.shell.warn(message)
+
         def finish():
             self.pending = False
             self.inner.setEnabled(True)
@@ -176,7 +200,7 @@ class Timeline(Page):
             if self.shell.current is self:
                 self.chart.setFocus()
 
-        self.run(lambda: draft.save(self.home), applied, finally_=finish)
+        self.run(lambda: draft.save(self.home), applied, failed=failed, finally_=finish)
 
     def draw_audio(self):
         rows = self.session.entries
@@ -347,6 +371,7 @@ class Timeline(Page):
         if self.draft.dirty:
             self.shell.warn("Save or undo this draft before opening an external editor.")
             return False
+        self.external_open = True
         return True
 
     def web(self):

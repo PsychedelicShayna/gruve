@@ -112,6 +112,100 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(t.draft.dirty)
         self.assertTrue(t.commit.isEnabled())
         self.assertFalse(chain.has_manifest(self.script.parent))
+        self.assertFalse(t.compare.isHidden())
+        t.compare.click()
+        self.shell.current.keep_button.click()
+        self.assertIs(self.shell.current, t)
+        self.assertTrue(t.draft.dirty)
+        t.commit.click()
+        self.assertEqual(self.script.read_text(), "# changed by another editor\n")
+        self.assertEqual([s.name for s in self.home.stages()], ["10-words.py", "trim"])
+
+    def test_live_phrase_steps_and_end_action_have_the_right_phase(self):
+        t = self.timeline
+        for mode, when in (("parakeet", "after"), ("parakeet-classic", "phrase")):
+            self.session.data.update(engine=mode)
+            self.session.changed.emit(self.session.data)
+            for i in (3, 4):
+                self.assertEqual(t.chart.item(i).data(Qt.UserRole).when, when)
+            t.add({"type":"preset", "name":"demo.action"})
+            self.assertEqual(t.chart.item(4).data(Qt.UserRole).when, when)
+            self.assertTrue(t.draft.terminal)
+            t.drop()
+
+    def test_edits_cannot_cross_reload_or_replace_a_newer_stage(self):
+        t = self.timeline
+        old = t.draft
+        t.add({"type":"trim"})
+        with patch.object(t, "run") as deferred, patch.object(t, "confirm", return_value=True):
+            t.reset()
+        self.assertTrue(t.loading)
+        t.chart.setCurrentRow(3)
+        t.open_step()
+        t.add_filter()
+        t.move_by(1)
+        t.restore()
+        t.drop()
+        self.assertFalse(t.edit.isEnabled())
+        self.assertIs(self.shell.current, t)
+        self.assertEqual([s["type"] for s in t.draft.steps], ["file", "trim"])
+        chain.save(self.home, "my-test", old.doc["revision"], [{"type":"upper"}])
+        load = deferred.call_args
+        load.args[1](load.args[0]())
+        load.kwargs["finally_"]()
+        t.replace(old, 0, {"type":"lower"})
+        self.assertEqual(t.draft.steps, [{"type":"upper"}])
+        self.assertFalse(t.draft.dirty)
+        with patch.object(t, "run") as deferred:
+            t.reset()
+        deferred.call_args.kwargs["failed"]("Outside change")
+        deferred.call_args.kwargs["finally_"]()
+        self.assertEqual(t.badge.text(), "Reload failed")
+        self.assertIn("Outside change", t.info.text())
+
+    def test_all_builtins_have_a_preview_and_keep_nonbreaking_spaces(self):
+        t = self.timeline
+        for kind in ("trim", "spaces", "upper", "lower"):
+            t.add({"type":kind})
+            t.open_step()
+            self.assertEqual(self.shell.current.initial, self.shell.current.sample)
+            self.shell.current.apply.click()
+        t.add({"type":"replace", "find":"a\u00a0b", "replace":"x"})
+        fields = self.shell.current
+        self.assertTrue(fields.can_leave())
+        fields.fields["replace"].setPlainText("a\u00a0c")
+        fields.sample.setPlainText("test a\u00a0b")
+        self.assertEqual(fields.result.document().toRawText(), "test a\u00a0c")
+        fields.apply.click()
+        self.assertEqual(t.draft.steps[-1], {"type":"replace", "find":"a\u00a0b", "replace":"a\u00a0c"})
+
+    def test_external_editor_refresh_and_dirty_guard(self):
+        t = self.timeline
+        with patch.object(self.picker, "studio") as studio:
+            t.web()
+            studio.assert_called_once()
+            chain.save(self.home, "my-test", t.draft.doc["revision"], [{"type":"lower"}])
+            t.activated(Qt.ApplicationActive)
+            self.assertEqual(t.draft.steps, [{"type":"lower"}])
+            t.add({"type":"trim"})
+            t.web()
+            studio.assert_called_once()
+
+    def test_callback_failure_releases_the_pending_save(self):
+        t = self.timeline
+        t.add({"type":"trim"})
+        with patch.object(t, "run") as deferred:
+            t.commit.click()
+        job = deferred.call_args
+        self.assertTrue(t.pending)
+        self.session._jobs[3] = (t, None, job.args[1], job.kwargs["finally_"], None)
+        with patch.object(t, "redraw", side_effect=ValueError("Failed to redraw")):
+            with self.assertRaisesRegex(ValueError, "redraw"):
+                self.session._finished(3, job.args[0](), "")
+        self.assertFalse(t.pending)
+        self.assertTrue(t.inner.isEnabled())
+        self.assertTrue(t.can_leave())
+        self.assertTrue(chain.has_manifest(self.script.parent))
 
     def test_linked_pipeline_save_refreshes_parent(self):
         t = self.timeline
