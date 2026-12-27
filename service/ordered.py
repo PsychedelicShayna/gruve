@@ -249,15 +249,19 @@ class OrderedController(Controller):
             return
         super()._check_selection()
 
+    async def spawn(self):
+        # This parent spawns only process listeners. Controller.start has
+        # accepted the start and checked that the previous session drained.
+        self.process_target = await focus()
+        self.destination.unconfirmed.clear()
+        await super().spawn(target=self.process_target)
+
     async def start(self):
         if self.capture_active:
             return
-        if not self.pending_takes:
-            self.destination.unconfirmed.clear()
         if self.spec()["protocol"] != "jsonl":
             if self.pending_takes:
                 raise RuntimeError("Wait for queued dictation before starting the listener")
-            self.listener_target = await focus()
             return await super().start()
         name = self.state["engine"]
         local = name.startswith(("local/", "segmented/local/"))
@@ -268,6 +272,7 @@ class OrderedController(Controller):
             raise RuntimeError("Two on-device recognizers are already busy")
         if not self.pending_takes:
             self.problem = self.failure = None
+            self.destination.unconfirmed.clear()
         take, self.standby = self.standby, None
         if take and take.state["engine"] != name:
             await self.retire(take)
@@ -314,12 +319,13 @@ class OrderedController(Controller):
             return
         if (self.listener and self.listener.segments is not None and self.capture_active
                 and not self.cut_off):
-            self.listener_target = await focus()
+            self.listener.target = await focus()
         await super().stop()
 
     async def _deliver(self, phrase):
         # The continuous listener keeps its own phrase-by-phrase lifecycle.
-        return await deliver_recording(self, phrase, started=time.time(), target=self.listener_target)
+        target = phrase.session.target if phrase.session is not None else self.process_target
+        return await deliver_recording(self, phrase, started=time.time(), target=target)
 
     async def retire(self, take, *, graceful=False):
         await take.close(graceful=graceful)

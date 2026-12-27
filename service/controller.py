@@ -33,7 +33,8 @@ class SpeechMissing(RuntimeError):
 
 
 class ListenerSession:
-    def __init__(self, buffered):
+    def __init__(self, buffered, target=None):
+        self.target = target
         self.segments = [] if buffered else None
         self.eof = asyncio.Event()
         self.settled = asyncio.Event()  # The outcome of a stop is known.
@@ -303,7 +304,7 @@ class Controller:
         task.add_done_callback(self.tasks.discard)
         return task
 
-    async def spawn(self):
+    async def spawn(self, *, target=None):
         spec = self.spec()
         self.generation += 1
         self.can_standby = False
@@ -314,7 +315,7 @@ class Controller:
         self.connected.clear()
         name = self.state['engine']
         if spec['protocol'] == 'process' and name in ('parakeet', 'parakeet-classic'):
-            self.listener = self.session = ListenerSession(buffered=name == 'parakeet')
+            self.listener = self.session = ListenerSession(buffered=name == 'parakeet', target=target)
         self.proc = remember(await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE if spec['protocol'] == 'jsonl' else asyncio.subprocess.DEVNULL,
             stderr=None, start_new_session=True,

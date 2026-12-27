@@ -219,6 +219,33 @@ sys.stdout.write(text.upper())''')
             await self.delivered()
         self.assertEqual(self.file.read_text(), "capture mine\n")
 
+    async def test_rejected_listener_start_cannot_retarget_the_last_phrase(self):
+        from .test_controller import LISTENER_ENGINE
+        self.controller.config["engines"]["parakeet"] = dict(
+            protocol="process", connect_timeout=3,
+            argv=[sys.executable, "-c", LISTENER_ENGINE, "{socket}", str(self.root)])
+        await self.call("engine", name="parakeet-classic")
+        script(self.home.presets/"slow", f'''
+import time, pathlib
+root = pathlib.Path({str(self.root)!r})
+(root/"filtering").touch()
+while not (root/"release").exists(): time.sleep(.005)
+sys.stdout.write(sys.stdin.read())''')
+        self.home.select_preset("slow")
+        with patch("gruve.service.ordered.focus", return_value="42") as active:
+            await self.call("start")
+            await self.until(lambda: (self.root/"filtering").exists())
+            await self.call("stop")
+            active.return_value = "99"
+            self.controller.destination.unconfirmed.add("42")
+            with self.assertRaisesRegex(RuntimeError, "busy"):
+                await self.call("start")
+            self.assertEqual(self.controller.destination.unconfirmed, {"42"})
+            self.ready("release")
+            await asyncio.wait_for(self.controller.completion_task, 4)
+        self.assertFalse(self.file.exists())
+        self.assertEqual([r["status"] for r in self.history.recent()], ["Not delivered"] * 2)
+
     async def test_failure_at_stop_still_drains_pending_recognition(self):
         await self.record("earlier")
         await self.begin("stop-error")
