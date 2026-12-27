@@ -399,6 +399,31 @@ fn collect_a_sequence_until_a_separate_end_marker() {
 }
 
 #[test]
+fn a_short_name_after_unlock_gives_the_panel_a_new_public_onset() {
+    let mut wake = listener();
+    wake.screen(Screen::Locked, 100);
+    wake.screen(Screen::Available, 200);
+    say(&mut wake, 1, "Computer science is interesting.", 1_300);
+    assert!(wake.take_wake_event().is_none());
+    say(
+        &mut wake,
+        2,
+        "Computer. Listen first. Open the picture.",
+        3_000,
+    );
+    assert!(
+        matches!(wake.take_wake_event(), Some(Event::WakeHeard { seg: SegId(2), onset, .. })
+        if onset == at(3_000).sample)
+    );
+    assert!(wake.take_wake_event().is_none());
+    assert!(
+        matches!(wake.take_draft(), Some(Event::OrderDraft { text, .. }) if text == "Open the picture.")
+    );
+    wake.screen(Screen::Locked, 5_000);
+    assert!(wake.take_draft().is_none());
+}
+
+#[test]
 fn scratch_only_a_whole_unsent_part_and_preserve_the_first_target() {
     let mut wake = listener();
     say(&mut wake, 1, "Computer, listen first.", 0);
@@ -442,6 +467,10 @@ fn a_missed_or_blocked_piece_keeps_only_the_confirmed_steps() {
         }
         answer(&mut wake, 2, "Send everything.", Witness::Unknown, 4_200);
         assert!(wake.take_notice().unwrap().contains("Repeat"));
+        assert!(
+            matches!(wake.take_draft(), Some(Event::OrderDraft { text, .. })
+            if text == "Open the picture.")
+        );
         assert!(wake.ready_order(5_000, false).is_none());
         say(&mut wake, 3, "Read the caption.", 6_000);
         assert!(wake.ready_order(8_000, false).is_none());

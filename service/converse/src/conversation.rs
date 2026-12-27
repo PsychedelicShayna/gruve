@@ -652,6 +652,9 @@ impl Conversation {
                 None,
             );
         }
+        if let Some(event) = self.wake.take_wake_event() {
+            self.show_live(event, now);
+        }
         if self.wake.take_cue() {
             self.play(Cue::Listening, 0, self.stream.last_seq());
         }

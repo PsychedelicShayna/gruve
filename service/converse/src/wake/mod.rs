@@ -92,6 +92,7 @@ pub struct HandsFree {
     reply: Option<Reply>,
     after_voice: Option<Window>,
     cue: bool,
+    final_wake: Option<Event>,
 }
 
 impl HandsFree {
@@ -118,6 +119,7 @@ impl HandsFree {
         self.reply = None;
         self.after_voice = None;
         self.cue = false;
+        self.final_wake = None;
         // The local recogniser can still owe a final transcript. Keep its
         // identity until then so that it cannot enter a later manual turn.
         for piece in self.pieces.values_mut() {
@@ -139,6 +141,7 @@ impl HandsFree {
         self.cancel();
         if let Some(mut order) = held {
             order.image = None;
+            order.changed = true;
             order.due = now + sequence::PAUSE_MS;
             self.pending = Some(order);
             self.sequence = Some(Mode::Together);
@@ -370,16 +373,26 @@ impl HandsFree {
         }
         piece.heard_name = true;
         self.cue = true;
-        Some(Event::WakeHeard {
+        Some(Self::wake_event(seg, phrase, piece.from))
+    }
+
+    fn wake_event(seg: SegId, phrase: gruve_events::Phrase, onset: u64) -> Event {
+        Event::WakeHeard {
             seg,
             phrase,
-            onset: piece.from,
+            onset,
             before: vec![],
             after: vec![],
             quiet_ms: 0,
             witness: Witness::Clear,
             closed: false,
-        })
+        }
+    }
+
+    /// A short name can finish before an early recognition pass runs. The
+    /// live panel still needs a fresh onset after its privacy screen closed.
+    pub fn take_wake_event(&mut self) -> Option<Event> {
+        self.final_wake.take()
     }
 
     pub fn show_level(&self, seg: SegId) -> bool {
@@ -509,6 +522,12 @@ impl HandsFree {
                     self.interrupt = true;
                 }
                 if asleep && self.clear(&piece, at.mono_ms, *witness) {
+                    if !piece.heard_name
+                        && self.pending.is_none()
+                        && let Some((phrase, _)) = words::final_address(text, piece.reply.is_some())
+                    {
+                        self.final_wake = Some(Self::wake_event(*seg, phrase, piece.from));
+                    }
                     self.accept(piece, text, at);
                 } else if !piece.blocked && asleep && !self.blocked(at.mono_ms) {
                     self.missed_piece(at.mono_ms);
@@ -607,7 +626,7 @@ impl HandsFree {
                 pending.image = None;
                 pending.changed = true;
                 self.sequence = Some(Mode::Together);
-                "Removed the last unsent part."
+                "Removed the last unsent part. Still collecting until you say “end sequence”."
             } else {
                 "Nothing waiting to be removed."
             });
