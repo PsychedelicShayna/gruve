@@ -380,6 +380,8 @@ impl Machine {
         // Otherwise it is opened before the next order goes out.
         if is_awaited && self.turn.fresh == Fresh::Wanted {
             self.open_fresh_conversation();
+        } else if is_awaited && let Some(request) = self.turn.compact_seq {
+            self.act(Effect::Compact { request });
         }
     }
 
