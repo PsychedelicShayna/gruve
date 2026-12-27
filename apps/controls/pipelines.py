@@ -8,6 +8,7 @@ from .ui import Page
 from ...core.process import detach
 from ...shape.filters import chain, library
 from ...shape.filters.presets import preset_stages
+from ...shape.filters.stages import Luna
 
 COMMAND = str(Path(__file__).resolve().parents[2] / "service/bin/gruve")
 
@@ -113,6 +114,11 @@ class Pipelines(Page):
         name, method = self.picker.currentData(), self.method.currentData()
         if self.stages is None:
             return
+        if self.stages and isinstance(self.stages[0], Luna):
+            from .luna import disclosure
+            stage = self.stages[0]
+            if not self.confirm(f"Use {name} with Luna?", disclosure(stage.mode, stage.repairs, stage.context)):
+                return
         action = bool(self.stages and self.stages[-1].suffix == ".action")
         if action and not self.confirm(
                 "Enable the final action?", "The last step runs a command instead of pasting text. "

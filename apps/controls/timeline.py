@@ -3,8 +3,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication
 
-from .arrange import Draft, TOOLS, detail, title
+from .arrange import Draft, TOOLS, detail, luna_defaults, title
 from .gallery import Fields, Gallery
+from .luna import Settings, disclosure
 from .pipelines import delivery_name, listener_busy
 from .recognize import MODES, Recognize, preferences
 from .results import duration, single
@@ -53,9 +54,10 @@ class Timeline(Page):
         self.chart.itemActivated.connect(lambda _: self.open_step())
         self.gallery = Button("+   Filter gallery", self.add_filter)
         self.new = Button("+   Python", self.python)
+        self.luna = Button("+   Luna", self.configure_luna)
         self.undo = Button("Undo", self.restore)
         self.redo = Button("Redo", lambda: self.restore(True))
-        self.body.addLayout(line(self.gallery, self.new, None, self.undo, self.redo))
+        self.body.addLayout(line(self.gallery, self.new, self.luna, None, self.undo, self.redo))
         inspect = panel(self.body, gap=9)
         self.kind = caption("Selection")
         inspect.addWidget(self.kind)
@@ -83,7 +85,7 @@ class Timeline(Page):
 
     def clear(self):
         for button in (self.commit, self.edit, self.up, self.down, self.remove, self.undo,
-                       self.redo, self.gallery, self.new):
+                       self.redo, self.gallery, self.new, self.luna):
             button.setEnabled(False)
 
     def status(self, data):
@@ -186,9 +188,17 @@ class Timeline(Page):
         if not self.editable or not self.commit.isEnabled():
             return
         draft = self.draft
+        if draft.luna and draft.doc["stages"][:1] != [draft.luna]:
+            step = draft.luna
+            if not self.confirm("Save Luna in this pipeline?",
+                                disclosure(step["mode"], step["repairs"], step["context"])):
+                return
         if draft.terminal and not self.confirm(
                 "Save a pipeline with a final action?",
                 "Its last command handles delivery. This also affects pipelines that refer to it."):
+            return
+        if not self.editable or self.draft is not draft:
+            self.shell.warn("The timeline changed. Check the current steps before saving.")
             return
         if listener_busy(self.session.data):
             self.shell.warn("Wait for pending listener phrases before saving.")
@@ -266,11 +276,14 @@ class Timeline(Page):
         for index, step in enumerate(draft.steps):
             if step["type"] == "luna":
                 live = route and route.words_during_capture
-                timing = "Ready while speaking" if live else "After stop"
-                supported = not self.per_phrase and self.last_engine != "parakeet"
-                lanes.append(Track(index, title(step), "OpenAI", timing if supported else "Unavailable",
-                                   when=("during" if live else "after") if supported else "off",
-                                   color=GOLD if supported else MUTED, tip=detail(step)))
+                timing = "Check as you speak" if live else "Check final words"
+                when = "editing" if live else "after"
+                if self.per_phrase or self.last_engine == "parakeet":
+                    timing, when = "Unavailable for listener", "off"
+                elif step["mode"] == "preview" and not (self.home.root / "show-words").exists():
+                    timing, when = "Enable word display", "off"
+                lanes.append(Track(index, title(step), "OpenAI", timing, when=when,
+                                   color=MUTED if when == "off" else GOLD, tip=detail(step)))
                 continue
             action = draft.action(step)
             kind = "Command" if action else "Python" if title(step).endswith(".py") else (
@@ -298,6 +311,11 @@ class Timeline(Page):
         self.undo.setEnabled(bool(self.draft.undo_stack))
         self.redo.setEnabled(bool(self.draft.redo_stack))
         self.new.setEnabled(True)
+        self.luna.setText("Luna settings" if self.draft.luna else "+   Luna")
+        self.luna.setAccessibleName(self.luna.text())
+        self.luna.setEnabled(not self.draft.terminal)
+        self.luna.setToolTip("Remove the final action to use Luna." if self.draft.terminal else
+                             "Choose speech editing options or try an example.")
         self.gallery.setEnabled(True)
         self.badge.setText("Reload failed" if self.load_error else "Unsaved changes" if self.draft.dirty else
                            "In use" if self.draft.doc["active"] else "Saved")
@@ -318,12 +336,13 @@ class Timeline(Page):
         if stage:
             step = draft.steps[key]
             action = draft.action(step)
-            self.up.setEnabled(key > 0 and not action)
-            self.down.setEnabled(key < len(draft.steps)-1-int(draft.terminal))
+            self.up.setEnabled(key > int(bool(draft.luna)) and not action)
+            self.down.setEnabled(step["type"] != "luna" and key < len(draft.steps)-1-int(draft.terminal))
             lane_title, description = title(step), detail(step)
             group = "Delivery   /   Final action" if action else f"Processing   /   Step {key+1}"
             if step["type"] == "luna":
-                action_text = ""
+                action_text = "Configure Luna"
+                group = "Speech editing   /   First step"
             elif step["type"] in TOOLS:
                 action_text = "Edit text" if TOOLS[step["type"]][2] else "Preview"
             elif step in nodes.scripts(draft.doc):
@@ -378,7 +397,9 @@ class Timeline(Page):
                 self.picker.method.setFocus()
         elif isinstance(key, int):
             step = self.draft.steps[key]
-            if step["type"] in TOOLS:
+            if step["type"] == "luna":
+                self.configure_luna()
+            elif step["type"] in TOOLS:
                 draft = self.draft
                 self.shell.open(Fields, step, lambda new: self.replace(draft, key, new))
             elif step in nodes.scripts(self.draft.doc):
@@ -427,6 +448,21 @@ class Timeline(Page):
         else:
             self.redraw(self.chart.key)
             self.shell.notify("Saved script · " + stage["name"])
+
+    def configure_luna(self):
+        if not self.editable or self.draft.terminal:
+            return
+        draft = self.draft
+        previous = draft.luna
+
+        def apply(step):
+            if not self.editable or self.draft is not draft or self.draft.luna != previous:
+                self.shell.warn("The timeline changed. Open Luna settings again.")
+            elif previous:
+                self.replace(draft, 0, step)
+            else:
+                self.accept(draft, step)
+        self.shell.open(Settings, previous or luna_defaults(), apply, adding=not previous)
 
     def add_filter(self):
         if self.editable:
