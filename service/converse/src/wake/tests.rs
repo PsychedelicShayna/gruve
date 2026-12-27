@@ -646,6 +646,43 @@ fn a_missed_or_blocked_piece_keeps_only_the_confirmed_steps() {
 }
 
 #[test]
+fn a_late_voice_cannot_erase_or_submit_the_pending_words() {
+    for phrase in [
+        "Number one, listen first. Open the picture.",
+        "Number one, Open the picture.",
+        "Computer, execute as I speak. Open the picture.",
+    ] {
+        let mut wake = listener();
+        say(&mut wake, 1, phrase, 0);
+        assert!(wake.hold_spoken_reply(), "{phrase}");
+        wake.reported(State::Complete, at(1_310));
+        // A response queued earlier can still start after we decide to hold.
+        wake.observe(&Event::VoiceAudible { audible: true }, at(1_320));
+        wake.observe(&Event::VoiceAudible { audible: false }, at(2_500));
+        assert!(wake.take_notice().unwrap().contains("Repeat"));
+        assert!(
+            matches!(wake.take_draft(), Some(Event::OrderDraft { text, .. }) if text == "Open the picture.")
+        );
+        assert!(wake.ready_order(7_000, false).is_none());
+        say(&mut wake, 2, "End sequence.", 8_000);
+        assert_eq!(
+            wake.ready_order(10_000, false).unwrap().text,
+            "Open the picture."
+        );
+    }
+}
+
+#[test]
+fn a_late_voice_does_not_turn_stop_into_a_draft() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Number one, stop.", 0);
+    wake.observe(&Event::VoiceAudible { audible: true }, at(1_315));
+    assert!(wake.take_interrupt());
+    assert!(wake.take_draft().is_none());
+    assert!(wake.pending.is_none());
+}
+
+#[test]
 fn a_named_stop_survives_the_end_of_the_assistants_speech() {
     let mut wake = listener();
     wake.reading("A spoken result.");

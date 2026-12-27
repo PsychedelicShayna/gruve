@@ -220,14 +220,23 @@ impl HandsFree {
                 self.speaking = *audible;
                 if *audible {
                     let reply = self.reply.map(|r| r.kind).or(self.after_voice);
-                    // Speaking the answer to a step should not end the person's
-                    // explicitly requested sequence. Never keep an unfinished step.
+                    // A response already queued before the order can start late.
+                    // Preserve confirmed words as a draft, never send them on silence.
                     let keep_sequence = self.sequence == Some(Mode::Each) && self.pending.is_none();
-                    self.cancel();
+                    let stop = self.pending.as_ref().is_some_and(|o| o.text == "Stop.");
+                    if stop {
+                        self.cancel();
+                        self.interrupt = true;
+                    } else {
+                        if self.pending.is_some() {
+                            self.sequence = Some(Mode::Together);
+                        }
+                        self.missed_piece(now);
+                    }
                     if keep_sequence {
                         self.sequence = Some(Mode::Each);
                         self.after_voice = Some(Window::Long);
-                    } else {
+                    } else if self.pending.is_none() {
                         self.after_voice = Some(reply.unwrap_or(Window::Short));
                     }
                 } else {
@@ -258,13 +267,11 @@ impl HandsFree {
     /// might still be unrelated speech. Keep a pending notification intact.
     pub fn hold_spoken_reply(&self) -> bool {
         self.enabled
-            && self.pending.is_none()
-            && self.sequence.is_none()
-            && (self.knock.is_some()
-                || self
-                    .pieces
-                    .values()
-                    .any(|piece| !piece.blocked && piece.reply != Some(Window::Long)))
+            && (self.pending.is_some()
+                || self.knock.is_some()
+                || self.pieces.values().any(|piece| {
+                    !piece.blocked && (self.sequence.is_some() || piece.reply != Some(Window::Long))
+                }))
     }
 
     /// Called only after the machine has accepted the actual tool call.
