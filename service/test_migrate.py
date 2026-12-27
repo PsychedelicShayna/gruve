@@ -201,6 +201,18 @@ class MigrationTests(unittest.TestCase):
             with signin.locked_store():
                 self.fail("must not open either store")
 
+    def test_control_socket_stays_reachable_with_ambiguous_settings_and_state(self):
+        from . import __main__ as cli
+        (self.config / "keys").mkdir(mode=0o700)
+        (paths.state_home() / "gruve/dictation/selection.json").touch()
+        for command in ("status", "stop", "toggle", "cancel", "shutdown"):
+            with self.subTest(command=command), patch("sys.argv", ["gruve", command]), \
+                    patch.object(cli, "request", return_value={}) as request, patch("builtins.print"):
+                self.assertEqual(cli.main(), 0)
+                self.assertEqual(request.call_args.args[1]["command"], command)
+        with patch("sys.argv", ["gruve", "daemon"]), patch("builtins.print"):
+            self.assertEqual(cli.main(), 1)
+
     def test_ambiguous_runtime_requires_an_explicit_folder(self):
         with patch.dict(os.environ, XDG_RUNTIME_DIR=""):
             with self.assertRaisesRegex(ValueError, "runtime"):

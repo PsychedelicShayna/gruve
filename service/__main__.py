@@ -67,10 +67,14 @@ def main():
             for line in migrate(apply=args.apply, runtime=args.runtime):
                 print(line)
             return 0
-        args.config = args.config or config_path()
-        args.state = args.state or state_folder()/'selection.json'
+        # An ambiguous profile must never disable the stop key. Socket
+        # commands, including shutdown, need no persistent folders.
         args.runtime = args.runtime or runtime_folder(DICTATION)
-        home = Home(args.config.parent)
+        if args.command in ('daemon', 'menu', 'configure', 'filters', 'studio', 'input', 'preset'):
+            args.config = args.config or config_path()
+            home = Home(args.config.parent)
+        if args.command in ('daemon', 'menu', 'configure', 'filters', 'history'):
+            args.state = args.state or state_folder()/'selection.json'
         if args.command in ('keys', 'daemon'):
             from ..core.paths import check_installation
             check_installation()

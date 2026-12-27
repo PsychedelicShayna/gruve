@@ -116,6 +116,20 @@ fn nothing_runs_until_it_is_set_up() {
 }
 
 #[test]
+fn a_settings_conflict_never_disables_stop() {
+    let home = Home::with_settings();
+    let service = home.switch_on();
+    let other = home.folder.path().join("config/bnuuy-stt");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("config.toml"), SETTINGS).unwrap();
+    home.read(&["status"]);
+    home.read(&["stop"]);
+    home.read(&["off"]);
+    service.wait();
+    assert!(home.complaint(&["on"]).contains("two dictation settings"));
+}
+
+#[test]
 fn only_one_service_runs() {
     let home = Home::with_settings();
     let service = home.switch_on();

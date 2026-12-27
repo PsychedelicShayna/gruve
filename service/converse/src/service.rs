@@ -143,7 +143,7 @@ async fn end_on_signal(handle: Handle) -> anyhow::Result<()> {
 }
 
 pub async fn run(folders: &Folders) -> anyhow::Result<()> {
-    let choices = load(&folders.settings)?;
+    let choices = load(&folders.settings()?)?;
     let repairer = choices.repair_model.map(prepare_repairs).transpose()?;
     let voice = choices.voice_model.map(prepare_voice).transpose()?;
     folders.create()?;
