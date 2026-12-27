@@ -45,6 +45,23 @@ fn a_failed_turn_after_bash_is_never_safe_to_repeat_blindly() {
     }
 }
 
+#[test]
+fn a_lost_turn_after_a_window_hook_may_already_have_acted() {
+    let p = Player::play(
+        r#"{"at":0,"event":{"type":"typed","text":"Full screen this window."}}
+{"at":1,"event":{"type":"judge.failed","ask":1,"problem":"timeout"}}
+{"at":2,"event":{"type":"agent.up"}}
+{"at":3,"event":{"type":"window.step.offered","prompt":1}}
+{"at":4,"event":{"type":"prompt.accepted","prompt":1}}
+{"at":5,"event":{"type":"turn.started"}}
+{"at":6,"event":{"type":"turn.ended","text":"","error":"timeout"}}"#,
+    );
+    assert_eq!(
+        p.snapshot().kept[0].why,
+        KeptWhy::MayHaveRun(Problem::Timeout)
+    );
+}
+
 fn answer_probes(p: &mut Player, until: u64) -> usize {
     let mut probes = 0;
     while let Some((at, effects)) = p.fire_next(until) {

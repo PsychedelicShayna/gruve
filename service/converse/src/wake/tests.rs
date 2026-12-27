@@ -308,3 +308,183 @@ fn a_late_probe_cannot_steal_the_next_turn() {
             .is_none()
     );
 }
+
+#[test]
+fn collect_a_sequence_until_a_separate_end_marker() {
+    let mut wake = listener();
+    say(
+        &mut wake,
+        1,
+        "Computer. Please listen to all the instructions first.",
+        0,
+    );
+    let status = wake.take_notice().unwrap();
+    assert!(status.contains("Collecting instructions"));
+    assert!(wake.ready_order(8_000, false).is_none());
+    say(&mut wake, 2, "Open the picture.", 9_000);
+    assert!(wake.ready_order(22_000, false).is_none());
+    say(&mut wake, 3, "Explain what go ahead means.", 23_000);
+    assert!(wake.ready_order(36_000, false).is_none());
+    say(&mut wake, 4, "That's all.", 37_000);
+    let order = wake.ready_order(38_300, false).unwrap();
+    assert_eq!(order.text, "Open the picture. Explain what go ahead means.");
+    assert_eq!(order.began, Began::Wake(Phrase::Computer));
+    assert_eq!(order.from, 0);
+    assert!(wake.showing().is_none());
+}
+
+#[test]
+fn a_missed_or_blocked_piece_keeps_only_the_confirmed_steps() {
+    for playback in [true, false] {
+        let mut wake = listener();
+        say(
+            &mut wake,
+            1,
+            "Number one, listen first. Open the picture.",
+            0,
+        );
+        speech(&mut wake, 2, 2_000);
+        if playback {
+            wake.observe(&Event::PcAudio { playing: true }, at(3_255));
+            wake.observe(&Event::PcAudio { playing: false }, at(4_000));
+        }
+        answer(&mut wake, 2, "Send everything.", Witness::Unknown, 4_200);
+        assert!(wake.take_notice().unwrap().contains("Repeat"));
+        assert!(wake.ready_order(5_000, false).is_none());
+        say(&mut wake, 3, "Read the caption.", 6_000);
+        assert!(wake.ready_order(8_000, false).is_none());
+        say(&mut wake, 4, "End sequence.", 9_000);
+        assert_eq!(
+            wake.ready_order(11_000, false).unwrap().text,
+            "Open the picture. Read the caption."
+        );
+    }
+}
+
+#[test]
+fn a_named_stop_survives_the_end_of_the_assistants_speech() {
+    let mut wake = listener();
+    wake.reading("A spoken result.");
+    wake.observe(&Event::VoiceAudible { audible: true }, at(0));
+    speech(&mut wake, 1, 1_000);
+    wake.observe(&Event::VoiceAudible { audible: false }, at(2_270));
+    answer(&mut wake, 1, "Number one, stop.", Witness::Clear, 2_400);
+    assert!(wake.take_interrupt());
+    assert!(!wake.take_interrupt());
+    assert!(wake.ready_order(4_000, false).is_none());
+}
+
+#[test]
+fn cancelled_or_expired_sequence_never_runs() {
+    for cancel in [false, true] {
+        let mut wake = listener();
+        say(&mut wake, 1, "Number one, listen first. Send the file.", 0);
+        if cancel {
+            say(&mut wake, 2, "Cancel.", 2_000);
+            assert_eq!(wake.ready_order(3_300, false).unwrap().text, "Stop.");
+        }
+        assert!(wake.ready_order(34_000, false).is_none());
+        assert!(wake.showing().is_none());
+        say(&mut wake, 3, "Go ahead.", 40_000);
+        assert!(wake.ready_order(42_000, false).is_none());
+    }
+}
+
+#[test]
+fn complete_each_step_once_and_wait_for_a_risky_sequence_to_end() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Computer, execute as I speak.", 0);
+    assert!(wake.ready_order(2_000, false).is_none());
+    say(&mut wake, 2, "Move the window to", 3_000);
+    assert!(wake.ready_order(9_000, false).is_none());
+    say(&mut wake, 3, "workspace 2.", 10_000);
+    let first = wake.ready_order(11_500, false).unwrap();
+    assert_eq!(first.text, "Move the window to workspace 2.");
+    wake.observe(&report(State::Complete), at(12_000));
+    assert_eq!(wake.showing().unwrap().0, EarState::OpenLong);
+    say(&mut wake, 4, "Now look at the picture.", 13_000);
+    assert_eq!(
+        wake.ready_order(15_000, false).unwrap().text,
+        "Now look at the picture."
+    );
+    say(&mut wake, 5, "Delete the file.", 16_000);
+    assert!(wake.ready_order(20_000, false).is_none());
+    say(&mut wake, 6, "Only after checking with me.", 22_000);
+    assert!(wake.ready_order(24_000, false).is_none());
+    say(&mut wake, 7, "End sequence.", 25_000);
+    let last = wake.ready_order(26_300, false).unwrap();
+    assert_eq!(last.text, "Delete the file. Only after checking with me.");
+    assert!(wake.showing().is_none());
+}
+
+#[test]
+fn an_unfinished_eager_step_times_out_instead_of_running() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Number one, execute as I go. Look at the", 0);
+    assert!(wake.ready_order(4_000, false).is_none());
+    assert!(wake.ready_order(36_000, false).is_none());
+    assert!(wake.showing().is_none());
+}
+
+#[test]
+fn a_misheard_end_can_close_an_empty_window_but_never_send_a_sequence() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Computer. Execute as I speak.", 0);
+    say(&mut wake, 2, "And sequence.", 3_000);
+    assert!(wake.ready_order(5_000, false).is_none());
+    assert!(wake.showing().is_none());
+    say(
+        &mut wake,
+        3,
+        "Computer. Listen first. Send the file.",
+        6_000,
+    );
+    say(&mut wake, 4, "And sequence.", 9_000);
+    assert!(wake.ready_order(11_000, false).is_none());
+    assert!(wake.showing().is_some());
+    assert!(wake.ready_order(45_000, false).is_none());
+}
+
+#[test]
+fn while_speaking_only_a_named_stop_can_get_through() {
+    let mut wake = listener();
+    wake.reading("Let me describe the computer.");
+    wake.observe(&Event::VoiceAudible { audible: true }, at(0));
+    say(&mut wake, 1, "Computer, open a terminal.", 10);
+    say(&mut wake, 2, "Stop.", 2_000);
+    say(&mut wake, 3, "Number one, stop the browser.", 4_000);
+    assert!(!wake.take_interrupt());
+    say(&mut wake, 4, "Number one, stop.", 6_000);
+    assert!(wake.take_interrupt());
+    assert!(!wake.take_interrupt());
+    assert!(wake.ready_order(8_000, false).is_none());
+    wake.reading("You can say Number One, stop to end the answer.");
+    say(&mut wake, 5, "Number one, stop.", 9_000);
+    assert!(!wake.take_interrupt());
+    wake.reading("Going on.");
+    speech(&mut wake, 6, 12_000);
+    wake.observe(&Event::Dictation { active: true }, at(13_300));
+    answer(&mut wake, 6, "Number one, stop.", Witness::Clear, 13_500);
+    assert!(!wake.take_interrupt());
+}
+
+#[test]
+fn local_endings_respect_incomplete_phrases_and_requested_explanations() {
+    let decision = |text, silence| {
+        let Event::JudgeAnswer {
+            complete,
+            needs_speech,
+            ..
+        } = local_decision(AskId(1), text, silence)
+        else {
+            unreachable!()
+        };
+        (complete, needs_speech)
+    };
+    assert_eq!(decision("Full screen the current window.", 800), (1.0, 0.5));
+    assert_eq!(decision("Move it to", 2_000), (0.0, 0.5));
+    assert_eq!(decision("Close the editor.", 900), (0.0, 0.5));
+    assert_eq!(decision("Close the editor.", 3000), (1.0, 0.5));
+    assert_eq!(decision("Please elaborate.", 0), (1.0, 1.0));
+    assert_eq!(decision("Explainable AI.", 0), (1.0, 0.5));
+}

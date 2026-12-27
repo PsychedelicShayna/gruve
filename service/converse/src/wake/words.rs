@@ -19,6 +19,13 @@ pub(super) fn plain(text: &str) -> String {
         .to_lowercase()
 }
 
+pub(super) fn after(mut text: &str, count: usize) -> &str {
+    for _ in 0..count {
+        text = next(text).1;
+    }
+    text.trim_start_matches(|c: char| c.is_whitespace() || ",.!?:;…—–".contains(c))
+}
+
 pub(super) fn address(text: &str) -> Option<(Phrase, &str)> {
     let (mut first, mut rest) = next(text);
     if matches!(

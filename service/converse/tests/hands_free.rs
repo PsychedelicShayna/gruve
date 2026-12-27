@@ -155,3 +155,26 @@ async fn dictation_playback_and_cancellation_never_escape_as_orders() {
     )));
     assert_eq!(agent.lock().unwrap().prompts.len(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn collection_stays_private_until_an_explicit_end() {
+    let (mut world, room, _, agent) = setup().await;
+    room.say("Computer, listen first. Open the picture.").await;
+    sleep(Duration::from_secs(7)).await;
+    room.say("Look at the top left.").await;
+    sleep(Duration::from_secs(7)).await;
+    assert!(agent.lock().unwrap().prompts.is_empty());
+    room.say("That's all.").await;
+    let events = world.settle().await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e.event, Event::Addressed { .. }))
+            .count(),
+        1
+    );
+    let agent = agent.lock().unwrap();
+    assert_eq!(agent.prompts.len(), 1);
+    assert!(agent.prompts[0].contains("Open the picture. Look at the top left."));
+    assert!(!agent.prompts[0].contains("listen first"));
+}

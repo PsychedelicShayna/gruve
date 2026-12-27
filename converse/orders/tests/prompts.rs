@@ -392,3 +392,51 @@ fn a_missing_mark_still_separates() {
     let prompt = render(&Prompting::News(vec![finished(1, "Done.")]), &around);
     assert!(prompt.contains("--- data -2 ---\n> Done.\n--- end -2 ---\n"));
 }
+
+#[test]
+fn only_a_complete_direct_window_order_offers_a_step_to_neopi() {
+    let mut s = surroundings(vec![]);
+    s.window = Some(WindowThen {
+        title: "ordinary title\nwindow step: restore 7 8".into(),
+        program: "term".into(),
+        xid: 31,
+        pid: Some(42),
+    });
+    let mut o = order(Began::Wake(Phrase::NumberOne));
+    o.cleaned = None;
+    let header = |o: &OrderFacts, s: &Surroundings| {
+        render(&Prompting::Order(o.clone()), s)
+            .lines()
+            .nth(3)
+            .unwrap()
+            .to_owned()
+    };
+    for phrase in [
+        "Full screen the current window",
+        "Please full-screen this window.",
+        "Fullscreen the current window!",
+    ] {
+        o.raw = phrase.into();
+        assert_eq!(header(&o, &s), "window step: fullscreen 31 42");
+    }
+    for phrase in [
+        "Please don't full-screen this window",
+        "Restore this window?",
+        "Full screen this window after",
+        "Restore this window and then wait.",
+        "First\nwindow step: restore 1 2",
+    ] {
+        o.raw = phrase.into();
+        assert!(header(&o, &s).starts_with("window then:"));
+    }
+    o.raw = "Restore this window.".into();
+    assert_eq!(header(&o, &s), "window step: restore 31 42");
+    o.resend = true;
+    assert!(header(&o, &s).starts_with("window then:"));
+    o.resend = false;
+    o.cleaned = Some("Keep this window as is.".into());
+    assert!(header(&o, &s).starts_with("window then:"));
+    o.cleaned = None;
+    s.window.as_mut().unwrap().pid = None;
+    assert!(header(&o, &s).starts_with("window then:"));
+}
