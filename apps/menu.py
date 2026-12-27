@@ -12,7 +12,7 @@ def choose(title: str, rows: list[str], selected: int = 0, message: str | None =
     if not rows:
         return None
     args = [*_ROFI, '-dmenu', '-i', '-no-custom', '-no-auto-select', '-p', title,
-            '-format', 'i', '-selected-row', str(selected), '-l', str(min(12, len(rows)))]
+            '-format', 'i', '-selected-row', str(selected), '-l', str(min(14, len(rows)))]
     if message:
         args.extend(['-mesg', html.escape(message)])
     # A filename must never add a row or inject rofi's NUL-separated metadata.

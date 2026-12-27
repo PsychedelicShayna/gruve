@@ -21,6 +21,8 @@ def main():
         sub.add_parser(name)
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
     sub.add_parser('configure', help='rofi picker for the engine, input method and preset')
+    sub.add_parser('menu', help='One rofi menu for everything: dictation, clean-up, voice, sounds, phone, canvas')
+    sub.add_parser('revert', help='Go back to the system from before GRUVE, all of it at once')
     sub.add_parser('filters', help='Manage dictation filters and generate or edit stages with a prompt')
     method = sub.add_parser('input', help='Show or select the active input method')
     method.add_argument('name', nargs='?')
@@ -60,6 +62,12 @@ def main():
         elif args.command == 'configure':
             from ..apps.bar.picker import configure
             configure(home, args.runtime)
+        elif args.command == 'menu':
+            from ..apps.hub import hub
+            hub(home, args.runtime)
+        elif args.command == 'revert':
+            from ..apps.hub import revert
+            revert()
         elif args.command == 'filters':
             from ..apps.filter_studio.manage import manage
             manage(home)

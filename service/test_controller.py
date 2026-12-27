@@ -250,7 +250,8 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
             'assemblyai', 'soniox', 'openai/gpt-transcribe', 'openai/gpt-4o-mini-transcribe',
             'openai/gpt-4o-transcribe', 'openai/whisper-1', 'parakeet', 'parakeet-classic',
             'local/nemotron-streaming-en-0.6b', 'local/parakeet-tdt-0.6b-v3', 'local/whisper-base',
-            'local/whisper-large-v3-turbo', 'local/whisper-small', 'xai', 'extra', 'fixture']
+            'local/whisper-large-v3-turbo', 'local/whisper-small', 'xai', 'segments', 'segments-soniox',
+            'extra', 'fixture']
         self.config['engines']['extra'] = self.config['engines']['fixture']
         self.config['engines']['soniox'] = self.config['engines']['fixture']
         self.assertEqual(await self.call('engines'), {'engine': 'fixture', 'engines': expected})

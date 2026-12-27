@@ -17,6 +17,8 @@ ENGINE_LABELS = {
     'local/whisper-large-v3-turbo': 'Whisper Turbo',
     'local/whisper-small': 'Whisper Small',
     'xai': 'Grok',
+    'segments': 'Grok Live',
+    'segments-soniox': 'Soniox Live',
 }
 ENGINE_ORDER = tuple(ENGINE_LABELS)
 

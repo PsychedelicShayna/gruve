@@ -9,6 +9,9 @@ from ..core.process import argv, installed
 OLD_ENGINES = {f'bnuuy_stt.engines.{name}': f'gruve.transcribe.cloud.{name}' for name in ('xai', 'assemblyai', 'soniox', 'openai')}
 OLD_ENGINES['bnuuy_stt.engines.local'] = 'gruve.transcribe.local.worker'
 
+# Cloud engines that transcribe at pauses, while the recording is still being made.
+SEGMENTS = {'segments': 'xai', 'segments-soniox': 'soniox'}
+
 
 def engine_spec(name, configured):
     """What the settings say about this engine, or else how to start a built-in one."""
@@ -33,6 +36,8 @@ def engine_spec(name, configured):
 
 def _program(name):
     provider, _, model = name.partition('/')
+    if name in SEGMENTS:
+        return ['gruve.transcribe.dictation.engine', '--provider', SEGMENTS[name]]
     if name in ('xai', 'assemblyai', 'soniox'):
         return [f'gruve.transcribe.cloud.{name}']
     if provider == 'openai':

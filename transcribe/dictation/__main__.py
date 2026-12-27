@@ -138,7 +138,8 @@ async def capture(options, directory, draft, stop, submit):
         CUTTER, str(options.soft), str(options.hard), cwd=directory,
         stdin=PIPE, stdout=PIPE, start_new_session=True)
     source = asyncio.create_task(
-        feed_wave(options.wav, cutter.stdin, stop, options.realtime) if options.wav
+        options.feed(cutter.stdin, stop) if getattr(options, "feed", None)
+        else feed_wave(options.wav, cutter.stdin, stop, options.realtime) if options.wav
         else microphone(cutter.stdin, stop))
     source.add_done_callback(lambda _: cutter.stdin.close())
     try:
@@ -202,6 +203,7 @@ async def dictate(options, directory, stop, emit, request):
         text = draft.transcript()
         if not options.events:
             print(text, flush=True)
+        return text
     except BaseException:
         # Keep successful replies alongside the WAVs, including when capture
         # failed and no final transcript can safely be delivered.

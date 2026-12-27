@@ -18,6 +18,10 @@ Settings, recordings and models still live in folders called `bnuuy-stt`, the na
 
 `gruve status` shows the current state once, `gruve subscribe` every change. In it, `connected` describes the engine's speech connection, not whether a status bar is attached. [`apps/bar/i3blocks.conf`](../apps/bar/i3blocks.conf) sets up the status bar and explains its clicks. The control socket also accepts `{"command":"engines"}` for the ordered list of engines and the current one, and `{"command":"engine-cycle","step":1}` or step `-1` to change it.
 
+## The menu
+
+`gruve menu` opens one rofi menu for everything: speech to text, clean-up, how text is pasted, words on the screen while you talk, sounds, the voice, the phone and the canvas. Each row shows what is selected now. Bind it to a key.
+
 ## Activation and selection
 
 ```
@@ -38,6 +42,10 @@ gruve shutdown
 Only start/toggle activate recording. `engine parakeet` (Parakeet) buffers phrases until a clean stop. `engine parakeet-classic` (Parakeet Live) sends each phrase immediately. Both use the listener in `hear/listener/`, with the same tuning unless overridden. `connected` means the speech socket connected, not microphone readiness. Stop lets the listener transcribe everything it has recorded before draining delivery, however slow the machine is, as long as it keeps working. It is ended after 15 seconds without a new line or any processor time, or after 10 minutes; the status then says that the end may be missing. It keeps no recording. `cancel` ends it at once, also during that wait: nothing more is delivered, and text it had already sent stays in `last-transcript.txt`. On failure, validated buffered text is saved instead of automatically pasted.
 
 Batch stop acknowledges `transcribing` after microphone closure and WAV finalization, before recognition or delivery. Watch `subscribe` for `transcribing` → `delivering` → `idle` or `error`. Optional `[sounds]` start/stop argv mark capture transitions, not delivery success. Engine changes require idle or a settled error; a busy selection is rejected, never queued.
+
+## Transcribing while you talk
+
+`segments` (Grok Live) and `segments-soniox` (Soniox Live) cut the recording at pauses and have the pieces recognised while you are still talking, so the text is ready soon after stop, however long you spoke. Nothing is delivered before stop. The whole recording is archived as for every engine. If a piece fails, it goes to the same provider in one request instead. They need `gruve-segments`, built with `cargo build --release --locked` in `hear/segments`; without it every recording takes that second way.
 
 ## Native local dictation
 
