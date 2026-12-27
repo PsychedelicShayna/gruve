@@ -71,6 +71,19 @@ class TimelineTests(unittest.TestCase):
             if finally_:
                 finally_()
 
+    def test_existing_luna_settings_survive_timeline_and_regular_filter_changes(self):
+        t = self.timeline
+        luna = dict(type="luna", mode="preview", repairs=False, context=True)
+        chain.save(self.home, "my-test", t.draft.doc["revision"], [luna])
+        t.reload.click()
+        self.assertIn("Luna", t.name_label.text())
+        self.assertIn("OpenAI", t.description.text())
+        t.add({"type":"trim"})
+        with self.assertRaisesRegex(ValueError, "start"):
+            t.draft.move(1, -1)
+        t.commit.click()
+        self.assertEqual(chain.load(self.home, "my-test")["stages"], [luna, {"type":"trim"}])
+
     def test_gallery_search_preview_save_and_reload(self):
         t = self.timeline
         self.assertFalse(t.commit.isEnabled())

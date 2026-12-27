@@ -264,6 +264,14 @@ class Timeline(Page):
                   MINT if self.words else MUTED),
         ]
         for index, step in enumerate(draft.steps):
+            if step["type"] == "luna":
+                live = route and route.words_during_capture
+                timing = "Ready while speaking" if live else "After stop"
+                supported = not self.per_phrase and self.last_engine != "parakeet"
+                lanes.append(Track(index, title(step), "OpenAI", timing if supported else "Unavailable",
+                                   when=("during" if live else "after") if supported else "off",
+                                   color=GOLD if supported else MUTED, tip=detail(step)))
+                continue
             action = draft.action(step)
             kind = "Command" if action else "Python" if title(step).endswith(".py") else (
                 "Pipeline" if step["type"] == "preset" else "Script" if step["type"] == "file" else "Text")
@@ -314,7 +322,9 @@ class Timeline(Page):
             self.down.setEnabled(key < len(draft.steps)-1-int(draft.terminal))
             lane_title, description = title(step), detail(step)
             group = "Delivery   /   Final action" if action else f"Processing   /   Step {key+1}"
-            if step["type"] in TOOLS:
+            if step["type"] == "luna":
+                action_text = ""
+            elif step["type"] in TOOLS:
                 action_text = "Edit text" if TOOLS[step["type"]][2] else "Preview"
             elif step in nodes.scripts(draft.doc):
                 action_text = "Edit Python"

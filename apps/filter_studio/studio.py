@@ -88,6 +88,11 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._reply(200, nodes.request(server.home, server.name, self.path[10:], body))
                 if not isinstance(body, dict) or set(body) != {'revision', 'stages'}:
                     raise ValueError('Expected a revision and stages')
+                proposed = body['stages']
+                if (isinstance(proposed, list) and proposed and isinstance(proposed[0], dict)
+                        and proposed[0].get('type') == 'luna'
+                        and chain.load(server.home, server.name)['stages'][:1] != proposed[:1]):
+                    raise ValueError('Enable or change Luna in the native pipeline timeline')
                 doc = chain.save(server.home, server.name, body['revision'], body['stages'])
         except (OSError, ValueError, RecursionError, SyntaxError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
             return self._reply(400, {'error': str(exc)})

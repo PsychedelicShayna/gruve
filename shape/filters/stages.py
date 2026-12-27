@@ -35,6 +35,19 @@ def legacy_stages(target: Path) -> tuple[Path, ...]:
 
 
 @dataclass(frozen=True)
+class Luna:
+    """Per-recording opt-in. The controller runs this stage as speech arrives."""
+    mode: str
+    repairs: bool
+    context: bool
+    suffix = ''
+
+    @property
+    def name(self):
+        return 'Luna · OpenAI · ' + ('Preview' if self.mode == 'preview' else 'Apply')
+
+
+@dataclass(frozen=True)
 class Transform:
     type: str
     text: str = ''
@@ -64,7 +77,7 @@ class Transform:
         raise ValueError(f'Unknown transform: {self.type}')
 
 
-def preset_stages(target: Path) -> tuple[Path | Transform, ...]:
+def preset_stages(target: Path) -> tuple[Path | Transform | Luna, ...]:
     from . import chain
 
     if chain.has_manifest(target):

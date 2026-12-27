@@ -7,13 +7,14 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .stages import Transform, legacy_stages
+from .stages import Luna, Transform, legacy_stages
 from ...core.files import executable
 from ...deliver.input_methods import DEFAULT_INPUT
 
 _MAX_STAGES = 128
 _MAX_DEPTH = 32
 _FIELDS = {
+    'luna': {'mode', 'repairs', 'context'},
     'file': {'name'}, 'preset': {'name'}, 'replace': {'find', 'replace'},
     'prefix': {'text'}, 'suffix': {'text'},
     'trim': set(), 'spaces': set(), 'upper': set(), 'lower': set(),
@@ -71,6 +72,11 @@ def _validate(stages):
         kind = stage.get('type') if isinstance(stage, dict) else None
         if not isinstance(kind, str) or kind not in _FIELDS or stage.keys() != _FIELDS[kind] | {'type'}:
             raise ValueError('Unknown stage or invalid stage fields')
+        if kind == 'luna':
+            if (stage['mode'] not in ('preview', 'apply')
+                    or any(type(stage[k]) is not bool for k in ('context', 'repairs'))):
+                raise ValueError('Choose Preview or Apply and explicit Luna options')
+            continue
         for field in _FIELDS[kind]:
             value = stage[field]
             if not isinstance(value, str) or len(value) > 16384 or '\0' in value:
@@ -156,14 +162,22 @@ class _Resolver:
             elif kind == 'preset':
                 child = _target(self.home, stage['name'])
                 nested, levels = self.expand(child, ancestors=(*ancestors, path))
+                if nested and isinstance(nested[0], Luna):
+                    raise ValueError('Luna must be enabled directly on this pipeline')
                 result.extend(nested)
                 depth = max(depth, levels + 1)
+            elif kind == 'luna':
+                if index:
+                    raise ValueError('Luna can only run once, before the other filters')
+                result.append(Luna(stage['mode'], stage['repairs'], stage['context']))
             else:
                 result.append(Transform(**stage))
             if len(result) > _MAX_STAGES:
                 raise ValueError(f'Expanded chain exceeds {_MAX_STAGES} stages')
             if result and result[-1].suffix == '.action' and index != len(stages) - 1:
                 raise ValueError('An action must be the last stage of its filter')
+        if result and isinstance(result[0], Luna) and result[-1].suffix == '.action':
+            raise ValueError('Luna requires text delivery. An action cannot follow Luna')
         self.sources[path] = stages, files
         self.compiled[path] = tuple(result), depth
         return self.compiled[path]
@@ -243,6 +257,8 @@ def load(home, name):
     stages, files = resolver.sources[path]
     presets = []
     for candidate, resolved in _available(home, name, resolver):
+        if resolved and isinstance(resolved[0], Luna):
+            continue
         presets.append({'name': candidate.name, 'action': bool(resolved and resolved[-1].suffix == '.action')})
         if candidate.suffix == '.py' and candidate.is_file() and not has_manifest(candidate):
             presets[-1]['script'] = True

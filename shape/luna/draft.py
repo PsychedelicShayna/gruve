@@ -138,7 +138,8 @@ class Frame:
     def propose(self, edit):
         if edit.kind == "repair":
             # Passive repairs are single short substitutions in new speech.
-            if (edit.drops_words() or edit.instruction or edit.retain or not edit.replace.strip() or edit.find == edit.replace
+            if (edit.drops_words() or edit.shortens() or edit.instruction or edit.retain
+                    or not edit.replace.strip() or edit.find == edit.replace
                     or max(len(edit.replace), len(edit.find)) > 80
                     or max(len(edit.replace.split()), len(edit.find.split())) > 5
                     or "\n" in edit.find + edit.replace):

@@ -59,7 +59,10 @@ async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False, r
         start = data["before"].index(rev.edit.find)
         overlap = (start < frame.mark.start + len(frame.mark.after)
                    and start + len(rev.edit.find) > frame.mark.start)
-        if overlap and not resolved and (rev.edit.drops_words() or removal):
+        lost_mark = (overlap and len(rev.edit.replace.split()) < len(rev.edit.find.split())
+                     and frame.mark.after.casefold() not in rev.edit.replace.casefold())
+        strict = strict or lost_mark
+        if overlap and not resolved and (rev.edit.drops_words() or removal or lost_mark):
             # A rewrite like "A yellow apple" -> "An apple" can delete the
             # mark even though the changed article makes it a substitution.
             if len(rev.edit.find) <= len(frame.mark.after):
@@ -117,10 +120,11 @@ async def still_valid(api, raw, rev, later):
     return max(check.values()) < .5
 
 
-async def consider(api, frame, context, repairs, report, *, visible=True):
+async def consider(api, frame, context, repairs, report, *, visible=True, published=None):
     """A new snapshot re-scores all unconsumed speech, including doubtful requests."""
     named = bool(ADDRESS.search(frame.fresh))
-    published = frame.previous.shown if frame.mark and visible else ""
+    if published is None:
+        published = frame.previous.shown if frame.mark and visible else ""
     followup = frame.raw[len(published):] if published and frame.raw.startswith(published) else ""
     if len(followup) > 480:
         followup = ""  # Distant prose no longer answers an old mark implicitly.
