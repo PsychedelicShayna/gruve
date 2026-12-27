@@ -11,6 +11,9 @@ pub struct Status {
     /// How to address the assistant, or why hands-free listening is paused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listening: Option<String>,
+    /// Both the local recogniser and microphone are available.
+    #[serde(default)]
+    pub listener_ready: bool,
     /// Something more will happen by itself, for example an answer, or giving up on it.
     pub is_waiting: bool,
     /// The disk refused something of the newest order.

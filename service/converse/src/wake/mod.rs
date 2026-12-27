@@ -61,6 +61,7 @@ pub struct HandsFree {
     pub enabled: bool,
     /// Only true after the listener has actually read from the source.
     pub ready: bool,
+    pub loading: bool,
     pub dictating: bool,
     pub playing: Option<bool>,
     pub speaking: bool,
@@ -175,6 +176,7 @@ impl HandsFree {
             _ if self.dictating => "Wake words paused during dictation.",
             _ if self.speaking => "Wake words paused while Number One is speaking.",
             _ if !self.ready => "Waiting for microphone audio.",
+            _ if self.loading => "Loading local speech recognition.",
             _ if self.playing.is_none() => "Wake words paused until playback can be checked.",
             _ if self.playing == Some(true) => "Wake words paused during playback.",
             EarState::Asleep => "Listening locally for “Number One” or “Computer”.",
@@ -210,7 +212,7 @@ impl HandsFree {
             || piece.end.is_some()
             || self.pending.is_some()
             || piece.reply.is_some()
-            || sample < piece.from + 1050 * SAMPLE_MS
+            || sample < piece.from + 850 * SAMPLE_MS
         {
             return None;
         }

@@ -43,7 +43,11 @@ enum Action {
     /// Switch them off
     Off,
     /// Show where things stand
-    Status,
+    Status {
+        /// Include the complete state in a single JSON object
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop everything that is going on
     Stop,
     /// The talk key: begin to speak, or say that you are done
@@ -277,7 +281,14 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
         Action::Talk => {
             client.tell(Event::KeyTalk { down: true })?;
         }
-        Action::Status => write!(stdout(), "{}", describe_status(&client.ask_status()?))?,
+        Action::Status { json } => {
+            let status = client.ask_status()?;
+            if json {
+                writeln!(stdout(), "{}", serde_json::to_string(&status)?)?;
+            } else {
+                write!(stdout(), "{}", describe_status(&status))?;
+            }
+        }
         Action::Say { text } => say(&folders, &mut client, text.join(" "))?,
         Action::Events { after } => print_events(&mut client, after)?,
         Action::Kept { action } => match action.unwrap_or(KeptAction::List) {

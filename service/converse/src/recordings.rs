@@ -165,15 +165,18 @@ impl Recordings {
     pub fn prefix(&self, from: u64, until: u64) -> Option<Vec<i16>> {
         let oldest = self.end - self.recent.len() as u64;
         let end = until.min(self.end);
-        if from < oldest || end < from + 14_400 {
+        if from < oldest || end < from + 12_000 {
             return None;
         }
-        Some(
-            self.recent
-                .range((from - oldest) as usize..(end - oldest) as usize)
-                .copied()
-                .collect(),
-        )
+        let mut pcm: Vec<_> = self
+            .recent
+            .range((from - oldest) as usize..(end - oldest) as usize)
+            .copied()
+            .collect();
+        // A little trailing silence gives the decoder a clean boundary even
+        // when the next word has begun. Never copy later words into the probe.
+        pcm.resize(pcm.len() + 2_400, 0);
+        Some(pcm)
     }
 
     /// Records the utterance from here on. Returns what was heard of it before. Whoever was speaking
