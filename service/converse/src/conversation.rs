@@ -189,10 +189,11 @@ impl Conversation {
         }
         if self.wake.paused() {
             self.listener.open(false);
-            if self.is_listener_ready
-                && (self.is_waiting()
-                    || self.snapshot().run_open
-                    || needs_microphone(self.machine.snapshot().ear))
+            // Typed work can continue through an outage of the microphone.
+            // Cancellation follows the work, independently of listener health.
+            if self.is_waiting()
+                || self.snapshot().run_open
+                || needs_microphone(self.machine.snapshot().ear)
             {
                 self.take(
                     Event::User {

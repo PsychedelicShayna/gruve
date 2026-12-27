@@ -53,6 +53,31 @@ fn is_input(event: &Event) -> bool {
 }
 
 #[tokio::test(start_paused = true)]
+async fn locking_also_stops_a_typed_order_during_a_listener_outage() {
+    let folder = tempfile::tempdir().unwrap();
+    let agent = Shared::default();
+    agent.lock().unwrap().replies = [Reply::Turn(vec![Act::Stall])].into();
+    let (mut conversation, handle) = common::prepare(&folder, launcher(agent.clone()));
+    conversation.set_wake_words(true);
+    let mut world = run(folder, conversation, handle).await;
+    world.type_in("Explain this window.").await;
+    sleep(Duration::from_secs(1)).await;
+    let before = world.handle.ask_status().await.unwrap();
+    assert!(before.snapshot.run_open && !before.listener_ready);
+    assert_eq!(agent.lock().unwrap().prompts.len(), 1);
+    assert!(world.handle.screen_changed(Screen::Locked));
+    sleep(Duration::from_secs(1)).await;
+    let locked = world.handle.ask_status().await.unwrap();
+    assert!(locked.wake_paused && !locked.snapshot.run_open);
+    assert!(world.settle().await.iter().any(|e| matches!(
+        e.event,
+        Event::User {
+            command: Command::Stop
+        }
+    )));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_session_must_be_active_and_unlocked_to_use_the_microphone() {
     let (mut world, room, _, agent) = setup().await;
     room.say("Computer.").await;
