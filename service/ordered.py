@@ -67,8 +67,9 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     try:
         warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before, send=send)
     except HistoryOnly:
-        await save(history.update, ident, "Kept in history")
-        return history_problem
+        if not await save(history.update, ident, "Kept in history"):
+            raise RuntimeError(history_problem or "Held dictation cleared or expired before it finished")
+        return None
     except BaseException:
         if ident:
             await save(history.update, ident, "Not delivered")

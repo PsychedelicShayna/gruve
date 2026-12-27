@@ -38,7 +38,16 @@ class HistoryTest(unittest.TestCase):
         h = self.history
         with concurrent.futures.ThreadPoolExecutor(4) as group:
             list(group.map(lambda i: h.start(i, "xai", None, str(i)), range(LIMIT+3)))
-        self.assertEqual([r["started"] for r in h.recent()], list(range(LIMIT+2, 2, -1)))
+        starts = [r["started"] for r in h.recent()]
+        self.assertEqual(len(set(starts)), LIMIT)
+        self.assertEqual(starts, sorted(starts, reverse=True))
+        late = h.start(-1, "xai", None, "late result")
+        self.assertTrue(h.update(late, "Kept in history"))
+        self.assertEqual(h.recent()[-1]["id"], late)
+        self.assertEqual(len(h.recent()), LIMIT)
+        h.clear()
+        self.assertFalse(h.update(late, "Delivered"))
+        self.assertEqual(h.recent(), [])
 
     def test_broken_file_is_never_silently_overwritten(self):
         h = self.history

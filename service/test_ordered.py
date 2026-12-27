@@ -202,6 +202,19 @@ sys.stdout.write(text.upper())''')
         await self.delivered()
         self.assertEqual(self.file.read_text(), "capture first\n")
 
+    async def test_held_result_can_arrive_after_a_full_history_of_newer_results(self):
+        with patch("gruve.service.history.LIMIT", 2):
+            await self.record("late")
+            await self.call("hold", id=1)
+            self.ready("x", "y", "z")
+            for word in "xyz":
+                await self.record(word)
+                await self.until(lambda: len(self.controller.pending_takes) == 1)
+            self.ready("late")
+            await self.delivered()
+            self.assertEqual([r["text"] for r in self.history.recent()], ["z", "late"])
+            self.assertEqual(self.history.recent()[-1]["status"], "Kept in history")
+
     async def test_changed_target_keeps_the_text_and_never_executes_input(self):
         self.ready("mine")
         with patch("gruve.service.ordered.focus", side_effect=["42", "42", "99"]):

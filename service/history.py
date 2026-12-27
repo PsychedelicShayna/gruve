@@ -15,6 +15,10 @@ class History:
         self.path = state.with_name("dictations.json")
 
     def recent(self):
+        # Show start order even if the last result to arrive was very late.
+        return sorted(self._saved(), key=lambda row: row["started"], reverse=True)
+
+    def _saved(self):
         try:
             rows = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -29,8 +33,9 @@ class History:
         with open(self.path.with_suffix(".lock"), "a",
                   opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW, 0o600)) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            rows = edit(self.recent()) if edit else []
-            rows.sort(key=lambda row: row["started"], reverse=True)
+            # Retention follows save order. Trimming by start date could
+            # immediately discard the result of a retry-paused recording.
+            rows = edit(self._saved()) if edit else []
             save(self.path, json.dumps(rows[:LIMIT], ensure_ascii=False))
 
     def start(self, started, engine, preset, text):
@@ -41,15 +46,21 @@ class History:
         return ident
 
     def update(self, ident, status, text=None):
+        found = False
+
         def edit(rows):
-            for row in rows:
+            nonlocal found
+            for index, row in enumerate(rows):
                 if row["id"] == ident:
+                    found = True
                     row["status"] = status
                     if text is not None:
                         row["text"] = text
+                    rows.insert(0, rows.pop(index))
                     break  # Never restore a cleared or expired entry.
             return rows
         self._change(edit)
+        return found
 
     def clear(self):
         self._change(None)
