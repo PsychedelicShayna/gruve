@@ -231,11 +231,9 @@ fn default_runtime() -> PathBuf {
 }
 
 fn default_config_dir() -> PathBuf {
-    if let Some(xdg) = folder("XDG_CONFIG_HOME") {
-        xdg.join("bnuuy-stt")
-    } else {
-        home_dir().join(".config").join("bnuuy-stt")
-    }
+    let home = folder("XDG_CONFIG_HOME").unwrap_or_else(|| home_dir().join(".config"));
+    let old = home.join("bnuuy-stt");
+    if old.is_dir() && !old.is_symlink() { old } else { home.join("gruve") }
 }
 
 fn default_launcher() -> PathBuf {

@@ -19,7 +19,7 @@ struct Home {
 impl Home {
     fn new() -> Home {
         let folder = tempfile::tempdir().unwrap();
-        for name in ["config/bnuuy-stt", "run"] {
+        for name in ["config/gruve", "run"] {
             fs::create_dir_all(folder.path().join(name)).unwrap();
         }
         Home { folder }
@@ -27,7 +27,7 @@ impl Home {
 
     fn with_settings() -> Home {
         let home = Home::new();
-        let path = home.folder.path().join("config/bnuuy-stt/config.toml");
+        let path = home.folder.path().join("config/gruve/config.toml");
         fs::write(path, SETTINGS).unwrap();
         home
     }

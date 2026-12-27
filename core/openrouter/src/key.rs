@@ -12,8 +12,14 @@ use std::{env, fmt};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rustix::fs::{CWD, Mode, OFlags, openat};
 
-/// The folder's name is from before GRUVE. An installed GRUVE finds its sign-ins under it.
-const FOLDER: &str = "bnuuy-stt/keys";
+fn key_folder(home: &Path) -> PathBuf {
+    let old = home.join("bnuuy-stt");
+    if old.is_dir() && !old.is_symlink() {
+        old.join("keys")
+    } else {
+        home.join("gruve/keys")
+    }
+}
 
 const PERMISSION_BITS: u32 = 0o7777;
 
@@ -72,7 +78,7 @@ impl Key {
 
     /// The key that the person has stored for OpenRouter.
     pub fn load() -> Result<Self, KeyUnavailable> {
-        let folder = find_config_home().ok_or(KeyUnavailable)?.join(FOLDER);
+        let folder = key_folder(&find_config_home().ok_or(KeyUnavailable)?);
         Self::load_from(&folder)
     }
 
@@ -123,6 +129,19 @@ mod tests {
 
     fn encode_twice(key: &str) -> Vec<u8> {
         STANDARD.encode(STANDARD.encode(key)).into_bytes()
+    }
+
+    #[test]
+    fn the_complete_store_moves_as_one() {
+        let root = make_private_folder();
+        let old = root.path().join("bnuuy-stt");
+        let new = root.path().join("gruve");
+        assert_eq!(key_folder(root.path()), new.join("keys"));
+        fs::create_dir(&old).unwrap();
+        assert_eq!(key_folder(root.path()), old.join("keys"));
+        fs::rename(&old, &new).unwrap();
+        symlink(&new, &old).unwrap();
+        assert_eq!(key_folder(root.path()), new.join("keys"));
     }
 
     #[test]
