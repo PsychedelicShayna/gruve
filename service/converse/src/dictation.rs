@@ -6,7 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use gruve_events::Event;
-use gruve_sound::dictation::{Signal, follow_service};
+use gruve_sound::dictation::follow_activity;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::Handle;
@@ -17,14 +17,15 @@ const RECONNECT_AFTER: Duration = Duration::from_secs(1);
 /// Stays with the dictation service across its restarts, until nobody wants to know any more.
 fn watch(socket: &Path, is_dictating: &UnboundedSender<bool>) {
     let mut last_problem = None;
+    // Optional until the first report. Once active, only an explicit idle
+    // status can reopen the microphone, including across a broken connection.
+    let mut paused = false;
     while !is_dictating.is_closed() {
-        let result = follow_service(socket, |signal| {
-            let active = match signal {
-                Signal::GetReady => true,
-                Signal::Rest => false,
-                Signal::Play(_) => return,
-            };
-            let _ = is_dictating.send(active);
+        let result = follow_activity(socket, |active| {
+            if paused != active {
+                paused = active;
+                let _ = is_dictating.send(active);
+            }
         });
         // Whoever does not dictate has no such service, and that is no reason to complain.
         let problem = result.err().map(|why| format!("{why:#}"));
