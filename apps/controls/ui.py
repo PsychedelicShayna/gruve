@@ -38,6 +38,10 @@ class Page(QScrollArea):
     def can_leave(self):
         return True
 
+    def dispose(self):
+        """Release page services only after navigation is confirmed."""
+        self.departed = True
+
     def confirm(self, title, detail):
         dialog = QMessageBox(self)
         dialog.setWindowTitle("GRUVE")
@@ -68,6 +72,8 @@ class Shell(QDialog):
         super().__init__()
         self.session = session
         self.overrides = set(overrides)
+        self.protocols = {name: spec.get("protocol") for name, spec in overrides.items()
+                          if isinstance(spec, dict)} if isinstance(overrides, dict) else {}
         self.setWindowTitle("GRUVE · Voice controls")
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setObjectName("shell")
@@ -171,7 +177,7 @@ class Shell(QDialog):
         if not self.current.can_leave():
             return False
         page = self.current
-        page.departed = True
+        page.dispose()
         self.stack.removeWidget(page)
         page.deleteLater()
         return True
@@ -194,5 +200,7 @@ class Shell(QDialog):
         if not all(self.stack.widget(i).can_leave() for i in reversed(range(self.stack.count()))):
             event.ignore()
             return
+        for i in reversed(range(self.stack.count())):
+            self.stack.widget(i).dispose()
         self.session.close()
         event.accept()

@@ -108,9 +108,17 @@ class Timeline(Page):
             self.redraw(self.chart.key)
 
     def activated(self, state):
-        if state == Qt.ApplicationActive and self.external_open and self.shell.current is self and self.editable:
-            self.external_open = False
-            self.load(review=self.draft.dirty)
+        if (state == Qt.ApplicationActive and self.external_open and self.shell.current is self
+                and self.editable and not self.draft.dirty):
+            self.load()
+
+    def library_changed(self):
+        parent = self.parent_timeline
+        while parent:
+            parent.link_changed = True
+            parent = parent.parent_timeline
+        self.picker.load(self.picker.picker.currentData())
+        self.session.saved.emit()
 
     def check_version(self):
         self.load(review=True)
@@ -126,6 +134,8 @@ class Timeline(Page):
         self.badge.setText("Loading…")
 
         def loaded(doc):
+            if self.draft and self.draft.doc["revision"] != doc["revision"]:
+                self.library_changed()
             if review and self.draft and self.draft.dirty:
                 from .conflict import Compare
                 self.shell.open(Compare, self, doc)
@@ -180,13 +190,8 @@ class Timeline(Page):
             self.draft = Draft(doc)
             self.load_error = ""
             self.compare.hide()
-            parent = self.parent_timeline
-            while parent:
-                parent.link_changed = True
-                parent = parent.parent_timeline
             self.redraw(self.chart.key)
-            self.picker.describe()
-            self.session.saved.emit()
+            self.library_changed()
             self.shell.notify("Saved pipeline · " + self.name)
 
         def failed(message):
@@ -234,7 +239,9 @@ class Timeline(Page):
             except (ValueError, OSError) as exc:
                 self.gates = str(exc)
         self.words = (self.home.root / "show-words").exists() and bool(route and route.words_during_capture)
-        self.per_phrase = self.last_engine == "parakeet-classic"
+        default = "process" if self.last_engine == "parakeet-classic" else None
+        self.per_phrase = (self.last_engine != "parakeet" and
+                           self.shell.protocols.get(self.last_engine, default) == "process")
         processing = "phrase" if self.per_phrase else "after"
         when = "segments" if mode == SEGMENTED else "after" if mode == AFTER_STOP else "during"
         state = "Words as you speak" if self.words else "Preview off"
@@ -276,9 +283,9 @@ class Timeline(Page):
         self.gallery.setEnabled(True)
         self.badge.setText("Reload failed" if self.load_error else "Unsaved changes" if self.draft.dirty else
                            "In use" if self.draft.doc["active"] else "Saved")
-        self.footer.setText("Each phrase can run an action immediately. A final phrase may arrive at stop."
+        self.footer.setText("Wait for the listener to finish before saving." if blocked else
+                            "Each phrase can run an action immediately. A final phrase may arrive at stop."
                             if self.per_phrase else
-                            "Wait for the listener to finish before saving." if blocked else
                             "Saving changes this pipeline everywhere it is used. Scripts run on complete text.")
 
     def inspect(self, *_):

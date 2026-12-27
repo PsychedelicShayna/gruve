@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 try:
     from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QTextCursor
     from PySide6.QtWidgets import QApplication
     from PySide6.QtTest import QTest
 except ImportError:
@@ -123,7 +124,8 @@ class TimelineTests(unittest.TestCase):
 
     def test_live_phrase_steps_and_end_action_have_the_right_phase(self):
         t = self.timeline
-        for mode, when in (("parakeet", "after"), ("parakeet-classic", "phrase")):
+        self.shell.protocols["studio-mic"] = "process"
+        for mode, when in (("parakeet", "after"), ("parakeet-classic", "phrase"), ("studio-mic", "phrase")):
             self.session.data.update(engine=mode)
             self.session.changed.emit(self.session.data)
             for i in (3, 4):
@@ -174,10 +176,12 @@ class TimelineTests(unittest.TestCase):
         fields = self.shell.current
         self.assertTrue(fields.can_leave())
         fields.fields["replace"].setPlainText("a\u00a0c")
+        fields.fields["replace"].moveCursor(QTextCursor.End)
+        QTest.keyClick(fields.fields["replace"], Qt.Key_Return, Qt.ShiftModifier)
         fields.sample.setPlainText("test a\u00a0b")
-        self.assertEqual(fields.result.document().toRawText(), "test a\u00a0c")
+        self.assertEqual(fields.result.toPlainText(), "test a c\n")
         fields.apply.click()
-        self.assertEqual(t.draft.steps[-1], {"type":"replace", "find":"a\u00a0b", "replace":"a\u00a0c"})
+        self.assertEqual(t.draft.steps[-1], {"type":"replace", "find":"a\u00a0b", "replace":"a\u00a0c\n"})
 
     def test_external_editor_refresh_and_dirty_guard(self):
         t = self.timeline
@@ -222,6 +226,23 @@ class TimelineTests(unittest.TestCase):
         t.commit.click()
         self.assertFalse(t.draft.dirty)
         self.assertEqual([s.name for s in self.home.stages()], ["10-words.py", "lower", "trim"])
+
+    def test_linked_pipeline_changed_twice_in_an_external_editor_refreshes_ancestors(self):
+        t = self.timeline
+        t.add({"type":"preset", "name":"after"})
+        t.commit.click()
+        t.open_step()
+        child = self.shell.current
+        with patch.object(self.picker, "studio"):
+            child.web()
+        for stage in ({"type":"lower"}, {"type":"preset", "name":"demo.action"}):
+            chain.save(self.home, "after", child.draft.doc["revision"], [stage])
+            child.activated(Qt.ApplicationActive)
+            self.assertEqual(child.draft.steps, [stage])
+        self.shell.back()
+        self.assertTrue(t.draft.terminal)
+        self.assertFalse(self.picker.method.isEnabled())
+        self.assertEqual(t.chart.count(), 5)
 
     def test_action_is_delivery_and_decline_leaves_disk_untouched(self):
         t = self.timeline
