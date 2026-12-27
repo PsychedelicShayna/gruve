@@ -1,4 +1,5 @@
 """Exercise the growing-file scanner without a microphone or model download."""
+import io
 import os
 from pathlib import Path
 import sys
@@ -20,6 +21,34 @@ class Scores:
     def run(self, outputs, inputs):
         self.frames.append({name: value.copy() for name, value in inputs.items()})
         return np.array([[next(self.scores)]], dtype=np.float32), inputs["state"] + 1
+
+
+class RecordingGateTests(unittest.TestCase):
+    def gate(self, scores, audio):
+        result = io.BytesIO()
+        with patch.object(vad, 'load_session', return_value=Scores(scores)):
+            vad.record_speech(io.BytesIO(audio), result)
+        return result.getvalue()
+
+    def test_silence_stays_local_and_the_last_partial_word_survives(self):
+        frame = bytes(vad.FRAME * 2)
+        self.assertEqual(self.gate([0] * 100, frame * 100), b'')
+        self.assertEqual(self.gate([0] * 100 + [1], frame * 100 + b'ab'),
+                         bytes(2 * 2 * vad.RATE) + b'ab')
+
+    def test_padding_does_not_duplicate_a_short_pause(self):
+        audio = np.arange(200 * vad.FRAME, dtype='<i2').tobytes()
+        result = self.gate([1] + [0] * 98 + [1] + [0] * 100, audio)
+        self.assertEqual(result, audio[:100 * vad.FRAME * 2 + vad.RATE * 4])
+
+    def test_model_failure_flushes_pending_and_future_samples(self):
+        audio = np.arange(12 * vad.FRAME, dtype='<i2').tobytes()
+        with patch('sys.stderr', io.StringIO()):
+            self.assertEqual(self.gate([0] * 4, audio), audio)
+            output = io.BytesIO()
+            with patch.object(vad, 'load_session', side_effect=RuntimeError):
+                vad.record_speech(io.BytesIO(audio), output)
+            self.assertEqual(output.getvalue(), audio)
 
 
 class SpeechScanTests(unittest.TestCase):
