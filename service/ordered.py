@@ -457,6 +457,8 @@ class OrderedController(Controller):
                         or take._cleanup_active or take.retirement_lock.locked()):
                     return  # Failure or natural stop while finding the window.
                 take.target = target
+                if take.editor:
+                    take.editor.retarget(target)
             try:
                 await take.stop()
             except Exception as exc:

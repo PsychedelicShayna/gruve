@@ -283,6 +283,36 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(take.editor)
         self.assertTrue(api.closed)
 
+    async def test_target_change_revokes_prior_context_before_late_draft(self):
+        from ..shape.luna.test_session import Model
+        apis = [Model(), Model(), Model()]
+        apis[1].wait = asyncio.Event()
+        self.enterContext(patch("gruve.shape.luna.session.OpenAI", side_effect=apis))
+        focus = self.enterContext(patch("gruve.service.ordered.focus", return_value="43"))
+        self.luna()
+        await self.call("engine", name="segments-soniox")
+        self.ready("Earlier")
+        await self.record("Earlier")
+        await self.delivered()
+        word = "A red kite. Luna fix red."
+        await self.begin(word)
+        take = self.controller.pending_takes[0]
+        editor = take.editor
+        await self.until(lambda: apis[1].writing.is_set())
+        self.assertEqual(apis[1].writes[0]["context"], "Earlier")
+        focus.return_value = "44"
+        await self.call("toggle")
+        self.assertEqual(editor.session.context, "")
+        self.assertTrue(editor.session.task.cancelled())
+        take.draft_update({"id":editor.ident, "segment":dict(type="segment", id=2, state="text", text=word)})
+        self.assertNotIn(2, editor.parts)
+        self.ready(word)
+        await self.delivered()
+        self.assertEqual(apis[2].writes[0]["context"], "")
+        self.assertEqual(self.file.read_text(), "capture Earlier\ncapture A blue kite.\n")
+        self.assertTrue(all(api.closed for api in apis))
+        self.assertIsNone(self.controller.editors.previous)
+
     async def test_after_stop_never_feeds_script_additions_to_the_followup(self):
         from ..shape.luna.test_session import Model
         api = Model()

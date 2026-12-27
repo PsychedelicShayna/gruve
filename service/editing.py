@@ -82,6 +82,19 @@ class Editor:
         if self.panel:
             self.panel.show(frame, reading, self.pending)
 
+    def retarget(self, target):
+        if self.done or target == self.target or not self.session.context:
+            return
+        # Revoke before the stop command yields to a late provider reply.
+        # No new view after a possible screen cover. Recheck without the
+        # previous excerpt when the authoritative transcript arrives.
+        self.invalid = True
+        self.session.context = ""
+        if self.session.task:
+            self.session.task.cancel()
+        if self.panel:
+            self.panel.dismiss()
+
     def hidden_preview(self):
         return self.preview and (not self.panel or self.panel.failed or self.panel.stopped)
 
