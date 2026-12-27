@@ -6,7 +6,7 @@ from unittest.mock import patch
 from .__main__ import replay
 from .client import Unavailable
 from .session import Session
-from .policy import CUT, DELETION, LATER, MASK, REACTION, REPAIR, REPLY, ROUTE, SCOPE, VERIFY
+from .policy import CUT, DELETION, LATER, MASK, REACTION, REPAIR, REPLY, ROUTE, SCOPE, VERIFY, WORD
 
 
 class Model:
@@ -23,7 +23,9 @@ class Model:
         self.reads.append((qs, data))
         if qs is ROUTE:
             answer = dict(address=.93, complete=.98, quotation=.03,
-                          remove=.95 if self.change["kind"] == "remove" else .02, repair=.9)
+                          remove=.95 if self.change["kind"] == "remove" else .02)
+        elif qs is WORD:
+            answer = dict(repair=.9, verbatim=.01, deliberate=.01)
         elif qs is MASK:
             answer = dict(missing=.01, reported=.04)
         elif qs is REPAIR:
@@ -185,6 +187,27 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await s.finish(raw)).text, expected)
             self.assertEqual(len([q for q, _ in api.reads if q is REPAIR]), 2)
             self.assertEqual(len(api.writes[0]["context"]), 3000)
+
+    async def test_spelling_checks_protect_literals_without_asking_about_commands(self):
+        raw = "I used cloud code."
+        for scores, edit in ((dict(quotation=.99), True), (dict(verbatim=.7), False),
+                             (dict(deliberate=.8), False), (dict(repair=.59), False)):
+            with self.subTest(scores):
+                api = Model(**scores)
+                s = self.editor(api, repairs=True, context="Anthropic makes Claude Code.")
+                result = await s.finish(raw)
+                self.assertEqual(result.text, "I used Claude Code." if edit else raw)
+                self.assertEqual(len(api.writes), int(edit))
+                self.assertIs(api.reads[0][0], WORD)
+                self.assertFalse(any(q is ROUTE for q, _ in api.reads))
+
+    async def test_an_ambiguous_address_never_falls_through_to_spelling(self):
+        api = Model(address=.1)
+        s = self.editor(api, repairs=True)
+        raw = "I showed Luna how to type cloud code."
+        self.assertEqual((await s.finish(raw)).text, raw)
+        self.assertFalse(api.writes)
+        self.assertEqual([q for q, _ in api.reads], [ROUTE])
 
     async def test_timeout_or_failure_keeps_original(self):
         api = Model()

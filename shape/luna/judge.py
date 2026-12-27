@@ -5,7 +5,8 @@ import re
 
 from .draft import Edit, Frame, Refused, Revision
 from .policy import (CHECK_POLICY, CUT, CUT_POLICY, DELETION, LATER, LATER_POLICY, MASK, MASK_POLICY, REACTION,
-                     REACTION_POLICY, REPAIR, REPLY, ROUTE, SCOPE, SETTING, SPELLING, VERIFY, WRITE)
+                     REACTION_POLICY, REPAIR, REPLY, ROUTE, SCOPE, SETTING, SPELLING, VERIFY,
+                     WORD, WORD_POLICY, WRITE)
 
 ADDRESS = re.compile(r"\b(?:luna|decisions)\b", re.IGNORECASE)
 
@@ -141,10 +142,11 @@ async def consider(api, frame, context, repairs, report, *, visible=True, publis
     followup = frame.raw[len(published):] if published and frame.raw.startswith(published) else ""
     if len(followup) > 480:
         followup = ""  # Distant prose no longer answers an old mark implicitly.
-    if not frame.fresh.strip() or not (named or followup.strip() or repairs):
+    if not (named or followup.strip() or repairs) or not any(c.isalnum() for c in frame.fresh):
         return None
     data = passage(frame, context)
     reaction_ready = False
+    scores = None
     if followup.strip():
         scores, reply = await pair(api.score(SETTING, data, ROUTE), api.score(
             REACTION_POLICY, reaction(frame, followup), REACTION))
@@ -157,34 +159,45 @@ async def consider(api, frame, context, repairs, report, *, visible=True, publis
             if resolution["remove"] >= .95 and resolution["dismiss"] < .15:
                 reaction_ready = True
                 data["reaction"] = "remove"
-    else:
+    elif named:
         scores = await api.score(SETTING, data, ROUTE)
-    address, complete = scores["address"], scores["complete"]
-    if (named or followup.strip()) and (address >= .55 or reaction_ready) and scores["quotation"] < .4:
+    removal = False
+    if scores and (scores["address"] >= .55 or reaction_ready) and scores["quotation"] < .4:
+        address, complete = scores["address"], scores["complete"]
         if complete < .65 and not reaction_ready:
             report(Reading("Listening", address, complete))
             return None
         mode = "command"
+        removal = scores["remove"] >= .9
         reading = Reading("Checking request", address, complete)
-    elif repairs and not named and address < .35 and scores["quotation"] < .35 and scores["repair"] >= .6:
+    elif repairs and not named and (not scores or scores["address"] < .35):
+        # A question about quoting a command has no useful answer in plain
+        # dictation. Ask about intentional wording before proposing a repair.
+        word = await api.score(WORD_POLICY, data, WORD)
+        if word["repair"] < .6 or max(word["verbatim"], word["deliberate"]) >= .35:
+            report(Reading(""))
+            return None
         mode = "repair"
-        reading = Reading("Checking word", scores["repair"])
+        reading = Reading("Checking word", word["repair"])
     else:
-        report(Reading("Kept as spoken", address, complete) if named or address >= .25 else Reading(""))
+        if scores and (named or scores["address"] >= .25):
+            report(Reading("Kept as spoken", scores["address"], scores["complete"]))
+        else:
+            report(Reading(""))
         return None
     report(reading)
     try:
         edit = Edit.parse(await api.write(WRITE, dict(**data, mode=mode)))
         if (edit.kind == "repair") != (mode == "repair"):
             raise Refused
-        if edit.drops_words() and scores["remove"] < .9:
+        if edit.drops_words() and not removal:
             raise Refused
         if mode == "command" and not (ADDRESS.search(edit.instruction)
                                       or edit.instruction and edit.instruction in followup):
             raise Refused
         revision = frame.propose(edit)
         if not await verify(api, frame, revision, context, resolved=data.get("reaction") == "remove",
-                            removal=scores["remove"] >= .9):
+                            removal=removal):
             raise Refused
     except Refused:
         report(Reading("Kept as spoken", reading.score, reading.complete))
