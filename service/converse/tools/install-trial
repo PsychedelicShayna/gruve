@@ -16,7 +16,9 @@ def prepare_settings(config):
     if path.exists():
         return
     old = config / "bnuuy-stt"
-    regular = (old if old.is_dir() and not old.is_symlink() else config / "gruve") / "config.toml"
+    current = config / "gruve"
+    use_old = old.is_dir() and (not current.is_dir() or not old.samefile(current))
+    regular = (old if use_old and (old / "config.toml").exists() else current) / "config.toml"
     settings = {}
     if regular.is_file():
         settings = tomllib.loads(regular.read_text()).get("converse", {})

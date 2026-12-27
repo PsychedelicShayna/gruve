@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
+#[path = "../../../core/config_folder.rs"]
+mod config_folder;
+
 /// Keep the control socket stable for already-running listeners.
 const DICTATION: &str = "bnuuy-stt/control.sock";
 /// Below the runtime folder, with one folder per start.
@@ -56,12 +59,7 @@ impl Folders {
     pub fn find() -> anyhow::Result<Folders> {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
         let config = find_folder("XDG_CONFIG_HOME", ".config")?;
-        let old = config.join("bnuuy-stt");
-        let settings = if old.is_dir() && !old.is_symlink() {
-            old.join("config.toml")
-        } else {
-            config.join("gruve/config.toml")
-        };
+        let settings = config_folder::settings(&config).join("config.toml");
         Ok(Folders {
             settings,
             state: find_folder("XDG_STATE_HOME", ".local/state")?.join("gruve/converse"),

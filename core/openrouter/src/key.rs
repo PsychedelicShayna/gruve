@@ -12,13 +12,11 @@ use std::{env, fmt};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rustix::fs::{CWD, Mode, OFlags, openat};
 
+#[path = "../../config_folder.rs"]
+mod config_folder;
+
 fn key_folder(home: &Path) -> PathBuf {
-    let old = home.join("bnuuy-stt");
-    if old.is_dir() && !old.is_symlink() {
-        old.join("keys")
-    } else {
-        home.join("gruve/keys")
-    }
+    config_folder::settings(home).join("keys")
 }
 
 const PERMISSION_BITS: u32 = 0o7777;
@@ -137,6 +135,11 @@ mod tests {
         let old = root.path().join("bnuuy-stt");
         let new = root.path().join("gruve");
         assert_eq!(key_folder(root.path()), new.join("keys"));
+        let custom = root.path().join("dotfiles");
+        fs::create_dir(&custom).unwrap();
+        symlink(&custom, &old).unwrap();
+        assert_eq!(key_folder(root.path()), old.join("keys"));
+        fs::remove_file(&old).unwrap();
         fs::create_dir(&old).unwrap();
         assert_eq!(key_folder(root.path()), old.join("keys"));
         fs::rename(&old, &new).unwrap();

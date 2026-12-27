@@ -51,25 +51,47 @@ def state_home() -> Path:
     return _home("XDG_STATE_HOME", ".local/state")
 
 
-def _dictation(home: Path, destination: str = GRUVE) -> Path:
-    old = home / DICTATION
-    # A migrated installation has a compatibility link for older programs.
-    # Never fall back to old credentials one provider at a time.
-    if old.is_dir() and not old.is_symlink():
-        return old
-    return home / destination
+_SETTINGS = ("keys", "presets", "config.toml", "active-preset", "input-methods")
+_DATA = ("auth.json", "models", "silero-v6.2.onnx")
+_STATE = ("selection.json", "dictations.json", "recordings", "last-transcript.txt")
+
+
+def _populated(folder, markers):
+    return any(os.path.lexists(folder / name) for name in markers)
+
+
+def _dictation(home: Path, markers, destination: str = GRUVE) -> Path:
+    old, new = home / DICTATION, home / destination
+    # A link to a user's own settings repo is not a migration. The two
+    # names must actually refer to the same folder. An empty lock directory
+    # left behind by an older program must not hide newer sign-ins.
+    if not old.is_dir() or (new.is_dir() and old.samefile(new)):
+        return new
+    if _populated(new, markers) and not _populated(old, markers):
+        return new
+    return old
+
+
+def check_installation():
+    for home, destination, markers in ((config_home(), GRUVE, _SETTINGS),
+                                       (data_home(), GRUVE, _DATA),
+                                       (state_home(), "gruve/dictation", _STATE)):
+        old, new = home / DICTATION, home / destination
+        if (old.is_dir() and new.is_dir() and not old.samefile(new)
+                and _populated(old, markers) and _populated(new, markers)):
+            raise ValueError(f"Dictation files in both {old} and {new}. Run gruve migrate to check for conflicts.")
 
 
 def settings_folder() -> Path:
-    return _dictation(config_home())
+    return _dictation(config_home(), _SETTINGS)
 
 
 def data_folder() -> Path:
-    return _dictation(data_home())
+    return _dictation(data_home(), _DATA)
 
 
 def state_folder() -> Path:
-    return _dictation(state_home(), "gruve/dictation")
+    return _dictation(state_home(), _STATE, "gruve/dictation")
 
 
 def cache_home() -> Path:

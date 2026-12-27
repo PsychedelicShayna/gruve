@@ -153,6 +153,30 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(migrate(apply=True), ["GRUVE folders are already in use."])
             self.assertEqual(keys.load_key("anthropic"), "synthetic")
 
+    def test_preexisting_personal_symlink_is_never_discarded(self):
+        actual = self.old.with_name("personal")
+        self.old.rename(actual)
+        self.old.symlink_to(actual)
+        self.assertEqual(keys.load_key("anthropic"), "synthetic")
+        with self.assertRaisesRegex(ValueError, "compatibility link"):
+            migrate(apply=True)
+        self.assertTrue(self.old.samefile(actual))
+
+    def test_fresh_keys_are_not_hidden_by_a_legacy_lock_directory(self):
+        self.old.rename(self.old.with_name("first"))
+        keys._store("anthropic", b"new")
+        self.old.mkdir()
+        self.assertEqual(keys.load_key("anthropic"), "new")
+        (self.old / "presets").mkdir()
+        with self.assertRaisesRegex(ValueError, "Dictation files in both"):
+            paths.check_installation()
+
+    def test_ambiguous_runtime_requires_an_explicit_folder(self):
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=""):
+            with self.assertRaisesRegex(ValueError, "runtime"):
+                migrate(apply=True)
+            self.assertEqual(len(migrate(apply=True, runtime=self.old.parent / "runtime")), 3)
+
     def test_move_failure_returns_existing_gruve_files(self):
         with patch("os.rename", side_effect=OSError("disk full")), self.assertRaises(OSError):
             migrate(apply=True)

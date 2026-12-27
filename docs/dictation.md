@@ -18,7 +18,7 @@ Run `gruve daemon` in a terminal or as a service. It starts **idle** and never r
 
 ### Moving an existing installation
 
-Run `gruve migrate` for a read-only preview. Close the editors and wait for pending recordings to finish. Stop the dictation service, run `gruve migrate --apply`, and restart the service. If a refresh or a recording owns a lock, let it finish first. If a move stops partway through, run the same command again. A conflicting filename stops the move. Resolve the duplicate first, especially if there are two key folders. GRUVE never picks a winning credential.
+Run `gruve migrate` for a read-only preview. Close the editors and canvas, stop active listeners including Number One, and wait for pending recordings to finish. Use the same runtime directory as the service. A personal link to another settings folder remains readable until a manual move. Stop the dictation service, run `gruve migrate --apply`, and restart the service. If a refresh or a recording owns a lock, let it finish first. If a move stops partway through, run the same command again. A conflicting filename stops the move. Resolve the duplicate first, especially if there are two key folders. GRUVE never picks a winning credential.
 
 | Contents | Location with the default XDG folders |
 |---|---|

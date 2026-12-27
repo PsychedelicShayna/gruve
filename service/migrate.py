@@ -151,9 +151,15 @@ def migrate(*, apply=False, runtime=None):
     if not plan:
         return ["GRUVE folders are already in use."]
     if apply:
+        if runtime is None and not os.environ.get("XDG_RUNTIME_DIR"):
+            raise ValueError("Set XDG_RUNTIME_DIR or pass --runtime to identify the dictation service")
         with ExitStack() as locks:
-            for directory in {paths.runtime_folder(paths.DICTATION), runtime} - {None}:
+            directories = {runtime} - {None}
+            if os.environ.get("XDG_RUNTIME_DIR"):
+                directories.add(paths.runtime_folder(paths.DICTATION))
+            for directory in {path.resolve() for path in directories}:
                 directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                _owned(directory)
                 # A terminal launch with umask 022 can leave a 0644 empty lock.
                 _lock(locks, directory / "controller.lock", private=False)
             for role, old, new, source in plan:

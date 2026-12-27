@@ -13,7 +13,7 @@ from ..core.settings import config_path, load_config
 def main():
     os.environ['PYTHONPATH'] = python_path()  # Engines and filters import this package too.
     parser = argparse.ArgumentParser(prog='gruve', epilog='`gruve speak` chooses voices and reads the selected text aloud; see `gruve speak --help`. `gruve listen` starts the always-on listener. `gruve pair` connects a phone, and `gruve link` runs its receiver. Delivery is configured by the directory holding --config: presets/, input-methods/, and the active-preset / active-input-method symlinks.')
-    parser.add_argument('--runtime', type=Path, default=runtime_folder(DICTATION))
+    parser.add_argument('--runtime', type=Path, default=None)
     parser.add_argument('--config', type=Path, default=config_path())
     parser.add_argument('--state', type=Path, default=state_folder()/'selection.json')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -63,6 +63,11 @@ def main():
     args = parser.parse_args()
     home = Home(args.config.parent)
     try:
+        if args.command != 'migrate' and args.runtime is None:
+            args.runtime = runtime_folder(DICTATION)
+        if args.command in ('keys', 'daemon'):
+            from ..core.paths import check_installation
+            check_installation()
         if args.command == 'keys':
             from ..core.signin import keys
             if args.operation == 'set':

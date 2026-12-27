@@ -230,10 +230,12 @@ fn default_runtime() -> PathBuf {
     }
 }
 
+#[path = "../../../core/config_folder.rs"]
+mod config_folder;
+
 fn default_config_dir() -> PathBuf {
     let home = folder("XDG_CONFIG_HOME").unwrap_or_else(|| home_dir().join(".config"));
-    let old = home.join("bnuuy-stt");
-    if old.is_dir() && !old.is_symlink() { old } else { home.join("gruve") }
+    config_folder::settings(&home)
 }
 
 fn default_launcher() -> PathBuf {
