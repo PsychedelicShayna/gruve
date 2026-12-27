@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import asdict, dataclass
 import re
 
+from .client import Unavailable
 from .draft import Edit, Frame, Refused, Revision
 from .policy import (AUTOMATIC, CHECK_POLICY, CUT, CUT_POLICY, DELETION, LATER, LATER_POLICY, MASK, MASK_POLICY, REACTION,
                      REACTION_POLICY, REPAIR, REPLY, ROUTE, SCOPE, SETTING, SHORT_REPLY_POLICY,
@@ -154,6 +155,14 @@ async def still_valid(api, raw, rev, later):
     return max(check.values()) < .5
 
 
+async def speculative_word(api, data):
+    try:
+        return await api.score(WORD_POLICY, data, WORD)
+    except Unavailable:
+        # A failed spelling lookup must not cancel a valid reply.
+        return None
+
+
 async def consider(api, frame, context, repairs, report, *, visible=True, published=None):
     """A new snapshot re-scores all unconsumed speech, including doubtful requests."""
     named = bool(ADDRESS.search(frame.fresh))
@@ -168,12 +177,18 @@ async def consider(api, frame, context, repairs, report, *, visible=True, publis
     reaction_ready = False
     route_policy = with_context(SETTING, context)
     scores = None
+    spelling = None
     if followup.strip():
-        scores, reply = await pair(api.score(route_policy, data, ROUTE), api.score(
-            REACTION_POLICY, reaction(frame, followup), REACTION))
-        support = max(reply.values())
-        if support >= .85 and min(reply.values()) < .2:
-            reaction_ready = True
+        async with asyncio.TaskGroup() as group:
+            route = group.create_task(api.score(route_policy, data, ROUTE))
+            reply_check = group.create_task(api.score(REACTION_POLICY, reaction(frame, followup), REACTION))
+            if repairs and not named:
+                spelling = group.create_task(speculative_word(api, data))
+            scores, reply = await route, await reply_check
+            reaction_ready = max(reply.values()) >= .85 and min(reply.values()) < .2
+            if spelling and (scores["address"] >= .35 or (reaction_ready and scores["quotation"] < .4)):
+                spelling.cancel()
+        if reaction_ready:
             data["reaction"] = max(reply, key=reply.get)
         if scores["address"] >= .9 and scores["remove"] >= .9:
             resolution = await api.score(SETTING, highlighted_word(frame, followup), DELETION)
@@ -194,7 +209,9 @@ async def consider(api, frame, context, repairs, report, *, visible=True, publis
     elif repairs and not named and (not scores or scores["address"] < .35):
         # A question about quoting a command has no useful answer in plain
         # dictation. Ask about intentional wording before proposing a repair.
-        word = await api.score(WORD_POLICY, data, WORD)
+        word = spelling.result() if spelling else await api.score(WORD_POLICY, data, WORD)
+        if word is None:
+            raise Unavailable
         if word["repair"] < .6 or max(word["verbatim"], word["deliberate"]) >= .35:
             report(Reading(""))
             return None

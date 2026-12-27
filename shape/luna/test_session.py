@@ -283,6 +283,71 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen[0]["revised"], raw.replace("cloud code", "Claude Code"))
         self.assertEqual(seen[0]["speech"], "Undo that.")
 
+    async def test_unnamed_followup_starts_word_check_in_parallel_with_reply(self):
+        api = Model()
+        raw = "A red box. Luna fix red."
+        s = self.editor(api, repairs=True)
+        s.update(raw, stable=True)
+        await s.task
+        started = asyncio.Event()
+        score = api.score
+
+        async def concurrent(policy, data, questions):
+            if questions is WORD:
+                started.set()
+                raise Unavailable
+            if questions is ROUTE:
+                await asyncio.wait_for(started.wait(), .5)
+            return await score(policy, data, questions)
+
+        api.score = concurrent
+        result = await s.finish(raw + " Undo that.")
+        self.assertTrue(started.is_set())
+        self.assertEqual(result.text, "A red box.")
+        self.assertIsNone(result.warning)
+
+    async def test_speculative_spelling_failure_is_reported_if_it_is_needed(self):
+        api = Model()
+        raw = "A red box. Luna fix red."
+        s = self.editor(api, repairs=True)
+        s.update(raw, stable=True)
+        await s.task
+        api.scores.update(address=.01, undo=.01)
+        score = api.score
+
+        async def unavailable(policy, data, questions):
+            if questions is WORD:
+                raise Unavailable
+            return await score(policy, data, questions)
+
+        api.score = unavailable
+        result = await s.finish(raw + " We met at noon.")
+        self.assertIn("unavailable", result.warning)
+        self.assertEqual(result.text, "A blue box. We met at noon.")
+
+    async def test_a_slow_speculative_spelling_question_cannot_delay_a_clear_reply(self):
+        api = Model()
+        raw = "A red box. Luna fix red."
+        s = self.editor(api, repairs=True)
+        s.update(raw, stable=True)
+        await s.task
+        cancelled = asyncio.Event()
+        score = api.score
+
+        async def slow(policy, data, questions):
+            if questions is WORD:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            return await score(policy, data, questions)
+
+        api.score = slow
+        result = await s.finish(raw + " Undo that.", timeout=.8)
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(result.text, "A red box.")
+        self.assertIsNone(result.warning)
+
     async def test_timeout_or_failure_keeps_original(self):
         api = Model()
         api.wait = asyncio.Event()
