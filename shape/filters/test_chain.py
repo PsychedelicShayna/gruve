@@ -69,6 +69,27 @@ class ChainTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Would break'):
             self.save([step])
 
+    def test_a_legacy_wheel_selection_cannot_reuse_an_earlier_luna_approval(self):
+        step = dict(type="luna", mode="preview", context=False, repairs=False)
+        self.save([step])
+        self.assertEqual(self.home.resolve().luna.mode, "preview")
+        # Replace the symlink as an old i3blocks process would, even to the same name.
+        link = self.home.root / "from-wheel"
+        link.symlink_to("presets/mine")
+        link.replace(self.home.active_preset)
+        self.save([step, {"type":"trim"}])
+        with self.assertRaisesRegex(ValueError, 'approve Luna'):
+            self.home.resolve()
+        self.home.activate_preset("mine", lambda step: True)
+        self.assertEqual(self.home.resolve().luna.mode, "preview")
+        # An external edit must not silently turn a preview into applied edits.
+        path = chain.manifest(self.folder)
+        path.write_text(path.read_text().replace('"preview"', '"apply"'))
+        with self.assertRaisesRegex(ValueError, 'approve Luna'):
+            self.home.resolve()
+        self.home.select_preset("none")
+        self.assertIsNone(self.home.resolve().luna)
+
     def test_preview_stays_raw_and_apply_runs_before_regular_filters(self):
         step = dict(type='luna', mode='preview', context=False, repairs=True)
         more = {'type':'suffix','text':'!'}
