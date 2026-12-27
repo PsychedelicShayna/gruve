@@ -64,3 +64,4 @@
 {"v":1,"seq":64,"mono_ms":6400,"audio":102400,"cause":null,"event":{"type":"addressed","began":{"wake":"number_one"},"from":72000,"text":"Full screen."}}
 {"v":1,"seq":65,"mono_ms":6500,"audio":104000,"cause":64,"event":{"type":"window.step.offered","prompt":2}}
 {"v":1,"seq":66,"mono_ms":6600,"audio":105600,"cause":64,"event":{"type":"compact.done","result":"unneeded"}}
+{"v":1,"seq":67,"mono_ms":6700,"audio":107200,"cause":null,"event":{"type":"order.draft","from":101120,"text":"Focus the editor."}}

@@ -268,6 +268,48 @@ fn a_new_subscriber_sees_everything_at_once() {
 }
 
 #[test]
+fn a_held_draft_can_shrink_and_clear_without_an_order() {
+    let events = [
+        (
+            100,
+            r#"{"type":"ear","state":"capturing","until_ms":30100}"#,
+        ),
+        (
+            200,
+            r#"{"type":"order.draft","from":0,"text":"Focus. Open."}"#,
+        ),
+        (2100, r#"{"type":"order.draft","from":0,"text":"Focus."}"#),
+        (4100, r#"{"type":"order.draft","from":0,"text":""}"#),
+        (6200, r#"{"type":"ear","state":"asleep","until_ms":null}"#),
+    ];
+    let mut player = Player::over(events.into_iter().enumerate().map(|(index, (ms, event))| {
+        serde_json::from_str::<Line>(&format!(
+            r#"{{"v":1,"seq":{index},"mono_ms":{ms},"audio":0,"cause":null,"event":{event}}}"#
+        ))
+        .unwrap()
+    }));
+    player.advance_to(1850);
+    assert_eq!(rows(&player.frame()).join(""), "Focus. Open.");
+    assert!(
+        player
+            .frame()
+            .status
+            .unwrap()
+            .line
+            .hint
+            .unwrap()
+            .contains("drop the last part")
+    );
+    player.advance_to(3800);
+    assert_eq!(rows(&player.frame()).join(""), "Focus.");
+    player.advance_to(5900);
+    assert!(player.frame().glyphs.is_empty());
+    assert_eq!(player.view.lines_begun(), 1);
+    player.advance_to(8100);
+    assert!(player.frame().status.is_none());
+}
+
+#[test]
 fn a_wake_grows_into_one_spoken_line_without_a_second_beginning() {
     let events = [
         (

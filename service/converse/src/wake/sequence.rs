@@ -15,7 +15,7 @@ impl Mode {
     pub fn status(self) -> &'static str {
         match self {
             Self::Together => {
-                "Collecting instructions. Say “that’s all” to send them or “cancel” to discard."
+                "Collecting instructions. Say “end sequence” to send them or “cancel” to discard."
             }
             Self::Each => "Listening for the next step. Say “end sequence” when finished.",
         }

@@ -10,6 +10,8 @@ While somebody speaks, a line of grey random letters grows: something is being s
 - A small line below says what is happening, and what can be said next. A step that waits for permission is shown in full.
 - For the first 50 sounds, a word beside it says what the sound means. The count begins anew with the program.
 
+During a held sequence the panel shows the current draft. Each edit replaces it in place. Say “drop the last part” to remove the most recent addition. Say “end sequence” to send what remains. A reconnect cannot recover an unsent draft.
+
 The overlay only reads the [conversation events](../../core/events). It can influence nothing.
 
 ## Try it

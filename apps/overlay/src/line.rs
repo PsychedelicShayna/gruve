@@ -950,6 +950,10 @@ impl Line {
         let had_words = !whole.letters.is_empty();
         whole.reveal_ends = now;
         self.pieces.push(whole);
+        // A new whole-line revision supersedes an earlier one even if no new
+        // segment arrived between them, as when deleting part of a draft.
+        // Reinstate the barrier against late per-segment text below.
+        self.cleaned_up_to = None;
         self.write(last, 0, text, false, now);
 
         if had_words {

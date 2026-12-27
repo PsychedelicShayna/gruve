@@ -63,6 +63,9 @@ pub struct Order {
     pub target: Option<WindowAtStart>,
     pub image: Option<Image>,
     pub text: String,
+    /// Byte boundaries before each addition, including any joining space.
+    parts: Vec<usize>,
+    changed: bool,
     due: u64,
 }
 
@@ -89,6 +92,7 @@ pub struct HandsFree {
     reply: Option<Reply>,
     after_voice: Option<Window>,
     cue: bool,
+    final_wake: Option<Event>,
 }
 
 impl HandsFree {
@@ -115,6 +119,7 @@ impl HandsFree {
         self.reply = None;
         self.after_voice = None;
         self.cue = false;
+        self.final_wake = None;
         // The local recogniser can still owe a final transcript. Keep its
         // identity until then so that it cannot enter a later manual turn.
         for piece in self.pieces.values_mut() {
@@ -136,6 +141,7 @@ impl HandsFree {
         self.cancel();
         if let Some(mut order) = held {
             order.image = None;
+            order.changed = true;
             order.due = now + sequence::PAUSE_MS;
             self.pending = Some(order);
             self.sequence = Some(Mode::Together);
@@ -367,16 +373,26 @@ impl HandsFree {
         }
         piece.heard_name = true;
         self.cue = true;
-        Some(Event::WakeHeard {
+        Some(Self::wake_event(seg, phrase, piece.from))
+    }
+
+    fn wake_event(seg: SegId, phrase: gruve_events::Phrase, onset: u64) -> Event {
+        Event::WakeHeard {
             seg,
             phrase,
-            onset: piece.from,
+            onset,
             before: vec![],
             after: vec![],
             quiet_ms: 0,
             witness: Witness::Clear,
             closed: false,
-        })
+        }
+    }
+
+    /// A short name can finish before an early recognition pass runs. The
+    /// live panel still needs a fresh onset after its privacy screen closed.
+    pub fn take_wake_event(&mut self) -> Option<Event> {
+        self.final_wake.take()
     }
 
     pub fn show_level(&self, seg: SegId) -> bool {
@@ -392,6 +408,17 @@ impl HandsFree {
 
     pub fn take_notice(&mut self) -> Option<&'static str> {
         self.notice.take()
+    }
+
+    /// Only an explicit request to collect instructions can show an unsent draft.
+    pub fn take_draft(&mut self) -> Option<Event> {
+        let order = self.pending.as_mut()?;
+        (self.sequence == Some(Mode::Together) && std::mem::take(&mut order.changed)).then(|| {
+            Event::OrderDraft {
+                from: order.from,
+                text: order.text.clone(),
+            }
+        })
     }
 
     /// Only a named stop is allowed through while the assistant is speaking.
@@ -495,6 +522,12 @@ impl HandsFree {
                     self.interrupt = true;
                 }
                 if asleep && self.clear(&piece, at.mono_ms, *witness) {
+                    if !piece.heard_name
+                        && self.pending.is_none()
+                        && let Some((phrase, _)) = words::final_address(text, piece.reply.is_some())
+                    {
+                        self.final_wake = Some(Self::wake_event(*seg, phrase, piece.from));
+                    }
                     self.accept(piece, text, at);
                 } else if !piece.blocked && asleep && !self.blocked(at.mono_ms) {
                     self.missed_piece(at.mono_ms);
@@ -541,6 +574,8 @@ impl HandsFree {
                 target: piece.target,
                 image: None,
                 text: "Stop.".to_owned(),
+                parts: Vec::new(),
+                changed: false,
                 due: at.mono_ms,
             });
             return;
@@ -570,6 +605,8 @@ impl HandsFree {
                 target: piece.target,
                 image: None,
                 text: String::new(),
+                parts: Vec::new(),
+                changed: false,
                 due: at.mono_ms + CALL_MS,
             });
             self.cue = !piece.heard_name && self.sequence.is_none();
@@ -582,6 +619,29 @@ impl HandsFree {
             pending.target = piece.target;
         }
         let pending = self.pending.as_mut().unwrap();
+        if self.sequence.is_some()
+            && matches!(
+                words.strip_prefix("please ").unwrap_or(&words),
+                "scratch that"
+                    | "scratch the last part"
+                    | "drop the last instruction"
+                    | "drop the last part"
+                    | "remove the last part"
+            )
+        {
+            // Never attempt to undo a step which has already run.
+            self.notice = Some(if let Some(boundary) = pending.parts.pop() {
+                pending.text.truncate(boundary);
+                pending.image = None;
+                pending.changed = true;
+                self.sequence = Some(Mode::Together);
+                "Removed the last unsent part. Still collecting until you say “end sequence”."
+            } else {
+                "Nothing waiting to be removed."
+            });
+            pending.due = at.mono_ms + sequence::PAUSE_MS;
+            return;
+        }
         // "End sequence" can sound like "and sequence". Accept this only
         // as a way to close an empty window, never to submit held work.
         let close_empty =
@@ -612,6 +672,10 @@ impl HandsFree {
         if pending.text.len() + order.len() > MAX_TRANSCRIPT {
             self.cancel();
             return;
+        }
+        if self.sequence.is_some() {
+            pending.parts.push(pending.text.len());
+            pending.changed = true;
         }
         if !pending.text.is_empty() {
             pending.text.push(' ');

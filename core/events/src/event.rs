@@ -234,6 +234,9 @@ pub enum Event {
     KeptChosen { utt: UttId, send: bool },
     #[serde(rename = "typed")]
     Typed { text: String },
+    /// Unsent instructions for the live overlay. This is never an order.
+    #[serde(rename = "order.draft")]
+    OrderDraft { from: u64, text: String },
     /// Final local transcript after the wake phrase or in a reply window. No
     /// microphone samples or words from before the address go with it.
     #[serde(rename = "addressed")]
