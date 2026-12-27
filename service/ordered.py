@@ -1,0 +1,387 @@
+"""One foreground microphone and independently finishing dictations.
+
+An engine owns exactly one live recording. Keep its protocol and peer identity
+until completion, even if the next hotkey starts a different engine. Filters
+may finish in any order. Only the first recording can run a terminal action.
+"""
+import asyncio
+import contextlib
+import os
+import time
+
+from .controller import Controller
+from .history import History
+from .pipeline import deliver
+from ..core.control import peer
+from ..deliver.guarded import Destination, focus
+
+
+MAX_PENDING = 8
+MAX_LOCAL = 2  # A local recognizer can occupy several GiB.
+
+
+class HistoryOnly(Exception):
+    """The user released a slow job's place in the paste order."""
+
+
+async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
+    plan = owner.selected_pipeline if turn else owner.home.resolve()
+    if plan.action:
+        await owner._permit_action(phrase)
+    history = History(owner.state_path)
+    ident = None
+    history_problem = None
+
+    async def save(method, *args):
+        nonlocal history_problem
+        try:
+            return await asyncio.to_thread(method, *args)
+        except (OSError, ValueError, KeyError, TypeError):
+            history_problem = "Could not save dictation history"
+            return None
+
+    if not plan.action:
+        ident = await save(history.start, started, owner.state["engine"], plan.preset, phrase.text)
+
+    async def before(text):
+        if ident:
+            await save(history.update, ident, "Waiting", text)
+        if turn and not turn.is_set():
+            await owner.publish(pipeline="waiting for earlier dictation")
+            await turn.wait()
+        if owner.abandoned:
+            raise RuntimeError("Delivery cancelled at shutdown")
+        if turn:
+            if owner.history_only:
+                if not ident or history_problem:
+                    raise RuntimeError("Could not keep this dictation in history")
+                raise HistoryOnly()
+            owner.committed = True  # Do not accept a hold after this point.
+        if target is not None and (not target or await focus() != target):
+            raise RuntimeError("Window changed or unavailable. Dictation held for manual recovery.")
+
+    async def send(method, text):
+        destination = owner.parent.destination if turn else owner.destination
+        await destination.send(method, text, target)
+
+    try:
+        warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before, send=send)
+    except HistoryOnly:
+        if not await save(history.update, ident, "Kept in history"):
+            raise RuntimeError(history_problem or "Held dictation cleared or expired before it finished")
+        return None
+    except BaseException:
+        if ident:
+            await save(history.update, ident, "Not delivered")
+        raise
+    if ident:
+        await save(history.update, ident, "Delivered")
+    return "; ".join(filter(None, (warning, history_problem))) or None
+
+
+class Take(Controller):
+    """A separate command reader, speech reader and pipeline for one recording."""
+
+    def __init__(self, parent):
+        super().__init__(parent.config, parent.runtime, parent.state_path, parent.home.root)
+        self.parent = parent
+        self.state["engine"] = parent.state["engine"]
+        self.worker = asyncio.create_task(self.output())
+        self.turn = asyncio.Event()
+        self.settled = asyncio.Event()
+        self.history_only = self.committed = False
+
+    def holdable(self):
+        return (not self.capture_active and not self.history_only and not self.committed
+                and self.state["state"] in ("transcribing", "delivering")
+                and not self.selected_pipeline.action)
+
+    async def publish(self, **changes):
+        self.state.update(changes)
+        if changes.get("state") in ("idle", "error") and not self.capture_active:
+            self.settled.set()
+        if self in self.parent.pending_takes:
+            if "usage" in changes:
+                self.parent.state["usage"] = changes["usage"]
+            await self.parent.refresh()
+
+    async def _deliver(self, phrase):
+        if phrase.stray or self not in self.parent.pending_takes:
+            raise RuntimeError("Speech outside a recording was withheld")
+        if self.engine_completion is None:
+            self.engine_completion = asyncio.get_running_loop().create_future()
+        await self._validate_completion(self.engine_completion)
+        return await deliver_recording(self, phrase, started=self.started, turn=self.turn, target=self.target)
+
+    async def close(self, *, graceful=False):
+        if graceful and self.proc:
+            # A provider may still be deleting uploaded audio on this engine.
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(30):
+                    await self.command("shutdown", "stopped")
+                    # A Segmented engine replies before its cleanup thread
+                    # has finished deleting the provider's temporary jobs.
+                    if self.proc:
+                        await self.proc.wait()
+        self._abandon()
+        await self.kill()
+        self.worker.cancel()
+        for task in tuple(self.tasks):
+            task.cancel()
+        await asyncio.gather(self.worker, *self.tasks, return_exceptions=True)
+        while not self.queue.empty():
+            self.undelivered.append(self.queue.get_nowait().text)
+        if self.undelivered:
+            with contextlib.suppress(OSError):
+                self.keep_transcript("\n".join(self.undelivered))
+
+
+class OrderedController(Controller):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.pending_takes = []
+        self.engines = set()
+        self.monitors = set()
+        self.standby = None
+        self.priming = False
+        self.selection = 0
+        self.problem = None
+        self.failure = None
+        self.state["queue"] = []
+        self.destination = Destination()
+
+    def persist(self, name):
+        super().persist(name)
+        self.selection += 1
+        if not self.pending_takes:
+            self.failure = self.problem = None
+        if self.standby:
+            old, self.standby = self.standby, None
+            self.monitor(self.retire(old, graceful=True))
+
+    def monitor(self, coroutine):
+        monitor = asyncio.create_task(coroutine)
+        self.monitors.add(monitor)
+        monitor.add_done_callback(self.monitors.discard)
+
+    async def prime(self, selection):
+        """Prepare at most one idle cloud process. Never start a recording."""
+        take = None
+        try:
+            if selection != self.selection or self.shutdown_deadline is not None:
+                return
+            take = Take(self)
+            self.engines.add(take)
+            async with asyncio.timeout(4):
+                await take.spawn()
+            if (selection == self.selection and self.standby is None
+                    and not self.abandoned and self.shutdown_deadline is None):
+                self.standby = take
+                take = None
+        except (OSError, RuntimeError, ValueError, TimeoutError):
+            pass  # A failed optimization must not interrupt a real take.
+        finally:
+            self.priming = False
+            if take:
+                await self.retire(take)
+
+    async def speech(self, reader, writer):
+        # The speech socket stays stable for configured engine wrappers.
+        # A child can connect before create_subprocess_exec returns its PID.
+        pid, uid = peer(writer.get_extra_info("socket"))
+        if uid == os.getuid():
+            for _ in range(100):
+                if self.proc and self.proc.pid == pid:
+                    return await super().speech(reader, writer)
+                for take in tuple(self.engines):
+                    if take.proc and take.proc.pid == pid:
+                        return await take.speech(reader, writer)
+                await asyncio.sleep(.01)
+        writer.close()
+        with contextlib.suppress(ConnectionError):
+            await writer.wait_closed()
+
+    async def refresh(self):
+        takes = self.pending_takes
+        self.capture_active = any(t.capture_active for t in takes)
+        current = takes[-1] if takes else None
+        phase = "error" if self.failure else "idle"
+        if current:
+            phase = current.state["state"]
+            if phase in ("idle", "error") and not self.capture_active:
+                phase = "delivering"
+        await self.publish(state=phase, connected=bool(current and current.connected.is_set()),
+                           pipeline=current.state["pipeline"] if current else "idle",
+                           error=(current and current.state["error"]) or self.problem,
+                           queue=[dict(id=t.recording, started=t.started, engine=t.state["engine"],
+                                       can_hold=t.holdable(), history_only=t.history_only,
+                                       state=t.state["state"], pipeline=t.state["pipeline"]) for t in takes])
+
+    def advance(self):
+        for take in self.pending_takes:
+            take.turn.set()
+            if not take.history_only:
+                break
+
+    async def dispatch(self, request):
+        if request.get("command") != "hold":
+            return await super().dispatch(request)
+        async with self.lock:
+            if self.shutdown_deadline is not None or self.abandoned:
+                raise RuntimeError("Controller is shutting down")
+            ident = request.get("id")
+            for take in self.pending_takes:
+                if type(ident) is int and take.recording == ident and take.holdable():
+                    if request.get("started", take.started) != take.started:
+                        break  # Stale menu from an earlier service instance.
+                    take.history_only = True
+                    self.advance()
+                    await self.refresh()
+                    return self.state.copy()
+            raise ValueError("Choose a stopped dictation that has not started pasting")
+
+    def toggle_stops(self):
+        if self.pending_takes:
+            return self.capture_active
+        return super().toggle_stops()
+
+    def _check_selection(self):
+        if self.pending_takes and not self.capture_active:
+            return
+        super()._check_selection()
+
+    async def spawn(self):
+        # This parent spawns only process listeners. Controller.start has
+        # accepted the start and checked that the previous session drained.
+        self.process_target = await focus()
+        self.destination.unconfirmed.clear()
+        await super().spawn(target=self.process_target)
+
+    async def start(self):
+        if self.capture_active:
+            return
+        if self.spec()["protocol"] != "jsonl":
+            if self.pending_takes:
+                raise RuntimeError("Wait for queued dictation before starting the listener")
+            return await super().start()
+        name = self.state["engine"]
+        local = name.startswith(("local/", "segmented/local/"))
+        if len(self.pending_takes) >= MAX_PENDING:
+            raise RuntimeError("Dictation queue is full. Wait for an earlier recording to finish.")
+        if local and sum(t.state["engine"].startswith(("local/", "segmented/local/"))
+                         for t in self.pending_takes) >= MAX_LOCAL:
+            raise RuntimeError("Two on-device recognizers are already busy")
+        if not self.pending_takes:
+            self.problem = self.failure = None
+            self.destination.unconfirmed.clear()
+        take, self.standby = self.standby, None
+        if take and take.state["engine"] != name:
+            await self.retire(take)
+            take = None
+        if not take:
+            take = Take(self)
+            self.engines.add(take)
+        self.recording += 1
+        take.recording = self.recording - 1  # Controller.start increments it.
+        take.started = time.time()
+        take.history_only = take.committed = False
+        take.turn.clear()
+        take.settled.clear()
+        self.pending_takes.append(take)
+        self.advance()
+        try:
+            take.target = await focus()
+            await take.start()
+        except BaseException:
+            self.pending_takes.remove(take)
+            await self.retire(take)
+            await self.refresh()
+            raise
+        self.monitor(self.finish_take(take, local))
+        if take.can_standby and not local and not self.priming:
+            self.priming = True
+            self.monitor(self.prime(self.selection))
+
+    async def stop(self):
+        if self.pending_takes:
+            take = self.pending_takes[-1]
+            if self.cut_off:
+                take.cut_off = True
+            if take.capture_active and not self.cut_off:
+                # You can move to the intended editor while dictating.
+                take.target = await focus()
+            try:
+                await take.stop()
+            except Exception as exc:
+                if self.shutdown_deadline is None:
+                    raise
+                # A failed final WAV must not abandon independent takes.
+                self.stop_error = str(exc) or "Could not stop the foreground recording"
+            return
+        if (self.listener and self.listener.segments is not None and self.capture_active
+                and not self.cut_off):
+            self.listener.target = await focus()
+        await super().stop()
+
+    async def accept(self, text, session=None):
+        if session is not None and session.segments is None:
+            # Classic can keep listening while the user moves between apps.
+            # Bind each phrase when it arrives, before any slow text filters.
+            if not self.delivering and self.queue.empty():
+                self.destination.unconfirmed.clear()
+            target = await focus()
+        else:
+            target = session.target if session is not None else self.process_target
+        await super().accept(text, session, target=target)
+
+    async def _deliver(self, phrase):
+        return await deliver_recording(self, phrase, started=time.time(), target=phrase.target)
+
+    async def retire(self, take, *, graceful=False):
+        await take.close(graceful=graceful)
+        self.engines.discard(take)
+
+    async def finish_take(self, take, local):
+        await take.settled.wait()
+        for task in (take.completion_task, take.stop_ack_task, take.engine_cleanup):
+            if task:
+                await asyncio.shield(task)
+        await take.queue.join()
+        if take.state["error"]:
+            self.problem = take.state["error"]
+        if take.state["state"] == "error":
+            self.failure = take.state["error"] or "Dictation failed"
+        self.pending_takes.remove(take)
+        self.advance()
+        await self.refresh()
+        # Keep a single expensive local ASR resident. Cloud cleanup must
+        # never delay the next start, so it retires on its own engine.
+        if (local and take.state["engine"] == self.state["engine"]
+                and self.standby is None and take.state["state"] == "idle"
+                and not self.abandoned and take.connected.is_set()):
+            self.standby = take
+        else:
+            await self.retire(take, graceful=True)
+
+    async def drain_recordings(self):
+        await super().drain_recordings()
+        if self.monitors:
+            await asyncio.wait(self.monitors)
+        if self.standby:
+            standby, self.standby = self.standby, None
+            await self.retire(standby, graceful=True)
+        if self.failure:
+            raise RuntimeError(self.failure)
+
+    def _abandon(self):
+        super()._abandon()
+        for take in self.engines:
+            take._abandon()
+
+    async def close_recordings(self):
+        await super().close_recordings()
+        for task in tuple(self.monitors):
+            task.cancel()
+        await asyncio.gather(*self.monitors, return_exceptions=True)
+        await asyncio.gather(*(take.close() for take in tuple(self.engines)))
+        await self.destination.close()

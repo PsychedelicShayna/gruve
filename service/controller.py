@@ -33,7 +33,8 @@ class SpeechMissing(RuntimeError):
 
 
 class ListenerSession:
-    def __init__(self, buffered):
+    def __init__(self, buffered, target=None):
+        self.target = target
         self.segments = [] if buffered else None
         self.eof = asyncio.Event()
         self.settled = asyncio.Event()  # The outcome of a stop is known.
@@ -57,6 +58,7 @@ class Phrase:
     recording: int
     session: ListenerSession | None = None
     stray: bool = False  # Belongs to no recording.
+    target: str | None = None
 
 
 class Controller:
@@ -82,6 +84,7 @@ class Controller:
         self.control_clients = set()
         self.tasks = set()
         self.capture_active = False
+        self.can_standby = False
         self.engine_failed = False
         self.engine_failure_seq = 0
         self.start_outstanding = False
@@ -147,6 +150,9 @@ class Controller:
                     # recording ack before start() resumes and sets this flag.
                     if obj.get('state') == 'recording':
                         self.capture_active = True
+                elif (ident is None and obj.get('state') == 'idle'
+                      and obj.get('type') is None and obj.get('standby') is True):
+                    self.can_standby = True
                 elif obj.get('type') == 'completion':
                     if self.completion_task is not None and self.engine_completion is not None and not self.engine_completion.done():
                         self.engine_completion.set_result(obj)
@@ -299,9 +305,10 @@ class Controller:
         task.add_done_callback(self.tasks.discard)
         return task
 
-    async def spawn(self):
+    async def spawn(self, *, target=None):
         spec = self.spec()
         self.generation += 1
+        self.can_standby = False
         self.received_segments = 0
         self.speech_error = None
         command = [x.replace('{socket}', str(self.runtime/'speech.sock')) for x in spec['argv']]
@@ -309,7 +316,7 @@ class Controller:
         self.connected.clear()
         name = self.state['engine']
         if spec['protocol'] == 'process' and name in ('parakeet', 'parakeet-classic'):
-            self.listener = self.session = ListenerSession(buffered=name == 'parakeet')
+            self.listener = self.session = ListenerSession(buffered=name == 'parakeet', target=target)
         self.proc = remember(await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE if spec['protocol'] == 'jsonl' else asyncio.subprocess.DEVNULL,
             stderr=None, start_new_session=True,
@@ -562,7 +569,7 @@ class Controller:
             return
         if any(task is not None and not task.done() for task in (self.completion_task, self.stop_ack_task)):
             raise RuntimeError('capture is closed but transcription/delivery is still busy')
-        self.home.resolve()  # A broken input method fails before microphone activation.
+        self.selected_pipeline = self.home.resolve()  # Validate before microphone activation.
         self.recording += 1
         self.session = None
         self.delivery_error = None
@@ -804,12 +811,12 @@ class Controller:
         # Last raw transcript survives any preset or input-method failure.
         save(self.state_path.with_name('last-transcript.txt'), text)
 
-    async def accept(self, text, session=None):
+    async def accept(self, text, session=None, *, target=None):
         """Queue speech with the recording it belongs to, for _permit_action."""
         owed = self.completion_task is not None and not self.completion_task.done()
         stray = (self.spec()['protocol'] == 'jsonl'
                  and not (self.capture_active or self.start_outstanding or owed))
-        await self.queue.put(Phrase(text, self.recording, session, stray))
+        await self.queue.put(Phrase(text, self.recording, session, stray, target))
 
     async def _permit_action(self, phrase):
         """Refuse a command unless its recording was ended by an accepted stop.
@@ -931,6 +938,15 @@ class Controller:
             return names[0 if step == 1 else -1]
         return names[(names.index(current) + step) % len(names)]
 
+    def toggle_stops(self):
+        return self.state['state'] in ('recording', 'connected', 'transcribing')
+
+    async def drain_recordings(self):
+        await self.queue.join()
+
+    async def close_recordings(self):
+        await self.kill()
+
     async def dispatch(self, request):
         command = request.get('command')
         if command == 'status':
@@ -965,7 +981,7 @@ class Controller:
             if (self.shutdown.is_set() or self.abandoned) and command != 'shutdown':
                 raise RuntimeError('controller is shutting down')
             if command in ('start', 'stop', 'toggle'):
-                if command == 'stop' or command == 'toggle' and self.state['state'] in ('recording', 'connected', 'transcribing'):
+                if command == 'stop' or command == 'toggle' and self.toggle_stops():
                     if self.listener is not None:
                         await self.stop()  # It watches the deadline by itself, to keep the text so far.
                     else:
@@ -997,9 +1013,9 @@ class Controller:
                                 await asyncio.shield(self.completion_task)
                             if self.stop_ack_task is not None:
                                 await asyncio.shield(self.stop_ack_task)
+                            await self.drain_recordings()
                             if self.stop_error:
                                 raise RuntimeError(self.stop_error)
-                            await self.queue.join()
                             if self.completion_error or self.delivery_error:
                                 raise RuntimeError(self.completion_error or self.delivery_error)
                             if self.proc:
@@ -1091,7 +1107,8 @@ class Controller:
             await self.shutdown.wait()
         finally:
             self._abandon()
-            await self.kill()
+            # Close speech clients before waiting for the servers themselves.
+            await self.close_recordings()
             if self.answering:  # Each has its answer now, or is refused as soon as it is its turn.
                 await asyncio.wait(self.answering, timeout=2)
             for writer in tuple(self.control_clients):

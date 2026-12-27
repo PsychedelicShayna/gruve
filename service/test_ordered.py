@@ -1,0 +1,390 @@
+"""Exercise the public control socket and multiple actual engine processes."""
+import asyncio
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from .history import History
+from .ordered import OrderedController
+from .pipeline import Home
+from .test_pipeline import script
+from ..core.control import request
+
+
+ENGINE = r'''
+import json, socket, sys, time
+from pathlib import Path
+root = Path(sys.argv[2])
+speech = socket.socket(socket.AF_UNIX)
+speech.connect(sys.argv[1])
+sent = 0
+def send(**fields):
+    print(json.dumps(fields), flush=True)
+if (root/"allows-standby").exists():
+    send(state="idle", standby=True)
+for line in sys.stdin:
+    cmd = json.loads(line)
+    if cmd["command"] == "start":
+        word = (root/"next").read_text()
+        if word == "bad":
+            send(state="error", error="start failed", id=cmd["id"])
+            continue
+        send(state="recording", id=cmd["id"])
+    elif cmd["command"] == "stop":
+        if word == "stop-error":
+            send(state="error", error="WAV finalization failed", id=cmd["id"])
+            continue
+        send(state="transcribing", id=cmd["id"])
+        while not (root/word).exists():
+            time.sleep(.005)
+        if word == "failure":
+            send(type="completion", state="error", error="recognition failed", emitted_segments=sent)
+            continue
+        speech.sendall((json.dumps(dict(label="speech", text=word, start_ms=0, end_ms=1))+"\n").encode())
+        sent += 1
+        send(type="completion", state="idle", emitted_segments=sent)
+        while (root/("cleanup-"+word)).exists():
+            time.sleep(.005)
+    elif cmd["command"] == "shutdown":
+        send(state="stopped", id=cmd["id"])
+        if (root/"check-retirement").exists():
+            time.sleep(.12)
+            (root/"retired").touch()
+        break
+'''
+
+
+class QueueTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.run_dir = self.root / "run"
+        self.file = self.root / "output"
+        self.state = self.root / "selection.json"
+        self.history = History(self.state)
+        self.home = Home(self.root/"settings")
+        self.home.ensure()
+        self.home.select_preset("none")
+        for name in ("capture", "changed"):
+            script(self.home.inputs/name,
+                   f'open({str(self.file)!r}, "a").write("{name} " + sys.stdin.read() + "\\n")')
+        self.home.select_input("capture")
+        config = {name: dict(protocol="jsonl", argv=[sys.executable, "-c", ENGINE, "{socket}", str(self.root)],
+                             connect_timeout=2, command_timeout=3)
+                  for name in ("xai", "soniox", "local/whisper-base")}
+        self.controller = OrderedController({"engines": config}, self.run_dir, self.state, self.home.root)
+        self.serving = asyncio.create_task(self.controller.serve())
+        self.addAsyncCleanup(self.done)
+        await self.until(lambda: (self.run_dir/"control.sock").exists())
+
+    async def done(self):
+        self.controller.shutdown.set()
+        await asyncio.wait_for(self.serving, 5)
+        self.assertFalse([take for take in self.controller.engines if take.proc])
+
+    async def call(self, command, **args):
+        return await asyncio.to_thread(request, self.run_dir, dict(command=command, **args), reply=6)
+
+    async def until(self, check):
+        async with asyncio.timeout(5):
+            while not check():
+                await asyncio.sleep(.01)
+
+    async def begin(self, word):
+        (self.root/"next").write_text(word)
+        status = await self.call("toggle")
+        self.assertEqual(status["state"], "recording")
+        return status
+
+    async def record(self, word):
+        await self.begin(word)
+        await self.call("toggle")
+
+    async def delivered(self):
+        await self.until(lambda: not self.controller.pending_takes)
+
+    def ready(self, *words):
+        for word in words:
+            (self.root/word).touch()
+
+    async def test_reverse_completion_mixed_engines_captures_settings_and_hides_text(self):
+        await self.record("a-long-private-phrase")
+        await self.call("engine", name="soniox")
+        self.home.select_input("changed")
+        self.ready("short")
+        await self.record("short")
+        await self.until(lambda: any(r["status"] == "Waiting" for r in self.history.recent()))
+        self.assertFalse(self.file.exists())
+        state = await self.call("status")
+        self.assertEqual([r["engine"] for r in state["queue"]], ["xai", "soniox"])
+        self.assertNotIn("short", json.dumps(state))
+        self.ready("a-long-private-phrase")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture a-long-private-phrase\nchanged short\n")
+        self.assertEqual([row["text"] for row in self.history.recent()], ["short", "a-long-private-phrase"])
+        self.assertTrue(all(row["status"] == "Delivered" for row in self.history.recent()))
+
+    async def test_filter_can_finish_while_recording_again(self):
+        script(self.home.presets/"slow", f'''
+import time, pathlib
+root=pathlib.Path({str(self.root)!r})
+text=sys.stdin.read()
+(root/"filtering").touch()
+while not (root/"release").exists(): time.sleep(.005)
+sys.stdout.write(text.upper())''')
+        self.home.select_preset("slow")
+        self.ready("first", "second", "cleanup-first")
+        await self.record("first")
+        await self.until(lambda: (self.root/"filtering").exists())
+        self.home.select_preset("none")
+        await self.begin("second")
+        self.ready("release")
+        await self.until(lambda: self.file.exists() and self.file.read_text() == "capture FIRST\n")
+        self.assertEqual((await self.call("status"))["state"], "recording")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture FIRST\ncapture second\n")
+        (self.root/"cleanup-first").unlink()
+        row = self.history.recent()[1]
+        self.assertEqual((row["raw"], row["text"]), ("first", "FIRST"))
+
+    async def test_failed_head_releases_successor_and_reports_the_failure(self):
+        await self.record("failure")
+        self.ready("ok")
+        await self.record("ok")
+        self.ready("failure")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture ok\n")
+        self.assertIn("recognition failed", (await self.call("status"))["error"])
+        self.assertEqual(len(self.history.recent()), 1)
+        await self.call("engine", name="soniox")
+        self.assertIsNone((await self.call("status"))["error"])
+        await self.call("shutdown", timeout=4)
+
+    async def test_hold_a_slow_job_for_history_and_release_even_future_pastes(self):
+        state = await self.begin("later")
+        first = state["queue"][0]
+        self.assertFalse(first["can_hold"])
+        with self.assertRaisesRegex(RuntimeError, "stopped dictation"):
+            await self.call("hold", id=first["id"])
+        await self.call("stop")
+        self.ready("ready", "new")
+        await self.record("ready")
+        await self.until(lambda: "waiting" in self.controller.state["pipeline"])
+        with self.assertRaisesRegex(RuntimeError, "stopped dictation"):
+            await self.call("hold", id=first["id"], started=0)
+        state = await self.call("hold", id=first["id"], started=first["started"])
+        self.assertTrue(state["queue"][0]["history_only"])
+        await self.until(lambda: len(self.controller.pending_takes) == 1)
+        self.assertEqual(self.file.read_text(), "capture ready\n")
+        await self.record("new")
+        await self.until(lambda: len(self.controller.pending_takes) == 1)
+        self.ready("later")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture ready\ncapture new\n")
+        last = self.history.recent()[-1]
+        self.assertEqual((last["text"], last["status"]), ("later", "Kept in history"))
+
+    async def test_failed_start_and_full_queue_never_overtake_or_stop_a_recording(self):
+        await self.record("first")
+        (self.root/"next").write_text("bad")
+        with self.assertRaisesRegex(RuntimeError, "start failed"):
+            await self.call("start")
+        with patch("gruve.service.ordered.MAX_PENDING", 1):
+            with self.assertRaisesRegex(RuntimeError, "queue is full"):
+                await self.call("toggle")
+        self.assertEqual(len(self.controller.pending_takes), 1)
+        self.ready("first")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture first\n")
+
+    async def test_held_result_can_arrive_after_a_full_history_of_newer_results(self):
+        with patch("gruve.service.history.LIMIT", 2):
+            await self.record("late")
+            await self.call("hold", id=1)
+            self.ready("x", "y", "z")
+            for word in "xyz":
+                await self.record(word)
+                await self.until(lambda: len(self.controller.pending_takes) == 1)
+            self.ready("late")
+            await self.delivered()
+            self.assertEqual([r["text"] for r in self.history.recent()], ["z", "late"])
+            self.assertEqual(self.history.recent()[-1]["status"], "Kept in history")
+
+    async def test_changed_target_keeps_the_text_and_never_executes_input(self):
+        self.ready("mine")
+        with patch("gruve.service.ordered.focus", side_effect=["42", "42", "99"]):
+            await self.record("mine")
+            await self.delivered()
+        self.assertFalse(self.file.exists())
+        row, = self.history.recent()
+        self.assertEqual(row["status"], "Not delivered")
+        self.assertEqual(row["text"], "mine")
+
+    async def test_can_select_the_target_while_speaking(self):
+        self.ready("mine")
+        with patch("gruve.service.ordered.focus", side_effect=["42", "99", "99"]):
+            await self.record("mine")
+            await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture mine\n")
+
+    async def test_rejected_listener_start_cannot_retarget_the_last_phrase(self):
+        from .test_controller import LISTENER_ENGINE
+        self.controller.config["engines"]["parakeet"] = dict(
+            protocol="process", connect_timeout=3,
+            argv=[sys.executable, "-c", LISTENER_ENGINE, "{socket}", str(self.root)])
+        await self.call("engine", name="parakeet-classic")
+        script(self.home.presets/"slow", f'''
+import time, pathlib
+root = pathlib.Path({str(self.root)!r})
+(root/"filtering").touch()
+while not (root/"release").exists(): time.sleep(.005)
+sys.stdout.write(sys.stdin.read())''')
+        self.home.select_preset("slow")
+        with patch("gruve.service.ordered.focus", return_value="42") as active:
+            await self.call("start")
+            await self.until(lambda: (self.root/"filtering").exists())
+            await self.call("stop")
+            active.return_value = "99"
+            self.controller.destination.unconfirmed.add("42")
+            with self.assertRaisesRegex(RuntimeError, "busy"):
+                await self.call("start")
+            self.assertEqual(self.controller.destination.unconfirmed, {"42"})
+            self.ready("release")
+            await asyncio.wait_for(self.controller.completion_task, 4)
+        self.assertFalse(self.file.exists())
+        self.assertEqual([r["status"] for r in self.history.recent()], ["Not delivered"] * 2)
+
+    async def test_failure_at_stop_still_drains_pending_recognition(self):
+        await self.record("earlier")
+        await self.begin("stop-error")
+        closing = asyncio.create_task(self.call("shutdown", timeout=4))
+        await self.until(lambda: self.controller.stop_error)
+        self.assertFalse(closing.done())
+        self.ready("earlier")
+        with self.assertRaisesRegex(RuntimeError, "WAV finalization failed"):
+            await closing
+        await asyncio.wait_for(self.serving, 4)
+        self.assertEqual(self.file.read_text(), "capture earlier\n")
+
+    async def test_classic_listener_can_change_windows_between_phrases(self):
+        from .test_controller import LISTENER_ENGINE
+        self.controller.config["engines"]["parakeet"] = dict(
+            protocol="process", connect_timeout=3,
+            argv=[sys.executable, "-c", LISTENER_ENGINE, "{socket}", str(self.root)])
+        await self.call("engine", name="parakeet-classic")
+        with patch("gruve.service.ordered.focus", return_value="42") as active:
+            await self.call("start")
+            await self.until(lambda: self.controller.received_segments == 1)
+            await self.controller.queue.join()
+            active.return_value = "99"
+            await self.call("stop")
+            await asyncio.wait_for(self.controller.completion_task, 4)
+        self.assertEqual(self.file.read_text(), "capture one\ncapture two\n")
+
+    async def test_shutdown_waits_for_cleanup_after_the_engine_replies(self):
+        self.ready("one", "check-retirement")
+        await self.record("one")
+        await self.delivered()
+        await self.call("shutdown", timeout=4)
+        self.assertTrue((self.root/"retired").exists())
+
+    async def test_action_waits_for_previous_take_and_has_no_history_row(self):
+        script(self.home.presets/"last.action", f'open({str(self.file)!r}, "a").write("action " + sys.stdin.read())')
+        await self.record("ordinary")
+        self.home.select_preset("last.action")
+        self.ready("command")
+        await self.record("command")
+        await self.until(lambda: "waiting" in self.controller.state["pipeline"])
+        with self.assertRaisesRegex(RuntimeError, "stopped dictation"):
+            await self.call("hold", id=2)
+        self.assertFalse(self.file.exists())
+        self.ready("ordinary")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture ordinary\naction command")
+        self.assertEqual([r["text"] for r in self.history.recent()], ["ordinary"])
+
+    async def test_shutdown_drains_earlier_result_and_blocks_cut_off_action(self):
+        await self.record("ordinary")
+        script(self.home.presets/"last.action", f'open({str(self.file)!r}, "a").write("bad")')
+        self.home.select_preset("last.action")
+        await self.begin("command")
+        self.ready("ordinary", "command")
+        with self.assertRaisesRegex(RuntimeError, "shutdown ended"):
+            await self.call("shutdown", timeout=4)
+        await asyncio.wait_for(self.serving, 4)
+        self.assertEqual(self.file.read_text(), "capture ordinary\n")
+
+    async def test_shutdown_timeout_cancels_waiting_delivery_and_reaps_engines(self):
+        await self.record("stuck")
+        self.ready("saved")
+        await self.record("saved")
+        await self.until(lambda: any(r["status"] == "Waiting" for r in self.history.recent()))
+        with self.assertRaisesRegex(RuntimeError, "drain timed out"):
+            await self.call("shutdown", timeout=.1)
+        await asyncio.wait_for(self.serving, 4)
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]["text"], "saved")
+
+    async def test_opt_in_standby_preserves_one_mic_and_resets_on_selection(self):
+        self.ready("allows-standby")
+        await self.begin("one")
+        first = self.controller.pending_takes[0]
+        await self.until(lambda: self.controller.standby)
+        standby = self.controller.standby
+        self.assertIsNot(first, standby)
+        self.assertFalse(standby.capture_active)
+        self.assertEqual(self.controller.pending_takes, [first])
+        await self.call("stop")
+        await self.begin("two")
+        self.assertIs(self.controller.pending_takes[-1], standby)
+        await self.call("stop")
+        await self.until(lambda: self.controller.standby)
+        self.ready("one", "two")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture one\ncapture two\n")
+        await self.call("engine", name="soniox")
+        await self.until(lambda: not self.controller.engines)
+        self.assertIsNone(self.controller.standby)
+
+    async def test_warm_local_reuse_keeps_the_announcement_count(self):
+        await self.call("engine", name="local/whisper-base")
+        self.ready("short", "again")
+        await self.record("short")
+        await self.delivered()
+        cached = self.controller.standby
+        self.assertIsNotNone(cached)
+        await self.record("again")
+        await self.delivered()
+        self.assertIs(self.controller.standby, cached)
+        self.assertEqual(self.file.read_text(), "capture short\ncapture again\n")
+        await self.call("shutdown", timeout=4)
+
+    async def test_cleanup_does_not_hold_up_next_capture_or_delivery(self):
+        self.ready("one", "two", "cleanup-one")
+        await self.record("one")
+        await self.delivered()
+        self.assertTrue(self.controller.monitors)
+        async with asyncio.timeout(3):
+            await self.record("two")
+            await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture one\ncapture two\n")
+        (self.root/"cleanup-one").unlink()
+        await self.call("shutdown", timeout=4)
+
+    async def test_duplicate_start_is_idempotent_and_stop_does_not_start_again(self):
+        await self.begin("one")
+        first = self.controller.pending_takes[0]
+        await self.call("start")
+        self.assertEqual(self.controller.pending_takes, [first])
+        await self.call("stop")
+        await self.call("stop")
+        self.assertFalse(self.controller.capture_active)
+        self.assertEqual(self.controller.pending_takes, [first])
+        self.ready("one")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture one\n")

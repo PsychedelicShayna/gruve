@@ -25,7 +25,7 @@ pub struct X11Desk {
     pictures: PathBuf,
 }
 
-fn create_unseen_window(connection: &RustConnection, root: u32) -> Result<u32, DeskStop> {
+pub(crate) fn create_unseen_window(connection: &RustConnection, root: u32) -> Result<u32, DeskStop> {
     let window = connection.generate_id()?;
     connection
         .create_window(

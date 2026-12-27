@@ -20,8 +20,16 @@ def main():
     for name in ('daemon', 'start', 'stop', 'toggle', 'status', 'subscribe'):
         sub.add_parser(name)
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
+    hold = sub.add_parser('hold', help='Keep a stopped dictation in history and release the next paste')
+    hold.add_argument('id', type=int, help='Queue number from gruve status')
     sub.add_parser('configure', help='rofi picker for the engine, input method and preset')
     sub.add_parser('filters', help='Manage dictation filters and generate or edit stages with a prompt')
+    history = sub.add_parser('history', help='List, copy or clear local dictation history')
+    actions = history.add_subparsers(dest='operation')
+    actions.add_parser('clear', help='Remove all saved history entries')
+    copy = actions.add_parser('copy', help='Copy an entry to the clipboard by its id')
+    copy.add_argument('id')
+    copy.add_argument('--raw', action='store_true', help='Use the transcript before filters')
     method = sub.add_parser('input', help='Show or select the active input method')
     method.add_argument('name', nargs='?')
     preset = sub.add_parser('preset', help='Show or select the active preset; "none" delivers the raw transcript')
@@ -50,11 +58,20 @@ def main():
             else:
                 print('paused' if flag.exists() else 'active')
             return 0
-        if args.command == 'daemon':
+        if args.command == 'history':
+            from .history import History
+            history = History(args.state)
+            if args.operation == 'clear':
+                history.clear()
+            elif args.operation == 'copy':
+                history.copy(args.id, raw=args.raw)
+            else:
+                print(json.dumps(history.recent(), ensure_ascii=False, indent=2))
+        elif args.command == 'daemon':
             import asyncio
-            from .controller import Controller
+            from .ordered import OrderedController
             home.ensure()
-            asyncio.run(Controller(load_config(args.config), args.runtime, args.state, home.root).serve())
+            asyncio.run(OrderedController(load_config(args.config), args.runtime, args.state, home.root).serve())
         elif args.command == 'subscribe':
             subscribe(args.runtime)
         elif args.command == 'configure':
@@ -77,6 +94,8 @@ def main():
             data = {'command': args.command}
             if args.command == 'engine':
                 data['name'] = args.name
+            if args.command == 'hold':
+                data['id'] = args.id
             if args.command == 'usage':
                 data['usage'] = json.loads(args.json)
             if args.command == 'shutdown':
