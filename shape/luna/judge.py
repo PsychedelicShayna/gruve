@@ -6,7 +6,7 @@ import re
 from .draft import Edit, Frame, Refused, Revision
 from .policy import (CHECK_POLICY, CUT, CUT_POLICY, DELETION, LATER, LATER_POLICY, MASK, MASK_POLICY, REACTION,
                      REACTION_POLICY, REPAIR, REPLY, ROUTE, SCOPE, SETTING, SPELLING, VERIFY,
-                     WORD, WORD_POLICY, WRITE)
+                     WORD, WORD_POLICY, WRITE, with_context)
 
 ADDRESS = re.compile(r"\b(?:luna|decisions)\b", re.IGNORECASE)
 
@@ -102,7 +102,8 @@ async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False, r
     if rev.mark and rev.edit.kind in ("change", "remove"):
         result = Frame(frame.raw, rev).text
         data["edited_excerpt"] = result[max(0, rev.mark.start-100):rev.mark.start+len(rev.mark.after)+100]
-    check, quote = await pair(api.score(CHECK_POLICY, data, VERIFY), api.score(MASK_POLICY, gap, MASK))
+    check, quote = await pair(api.score(with_context(CHECK_POLICY, context), data, VERIFY),
+                              api.score(MASK_POLICY, gap, MASK))
     confidence = min(check["direct"], check["faithful"], check["bounded"])
     # A destructive edit needs stronger agreement. A score is a signal, not
     # a calibrated probability of user satisfaction.
@@ -146,9 +147,10 @@ async def consider(api, frame, context, repairs, report, *, visible=True, publis
         return None
     data = passage(frame, context)
     reaction_ready = False
+    route_policy = with_context(SETTING, context)
     scores = None
     if followup.strip():
-        scores, reply = await pair(api.score(SETTING, data, ROUTE), api.score(
+        scores, reply = await pair(api.score(route_policy, data, ROUTE), api.score(
             REACTION_POLICY, reaction(frame, followup), REACTION))
         support = max(reply.values())
         if support >= .85 and min(reply.values()) < .2:
@@ -160,7 +162,7 @@ async def consider(api, frame, context, repairs, report, *, visible=True, publis
                 reaction_ready = True
                 data["reaction"] = "remove"
     elif named:
-        scores = await api.score(SETTING, data, ROUTE)
+        scores = await api.score(route_policy, data, ROUTE)
     removal = False
     if scores and (scores["address"] >= .55 or reaction_ready) and scores["quotation"] < .4:
         address, complete = scores["address"], scores["complete"]
@@ -187,7 +189,8 @@ async def consider(api, frame, context, repairs, report, *, visible=True, publis
         return None
     report(reading)
     try:
-        edit = Edit.parse(await api.write(WRITE, dict(**data, mode=mode)))
+        policy = with_context(WRITE, context) if mode == "command" else WRITE
+        edit = Edit.parse(await api.write(policy, dict(**data, mode=mode)))
         if (edit.kind == "repair") != (mode == "repair"):
             raise Refused
         if edit.drops_words() and not removal:

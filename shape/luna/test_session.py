@@ -6,7 +6,7 @@ from unittest.mock import patch
 from .__main__ import replay
 from .client import Unavailable
 from .session import Session
-from .policy import CUT, DELETION, LATER, MASK, REACTION, REPAIR, REPLY, ROUTE, SCOPE, VERIFY, WORD
+from .policy import CUT, DELETION, LATER, MASK, PREVIOUS_TERM, REACTION, REPAIR, REPLY, ROUTE, SCOPE, VERIFY, WORD
 
 
 class Model:
@@ -14,6 +14,7 @@ class Model:
         self.scores = scores
         self.writes = []
         self.reads = []
+        self.policies = []
         self.closed = False
         self.wait = None
         self.writing = asyncio.Event()
@@ -21,6 +22,7 @@ class Model:
 
     async def score(self, policy, data, qs):
         self.reads.append((qs, data))
+        self.policies.append((qs, policy))
         if qs is ROUTE:
             answer = dict(address=.93, complete=.98, quotation=.03,
                           remove=.95 if self.change["kind"] == "remove" else .02)
@@ -48,6 +50,7 @@ class Model:
 
     async def write(self, policy, data):
         self.writes.append(data)
+        self.policies.append(("write", policy))
         self.writing.set()
         if self.wait:
             await self.wait.wait()
@@ -208,6 +211,27 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await s.finish(raw)).text, raw)
         self.assertFalse(api.writes)
         self.assertEqual([q for q, _ in api.reads], [ROUTE])
+
+    async def test_previous_term_is_read_only_and_only_for_an_opted_in_draft(self):
+        prior = "We chose blue yesterday."
+        command = "Luna, change red to the color from my last dictation."
+        for context in ("", prior):
+            api = Model()
+            api.change["instruction"] = command
+            if not context:
+                api.change.update(kind="wait", find="", replace="")
+            s = self.editor(api, context=context)
+            raw = "A red box. " + command
+            result = await s.finish(raw)
+            self.assertEqual(result.text, "A blue box." if context else raw)
+            self.assertEqual(api.writes[0]["context"], context)
+            self.assertEqual([q for q, p in api.policies if PREVIOUS_TERM in p],
+                             [ROUTE, "write", VERIFY] if context else [])
+        api = Model()
+        api.change.update(instruction=command, find="yesterday")
+        raw = "A red box. " + command
+        result = await self.editor(api, context=prior).finish(raw)
+        self.assertEqual(result.text, raw)
 
     async def test_timeout_or_failure_keeps_original(self):
         api = Model()

@@ -18,4 +18,8 @@ A successful edit returns “The kite was blue. We can fly it tomorrow.” Try r
 
 The direct OpenAI client uses Luna Decisions for scores and Luna Responses for edits. It requests the fast tier, low reasoning, streaming, and disabled Responses storage. Only the stable rubric is marked as an explicit cache prefix. Earlier terms, if supplied by a caller, are bounded read-only text. A cache hit does not confer conversation memory. No OpenRouter fallback is used.
 
+With spelling checks enabled, Luna checks prose for literal wording before proposing a name correction. It compares the old and new wording in both orders. For an undo it sees the edited passage on each side of the change, so “undo the folder color” has a subject. The check for deleting an underlined word still sees just that word.
+
+The optional 60-second memory can help identify one term in a new request. For example, dictate “We chose violet for the index cards.” After delivery, stay in the same window and pipeline and say “The folder is white. Luna, replace white with the color we picked for the index cards in my last dictation.” Only the current draft can change. A model can still miss a reference or get it wrong. Tabs in the same window share its identity. Leave memory off if that distinction matters.
+
 Run `core/python/run_tests.py shape/luna` for isolated tests with a simulated model and no API calls.
