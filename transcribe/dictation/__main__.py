@@ -13,7 +13,7 @@ import tempfile
 import time
 import wave
 
-from ...core import process as _  # In a test, it replaces the recorders with ones that refuse.
+from ...core.process import remember
 from ...core.paths import python_path, state_home
 from .compose import Draft
 from .job import PROVIDERS, choose_model, preflight
@@ -28,7 +28,7 @@ async def terminate(process):
         with contextlib.suppress(ProcessLookupError):
             # Every process launched here owns a new session. Include gruve-asr
             # when a local worker is still decoding on a cancelled request.
-            os.killpg(process.pid, signal.SIGKILL)
+            process.started.send_group(signal.SIGKILL)
     await process.wait()
 
 
@@ -39,10 +39,10 @@ class Workers:
         self.idle = []
 
     async def start(self):
-        return await asyncio.create_subprocess_exec(
+        return remember(await asyncio.create_subprocess_exec(
             sys.executable, "-P", "-m", "gruve.transcribe.dictation.job",
             self.options.provider, self.options.language, self.options.model, stdin=PIPE, stdout=PIPE,
-            env=dict(os.environ, PYTHONPATH=python_path()), start_new_session=True)
+            env=dict(os.environ, PYTHONPATH=python_path()), start_new_session=True))
 
     async def __aenter__(self):
         self.owner = asyncio.current_task()
@@ -119,9 +119,9 @@ async def feed_wave(path, output, stop, realtime):
 
 async def microphone(output, stop):
     # Isolate the recorder from Ctrl-C so it can finish the word in progress.
-    mic = await asyncio.create_subprocess_exec(
+    mic = remember(await asyncio.create_subprocess_exec(
         "pw-record", "--raw", "--rate", "16000", "--channels", "1",
-        "--format", "s16", "-", stdin=DEVNULL, stdout=PIPE, start_new_session=True)
+        "--format", "s16", "-", stdin=DEVNULL, stdout=PIPE, start_new_session=True))
 
     requested = forced = received = False
 
@@ -158,9 +158,9 @@ async def microphone(output, stop):
 async def capture(options, directory, draft, stop, submit):
     level = getattr(options, "pause_db", None)
     pause = [] if level is None else ["--level-db", str(level)]
-    cutter = await asyncio.create_subprocess_exec(
+    cutter = remember(await asyncio.create_subprocess_exec(
         CUTTER, *pause, str(options.soft), str(options.hard), cwd=directory,
-        stdin=PIPE, stdout=PIPE, start_new_session=True)
+        stdin=PIPE, stdout=PIPE, start_new_session=True))
     if options.wav:
         source = asyncio.create_task(feed_wave(options.wav, cutter.stdin, stop, options.realtime))
     else:
