@@ -1,0 +1,253 @@
+"""Qt is optional. Exercise the real pages without a display, microphone or user services."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+try:
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtTest import QTest
+except ImportError:
+    raise unittest.SkipTest("PySide6 is optional")
+
+from . import home
+from .devices import Assistant, REGULAR, TRIAL
+from .extras import Overlay
+from .pipelines import Pipelines
+from .recognize import Recognize, MODES
+from .results import HistoryPage, QueuePage, changes
+from .session import Session
+from .ui import Shell
+from .voices import Voices
+from ...core.engines import AFTER_STOP, SEGMENTED, STREAMING, RECOGNITION
+from ...core.segmentation import Segmentation
+from ...service.pipeline import Home
+
+
+class MenuTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
+            cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(tmp)
+        self.home = Home(self.root/"config")
+        self.home.ensure()
+        self.session = s = Session(self.home, self.root, self.root/"state")
+        s.data = {"state": "idle", "engine": "segments-soniox", "queue": []}
+        # Run the local UI tasks synchronously, with all external services replaced.
+        s.run = self.inline
+        self.sent = []
+        s.command = self.command
+        self.enterContext(patch.object(home, "assistant_state", return_value={REGULAR:"On", TRIAL:"Off"}))
+        self.enterContext(patch.object(home, "current_voice", return_value="Fable"))
+        self.enterContext(patch.object(home, "phone_status", return_value="Unavailable"))
+        self.shell = Shell(s)
+        self.shell.open(home.Menu)
+        self.shell.show()
+        self.menu = self.shell.current
+        self.addCleanup(self.close)
+
+    def close(self):
+        self.shell.close()
+        self.shell.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def inline(self, task, done=None, *, finally_=None, **kwargs):
+        value = task()
+        if done:
+            done(value)
+        if finally_:
+            finally_()
+
+    def command(self, message, done, **kwargs):
+        if message["command"] == "engines":
+            done(dict(engine="segments-soniox", engines=[*RECOGNITION, "third-party"]))
+        else:
+            self.sent.append(message)
+
+    def test_search_enter_back_and_offline(self):
+        self.assertTrue(self.menu.clip.parentWidget().isHidden())
+        self.menu.search.setText("vad")
+        self.assertEqual(self.menu.matches(), [self.menu.rows["Mode"]])
+        QTest.keyClick(self.menu.search, Qt.Key_Return)
+        self.assertIsInstance(self.shell.current, Recognize)
+        self.session.data = {}
+        self.session.changed.emit({})
+        self.assertFalse(self.shell.current.use.isEnabled())
+        QTest.keyClick(self.shell, Qt.Key_Escape)
+        self.assertEqual(self.shell.current, self.menu)
+        self.assertEqual(self.menu.rows["Provider"].value.text(), "Offline")
+        self.assertFalse(self.sent)
+
+    def test_every_advertised_engine_can_be_selected(self):
+        self.shell.open(Recognize)
+        page = self.shell.current
+        seen = set()
+        for i in range(page.provider.count()):
+            page.provider.setCurrentIndex(i)
+            for mode in (None, *MODES):
+                if mode:
+                    if not page.segments[mode].isEnabled():
+                        continue
+                    page.segments[mode].click()
+                for j in range(page.model.count()):
+                    page.model.setCurrentIndex(j)
+                    engine = page.model.currentData()
+                    seen.add(engine)
+                    if page.key:
+                        self.assertEqual(page.key, (RECOGNITION[engine].provider, RECOGNITION[engine].mode))
+                        self.assertEqual(page.gates.parentWidget().isHidden(), page.mode == STREAMING)
+                    self.assertTrue(page.use.isEnabled())
+        self.assertEqual(seen, {*RECOGNITION, "third-party"})
+        self.assertFalse(self.sent)
+
+    def test_unsaved_settings_follow_provider_and_mode(self):
+        self.shell.open(Recognize)
+        page = self.shell.current
+        page.hard.setValue(14)
+        page.soft.setValue(11)
+        page.detector.setCurrentIndex(page.detector.findData("off"))
+        page.pause.setValue(-42)
+        page.band.setValue(35)
+        page.segments[STREAMING].click()
+        self.assertFalse(page.settings().enabled)
+        page.cycle(1)
+        page.segments[SEGMENTED].click()
+        self.assertEqual(page.soft.value(), 6)
+        page.cycle(-1)
+        self.assertEqual(page.soft.value(), 11)
+        self.assertEqual(page.pause.value(), -42)
+        self.assertFalse(Segmentation.path("soniox", self.home.root).exists())
+        page.use.click()
+        message, = self.sent
+        self.assertEqual(message["name"], "segments-soniox")
+        self.assertEqual(message["command"], "configure")
+        self.assertEqual(message["settings"]["capture"]["band_percent"], 35)
+
+    def test_reset_can_repair_invalid_saved_profile_without_writing_during_preview(self):
+        path = Segmentation.path("soniox", self.home.root)
+        path.parent.mkdir()
+        path.write_text("corrupt")
+        self.shell.open(Recognize)
+        page = self.shell.current
+        self.assertFalse(page.use.isEnabled())
+        page.reset.click()
+        self.assertTrue(page.use.isEnabled())
+        self.assertEqual(page.soft.value(), 6)
+        page.use.click()
+        self.assertEqual(self.sent[0]["command"], "configure")
+        self.assertEqual(path.read_text(), "corrupt")
+
+    def test_unchanged_controls_only_switch_engine(self):
+        self.shell.open(Recognize)
+        page = self.shell.current
+        page.use.click()
+        self.assertEqual(self.sent, [{"command": "engine", "name": "segments-soniox"}])
+
+    def test_history_is_plain_text_and_flag_hides_preview(self):
+        raw = "Open <tag> red"
+        result = "Open <tag> blue"
+        history = self.session.history
+        key = history.start(12, "soniox", "sample", raw)
+        history.update(key, "Delivered", result)
+        self.session.read_history()
+        self.assertIn("&lt;tag&gt;", self.menu.preview.text())
+        self.assertIn("line-through", self.menu.preview.text())
+        self.assertIn("underline", self.menu.preview.text())
+        self.assertIsNone(changes("large"*5000, "small")[1])
+        self.shell.open(Overlay)
+        self.shell.current.hide_preview.setChecked(True)
+        self.shell.current.apply()
+        self.assertTrue(self.menu.clip.parentWidget().isHidden())
+        self.assertFalse(self.menu.preview.text())
+        self.shell.open(HistoryPage)
+        page = self.shell.current
+        page.search.setText("red")
+        self.assertEqual(page.text.toPlainText(), result)
+        page.show_text("Original")
+        self.assertEqual(page.text.toPlainText(), raw)
+        page.search.setText("missing")
+        self.assertIsNone(page.list.currentItem())
+        self.assertFalse(page.text.toPlainText())
+
+    def test_result_after_leaving_page_cannot_replace_the_new_page_hint(self):
+        self.shell.open(Overlay)
+        previous = self.shell.current
+        self.shell.back()
+        self.session._jobs[1] = (previous, None, None, None, None)
+        hint = self.shell.footer.text()
+        self.session._finished(1, None, "An old request failed")
+        self.assertEqual(self.shell.footer.text(), hint)
+
+    def test_hold_includes_recording_identity_and_disables_after_commit(self):
+        item = dict(id=5, started=1234, engine="xai", state="transcribing",
+                    pipeline="idle", history_only=False, can_hold=True)
+        self.session.data["queue"] = [item]
+        self.shell.open(QueuePage)
+        page = self.shell.current
+        _, _, hold = page.jobs[(5, 1234)]
+        hold.click()
+        self.assertEqual(self.sent, [dict(command="hold", id=5, started=1234)])
+        page.refresh(dict(queue=[dict(item, can_hold=False)]))
+        self.assertTrue(hold.isHidden())
+        page.refresh({})
+        self.assertFalse(page.jobs)
+
+    def test_action_pipeline_disables_delivery_and_decline_changes_nothing(self):
+        self.home.select_preset(None)
+        action = self.home.presets / "demo.action"
+        action.write_text("#!/bin/sh\nexit 7\n")
+        action.chmod(0o700)
+        self.shell.open(Pipelines)
+        page = self.shell.current
+        page.load("demo.action")
+        self.assertFalse(page.method.isEnabled())
+        with patch.object(page, "confirm", return_value=False):
+            page.activate()
+        self.assertIsNone(self.home.preset())
+
+    def test_pipeline_that_gains_an_action_requires_a_second_review(self):
+        self.home.select_preset(None)
+        folder = self.home.presets / "demo"
+        folder.mkdir()
+        self.shell.open(Pipelines)
+        page = self.shell.current
+        page.load("demo")
+        action = folder / "later.action"
+        action.write_text("#!/bin/sh\nexit 7\n")
+        action.chmod(0o700)
+        page.activate()
+        self.assertIsNone(self.home.preset())
+        self.assertFalse(page.method.isEnabled())
+
+    def test_read_aloud_settings_are_sent_only_on_apply(self):
+        row = dict(id="local:bm_fable", name="Fable", style="Male", language_name="British",
+                   defaults={"speed": 1, "initial_silence": 7})
+        data = dict(choice=row["id"], tweaks={row["id"]: {"speed": 1.25}})
+        with patch("gruve.apps.controls.voices.choices", return_value=(data, [row])), \
+                patch("gruve.apps.controls.voices.request") as request:
+            self.shell.open(Voices)
+            page = self.shell.current
+            self.assertEqual(page.speed.value(), 125)
+            page.describe(defaults=True)
+            self.assertEqual(page.speed.value(), 100)
+            request.assert_not_called()
+            page.apply()
+            self.assertEqual(request.call_args.args[1]["tweaks"], row["defaults"])
+
+    def test_assistant_does_not_launch_on_open(self):
+        with patch("gruve.apps.controls.devices.assistant_state", return_value={REGULAR:"On", TRIAL:"Off"}), \
+                patch("gruve.apps.controls.devices.order") as order:
+            self.shell.open(Assistant)
+            page = self.shell.current
+            self.assertTrue(page.controls[TRIAL][1]["check"].isVisibleTo(page))
+            self.assertTrue(page.controls[REGULAR][1]["talk"].isVisibleTo(page))
+            with patch.object(page, "confirm", return_value=False):
+                page.act(TRIAL, ["try"])
+            order.assert_not_called()
