@@ -9,7 +9,7 @@ from pathlib import Path
 from ..core.process import run
 from ..deliver.input_methods import INPUT_TIMEOUT, InputMethods
 from ..shape.filters.presets import Presets
-from ..shape.filters.stages import Transform
+from ..shape.filters.stages import Luna, Transform
 
 STAGE_TIMEOUT = 90
 ACTION_TIMEOUT = 210  # A decision can dispatch a separate 180 s code request.
@@ -18,8 +18,12 @@ ACTION_TIMEOUT = 210  # A decision can dispatch a separate 180 s code request.
 @dataclass(frozen=True)
 class Pipeline:
     preset: str | None
-    stages: tuple[Path | Transform, ...]
+    stages: tuple[Path | Transform | Luna, ...]
     input_method: Path
+
+    @property
+    def luna(self):
+        return self.stages[0] if self.stages and isinstance(self.stages[0], Luna) else None
 
     @property
     def action(self):
@@ -43,14 +47,24 @@ class Home(Presets, InputMethods):
         return Pipeline(self.preset(), self.stages(), self.resolve_input())
 
 
-async def deliver(pipeline, text, publish, *, before_delivery=None, send=None):
+async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, edited=None):
     """Run the preset stages then the input method; returns a warning or None."""
     warning = None
     processed = text
     # An action owns delivery. A missing decision or failed prerequisite must
     # never turn an editing command into a paste in the focused application.
     action = pipeline.action
-    for stage in pipeline.stages:
+    for index, stage in enumerate(pipeline.stages):
+        if isinstance(stage, Luna):
+            if index or action:
+                raise ValueError('Invalid Luna pipeline')
+            if edited is None:
+                warning = 'Luna unavailable in this recording mode. Kept the original transcript'
+            else:
+                warning = edited.warning
+                if stage.mode == 'apply' and edited.text.strip():
+                    processed = edited.text
+            continue
         if stage.suffix == '.action' and before_delivery:
             await before_delivery(processed)
         await publish(pipeline=f'processing {stage.name}')

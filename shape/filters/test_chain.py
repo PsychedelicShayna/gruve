@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from . import chain
 from ...service import pipeline
+from ..luna.session import Result
 
 
 def script(path, body='cat'):
@@ -43,10 +44,46 @@ class ChainTest(unittest.TestCase):
     def save(self, stages, name='mine'):
         return chain.save(self.home, name, chain.load(self.home, name)['revision'], stages)
 
-    def deliver(self, text):
+    def deliver(self, text, **options):
         async def publish(**_):
             pass
-        return asyncio.run(pipeline.deliver(self.home.resolve(), text, publish))
+        return asyncio.run(pipeline.deliver(self.home.resolve(), text, publish, **options))
+
+    def test_only_direct_opt_in_and_text_delivery_for_luna(self):
+        step = dict(type='luna', mode='preview', context=False, repairs=False)
+        script(self.folder / 'send.action')
+        script(self.home.presets / 'other.action')
+        for stages in ([dict(step, mode='enabled')], [dict(step, context=1)], [dict(step, repairs='off')],
+                       [dict(step, model='x')], [step, step], [{'type':'trim'}, step],
+                       [step, file('send.action')], [step, preset('other.action')]):
+            with self.subTest(stages), self.assertRaises(ValueError):
+                self.save(stages)
+        parent = self.home.presets / 'parent'
+        parent.mkdir()
+        self.save([step])
+        self.assertNotIn('mine', [p['name'] for p in chain.load(self.home,'parent')['presets']])
+        with self.assertRaisesRegex(ValueError, 'directly'):
+            self.save([preset('mine')], 'parent')
+        self.save([])
+        self.save([preset('mine')], 'parent')
+        with self.assertRaisesRegex(ValueError, 'Would break'):
+            self.save([step])
+
+    def test_preview_stays_raw_and_apply_runs_before_regular_filters(self):
+        step = dict(type='luna', mode='preview', context=False, repairs=True)
+        more = {'type':'suffix','text':'!'}
+        self.save([step, more])
+        raw, result = 'Red. Luna fix red.', Result('Blue.')
+        self.assertIsNone(self.deliver(raw, edited=result))
+        self.assertEqual(self.output.read_text(), raw + '!')
+        self.save([dict(step, mode='apply'), more])
+        self.assertIsNone(self.deliver(raw, edited=result))
+        self.assertEqual(self.output.read_text(), 'Blue.!')
+        self.assertIn('Luna unavailable', self.deliver(raw))
+        self.assertEqual(self.output.read_text(), raw + '!')
+        self.save([dict(step, mode='apply'), {'type':'replace','find':'Blue.','replace':''}])
+        self.assertIn('delivered raw', self.deliver(raw, edited=result))
+        self.assertEqual(self.output.read_text(), raw)
 
     def test_legacy_import_reorder_reuse_and_omit_without_modifying_files(self):
         script(self.folder / '20-second', 'cat; printf 2')
