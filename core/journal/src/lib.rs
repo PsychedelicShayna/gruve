@@ -250,6 +250,8 @@ fn belongs_to(event: &Event) -> Home {
         | Event::TurnEnded { .. }
         | Event::ReportSeen { .. }
         | Event::ToolCall { .. }
+        | Event::ShellStarted { .. }
+        | Event::ShellEnded { .. }
         | Event::WorkerProgress { .. }
         | Event::WorkerDone { .. }
         | Event::DeskAsk { .. }
@@ -272,8 +274,6 @@ fn belongs_to(event: &Event) -> Home {
         | Event::TurnStarted
         | Event::AgentRetry { .. }
         | Event::AgentAlive
-        | Event::ShellStarted { .. }
-        | Event::ShellEnded { .. }
         | Event::NewSessionWanted
         | Event::NewSessionDone { .. }
         | Event::WorkerBegan { .. }
