@@ -19,6 +19,7 @@ from ..core.menu_window import current as controls_window
 from ..core.process import run
 from ..deliver.guarded import Destination, focus
 from ..shape.filters import chain
+from ..shape.luna.session import Result
 
 
 MAX_PENDING = 8
@@ -118,15 +119,24 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     async def send(method, text):
         destination = owner.parent.destination if turn else owner.destination
         await destination.send(method, text, target)
-        if editor and editor.remembered == text:
+        if editor and target == editor.target and remembered == text:
             # Never feed text added by a later script back to the model.
             owner.parent.editors.remember(editor, text)
 
     try:
-        edited = None
-        if editor:
-            await owner.publish(pipeline="finishing Luna preview" if editor.preview else "finishing Luna edits")
+        edited = remembered = None
+        if editor and editor.preview:
+            # A preview never changes delivery. Transfer the editor out
+            # of this take so its view can finish independently of paste.
+            owner.editor = None
+            if not editor.hidden_preview() and not editor.invalid:
+                remembered = phrase.text
+            owner.parent.monitor(owner.parent.finish_preview(editor, phrase.text, target))
+            edited = Result(phrase.text)
+        elif editor:
+            await owner.publish(pipeline="finishing Luna edits")
             edited = await editor.finish(phrase.text, target)
+            remembered = editor.remembered
         warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before, send=send, edited=edited)
     except HistoryOnly:
         if not await save(history.update, ident, "Kept in history"):
@@ -266,6 +276,18 @@ class OrderedController(Controller):
         monitor = asyncio.create_task(coroutine)
         self.monitors.add(monitor)
         monitor.add_done_callback(self.monitors.discard)
+
+    async def finish_preview(self, editor, text, target):
+        try:
+            result = await editor.finish(text, target)
+            warning = result.warning
+        except Exception:
+            warning = "Luna preview unavailable"
+        finally:
+            await editor.close()
+        if warning and self.editors.foreground is editor and not editor.superseded and not self.abandoned:
+            self.problem = self.problem or warning
+            await self.refresh()
 
     async def prime(self, selection):
         """Prepare at most one idle cloud process. Never start a recording."""

@@ -171,6 +171,10 @@ A text pipeline can include one direct first step such as `{"type":"luna","mode"
 
 With repairs enabled, Luna can also check ordinary speech for likely spelling errors. With context enabled the next recording may use up to 3,000 characters from the previous successful result within 60 seconds. It must use the same pipeline, delivery method and known X11 window. Tabs in one window share that identity. Downstream changes and held results are excluded. The service keeps this excerpt in memory separately from History.
 
+An explicit address works without timing evidence. For an implicit reply like “undo that” the panel must have drawn the mark before a new segment started. A delayed upload does not make earlier speech eligible. The timing check is conservative when pauses were removed or segments overlap. Streaming only supplies a rolling transcript, so name Luna for feedback in that mode.
+
+Preview lets the original words continue immediately and finishes rendering separately. A new recording dismisses the older view. Apply waits for a final check and keeps any evidence of a previously displayed edit if a new take starts. Window checks happen at recording start and explicit stop. Switching away and back between checks is invisible. Selecting another window at stop cancels speculation that used an earlier excerpt. An already sent request cannot be withdrawn.
+
 #### Python filters in the native menu
 
 Open **Python gallery** from the Pipeline page or select a Python step and press Enter. **+ Python** starts a new library filter. New filters use the function below. You can add imports and helper functions. The saved file includes a small adapter that reads standard input and writes the result. Older scripts open as complete executables, including the first line and their own input and output handling.

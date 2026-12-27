@@ -248,9 +248,9 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         await self.call("configure", **configure)
         self.assertEqual(json.loads(path.read_text())["max_seconds"], 12)
 
-    def luna(self, *more):
+    def luna(self, *more, mode="apply"):
         (self.home.presets/"editor").mkdir()
-        step = dict(type="luna", mode="apply", repairs=False, context=True)
+        step = dict(type="luna", mode=mode, repairs=False, context=True)
         chain.save(self.home, "editor", chain.load(self.home, "editor")["revision"], [step, *more])
         self.home.select_preset("editor")
         self.controller.config["engines"]["segments-soniox"] = self.controller.config["engines"]["soniox"]
@@ -282,6 +282,28 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.controller.editors.previous.text, "A blue kite.")
         self.assertIsNone(take.editor)
         self.assertTrue(api.closed)
+
+    async def test_preview_writer_cannot_delay_delivery_or_survive_the_next_take(self):
+        from ..shape.luna.test_session import Model
+        self.enterContext(patch("gruve.service.edit_panel.Panel.show"))
+        (self.home.root/"show-words").touch()
+        api = Model()
+        api.wait = asyncio.Event()
+        self.enterContext(patch("gruve.shape.luna.session.OpenAI", return_value=api))
+        self.luna(mode="preview")
+        word = "A red kite. Luna fix red."
+        self.ready(word, "next")
+        await self.record(word)
+        await self.until(lambda: api.writing.is_set())
+        await asyncio.wait_for(self.delivered(), 2)
+        self.assertFalse(api.closed)
+        self.assertEqual(self.file.read_text(), f"capture {word}\n")
+        self.home.select_preset("none")
+        await self.record("next")
+        await self.delivered()
+        await self.until(lambda: api.closed)
+        self.assertEqual(self.file.read_text(), f"capture {word}\ncapture next\n")
+        self.assertFalse((await self.call("status"))["error"])
 
     async def test_target_change_revokes_prior_context_before_late_draft(self):
         from ..shape.luna.test_session import Model

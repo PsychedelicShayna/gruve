@@ -58,7 +58,10 @@ class Editors:
         return self.foreground
 
     async def close(self):
+        last = self.foreground
         self.begin(None, None, None, False)
+        if last:
+            await last.close()
         await asyncio.gather(*tuple(self.retiring), return_exceptions=True)
 
 
@@ -72,6 +75,7 @@ class Editor:
         self.receipt = None
         self.length = self.pending = 0
         self.done = self.invalid = False
+        self.superseded = False
         self.preview = plan.luna.mode == "preview"
         self.panel = Panel(self.preview) if show else None
         self.session = self.new_session(context)
@@ -82,11 +86,16 @@ class Editor:
                        visible=bool(self.panel), displayed=self.displayed)
 
     def supersede(self):
+        self.superseded = True
         # Replacing an intact view to show the next take differs from losing
         # the display to a lock or a crash. Keep only this mark's receipt.
         if self.session and self.panel.displayed(self.session.document.frame):
             self.receipt = (self.panel.revision, self.panel.drawn)
         self.panel.dismiss()
+        if self.preview and self.session:
+            for task in (self.session.task, self.session.finalizer):
+                if task and not task.done():
+                    task.cancel()
 
     def displayed(self, frame):
         """Only speech that started after the mark can implicitly answer it."""

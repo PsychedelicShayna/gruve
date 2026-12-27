@@ -80,8 +80,8 @@ for i,line in enumerate(sys.stdin,1):
         await asyncio.sleep(.1)
         self.assertEqual(display.sent, 1)
         huge = self.doc.update("x"*48000)
-        for _ in range(10):
-            display.show(huge, self.reading)
+        for i in range(10):
+            display.show(huge, self.reading, pending=i)
             await asyncio.sleep(.01)
         self.assertLess(display.sent, 10)
         await asyncio.wait_for(self.stop(display), 1)
