@@ -27,7 +27,9 @@ class Segments(FollowingProvider):
     def preflight(self):
         if not dictation.CUTTER.is_file() or not os.access(dictation.CUTTER, os.X_OK):
             raise RuntimeError("Segmented requires the executable gruve-segments. Build hear/segments in release mode.")
-        self.settings = replace(Segmentation.read(self.provider), **self.overrides)
+        self.settings = replace(Segmentation.read(self.provider, os.environ.get("GRUVE_ENGINE_SETTINGS")),
+                                **self.overrides)
+        self.capture_options = self.settings.options
         self.SPEECH_ONLY = self.settings.speech_only
         self.pause_clock = retry_paused if self.provider != "local" else None
         return job.preflight(self.provider, self.model, self.language)
@@ -36,7 +38,8 @@ class Segments(FollowingProvider):
         root = state_home() / "gruve" / "dictation"
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         options = SimpleNamespace(provider=self.provider, model=self.model, language=self.language,
-                                  soft=self.settings.soft, hard=self.settings.hard, wav=None, events=True,
+                                  soft=self.settings.soft, hard=self.settings.hard, pause_db=self.settings.pause_db,
+                                  wav=None, events=True,
                                   feed=session.feed, ready=session.ready, warn=session.warn, aborted=session.aborted)
         with tempfile.TemporaryDirectory(dir=root, ignore_cleanup_errors=True) as directory:
             async with dictation.Workers(options) as workers:
@@ -72,7 +75,7 @@ def main():
     own, rest = parser.parse_known_args()
     try:
         segments = Segments(**vars(own))
-        replace(Segmentation.read(segments.provider), **segments.overrides)
+        replace(Segmentation.read(segments.provider, os.environ.get("GRUVE_ENGINE_SETTINGS")), **segments.overrides)
     except ValueError as error:
         parser.error(str(error))
     sys.argv[1:] = [*rest, "--language", own.language]

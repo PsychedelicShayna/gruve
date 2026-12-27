@@ -31,6 +31,8 @@ import sys
 
 from ..hear.recorder import Capture
 from ..hear.recordings import retained_path
+from ..core.engines import RECOGNITION, AFTER_STOP, STREAMING
+from ..core.gates import CaptureOptions
 
 
 def emit(state: str, command_id=None, **fields):
@@ -46,11 +48,26 @@ class RecordingCleanup(contextlib.ExitStack):
         self.workdir = workdir
 
 
+def capture_options(provider):
+    # The same process may serve many starts. Read the selected mode again
+    # each time, after Segments.preflight has taken its settings snapshot.
+    options = getattr(provider, "capture_options", None)
+    if isinstance(options, CaptureOptions):
+        return options
+    route = RECOGNITION.get(os.environ.get("GRUVE_ENGINE_ID"))
+    if route and route.mode in (AFTER_STOP, STREAMING):
+        return CaptureOptions.read(route.provider, route.mode, os.environ.get("GRUVE_ENGINE_SETTINGS"))
+    return CaptureOptions(detector="silero" if provider.TRIM_SILENCE
+                          or getattr(provider, "SPEECH_ONLY", False) else "off")
+
+
 class Recording:
     """One capture and its credentials, scan, and post-completion cleanup."""
 
     def __init__(self, args, provider):
         self.key = provider.preflight()
+        options = capture_options(provider)
+        self.timeout = options.timeout
         self.capture_warning = getattr(provider, "capture_warning", None)
         self.scan = None
         self.untrimmed = None  # Why silence could not be removed.
@@ -61,8 +78,9 @@ class Recording:
         if self.provider is not None:
             self.provider.pauses = []  # The last recording may have ended without using them.
         # The microphone opens before anything slow, or the first words are lost.
-        flags = {"speech_only": True} if getattr(provider, "SPEECH_ONLY", False) else {}
-        self.capture = Capture(args.backend, args.device, args.max_seconds, **flags)
+        flags = {"speech_only": True, "gate": options} if getattr(provider, "SPEECH_ONLY", False) else {}
+        limit = args.max_seconds if options.max_seconds is None else options.max_seconds
+        self.capture = Capture(args.backend, args.device, limit, **flags)
         self.cleanup = RecordingCleanup(self.capture.workdir)
         self.cleanup.callback(self.capture.close)
         try:
@@ -70,10 +88,10 @@ class Recording:
             if connect is not None:
                 # Entered first, so it closes last: remote deletions still use it.
                 self.link = self.cleanup.enter_context(connect())
-            if provider.TRIM_SILENCE:
+            if provider.TRIM_SILENCE and options.enabled:
                 try:
                     from ..hear import vad
-                    self.scan = vad.SpeechScan(self.capture.raw, vad.load_session())
+                    self.scan = vad.SpeechScan(self.capture.raw, options)
                     self.scan.at_pauses = self.provider is not None
                     self.cleanup.callback(self.scan.close)
                 except Exception as error:
@@ -173,7 +191,7 @@ def serve(args, provider) -> int:
             text = ""
             if prepared is not None:
                 text = provider.transcribe_recording(
-                    prepared, args.timeout, finished.key, finished.cleanup, args.language
+                    prepared, finished.timeout or args.timeout, finished.key, finished.cleanup, args.language
                 ).strip()
             if text:
                 peer.sendall((json.dumps({"text": text, "start_ms": 0, "end_ms": duration, "label": "speech"}, ensure_ascii=False) + "\n").encode())
