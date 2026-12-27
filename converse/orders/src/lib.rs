@@ -14,7 +14,9 @@ use serde_json::Value;
 
 pub use answers::{nothing_to_read, speaking, unknown_worker, worker_started};
 pub use calls::{WorkerResult, read_call, read_result};
-pub use prompts::{REPORT_LIMIT, Surroundings, WindowThen, WorkerFacts, render};
+pub use prompts::{
+    REPORT_LIMIT, Surroundings, WindowThen, WorkerFacts, offers_window_step, render,
+};
 
 /// The system prompt of the assistant that directs.
 pub const INSTRUCTIONS: &str = include_str!("../prompts/number-one.md");

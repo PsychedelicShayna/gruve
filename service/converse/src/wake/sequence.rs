@@ -95,60 +95,77 @@ pub(super) fn finish(words: &str) -> bool {
 /// observations. Other instructions are collected until the person finishes.
 /// The assistant still receives the entire step and checks its actual meaning.
 pub(super) fn independent(words: &str) -> bool {
-    let Some(first) = words.split_whitespace().find(|s| {
-        !matches!(
-            *s,
-            "please" | "now" | "then" | "next" | "first" | "and" | "can" | "could" | "you"
-        )
-    }) else {
-        return false;
+    if super::glance::request(words, true).is_some() {
+        return true;
+    }
+    // Recognise complete steps. An extra target, conjunction or qualifier
+    // keeps the whole instruction together until the person explicitly ends it.
+    let mut parts = words.split_whitespace().peekable();
+    while matches!(
+        parts.peek(),
+        Some(&"please" | &"now" | &"then" | &"next" | &"first")
+    ) {
+        parts.next();
+    }
+    let parts = parts.collect::<Vec<_>>();
+    let number = |s: &str| {
+        matches!(
+            s,
+            "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight" | "nine" | "ten"
+        ) || s
+            .parse::<u8>()
+            .is_ok_and(|n| (1..=99).contains(&n) && s == n.to_string())
     };
-    let action = match first {
-        "restore" | "move" => words
-            .split_whitespace()
-            .any(|s| matches!(s, "window" | "workspace" | "cursor" | "pointer")),
-        "full" | "fullscreen" | "focus" | "switch" | "look" | "inspect" | "show" | "zoom"
-        | "scroll" | "find" | "screenshot" => true,
-        "take" | "open" => words
-            .split_whitespace()
-            .any(|s| matches!(s, "screenshot" | "image" | "picture" | "feh")),
+    match parts.as_slice() {
+        ["move", "this" | "the", "window", "to", "workspace", n]
+        | [
+            "move",
+            "the",
+            "current" | "focused",
+            "window",
+            "to",
+            "workspace",
+            n,
+        ]
+        | ["switch", "to", "workspace", n] => number(n),
+        ["full", "screen", "this" | "the", "window"]
+        | ["full", "screen", "the", "current" | "focused", "window"]
+        | ["fullscreen" | "restore", "this" | "the", "window"]
+        | [
+            "fullscreen" | "restore",
+            "the",
+            "current" | "focused",
+            "window",
+        ]
+        | ["exit", "full", "screen"]
+        | ["exit", "fullscreen"]
+        | ["focus", "the", "terminal" | "editor" | "browser" | "window"]
+        | ["focus", "left" | "right" | "up" | "down"]
+        | ["scroll", "up" | "down"]
+        | ["zoom", "in" | "out"]
+        | [
+            "open",
+            "the" | "that",
+            "screenshot" | "image" | "picture",
+            "in",
+            "feh",
+        ]
+        | [
+            "look",
+            "at",
+            "the" | "that",
+            "picture" | "image" | "screenshot" | "window",
+        ]
+        | [
+            "look",
+            "at",
+            "the",
+            "top" | "bottom" | "upper" | "lower",
+            "left" | "right",
+        ]
+        | ["take", "a", "screenshot"] => true,
         _ => false,
-    };
-    action
-        && words.split_whitespace().count() > 1
-        && !words.split_whitespace().any(|s| {
-            matches!(
-                s,
-                "delete"
-                    | "file"
-                    | "files"
-                    | "directory"
-                    | "folder"
-                    | "trash"
-                    | "rename"
-                    | "save"
-                    | "write"
-                    | "erase"
-                    | "remove"
-                    | "send"
-                    | "close"
-                    | "replace"
-                    | "overwrite"
-                    | "before"
-                    | "after"
-                    | "unless"
-                    | "until"
-                    | "if"
-                    | "except"
-                    | "instead"
-                    | "without"
-                    | "don"
-                    | "not"
-                    | "cancel"
-                    | "wait"
-            )
-        })
-        && words::silence_ms(words) < 1_500
+    }
 }
 
 #[cfg(test)]
@@ -158,6 +175,11 @@ mod tests {
     #[test]
     fn file_operations_and_compound_requests_wait() {
         for request in [
+            "look at the invoice and pay it",
+            "focus the terminal and run the deployment",
+            "scroll down then click agree",
+            "move this window to workspace 2 then send it",
+            "focus the browser unless i say otherwise",
             "move this file to the trash",
             "move the file to the window",
             "restore the backups",
