@@ -13,6 +13,8 @@ pub struct Snapshot {
     #[allow(dead_code)]
     pub connected: bool,
     pub engine: String,
+    pub queue_start: bool,
+    pub queue_select: bool,
     #[allow(dead_code)]
     pub usage: Option<Value>,
 }
@@ -25,6 +27,7 @@ pub enum Phase {
     Starting,
     Recording,
     Connected,
+    Queued,
     Transcribing,
     Delivering,
     Error,
@@ -41,7 +44,7 @@ pub enum Intent {
 impl Phase {
     pub fn intent(self) -> Intent {
         match self {
-            Phase::Idle | Phase::IdleWarned | Phase::Error => Intent::Start,
+            Phase::Idle | Phase::IdleWarned | Phase::Error | Phase::Queued => Intent::Start,
             Phase::Recording | Phase::Connected => Intent::Stop,
             _ => Intent::None,
         }
@@ -85,6 +88,7 @@ pub fn phase_of(snap: &Snapshot) -> Phase {
         "starting" => Phase::Starting,
         "recording" => Phase::Recording,
         "connected" => Phase::Connected,
+        "transcribing" | "delivering" if snap.queue_start => Phase::Queued,
         "transcribing" => Phase::Transcribing,
         "delivering" => Phase::Delivering,
         "error" => Phase::Error,

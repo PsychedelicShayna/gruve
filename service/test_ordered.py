@@ -10,6 +10,8 @@ from unittest.mock import patch
 from .history import History
 from .ordered import OrderedController
 from .pipeline import Home
+from .selection import settings_path, revision
+from ..core.segmentation import Segmentation
 from .test_pipeline import script
 from ..core.control import request
 
@@ -33,8 +35,12 @@ for line in sys.stdin:
             send(state="error", error="start failed", id=cmd["id"])
             continue
         send(state="recording", id=cmd["id"])
+        if word == "explode":
+            while not (root/"explode").exists():
+                time.sleep(.005)
+            send(state="error", error="lost the recorder")
     elif cmd["command"] == "stop":
-        if word == "stop-error":
+        if word in ("stop-error", "explode"):
             send(state="error", error="WAV finalization failed", id=cmd["id"])
             continue
         send(state="transcribing", id=cmd["id"])
@@ -43,7 +49,8 @@ for line in sys.stdin:
         if word == "failure":
             send(type="completion", state="error", error="recognition failed", emitted_segments=sent)
             continue
-        speech.sendall((json.dumps(dict(label="speech", text=word, start_ms=0, end_ms=1))+"\n").encode())
+        clip = dict(ms=100, peaks=[3, 5], path="discard")
+        speech.sendall((json.dumps(dict(label="speech", text=word, start_ms=0, end_ms=1, clip=clip))+"\n").encode())
         sent += 1
         send(type="completion", state="idle", emitted_segments=sent)
         while (root/("cleanup-"+word)).exists():
@@ -111,8 +118,111 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         for word in words:
             (self.root/word).touch()
 
+    async def test_failed_engine_keeps_the_mic_reserved_through_group_shutdown(self):
+        await self.record("first")
+        await self.begin("explode")
+        take = self.controller.pending_takes[-1]
+        closing, resume = asyncio.Event(), asyncio.Event()
+        original = take._close_group
+
+        async def paused(proc):
+            closing.set()
+            await resume.wait()
+            await original(proc)
+
+        with patch.object(take, "_close_group", paused):
+            try:
+                self.ready("explode")
+                await asyncio.wait_for(closing.wait(), 3)
+                self.ready("first")
+                await self.until(lambda: self.controller.pending_takes == [take])
+                state = await self.call("status")
+                self.assertFalse(state["queue_start"])
+                self.assertFalse(state["queue_select"])
+                self.assertTrue(self.controller.capture_active)
+                with self.assertRaisesRegex(RuntimeError, "busy"):
+                    await self.call("engine", name="soniox")
+                await self.call("start")
+                await self.call("toggle")
+                self.assertEqual(self.controller.pending_takes, [take])
+                self.assertEqual(self.controller.recording, 2)
+            finally:
+                resume.set()
+            await self.delivered()
+        self.ready("third")
+        await self.record("third")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture first\ncapture third\n")
+
+    async def test_selection_updates_capabilities_and_engine_in_one_notification(self):
+        await self.record("long")
+        events = asyncio.Queue()
+        self.controller.subscribers.add(events)
+        try:
+            for name, available in (("parakeet", False), ("soniox", True)):
+                await self.call("engine", name=name)
+                frames = []
+                while not events.empty():
+                    frames.append(json.loads(events.get_nowait()))
+                self.assertTrue(frames)
+                self.assertTrue(all(s["state"] == "transcribing" for s in frames))
+                self.assertTrue(all(s["queue_select"] for s in frames))
+                self.assertTrue(all(s["queue_start"] == (s["engine"] != "parakeet") for s in frames))
+                self.assertEqual((frames[-1]["engine"], frames[-1]["queue_start"]), (name, available))
+        finally:
+            self.controller.subscribers.discard(events)
+            self.ready("long")
+        await self.delivered()
+
+    async def test_capture_and_engine_change_share_a_lock_and_reject_stale_windows(self):
+        name = "segments-assemblyai"
+        path = settings_path(name, self.home.root)
+        configure = dict(name=name, root=str(self.home.root.resolve()), revision=None,
+                         settings=dict(soft=4, hard=9, pause_db=-40, capture=dict(threshold=27)))
+        await self.begin("first")
+        with self.assertRaisesRegex(RuntimeError, "busy"):
+            await self.call("configure", **configure)
+        self.assertFalse(path.exists())
+        await self.call("stop")
+        status = await self.call("configure", **configure)
+        self.assertEqual(status["engine"], name)
+        self.assertTrue(status["queue_start"])
+        saved = Segmentation.read("assemblyai", self.home.root)
+        self.assertEqual((saved.soft, saved.hard, saved.pause_db, saved.options.threshold), (4, 9, -40, 27))
+        with self.assertRaisesRegex(RuntimeError, "another window"):
+            await self.call("configure", **configure)
+        self.ready("first")
+        await self.delivered()
+        self.assertEqual(self.history.recent()[0]["engine"], "xai")
+
+    async def test_failed_selection_restores_audio_settings_and_protocol_limits(self):
+        name = "streaming/soniox/stt-rt-v6"
+        path = settings_path(name, self.home.root)
+        configure = dict(name=name, root=str(self.home.root.resolve()), revision=None,
+                         settings=dict(detector="silero"))
+        with self.assertRaisesRegex(RuntimeError, "uninterrupted"):
+            await self.call("configure", **configure)
+        self.assertFalse(path.exists())
+        configure["settings"] = dict(detector="off", max_seconds=12)
+        with patch.object(self.controller, "persist", side_effect=OSError("no space")):
+            with self.assertRaisesRegex(RuntimeError, "no space"):
+                await self.call("configure", **configure)
+            self.assertFalse(path.exists())
+            path.write_bytes(b"\xffbroken")
+            configure["revision"] = revision(path)
+            with self.assertRaisesRegex(RuntimeError, "no space"):
+                await self.call("configure", **configure)
+            self.assertEqual(path.read_bytes(), b"\xffbroken")
+            self.assertEqual(revision(path), configure["revision"])
+        self.assertEqual((await self.call("status"))["engine"], "xai")
+        configure["revision"] = revision(path)
+        await self.call("configure", **configure)
+        self.assertEqual(json.loads(path.read_text())["max_seconds"], 12)
+
     async def test_reverse_completion_mixed_engines_captures_settings_and_hides_text(self):
         await self.record("a-long-private-phrase")
+        self.assertTrue((await self.call("status"))["queue_start"])
+        self.assertFalse((await self.call("engine", name="parakeet"))["queue_start"])
         await self.call("engine", name="soniox")
         self.home.select_input("changed")
         self.ready("short")
@@ -122,10 +232,14 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         state = await self.call("status")
         self.assertEqual([r["engine"] for r in state["queue"]], ["xai", "soniox"])
         self.assertNotIn("short", json.dumps(state))
+        self.assertNotIn("clip", json.dumps(state))
+        self.assertTrue(state["queue_start"])
         self.ready("a-long-private-phrase")
         await self.delivered()
         self.assertEqual(self.file.read_text(), "capture a-long-private-phrase\nchanged short\n")
         self.assertEqual([row["text"] for row in self.history.recent()], ["short", "a-long-private-phrase"])
+        self.assertEqual(self.history.recent()[0]["clip"], {"ms": 100, "peaks": [3, 5]})
+        self.assertFalse((await self.call("status"))["queue_start"])
         self.assertTrue(all(row["status"] == "Delivered" for row in self.history.recent()))
 
     async def test_filter_can_finish_while_recording_again(self):

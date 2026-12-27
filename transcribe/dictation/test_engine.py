@@ -164,6 +164,28 @@ class GrowingFile(unittest.TestCase):
                 provider.preflight()
                 self.assertEqual(provider.settings, want)
 
+    def test_warn_for_near_floor_gaps_but_allow_ordinary_pauses(self):
+        spans = [{"from": 0, "to": 1000}, {"from": 4000, "to": 4500}]
+        for level, expected in ((0, 0), (200, 3000)):
+            self.raw.write_bytes(level.to_bytes(2, "little") * 4500)
+            with self.raw.open("rb") as source:
+                source.seek(0, 2)
+                self.assertEqual(engine._skipped_sound(source, spans, -40), expected)
+                self.assertEqual(source.tell(), 9000)
+        self.raw.write_bytes(bytes(240000))
+        spans = [{"from": i * 2500, "to": i * 2500 + 700} for i in range(45)]
+        with self.raw.open("rb") as source:
+            source.seek(0, 2)
+            with patch.object(engine.os, "pread", wraps=os.pread) as read:
+                self.assertEqual(engine._skipped_sound(source, spans, -40), 0)
+                self.assertEqual(read.call_count, 128)
+        for count in (10, 160):
+            spans = [{"from": i * 17000, "to": i * 17000 + 1000} for i in range(count)]
+            self.raw.write_bytes(bytes(2 * spans[-1]["to"]) + b"\xc8\x00" * 16000)
+            with self.raw.open("rb") as source:
+                source.seek(0, 2)
+                self.assertEqual(engine._skipped_sound(source, spans, -40), 16000 * count)
+
     def test_an_old_cutter_cannot_silently_ignore_level_pauses(self):
         Segmentation(pause_db=-40).store("soniox")
         with patch.object(engine.dictation, "CUTTER", Path(sys.executable)), \
@@ -227,9 +249,18 @@ class GrowingFile(unittest.TestCase):
                             self.assertLess(len(accepted), len(signal))
                             self.assertTrue(accepted.endswith(loud))
                         provider.transcribe_recording(gated, 4, "fixture", take.cleanup, "en")
-                        self.assertIn("pause floor", take.cleanup.model_warning)
+                        if expected:
+                            self.assertIn(expected, take.cleanup.model_warning)
+                        else:
+                            self.assertFalse(getattr(take.cleanup, "model_warning", None))
+                            with patch.object(provider, "finish", side_effect=MissingSegments("retry")):
+                                provider.transcribe_recording(gated, 4, "fixture", take.cleanup, "en")
+                            fallback = retry.return_value.transcribe_recording.call_args.args[0]
+                            self.assertEqual(fallback, gated)
+                            self.assertNotEqual(fallback, archive)
                     self.assertEqual(len(commands), count)
-                    retry.assert_not_called()
+                    if expected:
+                        retry.assert_not_called()
                 finally:
                     take.close()
                 self.assertFalse(take.capture.workdir.exists())

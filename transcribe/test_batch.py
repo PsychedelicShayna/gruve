@@ -86,6 +86,8 @@ class BatchTests(unittest.TestCase):
             self.drive("start", "stop", "start", "stop")
             self.provider.transcribe_recording.assert_called_once()
             self.assertEqual(self.provider.transcribe_recording.call_args.args[1], 42)
+            clip = json.loads(self.peer.sendall.call_args.args[0])["clip"]
+            self.assertEqual(clip, {"ms": len(self.pcm) // 32, "peaks": [1] * 120})
             command = self.spawn.call_args_list[0].args[0]
             self.assertEqual(command[command.index("--sample-count")+1], str(8*16000))
             self.assertNotIn("--sample-count", self.spawn.call_args_list[1].args[0])
@@ -95,7 +97,9 @@ class BatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, patch.dict(
                 os.environ, GRUVE_ENGINE_SETTINGS=root, GRUVE_ENGINE_ID="soniox"):
             CaptureOptions("off", floor_db=-48).store("soniox", AFTER_STOP, root)
-            self.drive("start", "stop")
+            completed = self.drive("start", "stop")[3]
+            self.assertIn("excluded all audio", completed["warning"])
+            self.assertIn("saved locally", completed["warning"])
             self.load.assert_not_called()
             self.provider.transcribe_recording.assert_not_called()
             self.archive()

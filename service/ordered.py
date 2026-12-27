@@ -20,6 +20,10 @@ MAX_PENDING = 8
 MAX_LOCAL = 2  # A local recognizer can occupy several GiB.
 
 
+def local_model(name):
+    return name.startswith(("local/", "segmented/local/"))
+
+
 class HistoryOnly(Exception):
     """The user released a slow job's place in the paste order."""
 
@@ -41,7 +45,7 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
             return None
 
     if not plan.action:
-        ident = await save(history.start, started, owner.state["engine"], plan.preset, phrase.text)
+        ident = await save(history.start, started, owner.state["engine"], plan.preset, phrase.text, phrase.clip)
 
     async def before(text):
         if ident:
@@ -152,6 +156,10 @@ class OrderedController(Controller):
 
     def persist(self, name):
         super().persist(name)
+        if (name == self.state["engine"] and local_model(name)
+                and name not in self.config["engines"]):
+            # The built-in file worker reads capture options on each start.
+            return
         self.selection += 1
         if not self.pending_takes:
             self.failure = self.problem = None
@@ -203,14 +211,18 @@ class OrderedController(Controller):
 
     async def refresh(self):
         takes = self.pending_takes
-        self.capture_active = any(t.capture_active for t in takes)
+        self.capture_active = any(t.capture_active or t.state["state"] == "starting" for t in takes)
         current = takes[-1] if takes else None
         phase = "error" if self.failure else "idle"
         if current:
             phase = current.state["state"]
             if phase in ("idle", "error") and not self.capture_active:
                 phase = "delivering"
-        await self.publish(state=phase, connected=bool(current and current.connected.is_set()),
+        select = bool(takes and phase in ("transcribing", "delivering")
+                      and not self.capture_active and not self.shutdown_deadline)
+        start = select and self.spec()["protocol"] == "jsonl" and not self.queue_limit()
+        await self.publish(state=phase, queue_start=start, queue_select=select,
+                           connected=bool(current and current.connected.is_set()),
                            pipeline=current.state["pipeline"] if current else "idle",
                            error=(current and current.state["error"]) or self.problem,
                            queue=[dict(id=t.recording, started=t.started, engine=t.state["engine"],
@@ -222,6 +234,13 @@ class OrderedController(Controller):
             take.turn.set()
             if not take.history_only:
                 break
+
+    async def selected(self, name):
+        if not self.pending_takes:
+            return await super().selected(name)
+        # Subscribers must never see idle with the previous engine's permissions.
+        self.state["engine"] = name
+        await self.refresh()
 
     async def dispatch(self, request):
         if request.get("command") != "hold":
@@ -257,6 +276,13 @@ class OrderedController(Controller):
         self.destination.unconfirmed.clear()
         await super().spawn(target=self.process_target)
 
+    def queue_limit(self):
+        if len(self.pending_takes) >= MAX_PENDING:
+            return "Dictation queue is full. Wait for an earlier recording to finish."
+        if local_model(self.state["engine"]) and sum(
+                local_model(t.state["engine"]) for t in self.pending_takes) >= MAX_LOCAL:
+            return "Two on-device recognizers are already busy"
+
     async def start(self):
         if self.capture_active:
             return
@@ -265,12 +291,9 @@ class OrderedController(Controller):
                 raise RuntimeError("Wait for queued dictation before starting the listener")
             return await super().start()
         name = self.state["engine"]
-        local = name.startswith(("local/", "segmented/local/"))
-        if len(self.pending_takes) >= MAX_PENDING:
-            raise RuntimeError("Dictation queue is full. Wait for an earlier recording to finish.")
-        if local and sum(t.state["engine"].startswith(("local/", "segmented/local/"))
-                         for t in self.pending_takes) >= MAX_LOCAL:
-            raise RuntimeError("Two on-device recognizers are already busy")
+        local = local_model(name)
+        if reason := self.queue_limit():
+            raise RuntimeError(reason)
         if not self.pending_takes:
             self.problem = self.failure = None
             self.destination.unconfirmed.clear()
@@ -305,6 +328,8 @@ class OrderedController(Controller):
     async def stop(self):
         if self.pending_takes:
             take = self.pending_takes[-1]
+            if take._cleanup_active or take.retirement_lock.locked():
+                return  # The failed engine is already being stopped.
             if self.cut_off:
                 take.cut_off = True
             if take.capture_active and not self.cut_off:
@@ -323,7 +348,7 @@ class OrderedController(Controller):
             self.listener.target = await focus()
         await super().stop()
 
-    async def accept(self, text, session=None):
+    async def accept(self, text, session=None, *, clip=None):
         if session is not None and session.segments is None:
             # Classic can keep listening while the user moves between apps.
             # Bind each phrase when it arrives, before any slow text filters.
@@ -332,7 +357,7 @@ class OrderedController(Controller):
             target = await focus()
         else:
             target = session.target if session is not None else self.process_target
-        await super().accept(text, session, target=target)
+        await super().accept(text, session, target=target, clip=clip)
 
     async def _deliver(self, phrase):
         return await deliver_recording(self, phrase, started=time.time(), target=phrase.target)

@@ -44,6 +44,7 @@ pub fn look(phase: Phase) -> Look {
         Phase::IdleWarned => ("◯", colors::YELLOW),
         Phase::Starting => ("◉", colors::BLUE),
         Phase::Recording | Phase::Connected => ("●", colors::BLUE),
+        Phase::Queued => ("◯", colors::AQUA),
         Phase::Transcribing | Phase::Delivering => ("●", colors::FG_DIM),
         Phase::Error => ("◯", colors::RED),
         Phase::Unknown => ("?", colors::ORANGE),

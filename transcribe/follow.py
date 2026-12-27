@@ -1,6 +1,8 @@
 """Follow a recorder's private PCM file while it grows, without opening another mic."""
 import asyncio
 import contextlib
+import os
+from pathlib import Path
 import threading
 import time
 
@@ -9,7 +11,7 @@ from .dictation.preview import window
 
 
 def show_words():
-    return config_path().with_name("show-words")
+    return Path(os.environ.get("GRUVE_ENGINE_SETTINGS") or config_path().parent) / "show-words"
 
 
 class Follower:

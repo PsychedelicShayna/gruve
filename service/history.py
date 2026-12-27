@@ -38,10 +38,12 @@ class History:
             rows = edit(self._saved()) if edit else []
             save(self.path, json.dumps(rows[:LIMIT], ensure_ascii=False))
 
-    def start(self, started, engine, preset, text):
+    def start(self, started, engine, preset, text, clip=None):
         ident = uuid.uuid4().hex
         row = dict(id=ident, started=started, engine=engine, preset=preset,
                    raw=text, text=text, status="Processing")
+        if clip:
+            row["clip"] = clip
         self._change(lambda rows: [row, *rows])
         return ident
 

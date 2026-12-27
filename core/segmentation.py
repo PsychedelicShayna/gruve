@@ -41,13 +41,16 @@ class Segmentation:
         save(self.path(provider, root), json.dumps(asdict(self)) + "\n")
 
     @classmethod
+    def from_dict(cls, raw):
+        if isinstance(raw, dict) and raw.get("capture") is not None:
+            raw = {**raw, "capture": CaptureOptions(**raw["capture"])}
+        return cls(**raw)
+
+    @classmethod
     def read(cls, provider, root=None):
         path = cls.path(provider, root)
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and raw.get("capture") is not None:
-                raw["capture"] = CaptureOptions(**raw["capture"])
-            return cls(**raw)
+            return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             return cls()
         except (TypeError, ValueError) as exc:

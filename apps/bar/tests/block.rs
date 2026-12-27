@@ -227,6 +227,9 @@ fn a3_intent_gating() {
         Case { name: "starting", line: Some(r#"{"state":"starting"}"#), glyph: GLYPH_STARTING, expect: None },
         Case { name: "transcribing", line: Some(r#"{"state":"transcribing"}"#), glyph: GLYPH_ACTIVE, expect: None },
         Case { name: "delivering", line: Some(r#"{"state":"delivering"}"#), glyph: GLYPH_ACTIVE, expect: None },
+        Case { name: "pasting in order", line: Some(r#"{"state":"delivering","queue_start":true}"#), glyph: GLYPH_IDLE, expect: Some("start") },
+        Case { name: "recognizing in order", line: Some(r#"{"state":"transcribing","queue_start":true}"#), glyph: GLYPH_IDLE, expect: Some("start") },
+        Case { name: "already recording", line: Some(r#"{"state":"recording","queue_start":true}"#), glyph: GLYPH_ACTIVE, expect: Some("stop") },
         Case { name: "unknown", line: Some(r#"{"state":"nope"}"#), glyph: GLYPH_UNKNOWN, expect: None },
         Case { name: "malformed", line: Some("not-json"), glyph: GLYPH_UNKNOWN, expect: None },
     ];
@@ -558,6 +561,18 @@ fn cycle_request(world: &mut World, frame: &Frame, button: i32, n: usize) {
     let wire: serde_json::Value = serde_json::from_str(&requests[n - 1]).unwrap();
     let step = if button == 4 { -1 } else { 1 };
     assert_eq!(wire, serde_json::json!({"command":"engine-cycle", "step":step}));
+}
+
+#[test]
+fn can_scroll_back_from_listener_while_the_queue_drains() {
+    let mut world = World::start();
+    let queue = r#"{"state":"transcribing","engine":"parakeet","queue_start":false,"queue_select":true}"#;
+    world.stub().wait_subscribes(1, FRAME_WAIT);
+    world.stub().push_line(queue);
+    world.wait_plain_contains("● Parakeet", FRAME_WAIT);
+    let frame = expand(&mut world);
+    world.stub().set_withhold();
+    cycle_request(&mut world, &frame, 4, 1);
 }
 
 #[test]
