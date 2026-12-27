@@ -48,6 +48,13 @@ fn complete(links: &Links, source: u32, target: u32, channels: u32) -> bool {
     matches.next().is_none()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Block {
+    Sound,
+    Zeros,
+    Neutral,
+}
+
 #[derive(Default)]
 struct Level {
     last_zero: Cell<Option<Instant>>,
@@ -59,11 +66,17 @@ struct Level {
 }
 
 impl Level {
-    fn record(&self, quiet: Option<bool>, now: Instant) {
-        self.last_zero.set((quiet == Some(true)).then_some(now));
-        if quiet != Some(true) {
-            self.carried_sound.set(quiet == Some(false));
-            self.heard.set(true);
+    fn record(&self, block: Option<Block>, now: Instant) {
+        match block {
+            // PipeWire can interleave neutral blocks with real data. They
+            // neither establish a quiet stream nor refresh the last reading.
+            Some(Block::Neutral) => {}
+            Some(Block::Zeros) => self.last_zero.set(Some(now)),
+            Some(Block::Sound) | None => {
+                self.last_zero.set(None);
+                self.carried_sound.set(block.is_some());
+                self.heard.set(true);
+            }
         }
     }
 
@@ -77,7 +90,7 @@ impl Level {
     }
 }
 
-fn silence(bytes: &[u8], channels: u32) -> Option<bool> {
+fn samples(bytes: &[u8], channels: u32) -> Option<Block> {
     if bytes.is_empty() || !bytes.len().is_multiple_of(4 * channels as usize) {
         return None;
     }
@@ -89,22 +102,25 @@ fn silence(bytes: &[u8], channels: u32) -> Option<bool> {
         }
         quiet &= value == 0.0;
     }
-    Some(quiet)
+    Some(if quiet { Block::Zeros } else { Block::Sound })
 }
 
-fn inspect(stream: &Stream, channels: u32) -> Option<bool> {
+fn inspect(stream: &Stream, channels: u32) -> Option<Block> {
     let mut buffer = stream.dequeue_buffer()?;
     let [data] = buffer.datas_mut() else {
         return None;
     };
     let chunk = data.chunk();
+    if chunk.flags().bits() as u32 == spa::sys::SPA_CHUNK_FLAG_EMPTY {
+        return Some(Block::Neutral);
+    }
     let start = chunk.offset() as usize;
     let end = start.checked_add(chunk.size() as usize)?;
     if !chunk.flags().is_empty() || ![0, channels as i32 * 4].contains(&chunk.stride()) {
         return None;
     }
     let block = data.data()?.get(start..end)?;
-    silence(block, channels)
+    samples(block, channels)
 }
 
 fn format(channels: u32) -> Option<Vec<u8>> {
@@ -206,14 +222,14 @@ mod tests {
     #[test]
     fn silence_must_cover_every_sample_and_channel() {
         let mut bytes = [0; 16];
-        assert_eq!(silence(&bytes, 2), Some(true));
+        assert_eq!(samples(&bytes, 2), Some(Block::Zeros));
         bytes[7] = 128;
-        assert_eq!(silence(&bytes, 2), Some(true)); // negative zero
+        assert_eq!(samples(&bytes, 2), Some(Block::Zeros)); // negative zero
         bytes[8] = 1;
-        assert_eq!(silence(&bytes, 2), Some(false));
-        assert_eq!(silence(&[0; 4], 2), None);
-        assert_eq!(silence(&[], 1), None);
-        assert_eq!(silence(&f32::NAN.to_le_bytes(), 1), None);
+        assert_eq!(samples(&bytes, 2), Some(Block::Sound));
+        assert_eq!(samples(&[0; 4], 2), None);
+        assert_eq!(samples(&[], 1), None);
+        assert_eq!(samples(&f32::NAN.to_le_bytes(), 1), None);
     }
 
     #[test]
@@ -221,17 +237,36 @@ mod tests {
         let level = Level::default();
         let now = Instant::now();
         assert!(!level.quiet(now));
-        level.record(Some(true), now);
+        level.record(Some(Block::Zeros), now);
         assert!(!level.quiet(now));
-        level.record(Some(false), now);
-        level.record(Some(true), now);
+        level.record(Some(Block::Sound), now);
+        level.record(Some(Block::Zeros), now);
         assert!(!level.quiet(now));
         assert!(level.quiet(now));
         assert!(!level.quiet(now + FRESH));
         level.record(None, now + FRESH);
-        level.record(Some(true), now + FRESH);
+        level.record(Some(Block::Zeros), now + FRESH);
         assert!(!level.quiet(now + FRESH));
         assert!(!level.quiet(now + FRESH));
+    }
+
+    #[test]
+    fn neutral_packets_cannot_establish_or_extend_silence() {
+        let level = Level::default();
+        let now = Instant::now();
+        level.record(Some(Block::Neutral), now);
+        assert!(!level.quiet(now));
+        level.record(Some(Block::Sound), now);
+        assert!(!level.quiet(now));
+        level.record(Some(Block::Neutral), now);
+        assert!(!level.quiet(now));
+        level.record(Some(Block::Zeros), now);
+        level.record(Some(Block::Neutral), now + FRESH / 2);
+        assert!(level.quiet(now + FRESH / 2));
+        level.record(Some(Block::Neutral), now + FRESH);
+        assert!(!level.quiet(now + FRESH));
+        level.record(Some(Block::Zeros), now + FRESH);
+        assert!(level.quiet(now + FRESH));
     }
 
     #[test]
