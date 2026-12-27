@@ -25,6 +25,15 @@ class NodeTest(unittest.TestCase):
             'revision': chain.load(self.home, 'demo')['revision'], 'name': name,
             'stage': None, 'source': source})
 
+    def test_codegen_is_the_only_automatic_role_and_explicit_models_are_preserved(self):
+        self.assertEqual(author.default_model({'codegen': 'test', 'author': 'other'}), 'codegen')
+        for roles in ({}, {'agent-author': 'test'}, {'CODEGEN': 'test', 'author': 'other'}, {'codegen': None}):
+            self.assertEqual(author.default_model(roles), 'openai-codex/gpt-6.3-astra:low')
+        self.assertEqual(author.model_arguments(author.FALLBACK),
+                         ['--model=openai-codex/gpt-6.3-astra', '--thinking', 'low'])
+        for model in ('codegen', 'provider/model:high', 'author'):
+            self.assertEqual(author.model_arguments(model), ['--model=' + model])
+
     def test_node_cannot_escape_or_replace_an_existing_file(self):
         outside = self.home.root / 'outside.py'
         outside.write_text('untouched')

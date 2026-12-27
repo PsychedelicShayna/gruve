@@ -45,19 +45,27 @@ def roles(folder):
     return json.loads(result.stdout)['value'] or {}
 
 
-def author_alias(available):
-    return available.get('agent-author') if 'author' not in available else None
+FALLBACK = 'openai-codex/gpt-6.3-astra:low'
+
+
+def default_model(available):
+    return 'codegen' if available.get('codegen') else FALLBACK
 
 
 def models():
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(prefix='gruve-models-') as folder:
         available = roles(folder)
         result = subprocess.run(['npi-nightly', 'models', '--json', '--no-extensions'], cwd=folder,
                                 capture_output=True, text=True, timeout=30)
-    if result.returncode:
-        raise ValueError(result.stderr or f'NeoPi exited {result.returncode}')
-    return {'models': [*available, *(m['selector'] for m in json.loads(result.stdout)['models'])],
-            'alias': bool(author_alias(available))}
+    selectors = [] if result.returncode else [m['selector'] for m in json.loads(result.stdout)['models']]
+    default = default_model(available)
+    return {'models': list(dict.fromkeys([default, *available, *selectors])), 'default': default}
+
+
+def model_arguments(model):
+    if model == FALLBACK:
+        return ['--model=' + model.removesuffix(':low'), '--thinking', 'low']
+    return ['--model=' + model]
 
 
 def reference(home, name):
@@ -105,12 +113,11 @@ def _frames(stream):
 class Chat:
     def __init__(self, home, model):
         self.home = home
-        self.model = model
         self.folder = tempfile.TemporaryDirectory(prefix='gruve-node-')
         self.path = Path(self.folder.name) / 'node.py'
         config = self.path.with_name('settings.yml')
-        alias = author_alias(roles(self.folder.name)) if model == 'author' else None
-        config.write_text(SETTINGS + ('modelRoles:\n  author: ' + json.dumps(alias) + '\n' if alias else ''))
+        self.model = model.strip() or default_model(roles(self.folder.name))
+        config.write_text(SETTINGS)
         self.events = []
         self.working = False
         self.ready = False
@@ -120,7 +127,7 @@ class Chat:
             'npi-nightly', '--mode', 'rpc', '--no-session', '--exit-with-parent', '--no-tools',
             '--no-extensions', '--no-mcp', '--no-skills', '--no-context-files', '--no-rules',
             '--no-lsp', '--no-title', '--approval-mode', 'yolo', '--config', config,
-            '--append-system-prompt', RUNBOOK, '--model=' + model], cwd=self.folder.name,
+            '--append-system-prompt', RUNBOOK, *model_arguments(self.model)], cwd=self.folder.name,
             env={**os.environ, 'PI_AUTO_QA': '0'}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=self.errors, start_new_session=True)
         self.thread = threading.Thread(target=self._listen, daemon=True)
@@ -260,14 +267,14 @@ class Conversations:
                     raise ValueError('Message and references exceed 512 KiB')
                 if not key:
                     key = secrets.token_urlsafe(16)
-                    self.chats[key] = Chat(self.home, body['model'])
+                    self.chats[key] = Chat(self.home, body.get('model', ''))
                 chat = self.chats[key]
                 if chat.process.poll() is not None:
                     chat.close()
                     self.chats.pop(key)
                     raise ValueError('NeoPi exited. Start a new conversation.')
                 chat.prompt(body['source'], message)
-                return {'chat': key}
+                return {'chat': key, 'model': chat.model}
             if action == 'stop':
                 self.chats.pop(key).close()
                 return {}

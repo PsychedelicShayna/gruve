@@ -2,9 +2,9 @@
 
 function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
   const post = (action, data) => api('POST', '/api/chat/' + action, data || {});
-  const model = h('input', { class: 'in', value: 'author', list: 'pyModels', 'aria-label': 'Model or role' });
+  const model = h('input', { class: 'in', placeholder: 'Default model', list: 'pyModels', 'aria-label': 'Model or role' });
   const models = h('datalist', { id: 'pyModels' });
-  const alias = h('small', { hidden: true, text: 'author uses the configured agent-author role' });
+  let available = [], preferred = '';
   const log = h('div', { class: 'pyLog', role: 'log' });
   const status = h('span', { role: 'status' });
   const message = h('textarea', { rows: 4, placeholder: 'Describe what the node should do…', 'aria-label': 'Message' });
@@ -30,7 +30,7 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
     refs.open = false;
     summary.textContent = 'References';
   }
-  const panel = h('aside', { class: 'pyChat' }, row('Model or role', model, models), alias, log, conflict, refs, message, row(status, stop, send));
+  const panel = h('aside', { class: 'pyChat' }, row('Model or role', model, models), log, conflict, refs, message, row(status, stop, send));
   let chat, cursor, working, baseline, incoming, turn, loadingModels;
   function state(active) {
     working = active;
@@ -67,12 +67,20 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
     if (!loadingModels) {
       loadingModels = true;
       post('models').then(data => {
-        model.oninput = () => { alias.hidden = !data.alias || model.value !== 'author'; };
-        model.oninput();
-        for (const value of data.models) models.append(h('option', { value }));
+        available = data.models;
+        preferred = data.default;
+        model.placeholder = preferred;
+        if (!model.value && !working && !chat) model.value = preferred;
+        suggest();
       }).catch(err => { loadingModels = false; showError(err); });
     }
   }
+  function suggest() {
+    const query = model.value === preferred ? '' : model.value.trim().toLowerCase();
+    const matches = available.filter(value => value.toLowerCase().includes(query)).slice(0, 60);
+    models.replaceChildren(...matches.map(value => h('option', { value })));
+  }
+  model.oninput = suggest;
   model.onchange = () => { if (chat) end(false); };
   async function poll(key) {
     if (key !== chat) return;
@@ -105,8 +113,9 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
     try {
       const selected = [...prompts.querySelectorAll(':checked')].map(box => box.value);
       const attached = await Promise.all([...files.files].map(async file => ({ name: file.name, text: await file.text() })));
-      const result = await post('send', { chat, model: model.value || 'author', source, prompts: selected, files: attached, message: text });
+      const result = await post('send', { chat, model: model.value.trim() || preferred, source, prompts: selected, files: attached, message: text });
       chat = result.chat;
+      model.value = result.model;
       clearReferences();
       if (message.value === text) message.value = '';
       turn = h('p');
