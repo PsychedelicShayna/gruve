@@ -1,4 +1,5 @@
 """Python nodes are ordinary executable presets, not a second chain format."""
+import ast
 import os
 import selectors
 import signal
@@ -13,14 +14,35 @@ from ...core.paths import python_path
 from ...core.process import remember
 from ...shape.filters import chain, library
 
-STARTER = '''#!/usr/bin/env python3
-import sys
+FUNCTION = 'def transform(text: str) -> str:\n    return text\n'
+_HEAD = '#!/usr/bin/env python3\n# GRUVE text filter\n'
+_TAIL = '''
 
-def transform(text):
-    return text
-
-sys.stdout.write(transform(sys.stdin.read()))
+if __name__ == "__main__":
+    import sys
+    sys.stdout.write(transform(sys.stdin.read()))
 '''
+STARTER = _HEAD + FUNCTION + _TAIL
+
+
+def function_body(source):
+    """Recognize only the exact adapter. Hand-written scripts stay whole."""
+    if source.startswith(_HEAD) and source.endswith(_TAIL):
+        return source[len(_HEAD):-len(_TAIL)]
+    return None
+
+
+def executable(body):
+    """Check the one-input entry point without importing or evaluating the filter."""
+    tree = ast.parse(body, 'filter.py')
+    found = [node for node in tree.body
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == 'transform']
+    if len(found) == 1 and isinstance(found[0], ast.FunctionDef):
+        args = found[0].args
+        if (len(args.posonlyargs + args.args) == 1 and not args.kwonlyargs
+                and args.vararg is None and args.kwarg is None):
+            return _HEAD + body + _TAIL
+    raise ValueError('Define one function that accepts the text and returns a string, e.g. def transform(text: str) -> str:')
 
 
 def _name(name):

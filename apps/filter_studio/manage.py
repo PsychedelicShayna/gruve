@@ -4,16 +4,9 @@ import tempfile
 from pathlib import Path
 
 from .. import menu
+from .nodes import STARTER
 from ...shape.filters import chain
 from ...shape.filters.library import active_path, check_root, new_path, preset_path, remove_filter, rename, rename_filter
-
-_STARTER = '''#!/usr/bin/env python3
-"""Read the transcript on stdin and write the filtered text on stdout."""
-import sys
-
-text = sys.stdin.read()
-sys.stdout.write(text)
-'''
 
 
 def _delete(home, path):
@@ -72,7 +65,7 @@ def _create(home):
     else:
         with tempfile.TemporaryDirectory(dir=home.presets, prefix='.new-') as temp:
             stage = Path(temp) / '10-filter.py'
-            stage.write_text(_STARTER)
+            stage.write_text(STARTER)
             stage.chmod(0o700)
             rename(Path(temp), target)
         _neovim(target / stage.name)

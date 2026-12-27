@@ -26,6 +26,28 @@ class NodeTest(unittest.TestCase):
             'revision': chain.load(self.home, 'demo')['revision'], 'name': name,
             'stage': None, 'source': source})
 
+    def test_transform_adapter_round_trips_without_evaluating_source(self):
+        self.assertEqual(nodes.function_body(nodes.STARTER), nodes.FUNCTION)
+        body = 'raise RuntimeError("do not import")\n' + nodes.FUNCTION.rstrip()
+        self.assertEqual(nodes.function_body(nodes.executable(body)), body)
+        self.assertIsNone(nodes.function_body('#!/usr/bin/env python3\n' + body))
+        self.assertIsNone(nodes.function_body(nodes.STARTER + '# user adapter\n'))
+        for invalid in ('', 'def transform(): pass', 'def transform(x, y): pass',
+                        'async def transform(text): pass', nodes.FUNCTION * 2, 'def transform(*args): pass'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'transform'):
+                nodes.executable(invalid)
+        with self.assertRaises(SyntaxError):
+            nodes.executable('def transform(')
+
+    def test_function_filter_runs_alone_or_linked_with_helpers_and_unicode(self):
+        body = ('def tidy(t):\n    return t.strip().upper()\n\n'
+                'def transform(text: str) -> str:\n    return tidy(text) + " 🪐"\n')
+        result = self.save('new.py', nodes.executable(body))
+        doc = chain.save(self.home, 'demo', result['doc']['revision'], [result['stage']])
+        self.assertEqual(doc['stages'], [result['stage']])
+        sample = nodes.request(self.home, 'demo', 'try', {'source': nodes.executable(body), 'sample': ' mañana '})
+        self.assertEqual(sample, {'output': 'MAÑANA 🪐', 'stderr': '', 'exit': 0})
+
     def test_codegen_is_the_only_automatic_role_and_explicit_models_are_preserved(self):
         self.assertEqual(author.default_model({'codegen': 'test', 'author': 'other'}), 'codegen')
         for roles in ({}, {'agent-author': 'test'}, {'CODEGEN': 'test', 'author': 'other'}, {'codegen': None}):
