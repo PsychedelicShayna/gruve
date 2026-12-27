@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from .engines import AFTER_STOP, ENGINE_LABELS, RECOGNITION, models
+from .engines import AFTER_STOP, ENGINE_LABELS, RECOGNITION, SEGMENTED, models
 from ..service.engine_specs import engine_spec
 from ..transcribe import batch
 
@@ -41,6 +41,18 @@ class LabelsTest(unittest.TestCase):
                 runpy.run_module(argv[index], run_name='__main__', alter_sys=True)
             self.assertEqual(result.exception.code, 0)
             self.assertEqual(serve.call_args.args[1].model, route.model)
+
+    def test_segmented_covers_every_file_model_and_no_stream_only_model(self):
+        def pairs(mode):
+            return {(r.provider, r.model) for r in RECOGNITION.values() if r.mode == mode}
+        self.assertEqual(pairs(SEGMENTED), pairs(AFTER_STOP))
+        for name, route in RECOGNITION.items():
+            if route.mode == SEGMENTED:
+                args = engine_spec(name, {})['argv']
+                self.assertEqual(args[3:8], ['gruve.transcribe.dictation.engine', '--provider',
+                                              route.provider, '--model', route.model])
+        self.assertEqual(RECOGNITION['segments'].provider, 'xai')
+        self.assertEqual(RECOGNITION['segments-soniox'].provider, 'soniox')
 
     def test_unknown_engine_is_never_an_implicit_fallback(self):
         for name in ('assemblyai/whisper-1', 'soniox/typo', 'openai', 'local/unknown'):

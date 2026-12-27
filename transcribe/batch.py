@@ -60,7 +60,8 @@ class Recording:
         if self.provider is not None:
             self.provider.pauses = []  # The last recording may have ended without using them.
         # The microphone opens before anything slow, or the first words are lost.
-        self.capture = Capture(args.backend, args.device, args.max_seconds)
+        flags = {"speech_only": True} if getattr(provider, "SPEECH_ONLY", False) else {}
+        self.capture = Capture(args.backend, args.device, args.max_seconds, **flags)
         self.cleanup = RecordingCleanup(self.capture.workdir)
         self.cleanup.callback(self.capture.close)
         try:
@@ -79,6 +80,10 @@ class Recording:
             begin = getattr(provider, "begin_capture", None)
             if begin is not None:
                 begin(self.capture.raw)
+                cancel = getattr(provider, "cancel_capture", None)
+                if cancel is not None:
+                    # Silence, shutdown or a failed stop can skip transcribe_recording.
+                    self.cleanup.callback(cancel)
         except BaseException:
             try:
                 self.stop()
@@ -108,7 +113,7 @@ class Recording:
         if self.provider.on_segment is not None:
             self.provider.read_segments()
 
-    def stop(self) -> tuple[Path, int]:
+    def stop(self) -> tuple[Path | None, int]:
         try:
             return self.capture.stop()
         except Exception as error:
@@ -160,7 +165,7 @@ def serve(args, provider) -> int:
             if command_id is not None:
                 emit("transcribing", command_id, **({"ended": True} if finished.capture.ended else {}))
                 completion_pending = True
-            prepared = finished.speech(audio)
+            prepared = finished.speech(audio) if audio is not None else None
             text = ""
             if prepared is not None:
                 text = provider.transcribe_recording(
@@ -170,6 +175,8 @@ def serve(args, provider) -> int:
                 peer.sendall((json.dumps({"text": text, "start_ms": 0, "end_ms": duration, "label": "speech"}, ensure_ascii=False) + "\n").encode())
                 emitted_segments += 1
             warnings = []
+            if isinstance(getattr(finished.capture, "gate_warning", None), str):
+                warnings.append(finished.capture.gate_warning)
             if finished.untrimmed is not None:
                 warnings.append(f"silence not removed, sent the uncut recording: {finished.untrimmed}")
             if message := getattr(finished.cleanup, "model_warning", None):

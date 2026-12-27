@@ -1,4 +1,31 @@
-# GRUVE segment dictation
+# Segmented dictation
+
+In **Segmented**, GRUVE listens for pauses, sends overlapping pieces to a
+file recognizer, and joins them in recording order. **After stop** gives a
+file recognizer the recording as one job. Provider **Streaming** sends audio
+to an ongoing recognition session and lets the provider revise its answer.
+
+Use `gruve engine segments-assemblyai`, `gruve engine segments-soniox`, or
+`gruve engine segments` for the default AssemblyAI, Soniox or Grok route.
+For another file model, prefix its [engine name](../../docs/dictation.md)
+with `segmented/`, for example `gruve engine segmented/assemblyai/universal-2`
+or `gruve engine segmented/local/whisper-small`. A custom engine command
+with the same id still takes precedence.
+
+The service defaults to a preferred cut after 6 seconds and a hard limit
+of 10 seconds. Each provider can have its own settings. By default it keeps
+two seconds of padding on either side of detected speech. A fully silent
+recording stays local. If the speech detector is unavailable, GRUVE warns,
+retains the untrimmed audio and still requires a detected piece before
+upload. A missing cutter prevents recording in this mode. A timeout or
+cancellation stops pending jobs without starting a second submission. Cloud
+retry pauses suspend the service's final recognition timeout. If an individual
+piece is missing after the cutter finishes normally, the service can submit
+the archived recording again to the same model, which can incur another
+charge. It never appends that answer to a half-finished transcript.
+Local recognizers use one worker, so slower models can build up a backlog.
+
+## Standalone recorder
 
 This standalone command only records when started with `--mic`. It prints one
 transcript on stdout and never types into another application. It uses the
@@ -22,7 +49,9 @@ PYTHONPATH="$PWD/core/python" python3 -P -m gruve.transcribe.dictation --provide
 catch a word in progress. WAV input ends at EOF or Ctrl-C. A file cannot
 supply sounds beyond its end. Without `--realtime`, file processing runs
 as fast as possible. Use `--provider xai` for Grok or `--provider openai` for GPT-4o mini
-transcription. This trial uses the mini model for its short-clip latency. The command opens a provider connection when recording starts
+transcription. Pick a specific file model with `--model`, for example
+`--provider local --model parakeet-tdt-0.6b-v3`. The standalone OpenAI
+default remains the mini model. The command opens a provider connection when recording starts
 and reuses available connections for later files. Idle time sends no audio.
 The language defaults to English. xAI handles language selection itself. Use `--language auto`
 for Soniox automatic detection. AssemblyAI requires a fixed language here

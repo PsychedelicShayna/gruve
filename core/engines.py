@@ -1,6 +1,6 @@
 """Built-in engine labels in selector order, followed by configured extras."""
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,14 @@ RECOGNITION = {
     'soniox/stt-async-v5': Recognition('soniox', 'stt-async-v5', AFTER_STOP, 'Soniox v5', '2027-02-01'),
     'openai/gpt-4o-transcribe-diarize': Recognition('openai', 'gpt-4o-transcribe-diarize', AFTER_STOP, '4o Diarize', '2027-02-26'),
 }
+
+
+# The first two ids are already saved on machines using the early cutter.
+_SEGMENT_IDS = {'xai': 'segments', 'soniox': 'segments-soniox', 'assemblyai': 'segments-assemblyai'}
+for _name, _route in tuple(RECOGNITION.items()):
+    if _route.mode == AFTER_STOP:
+        RECOGNITION[_SEGMENT_IDS.get(_name, f'segmented/{_name}')] = replace(
+            _route, mode=SEGMENTED, label=f'{_route.label} · Segmented')
 
 
 def models(provider: str, mode: str = AFTER_STOP) -> tuple[str, ...]:

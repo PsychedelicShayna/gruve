@@ -16,7 +16,7 @@ import wave
 from ...core import process as _  # In a test, it replaces the recorders with ones that refuse.
 from ...core.paths import python_path, state_home
 from .compose import Draft
-from .job import PROVIDERS
+from .job import PROVIDERS, choose_model, preflight
 from .preview import window
 from .revise import Decisions
 
@@ -26,7 +26,9 @@ CUTTER = Path(__file__).resolve().parents[2] / "hear/segments/target/release/gru
 async def terminate(process):
     if process.returncode is None:
         with contextlib.suppress(ProcessLookupError):
-            process.kill()
+            # Every process launched here owns a new session. Include gruve-asr
+            # when a local worker is still decoding on a cancelled request.
+            os.killpg(process.pid, signal.SIGKILL)
     await process.wait()
 
 
@@ -39,17 +41,25 @@ class Workers:
     async def start(self):
         return await asyncio.create_subprocess_exec(
             sys.executable, "-P", "-m", "gruve.transcribe.dictation.job",
-            self.options.provider, self.options.language, stdin=PIPE, stdout=PIPE,
+            self.options.provider, self.options.language, self.options.model, stdin=PIPE, stdout=PIPE,
             env=dict(os.environ, PYTHONPATH=python_path()), start_new_session=True)
 
     async def __aenter__(self):
+        self.owner = asyncio.current_task()
         self.idle.append(await self.start())
         return self
 
-    async def __aexit__(self, *_):
+    async def __aexit__(self, kind, *_):
         for worker in self.idle:
             worker.stdin.close()
-        await asyncio.gather(*(worker.wait() for worker in self.idle))
+        try:
+            if kind is None:
+                async with asyncio.timeout(3):
+                    await asyncio.gather(*(worker.wait() for worker in self.idle))
+        except TimeoutError:
+            pass
+        finally:
+            await asyncio.gather(*(terminate(worker) for worker in self.idle))
 
     async def recognize(self, options, path, accept):
         while self.idle and self.idle[-1].returncode is not None:
@@ -57,16 +67,28 @@ class Workers:
         worker = self.idle.pop() if self.idle else await self.start()
         accepted = False
         try:
-            async with asyncio.timeout(45):
+            # Starting another process can yield to a stop or timeout.
+            if cancelled(self.owner, options):
+                raise asyncio.CancelledError
+            # Cloud calls already enforce their own retry budget, excluding
+            # retry-pause. Do not kill them on a shorter wall clock here.
+            async with asyncio.timeout(150 if options.provider == "local" else None):
                 worker.stdin.write((json.dumps(str(path)) + "\n").encode())
                 await worker.stdin.drain()
                 words = json.loads(await worker.stdout.readline())
+                if isinstance(words, dict) and isinstance(words.get("warning"), str):
+                    warn = getattr(options, "warn", None)
+                    if warn:
+                        warn(words["warning"])
+                    else:
+                        print(words["warning"], file=sys.stderr)
+                    words = words.get("text")
                 if not isinstance(words, str):
                     raise ValueError("Invalid response")
                 accept(words)
                 accepted = True
             # Remote deletion runs after the answer reaches the preview.
-            async with asyncio.timeout(8):
+            async with asyncio.timeout(20):
                 if await worker.stdout.readline() != b"ready\n":
                     raise ValueError("Missing cleanup acknowledgement")
         except BaseException as error:
@@ -137,9 +159,10 @@ async def capture(options, directory, draft, stop, submit):
     cutter = await asyncio.create_subprocess_exec(
         CUTTER, str(options.soft), str(options.hard), cwd=directory,
         stdin=PIPE, stdout=PIPE, start_new_session=True)
-    source = asyncio.create_task(
-        feed_wave(options.wav, cutter.stdin, stop, options.realtime) if options.wav
-        else microphone(cutter.stdin, stop))
+    if options.wav:
+        source = asyncio.create_task(feed_wave(options.wav, cutter.stdin, stop, options.realtime))
+    else:
+        source = asyncio.create_task(getattr(options, "feed", microphone)(cutter.stdin, stop))
     source.add_done_callback(lambda _: cutter.stdin.close())
     try:
         async for line in cutter.stdout:
@@ -156,10 +179,16 @@ async def capture(options, directory, draft, stop, submit):
         await terminate(cutter)
 
 
+def cancelled(owner, options):
+    aborted = getattr(options, "aborted", None)
+    return owner.cancelling() or (aborted is not None and aborted.is_set())
+
+
 async def dictate(options, directory, stop, emit, request):
+    owner = asyncio.current_task()
     draft = Draft(emit, resolve_corrections=getattr(options, "resolve_corrections", False))
     decisions = Decisions(draft) if getattr(options, "judge", False) else None
-    slots = asyncio.Semaphore(4)
+    slots = asyncio.Semaphore(1 if getattr(options, "provider", None) == "local" else 4)
     jobs = []
     replies = []
 
@@ -172,6 +201,10 @@ async def dictate(options, directory, stop, emit, request):
 
         try:
             async with slots:
+                # A worker can free its slot before the cancelled parent has
+                # resumed from gather() to cancel this queue.
+                if cancelled(owner, options):
+                    raise asyncio.CancelledError
                 await request(options, directory / f"{number}.wav", accept)
         except (ValueError, OSError, TimeoutError):
             print(f"Segment {number} failed", file=sys.stderr)
@@ -189,7 +222,8 @@ async def dictate(options, directory, stop, emit, request):
             await capture(options, directory, draft, stop, submit)
             captured = True
         finally:
-            await asyncio.gather(*(reply.wait() for reply in replies))
+            if not asyncio.current_task().cancelling():
+                await asyncio.gather(*(reply.wait() for reply in replies))
             if decisions:
                 await decisions.close()
             if not captured:
@@ -200,9 +234,15 @@ async def dictate(options, directory, stop, emit, request):
                       "from": end, "to": end, "state": "pending", "text": ""})
             draft.finish()
         text = draft.transcript()
+        if getattr(options, "ready", None):
+            options.ready(text)
         if not options.events:
             print(text, flush=True)
     except BaseException:
+        # Cancellation can arrive while waiting for replies, after capture
+        # closed. Cancel the entire queue before any semaphore slot reopens.
+        for job in jobs:
+            job.cancel()
         # Keep successful replies alongside the WAVs, including when capture
         # failed and no final transcript can safely be delivered.
         try:
@@ -214,7 +254,7 @@ async def dictate(options, directory, stop, emit, request):
             print("Could not save recovery text", file=sys.stderr)
         raise
     finally:
-        await asyncio.gather(*jobs)
+        await asyncio.gather(*jobs, return_exceptions=True)
 
 
 async def run(options):
@@ -224,7 +264,7 @@ async def run(options):
     loop.add_signal_handler(signal.SIGTERM, stop.set)
     if not CUTTER.is_file():
         raise RuntimeError(f"Build gruve-segments first ({CUTTER})")
-    PROVIDERS[options.provider].preflight()
+    preflight(options.provider, options.model, options.language)
     root = state_home() / "gruve" / "dictation"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(dir=root)).resolve()
@@ -252,6 +292,7 @@ def main():
     source.add_argument("--mic", action="store_true", help="Record until Ctrl-C, including a 320 ms tail")
     parser.add_argument("--realtime", action="store_true", help="Pace WAV input as live speech")
     parser.add_argument("--provider", choices=PROVIDERS, default="soniox")
+    parser.add_argument("--model", help="File model id for this provider")
     parser.add_argument("--language", default="en")
     parser.add_argument("--soft", type=int, default=8, help="Prefer a pause after this many seconds")
     parser.add_argument("--hard", type=int, default=15, help="Maximum batch seconds (5 to 30)")
@@ -261,8 +302,10 @@ def main():
     parser.add_argument("--overlay", action="store_true", help="Show a revisable X11 preview")
     parser.add_argument("--events", action="store_true", help="Print preview JSON lines instead of final text")
     options = parser.parse_args()
-    if options.provider == "assemblyai" and options.language == "auto":
-        parser.error("AssemblyAI needs a fixed language for short segments")
+    try:
+        options.model = choose_model(options.provider, options.model, options.language)
+    except ValueError as error:
+        parser.error(str(error))
     if not 1 <= options.soft <= options.hard or not 5 <= options.hard <= 30:
         parser.error("require 1 <= soft <= hard and 5 <= hard <= 30")
     try:

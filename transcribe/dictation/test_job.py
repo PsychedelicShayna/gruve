@@ -4,7 +4,22 @@ import os
 import unittest
 from unittest.mock import Mock
 
-from .job import serve
+from .job import choose_model, recognizer, serve
+from ...core.engines import models
+
+
+class Selection(unittest.TestCase):
+    def test_standalone_preserves_old_default_and_accepts_file_models(self):
+        self.assertEqual(choose_model("openai", None, "en"), "gpt-4o-mini-transcribe")
+        for provider in ("soniox", "assemblyai", "openai"):
+            for model in models(provider):
+                self.assertEqual(recognizer(provider, model, "en").model, model)
+
+    def test_refuse_streams_wrong_models_and_ambiguous_language_before_capture(self):
+        for args in (("openai", "universal-2", "en"), ("soniox", "stt-rt-v6", "en"),
+                     ("local", "nemotron-streaming-en-0.6b", "en"), ("assemblyai", None, "auto")):
+            with self.assertRaises(ValueError):
+                choose_model(*args)
 
 
 class Connection(unittest.TestCase):

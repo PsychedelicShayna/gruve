@@ -16,6 +16,7 @@ from ..core.paths import DICTATION, data_home
 RATE = 16000
 FRAME = 512
 CONTEXT = 64
+THRESHOLD = 0.15
 MIN_GAP = RATE * 1200 // 1000
 PADDING = RATE // 4
 PAUSE = RATE // 2  # Long enough to transcribe both sides separately.
@@ -133,7 +134,7 @@ class SpeechScan:
         window[CONTEXT:] /= 32768
         probability = _predict(self.session, self.inputs)
         window[:CONTEXT] = window[-CONTEXT:]
-        if probability < 0.15:
+        if probability < THRESHOLD:
             self.sound_start = None
             if self.quiet_start is None:
                 self.quiet_start = self.samples
@@ -229,3 +230,65 @@ class SpeechScan:
         if self.temporary is not None:
             self.temporary.unlink(missing_ok=True)
             self.temporary = None
+
+
+def record_speech(source, output):
+    """Keep the union of detected frames plus two seconds on either side.
+
+    Only pre-roll waits in RAM. Write post-roll immediately, so a long pause
+    can still close a live segment. On detector failure keep the pending audio
+    and pass through the rest rather than losing the dictation.
+    """
+    from collections import deque
+    import shutil
+    import sys
+
+    pending = deque()
+    try:
+        import numpy as np
+        session = load_session()
+        inputs = _inputs(np)
+    except Exception as error:
+        print(f"Recording without silence removal: {error}", file=sys.stderr, flush=True)
+        shutil.copyfileobj(source, output, FRAME * 2)
+        return "Speech detection unavailable. Recorded without trimming silence."
+
+    padding = RATE * 2 * 2  # two seconds of signed 16-bit mono
+    queued = tail = 0
+    while data := source.read(FRAME * 2):
+        try:
+            window = inputs["input"][0]
+            window[CONTEXT:] = 0
+            pcm = np.frombuffer(data, dtype="<i2")
+            window[CONTEXT:CONTEXT + len(pcm)] = pcm
+            window[CONTEXT:] /= 32768
+            speech = _predict(session, inputs) >= THRESHOLD
+            window[:CONTEXT] = window[-CONTEXT:]
+        except Exception as error:
+            print(f"Silence removal stopped: {error}", file=sys.stderr, flush=True)
+            output.write(b"".join(pending))
+            output.write(data)
+            shutil.copyfileobj(source, output, FRAME * 2)
+            return "Speech detection stopped. Kept the remaining audio without trimming."
+        if speech:
+            if pending:
+                output.write(b"".join(pending))
+                pending.clear()
+                queued = 0
+            output.write(data)
+            tail = padding
+        else:
+            if tail:
+                count = min(tail, len(data))
+                output.write(data[:count])
+                data = data[count:]
+                tail -= count
+            if data:
+                pending.append(data)
+                queued += len(data)
+                while queued > padding:
+                    first = pending.popleft()
+                    drop = min(queued - padding, len(first))
+                    if drop < len(first):
+                        pending.appendleft(first[drop:])
+                    queued -= drop

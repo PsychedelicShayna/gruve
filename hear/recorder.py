@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import threading
 import uuid
 import wave
 
@@ -25,7 +26,7 @@ class Capture:
     is passed, so you can talk for a week if you want to.
     """
 
-    def __init__(self, backend: str, device: str | None, max_seconds: int | None):
+    def __init__(self, backend: str, device: str | None, max_seconds: int | None, *, speech_only=False):
         self.workdir = recordings.recordings_dir() / f"inprogress-{uuid.uuid4().hex[:8]}"
         self.workdir.mkdir(mode=0o700, exist_ok=True)
         self.workdir.chmod(0o700)
@@ -35,6 +36,9 @@ class Capture:
         self.keep_raw = False
         self.ended = False  # Exited by itself, so the speech may be cut off.
         self.process = None
+        self.writer = self.write_error = self.gate_warning = None
+        self.received = False
+        self.speech_only = speech_only
         self.capped = bool(max_seconds and max_seconds > 0)
         if backend == "auto":
             backend = "pw-record" if shutil.which("pw-record") else "arecord"
@@ -55,16 +59,22 @@ class Capture:
             if device:
                 command += ["--device", device]
         try:
-            with self.raw.open("wb") as output:
+            with self.raw.open("wb", buffering=0) as output:
                 os.fchmod(output.fileno(), 0o600)
-                self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL)
+                self.process = subprocess.Popen(
+                    command, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE if speech_only else output)
+                if speech_only:
+                    self.writer = threading.Thread(target=self._write_speech, daemon=True)
+                    self.writer.start()
             # Detect immediate configuration failures; this is not an audio-readiness guarantee.
             try:
                 code = self.process.wait(timeout=0.1)
             except subprocess.TimeoutExpired:
                 pass
             else:
-                if code != 0 and self.raw.stat().st_size == 0:
+                self._drain()
+                if code != 0 and self.raw.stat().st_size == 0 and not self.received:
                     raise RuntimeError(f"Audio capture exited during startup ({code})")
                 # Nonzero exit with audio already on disk (e.g. an instant cap
                 # hit) is a finished recording, not a failure; stop() sorts it.
@@ -76,7 +86,22 @@ class Capture:
             self.close()
             raise
 
-    def stop(self) -> tuple[Path, int]:
+    def _write_speech(self):
+        try:
+            from .vad import record_speech
+            with self.process.stdout as source, self.raw.open("ab", buffering=0) as output:
+                self.received = bool(source.peek(1))
+                self.gate_warning = record_speech(source, output)
+        except Exception as error:
+            self.write_error = error
+
+    def _drain(self):
+        if self.writer is not None:
+            self.writer.join()
+            if self.write_error is not None:
+                raise RuntimeError(f"Recording failed: {self.write_error}") from self.write_error
+
+    def stop(self) -> tuple[Path | None, int]:
         try:
             return self._stop()
         except BaseException as error:
@@ -91,12 +116,14 @@ class Capture:
         """Keep nonempty PCM on close, also if the filesystem won't report a size."""
         self.keep_raw = True
         with contextlib.suppress(OSError):
-            self.keep_raw = self.raw.stat().st_size > 0
+            self.keep_raw = self.raw.stat().st_size > 0 or bool(self.writer and self.writer.is_alive())
         return self.keep_raw
 
-    def _stop(self) -> tuple[Path, int]:
+    def _stop(self) -> tuple[Path | None, int]:
         code = self.process.poll()
         self.ended = code is not None
+        if self.ended:
+            self._drain()
         if code is not None and code != 0:
             # pw-record exits 1 after writing a complete buffer when its
             # --sample-count cap is reached (verified: correct bytes, empty
@@ -104,7 +131,7 @@ class Capture:
             # closure (cap reached, device closed); only an empty buffer is a
             # genuine capture failure. This also covers brief mic disconnects
             # that leave partial audio: keep what was recorded, transcribe it.
-            if self.raw.stat().st_size == 0:
+            if self.raw.stat().st_size == 0 and not self.received:
                 raise RuntimeError(f"Audio capture exited unexpectedly ({code})")
         if code is not None:
             return self.finalize()
@@ -119,13 +146,16 @@ class Capture:
         # SIGINT can produce a nonzero exit for both supported backends.
         return self.finalize()
 
-    def finalize(self) -> tuple[Path, int]:
+    def finalize(self) -> tuple[Path | None, int]:
         # Raw PCM needs no backend header finalization. The finished WAV is
         # moved into the persistent recordings dir (timestamped) so every
         # recording -- success or failure -- survives crashes and reboots;
         # prune enforces budget.
+        self._drain()
         size = self.raw.stat().st_size
         size -= size % 2
+        if size == 0 and self.speech_only:
+            return None, 0
         if size == 0:
             raise RuntimeError("Recording contains no audio samples")
         with wave.open(str(self.wav), "wb") as output, self.raw.open("rb") as source:
@@ -159,6 +189,8 @@ class Capture:
                 self.process.kill()
                 self.process.wait()
         # Explicit shutdown discards unfinished audio, not recovery PCM.
+        if self.writer is not None and self.writer.ident is not None:
+            self.writer.join()
         if not self.keep_raw:
             with contextlib.suppress(OSError):
                 self.raw.unlink(missing_ok=True)

@@ -28,6 +28,18 @@ class WorkerFailed(RuntimeError):
     """The worker exited or answered wrongly, rather than taking too long."""
 
 
+def require_model(model, language, root):
+    """Check availability without starting a second inference worker."""
+    if model not in MODEL_KEYS:
+        raise ValueError("Unsupported local model")
+    if model == NEMOTRON and language not in ("en", "auto"):
+        raise RuntimeError("Nemotron is English only")
+    if not BINARY.is_file() or not os.access(BINARY, os.X_OK):
+        raise RuntimeError(f"{model}: gruve-asr not installed")
+    if not all((root / model / name).is_file() for name in weights.filenames(model)):
+        raise RuntimeError(f"{model}: missing model files; run {command_line('gruve.transcribe.local.worker')} --prefetch")
+
+
 class LocalProvider:
     SEGMENTS = True  # Can report text while recording.
 
@@ -51,12 +63,7 @@ class LocalProvider:
             self.preflight()
 
     def preflight(self) -> None:
-        if self.model == NEMOTRON and self.language not in ("en", "auto"):
-            raise RuntimeError("Nemotron is English only")
-        if not BINARY.is_file() or not os.access(BINARY, os.X_OK):
-            raise RuntimeError(f"{self.model}: gruve-asr not installed")
-        if not all((self.root / self.model / name).is_file() for name in weights.filenames(self.model)):
-            raise RuntimeError(f"{self.model}: missing model files; run {command_line('gruve.transcribe.local.worker')} --prefetch")
+        require_model(self.model, self.language, self.root)
         # A recorder finalization error can bypass finish. Never reuse its stream.
         if self.worker is not None and (self.started or self.worker.poll() is not None):
             self.close()
