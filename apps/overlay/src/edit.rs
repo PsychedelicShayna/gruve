@@ -21,7 +21,7 @@ const WIDE: usize = 104;
 const COMPACT: usize = 76;
 const ROWS: usize = 10;
 const REVEAL: u64 = 270;
-const REMOVE: u64 = 660;
+const REMOVE: u64 = 675;
 const LIMIT: u64 = 524_288;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -365,12 +365,13 @@ impl Editor {
             self.width.go(now, columns as f32, now, REVEAL);
             let rows = self.page.rows as f32;
             if let Some(t) = &self.change
-                && now < began + REMOVE
+                && now < began + REMOVE + REVEAL / 2
                 && t.after == 0
             {
                 self.height
                     .go(now, (t.old.rows as f32).max(rows), now, REVEAL);
-                self.height.go(now, rows, began + REMOVE, REVEAL);
+                self.height
+                    .go(now, rows, began + REMOVE + REVEAL / 2, REVEAL / 2);
             } else {
                 self.height.go(now, rows, now, REVEAL);
             }
@@ -454,6 +455,9 @@ impl Editor {
         let (Some(mark), Some(t)) = (&self.mark, &self.change) else {
             return g;
         };
+        if t.after == 0 {
+            return g;
+        }
         let Some(i) = c.index.checked_sub(mark.start) else {
             return g;
         };
@@ -473,8 +477,7 @@ impl Editor {
         } else {
             i - t.after + t.before
         };
-        // Shift surviving characters into the gap after a removal has faded.
-        let begins = t.began + if t.after == 0 { 570 } else { 0 };
+        let begins = t.began;
         if now < begins + REVEAL
             && let Some(from) = t.old.find(mark.start + old)
         {
@@ -495,10 +498,50 @@ impl Editor {
     pub fn frame(&self, now: u64, seed: u64) -> Frame {
         let mut glyphs = Vec::new();
         self.letters(now, &mut glyphs);
-        for &cell in &self.page.cells {
-            glyphs.push(self.letter(cell, now, seed));
+        // A deletion may move the *whole* viewport. Keep the strike and
+        // every survivor on the same page, including the split divider.
+        // Fade only cells that have to move, after the strike is gone.
+        let deletion = self
+            .mark
+            .as_ref()
+            .zip(self.change.as_ref())
+            .filter(|(_, t)| t.after == 0 && now < t.began + REMOVE + REVEAL);
+        let mut page = &self.page;
+        let mut fade = 1.;
+        let mut old = false;
+        if let Some((_, t)) = deletion {
+            let phase = passed(now, t.began + REMOVE, REVEAL);
+            old = phase < 0.5;
+            if old {
+                page = &t.old;
+            }
+            fade = (phase * 2. - 1.).abs();
         }
-        if let Some(row) = self.page.gap {
+        for &cell in &page.cells {
+            let mut current = cell;
+            let mut opacity = 1.;
+            if let Some((m, t)) = deletion {
+                let same = if old {
+                    if current.index >= m.start {
+                        if current.index < m.start + t.before {
+                            continue;
+                        }
+                        current.index -= t.before;
+                    }
+                    self.page.find(current.index)
+                } else {
+                    let shift = if current.index < m.start { 0 } else { t.before };
+                    t.old.find(current.index + shift)
+                };
+                if !same.is_some_and(|c| c.row == cell.row && c.column == cell.column) {
+                    opacity = fade;
+                }
+            }
+            let mut glyph = self.letter(current, now, seed);
+            glyph.ink.opacity *= opacity;
+            glyphs.push(glyph);
+        }
+        if let Some(row) = page.gap {
             for (i, letter) in "···".chars().enumerate() {
                 glyphs.push(Glyph {
                     letter,
@@ -682,27 +725,37 @@ mod tests {
     }
 
     #[test]
-    fn labels_and_completeness_have_independent_meanings() {
-        for (label, score, complete, hint) in [
-            ("Request", Some(0.94), None, "Request 94%"),
-            ("Word", Some(0.52), None, "Word score 52%"),
-            (
-                "Word",
-                Some(0.52),
-                Some(0.26),
-                "Word score 52%   Complete 26%",
-            ),
-            ("Request", None, Some(0.42), "Complete 42%"),
-        ] {
-            let line = format!(
-                "{}\n",
-                json!({"active":true,"text":"A kite","label":label,"score":score,"complete":complete})
+    fn survivors_never_share_cells_with_a_multiline_strike() {
+        for (rows, first, count) in [(10, 4, 1), (11, 4, 1), (11, 0, 1), (16, 3, 6), (36, 4, 12)] {
+            let mut view = Editor::new(115);
+            let lines: Vec<_> = (0..rows)
+                .map(|i| format!("{}\n", (b'A' + i) as char))
+                .collect();
+            let original = lines.concat();
+            let right = first + count;
+            let edited = format!("{}{}", lines[..first].concat(), lines[right..].concat());
+            view.update(draft(original.trim_end(), None), 0);
+            view.update(
+                draft(
+                    edited.trim_end(),
+                    Some((first * 2, &lines[first..right].concat(), "")),
+                ),
+                1500,
             );
-            follow_edits(line.as_bytes(), |d, _| {
-                assert_eq!(d.status(104).line.hint.as_deref(), Some(hint));
-                true
-            })
-            .unwrap();
+            for at in (0..1200).step_by(7) {
+                let mut occupied = std::collections::HashSet::new();
+                for g in view.frame(1500 + at, 1).glyphs {
+                    if !g.letter.is_whitespace() && g.ink.opacity > 0. {
+                        assert!(
+                            occupied.insert((g.row as usize, g.column as usize)),
+                            "row {rows} at {at}"
+                        );
+                    }
+                    if at == 350 && rows == 11 && first == 4 && g.letter == 'E' {
+                        assert_eq!((g.row, g.accent), (3., Accent::Removal));
+                    }
+                }
+            }
         }
     }
 
@@ -730,6 +783,31 @@ mod tests {
                 .opacity,
             1.
         );
+    }
+
+    #[test]
+    fn labels_and_completeness_have_independent_meanings() {
+        for (label, score, complete, hint) in [
+            ("Request", Some(0.94), None, "Request 94%"),
+            ("Word", Some(0.52), None, "Word score 52%"),
+            (
+                "Word",
+                Some(0.52),
+                Some(0.26),
+                "Word score 52%   Complete 26%",
+            ),
+            ("Request", None, Some(0.42), "Complete 42%"),
+        ] {
+            let line = format!(
+                "{}\n",
+                json!({"active":true,"text":"A kite","label":label,"score":score,"complete":complete})
+            );
+            follow_edits(line.as_bytes(), |d, _| {
+                assert_eq!(d.status(104).line.hint.as_deref(), Some(hint));
+                true
+            })
+            .unwrap();
+        }
     }
 
     #[test]
