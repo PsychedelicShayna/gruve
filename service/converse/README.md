@@ -62,6 +62,8 @@ Set **`wake_words = true`** under `[converse]` to keep the microphone open. This
 
 Ordinary sentences need about a second of silence. An incomplete phrase gets more time. After the result, you have ten seconds for a short follow-up such as “Please elaborate.” If the assistant asks a question or holds a result for you, the next answer can be free-form for thirty seconds. After that, use a name again. Use `stop` at any time to cancel. The service pauses wake detection during dictation and computer playback. During its own speech, it can hear only a named interruption such as “Number One, stop.” It ignores interruptions while reading those words itself. If speech overlaps or the microphone misses you, use the stop command.
 
+When you start speaking, the service looks up the focused window locally. On i3, a complete direct request such as “Full-screen this window,” “Restore this window,” or “Move the current window to workspace 3” can run through Bash as the NeoPi turn starts. It checks the original window and owner, uses explicit i3 targets and verifies the result. A move leaves you on the current workspace. Say “Computer, switch to that workspace” to follow it.
+
 For a sequence, say the direction first, then pause between steps.
 
 - “Number One, listen to all the instructions first.” Give each part, then say “That’s all” in a sentence of its own. The assistant receives one order with the window from the beginning.

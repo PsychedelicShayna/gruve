@@ -174,6 +174,21 @@ fn render_running(worker: WorkerId, surroundings: &Surroundings) -> String {
     line
 }
 
+fn destination(words: &str) -> Option<u8> {
+    let name = words
+        .strip_prefix("move this window to workspace ")
+        .or_else(|| words.strip_prefix("move the current window to workspace "))
+        .or_else(|| words.strip_prefix("move the focused window to workspace "))?;
+    let name = name.strip_prefix("number ").unwrap_or(name);
+    if name.len() <= 2 && !name.starts_with('0') && name.bytes().all(|b| b.is_ascii_digit()) {
+        return name.parse().ok();
+    }
+    let numbers = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
+    numbers.iter().position(|n| *n == name).map(|n| n as u8 + 1)
+}
+
 /// Prepare one reversible desktop step for NeoPi. Match the *whole* final
 /// transcript, never a prefix or a model's rewrite. A compound order, repair,
 /// retry, question or ambiguous target must go through the ordinary turn.
@@ -220,7 +235,13 @@ fn window_step(order: &OrderFacts, window: &WindowThen) -> Option<String> {
         | "restore this window"
         | "restore the current window"
         | "take this window out of full screen" => "restore",
-        _ => return None,
+        _ => {
+            let number = destination(words)?;
+            return Some(format!(
+                "window step: workspace {} {pid} {number}",
+                window.xid
+            ));
+        }
     };
     Some(format!("window step: {action} {} {pid}", window.xid))
 }
