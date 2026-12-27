@@ -2,11 +2,10 @@
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
-import time
 
 from . import menu, number_one
+from .phone_status import status as _phone
 from ..core.control import request
 from ..core.engines import ENGINE_LABELS
 from ..core.paths import DICTATION, SPEECH, runtime_folder, state_home
@@ -16,7 +15,6 @@ from ..transcribe.dictation.engine import show_words
 BIN = Path.home() / '.local/bin'
 SOUNDS = 'gruve-sound-follow.service'
 SERVICES = ('gruve.service', 'gruve-voices.service', 'gruve-speak.service')
-RECEIVER = 'voiceportald.service'
 
 
 def _systemctl(*args, timeout=20):
@@ -39,26 +37,6 @@ def _voice():
     if name == 'phonon-31m':
         return 'Phonon'
     return f'{name} · {"xAI" if place == "xai" else "Kokoro"}'
-
-
-def phone(line, age):
-    """What the receiver's last report, `age` seconds old, says about the phone."""
-    counts = dict(re.findall(r'(\w+)=(\d+)', line))
-    if age > 45 or not int(counts.get('frames', 0)):
-        return 'not sending'
-    if int(counts.get('rejected', 0)) > 100:
-        return 'two apps are sending, close one'
-    return 'sending audio to this PC'
-
-
-def _phone():
-    result = subprocess.run(['journalctl', '--user', '-u', RECEIVER, '-n', '1', '-o', 'json', '--no-pager'],
-                            capture_output=True, text=True, timeout=5)
-    try:
-        entry = json.loads(result.stdout)
-        return phone(entry['MESSAGE'], time.time() - int(entry['__REALTIME_TIMESTAMP']) / 1e6)
-    except (ValueError, KeyError, TypeError):
-        return 'unknown'
 
 
 def _pick(title, names, labels, current):

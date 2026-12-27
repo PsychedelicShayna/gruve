@@ -22,6 +22,10 @@ Settings, recordings and models still live in folders called `bnuuy-stt`, the na
 
 `gruve menu` opens one rofi menu for everything: speech to text, clean-up, how text is pasted, words on the screen while you talk, sounds, the voice, the phone, the canvas and [Number One](../service/converse/README.md), if it is installed. Each row shows what is selected now. Bind it to a key.
 
+The phone row reads the latest report from each local receiver. A phone can send audio while no application is listening. The row distinguishes that case from successful delivery, a busy receiver, rejected packets and a lack of recent audio. If a report shows both successful delivery and more than 100 rejected packets, check whether a second app is sending. Reports arrive about every 30 seconds while streaming. A reading expires after 45 seconds.
+
+To try the independent desktop controls, run `apps/install-menu-trial` in this checkout. Open **GRUVE (Codex trial)** or run `gruve-menu-codex`. The menu finds `number-one-codex` and `gruve-node-codex` beside the launcher and only shows installed tools. Select the phone row to refresh it. **Other GRUVE settings** opens the ordinary menu. The trial keeps existing shortcuts in place. Use `gruve-menu-codex status` to see the available actions and phone reading without opening a window.
+
 ## Activation and selection
 
 ```

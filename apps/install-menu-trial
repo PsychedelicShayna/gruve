@@ -1,0 +1,58 @@
+#!/usr/bin/python3 -I
+"""Package the committed trial controls as a standalone Python zipapp."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parent.parent
+NAME = 'gruve-menu-codex'
+HEADER = b'#!/usr/bin/python3 -I\n# GRUVE trial menu\n'
+MODULES = ('apps/menu', 'apps/number_one', 'apps/phone_status', 'apps/trial_menu', 'core/paths', 'core/process')
+
+
+def install(prefix):
+    os.umask(0o077)
+    dest = prefix / 'bin' / NAME
+    desktop = prefix / 'share/applications' / (NAME + '.desktop')
+    if os.path.lexists(dest) and (dest.is_symlink() or not dest.is_file() or not dest.read_bytes().startswith(HEADER)):
+        raise SystemExit(f'Another program owns {dest}')
+    if os.path.lexists(desktop) and (desktop.is_symlink() or 'X-GRUVE-Trial=menu-codex\n' not in desktop.read_text()):
+        raise SystemExit(f'Another application owns {desktop}')
+    if any(c in str(dest) for c in '\n\r"$\x60\\%'):
+        raise SystemExit('Special character in launcher path.')
+    rev = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    desktop.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        app = Path(tmp) / NAME
+        app.write_bytes(HEADER)
+        with ZipFile(app, 'a') as archive:
+            for package in ('gruve', 'gruve/apps', 'gruve/core'):
+                archive.writestr(f'{package}/__init__.py', '')
+            for name in MODULES:
+                data = subprocess.check_output(['git', 'show', f'{rev}:{name}.py'], cwd=ROOT)
+                archive.writestr(f'gruve/{name}.py', data)
+            archive.writestr('__main__.py', 'from gruve.apps.trial_menu import main\nmain()\n')
+        app.chmod(0o700)
+        app.replace(dest)
+    desktop.write_text(f"""[Desktop Entry]
+Type=Application
+Name=GRUVE (Codex trial)
+Comment=Control Number One, edit a Python Node or check the phone microphone
+Exec="{dest}"
+Icon=audio-input-microphone
+Terminal=false
+StartupNotify=false
+Categories=Utility;
+X-GRUVE-Trial=menu-codex
+""")
+    print(f'Installed {dest} from {rev[:12]}. The ordinary GRUVE menu is unchanged.')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--prefix', type=Path, default=Path.home() / '.local')
+    install(parser.parse_args().prefix.resolve())

@@ -7,16 +7,6 @@ from . import hub
 from ..service.pipeline import Home
 
 
-class PhoneTest(unittest.TestCase):
-    LINE = 'voiceportald: peer=192.0.2.7:5 frames=1500 bytes=2880000 dropped=0 late=0 rejected={} output=ready'
-
-    def test_says_which_way_the_audio_goes(self):
-        self.assertEqual(hub.phone(self.LINE.format(0), 5), 'sending audio to this PC')
-        self.assertEqual(hub.phone(self.LINE.format(1500), 5), 'two apps are sending, close one')
-        self.assertEqual(hub.phone(self.LINE.format(0), 90), 'not sending')
-        self.assertEqual(hub.phone('voiceportald: listening on [::]:47225', 5), 'not sending')
-
-
 class HubTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
