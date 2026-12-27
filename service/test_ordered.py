@@ -14,6 +14,7 @@ from .selection import settings_path, revision
 from ..core.segmentation import Segmentation
 from .test_pipeline import script
 from ..core.control import request
+from ..core.menu_window import register, current
 
 
 ENGINE = r'''
@@ -328,6 +329,40 @@ sys.stdout.write(text.upper())''')
             await self.delivered()
             self.assertEqual([r["text"] for r in self.history.recent()], ["z", "late"])
             self.assertEqual(self.history.recent()[-1]["status"], "Kept in history")
+
+    async def test_stop_in_controls_waits_for_original_target(self):
+        with register(self.run_dir, 88, "42"), patch("gruve.service.ordered.focus", return_value="88") as active:
+            self.ready("mine")
+            await self.record("mine")
+            await self.until(lambda: "original window" in self.controller.state["queue"][0]["pipeline"])
+            self.assertFalse(self.file.exists())
+            self.assertTrue(self.controller.state["queue"][0]["can_hold"])
+            active.return_value = "42"
+            await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture mine\n")
+        self.assertIsNone(current(self.run_dir))
+
+    async def test_hold_in_controls_releases_delivery_without_pasting(self):
+        with register(self.run_dir, 88, "42"), patch("gruve.service.ordered.focus", return_value="88"):
+            self.ready("mine")
+            await self.record("mine")
+            await self.until(lambda: "original window" in self.controller.state["queue"][0]["pipeline"])
+            entry = self.controller.state["queue"][0]
+            await self.call("hold", id=entry["id"], started=entry["started"])
+            await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]["status"], "Kept in history")
+
+    async def test_controls_timeout_never_changes_the_destination(self):
+        self.ready("mine")
+        with register(self.run_dir, 88, "42"), patch("gruve.service.ordered.focus", return_value="88"), \
+                patch("gruve.service.ordered.MENU_WAIT", 0):
+            with register(self.run_dir, 89, "33") as previous:
+                self.assertEqual(previous[1:], ("88", "42"))
+            await self.record("mine")
+            await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]["status"], "Not delivered")
 
     async def test_changed_target_keeps_the_text_and_never_executes_input(self):
         self.ready("mine")

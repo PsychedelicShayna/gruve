@@ -19,6 +19,7 @@ def launch(args, home):
     if args.classic or find_spec("PySide6") is None:
         return classic(args, home)
     from PySide6.QtWidgets import QApplication
+    from ...core.menu_window import register
     from ...core.settings import load_config
     from .home import Menu
     from .pipelines import Pipelines
@@ -40,6 +41,23 @@ def launch(args, home):
         dialog.open(Recognize)
     elif args.command == "filters":
         dialog.open(Pipelines)
-    dialog.show()
-    session.start()
-    return app.exec()
+    x11 = app.platformName() == "xcb"
+    previous = _x11("getactivewindow") if x11 else ""
+    with register(args.runtime, dialog.winId(), previous if previous.isdecimal() else "") as running:
+        if running is not None:
+            session.close()
+            if running and x11 and _x11("getwindowpid", running[1]) == running[0]:
+                _x11("windowactivate", running[1])
+            return 0
+        dialog.show()
+        session.start()
+        return app.exec()
+
+
+def _x11(*args):
+    import subprocess
+    try:
+        return subprocess.run(["xdotool", *args], check=True, timeout=1,
+                              capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""

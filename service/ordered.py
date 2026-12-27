@@ -13,11 +13,57 @@ from .controller import Controller
 from .history import History
 from .pipeline import deliver
 from ..core.control import peer
+from ..core.menu_window import current as controls_window
+from ..core.process import run
 from ..deliver.guarded import Destination, focus
 
 
 MAX_PENDING = 8
 MAX_LOCAL = 2  # A local recognizer can occupy several GiB.
+MENU_WAIT = 20
+
+
+async def behind_menu(runtime, window):
+    """Return None for an ordinary window and an empty id for a menu without a target."""
+    if window and (menu := controls_window(runtime)):
+        pid, main, previous = menu
+        if window == main:
+            return previous
+        try:
+            # A confirmation dialog can take focus on behalf of the menu.
+            if (await run(["xdotool", "getwindowpid", window], "", timeout=1)).strip() == pid:
+                return previous
+        except (OSError, RuntimeError):
+            return ""  # The window disappeared or has no reliable owner.
+    return None
+
+
+async def capture_target(runtime):
+    window = await focus()
+    prior = await behind_menu(runtime, window)
+    return window if prior is None else prior
+
+
+async def ready_to_deliver(owner, target, turn):
+    if target is None or (turn and owner.history_only):
+        return
+    deadline = time.monotonic() + MENU_WAIT
+    waiting = False
+    while target and not owner.abandoned:
+        if turn and owner.history_only:
+            return
+        active = await focus()
+        if active == target:
+            return
+        if (not waiting or active) and await behind_menu(owner.runtime, active) is None:
+            break
+        if not waiting:
+            await owner.publish(pipeline="waiting for you to return to the original window")
+            waiting = True
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(.12)
+    raise RuntimeError("Window changed or unavailable. Dictation held for manual recovery.")
 
 
 def local_model(name):
@@ -53,6 +99,7 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
         if turn and not turn.is_set():
             await owner.publish(pipeline="waiting for earlier dictation")
             await turn.wait()
+        await ready_to_deliver(owner, target, turn)
         if owner.abandoned:
             raise RuntimeError("Delivery cancelled at shutdown")
         if turn:
@@ -61,8 +108,6 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
                     raise RuntimeError("Could not keep this dictation in history")
                 raise HistoryOnly()
             owner.committed = True  # Do not accept a hold after this point.
-        if target is not None and (not target or await focus() != target):
-            raise RuntimeError("Window changed or unavailable. Dictation held for manual recovery.")
 
     async def send(method, text):
         destination = owner.parent.destination if turn else owner.destination
@@ -272,7 +317,7 @@ class OrderedController(Controller):
     async def spawn(self):
         # This parent spawns only process listeners. Controller.start has
         # accepted the start and checked that the previous session drained.
-        self.process_target = await focus()
+        self.process_target = await capture_target(self.runtime)
         self.destination.unconfirmed.clear()
         await super().spawn(target=self.process_target)
 
@@ -313,7 +358,7 @@ class OrderedController(Controller):
         self.pending_takes.append(take)
         self.advance()
         try:
-            take.target = await focus()
+            take.target = await capture_target(self.runtime)
             await take.start()
         except BaseException:
             self.pending_takes.remove(take)
@@ -334,7 +379,7 @@ class OrderedController(Controller):
                 take.cut_off = True
             if take.capture_active and not self.cut_off:
                 # You can move to the intended editor while dictating.
-                target = await focus()
+                target = await capture_target(self.runtime)
                 if (take not in self.pending_takes or not take.capture_active
                         or take._cleanup_active or take.retirement_lock.locked()):
                     return  # Failure or natural stop while finding the window.
@@ -349,7 +394,7 @@ class OrderedController(Controller):
             return
         if (self.listener and self.listener.segments is not None and self.capture_active
                 and not self.cut_off):
-            self.listener.target = await focus()
+            self.listener.target = await capture_target(self.runtime)
         await super().stop()
 
     async def accept(self, text, session=None, *, clip=None):
@@ -358,7 +403,7 @@ class OrderedController(Controller):
             # Bind each phrase when it arrives, before any slow text filters.
             if not self.delivering and self.queue.empty():
                 self.destination.unconfirmed.clear()
-            target = await focus()
+            target = await capture_target(self.runtime)
         else:
             target = session.target if session is not None else self.process_target
         await super().accept(text, session, target=target, clip=clip)
