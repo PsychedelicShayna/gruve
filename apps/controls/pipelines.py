@@ -41,7 +41,7 @@ class Pipelines(Page):
         group.addWidget(self.picker)
         self.detail = note()
         group.addWidget(self.detail)
-        self.edit = Button("Edit pipeline", self.editor)
+        self.edit = Button("Edit timeline", self.editor)
         self.script = Button("Python gallery", lambda: self.studio(True))
         group.addLayout(line(self.edit, self.script, None, Button("Manage…", self.classic, "link")))
         delivery = panel(self.body)
@@ -140,7 +140,9 @@ class Pipelines(Page):
         self.saved("Active pipeline · " + pipeline_name(name))
 
     def editor(self):
-        self.studio(False)
+        from .timeline import Timeline
+        if self.edit.isEnabled() and (name := self.picker.currentData()):
+            self.shell.open(Timeline, name, self)
 
     def launch(self, args):
         command = [COMMAND, "--config", str(self.session.config), "--state", str(self.session.state),
@@ -154,8 +156,8 @@ class Pipelines(Page):
         self.run(start, lambda _: self.shell.notify("Starting Filter Studio…" if args[0] == "studio"
                                                    else "Starting the classic manager…"))
 
-    def studio(self, python):
-        if name := self.picker.currentData():
+    def studio(self, python, name=None):
+        if name := name or self.picker.currentData():
             self.launch(["studio", *(["--python"] if python else []), "--", name])
 
     def classic(self):

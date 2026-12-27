@@ -139,12 +139,14 @@ class Session(QObject):
                     self.saved.emit()
                     self.completed.emit(f"{change} · Done")
             return  # The user left this page while the request was in flight.
-        if error:
-            (failed or self.warning.emit)(error)
-        elif done:
-            done(value)
-        if cleanup and (owner is None or (isValid(owner) and not owner.departed)):
-            cleanup()
+        try:
+            if error:
+                (failed or self.warning.emit)(error)
+            elif done:
+                done(value)
+        finally:
+            if cleanup and (owner is None or (isValid(owner) and not owner.departed)):
+                cleanup()
 
     def close(self):
         self._closed = True
