@@ -68,7 +68,7 @@ When you start speaking, the service looks up the focused window locally. On i3,
 
 For a sequence, say the direction first, then pause between steps.
 
-- “Number One, listen to all the instructions first.” Give each part, then say “That’s all” in a sentence of its own. The assistant receives one order with the window from the beginning.
+- “Number One, listen to all the instructions first.” Pause after each part. The panel shows the unsent draft. Say “Drop the last part” or “Scratch that” on its own to remove the last part, as often as needed. Say “End sequence” or “That’s all” on its own to send the remaining instructions in one order with the window from the beginning. Current event subscribers can see drafts. GRUVE keeps them out of the journal and event replay.
 - “Computer, execute as I speak.” A complete request like “Focus the editor” can begin at the next pause. Incomplete steps wait. For other work, including changes to files, the panel asks you to finish the sequence before sending the rest. Say “End sequence” when done.
 - “Cancel” discards anything pending. Thirty seconds of silence discards unsent steps. This cannot undo steps that have run.
 

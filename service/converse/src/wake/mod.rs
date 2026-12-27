@@ -63,6 +63,9 @@ pub struct Order {
     pub target: Option<WindowAtStart>,
     pub image: Option<Image>,
     pub text: String,
+    /// Byte boundaries before each addition, including any joining space.
+    parts: Vec<usize>,
+    changed: bool,
     due: u64,
 }
 
@@ -360,6 +363,17 @@ impl HandsFree {
         self.notice.take()
     }
 
+    /// Only an explicit request to collect instructions can show an unsent draft.
+    pub fn take_draft(&mut self) -> Option<Event> {
+        let order = self.pending.as_mut()?;
+        (self.sequence == Some(Mode::Together) && std::mem::take(&mut order.changed)).then(|| {
+            Event::OrderDraft {
+                from: order.from,
+                text: order.text.clone(),
+            }
+        })
+    }
+
     /// Only a named stop is allowed through while the assistant is speaking.
     /// Do not interrupt an explanation that actually quotes that command.
     pub fn reading(&mut self, text: &str) {
@@ -506,6 +520,8 @@ impl HandsFree {
                 target: piece.target,
                 image: None,
                 text: "Stop.".to_owned(),
+                parts: Vec::new(),
+                changed: false,
                 due: at.mono_ms,
             });
             return;
@@ -526,6 +542,8 @@ impl HandsFree {
                 target: piece.target,
                 image: None,
                 text: String::new(),
+                parts: Vec::new(),
+                changed: false,
                 due: at.mono_ms + CALL_MS,
             });
             self.cue = !piece.heard_name && self.sequence.is_none();
@@ -538,6 +556,29 @@ impl HandsFree {
             pending.target = piece.target;
         }
         let pending = self.pending.as_mut().unwrap();
+        if self.sequence.is_some()
+            && matches!(
+                words.strip_prefix("please ").unwrap_or(&words),
+                "scratch that"
+                    | "scratch the last part"
+                    | "drop the last instruction"
+                    | "drop the last part"
+                    | "remove the last part"
+            )
+        {
+            // Never attempt to undo a step which has already run.
+            self.notice = Some(if let Some(boundary) = pending.parts.pop() {
+                pending.text.truncate(boundary);
+                pending.image = None;
+                pending.changed = true;
+                self.sequence = Some(Mode::Together);
+                "Removed the last unsent part."
+            } else {
+                "Nothing waiting to be removed."
+            });
+            pending.due = at.mono_ms + sequence::PAUSE_MS;
+            return;
+        }
         // "End sequence" can sound like "and sequence". Accept this only
         // as a way to close an empty window, never to submit held work.
         let close_empty =
@@ -568,6 +609,10 @@ impl HandsFree {
         if pending.text.len() + order.len() > MAX_TRANSCRIPT {
             self.cancel();
             return;
+        }
+        if self.sequence.is_some() {
+            pending.parts.push(pending.text.len());
+            pending.changed = true;
         }
         if !pending.text.is_empty() {
             pending.text.push(' ');

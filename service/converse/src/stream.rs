@@ -44,6 +44,12 @@ impl Stream {
     }
 
     pub fn publish(&mut self, envelope: &Envelope) {
+        // Show a held sequence to current subscribers only. A later request
+        // for missed events must not recover a cancelled or corrected draft.
+        if matches!(envelope.event, Event::OrderDraft { .. }) {
+            let _ = self.live.send(envelope.clone());
+            return;
+        }
         if self.recent.len() == EVENTS_KEPT {
             self.recent.pop_front();
         }

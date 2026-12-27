@@ -153,6 +153,55 @@ async fn only_an_address_and_one_reply_reach_the_same_session() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn removed_draft_words_are_live_only_and_do_not_reach_the_assistant() {
+    let (mut world, room, _, agent) = setup().await;
+    for (speech, visible) in [
+        (
+            "Computer, listen first. Focus the editor.",
+            "Focus the editor.",
+        ),
+        ("Find tangerines.", "Focus the editor. Find tangerines."),
+        ("Scratch that.", "Focus the editor."),
+    ] {
+        room.say(speech).await;
+        let events = world.settle().await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(&e.event, Event::OrderDraft { text, .. } if text == visible)),
+            "{events:?}"
+        );
+        assert!(agent.lock().unwrap().prompts.is_empty());
+    }
+    let mut replay = world.handle.subscribe(Some(0)).await.unwrap();
+    while let Ok(Some(line)) = timeout(Duration::from_millis(100), replay.next()).await {
+        assert!(!format!("{line:?}").contains("tangerines"));
+    }
+    room.say("That's all.").await;
+    world.settle().await;
+    {
+        let agent = agent.lock().unwrap();
+        assert_eq!(agent.prompts.len(), 1);
+        assert!(agent.prompts[0].contains("Focus the editor."));
+        assert!(!agent.prompts[0].contains("tangerines"));
+    }
+    world.handle.end().await;
+    world.running.take().unwrap().await.unwrap();
+    let journal = Journal::open(
+        &world.folder.path().join("state"),
+        &world.folder.path().join("run"),
+    )
+    .unwrap();
+    let history = journal.history().unwrap();
+    assert!(
+        history
+            .iter()
+            .all(|e| !matches!(&e.event, Event::OrderDraft { .. }))
+    );
+    assert!(!format!("{history:?}").contains("tangerines"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn dictation_playback_and_cancellation_never_escape_as_orders() {
     let (mut world, room, music, agent) = setup().await;
     let clip = "Number one, open the library.";

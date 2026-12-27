@@ -365,6 +365,33 @@ fn collect_a_sequence_until_a_separate_end_marker() {
 }
 
 #[test]
+fn scratch_only_a_whole_unsent_part_and_preserve_the_first_target() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Computer, listen first.", 0);
+    say(&mut wake, 2, "Find Café 9.", 2_000);
+    say(&mut wake, 3, "Open the window.", 4_000);
+    assert!(
+        matches!(wake.take_draft(), Some(Event::OrderDraft { from: 0, text }) if text == "Find Café 9. Open the window.")
+    );
+    assert!(wake.take_draft().is_none());
+    say(&mut wake, 4, "Drop the last part.", 6_000);
+    assert!(
+        matches!(wake.take_draft(), Some(Event::OrderDraft { text, .. }) if text == "Find Café 9.")
+    );
+    say(&mut wake, 5, "Please remove the last part.", 8_000);
+    assert!(matches!(wake.take_draft(), Some(Event::OrderDraft { text, .. }) if text.is_empty()));
+    say(&mut wake, 6, "Scratch that.", 10_000);
+    assert!(wake.take_draft().is_none());
+    say(&mut wake, 7, "Explain what scratch that means.", 12_000);
+    assert!(wake.ready_order(15_000, false).is_none());
+    say(&mut wake, 8, "That's all.", 17_000);
+    assert!(wake.take_draft().is_none());
+    let order = wake.ready_order(19_000, false).unwrap();
+    assert_eq!(order.text, "Explain what scratch that means.");
+    assert_eq!(order.from, 0);
+}
+
+#[test]
 fn cancelled_or_expired_sequence_never_runs() {
     for cancel in [false, true] {
         let mut wake = listener();

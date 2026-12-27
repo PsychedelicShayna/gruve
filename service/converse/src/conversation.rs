@@ -627,8 +627,8 @@ impl Conversation {
         }
     }
 
-    /// Provisional cues and volume for the display never enter the journal
-    /// or the machine. They contain no words or data from the window.
+    /// Provisional cues, volume and explicitly held drafts go to the live
+    /// display only. Never feed them to the machine or the journal.
     fn show_live(&mut self, event: Event, at: Moment) {
         let envelope = self.stream.number(event, None, at);
         self.stream.publish(&envelope);
@@ -669,6 +669,9 @@ impl Conversation {
             );
             self.original = None;
             self.next_image = None;
+        }
+        if let Some(draft) = self.wake.take_draft() {
+            self.show_live(draft, now);
         }
         if let Some(text) = self.wake.take_notice() {
             self.publish(
