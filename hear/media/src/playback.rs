@@ -40,11 +40,21 @@ pub struct Playback {
     thread: Option<JoinHandle<()>>,
 }
 
+/// Retry a supported stream after a transient creation failure. Unsupported
+/// layouts stay blocked until their ports change, without a stream of retries.
+fn should_open(last: Option<(u32, Instant)>, metering: bool, channels: u32, now: Instant) -> bool {
+    matches!(channels, 1 | 2)
+        && last.is_none_or(|(previous, at)| {
+            previous != channels
+                || !metering && now.saturating_duration_since(at) >= Duration::from_secs(5)
+        })
+}
+
 struct PlaybackStream {
     is_running: Rc<Cell<bool>>,
     ports: Rc<Cell<u32>>,
     serial: Option<u64>,
-    tried: Option<u32>,
+    tried: Option<(u32, Instant)>,
     meter: Option<Meter>,
     // The listener must go before its node.
     _listener: NodeListener,
@@ -210,8 +220,15 @@ impl Connection {
                 continue;
             }
             let channels = stream.ports.get();
-            if stream.tried != Some(channels) {
-                stream.tried = Some(channels);
+            if !matches!(channels, 1 | 2) || stream.serial.is_none() {
+                stream.meter = None;
+                stream.tried = None;
+                playing = true;
+                continue;
+            }
+            let now = Instant::now();
+            if should_open(stream.tried, stream.meter.is_some(), channels, now) {
+                stream.tried = Some((channels, now));
                 stream.meter = stream
                     .serial
                     .and_then(|serial| Meter::open(&self.core, serial, channels));
@@ -289,6 +306,19 @@ fn watch(
         main_loop.iterate(wait_until(next_look));
     }
     Ok(())
+}
+
+#[test]
+fn a_failed_meter_can_recover_without_reopening_a_healthy_one() {
+    let start = Instant::now();
+    let last = Some((2, start));
+    let later = start + Duration::from_secs(5);
+    assert!(should_open(None, false, 2, start));
+    assert!(!should_open(last, false, 2, start + Duration::from_secs(4)));
+    assert!(should_open(last, false, 2, later));
+    assert!(!should_open(last, true, 2, later));
+    assert!(should_open(last, true, 1, start));
+    assert!(!should_open(None, false, 6, later));
 }
 
 impl Playback {
