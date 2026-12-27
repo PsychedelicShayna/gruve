@@ -1,5 +1,7 @@
 //! The command `gruve-converse`.
 
+mod window;
+
 use std::io::{ErrorKind, Write, stderr, stdout};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -26,6 +28,13 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Inspect or change this particular X11 window in i3
+    Window {
+        xid: u32,
+        pid: u32,
+        #[arg(value_enum)]
+        operation: window::Operation,
+    },
     /// Switch conversations on, in this terminal, until Ctrl+C or `off`
     On,
     /// Switch them off
@@ -226,6 +235,14 @@ fn print_events(client: &mut Client, after: Option<u64>) -> anyhow::Result<()> {
 }
 
 fn act(action: Action) -> anyhow::Result<()> {
+    if let Action::Window {
+        xid,
+        pid,
+        operation,
+    } = action
+    {
+        return window::apply(xid, pid, operation);
+    }
     let folders = Folders::find()?;
     if let Action::On = action {
         // Two, so that the assistant is still heard while the disk is slow.
@@ -238,7 +255,7 @@ fn act(action: Action) -> anyhow::Result<()> {
 
     let mut client = Client::connect(&folders.socket())?;
     match action {
-        Action::On => unreachable!("handled above"),
+        Action::On | Action::Window { .. } => unreachable!("handled above"),
         Action::Off => {
             client.end()?;
             writeln!(stdout(), "Conversations are off.")?;

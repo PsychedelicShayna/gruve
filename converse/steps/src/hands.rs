@@ -25,10 +25,21 @@ const LONGEST_LOOK: Duration = Duration::from_millis(200);
 
 /// The window in front at one moment, as soon as somebody has looked.
 #[derive(Clone)]
-struct Seen {
+pub struct WindowAtStart {
     asked_at: Instant,
     /// Empty inside if nobody knows.
     window: Arc<OnceLock<Option<Aim>>>,
+}
+
+impl WindowAtStart {
+    /// The original lookup is still in time. Never take a fresh look for an old order.
+    pub fn pending(&self) -> bool {
+        self.window.get().is_none() && self.asked_at.elapsed() < LONGEST_LOOK
+    }
+
+    pub fn aim(&self) -> Option<&Aim> {
+        self.window.get()?.as_ref()
+    }
 }
 
 /// How a job ended.
@@ -48,7 +59,7 @@ struct Job {
     worker: WorkerId,
     steps: Vec<Step>,
     /// The orders that it may be for, the most likely one first, with the window of each.
-    orders: Vec<(UttId, Option<Seen>)>,
+    orders: Vec<(UttId, Option<WindowAtStart>)>,
     given_at: Instant,
     stop: Arc<AtomicBool>,
     /// Gone once it was used.
@@ -85,11 +96,11 @@ impl Drop for Job {
 }
 
 pub struct Hands {
-    looks: Sender<Seen>,
+    looks: Sender<WindowAtStart>,
     jobs: Sender<Job>,
     tell: Arc<Tell>,
     /// The window in front when each order began.
-    seen: BTreeMap<UttId, Seen>,
+    seen: BTreeMap<UttId, WindowAtStart>,
     /// One for all jobs that a worker has got since it was last stopped.
     stops: HashMap<WorkerId, Arc<AtomicBool>>,
     /// Closed as soon as the thread that does the work has ended.
@@ -124,12 +135,25 @@ impl Hands {
     /// An order begins. Whatever it wants done is meant for the window that is in front now, or that
     /// comes to the front before the display answers, which counts for 0.2 s.
     pub fn note_window(&mut self, order: UttId) {
-        let seen = Seen {
+        self.remember(order, self.look());
+    }
+
+    /// A spoken order may only be recognised as such after the person has moved on.
+    pub fn look(&self) -> WindowAtStart {
+        let seen = WindowAtStart {
             asked_at: Instant::now(),
             window: Arc::default(),
         };
         // If this fails, the thread has ended, and the job will find nothing.
         let _ = self.looks.send(seen.clone());
+        seen
+    }
+
+    pub fn target(&self, order: UttId) -> Option<WindowAtStart> {
+        self.seen.get(&order).cloned()
+    }
+
+    pub fn remember(&mut self, order: UttId, seen: WindowAtStart) {
         self.seen.insert(order, seen);
         while self.seen.len() > MOST_ORDERS {
             self.seen.pop_first();
@@ -193,7 +217,7 @@ fn look(desk: &mut Option<Box<dyn Desk>>, open: &OpenDesk) -> Option<Aim> {
     aim
 }
 
-fn look_at_windows(open: &OpenDesk, looks: &Receiver<Seen>) {
+fn look_at_windows(open: &OpenDesk, looks: &Receiver<WindowAtStart>) {
     let mut desk = None;
     for seen in looks {
         let is_connected = desk.is_some();
@@ -299,9 +323,9 @@ fn find_meant(job: &Job) -> Result<Aim, NotDone> {
 
 const UNKNOWN: &str = "GRUVE does not know which window was in front when the order began.";
 
-fn wait_for_window(job: &Job, seen: Option<&Seen>) -> Result<Aim, NotDone> {
+fn wait_for_window(job: &Job, seen: Option<&WindowAtStart>) -> Result<Aim, NotDone> {
     let seen = seen.ok_or_else(|| decline(UNKNOWN))?;
-    while seen.window.get().is_none() && seen.asked_at.elapsed() < LONGEST_LOOK {
+    while seen.pending() {
         if job.is_stopped() {
             return Err(STOPPED);
         }

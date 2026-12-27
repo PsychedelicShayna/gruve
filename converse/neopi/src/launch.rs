@@ -67,6 +67,7 @@ impl Launch {
         command.args(["--thinking", &self.thinking]);
         command.args(["--system-prompt", &self.instructions]);
         command.current_dir(&self.working_folder);
+        command.env("GRUVE_CONVERSE", std::env::current_exe()?);
         Ok(command)
     }
 }

@@ -7,4 +7,4 @@
 mod hands;
 mod words;
 
-pub use hands::{Ended, Hands, OpenDesk};
+pub use hands::{Ended, Hands, OpenDesk, WindowAtStart};

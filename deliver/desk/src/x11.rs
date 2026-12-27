@@ -56,6 +56,15 @@ fn find_address(display: &str) -> Option<String> {
 }
 
 impl X11Desk {
+    /// The X server's process ID for a window, whether or not it still has focus.
+    pub fn owner(display: &str, window: u32) -> Result<Option<u32>, DeskStop> {
+        let address = find_address(display)
+            .ok_or_else(|| DeskStop::Refused("expected a local X11 display".to_owned()))?;
+        let (connection, _) = x11rb::connect(Some(&address))?;
+        connection.get_window_attributes(window)?.reply()?;
+        Ok(aim::find_process(&connection, window)?)
+    }
+
     /// Connects to `display`, for example `:0`. Pictures go into the folder `pictures`, which
     /// is created if it is missing.
     pub fn open(display: &str, pictures: PathBuf) -> Result<X11Desk, DeskStop> {

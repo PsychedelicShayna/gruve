@@ -1,7 +1,7 @@
 [gruve order 41]
 began: continuation of 40
 words: required
-window then: "Ferns: a 'complete' guide" (browser)
+window then: "Ferns: a 'complete' guide" (program "browser", X11 id 4194310, owner PID 81)
 you hold: holding "Found the article, 12 sections."
 running: w2 scout, 40 s, "reading page 3"
 running: w3
