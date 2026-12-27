@@ -410,6 +410,75 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertIn("unavailable", result.warning)
         self.assertTrue(api.closed)
 
+    async def test_finish_retries_a_failed_live_read_once_on_the_same_words(self):
+        text = "It was red. Luna fix red."
+        for recover in (True, False):
+            with self.subTest(recover=recover):
+                api = Model()
+                calls = []
+                score = api.score
+
+                async def interrupted(policy, data, questions):
+                    if questions is VERIFY:
+                        calls.append(data["before"])
+                        if not recover or len(calls) == 1:
+                            raise Unavailable
+                    return await score(policy, data, questions)
+
+                api.score = interrupted
+                s = self.editor(api)
+                s.update(text, stable=True)
+                await s.task
+                self.assertEqual(len(calls), 1)
+                result = await s.finish(text)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(result.text, "It was blue." if recover else text)
+                self.assertEqual(bool(result.warning), not recover)
+
+    async def test_finish_retries_the_latest_snapshot_skipped_during_backoff(self):
+        api = Model()
+        score = api.score
+
+        async def down(*args):
+            raise Unavailable
+
+        api.score = down
+        s = self.editor(api)
+        s.update("A red balloon. Luna fix red.", stable=True)
+        await s.task
+        api.score = score
+        s.retry_at = asyncio.get_running_loop().time() + 60
+        text = "A red kite. Luna fix red."
+        s.update(text, stable=True)
+        await s.task
+        self.assertFalse(api.writes)
+        result = await s.finish(text)
+        self.assertEqual(result.text, "A blue kite.")
+        self.assertIsNone(result.warning)
+        self.assertEqual([item["fresh"] for item in api.writes], [text])
+
+    async def test_finish_never_retries_a_declined_edit_or_a_superseded_snapshot(self):
+        for first_unavailable in (False, True):
+            with self.subTest(first_unavailable=first_unavailable):
+                api = Model(address=.01)
+                score = api.score
+                seen = []
+
+                async def check(policy, data, questions):
+                    seen.append(data["fresh"])
+                    if first_unavailable:
+                        raise Unavailable
+                    return await score(policy, data, questions)
+
+                api.score = check
+                s = self.editor(api)
+                text = "A red kite. Luna fix red."
+                s.update(text, stable=True)
+                await s.task
+                final = "A red kite." if first_unavailable else text
+                self.assertEqual((await s.finish(final)).text, final)
+                self.assertEqual(seen, [text])
+
     async def test_unavailable_overlay_does_not_interrupt_processing(self):
         def broken(*args):
             raise OSError

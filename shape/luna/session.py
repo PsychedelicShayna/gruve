@@ -32,6 +32,7 @@ class Session:
         self.failed = None
         self.skipped = None
         self.retry_at = 0
+        self.interrupted = None
         self.checked = None
 
     def show(self, reading):
@@ -93,13 +94,17 @@ class Session:
                     if frame is doc.frame:
                         self.show(reading)
 
-                if not self.ending and asyncio.get_running_loop().time() < self.retry_at:
+                live = not self.ending
+                if live and asyncio.get_running_loop().time() < self.retry_at:
+                    self.interrupted = frame
                     continue
                 try:
                     shown = self.displayed(frame) if self.displayed and self.visible else None
                     rev = await consider(self.api, frame, self.context, self.repairs, report,
                                          visible=self.visible, published=shown)
                 except (Unavailable, ExceptionGroup):
+                    if live:
+                        self.interrupted = frame
                     self.skipped = "Luna unavailable for part of this recording"
                     self.retry_at = asyncio.get_running_loop().time() + 1
                     self.show(Reading(self.skipped))
@@ -158,6 +163,13 @@ class Session:
         try:
             async with asyncio.timeout(timeout):
                 if self.task:
+                    await self.task
+                # A final identical transcript normally needs no more work.
+                # Retry only a live check lost to an outage or its backoff.
+                # A refusal is final. Never replay an older snapshot.
+                if not self.failed and self.interrupted is self.document.frame:
+                    self.checked = self.interrupted = self.skipped = None
+                    self.task = asyncio.create_task(self.work())
                     await self.task
                 if not self.failed:
                     await self.recheck()

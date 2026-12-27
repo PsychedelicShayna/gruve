@@ -22,4 +22,6 @@ With spelling checks enabled, Luna checks prose for literal wording before propo
 
 The optional 60-second memory can help identify one term in a new request. For example, dictate “We chose violet for the index cards.” After delivery, stay in the same window and pipeline and say “The folder is white. Luna, replace white with the color we picked for the index cards in my last dictation.” Only the current draft can change. A model can still miss a reference or get it wrong. Tabs in the same window share its identity. Leave memory off if that distinction matters.
 
+If the latest live check failed during a provider outage or was skipped in the following second, the editor retries that snapshot once when recording stops. It shares the six-second finish budget with final verification. A rejected proposal does not trigger a retry. With automatic spelling enabled, a check can start while the editor decides whether a new segment is a reply. A clear reply cancels the unused spelling check.
+
 Run `core/python/run_tests.py shape/luna` for isolated tests with a simulated model and no API calls.
