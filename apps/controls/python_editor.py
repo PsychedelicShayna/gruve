@@ -1,5 +1,6 @@
 """Edit a function or a legacy executable. Saving the script and publishing a chain are separate."""
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -30,6 +31,7 @@ class PythonEditor(Page):
         self.stage = None
         self.original = self.original_name = ""
         self.busy = self.saving = self.copying = False
+        self.invalidation = None
         self.function = True
         self.items = [None, *nodes.scripts(self.draft.doc)]
         self.picker = Choice("Python filters")
@@ -127,7 +129,9 @@ class PythonEditor(Page):
         if not hasattr(self, "save_script"):
             return
         existing = self.stage is not None
-        busy = bool(self.session.data.get("queue")) or listener_busy(self.session.data)
+        busy = not self.session.data or bool(self.session.data.get("queue")) or listener_busy(self.session.data)
+        if busy and self.invalidation is not None:
+            self.invalidation.set()
         self.badge.setText("Saving…" if self.saving else "Loading…" if self.busy else
                            "Unsaved" if self.dirty else "Saved" if existing else "New")
         self.save_script.setText("Update script" if existing else "Save && add")
@@ -143,8 +147,10 @@ class PythonEditor(Page):
             message = "Copies include only this file. Prompts and other companion files stay in the original folder."
         elif not existing:
             message = "Save a library script. Adding it changes this draft until you save the pipeline."
+        elif not self.session.data:
+            message = "Waiting for recorder status. You can save a copy while offline."
         elif busy:
-            message = "Wait for pending dictation before updating this script. You can still save a copy."
+            message = "Return to the original window for the paste. Update the script after dictation finishes."
         else:
             message = "Updating this file affects every pipeline using it. Save a copy to experiment."
         self.detail.setText(message)
@@ -216,6 +222,7 @@ class PythonEditor(Page):
         self.status()
 
     def thaw(self):
+        self.invalidation = None
         self.busy = self.saving = False
         self.inner.setEnabled(True)
         self.status()
@@ -251,6 +258,7 @@ class PythonEditor(Page):
             name += ".py"
         body = {"name": name, "revision": self.revision, "stage": self.stage,
                 "original": self.original, "source": source}
+        self.invalidation = invalidated = Event() if self.stage else None
         self.freeze(saving=True)
 
         def saved(result):
@@ -261,4 +269,5 @@ class PythonEditor(Page):
             self.shell.back()
             self.timeline.script_saved(self.draft, result, add)
 
-        self.run(lambda: nodes.request(self.home, self.timeline.name, "save", body), saved, finally_=self.thaw)
+        self.run(lambda: nodes.request(self.home, self.timeline.name, "save", body,
+                                       recover=True, invalidated=invalidated), saved, finally_=self.thaw)

@@ -15,6 +15,7 @@ from ..core.segmentation import Segmentation
 from .test_pipeline import script
 from ..core.control import request
 from ..core.menu_window import register, current
+from ..shape.filters import chain
 
 
 ENGINE = r'''
@@ -118,6 +119,28 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
     def ready(self, *words):
         for word in words:
             (self.root/word).touch()
+
+    async def test_executables_are_reserved_through_last_delivery_and_released_after_failure(self):
+        with chain.scripts_in_use(self.home, replacing=True):
+            pass
+        await self.record("first")
+        await self.begin("second")
+        with self.assertRaisesRegex(ValueError, "Dictation started"), chain.scripts_in_use(self.home, replacing=True):
+            self.fail("unexpected permission to rewrite active script")
+        await self.call("stop")
+        self.ready("first")
+        await self.until(lambda: len(self.controller.pending_takes) == 1)
+        with self.assertRaisesRegex(ValueError, "Dictation started"), chain.scripts_in_use(self.home, replacing=True):
+            self.fail("unexpected permission to rewrite pending script")
+        self.ready("second")
+        await self.delivered()
+        with chain.scripts_in_use(self.home, replacing=True):
+            pass
+        (self.root/"next").write_text("bad")
+        with self.assertRaisesRegex(RuntimeError, "start failed"):
+            await self.call("start")
+        with chain.scripts_in_use(self.home, replacing=True):
+            pass
 
     async def test_failed_engine_keeps_the_mic_reserved_through_group_shutdown(self):
         await self.record("first")

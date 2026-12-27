@@ -158,6 +158,49 @@ class EditorTests(unittest.TestCase):
         self.assertTrue(editor.inner.isEnabled())
         self.assertFalse((self.home.root/"invalid.py").exists())
 
+    def test_confirmed_save_waiting_on_a_lock_is_invalidated_by_recording_or_disconnect(self):
+        self.timeline.edit.click()
+        editor = self.editor()
+        original = self.script.read_text()
+        editor.code.moveCursor(QTextCursor.End)
+        editor.code.insertPlainText("# pending\n")
+        for status in ({"queue": [{"id": 1}], "state": "transcribing"}, {}):
+            with chain.lock(self.home), patch.object(editor, "confirm", return_value=True):
+                editor.save_script.click()
+                self.assertTrue(editor.saving)
+                self.session.data = status
+                self.session.changed.emit(status)
+                self.assertTrue(editor.invalidation.is_set())
+                self.session.data = {"state": "idle"}
+                self.session.changed.emit(self.session.data)
+            self.wait(lambda: not editor.busy)
+            self.assertTrue(editor.dirty)
+            self.assertEqual(self.script.read_text(), original)
+        self.session.data = {}
+        self.session.changed.emit({})
+        self.assertFalse(editor.save_script.isEnabled())
+        self.assertTrue(editor.clone.isEnabled())
+
+    def test_recovery_copy_survives_a_broken_parent_and_never_overwrites(self):
+        self.timeline.edit.click()
+        editor = self.editor()
+        editor.code.moveCursor(QTextCursor.End)
+        editor.code.insertPlainText("# keep me\n")
+        editor.clone.click()
+        chain.manifest(self.folder).write_text("invalid")
+        target = self.home.presets/"10-old-copy.py"
+        target.write_text("occupied")
+        editor.save_script.click()
+        self.wait(lambda: not editor.busy)
+        self.assertEqual(target.read_text(), "occupied")
+        self.folder.rename(self.home.presets/"renamed")
+        editor.name.setText("recovered")
+        editor.save_script.click()
+        self.wait(lambda: self.shell.current is self.timeline)
+        self.assertTrue((self.home.presets/"recovered.py").read_text().endswith("# keep me\n"))
+        self.assertFalse(self.timeline.compare.isHidden())
+        self.assertFalse(self.timeline.draft.dirty)
+
     def test_loading_a_new_chain_and_discarding_the_parent_never_applies_the_child(self):
         self.timeline.add({"type": "upper"})
         self.timeline.new.click()
@@ -200,9 +243,9 @@ class EditorTests(unittest.TestCase):
         editor = self.editor()
         editor.name.setText("slow.py")
 
-        def slow(*args):
+        def slow(*args, **kwargs):
             release.wait(3)
-            return original(*args)
+            return original(*args, **kwargs)
 
         with patch.object(nodes, "request", side_effect=slow):
             editor.save_only.click()

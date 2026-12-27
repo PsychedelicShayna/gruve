@@ -44,6 +44,26 @@ def lock(home):
         os.close(fd)
 
 
+@contextmanager
+def scripts_in_use(home, *, replacing=False):
+    """Protect paths held by recordings, independently of the manifest editing lock.
+
+    Readers can coexist throughout recording, transcription and delivery. The writer
+    holds an exclusive lock on the profile directory only for the final rename.
+    """
+    fd = os.open(home.root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_EX if replacing else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if replacing:
+                raise ValueError('Dictation started. Finish pending recordings before updating a script.') from None
+            raise
+        yield
+    finally:
+        os.close(fd)
+
+
 def _validate(stages):
     if not isinstance(stages, list) or len(stages) > _MAX_STAGES:
         raise ValueError(f'Expected a list of at most {_MAX_STAGES} stages')

@@ -78,11 +78,16 @@ def _read(path):
         return stream.read()
 
 
-def request(home, selected, action, body):
+def request(home, selected, action, body, *, invalidated=None, recover=False):
     if action == 'try':
         return _try(body['source'], body['sample'])
     with chain.lock(home):
-        doc = chain.load(home, selected)
+        try:
+            doc = chain.load(home, selected)
+        except (OSError, ValueError):
+            if not (recover and action == 'save' and body['stage'] is None):
+                raise
+            doc = None
         if action == 'list':
             return {'nodes': list(scripts(doc)), 'source': STARTER}
         stage = body['stage']
@@ -90,7 +95,7 @@ def request(home, selected, action, body):
             return {'source': _read(_path(home, selected, doc, stage))}
         if action != 'save':
             raise ValueError('Unknown node operation')
-        changed = body['revision'] != doc['revision']
+        changed = doc is None or body['revision'] != doc['revision']
         if stage is not None and changed:
             raise ValueError('Filters changed on disk. Clone to save your edits under a new name.')
         source = body['source']
@@ -111,8 +116,17 @@ def request(home, selected, action, body):
             if body['stage'] is None:
                 library.rename(draft, path)
             else:
-                os.replace(draft, path)
-        return {'stage': stage, 'doc': chain.load(home, selected), 'changed': changed}
+                with chain.scripts_in_use(home, replacing=True):
+                    if invalidated is not None and invalidated.is_set():
+                        raise ValueError('Recording state changed. Review the script and save again when idle.')
+                    os.replace(draft, path)
+        try:
+            latest = chain.load(home, selected) if doc is not None else None
+        except (OSError, ValueError):
+            if not recover:
+                raise
+            latest, changed = None, True
+        return {'stage': stage, 'doc': latest, 'changed': changed}
 
 
 def _sample_io(child, sample, cancelled):
