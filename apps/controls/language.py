@@ -88,6 +88,7 @@ class Language(QObject):
         self.timer.timeout.connect(self.send_text)
         self.version, self.serial = 0, 1
         self.pending, self.source, self.popup = None, None, None
+        self.last_diagnostics = None
         self.problems, self.index = [], -1
         self.ready = self.started = self.stopped = False
         editor.document().contentsChange.connect(self.changed)
@@ -145,9 +146,10 @@ class Language(QObject):
             self.send_text()
         elif method == "textDocument/publishDiagnostics":
             params = message["params"]
-            if (params.get("uri") == URI and params.get("version") == self.version
-                    and self.source == plain(self.editor)):
-                self.display(params["diagnostics"][:80])
+            if params.get("uri") == URI and params.get("version") == self.version:
+                self.last_diagnostics = params["diagnostics"][:80]
+                if self.source == plain(self.editor):
+                    self.display(self.last_diagnostics)
         elif self.pending and ident == self.pending[0]:
             _, version, pos = self.pending
             self.pending = None
@@ -171,6 +173,12 @@ class Language(QObject):
         if len(source) > LIMIT:
             self.status.emit("Large file · LSP paused")
             return
+        if self.source == source:
+            # Pyright can ignore identical contents, even with a fresh version.
+            if self.last_diagnostics is not None:
+                self.display(self.last_diagnostics)
+            return
+        self.last_diagnostics = None
         self.version += 1
         self.source = source
         doc = {"uri": URI, "version": self.version}

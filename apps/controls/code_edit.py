@@ -46,6 +46,7 @@ def highlight_line(cursor):
 class PythonText(QPlainTextEdit):
     mode_changed = Signal(str)
     complete = Signal()
+    warning = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -102,6 +103,12 @@ class PythonText(QPlainTextEdit):
         self.setCursorWidth(self.fontMetrics().horizontalAdvance("m") if normal else 2)
         self.mode_changed.emit("NORMAL" if normal else "INSERT" if self.vim else "Edit")
 
+    def insertFromMimeData(self, data):
+        if "\u2028" in data.text() or "\u2029" in data.text():
+            self.warning.emit("Paste cancelled. Escape literal Unicode line or paragraph separators in Python source.")
+            return
+        super().insertFromMimeData(data)
+
     def keyPressEvent(self, event):
         key, mods = event.key(), event.modifiers()
         if self.vim and key == Qt.Key_Escape:
@@ -117,8 +124,10 @@ class PythonText(QPlainTextEdit):
                 self.redo()
             elif mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
                 super().keyPressEvent(event)
+            elif key in (Qt.Key_Tab, Qt.Key_Backtab):
+                self.focusNextPrevChild(key == Qt.Key_Tab and not mods & Qt.ShiftModifier)
             elif key in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right, Qt.Key_PageDown,
-                         Qt.Key_PageUp, Qt.Key_Home, Qt.Key_End, Qt.Key_Tab, Qt.Key_Backtab):
+                         Qt.Key_PageUp, Qt.Key_Home, Qt.Key_End):
                 self.prefix = ""
                 super().keyPressEvent(event)
             elif event.text():
@@ -127,7 +136,7 @@ class PythonText(QPlainTextEdit):
         if key == Qt.Key_Tab and mods == Qt.NoModifier:
             self.insertPlainText(" " * (4 - self.textCursor().positionInBlock() % 4))
             return
-        if key in (Qt.Key_Enter, Qt.Key_Return) and mods == Qt.NoModifier:
+        if key in (Qt.Key_Enter, Qt.Key_Return) and mods in (Qt.NoModifier, Qt.ShiftModifier):
             cursor = self.textCursor()
             cursor.beginEditBlock()
             cursor.removeSelectedText()

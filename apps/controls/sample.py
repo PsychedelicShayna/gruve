@@ -12,6 +12,7 @@ class Sample:
     def __init__(self, page):
         self.page = page
         self.running = None
+        self.finished = None
         group = panel(page.body, margin=13, gap=9)
         self.status = note("No network, home directory or credentials. Only this script runs.")
         self.button = Button("Run sample", self.run)
@@ -47,6 +48,11 @@ class Sample:
         if self.running:
             self.running.set()
 
+    def close(self):
+        self.stop()
+        if self.finished:
+            self.finished.wait(.35)
+
     def run(self):
         if self.running:
             self.stop()
@@ -58,6 +64,7 @@ class Sample:
             return
         text = plain(self.input)
         self.running = cancel = Event()
+        self.finished = finished = Event()
         self.button.setText("Stop")
         self.status.setText("Running in isolation…")
         self.output.clear()
@@ -73,10 +80,11 @@ class Sample:
                 failed("Stopped")
                 return
             code = result["exit"]
-            self.status.setStyleSheet(f"color:{GOLD if code else MINT}")
             text = result["output"]
             extra = result["stderr"]
-            self.status.setText(f"Exit {code}" if code else f"Complete · {len(text)} characters")
+            self.status.setStyleSheet(f"color:{GOLD if code or not text.strip() else MINT}")
+            self.status.setText(f"Exit {code}" if code else f"Complete · {len(text)} characters"
+                                if text.strip() else "Empty output · Falls back to raw words or cancels an action.")
             if extra:
                 text += ("\n\n" if text else "") + "Diagnostics\n" + extra
             self.output.setPlainText(text)
@@ -85,4 +93,10 @@ class Sample:
             self.running = None
             self.button.setText("Run sample")
 
-        self.page.run(lambda: nodes.preview(source, text, cancel), done, failed=failed, finally_=finish)
+        def execute():
+            try:
+                return nodes.preview(source, text, cancel)
+            finally:
+                finished.set()
+
+        self.page.run(execute, done, failed=failed, finally_=finish)

@@ -57,6 +57,13 @@ class NodeTest(unittest.TestCase):
         for model in ('codegen', 'provider/model:high', 'author'):
             self.assertEqual(author.model_arguments(model), ['--model=' + model])
 
+    def test_sample_traceback_uses_function_editor_lines(self):
+        body = 'def transform(text):\n    return 1 / 0\n'
+        with patch.object(nodes, '_try') as run:
+            nodes.preview(nodes.executable(body), '', threading.Event())
+        self.assertTrue(run.call_args.args[0].startswith(body))
+        self.assertTrue(run.call_args.kwargs['isolated'])
+
     def test_node_cannot_escape_or_replace_an_existing_file(self):
         outside = self.home.root / 'outside.py'
         outside.write_text('untouched')

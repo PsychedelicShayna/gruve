@@ -139,6 +139,23 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(self.home.stages(), (self.script,))
         self.assertFalse(editor.timeline.compare.isHidden())
 
+    def test_literal_separators_are_never_silently_rewritten(self):
+        original = '#!/usr/bin/env python3\nvalue = """x\u2028y\u2029🪐\u00a0z"""\n# x\u2028print("comment")\n'
+        self.script.write_text(original)
+        self.timeline.reset()
+        self.wait(lambda: self.timeline.editable)
+        self.timeline.edit.click()
+        editor = self.editor()
+        self.assertTrue(editor.lossy)
+        self.assertEqual(editor.source(), original)
+        editor.code.moveCursor(QTextCursor.End)
+        editor.code.insertPlainText("# edit\n")
+        with patch.object(editor, "confirm", return_value=False) as prompt:
+            editor.save_script.click()
+            prompt.assert_called_once()
+        self.assertEqual(self.script.read_text(), original)
+        self.assertTrue(editor.dirty)
+
     def test_failed_save_does_not_discard_source_or_write_a_partial_file(self):
         self.timeline.new.click()
         editor = self.editor()
@@ -258,3 +275,25 @@ class EditorTests(unittest.TestCase):
         self.assertTrue(editor.language.stopped)
         self.assertFalse(self.timeline.draft.dirty)
         self.assertIn({"type": "preset", "name": "slow.py"}, list(nodes.scripts(self.timeline.draft.doc)))
+
+    def test_invalid_or_empty_function_and_close_during_sample(self):
+        self.timeline.new.click()
+        editor = self.editor()
+        editor.code.selectAll()
+        editor.code.insertPlainText("def transform(text):\n    return ' '")
+        with patch.object(nodes, "preview", return_value={"exit": 0, "output": " ", "stderr": ""}):
+            editor.sample.run()
+            self.wait(lambda: editor.sample.running is None)
+        self.assertIn("raw words", editor.sample.status.text())
+        entered = threading.Event()
+
+        def slow(source, text, stop):
+            entered.set()
+            stop.wait(3)
+            return {"output": "", "stderr": "", "exit": 1}
+
+        with patch.object(nodes, "preview", side_effect=slow), patch.object(Page, "confirm", return_value=True):
+            editor.sample.run()
+            self.wait(entered.is_set)
+            self.shell.close()
+            self.assertTrue(editor.sample.finished.is_set())

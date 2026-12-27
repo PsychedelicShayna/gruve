@@ -76,3 +76,11 @@ class MotionTests(unittest.TestCase):
         self.code.setPlainText("one two three")
         self.assertEqual(self.keys("wwb0wx"), "one wo three")
         self.assertEqual(self.keys("$hx"), "one wo thre")
+
+    def test_normal_tab_does_not_edit_and_shift_enter_creates_a_real_block(self):
+        QTest.keyClick(self.code, Qt.Key_Tab)
+        self.assertEqual(plain(self.code), "alpha\nbeta\ngamma")
+        self.keys("A")
+        QTest.keyClick(self.code, Qt.Key_Return, Qt.ShiftModifier)
+        self.assertEqual(self.code.blockCount(), 4)
+        self.assertEqual(self.code.textCursor().blockNumber(), 1)

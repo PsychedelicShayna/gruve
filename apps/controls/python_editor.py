@@ -33,6 +33,7 @@ class PythonEditor(Page):
         self.busy = self.saving = self.copying = False
         self.invalidation = None
         self.function = True
+        self.lossy = False
         self.items = [None, *nodes.scripts(self.draft.doc)]
         self.picker = Choice("Python filters")
         self.picker.fill([("New filter", 0)] + [
@@ -76,6 +77,7 @@ class PythonEditor(Page):
         self.language.notice.connect(shell.notify)
         self.language.problem.connect(self.diagnostic)
         self.code.mode_changed.connect(self.mode.setText)
+        self.code.warning.connect(shell.warn)
         self.code.cursorPositionChanged.connect(self.position)
         self.code.document().modificationChanged.connect(self.status)
         self.session.changed.connect(self.status)
@@ -94,7 +96,7 @@ class PythonEditor(Page):
 
     def dispose(self):
         super().dispose()
-        self.sample.stop()
+        self.sample.close()
         self.colors.timer.stop()
         self.language.stop()
 
@@ -143,7 +145,9 @@ class PythonEditor(Page):
         ready = self.name.text().strip() and not self.busy and (not existing or (self.dirty and not busy))
         self.save_script.setEnabled(bool(ready))
         self.save_only.setEnabled(bool(ready))
-        if self.copying:
+        if self.lossy:
+            message = "This script contains Unicode separators. Editing converts them to newlines and can change code."
+        elif self.copying:
             message = "Copies include only this file. Prompts and other companion files stay in the original folder."
         elif not existing:
             message = "Save a library script. Adding it changes this draft until you save the pipeline."
@@ -164,7 +168,9 @@ class PythonEditor(Page):
         body = nodes.function_body(source)
         self.function = body is not None
         self.adapter.setText("Function   ·   str → str" if self.function else "Full script   ·   stdin → stdout")
-        self.code.setPlainText(body if self.function else source)
+        displayed = body if self.function else source
+        self.code.setPlainText(displayed)
+        self.lossy = plain(self.code) != displayed
         self.code.document().setModified(False)
         self.code.set_normal(self.vim.isChecked())
         self.sample.reset()
@@ -205,12 +211,22 @@ class PythonEditor(Page):
         self.name.setSelection(0, len(stem)+5)
 
     def source(self):
+        if self.lossy:
+            if not self.code.document().isModified():
+                return self.original
+            if not self.confirm("Convert Unicode separators to ordinary newlines?",
+                                "This can split strings or end a comment early, making previously commented text "
+                                "executable. Cancel to leave the file untouched and edit with Neovim."):
+                return None
         text = plain(self.code)
         if not text.strip():
             self.shell.warn("Write a filter before running or saving.")
             return None
         try:
-            return nodes.executable(text) if self.function else text
+            if self.function:
+                compile(text, "filter.py", "exec")
+                return nodes.executable(text)
+            return text
         except (ValueError, SyntaxError) as exc:
             self.shell.warn(str(exc))
             return None

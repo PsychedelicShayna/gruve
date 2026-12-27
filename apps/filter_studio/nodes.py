@@ -167,6 +167,11 @@ def _sample_io(child, sample, cancelled):
 
 def preview(source, sample, cancelled):
     """The desktop editor only offers the isolated sample runner."""
+    # runpy needs no shebang. Omit only the generated comment lines so source
+    # locations in the traceback match the function editor's line numbers.
+    body = function_body(source)
+    if body is not None:
+        source = body + _TAIL
     return _try(source, sample, isolated=True, cancelled=cancelled)
 
 

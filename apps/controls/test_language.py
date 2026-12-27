@@ -77,6 +77,19 @@ class LanguageTests(unittest.TestCase):
         self.lsp.insert(version, pos, "upp", "changed")
         self.assertTrue(self.code.toPlainText().endswith("upper"))
 
+    def test_undo_inside_debounce_restores_diagnostics_without_sending_identical_text(self):
+        region = {"start": {"line": 1, "character": 5}, "end": {"line": 1, "character": 8}}
+        self.code.insertPlainText("a")
+        self.lsp.receive({"method": "textDocument/publishDiagnostics",
+                          "params": {"version": 1, "uri": URI,
+                                     "diagnostics": [{"range": region, "message": "no such attribute"}]}})
+        self.assertFalse(self.lsp.problems)
+        self.code.undo()
+        self.lsp.send_text()
+        self.assertEqual(self.lsp.version, 1)
+        self.assertIn("no such attribute", self.lsp.problems[0][1])
+        self.assertEqual(self.send.call_count, 2)  # initialized and didOpen.
+
     def test_unavailable_language_server_leaves_editor_usable(self):
         with patch("gruve.apps.controls.language.Path.is_file", return_value=False):
             self.lsp.start()
