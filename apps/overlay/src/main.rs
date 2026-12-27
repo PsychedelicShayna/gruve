@@ -18,7 +18,10 @@ use std::{
 };
 
 use gruve_events::{Event as SpeechEvent, Line, SegId};
-use gruve_overlay::{Frame, StreamClock, Surface, View, X11Window, follow, frame, load_font};
+use gruve_overlay::{
+    Draft, Editor, Frame, StreamClock, Surface, View, X11Window, follow, follow_edits, frame,
+    load_font,
+};
 use x11rb::{
     connection::{Connection, RequestConnection},
     protocol::Event,
@@ -26,7 +29,7 @@ use x11rb::{
 };
 
 const USAGE: &str =
-    "usage: gruve-overlay play <stream.jsonl or -> [--font <family>] [--size <pixels>]";
+    "usage: gruve-overlay play|edit <stream.jsonl or -> [--font <family>] [--size <pixels>]";
 
 /// On a narrow monitor, or with big letters, there are fewer.
 const MOST_COLUMNS: usize = 64;
@@ -40,6 +43,7 @@ const FINISHES: Duration = Duration::from_secs(3);
 type Failure = Box<dyn Error + Send + Sync>;
 
 struct Options {
+    edit: bool,
     stream: String,
     font: String,
     size: f32,
@@ -48,6 +52,7 @@ struct Options {
 /// What the program waits for.
 enum Happening {
     Stream(Line, StreamClock),
+    Draft(Draft, StreamClock, Sender<()>),
     StreamEnded(Result<(), Failure>),
     Screen(Event),
     Locked(bool),
@@ -55,10 +60,13 @@ enum Happening {
 }
 
 fn read_options(mut words: impl Iterator<Item = String>) -> Option<Options> {
-    if words.next()? != "play" {
-        return None;
-    }
+    let edit = match words.next()?.as_str() {
+        "play" => false,
+        "edit" => true,
+        _ => return None,
+    };
     let mut options = Options {
+        edit,
         stream: words.next()?,
         font: DEFAULT_FONT.to_owned(),
         size: DEFAULT_SIZE,
@@ -75,7 +83,7 @@ fn read_options(mut words: impl Iterator<Item = String>) -> Option<Options> {
     Some(options)
 }
 
-fn follow_stream(path: &str, happenings: Sender<Happening>) -> Result<(), Failure> {
+fn follow_stream(path: &str, edit: bool, happenings: Sender<Happening>) -> Result<(), Failure> {
     let source: Box<dyn Read + Send> = match path {
         "-" => Box::new(io::stdin()),
         path => Box::new(File::open(path)?),
@@ -83,10 +91,23 @@ fn follow_stream(path: &str, happenings: Sender<Happening>) -> Result<(), Failur
     let source = BufReader::new(source);
 
     thread::spawn(move || {
-        let result = follow(source, |line, clock| {
-            happenings.send(Happening::Stream(line, clock)).is_ok()
-        });
-        let _ = happenings.send(Happening::StreamEnded(result.map_err(Failure::from)));
+        let result = if edit {
+            follow_edits(source, |draft, clock| {
+                // Only one full page can wait in the screen queue.
+                let (received, ready) = channel();
+                happenings
+                    .send(Happening::Draft(draft, clock, received))
+                    .is_ok()
+                    && ready.recv().is_ok()
+            })
+            .map_err(Failure::from)
+        } else {
+            follow(source, |line, clock| {
+                happenings.send(Happening::Stream(line, clock)).is_ok()
+            })
+            .map_err(Failure::from)
+        };
+        let _ = happenings.send(Happening::StreamEnded(result));
     });
     Ok(())
 }
@@ -149,6 +170,7 @@ impl Schedule {
 
 /// Everything that is shown, and what it is shown on.
 struct Show<S: Surface> {
+    editor: Option<Editor>,
     view: View,
     surface: S,
     /// There is no time before the first line of the stream.
@@ -162,6 +184,7 @@ struct Show<S: Surface> {
 impl<S: Surface> Show<S> {
     fn forget(&mut self, columns: usize) -> Result<(), Failure> {
         self.surface.hide()?;
+        self.editor = None; // Every later update may contain pre-lock words.
         self.view = View::new(columns);
         self.shown = None;
         self.clock = None;
@@ -178,7 +201,10 @@ impl<S: Surface> Show<S> {
 
     fn draw_at(&mut self, now: u64) -> Result<Option<Duration>, Failure> {
         self.view.pass_time(now);
-        let frame = frame(&self.view, now, self.seed);
+        let frame = match &self.editor {
+            Some(editor) => editor.frame(now, self.seed),
+            None => frame(&self.view, now, self.seed),
+        };
 
         if frame.panel.opacity <= 0.0 {
             self.surface.hide()?;
@@ -195,7 +221,10 @@ impl<S: Surface> Show<S> {
             }
         }
 
-        let next = self.view.next_change(now);
+        let next = match &self.editor {
+            Some(editor) => editor.next_change(now),
+            None => self.view.next_change(now),
+        };
         Ok(next.map(|ms| Duration::from_millis(ms - now)))
     }
 }
@@ -256,8 +285,10 @@ fn run(options: &Options) -> Result<(), Failure> {
 
     let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let surface = X11Window::open(connection.clone(), screen, font, options.size)?;
-    let columns = surface.count_columns()?.min(MOST_COLUMNS);
+    let available = surface.count_columns()?;
+    let columns = available.min(MOST_COLUMNS);
     let mut show = Show {
+        editor: options.edit.then(|| Editor::new(available)),
         view: View::new(columns),
         surface,
         clock: None,
@@ -273,7 +304,7 @@ fn run(options: &Options) -> Result<(), Failure> {
     if covered || locked == Some(true) {
         privacy.interrupt();
     }
-    follow_stream(&options.stream, sender.clone())?;
+    follow_stream(&options.stream, options.edit, sender.clone())?;
     follow_screen(connection, sender);
     let mut schedule = Schedule::new(Instant::now());
     let mut ends: Option<Instant> = None;
@@ -288,6 +319,18 @@ fn run(options: &Options) -> Result<(), Failure> {
         let first = wait(&happenings, due);
         for happening in first.into_iter().chain(happenings.try_iter()) {
             match happening {
+                Happening::Draft(update, clock, received) => {
+                    if !privacy.interrupted
+                        && !covered
+                        && locked != Some(true)
+                        && let Some(editor) = &mut show.editor
+                    {
+                        editor.update(update, clock.now_ms());
+                        show.clock = Some(clock);
+                        schedule.draw_soon();
+                    }
+                    let _ = received.send(());
+                }
                 Happening::Stream(line, clock) => {
                     if covered || locked == Some(true) {
                         continue;
@@ -443,6 +486,7 @@ mod tests {
     #[test]
     fn a_new_line_follows_the_person_even_if_it_looks_the_same() {
         let mut show = Show {
+            editor: None,
             view: View::new(MOST_COLUMNS),
             surface: Counter::default(),
             clock: None,

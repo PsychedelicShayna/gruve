@@ -85,6 +85,7 @@ dependencies = [
  "ab_glyph",
  "gruve-events",
  "gruve-session",
+ "serde",
  "serde_json",
  "x11rb",
 ]

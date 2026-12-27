@@ -33,6 +33,11 @@ fn eventually(mut condition: impl FnMut() -> bool) {
 
 #[test]
 fn lock_discards_the_picture_and_late_corrections() {
+    exercise_lock(false);
+    exercise_lock(true);
+}
+
+fn exercise_lock(edit: bool) {
     let display = format!(":{}", 1000 + std::process::id() % 30000);
     let mut server = match Command::new("Xvfb")
         .args([
@@ -66,12 +71,19 @@ fn lock_discards_the_picture_and_late_corrections() {
         Command::new(env!("CARGO_BIN_EXE_gruve-overlay"))
             .env("DISPLAY", display)
             .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/dev/null")
-            .args(["play", "-"])
+            .args([if edit { "edit" } else { "play" }, "-"])
             .stdin(Stdio::piped())
             .spawn()
             .unwrap(),
     );
     let mut send = |event: &str| {
+        if edit {
+            writeln!(
+                player.0.stdin.as_mut().unwrap(),
+                r#"{{"active":true,"text":"private words replaced","mark":{{"start":14,"before":"old","after":"replaced"}}}}"#
+            ).unwrap();
+            return;
+        }
         writeln!(
             player.0.stdin.as_mut().unwrap(),
             r#"{{"v":1,"seq":1,"mono_ms":0,"audio":0,"cause":null,"event":{event}}}"#
@@ -184,6 +196,14 @@ fn lock_discards_the_picture_and_late_corrections() {
     assert!(!visible(panel));
     send(begin);
     send(r#"{"type":"speech.start","seg":3,"sample":0}"#);
+    if edit {
+        sleep(Duration::from_millis(450));
+        assert!(
+            !visible(panel),
+            "a cumulative page redisplayed text after a lock"
+        );
+        return;
+    }
     eventually(|| visible(panel));
     send(r#"{"type":"speech.end","seg":3,"from":0,"to":16000}"#);
     send(r#"{"type":"text.segment","seg":3,"rev":1,"text":"Fresh","last":true,"witness":"clear"}"#);

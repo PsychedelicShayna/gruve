@@ -12,7 +12,23 @@ While somebody speaks, a line of grey random letters grows: something is being s
 
 During a held sequence the panel shows the current draft. Each edit replaces it in place. Say “drop the last part” to remove the most recent addition. Say “end sequence” to send what remains. A reconnect cannot recover an unsent draft.
 
-The overlay only reads the [conversation events](../../core/events). It can influence nothing.
+The overlay reads [conversation events](../../core/events) or a private editing stream. It has no command or delivery channel.
+
+## Dictation edits
+
+Use `gruve-overlay edit -` with one JSON update per line on standard input, in real time. Each page replaces the preceding page in this recording. This separate input stays out of the conversation journal.
+
+```jsonl
+{"text":"The kite was red.","active":true,"pending":7}
+{"text":"The kite was blue.","mark":{"start":13,"before":"red","after":"blue"},"active":true,"label":"Request","score":0.94,"complete":0.98}
+{"text":"The kite was blue. We went home.","active":false}
+```
+
+The position counts Unicode characters in the resulting text. An empty replacement strikes out the original in red, fades it away and closes the gap. A replacement or insertion is yellow, with movement on the letters that actually changed. The ordinary speech underline stays green. Newlines and indentation survive.
+
+An older edit can open up to ten rows, with the latest speech below an ellipsis if necessary. Clear the mark to collapse the panel. Scores are optional model outputs, shown as percentages. A word score refers to a possible correction, a request score to whether the speaker addressed the editor, and completeness to whether the request has ended. Preview mode is labeled explicitly.
+
+Send one final page with `active` false. After a screen lock the player ignores all remaining pages of this recording because any one could show words from before the lock. The next recording uses its own player.
 
 ## Try it
 
