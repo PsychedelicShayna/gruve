@@ -141,11 +141,27 @@ class EditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([api.writes[0]["context"] for api in self.models if api.writes], ["The other window", ""])
         self.assertIsNone(editor.remembered)
 
+    async def test_changed_window_closes_the_context_preview_without_a_display_error(self):
+        plan = replace(self.plan, stages=(Luna("preview", False, True),))
+        earlier = self.begin(plan=plan)
+        self.editors.remember(earlier, "An earlier result")
+        editor = self.editors.begin("new", plan, "3", True)
+        self.assertTrue(editor.session.context)
+        editor.retarget("4")
+        self.assertTrue(editor.panel.stopped)
+        result = await editor.finish("A red kite. Luna fix red.", "4")
+        self.assertEqual(result.text, "A red kite. Luna fix red.")
+        self.assertIsNone(result.warning)
+        self.assertFalse(self.models[-1].reads)
+        self.assertFalse(editor.remembered)
+
     async def test_invisible_preview_makes_no_requests_and_cancellation_stops_speculation(self):
         hidden = self.begin(plan=replace(self.plan, stages=(Luna("preview", True, True),)))
         raw = "A red kite. Luna fix red."
         hidden.update(packet(1, raw))
-        self.assertEqual((await hidden.finish(raw, "3")).text, raw)
+        result = await hidden.finish(raw, "3")
+        self.assertEqual(result.text, raw)
+        self.assertIn("unavailable", result.warning)
         self.assertFalse(self.models[0].reads)
         editor = self.begin()
         model = self.models[-1]
