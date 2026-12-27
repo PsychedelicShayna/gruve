@@ -7,18 +7,18 @@ import sys
 from .session import Session
 
 
-async def replay(transcripts, *, repairs=False, context="", emit=print, api=None):
+async def replay(transcripts, *, repairs=False, context="", emit=print, api=None, timeout=6):
     def show(frame, reading):
         emit(json.dumps(dict(draft=frame.text, signal=reading.label, score=reading.score,
                              complete=reading.complete), ensure_ascii=False))
 
     editor = Session(show, repairs=repairs, context=context, api=api)
     try:
-        for text in transcripts:
+        for text in transcripts[:-1]:
             editor.update(text, stable=True)
             if editor.task:
                 await editor.task
-        result = await editor.finish(transcripts[-1])
+        result = await editor.finish(transcripts[-1], timeout=timeout)
         emit(json.dumps(dict(result=result.text, warning=result.warning), ensure_ascii=False))
         return int(bool(result.warning))
     finally:

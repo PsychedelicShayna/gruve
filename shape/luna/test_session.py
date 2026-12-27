@@ -1,6 +1,9 @@
 import asyncio
+import json
 import unittest
+from unittest.mock import patch
 
+from .__main__ import replay
 from .client import Unavailable
 from .session import Session
 from .policy import CUT, DELETION, LATER, MASK, REACTION, REPAIR, REPLY, ROUTE, VERIFY
@@ -94,7 +97,7 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         raw += " End quote."
         result = await s.finish(raw)
         self.assertEqual(result.text, raw)
-        self.assertIn("original", result.warning)
+        self.assertIn("as spoken", result.warning)
         self.assertEqual(self.views[-1][0].text, raw)
 
     async def test_an_append_cannot_starve_the_live_preview(self):
@@ -231,3 +234,124 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         await s.close()
         self.assertTrue(s.task.cancelled() and api.closed)
         self.assertFalse(any(f.mark for f, _ in self.views))
+
+    async def test_replay_deadline_includes_the_final_writer(self):
+        api = Model()
+        api.wait = asyncio.Event()
+        outputs = []
+        text = "A red kite. Luna fix red."
+        async with asyncio.timeout(1):
+            rc = await replay([text], api=api, emit=outputs.append, timeout=.02)
+        final = json.loads(outputs[-1])
+        self.assertEqual((rc, final["result"]), (1, text))
+        self.assertIn("timed out", final["warning"])
+        self.assertTrue(api.closed)
+
+    async def test_a_complete_but_ambiguous_deletion_still_cannot_remove_the_mark(self):
+        for target, scores, expected in (
+                ("blue", dict(dismiss=.6), "A blue kite. Luna delete yellow."),
+                ("blue", dict(word=.1), "A blue kite. Luna delete yellow."),
+                ("kite", {}, "A blue kite. Luna delete yellow."),
+                ("kite", dict(dismiss=.6), "A blue.")):
+            with self.subTest(target=target, scores=scores):
+                api = Model()
+                s = self.editor(api)
+                raw = "A red kite. Luna fix red."
+                s.update(raw, stable=True)
+                await s.task
+                instruction = "Luna delete kite." if expected == "A blue." else "Luna delete yellow."
+                api.change = dict(kind="remove", instruction=instruction, find=target, replace="")
+                api.scores.update(address=.99, complete=.98, undo=.02, remove=.99, **scores)
+                self.assertEqual((await s.finish(raw+" "+instruction)).text, expected)
+
+    async def test_removal_disguised_as_replacement_still_needs_both_guards(self):
+        for new in ("the kite", "it"):
+            for scores in (dict(remove=.2), dict(remove=.96, direct=.85)):
+                api = Model(**scores)
+                api.change.update(find="the red kite", replace=new)
+                raw = "I had the red kite. Luna fix red."
+                self.assertEqual((await self.editor(api).finish(raw)).text, raw)
+
+    async def test_words_spoken_before_preview_do_not_answer_it(self):
+        api = Model()
+        api.wait = asyncio.Event()
+        s = self.editor(api)
+        raw = "It was red. Luna fix red."
+        s.update(raw, stable=True)
+        await asyncio.wait_for(api.writing.wait(), 1)
+        s.update(raw+" Undo that.", stable=True)
+        api.wait.set()
+        result = await s.finish(raw+" Undo that.")
+        self.assertEqual(result.text, "It was blue. Undo that.")
+        self.assertFalse(any(q is REACTION for q, _ in api.reads))
+
+    async def test_later_evidence_reaches_all_edits_in_a_single_snapshot(self):
+        for veto in ("withdrawn", "reported"):
+            api = Model()
+            original = api.score
+
+            async def score(policy, data, qs):
+                result = await original(policy, data, qs)
+                if qs is LATER and data["edit"]["find"] == "red":
+                    result[veto] = 1.
+                return result
+
+            async def write(policy, data):
+                if "Luna fix red." in data["fresh"]:
+                    return api.change
+                if "Luna fix long." in data["fresh"]:
+                    return dict(kind="change", instruction="Luna fix long.", find="long", replace="short")
+                return {}
+
+            api.score, api.write = score, write
+            s = self.editor(api)
+            raw = "A red car. Luna fix red. A long line. Luna fix long."
+            s.update(raw, stable=True)
+            await s.task
+            self.assertEqual(s.document.frame.text, "A blue car. A short line.")
+            tail = " I take back the color change." if veto == "withdrawn" else " End quote."
+            self.assertEqual((await s.finish(raw+tail)).text, raw+tail)
+            checks = [d["continuation"] for q,d in api.reads if q is LATER]
+            self.assertEqual(checks, [tail.strip()]*2)
+
+    async def test_cancel_while_rechecking(self):
+        api = Model()
+        original = api.score
+        rechecking = asyncio.Event()
+
+        async def score(policy, data, qs):
+            if qs is LATER:
+                rechecking.set()
+                await asyncio.Event().wait()
+            return await original(policy, data, qs)
+
+        api.score = score
+        s = self.editor(api)
+        raw = "A red kite. Luna fix red."
+        s.update(raw, stable=True)
+        await s.task
+        task = asyncio.create_task(s.finish(raw+" Next."))
+        await asyncio.wait_for(rechecking.wait(), 1)
+        n = len(self.views)
+        await s.close()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(api.closed)
+        self.assertEqual(len(self.views), n)
+
+    async def test_writer_failure_or_edit_limit_preserves_checked_prefix(self):
+        for limit in (1, 32):
+            api = Model()
+            s = self.editor(api)
+            raw = "A red kite. Luna fix red."
+            s.update(raw, stable=True)
+            await s.task
+
+            async def broken(*args):
+                raise Unavailable
+
+            api.write = broken
+            with patch("gruve.shape.luna.session.MAX_EDITS", limit):
+                result = await s.finish(raw + " Luna add a bird.")
+            self.assertEqual(result.text, "A blue kite. Luna add a bird.")
+            self.assertTrue(result.warning)

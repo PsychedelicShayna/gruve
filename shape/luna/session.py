@@ -3,7 +3,7 @@ import asyncio
 import contextlib
 from dataclasses import dataclass
 
-from .client import OpenAI
+from .client import OpenAI, Unavailable
 from .draft import Document, MAX_EDITS, MAX_TEXT, Refused
 from .judge import Reading, consider, still_valid
 
@@ -24,16 +24,21 @@ class Session:
         self.document = Document()
         self.reading = Reading("")
         self.task = None
+        self.finalizer = None
         self.changed = asyncio.Event()
         self.first = self.latest = None
         self.ending = self.closed = False
         self.failed = None
+        self.skipped = None
+        self.retry_at = 0
         self.checked = None
 
     def show(self, reading):
         self.reading = reading
-        with contextlib.suppress(Exception):
+        try:
             self.observe(self.document.frame, reading)
+        except Exception:
+            self.visible = False
 
     def update(self, text, *, stable=False):
         """Replace the cumulative transcript. Never wait on the preview or API."""
@@ -79,14 +84,23 @@ class Session:
                 frame = doc.frame
                 self.checked = frame
                 if len(doc.revisions) >= MAX_EDITS and frame.fresh.strip():
-                    self.failed = "Luna edit limit reached"
+                    self.skipped = "Luna edit limit reached"
+                    self.show(Reading(self.skipped))
                     return
 
                 def report(reading):
                     if frame is doc.frame:
                         self.show(reading)
 
-                rev = await consider(self.api, frame, self.context, self.repairs, report, visible=self.visible)
+                if not self.ending and asyncio.get_running_loop().time() < self.retry_at:
+                    continue
+                try:
+                    rev = await consider(self.api, frame, self.context, self.repairs, report, visible=self.visible)
+                except (Unavailable, ExceptionGroup):
+                    self.skipped = "Luna unavailable for part of this recording"
+                    self.retry_at = asyncio.get_running_loop().time() + 1
+                    self.show(Reading(self.skipped))
+                    continue
                 if rev is None:
                     continue
                 try:
@@ -108,18 +122,22 @@ class Session:
         doc = self.document
         slots = asyncio.Semaphore(4)
 
-        async def check(revision, until):
+        async def check(revision, later):
             async with slots:
-                return await still_valid(self.api, doc.frame.raw, revision, until)
+                return await still_valid(self.api, doc.frame.raw, revision, later)
 
-        checks = []
+        checks = {}
         async with asyncio.TaskGroup() as group:
-            until = len(doc.frame.raw)
-            for rev in reversed(doc.revisions):
+            for index, rev in enumerate(doc.revisions):
                 if rev.evidence != doc.frame.raw:
-                    checks.append(group.create_task(check(rev, until)))
-                until = rev.start
-        return all(t.result() for t in checks)
+                    checks[index] = group.create_task(check(rev, doc.revisions[index+1:]))
+        for index, task in checks.items():
+            if not task.result():
+                del doc.revisions[index:]
+                doc.update(doc.frame.raw)
+                self.skipped = "Luna could not confirm a change. Kept the rest as spoken"
+                self.show(Reading("Kept as spoken"))
+                break
 
     async def finish(self, text, *, timeout=6):
         if self.closed or self.ending:
@@ -127,31 +145,37 @@ class Session:
         self.update(text, stable=True)
         self.ending = True
         self.changed.set()
+        self.finalizer = asyncio.create_task(self._finish(text, timeout))
+        try:
+            return await self.finalizer
+        finally:
+            await self.close()
+
+    async def _finish(self, text, timeout):
         try:
             async with asyncio.timeout(timeout):
                 if self.task:
                     await self.task
-                if not self.failed and not await self.recheck():
-                    self.failed = "Luna could not confirm the final wording"
+                if not self.failed:
+                    await self.recheck()
         except TimeoutError:
             self.failed = "Luna timed out"
         except Exception:
             self.failed = "Luna unavailable"
-        finally:
-            await self.close()
         if self.failed:
             self.document = Document()
             self.document.update(text)
             self.show(Reading(self.failed))
             return Result(text, self.failed + ". Kept the original transcript")
-        return Result(self.document.frame.text)
+        return Result(self.document.frame.text, self.skipped)
 
     async def close(self):
         if self.closed:
             return
         self.closed = True
-        if self.task and not self.task.done():
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
+        pending = [task for task in (self.finalizer, self.task) if task and not task.done()]
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
         with contextlib.suppress(Exception):
             await self.api.close()

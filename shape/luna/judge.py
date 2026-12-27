@@ -54,8 +54,16 @@ async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False):
                 aside=proposal.pop("instruction"), after=frame.raw[rev.consumed:],
                 mark=asdict(frame.mark) if frame.mark else None, context=context, proposal=proposal)
     gap = dict(before=data["before"], after=frame.raw[rev.consumed:])
-    if (resolved and rev.edit.kind == "remove" and frame.mark and rev.edit.find == frame.mark.after
-            and len(rev.edit.find.split()) == 1 and not rev.edit.retain):
+    if rev.edit.deletes() and frame.mark:
+        start = data["before"].index(rev.edit.find)
+        overlap = (start < frame.mark.start + len(frame.mark.after)
+                   and start + len(rev.edit.find) > frame.mark.start)
+        if overlap and not resolved:
+            return False
+    if resolved:
+        if (rev.edit.kind != "remove" or not frame.mark or rev.edit.find != frame.mark.after
+                or len(rev.edit.find.split()) != 1 or rev.edit.retain):
+            return False
         request = dict(highlighted=frame.mark.after, reaction=data["aside"], page=data["before"])
         check, quote = await pair(api.score(CUT_POLICY, request, CUT), api.score(MASK_POLICY, gap, MASK))
         return (check["word"] >= .9 and check["only"] >= .96
@@ -66,18 +74,31 @@ async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False):
         opposite = "accept" if rev.edit.kind == "undo" else "undo"
         return (not rev.edit.retain and check[rev.edit.kind] >= .8
                 and max(check[opposite], check["quoted"], check["extra"], *quote.values()) < .35)
+    if rev.mark and rev.edit.kind in ("change", "remove"):
+        result = Frame(frame.raw, rev).text
+        data["edited_excerpt"] = result[max(0, rev.mark.start-100):rev.mark.start+len(rev.mark.after)+100]
     check, quote = await pair(api.score(CHECK_POLICY, data, VERIFY), api.score(MASK_POLICY, gap, MASK))
     confidence = min(check["direct"], check["faithful"], check["bounded"])
     # A destructive edit needs stronger agreement. A score is a signal, not
     # a calibrated probability of user satisfaction.
-    return (confidence >= {"remove": .96, "keep": .7}.get(rev.edit.kind, .8)
+    threshold = .96 if rev.edit.deletes() else .7 if rev.edit.kind == "keep" else .8
+    return (confidence >= threshold
             and max(quote.values()) < .5 and check["uncertain"] < .35
             and (check["retain"] >= .8 if rev.edit.retain else check["retain"] < .5))
 
 
-async def still_valid(api, raw, rev, until):
+async def still_valid(api, raw, rev, later):
     """Later speech cannot quietly turn a previewed quotation into a command."""
-    continuation = raw[len(rev.evidence):until].strip()
+    # Remove only subsequent validated commands, never the ordinary words
+    # between or after them. Several edits can share one evidence snapshot.
+    start = len(rev.evidence)
+    parts = []
+    for other in later:
+        if other.edit.kind == "repair" or other.consumed <= start:
+            continue
+        parts.append(raw[start:other.start])
+        start = other.consumed
+    continuation = " ".join([*parts, raw[start:]]).strip()
     if not continuation:
         return True
     change = dict(selected=rev.evidence[rev.start:rev.consumed], edit=asdict(rev.edit),
@@ -89,7 +110,10 @@ async def still_valid(api, raw, rev, until):
 async def consider(api, frame, context, repairs, report, *, visible=True):
     """A new snapshot re-scores all unconsumed speech, including doubtful requests."""
     named = bool(ADDRESS.search(frame.fresh))
-    followup = frame.raw[len(frame.previous.evidence):] if frame.mark and visible else ""
+    published = frame.previous.shown if frame.mark and visible else ""
+    followup = frame.raw[len(published):] if published and frame.raw.startswith(published) else ""
+    if len(followup) > 480:
+        followup = ""  # Distant prose no longer answers an old mark implicitly.
     if not frame.fresh.strip() or not (named or followup.strip() or repairs):
         return None
     data = passage(frame, context)
@@ -126,7 +150,7 @@ async def consider(api, frame, context, repairs, report, *, visible=True):
         edit = Edit.parse(await api.write(WRITE, dict(**data, mode=mode)))
         if (edit.kind == "repair") != (mode == "repair"):
             raise Refused
-        if edit.kind == "remove" and scores["remove"] < .9:
+        if edit.deletes() and scores["remove"] < .9:
             raise Refused
         if mode == "command" and not (ADDRESS.search(edit.instruction)
                                       or edit.instruction and edit.instruction in followup):
