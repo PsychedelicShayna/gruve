@@ -11,6 +11,7 @@ from .results import duration, single
 from .theme import Button, GOLD, MINT, MUTED, SKY, caption, label, line, note, panel
 from .tracks import Track, Tracks, VIOLET
 from .ui import Page
+from ..filter_studio import nodes
 from ...core.engines import AFTER_STOP, SEGMENTED, PROVIDERS, RECOGNITION
 from ...hear.envelope import checked
 from ...shape.filters import chain
@@ -22,9 +23,10 @@ class Timeline(Page):
     height_hint = 965
     hint = "↑ ↓   Select      Enter   Inspect      Alt ↑ ↓   Reorder      Ctrl Z   Undo      Ctrl S   Save"
 
-    def __init__(self, shell, name, picker):
+    def __init__(self, shell, name, picker, *, python=False):
         super().__init__(shell)
         self.name, self.picker = name, picker
+        self.open_python = python
         self.parent_timeline = shell.current if isinstance(shell.current, Timeline) else None
         self.link_changed = False
         self.draft = None
@@ -50,7 +52,7 @@ class Timeline(Page):
         self.chart.currentRowChanged.connect(self.inspect)
         self.chart.itemActivated.connect(lambda _: self.open_step())
         self.gallery = Button("+   Filter gallery", self.add_filter)
-        self.new = Button("Python gallery", self.python)
+        self.new = Button("+   Python", self.python)
         self.undo = Button("Undo", self.restore)
         self.redo = Button("Redo", lambda: self.restore(True))
         self.body.addLayout(line(self.gallery, self.new, None, self.undo, self.redo))
@@ -106,11 +108,26 @@ class Timeline(Page):
             self.load()
         elif self.draft:
             self.redraw(self.chart.key)
+            self.try_python()
+
+    def try_python(self):
+        if self.open_python and self.editable and self.shell.current is self:
+            self.open_python = False
+            scripts = list(nodes.scripts(self.draft.doc))
+            self.python(next((item for item in self.draft.steps if item in scripts), None))
 
     def activated(self, state):
-        if state == Qt.ApplicationActive and self.external_open and self.shell.current is self and self.editable:
-            self.external_open = False
-            self.load(review=self.draft.dirty)
+        if (state == Qt.ApplicationActive and self.external_open and self.shell.current is self
+                and self.editable and not self.draft.dirty):
+            self.load()
+
+    def library_changed(self):
+        parent = self.parent_timeline
+        while parent:
+            parent.link_changed = True
+            parent = parent.parent_timeline
+        self.picker.load(self.picker.picker.currentData())
+        self.session.saved.emit()
 
     def check_version(self):
         self.load(review=True)
@@ -126,6 +143,8 @@ class Timeline(Page):
         self.badge.setText("Loading…")
 
         def loaded(doc):
+            if self.draft and self.draft.doc["revision"] != doc["revision"]:
+                self.library_changed()
             if review and self.draft and self.draft.dirty:
                 from .conflict import Compare
                 self.shell.open(Compare, self, doc)
@@ -148,6 +167,7 @@ class Timeline(Page):
                 self.inspect()
                 if self.shell.current is self:
                     self.chart.setFocus()
+                    self.try_python()
 
         self.run(lambda: chain.load(self.home, self.name), loaded, failed=failed, finally_=finish)
 
@@ -180,13 +200,8 @@ class Timeline(Page):
             self.draft = Draft(doc)
             self.load_error = ""
             self.compare.hide()
-            parent = self.parent_timeline
-            while parent:
-                parent.link_changed = True
-                parent = parent.parent_timeline
             self.redraw(self.chart.key)
-            self.picker.describe()
-            self.session.saved.emit()
+            self.library_changed()
             self.shell.notify("Saved pipeline · " + self.name)
 
         def failed(message):
@@ -234,7 +249,9 @@ class Timeline(Page):
             except (ValueError, OSError) as exc:
                 self.gates = str(exc)
         self.words = (self.home.root / "show-words").exists() and bool(route and route.words_during_capture)
-        self.per_phrase = self.last_engine == "parakeet-classic"
+        default = "process" if self.last_engine == "parakeet-classic" else None
+        self.per_phrase = (self.last_engine != "parakeet" and
+                           self.shell.protocols.get(self.last_engine, default) == "process")
         processing = "phrase" if self.per_phrase else "after"
         when = "segments" if mode == SEGMENTED else "after" if mode == AFTER_STOP else "during"
         state = "Words as you speak" if self.words else "Preview off"
@@ -276,9 +293,9 @@ class Timeline(Page):
         self.gallery.setEnabled(True)
         self.badge.setText("Reload failed" if self.load_error else "Unsaved changes" if self.draft.dirty else
                            "In use" if self.draft.doc["active"] else "Saved")
-        self.footer.setText("Each phrase can run an action immediately. A final phrase may arrive at stop."
+        self.footer.setText("Wait for the listener to finish before saving." if blocked else
+                            "Each phrase can run an action immediately. A final phrase may arrive at stop."
                             if self.per_phrase else
-                            "Wait for the listener to finish before saving." if blocked else
                             "Saving changes this pipeline everywhere it is used. Scripts run on complete text.")
 
     def inspect(self, *_):
@@ -299,12 +316,12 @@ class Timeline(Page):
             group = "Delivery   /   Final action" if action else f"Processing   /   Step {key+1}"
             if step["type"] in TOOLS:
                 action_text = "Edit text" if TOOLS[step["type"]][2] else "Preview"
+            elif step in nodes.scripts(draft.doc):
+                action_text = "Edit Python"
+                description = "Edit this script, test a draft or make a separate copy."
             elif step["type"] == "preset":
                 action_text = "Open pipeline"
                 description = "This step uses the saved pipeline. Editing it affects every reference."
-            elif lane_title.endswith(".py"):
-                action_text = "Edit Python"
-                description = "Python script · Reads the current text on stdin and writes the next version on stdout."
             else:
                 action_text = "Manage…"
                 description = "This local executable is managed in the classic filter manager."
@@ -354,13 +371,13 @@ class Timeline(Page):
             if step["type"] in TOOLS:
                 draft = self.draft
                 self.shell.open(Fields, step, lambda new: self.replace(draft, key, new))
+            elif step in nodes.scripts(self.draft.doc):
+                self.python(step)
             elif step["type"] == "preset":
                 if self.draft.dirty:
                     self.shell.warn("Save this pipeline before opening a linked one.")
                     return
                 self.shell.open(Timeline, step["name"], self.picker)
-            elif step["name"].endswith(".py"):
-                self.python(step)
             else:
                 if self.external():
                     self.picker.classic()
@@ -379,8 +396,27 @@ class Timeline(Page):
             self.picker.studio(False, self.name)
 
     def python(self, step=None):
-        if self.external():
-            self.picker.studio(True, name=self.name)
+        from .python_editor import PythonEditor
+        if self.editable:
+            self.shell.open(PythonEditor, self, step)
+
+    def script_saved(self, draft, result, add):
+        doc, stage = result["doc"], result["stage"]
+        self.library_changed()
+        if (self.draft is not draft or result["changed"] or doc["stages"] != draft.doc["stages"]):
+            self.compare.show()
+            self.shell.warn("Saved the script to the library. The pipeline changed elsewhere. "
+                            "Compare or reload before adding the script from the gallery.")
+            return
+        draft.doc = doc
+        self.load_error = ""
+        self.compare.hide()
+        if add:
+            self.accept(draft, stage)
+            self.shell.notify("Script saved · Save the pipeline to publish the new step.")
+        else:
+            self.redraw(self.chart.key)
+            self.shell.notify("Saved script · " + stage["name"])
 
     def add_filter(self):
         if self.editable:

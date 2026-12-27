@@ -1,4 +1,5 @@
 """Python nodes are ordinary executable presets, not a second chain format."""
+import ast
 import os
 import selectors
 import signal
@@ -13,14 +14,35 @@ from ...core.paths import python_path
 from ...core.process import remember
 from ...shape.filters import chain, library
 
-STARTER = '''#!/usr/bin/env python3
-import sys
+FUNCTION = 'def transform(text: str) -> str:\n    return text\n'
+_HEAD = '#!/usr/bin/env python3\n# GRUVE text filter\n'
+_TAIL = '''
 
-def transform(text):
-    return text
-
-sys.stdout.write(transform(sys.stdin.read()))
+if __name__ == "__main__":
+    import sys
+    sys.stdout.write(transform(sys.stdin.read()))
 '''
+STARTER = _HEAD + FUNCTION + _TAIL
+
+
+def function_body(source):
+    """Recognize only the exact adapter. Hand-written scripts stay whole."""
+    if source.startswith(_HEAD) and source.endswith(_TAIL):
+        return source[len(_HEAD):-len(_TAIL)]
+    return None
+
+
+def executable(body):
+    """Check the one-input entry point without importing or evaluating the filter."""
+    tree = ast.parse(body, 'filter.py')
+    found = [node for node in tree.body
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == 'transform']
+    if len(found) == 1 and isinstance(found[0], ast.FunctionDef):
+        args = found[0].args
+        if (len(args.posonlyargs + args.args) == 1 and not args.kwonlyargs
+                and args.vararg is None and args.kwarg is None):
+            return _HEAD + body + _TAIL
+    raise ValueError('Define one function that accepts the text and returns a string, e.g. def transform(text: str) -> str:')
 
 
 def _name(name):
@@ -31,18 +53,18 @@ def _name(name):
     return name
 
 
-def _scripts(home, selected, doc):
+def scripts(doc):
     for item in doc['files']:
         if item['name'].endswith('.py'):
             yield {'type': 'file', 'name': item['name']}
     for item in doc['presets']:
         name = item['name']
-        if name.endswith('.py') and (home.presets / name).is_file() and not chain.has_manifest(home.presets / name):
+        if item.get('script'):
             yield {'type': 'preset', 'name': name}
 
 
 def _path(home, selected, doc, stage):
-    if stage not in _scripts(home, selected, doc):
+    if stage not in scripts(doc):
         raise ValueError('Choose an existing Python node')
     name = _name(stage['name'])
     if stage['type'] == 'preset':
@@ -56,19 +78,24 @@ def _read(path):
         return stream.read()
 
 
-def request(home, selected, action, body):
+def request(home, selected, action, body, *, invalidated=None, recover=False):
     if action == 'try':
         return _try(body['source'], body['sample'])
     with chain.lock(home):
-        doc = chain.load(home, selected)
+        try:
+            doc = chain.load(home, selected)
+        except (OSError, ValueError):
+            if not (recover and action == 'save' and body['stage'] is None):
+                raise
+            doc = None
         if action == 'list':
-            return {'nodes': list(_scripts(home, selected, doc)), 'source': STARTER}
+            return {'nodes': list(scripts(doc)), 'source': STARTER}
         stage = body['stage']
         if action == 'open':
             return {'source': _read(_path(home, selected, doc, stage))}
         if action != 'save':
             raise ValueError('Unknown node operation')
-        changed = body['revision'] != doc['revision']
+        changed = doc is None or body['revision'] != doc['revision']
         if stage is not None and changed:
             raise ValueError('Filters changed on disk. Clone to save your edits under a new name.')
         source = body['source']
@@ -89,8 +116,17 @@ def request(home, selected, action, body):
             if body['stage'] is None:
                 library.rename(draft, path)
             else:
-                os.replace(draft, path)
-        return {'stage': stage, 'doc': chain.load(home, selected), 'changed': changed}
+                with chain.scripts_in_use(home, replacing=True):
+                    if invalidated is not None and invalidated.is_set():
+                        raise ValueError('Recording state changed. Review the script and save again when idle.')
+                    os.replace(draft, path)
+        try:
+            latest = chain.load(home, selected) if doc is not None else None
+        except (OSError, ValueError):
+            if not recover:
+                raise
+            latest, changed = None, True
+        return {'stage': stage, 'doc': latest, 'changed': changed}
 
 
 def _sample_io(child, sample, cancelled):
@@ -127,6 +163,16 @@ def _sample_io(child, sample, cancelled):
                 pipes.unregister(key.fileobj)
                 key.fileobj.close()
     return out, err
+
+
+def preview(source, sample, cancelled):
+    """The desktop editor only offers the isolated sample runner."""
+    # runpy needs no shebang. Omit only the generated comment lines so source
+    # locations in the traceback match the function editor's line numbers.
+    body = function_body(source)
+    if body is not None:
+        source = body + _TAIL
+    return _try(source, sample, isolated=True, cancelled=cancelled)
 
 
 def _try(source, sample, *, isolated=False, cancelled=None):

@@ -64,7 +64,8 @@ class Draft:
             for row in self.doc[kind+"s"]:
                 stage = {"type": kind, "name": row["name"]}
                 action = row["action"]
-                item = "Final action · handles delivery" if action else detail(stage)
+                item = ("Final action · handles delivery" if action else
+                        "Shared Python script" if row.get("script") else detail(stage))
                 yield Entry(stage, group, item, action)
         for kind, (_, description, fields) in TOOLS.items():
             yield Entry({"type": kind, **fields}, "Built-in", description)

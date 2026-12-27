@@ -42,7 +42,7 @@ class Pipelines(Page):
         self.detail = note()
         group.addWidget(self.detail)
         self.edit = Button("Edit timeline", self.editor)
-        self.script = Button("Python gallery", lambda: self.studio(True))
+        self.script = Button("Python gallery", lambda: self.editor(python=True))
         group.addLayout(line(self.edit, self.script, None, Button("Manage…", self.classic, "link")))
         delivery = panel(self.body)
         delivery.addWidget(caption("Delivery"))
@@ -139,10 +139,10 @@ class Pipelines(Page):
             return
         self.saved("Active pipeline · " + pipeline_name(name))
 
-    def editor(self):
+    def editor(self, *, python=False):
         from .timeline import Timeline
         if self.edit.isEnabled() and (name := self.picker.currentData()):
-            self.shell.open(Timeline, name, self)
+            self.shell.open(Timeline, name, self, python=python)
 
     def launch(self, args):
         command = [COMMAND, "--config", str(self.session.config), "--state", str(self.session.state),

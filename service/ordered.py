@@ -16,6 +16,7 @@ from ..core.control import peer
 from ..core.menu_window import current as controls_window
 from ..core.process import run
 from ..deliver.guarded import Destination, focus
+from ..shape.filters import chain
 
 
 MAX_PENDING = 8
@@ -200,6 +201,18 @@ class OrderedController(Controller):
         self.failure = None
         self.state["queue"] = []
         self.destination = Destination()
+        self.script_lock = None
+
+    async def publish(self, **changes):
+        if (self.script_lock and changes.get("state") in ("idle", "error") and not self.pending_takes
+                and not self.capture_active and not self.delivering and self.queue.empty()):
+            self.release_scripts()
+        await super().publish(**changes)
+
+    def release_scripts(self):
+        if self.script_lock:
+            self.script_lock.close()
+            self.script_lock = None
 
     def persist(self, name):
         super().persist(name)
@@ -333,6 +346,28 @@ class OrderedController(Controller):
     async def start(self):
         if self.capture_active:
             return
+        # A queued plan holds executable paths. Block shared script replacement
+        # until the last take finishes. Only the atomic rename can delay a start.
+        if self.script_lock is None:
+            self.home.root.mkdir(parents=True, exist_ok=True)
+            with contextlib.ExitStack() as lock:
+                for attempt in range(11):
+                    try:
+                        lock.enter_context(chain.scripts_in_use(self.home))
+                        break
+                    except BlockingIOError:
+                        if attempt == 10:
+                            raise RuntimeError("A script update is still in progress") from None
+                        await asyncio.sleep(.005)
+                self.script_lock = lock.pop_all()
+        try:
+            return await self.start_recording()
+        except BaseException:
+            if not self.pending_takes and not self.capture_active and not self.delivering and self.queue.empty():
+                self.release_scripts()
+            raise
+
+    async def start_recording(self):
         if self.spec()["protocol"] != "jsonl":
             if self.pending_takes:
                 raise RuntimeError("Wait for queued dictation before starting the listener")
@@ -460,4 +495,5 @@ class OrderedController(Controller):
             task.cancel()
         await asyncio.gather(*self.monitors, return_exceptions=True)
         await asyncio.gather(*(take.close() for take in tuple(self.engines)))
+        self.release_scripts()
         await self.destination.close()

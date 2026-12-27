@@ -11,7 +11,7 @@ from ...shape.filters.stages import Transform
 
 def plain(editor):
     # Qt's toPlainText replaces non-breaking spaces with ordinary spaces.
-    return editor.document().toRawText().replace("\u2029", "\n")
+    return editor.document().toRawText().replace("\u2029", "\n").replace("\u2028", "\n")
 
 
 class Gallery(Page):
