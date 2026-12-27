@@ -26,7 +26,9 @@ CUTTER = Path(__file__).resolve().parents[2] / "hear/segments/target/release/gru
 async def terminate(process):
     if process.returncode is None:
         with contextlib.suppress(ProcessLookupError):
-            process.kill()
+            # Every process launched here owns a new session. Include gruve-asr
+            # when a local worker is still decoding on a cancelled request.
+            os.killpg(process.pid, signal.SIGKILL)
     await process.wait()
 
 
@@ -46,10 +48,17 @@ class Workers:
         self.idle.append(await self.start())
         return self
 
-    async def __aexit__(self, *_):
+    async def __aexit__(self, kind, *_):
         for worker in self.idle:
             worker.stdin.close()
-        await asyncio.gather(*(worker.wait() for worker in self.idle))
+        try:
+            if kind is None:
+                async with asyncio.timeout(3):
+                    await asyncio.gather(*(worker.wait() for worker in self.idle))
+        except TimeoutError:
+            pass
+        finally:
+            await asyncio.gather(*(terminate(worker) for worker in self.idle))
 
     async def recognize(self, options, path, accept):
         while self.idle and self.idle[-1].returncode is not None:
@@ -57,7 +66,9 @@ class Workers:
         worker = self.idle.pop() if self.idle else await self.start()
         accepted = False
         try:
-            async with asyncio.timeout(150 if options.provider == "local" else 45):
+            # Cloud calls already enforce their own retry budget, excluding
+            # retry-pause. Do not kill them on a shorter wall clock here.
+            async with asyncio.timeout(150 if options.provider == "local" else None):
                 worker.stdin.write((json.dumps(str(path)) + "\n").encode())
                 await worker.stdin.drain()
                 words = json.loads(await worker.stdout.readline())
@@ -197,10 +208,7 @@ async def dictate(options, directory, stop, emit, request):
             await capture(options, directory, draft, stop, submit)
             captured = True
         finally:
-            if asyncio.current_task().cancelling():
-                for job in jobs:
-                    job.cancel()
-            else:
+            if not asyncio.current_task().cancelling():
                 await asyncio.gather(*(reply.wait() for reply in replies))
             if decisions:
                 await decisions.close()
@@ -217,6 +225,10 @@ async def dictate(options, directory, stop, emit, request):
         if not options.events:
             print(text, flush=True)
     except BaseException:
+        # Cancellation can arrive while waiting for replies, after capture
+        # closed. Cancel the entire queue before any semaphore slot reopens.
+        for job in jobs:
+            job.cancel()
         # Keep successful replies alongside the WAVs, including when capture
         # failed and no final transcript can safely be delivered.
         try:

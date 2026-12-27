@@ -36,7 +36,8 @@ class Capture:
         self.keep_raw = False
         self.ended = False  # Exited by itself, so the speech may be cut off.
         self.process = None
-        self.writer = self.write_error = None
+        self.writer = self.write_error = self.gate_warning = None
+        self.received = False
         self.speech_only = speech_only
         self.capped = bool(max_seconds and max_seconds > 0)
         if backend == "auto":
@@ -73,7 +74,7 @@ class Capture:
                 pass
             else:
                 self._drain()
-                if code != 0 and self.raw.stat().st_size == 0:
+                if code != 0 and self.raw.stat().st_size == 0 and not self.received:
                     raise RuntimeError(f"Audio capture exited during startup ({code})")
                 # Nonzero exit with audio already on disk (e.g. an instant cap
                 # hit) is a finished recording, not a failure; stop() sorts it.
@@ -89,7 +90,8 @@ class Capture:
         try:
             from .vad import record_speech
             with self.process.stdout as source, self.raw.open("ab", buffering=0) as output:
-                record_speech(source, output)
+                self.received = bool(source.peek(1))
+                self.gate_warning = record_speech(source, output)
         except Exception as error:
             self.write_error = error
 
@@ -129,7 +131,7 @@ class Capture:
             # closure (cap reached, device closed); only an empty buffer is a
             # genuine capture failure. This also covers brief mic disconnects
             # that leave partial audio: keep what was recorded, transcribe it.
-            if self.raw.stat().st_size == 0:
+            if self.raw.stat().st_size == 0 and not self.received:
                 raise RuntimeError(f"Audio capture exited unexpectedly ({code})")
         if code is not None:
             return self.finalize()

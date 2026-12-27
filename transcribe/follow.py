@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import threading
+import time
 
 from ..core.settings import config_path
 from .dictation.preview import window
@@ -96,12 +97,22 @@ class Follower:
         if self.task is not None and not self.task.done():
             self.task.cancel()
 
-    def finish(self, timeout):
-        with contextlib.suppress(RuntimeError):
-            self.loop.call_soon_threadsafe(self.stop.set)
-        if not self.done.wait(timeout):
+    def finish(self, timeout, paused=None):
+        try:
+            with contextlib.suppress(RuntimeError):
+                self.loop.call_soon_threadsafe(self.stop.set)
+            while timeout > 0:
+                before = time.monotonic()
+                if self.done.wait(min(timeout, 0.25) if paused else timeout):
+                    break
+                if not paused or not paused():
+                    timeout -= time.monotonic() - before
+            if not self.done.is_set():
+                raise TimeoutError("Timed out waiting for final recognition")
+        except BaseException:
             self.cancel()
-            raise TimeoutError("Timed out waiting for final recognition")
+            self.thread.join(4)
+            raise
         if self.error:
             raise self.error
         return self.text
@@ -121,12 +132,13 @@ class FollowingProvider:
             session.cancel()
 
     def finish(self, timeout, cleanup):
-        session, self.session = self.session, None
+        session = self.session
         if not session:
             raise RuntimeError("No recording in progress")
         try:
-            return session.finish(timeout)
+            return session.finish(timeout, getattr(self, "pause_clock", None))
         finally:
+            self.session = None
             if session.warnings:
                 cleanup.model_warning = "; ".join(session.warnings)
 

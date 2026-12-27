@@ -2,6 +2,8 @@
 import asyncio
 import contextlib
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import threading
@@ -11,8 +13,12 @@ from unittest.mock import Mock, patch
 import wave
 
 from . import engine
+from .compose import MissingSegments
 from .__main__ import CUTTER
 from ..follow import Follower
+from .. import batch
+from ...hear import recorder, vad
+from ...hear.test_vad import Scores
 from ...core.segmentation import Segmentation
 
 
@@ -78,7 +84,7 @@ class GrowingFile(unittest.TestCase):
         custom.store("soniox")
         self.assertEqual(Segmentation.read("soniox"), custom)
         self.assertEqual(Segmentation.read("xai"), Segmentation())
-        with patch.object(engine.job, "preflight"):
+        with patch.object(engine.job, "preflight"), patch.object(engine.dictation, "CUTTER", Path(sys.executable)):
             provider = engine.Segments("soniox", soft=5)
             provider.preflight()
             self.assertEqual(provider.settings, Segmentation(5, 13, False))
@@ -127,7 +133,7 @@ class GrowingFile(unittest.TestCase):
         selected = engine.Segments("soniox", model="stt-async-v5")
         worker = Mock(spec=["transcribe_recording"])
         worker.transcribe_recording.return_value = "whole"
-        selected.session = Mock(warnings=[], **{"finish.side_effect": RuntimeError("missing segment")})
+        selected.session = Mock(warnings=[], **{"finish.side_effect": MissingSegments("missing segment")})
         with patch.object(engine.job, "recognizer", return_value=worker) as load:
             with contextlib.ExitStack() as cleanup:
                 self.assertEqual(selected.transcribe_recording(self.raw, 20, "key", cleanup, "en"), "whole")
@@ -135,3 +141,122 @@ class GrowingFile(unittest.TestCase):
             load.assert_called_once_with("soniox", "stt-async-v5", "en")
             worker.transcribe_recording.assert_called_once_with(self.raw, 20, "key", cleanup, "en")
         self.assertIsNone(selected.session)
+
+    def test_missing_or_non_executable_cutter_fails_before_capture_or_provider(self):
+        with patch.object(engine.job, "preflight") as sign_in, patch.object(batch, "Capture") as capture:
+            for path in (self.raw, self.raw.with_name("absent")):
+                with patch.object(engine.dictation, "CUTTER", path), self.assertRaisesRegex(RuntimeError, "gruve-segments"):
+                    batch.Recording(SimpleNamespace(), engine.Segments("soniox"))
+            sign_in.assert_not_called()
+            capture.assert_not_called()
+
+    def test_cli_merges_each_override_with_saved_settings(self):
+        for saved, argument, want in ((Segmentation(8, 20), ["--soft", "12"], Segmentation(12, 20)),
+                                      (Segmentation(4, 12), ["--hard", "5"], Segmentation(4, 5))):
+            saved.store("soniox")
+            with patch.object(sys, "argv", ["engine", "--provider", "soniox", *argument]), \
+                    patch.object(batch, "main") as main, patch.object(engine.job, "preflight"), \
+                    patch.object(engine.dictation, "CUTTER", Path(sys.executable)):
+                engine.main()
+                provider = main.call_args.args[0]
+                provider.preflight()
+                self.assertEqual(provider.settings, want)
+
+    def test_cancel_during_final_wait_stops_queued_work_before_retry(self):
+        for cause in ("timeout", "interrupt"):
+            started, ended = [], []
+            active = threading.Event()
+
+            async def capture(options, folder, draft, stop, submit):
+                for number in range(1, 6):
+                    draft.heard({"id": number, "from": 0, "to": 1, "state": "pending"})
+                    submit(number)
+
+            async def request(options, path, accept):
+                started.append(path.stem)
+                active.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    ended.append(path.stem)
+
+            async def work(session, emit):
+                return await engine.dictation.dictate(SimpleNamespace(events=True, provider="local"),
+                                                      directory, session.stop, emit, request)
+
+            with tempfile.TemporaryDirectory() as root, patch.object(engine.dictation, "capture", capture), \
+                    patch.object(engine.job, "recognizer") as retry:
+                directory = Path(root)
+                selected = engine.Segments("local", model="whisper-small")
+                session = selected.session = Follower(self.raw, work, overlay=False)
+                self.assertTrue(active.wait(2))
+                with contextlib.ExitStack() as stack:
+                    if cause == "interrupt":
+                        stack.enter_context(patch.object(session.done, "wait", side_effect=KeyboardInterrupt))
+                    with self.assertRaises(TimeoutError if cause == "timeout" else KeyboardInterrupt):
+                        selected.transcribe_recording(self.raw, 0.05, None, stack, "en")
+                self.assertFalse(session.thread.is_alive())
+                self.assertEqual(started, ["1"])
+                self.assertEqual(started, ended)
+                self.assertIsNone(session.text)
+                retry.assert_not_called()
+
+    def test_retry_pause_suspends_the_deadline(self):
+        async def slow(session, emit):
+            await session.stop.wait()
+            await asyncio.sleep(0.08)
+            return "ready"
+        session = Follower(self.raw, slow, overlay=False)
+        self.assertEqual(session.finish(0.02, lambda: True), "ready")
+        session.thread.join(1)
+
+    @unittest.skipUnless(CUTTER.is_file(), "build the GRUVE cutter for PCM tests")
+    def test_missing_or_failing_gate_keeps_silence_local_and_warns(self):
+        class IdleWorker:
+            def __init__(self, options):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *_):
+                pass
+            async def recognize(self, options, path, accept):
+                raise AssertionError("silence reached the recognizer")
+
+        # Keep real file descriptors and the actual cutter. Only substitute the
+        # recorder constructor and the provider at the edges.
+        popen = subprocess.Popen
+        def fake(command, *args, **kwargs):
+            if command[0] == "pw-record":
+                return popen([sys.executable, "-c", "import os;os.write(1,bytes(32000))"], *args, **kwargs)
+            return popen(command, *args, **kwargs)
+
+        for error, scores, warning in ((RuntimeError, None, "unavailable"), (None, Scores([0, 0]), "stopped")):
+            with patch.object(vad, "load_session", side_effect=error, return_value=scores), \
+                    patch.object(engine.job, "preflight"), patch.object(engine.job, "recognizer") as retry, \
+                    patch.object(engine.dictation, "Workers", IdleWorker), patch.object(recorder.shutil, "which", return_value="fixture"), \
+                    patch.object(recorder.subprocess, "Popen", side_effect=fake):
+                provider = engine.Segments("soniox")
+                take = batch.Recording(SimpleNamespace(backend="pw-record", device=None, max_seconds=0), provider)
+                try:
+                    take.capture.process.wait(timeout=3)
+                    path, _ = take.stop()
+                    self.assertIn(warning, take.capture.gate_warning)
+                    self.assertEqual(provider.transcribe_recording(path, 5, "fixture", take.cleanup, "en"), "")
+                    retry.assert_not_called()
+                finally:
+                    take.close()
+
+
+class ProcessOwnership(unittest.IsolatedAsyncioTestCase):
+    async def test_terminate_closes_the_native_child_as_well_as_the_job(self):
+        # The native stand-in inherits stdout. Killing just its parent leaves
+        # that descriptor open and would keep the reader waiting.
+        child = "import time; print('child active', flush=True); time.sleep(5)"
+        parent = "import subprocess, sys; subprocess.run([sys.executable, '-c', sys.argv[1]])"
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", parent, child, stdout=asyncio.subprocess.PIPE, start_new_session=True)
+        try:
+            self.assertEqual(await asyncio.wait_for(process.stdout.readline(), 2), b"child active\n")
+        finally:
+            await asyncio.wait_for(engine.dictation.terminate(process), 2)
+        self.assertEqual(await asyncio.wait_for(process.stdout.read(), 1), b"")

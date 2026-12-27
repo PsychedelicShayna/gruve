@@ -38,6 +38,10 @@ def boundary(left, right):
     return len(a), 0
 
 
+class MissingSegments(RuntimeError):
+    """Only recognition failed. The audio capture itself was complete."""
+
+
 class Draft:
     def __init__(self, emit, *, resolve_corrections=False):
         self.resolve_corrections = resolve_corrections
@@ -130,5 +134,5 @@ class Draft:
     def transcript(self):
         if self.pending.keys() != self.parts.keys():
             missing = sorted(self.pending.keys() - self.parts.keys())
-            raise RuntimeError(f"Incomplete dictation, missing segments {missing}")
+            raise MissingSegments(f"Incomplete dictation, missing segments {missing}")
         return " ".join(self.parts[i] for i in sorted(self.parts) if self.parts[i])

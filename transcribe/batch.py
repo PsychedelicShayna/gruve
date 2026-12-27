@@ -175,6 +175,8 @@ def serve(args, provider) -> int:
                 peer.sendall((json.dumps({"text": text, "start_ms": 0, "end_ms": duration, "label": "speech"}, ensure_ascii=False) + "\n").encode())
                 emitted_segments += 1
             warnings = []
+            if isinstance(getattr(finished.capture, "gate_warning", None), str):
+                warnings.append(finished.capture.gate_warning)
             if finished.untrimmed is not None:
                 warnings.append(f"silence not removed, sent the uncut recording: {finished.untrimmed}")
             if message := getattr(finished.cleanup, "model_warning", None):

@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 from dataclasses import replace
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -12,6 +13,8 @@ from ...core.segmentation import Segmentation
 from .. import batch
 from ..follow import FollowingProvider
 from . import __main__ as dictation, job
+from .compose import MissingSegments
+from ..retries import retry_paused
 
 
 class Segments(FollowingProvider):
@@ -22,8 +25,11 @@ class Segments(FollowingProvider):
         self.overrides = {k: v for k, v in (("soft", soft), ("hard", hard)) if v is not None}
 
     def preflight(self):
+        if not dictation.CUTTER.is_file() or not os.access(dictation.CUTTER, os.X_OK):
+            raise RuntimeError("Segmented requires the executable gruve-segments. Build hear/segments in release mode.")
         self.settings = replace(Segmentation.read(self.provider), **self.overrides)
         self.SPEECH_ONLY = self.settings.speech_only
+        self.pause_clock = retry_paused if self.provider != "local" else None
         return job.preflight(self.provider, self.model, self.language)
 
     async def recognize(self, session, emit):
@@ -39,14 +45,9 @@ class Segments(FollowingProvider):
 
     def transcribe_recording(self, path, timeout, key, cleanup, language):
         try:
-            text = self.finish(timeout, cleanup)
-            if text:
-                return text
-            # The optional gate already excluded complete silence. Without it,
-            # never submit a silent recording merely because the cutter found no words.
-            if not self.SPEECH_ONLY:
-                return ""
-        except (OSError, RuntimeError, ValueError, EOFError):
+            # No detected speech is a valid result, even when the gate failed.
+            return self.finish(timeout, cleanup)
+        except MissingSegments:
             pass
         # Never concatenate a partial prefix with a retry. Use exactly the same
         # recognizer for the archived WAV if any part of the draft is missing.
@@ -71,7 +72,7 @@ def main():
     own, rest = parser.parse_known_args()
     try:
         segments = Segments(**vars(own))
-        replace(Segmentation(), **segments.overrides)
+        replace(Segmentation.read(segments.provider), **segments.overrides)
     except ValueError as error:
         parser.error(str(error))
     sys.argv[1:] = [*rest, "--language", own.language]

@@ -15,7 +15,12 @@ with the same id still takes precedence.
 The service defaults to a preferred cut after 6 seconds and a hard limit
 of 10 seconds. Each provider can have its own settings. By default it keeps
 two seconds of padding on either side of detected speech. A fully silent
-recording is discarded locally. If a segment fails the service can submit
+recording stays local. If the speech detector is unavailable, GRUVE warns,
+retains the untrimmed audio and still requires a detected piece before
+upload. A missing cutter prevents recording in this mode. A timeout or
+cancellation stops pending jobs without starting a second submission. Cloud
+retry pauses suspend the service's final recognition timeout. If an individual
+piece is missing after the cutter finishes normally, the service can submit
 the archived recording again to the same model, which can incur another
 charge. It never appends that answer to a half-finished transcript.
 Local recognizers use one worker, so slower models can build up a backlog.

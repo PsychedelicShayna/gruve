@@ -251,7 +251,7 @@ def record_speech(source, output):
     except Exception as error:
         print(f"Recording without silence removal: {error}", file=sys.stderr, flush=True)
         shutil.copyfileobj(source, output, FRAME * 2)
-        return
+        return "Speech detection unavailable. Recorded without trimming silence."
 
     padding = RATE * 2 * 2  # two seconds of signed 16-bit mono
     queued = tail = 0
@@ -269,7 +269,7 @@ def record_speech(source, output):
             output.write(b"".join(pending))
             output.write(data)
             shutil.copyfileobj(source, output, FRAME * 2)
-            return
+            return "Speech detection stopped. Kept the remaining audio without trimming."
         if speech:
             if pending:
                 output.write(b"".join(pending))
