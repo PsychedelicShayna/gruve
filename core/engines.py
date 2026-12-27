@@ -1,23 +1,52 @@
 """Built-in engine labels in selector order, followed by configured extras."""
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 
-ENGINE_LABELS = {
-    'assemblyai': 'AssemblyAI',
-    'soniox': 'Soniox',
-    'openai/gpt-transcribe': 'GPT Transcribe',
-    'openai/gpt-4o-mini-transcribe': '4o Mini STT',
-    'openai/gpt-4o-transcribe': '4o STT',
-    'openai/whisper-1': 'Whisper API',
-    'parakeet': 'Parakeet',
-    'parakeet-classic': 'Parakeet Live',
-    'local/nemotron-streaming-en-0.6b': 'Nemotron EN',
-    'local/parakeet-tdt-0.6b-v3': 'Parakeet v3',
-    'local/whisper-base': 'Whisper Base',
-    'local/whisper-large-v3-turbo': 'Whisper Turbo',
-    'local/whisper-small': 'Whisper Small',
-    'xai': 'Grok',
+@dataclass(frozen=True)
+class Recognition:
+    provider: str
+    model: str
+    mode: str
+    label: str
+    legacy: bool = False
+
+
+# Engine ids are part of the control protocol. In particular, keep the original
+# short provider ids for their default models so saved selections keep working.
+AFTER_STOP = 'After stop'
+SEGMENTED = 'Segmented'
+STREAMING = 'Streaming'
+PROVIDERS = {'soniox': 'Soniox', 'assemblyai': 'AssemblyAI', 'xai': 'Grok',
+             'openai': 'OpenAI', 'local': 'On device', 'listener': 'Parakeet listener'}
+RECOGNITION = {
+    'assemblyai': Recognition('assemblyai', 'assemblyai-stt-3-7', AFTER_STOP, 'AssemblyAI'),
+    'soniox': Recognition('soniox', 'stt-async-v6', AFTER_STOP, 'Soniox'),
+    'openai/gpt-transcribe': Recognition('openai', 'gpt-transcribe', AFTER_STOP, 'GPT Transcribe'),
+    'openai/gpt-4o-mini-transcribe': Recognition('openai', 'gpt-4o-mini-transcribe', AFTER_STOP, '4o Mini STT', True),
+    'openai/gpt-4o-transcribe': Recognition('openai', 'gpt-4o-transcribe', AFTER_STOP, '4o STT', True),
+    'openai/whisper-1': Recognition('openai', 'whisper-1', AFTER_STOP, 'Whisper API', True),
+    'parakeet': Recognition('listener', 'parakeet', 'Buffered phrases', 'Parakeet'),
+    'parakeet-classic': Recognition('listener', 'parakeet', 'Each phrase', 'Parakeet phrases'),
+    'local/nemotron-streaming-en-0.6b': Recognition('local', 'nemotron-streaming-en-0.6b', STREAMING, 'Nemotron EN'),
+    'local/parakeet-tdt-0.6b-v3': Recognition('local', 'parakeet-tdt-0.6b-v3', AFTER_STOP, 'Parakeet v3'),
+    'local/whisper-base': Recognition('local', 'whisper-base', AFTER_STOP, 'Whisper Base'),
+    'local/whisper-large-v3-turbo': Recognition('local', 'whisper-large-v3-turbo', AFTER_STOP, 'Whisper Turbo'),
+    'local/whisper-small': Recognition('local', 'whisper-small', AFTER_STOP, 'Whisper Small'),
+    'xai': Recognition('xai', 'grok-stt', AFTER_STOP, 'Grok'),
+    'assemblyai/universal-2': Recognition('assemblyai', 'universal-2', AFTER_STOP, 'Universal 2'),
+    'assemblyai/universal-3-pro': Recognition('assemblyai', 'universal-3-pro', AFTER_STOP, 'Universal 3 Pro', True),
+    'assemblyai/universal-3-5-pro': Recognition('assemblyai', 'universal-3-5-pro', AFTER_STOP, 'Universal 3.5 Pro', True),
+    'soniox/stt-async-v5': Recognition('soniox', 'stt-async-v5', AFTER_STOP, 'Soniox v5', True),
+    'openai/gpt-4o-transcribe-diarize': Recognition('openai', 'gpt-4o-transcribe-diarize', AFTER_STOP, '4o Speakers', True),
 }
+
+
+def models(provider: str, mode: str = AFTER_STOP) -> tuple[str, ...]:
+    return tuple(r.model for r in RECOGNITION.values() if r.provider == provider and r.mode == mode)
+
+
+ENGINE_LABELS = {name: item.label for name, item in RECOGNITION.items()}
 ENGINE_ORDER = tuple(ENGINE_LABELS)
 
 

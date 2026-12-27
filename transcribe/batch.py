@@ -242,7 +242,7 @@ def serve(args, provider) -> int:
         peer.close()
 
 
-def main(provider, *, models=None) -> int:
+def main(provider, *, models=None, default_model=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", required=True)
     parser.add_argument("--backend", choices=("auto", "pw-record", "arecord"), default="auto")
@@ -252,7 +252,7 @@ def main(provider, *, models=None) -> int:
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--language", choices=("en", "es", "de", "auto"), default="en")
     if models is not None:
-        parser.add_argument("--model", choices=models, required=True)
+        parser.add_argument("--model", choices=models, required=default_model is None, default=default_model)
     if getattr(provider, "SEGMENTS", False):
         parser.add_argument("--segments", nargs="?", const="growing", choices=("growing", "each"),
                             help="Report text at each pause while recording; the full text still comes after stop")

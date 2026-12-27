@@ -1,6 +1,7 @@
 """How to start each engine."""
 import sys
 
+from ..core.engines import RECOGNITION
 from ..core.paths import OLD_LISTENER, listener_options
 from ..core.process import argv, installed
 
@@ -32,17 +33,11 @@ def engine_spec(name, configured):
 
 
 def _program(name):
-    provider, _, model = name.partition('/')
-    if name in ('xai', 'assemblyai', 'soniox'):
-        return [f'gruve.transcribe.cloud.{name}']
-    if provider == 'openai':
-        from ..transcribe.cloud.openai import MODEL_KEYS
-        module = 'gruve.transcribe.cloud.openai'
-    elif provider == 'local':
-        from ..transcribe.local.worker import MODEL_KEYS
-        module = 'gruve.transcribe.local.worker'
-    else:
-        MODEL_KEYS = ()
-    if model not in MODEL_KEYS:
+    route = RECOGNITION.get(name)
+    if route is None:
         raise ValueError(f'unknown engine or invalid protocol: {name}')
-    return [module, '--model', model]
+    module = ('gruve.transcribe.local.worker' if route.provider == 'local'
+              else f'gruve.transcribe.cloud.{route.provider}')
+    if name == route.provider:  # Keep old launch commands and external wrappers valid.
+        return [module]
+    return [module, '--model', route.model]
