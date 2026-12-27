@@ -1,0 +1,130 @@
+"""Quick selection and explicit entry points for editing the processing chain."""
+from pathlib import Path
+
+from PySide6.QtWidgets import QInputDialog
+
+from .theme import Button, Choice, caption, label, line, note, panel
+from .ui import Page
+from ...core.process import detach
+from ...shape.filters import chain, library
+from ...shape.filters.presets import preset_stages
+
+COMMAND = str(Path(__file__).resolve().parents[2] / "service/bin/gruve")
+
+
+def delivery_name(method):
+    return {"ctrl-shift-v": "Ctrl + Shift + V", "ctrl-v": "Ctrl + V", "type": "Type the text"}.get(method, method)
+
+
+def pipeline_name(name):
+    return name or "Raw words"
+
+
+class Pipelines(Page):
+    title = "Pipeline"
+    height_hint = 642
+    hint = "A recording uses the processing steps and destination selected when it begins."
+
+    def __init__(self, shell):
+        super().__init__(shell)
+        self.body.addWidget(label("Speech processing", 21, weight=500))
+        self.body.addWidget(note("Choose how GRUVE handles recognized text. A final action takes over delivery."))
+        group = panel(self.body)
+        group.addLayout(line(caption("Pipeline"), None, Button("+  New pipeline", self.new)))
+        self.initial = self.picker = Choice("Pipeline")
+        group.addWidget(self.picker)
+        self.detail = note()
+        group.addWidget(self.detail)
+        self.edit = Button("Edit pipeline", self.editor)
+        self.script = Button("Python gallery", lambda: self.studio(True))
+        group.addLayout(line(self.edit, self.script, None, Button("Manage…", self.classic, "link")))
+        delivery = panel(self.body)
+        delivery.addWidget(caption("Delivery"))
+        self.method = Choice("Delivery method")
+        self.delivery = note()
+        delivery.addWidget(self.method)
+        delivery.addWidget(self.delivery)
+        self.use = Button("Use pipeline", self.activate, "primary")
+        self.body.addLayout(line(None, self.use))
+        self.method.fill([(delivery_name(n), n) for n in self.home.input_names()], self.home.input_method())
+        self.picker.currentIndexChanged.connect(self.describe)
+        self.load(self.home.preset())
+
+    def load(self, selection):
+        names = self.home.preset_names()
+        self.picker.fill([("Raw words", None), *((n, n) for n in names)], selection)
+        self.describe()
+
+    def describe(self):
+        name = self.picker.currentData()
+        self.stages = None
+        self.edit.setEnabled(bool(name))
+        self.script.setEnabled(bool(name))
+        try:
+            stages = preset_stages(self.home.presets / name) if name else ()
+            self.stages = stages
+            action = bool(stages and stages[-1].suffix == ".action")
+            keys = [s.name for s in stages]
+            self.detail.setText("   →   ".join(keys[:7]) + ("  …" if len(keys) > 7 else "")
+                                if keys else "No filters. Pass through the recognized words.")
+            self.method.setEnabled(not action)
+            self.delivery.setText("This pipeline ends in an action. It will not paste automatically or save a history entry."
+                                  if action else "Used by all text pipelines. A final action bypasses this method.")
+            self.use.setEnabled(True)
+        except (OSError, ValueError) as error:
+            self.detail.setText(str(error))
+            self.method.setEnabled(False)
+            self.use.setEnabled(False)
+
+    def new(self):
+        name, ok = QInputDialog.getText(self, "New pipeline", "Pipeline name")
+        if ok:
+            try:
+                with chain.lock(self.home):
+                    target = library.new_path(self.home, name)
+                    target.mkdir(mode=0o700)
+                self.load(name)
+                self.editor()
+            except (OSError, ValueError) as exc:
+                self.shell.warn(str(exc))
+
+    def activate(self):
+        name, method = self.picker.currentData(), self.method.currentData()
+        if self.stages is None:
+            return
+        action = bool(self.stages and self.stages[-1].suffix == ".action")
+        if action and not self.confirm(
+                "Enable the final action?", "The last step runs a command instead of pasting text."):
+            return
+        selected = False
+        try:
+            with chain.lock(self.home):
+                if name and self.stages != preset_stages(self.home.presets / name):
+                    self.describe()
+                    raise ValueError("This pipeline changed. Review its steps before selecting it again.")
+                if not action and method not in self.home.input_names():
+                    raise ValueError("This delivery method is unavailable. Reopen the picker to refresh it.")
+                self.home.select_preset(name)
+                selected = True
+                if not action and method != self.home.input_method():
+                    self.home.select_input(method)
+        except (OSError, ValueError) as error:
+            self.session.saved.emit()
+            self.shell.warn(f"Pipeline changed, delivery method unchanged. {error}" if selected else str(error))
+            return
+        self.saved("Active pipeline · " + pipeline_name(name))
+
+    def editor(self):
+        self.studio(False)
+
+    def launch(self, args):
+        command = [COMMAND, "--config", str(self.session.config), "--state", str(self.session.state),
+                   "--runtime", str(self.session.runtime), *args]
+        self.run(lambda: detach(command), lambda _: self.shell.notify("Opened Filter Studio"))
+
+    def studio(self, python):
+        if name := self.picker.currentData():
+            self.launch(["studio", *(["--python"] if python else []), "--", name])
+
+    def classic(self):
+        self.launch(["filters", "--classic"])
