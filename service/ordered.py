@@ -20,6 +20,10 @@ MAX_PENDING = 8
 MAX_LOCAL = 2  # A local recognizer can occupy several GiB.
 
 
+class HistoryOnly(Exception):
+    """The user released a slow job's place in the paste order."""
+
+
 async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     plan = owner.selected_pipeline if turn else owner.home.resolve()
     if plan.action:
@@ -47,6 +51,12 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
             await turn.wait()
         if owner.abandoned:
             raise RuntimeError("Delivery cancelled at shutdown")
+        if turn:
+            if owner.history_only:
+                if not ident or history_problem:
+                    raise RuntimeError("Could not keep this dictation in history")
+                raise HistoryOnly()
+            owner.committed = True  # Do not accept a hold after this point.
         if target is not None and (not target or await focus() != target):
             raise RuntimeError("Window changed or unavailable. Dictation held for manual recovery.")
 
@@ -56,6 +66,9 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
 
     try:
         warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before, send=send)
+    except HistoryOnly:
+        await save(history.update, ident, "Kept in history")
+        return history_problem
     except BaseException:
         if ident:
             await save(history.update, ident, "Not delivered")
@@ -75,6 +88,12 @@ class Take(Controller):
         self.worker = asyncio.create_task(self.output())
         self.turn = asyncio.Event()
         self.settled = asyncio.Event()
+        self.history_only = self.committed = False
+
+    def holdable(self):
+        return (not self.capture_active and not self.history_only and not self.committed
+                and self.state["state"] in ("transcribing", "delivering")
+                and not self.selected_pipeline.action)
 
     async def publish(self, **changes):
         self.state.update(changes)
@@ -194,7 +213,31 @@ class OrderedController(Controller):
                            pipeline=current.state["pipeline"] if current else "idle",
                            error=(current and current.state["error"]) or self.problem,
                            queue=[dict(id=t.recording, started=t.started, engine=t.state["engine"],
+                                       can_hold=t.holdable(), history_only=t.history_only,
                                        state=t.state["state"], pipeline=t.state["pipeline"]) for t in takes])
+
+    def advance(self):
+        for take in self.pending_takes:
+            take.turn.set()
+            if not take.history_only:
+                break
+
+    async def dispatch(self, request):
+        if request.get("command") != "hold":
+            return await super().dispatch(request)
+        async with self.lock:
+            if self.shutdown_deadline is not None or self.abandoned:
+                raise RuntimeError("Controller is shutting down")
+            ident = request.get("id")
+            for take in self.pending_takes:
+                if type(ident) is int and take.recording == ident and take.holdable():
+                    if request.get("started", take.started) != take.started:
+                        break  # Stale menu from an earlier service instance.
+                    take.history_only = True
+                    self.advance()
+                    await self.refresh()
+                    return self.state.copy()
+            raise ValueError("Choose a stopped dictation that has not started pasting")
 
     def toggle_stops(self):
         if self.pending_takes:
@@ -235,11 +278,11 @@ class OrderedController(Controller):
         self.recording += 1
         take.recording = self.recording - 1  # Controller.start increments it.
         take.started = time.time()
+        take.history_only = take.committed = False
         take.turn.clear()
         take.settled.clear()
-        if not self.pending_takes:
-            take.turn.set()
         self.pending_takes.append(take)
+        self.advance()
         try:
             take.target = await focus()
             await take.start()
@@ -293,8 +336,7 @@ class OrderedController(Controller):
         if take.state["state"] == "error":
             self.failure = take.state["error"] or "Dictation failed"
         self.pending_takes.remove(take)
-        if self.pending_takes:
-            self.pending_takes[0].turn.set()
+        self.advance()
         await self.refresh()
         # Keep a single expensive local ASR resident. Cloud cleanup must
         # never delay the next start, so it retires on its own engine.

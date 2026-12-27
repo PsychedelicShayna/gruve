@@ -165,6 +165,30 @@ sys.stdout.write(text.upper())''')
         self.assertIsNone((await self.call("status"))["error"])
         await self.call("shutdown", timeout=4)
 
+    async def test_hold_a_slow_job_for_history_and_release_even_future_pastes(self):
+        state = await self.begin("later")
+        first = state["queue"][0]
+        self.assertFalse(first["can_hold"])
+        with self.assertRaisesRegex(RuntimeError, "stopped dictation"):
+            await self.call("hold", id=first["id"])
+        await self.call("stop")
+        self.ready("ready", "new")
+        await self.record("ready")
+        await self.until(lambda: "waiting" in self.controller.state["pipeline"])
+        with self.assertRaisesRegex(RuntimeError, "stopped dictation"):
+            await self.call("hold", id=first["id"], started=0)
+        state = await self.call("hold", id=first["id"], started=first["started"])
+        self.assertTrue(state["queue"][0]["history_only"])
+        await self.until(lambda: len(self.controller.pending_takes) == 1)
+        self.assertEqual(self.file.read_text(), "capture ready\n")
+        await self.record("new")
+        await self.until(lambda: len(self.controller.pending_takes) == 1)
+        self.ready("later")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture ready\ncapture new\n")
+        last = self.history.recent()[-1]
+        self.assertEqual((last["text"], last["status"]), ("later", "Kept in history"))
+
     async def test_failed_start_and_full_queue_never_overtake_or_stop_a_recording(self):
         await self.record("first")
         (self.root/"next").write_text("bad")
@@ -221,6 +245,8 @@ sys.stdout.write(text.upper())''')
         self.ready("command")
         await self.record("command")
         await self.until(lambda: "waiting" in self.controller.state["pipeline"])
+        with self.assertRaisesRegex(RuntimeError, "stopped dictation"):
+            await self.call("hold", id=2)
         self.assertFalse(self.file.exists())
         self.ready("ordinary")
         await self.delivered()

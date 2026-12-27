@@ -20,6 +20,8 @@ def main():
     for name in ('daemon', 'start', 'stop', 'toggle', 'status', 'subscribe'):
         sub.add_parser(name)
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
+    hold = sub.add_parser('hold', help='Keep a stopped dictation in history and release the next paste')
+    hold.add_argument('id', type=int, help='Queue number from gruve status')
     sub.add_parser('configure', help='rofi picker for the engine, input method and preset')
     sub.add_parser('filters', help='Manage dictation filters and generate or edit stages with a prompt')
     history = sub.add_parser('history', help='List, copy or clear local dictation history')
@@ -92,6 +94,8 @@ def main():
             data = {'command': args.command}
             if args.command == 'engine':
                 data['name'] = args.name
+            if args.command == 'hold':
+                data['id'] = args.id
             if args.command == 'usage':
                 data['usage'] = json.loads(args.json)
             if args.command == 'shutdown':
