@@ -1,6 +1,8 @@
 """Per-pipeline speech editing. Opening this page never contacts a provider."""
 import asyncio
+import threading
 import time
+from contextlib import suppress
 
 from PySide6.QtGui import QColor, QTextCharFormat
 from PySide6.QtWidgets import QButtonGroup, QCheckBox, QPlainTextEdit, QTextEdit
@@ -9,6 +11,7 @@ from .gallery import plain
 from .theme import Button, GOLD, MINT, RED, SKY, caption, font, label, line, note, panel, rule
 from .ui import Page
 from ...core.engines import RECOGNITION, STREAMING
+from ...shape.luna.judge import ADDRESS
 from ...shape.luna.session import Session
 
 SAMPLE = "I opened the red folder on the desktop."
@@ -127,6 +130,34 @@ class Settings(Page):
         self.accept(step)
 
 
+class Trial:
+    """Cancel remaining provider requests even when the user leaves mid-test."""
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self.worker = None
+
+    def cancel(self):
+        if self.cancelled.is_set():
+            return
+        self.cancelled.set()
+        if worker := self.worker:
+            with suppress(RuntimeError):  # The event loop may already be closed.
+                worker.get_loop().call_soon_threadsafe(worker.cancel)
+
+    def run(self, text, repairs):
+        async def work():
+            self.worker = asyncio.current_task()
+            try:
+                if not self.cancelled.is_set():
+                    return await sample(text, repairs)
+            finally:
+                self.worker = None
+        try:
+            return asyncio.run(work())
+        except asyncio.CancelledError:
+            return None
+
+
 async def sample(text, repairs):
     def observe(frame, reading):
         if reading.score is not None:
@@ -184,6 +215,7 @@ class Example(Page):
                                  "measure the quality of an edit."))
         self.serial = 0
         self.busy = False
+        self.trial = None
         self.changed()
 
     def field(self, group, name, value):
@@ -208,29 +240,42 @@ class Example(Page):
 
     def changed(self):
         self.serial += 1
+        if self.trial:
+            self.trial.cancel()
         self.output.clear()
         self.removed.hide()
         self.signal.clear()
         text = self.text()
         active = "Commands and spelling" if self.repairs else "Commands only"
         self.status.setText("Keep the two fields within 6,000 characters." if len(text) > 6000 else
-                            "Text changed. Run another test when the current request finishes." if self.busy else
+                            "Stopping the previous example…" if self.busy else
                             f"{active}   ·   No earlier context")
         self.send.setEnabled(not self.busy and 0 < len(text) <= 6000)
+
+    def dispose(self):
+        super().dispose()
+        if self.trial:
+            self.trial.cancel()
 
     def submit(self):
         if not self.send.isEnabled() or self.busy:
             return
         text, serial, repairs = self.text(), self.serial, self.repairs
-        self.busy = True
-        self.send.setEnabled(False)
         self.output.clear()
         self.signal.clear()
         self.removed.hide()
+        if not repairs and not ADDRESS.search(text):
+            self.signal.setText("Local check")
+            self.output.setPlainText(text)
+            self.status.setText("No Luna or Decisions address. Nothing was sent to OpenAI.")
+            return
+        self.busy = True
+        self.send.setEnabled(False)
+        self.trial = trial = Trial()
         self.status.setText("Checking the instruction…")
 
         def done(reply):
-            if self.serial == serial:
+            if self.serial == serial and reply is not None:
                 self.render(*reply)
 
         def failed(_):
@@ -239,11 +284,12 @@ class Example(Page):
 
         def finish():
             self.busy = False
+            self.trial = None
             if serial != self.serial:
                 self.changed()
             else:
                 self.send.setEnabled(True)
-        self.run(lambda: asyncio.run(sample(text, repairs)), done, failed=failed, finally_=finish)
+        self.run(lambda: trial.run(text, repairs), done, failed=failed, finally_=finish)
 
     def render(self, result, mark, reading, elapsed):
         signal = []
@@ -268,5 +314,10 @@ class Example(Page):
                 self.removed.show()
         else:
             cursor.insertText(result.text, normal)
-        self.status.setText(result.warning or ("Left as spoken" if result.text == self.text() else
-                                               "Proposed change   ·   Only the text above was tested."))
+        if result.warning and "unavailable" in result.warning.lower():
+            status = "Couldn’t complete the test. Check the OpenAI key, connection and httpx installation."
+        elif result.warning:
+            status = result.warning
+        else:
+            status = "Left as written" if result.text == self.text() else "Proposed change   ·   Only this example was tested."
+        self.status.setText(status)

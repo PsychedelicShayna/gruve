@@ -164,6 +164,51 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual([score(n) for n in (0, .001, .01, .99, .999, 1)],
                          ["0%", "<1%", "1%", "99%", ">99%", "100%"])
 
+    def test_luna_trial_distinguishes_a_local_skip_from_a_failed_request(self):
+        from .luna import Example
+        from ...shape.luna.client import Unavailable
+        from ...shape.luna.test_session import Model
+        self.shell.open(Example, False)
+        trial = self.shell.current
+        model = Model()
+        with patch("gruve.shape.luna.session.OpenAI", return_value=model) as api:
+            trial.request.setPlainText("A beautiful day.")
+            trial.send.click()
+            api.assert_not_called()
+            self.assertIn("Nothing was sent", trial.status.text())
+            with patch.object(model, "score", side_effect=Unavailable):
+                trial.request.setPlainText("Luna fix red.")
+                trial.send.click()
+            self.assertIn("OpenAI key", trial.status.text())
+            self.assertNotIn("recording", trial.status.text())
+            self.assertTrue(model.closed)
+
+    def test_leaving_the_trial_cancels_scoring_before_the_writer(self):
+        import asyncio
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from .luna import Example
+        from ...shape.luna.test_session import Model
+        started = threading.Event()
+        model = Model()
+
+        async def score(*args):
+            started.set()
+            await asyncio.sleep(5)
+            raise AssertionError("Scoring should have been cancelled")
+
+        self.shell.open(Example, False)
+        with patch("gruve.shape.luna.session.OpenAI", return_value=model), patch.object(model, "score", score):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                jobs = []
+                self.session.run = lambda task, done, **kw: jobs.append(pool.submit(task))
+                self.shell.current.send.click()
+                self.assertTrue(started.wait(2))
+                self.shell.back()
+                self.assertIsNone(jobs[0].result(timeout=2))
+        self.assertTrue(model.closed)
+        self.assertFalse(model.writes)
+
     def test_luna_timing_obeys_custom_protocol_including_the_classic_alias(self):
         t = self.timeline
         t.add(dict(type="luna", mode="apply", repairs=False, context=False))
