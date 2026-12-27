@@ -135,6 +135,16 @@ impl Listener {
             "message_update" => events.extend(read_update(&frame["assistantMessageEvent"])),
             "notice" => self.read_notice(frame),
             "auto_retry_start" => events.push(self.read_retry(frame)),
+            "tool_execution_start" | "tool_execution_end" if frame["toolName"] == "bash" => {
+                if let Some(id) = frame["toolCallId"].as_str().filter(|id| !id.is_empty()) {
+                    let call = CallId(id.to_owned());
+                    events.push(if frame["type"] == "tool_execution_start" {
+                        Event::ShellStarted { call }
+                    } else {
+                        Event::ShellEnded { call }
+                    });
+                }
+            }
             "host_tool_call" => events.push(self.read_tool_call(frame)),
             "host_tool_cancel" => self
                 .calls

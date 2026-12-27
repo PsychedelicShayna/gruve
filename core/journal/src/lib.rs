@@ -272,6 +272,8 @@ fn belongs_to(event: &Event) -> Home {
         | Event::TurnStarted
         | Event::AgentRetry { .. }
         | Event::AgentAlive
+        | Event::ShellStarted { .. }
+        | Event::ShellEnded { .. }
         | Event::NewSessionWanted
         | Event::NewSessionDone { .. }
         | Event::WorkerBegan { .. }
