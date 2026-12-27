@@ -137,6 +137,7 @@ impl Machine {
         text: &str,
         worker: Option<WorkerId>,
         purpose: Purpose,
+        quiet: bool,
     ) {
         if self.refuses_unacknowledged(call) {
             return;
@@ -147,6 +148,10 @@ impl Machine {
             Err(reason) => return self.answer(call, reason, true),
         };
 
+        if quiet {
+            self.note_work();
+            return self.hold_words(call, text);
+        }
         let seconds = text.chars().count().div_ceil(CHARACTERS_PER_SECOND);
         let unit = if seconds == 1 { "second" } else { "seconds" };
         let begin = self.describe_beginning();
@@ -159,6 +164,21 @@ impl Machine {
         self.answer(
             call,
             format!("{begin}, about {seconds} {unit}. End your turn. {afterwards}"),
+            false,
+        );
+    }
+
+    pub(crate) fn hold_words(&mut self, call: &CallId, text: String) {
+        // No speech, media pause, voice timeout or automatic retry. The words
+        // are still available when the person next asks to hear the result.
+        self.note_answered();
+        self.hold(Some(Report {
+            state: State::Holding,
+            note: text,
+        }));
+        self.answer(
+            call,
+            "Held for later. End your turn. Wait until they ask for the result.",
             false,
         );
     }

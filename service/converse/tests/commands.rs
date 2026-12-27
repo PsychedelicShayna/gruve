@@ -4,6 +4,9 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use tempfile::TempDir;
 
@@ -246,17 +249,25 @@ fn a_kept_order_can_be_given_up() {
 
 #[test]
 fn the_conversation_knows_when_somebody_dictates() {
+    const LIMIT: Duration = Duration::from_secs(8);
     let home = Home::with_settings();
     let folder = home.folder.path().join("run/bnuuy-stt");
     fs::create_dir_all(&folder).unwrap();
     let dictation = UnixListener::bind(folder.join("control.sock")).unwrap();
     let service = home.switch_on();
 
-    let (mut connection, _) = dictation.accept().unwrap();
-    let mut asked = String::new();
-    let mut reader = BufReader::new(connection.try_clone().unwrap());
-    reader.read_line(&mut asked).unwrap();
-    assert_eq!(asked, "{\"command\":\"subscribe\"}\n");
+    let (subscriptions, connections) = mpsc::channel();
+    let listener = thread::spawn(move || {
+        for _ in 0..2 {
+            let (connection, _) = dictation.accept().unwrap();
+            connection.set_read_timeout(Some(LIMIT)).unwrap();
+            let mut asked = String::new();
+            BufReader::new(&connection).read_line(&mut asked).unwrap();
+            assert_eq!(asked, "{\"command\":\"subscribe\"}\n");
+            subscriptions.send(connection).unwrap();
+        }
+    });
+    let mut connection = connections.recv_timeout(LIMIT).unwrap();
 
     let mut events = home
         .command(&["events"])
@@ -265,9 +276,19 @@ fn the_conversation_knows_when_somebody_dictates() {
         .unwrap();
     let mut lines = BufReader::new(events.stdout.take().unwrap()).lines();
     lines.next().unwrap().unwrap();
-    let mut wait_for = |active: bool| {
+    let (updates, activity) = mpsc::channel();
+    let subscriber = thread::spawn(move || {
+        for line in lines {
+            let line = line.unwrap();
+            if line.contains("\"type\":\"dictation\"") {
+                updates.send(line).unwrap();
+            }
+        }
+    });
+    let wait_for = |active: bool| {
         let wanted = format!("\"type\":\"dictation\",\"active\":{active}");
-        assert!(lines.any(|line| line.unwrap().contains(&wanted)));
+        let next = activity.recv_timeout(LIMIT).unwrap();
+        assert!(next.contains(&wanted), "{next}");
     };
 
     let mut publish = |state: &str| {
@@ -282,11 +303,19 @@ fn the_conversation_knows_when_somebody_dictates() {
     publish("recording");
     wait_for(true);
 
-    // The dictation service is killed, so nobody dictates any more.
-    drop((connection, reader));
+    // Losing the subscription does not mean dictation stopped. The microphone
+    // must stay paused until the replacement service explicitly reports idle.
+    drop(connection);
+    let mut replacement = connections.recv_timeout(LIMIT).unwrap();
+    listener.join().unwrap();
+    assert!(activity.try_recv().is_err());
+    replacement
+        .write_all(b"{\"state\":\"idle\",\"pipeline\":\"idle\",\"error\":null}\n")
+        .unwrap();
     wait_for(false);
 
     home.read(&["off"]);
     service.wait();
     events.wait().unwrap();
+    subscriber.join().unwrap();
 }

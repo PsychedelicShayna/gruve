@@ -550,12 +550,11 @@ impl View {
 
         match self.ear {
             EarState::Capturing => Some(StatusLine::new(Tone::Listening, "listening")),
+            EarState::Knocking => Some(StatusLine::new(Tone::Waiting, "waiting for a pause")),
             EarState::Knocked => {
-                let text = match note {
-                    "" => "waiting for you".to_owned(),
-                    note => format!("waiting for you: {note}"),
-                };
-                Some(StatusLine::new(Tone::Waiting, text))
+                let mut status = StatusLine::new(Tone::Waiting, "say “Number One” or “Computer”");
+                status.hint = Some(note.to_owned()).filter(|note| !note.is_empty());
+                Some(status)
             }
             EarState::OpenLong => {
                 let mut status = StatusLine::new(Tone::Listening, "your turn");

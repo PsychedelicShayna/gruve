@@ -153,7 +153,7 @@ impl Machine {
         is_answer && order.any(|it| it.wants_words && !it.is_spoken)
     }
 
-    pub(crate) fn report(&mut self, call: &CallId, report: &Report) {
+    pub(crate) fn report(&mut self, call: &CallId, report: &Report, quiet: bool) {
         let state = report.state;
         let is_kept = state == State::Complete && self.is_reading_something_else();
         if state == State::Complete
@@ -204,6 +204,9 @@ impl Machine {
                 State::Holding => Purpose::Question,
                 _ => Purpose::Answer,
             };
+            if quiet {
+                return self.hold_words(call, note.to_owned());
+            }
             return self.speak_note(call, note, purpose);
         } else {
             self.announce(state);

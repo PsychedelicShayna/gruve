@@ -49,16 +49,6 @@ fn say(wake: &mut HandsFree, id: u64, text: &str, ms: u64) {
     answer(wake, id, text, Witness::Clear, ms + 1300);
 }
 
-fn report(state: State) -> Event {
-    Event::ReportSeen {
-        call: CallId("a".into()),
-        report: Report {
-            state,
-            note: String::new(),
-        },
-    }
-}
-
 #[test]
 fn no_address_no_order_and_no_transcript_or_target_left_in_memory() {
     let mut wake = listener();
@@ -147,7 +137,7 @@ fn neither_side_of_a_session_change_can_leave_an_order_for_later() {
         assert!(wake.paused());
         assert!(wake.pending.is_none() && wake.sequence.is_none());
         assert!(!wake.take_cue() && wake.showing().is_none());
-        wake.observe(&report(State::Holding), at(3_500));
+        wake.reported(State::Holding, at(3_500));
         speech(&mut wake, 3, 4_000);
         wake.screen(Screen::Available, 5_300);
         for id in [2, 3] {
@@ -199,7 +189,7 @@ fn crossing_a_stop_or_private_audio_interval_discards_late_results() {
 #[test]
 fn no_echo_during_speech_or_its_tail_and_replies_get_the_full_window() {
     let mut wake = listener();
-    wake.observe(&report(State::NeedsInput), at(0));
+    wake.reported(State::NeedsInput, at(0));
     wake.observe(&Event::VoiceAudible { audible: true }, at(200));
     say(&mut wake, 1, "Number One, stop.", 1_000);
     wake.observe(&Event::VoiceAudible { audible: false }, at(40_000));
@@ -238,7 +228,7 @@ fn a_connector_cannot_admit_a_conversation_or_an_extra_instruction() {
         "Explain that and erase my files.",
     ] {
         let mut wake = listener();
-        wake.observe(&report(State::Complete), at(20));
+        wake.reported(State::Complete, at(20));
         say(&mut wake, 1, text, 300);
         assert!(wake.ready_order(4_000, false).is_none(), "{text}");
     }
@@ -248,7 +238,7 @@ fn a_connector_cannot_admit_a_conversation_or_an_extra_instruction() {
 #[test]
 fn short_reply_requires_a_follow_up_and_checks_its_onset() {
     let mut wake = listener();
-    wake.observe(&report(State::Complete), at(20));
+    wake.reported(State::Complete, at(20));
     say(&mut wake, 1, "Nobody here is talking to you.", 300);
     assert!(wake.ready_order(2_000, false).is_none());
     say(&mut wake, 2, "Please elaborate.", 9_500);
@@ -256,9 +246,79 @@ fn short_reply_requires_a_follow_up_and_checks_its_onset() {
         wake.ready_order(11_000, false).unwrap().began,
         Began::Window(Window::Short)
     );
-    wake.observe(&report(State::Failed), at(12_000));
+    wake.reported(State::Failed, at(12_000));
     say(&mut wake, 3, "Why?", 23_000);
     assert!(wake.ready_order(25_000, false).is_none());
+}
+
+#[test]
+fn a_result_during_unaddressed_speech_waits_for_silence_and_a_name() {
+    let mut wake = listener();
+    speech(&mut wake, 1, 300);
+    wake.reported(State::Holding, at(1_580));
+    assert!(wake.deferring_report(State::Holding));
+    assert!(!wake.take_attention(3_400));
+    answer(
+        &mut wake,
+        1,
+        "I am still on the phone.",
+        Witness::Clear,
+        3_410,
+    );
+    assert!(!wake.take_attention(4_800));
+    assert!(wake.take_attention(4_950));
+    assert!(!wake.take_attention(5_000));
+    assert_eq!(wake.showing().unwrap().0, EarState::Knocked);
+    say(&mut wake, 2, "Now move this window.", 6_000);
+    assert!(wake.ready_order(8_000, false).is_none());
+    say(&mut wake, 3, "Computer, do you have the thread?", 9_000);
+    assert_eq!(
+        wake.ready_order(11_000, false).unwrap().text,
+        "do you have the thread?"
+    );
+    assert!(!wake.deferring_report(State::Yes));
+}
+
+#[test]
+fn the_quiet_signal_is_bounded_and_cancelled_by_dictation() {
+    let mut wake = listener();
+    speech(&mut wake, 1, 300);
+    wake.reported(State::NeedsInput, at(1_600));
+    assert!(!wake.take_attention(21_599));
+    assert!(wake.take_attention(21_600));
+    assert!(!wake.take_attention(51_600));
+    assert!(wake.showing().is_none());
+    wake.reported(State::Complete, at(52_000));
+    wake.observe(&Event::Dictation { active: true }, at(52_200));
+    assert!(!wake.take_attention(80_000));
+    assert!(wake.showing().is_none());
+}
+
+#[test]
+fn a_yes_or_no_does_not_release_the_result_we_asked_it_to_hold() {
+    for state in [State::Yes, State::No] {
+        let mut wake = listener();
+        wake.reported(State::Holding, at(0));
+        let held = Event::Held {
+            report: Some(Report {
+                state: State::Holding,
+                note: String::new(),
+            }),
+        };
+        wake.observe(&held, at(1));
+        say(&mut wake, 1, "Do you have the thread?", 500);
+        assert!(wake.ready_order(2_000, false).is_some());
+        wake.reported(state, at(3_000));
+        say(&mut wake, 2, "Please read the first reply aloud.", 15_000);
+        let order = wake.ready_order(17_000, false).unwrap();
+        assert_eq!(order.began, Began::Window(Window::Long));
+        assert_eq!(order.text, "Please read the first reply aloud.");
+
+        wake.observe(&Event::Held { report: None }, at(18_000));
+        wake.reported(state, at(19_000));
+        say(&mut wake, 3, "Ordinary background chatter.", 20_000);
+        assert!(wake.ready_order(22_000, false).is_none());
+    }
 }
 
 #[test]
@@ -269,7 +329,7 @@ fn every_segment_of_an_unnamed_short_reply_must_fit_the_follow_up() {
         ("Number One, show my calendar.", Some("show my calendar.")),
     ] {
         let mut wake = listener();
-        wake.observe(&report(State::Complete), at(20));
+        wake.reported(State::Complete, at(20));
         say(&mut wake, 1, "Elaborate on that.", 300);
         assert!(wake.ready_order(2_200, false).is_none());
         assert!(wake.pending.is_some());
@@ -290,6 +350,69 @@ fn stop_discards_the_pending_order_instead_of_appending_to_it() {
     say(&mut wake, 2, "Stop.", 1600);
     assert_eq!(wake.ready_order(2900, false).unwrap().text, "Stop.");
     assert!(wake.ready_order(6_000, false).is_none());
+}
+
+#[test]
+fn a_streamed_report_alone_never_opens_the_room() {
+    let mut wake = listener();
+    wake.observe(
+        &Event::ReportSeen {
+            call: CallId("unaccepted".into()),
+            report: Report {
+                state: State::Holding,
+                note: "Not submitted.".into(),
+            },
+        },
+        at(10),
+    );
+    say(&mut wake, 1, "A private reply.", 1_000);
+    assert!(wake.ready_order(4_000, false).is_none());
+    assert!(wake.showing().is_none());
+}
+
+#[test]
+fn a_false_preview_cannot_erase_a_notice_or_admit_an_unnamed_answer() {
+    for first in [true, false] {
+        let mut wake = listener();
+        let seg = SegId(7);
+        wake.listen(&Event::SpeechStart { seg, sample: 0 }, true, at(0), || None);
+        let (request, _) = wake.prefix(seg, at(1_100).sample).unwrap();
+        if first {
+            wake.reported(State::Holding, at(1_200));
+        }
+        assert!(
+            wake.preview(request, "Computer", at(1_500), |_| true)
+                .is_some()
+        );
+        if !first {
+            wake.reported(State::Holding, at(1_600));
+        }
+        assert!(wake.deferring_report(State::Holding));
+        wake.listen(
+            &Event::SpeechEnd {
+                seg,
+                from: 0,
+                to: at(2_000).sample,
+            },
+            true,
+            at(2_750),
+            || None,
+        );
+        answer(
+            &mut wake,
+            7,
+            "Computer science is fascinating.",
+            Witness::Clear,
+            3_200,
+        );
+        assert!(wake.take_attention(5_000));
+        say(&mut wake, 8, "Now restore this window.", 6_000);
+        assert!(wake.ready_order(8_000, false).is_none());
+        assert!(wake.deferring_report(State::Holding));
+        say(&mut wake, 9, "Computer, tell me more.", 9_000);
+        assert!(wake.ready_order(11_000, false).is_some());
+        assert!(!wake.deferring_report(State::Holding));
+    }
 }
 
 #[test]
@@ -523,6 +646,43 @@ fn a_missed_or_blocked_piece_keeps_only_the_confirmed_steps() {
 }
 
 #[test]
+fn a_late_voice_cannot_erase_or_submit_the_pending_words() {
+    for phrase in [
+        "Number one, listen first. Open the picture.",
+        "Number one, Open the picture.",
+        "Computer, execute as I speak. Open the picture.",
+    ] {
+        let mut wake = listener();
+        say(&mut wake, 1, phrase, 0);
+        assert!(wake.hold_spoken_reply(), "{phrase}");
+        wake.reported(State::Complete, at(1_310));
+        // A response queued earlier can still start after we decide to hold.
+        wake.observe(&Event::VoiceAudible { audible: true }, at(1_320));
+        wake.observe(&Event::VoiceAudible { audible: false }, at(2_500));
+        assert!(wake.take_notice().unwrap().contains("Repeat"));
+        assert!(
+            matches!(wake.take_draft(), Some(Event::OrderDraft { text, .. }) if text == "Open the picture.")
+        );
+        assert!(wake.ready_order(7_000, false).is_none());
+        say(&mut wake, 2, "End sequence.", 8_000);
+        assert_eq!(
+            wake.ready_order(10_000, false).unwrap().text,
+            "Open the picture."
+        );
+    }
+}
+
+#[test]
+fn a_late_voice_does_not_turn_stop_into_a_draft() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Number one, stop.", 0);
+    wake.observe(&Event::VoiceAudible { audible: true }, at(1_315));
+    assert!(wake.take_interrupt());
+    assert!(wake.take_draft().is_none());
+    assert!(wake.pending.is_none());
+}
+
+#[test]
 fn a_named_stop_survives_the_end_of_the_assistants_speech() {
     let mut wake = listener();
     wake.reading("A spoken result.");
@@ -561,7 +721,7 @@ fn complete_each_step_once_and_wait_for_a_risky_sequence_to_end() {
     say(&mut wake, 3, "workspace 2.", 10_000);
     let first = wake.ready_order(11_500, false).unwrap();
     assert_eq!(first.text, "Move the window to workspace 2.");
-    wake.observe(&report(State::Complete), at(12_000));
+    wake.reported(State::Complete, at(12_000));
     assert_eq!(wake.showing().unwrap().0, EarState::OpenLong);
     say(&mut wake, 4, "Now look at the picture.", 13_000);
     assert_eq!(
@@ -611,7 +771,7 @@ fn an_idle_mention_cannot_open_a_turn_but_a_reply_can_end_in_a_name() {
     let mut wake = listener();
     say(&mut wake, 1, "Why is that, Number One?", 50);
     assert!(wake.ready_order(2_000, false).is_none());
-    wake.observe(&report(State::Complete), at(3_000));
+    wake.reported(State::Complete, at(3_000));
     say(&mut wake, 2, "Why is that, Number One?", 3_500);
     let order = wake.ready_order(6_000, false).unwrap();
     assert_eq!(order.text, "Why is that");
@@ -666,5 +826,9 @@ fn local_endings_respect_incomplete_phrases_and_requested_explanations() {
     assert_eq!(decision("Close the editor.", 900), (0.0, 0.5));
     assert_eq!(decision("Close the editor.", 3000), (1.0, 0.5));
     assert_eq!(decision("Please elaborate.", 0), (1.0, 1.0));
+    assert_eq!(
+        decision("Please read the first reply aloud.", 0),
+        (1.0, 1.0)
+    );
     assert_eq!(decision("Explainable AI.", 0), (1.0, 0.5));
 }

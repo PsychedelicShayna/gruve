@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 use gruve_events::{
     Began, Command, Cue, EarState, Effect, Envelope, Event, Problem, Prompting, Rest, Snapshot,
-    SpeechId, State, Timer, UttId,
+    SpeechId, State, Timer, Tool, UttId,
 };
 use gruve_journal::Journal;
 use gruve_machine::{Limits, Machine};
@@ -465,6 +465,10 @@ impl Conversation {
                 cue: Cue::Transcribing | Cue::Transcribed,
                 ..
             } if self.machine.snapshot().ear == EarState::Capturing => {}
+            Effect::Cue {
+                cue: Cue::Say(state),
+                ..
+            } if self.wake.deferring_report(state) => {}
             Effect::Cue { cue, trim_db } => self.play(cue, trim_db, cause),
 
             Effect::StartAgent => self.agent.start(cause),
@@ -535,8 +539,23 @@ impl Conversation {
 
     fn take_one(&mut self, event: Event, cause: Option<u64>) -> u64 {
         let envelope = self.publish(event, cause, self.now());
-        let effects = self.machine.step(&envelope);
+        let quiet = self.wake.hold_spoken_reply();
+        let effects = self.machine.step_with_quiet(&envelope, quiet);
         let from = find_moment(&envelope);
+        // Streamed tool arguments can be rejected or never executed. Only an
+        // accepted call may open a reply window or reserve a notification.
+        if let Event::ToolCall { call, tool } = &envelope.event
+            && effects.iter().any(|effect| {
+                matches!(effect,
+                Effect::AnswerTool { call: answered, error: false, .. } if answered == call)
+            })
+        {
+            match tool {
+                Tool::Report(report) => self.wake.reported(report.state, from),
+                Tool::Speak { .. } if quiet => self.wake.reported(State::Holding, from),
+                _ => {}
+            }
+        }
         // Only "stop" lets go of the desk, and it also silences what plays or waits.
         let is_stop = effects.contains(&Effect::ReleaseDesk);
         for effect in effects {
@@ -662,6 +681,9 @@ impl Conversation {
         }
         if self.wake.take_cue() {
             self.play(Cue::Listening, 0, self.stream.last_seq());
+        }
+        if self.wake.take_attention(now.mono_ms) {
+            self.play(Cue::Attention, 0, self.stream.last_seq());
         }
         if let Some(order) = self
             .wake

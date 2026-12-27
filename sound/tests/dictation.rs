@@ -5,7 +5,7 @@ use std::os::unix::net::UnixListener;
 use std::thread;
 
 use gruve_sound::Cue;
-use gruve_sound::dictation::{Signal, follow_service};
+use gruve_sound::dictation::{Signal, follow_activity, follow_service};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -389,6 +389,38 @@ fn follow_until_unreadable(state: &'static str) -> (Vec<Signal>, String) {
     let mut signals = Vec::new();
     let result = follow_service(&socket, |signal| signals.push(signal));
     (signals, format!("{:#}", result.unwrap_err()))
+}
+
+#[test]
+fn losing_an_active_subscription_cannot_signal_idle_to_a_listener() {
+    let folder = TempDir::new().unwrap();
+    let socket = folder.path().join("control.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let service = thread::spawn(move || {
+        for state in ["recording", "invalid", "idle"] {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            BufReader::new(&connection).read_line(&mut request).unwrap();
+            if state == "invalid" {
+                writeln!(connection, "malformed").unwrap();
+            } else {
+                writeln!(
+                    connection,
+                    "{}",
+                    json!({"state": state, "pipeline": "idle"})
+                )
+                .unwrap();
+            }
+        }
+    });
+    let mut activity = Vec::new();
+    follow_activity(&socket, |v| activity.push(v)).unwrap();
+    assert_eq!(activity, [true]);
+    assert!(follow_activity(&socket, |v| activity.push(v)).is_err());
+    assert_eq!(activity, [true, true]);
+    follow_activity(&socket, |v| activity.push(v)).unwrap();
+    assert_eq!(activity, [true, true, false]);
+    service.join().unwrap();
 }
 
 #[test]

@@ -62,21 +62,26 @@ Set **`wake_words = true`** under `[converse]` to keep the microphone open. This
 
 A short lead-in such as “Alright, yes, Number One” also works. During a follow-up, you can put the name after a brief question like “Why is that, Computer?” Say “Stop, Number One” to interrupt. Mentioning a computer later in an ordinary sentence cannot start a new task.
 
-Ordinary sentences need about a second of silence. An incomplete phrase gets more time. After the result, you have ten seconds for a short follow-up such as “Please elaborate.” If the assistant asks a question or holds a result for you, the next answer can be free-form for thirty seconds. After that, use a name again. Use `stop` at any time to cancel. The service pauses wake detection during dictation and computer playback. During its own speech, it can hear only a named interruption such as “Number One, stop.” It ignores interruptions while reading those words itself. If speech overlaps or the microphone misses you, use the stop command.
+Ordinary sentences need about a second of silence. An incomplete phrase gets more time. After the result, you have ten seconds for a short follow-up such as “Please elaborate.” If the assistant asks a question or holds a result for you, the next answer can be free-form for thirty seconds. After that, use a name again. A connector like “now” by itself cannot turn an unrelated sentence into a follow-up. A longer command needs a name unless you are answering a question or giving instructions about a held result. Use `stop` at any time to cancel. The service pauses wake detection during dictation and computer playback. If the dictation connection breaks during a recording, wake words stay paused until that service reports it is idle again. During its own speech, it can hear only a named interruption such as “Number One, stop.” It ignores interruptions while reading those words itself. If speech overlaps or the microphone misses you, use the stop command.
 
 Some browsers keep streaming silence after you press pause. With wake words enabled, including during `check`, GRUVE checks other programs’ playback samples locally for zeros. It keeps no samples. After it detects sound followed by about a second of silence, you can speak even if the stream stays open. If it cannot verify the pause, wait until the player releases the stream. A locked session or active dictation turns off these meters.
 
 When you start speaking, the service looks up the focused window locally. On i3, a complete direct request such as “Full-screen this window,” “Restore this window,” or “Move the current window to workspace 3” can run through Bash as the NeoPi turn starts. It checks the original window and owner, uses explicit i3 targets and verifies the result. A move leaves you on the current workspace. Say “Computer, switch to that workspace” to follow it.
 
+While a result is on hold, a yes or no answer keeps the thirty-second reply window open. For example, ask “Do you have the thread?” and then “Please read the first reply aloud.” You only need to use the name again if you wait too long.
+
+If a result arrives in the middle of unrelated speech, Number One holds even a spoken answer, waits for a pause and plays one quiet note. After twenty seconds it plays the note even if the conversation continues. It waits for “Number One” or “Computer” before accepting a reply, so the next sentence of that conversation stays private.
+
 For a sequence, say the direction first, then pause between steps.
 
 - “Number One, listen to all the instructions first.” Pause after each part. The panel shows the unsent draft. Say “Drop the last part” or “Scratch that” on its own to remove the last part, as often as needed. Say “End sequence” or “That’s all” on its own to send the remaining instructions in one order with the window from the beginning. Current event subscribers can see drafts. GRUVE keeps them out of the journal and event replay.
-- “Computer, execute as I speak.” A complete request like “Focus the editor” can begin at the next pause. Incomplete steps wait. For other work, including changes to files, the panel asks you to finish the sequence before sending the rest. Say “End sequence” when done.
+- “Computer, execute as I speak.” A complete request like “Focus the editor” can begin at the next pause. Incomplete steps wait. A compound request such as “Focus the terminal and run the deployment” stays together until you end the sequence. For other work, including changes to files, the panel asks you to finish the sequence before sending the rest. Say “End sequence” when done.
+- If playback or a recognition failure interrupts a draft, the confirmed steps stay on the panel. Repeat the missing part and explicitly finish the sequence.
 - “Cancel” discards anything pending. Thirty seconds of silence discards unsent steps. This cannot undo steps that have run.
 
 While in “execute as I speak” mode, try “Look at the top left corner of my screen and tell me what you see.” During a long step, a local recognition pass can prepare the requested quarter of the monitor containing the original window. It includes other applications visible there. Use top or bottom, left or right. If focus, ownership or position changes before capture, the preview is skipped. Shorter steps can finish before a preview is ready.
 
-**A confirmed visual request can send the image to your model and keep it in NeoPi history.** A speculative image stays in memory until the complete transcript requests the same corner of the screen. Cancellation, an uncertain recording, or a correction that changes the target discards it. The ordinary assistant can still use Bash to carry out a completed request. Keep sensitive content out of view.
+**A confirmed visual request can send the image to your model and keep it in NeoPi history.** A speculative image stays in memory until the complete transcript requests the same corner of the screen and contains only a recognised observation. Adding a restriction such as “locally only” withholds the preview. Cancellation, an uncertain recording, or a correction that changes the target discards it. The ordinary assistant can still use Bash to carry out a completed request. Keep sensitive content out of view.
 
 In hands-free mode, the service checks the local logind session. When logind reports a lock or a switch to another session, the service closes its microphone, clears pending speech and cancels the active order. It also suspends Talk. After unlocking, address it by name again. If the lock monitor disappears, restart the trial after login. A locker that does not notify logind may go undetected. This cannot undo a command already run.
 
@@ -96,7 +101,7 @@ For another name, pass `--profile NAME` before the command. Profiles use `$XDG_C
 
 ### Summarise the current conversation
 
-Say “Number One, compact yourself” between turns. The service asks that same NeoPi session for a summary through RPC. It reports if there is nothing to summarise or the request fails. Orders that arrive during compaction wait for the result. This can use your model provider. It preserves the service’s history. “Fresh conversation” starts a different session.
+Say “Number One, compact yourself” between turns. The service asks that same NeoPi session for a summary through RPC. It reports if there is nothing to summarise or the request fails. Orders that arrive during compaction wait for the result. Stop cancels a pending request. If compaction was already running, the next order starts a new process in the same conversation. A summary already saved cannot be undone. This can use your model provider. It preserves the service’s history. “Fresh conversation” starts a different session.
 
 ## Computer control
 

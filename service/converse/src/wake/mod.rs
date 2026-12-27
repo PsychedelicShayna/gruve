@@ -3,6 +3,7 @@
 
 pub(crate) mod check;
 mod glance;
+mod knock;
 mod sequence;
 #[cfg(test)]
 mod tests;
@@ -18,10 +19,12 @@ use gruve_steps::WindowAtStart;
 
 use crate::timers::Moment;
 pub(crate) use glance::Image;
+use knock::Knock;
 use sequence::Mode;
 
 const SAMPLE_MS: u64 = 16;
 const CALL_MS: u64 = 10_000;
+const LONG_MS: u64 = 30_000;
 const TAIL_MS: u64 = 500;
 const MAX_TRANSCRIPT: usize = 32_768;
 
@@ -36,7 +39,7 @@ impl Reply {
         let duration = match kind {
             Window::Short => 10_000,
             // One answer, or call by name again. Do not leave the room open indefinitely.
-            Window::Long => 30_000,
+            Window::Long => LONG_MS,
         };
         Self {
             kind,
@@ -88,6 +91,8 @@ pub struct HandsFree {
     interrupt: bool,
     quiet_after: u64,
     busy: bool,
+    holding_result: bool,
+    knock: Option<Knock>,
     pieces: BTreeMap<SegId, Piece>,
     pending: Option<Order>,
     sequence: Option<Mode>,
@@ -120,6 +125,7 @@ impl HandsFree {
 
     fn cancel(&mut self) {
         self.pending = None;
+        self.knock = None;
         self.interrupt = false;
         self.sequence = None;
         self.notice = None;
@@ -214,14 +220,23 @@ impl HandsFree {
                 self.speaking = *audible;
                 if *audible {
                     let reply = self.reply.map(|r| r.kind).or(self.after_voice);
-                    // Speaking the answer to a step should not end the person's
-                    // explicitly requested sequence. Never keep an unfinished step.
+                    // A response already queued before the order can start late.
+                    // Preserve confirmed words as a draft, never send them on silence.
                     let keep_sequence = self.sequence == Some(Mode::Each) && self.pending.is_none();
-                    self.cancel();
+                    let stop = self.pending.as_ref().is_some_and(|o| o.text == "Stop.");
+                    if stop {
+                        self.cancel();
+                        self.interrupt = true;
+                    } else {
+                        if self.pending.is_some() {
+                            self.sequence = Some(Mode::Together);
+                        }
+                        self.missed_piece(now);
+                    }
                     if keep_sequence {
                         self.sequence = Some(Mode::Each);
                         self.after_voice = Some(Window::Long);
-                    } else {
+                    } else if self.pending.is_none() {
                         self.after_voice = Some(reply.unwrap_or(Window::Short));
                     }
                 } else {
@@ -241,31 +256,69 @@ impl HandsFree {
                 ..
             } => self.cancel(),
             Event::RunOpen { open } => self.busy = *open,
-            Event::ReportSeen { report, .. } if !self.dictating && !self.paused() => {
-                let kind = match report.state {
-                    State::Holding | State::NeedsInput | State::Unclear => Window::Long,
-                    State::Complete | State::Yes | State::No | State::Declined | State::Failed => {
-                        Window::Short
-                    }
-                    State::Cancelled => {
-                        self.cancel();
-                        return;
-                    }
-                    State::Received | State::Progress => return,
-                };
-                let kind = if self.sequence == Some(Mode::Each) {
-                    Window::Long
-                } else {
-                    kind
-                };
-                if self.speaking {
-                    self.after_voice = Some(kind);
-                } else if self.pending.is_none() {
-                    self.reply = Some(Reply::new(kind, now));
-                }
+            Event::Held { report } => {
+                self.holding_result = report.as_ref().is_some_and(|r| r.state == State::Holding);
             }
             _ => {}
         }
+    }
+
+    /// An early name is just a cue. Until final recognition, the piece
+    /// might still be unrelated speech. Keep a pending notification intact.
+    pub fn hold_spoken_reply(&self) -> bool {
+        self.enabled
+            && (self.pending.is_some()
+                || self.knock.is_some()
+                || self.pieces.values().any(|piece| {
+                    !piece.blocked && (self.sequence.is_some() || piece.reply != Some(Window::Long))
+                }))
+    }
+
+    /// Called only after the machine has accepted the actual tool call.
+    pub fn reported(&mut self, state: State, at: Moment) {
+        if !self.enabled || self.dictating || self.paused() {
+            return;
+        }
+        let now = at.mono_ms;
+        let kind = match state {
+            State::Holding | State::NeedsInput | State::Unclear => Window::Long,
+            // A quick check like “Do you have it?” leaves the result
+            // in hand. The next instruction can still be free-form.
+            State::Yes | State::No if self.holding_result => Window::Long,
+            State::Complete | State::Yes | State::No | State::Declined | State::Failed => {
+                Window::Short
+            }
+            State::Cancelled => {
+                self.cancel();
+                return;
+            }
+            State::Received | State::Progress => return,
+        };
+        let kind = if self.sequence == Some(Mode::Each) {
+            Window::Long
+        } else {
+            kind
+        };
+        if self.speaking {
+            self.after_voice = Some(kind);
+        } else if self.pending.is_none() && self.playing == Some(false) {
+            if self.hold_spoken_reply() {
+                self.reply = None;
+                self.knock.get_or_insert_with(|| Knock::new(now));
+            } else {
+                self.reply = Some(Reply::new(kind, now));
+            }
+        }
+    }
+
+    pub fn deferring_report(&self, state: State) -> bool {
+        self.knock.is_some()
+            && !matches!(state, State::Received | State::Progress | State::Cancelled)
+    }
+
+    pub fn take_attention(&mut self, now: u64) -> bool {
+        let talking = self.pieces.values().any(|p| !p.blocked);
+        Knock::tick(&mut self.knock, now, talking)
     }
 
     pub fn description(&self, ear: EarState) -> Option<&'static str> {
@@ -294,6 +347,8 @@ impl HandsFree {
             EarState::Asleep => "Listening locally for “Number One” or “Computer”.",
             EarState::OpenShort => "Listening for a short follow-up such as “explain”.",
             EarState::OpenLong => "Listening for your answer.",
+            EarState::Knocking => "A result is ready. Waiting for a pause.",
+            EarState::Knocked => "A result is ready. Say “Number One” or “Computer”.",
             _ => "Listening for your order.",
         })
     }
@@ -307,6 +362,9 @@ impl HandsFree {
         }
         if self.pieces.values().any(|p| p.heard_name) {
             return Some((EarState::Capturing, None));
+        }
+        if let Some(knock) = &self.knock {
+            return Some(knock.showing());
         }
         self.reply.map(|reply| {
             let ear = match reply.kind {
@@ -559,6 +617,9 @@ impl HandsFree {
 
     fn accept(&mut self, piece: Piece, text: &str, at: Moment) {
         let call = words::final_address(text, piece.reply.is_some());
+        if call.is_some() {
+            self.knock = None;
+        }
         let order = call.map_or(text.trim(), |(_, rest)| rest);
         let words = words::plain(order);
         if words.is_empty() && call.is_none() {
@@ -785,27 +846,30 @@ impl HandsFree {
 pub fn local_decision(ask: AskId, text: &str, silence_ms: u32) -> Event {
     let plain = words::plain(text);
     let spoken = plain.strip_prefix("please ").unwrap_or(&plain);
-    let explain = [
-        "explain",
-        "elaborate",
-        "tell me",
-        "read aloud",
-        "read it",
-        "say that again",
-        "what did you do",
-        "what happened",
-        "what went wrong",
-        "why",
-        "how so",
-        "how did",
-    ]
-    .iter()
-    .any(|start| {
-        spoken == *start
-            || spoken
-                .strip_prefix(start)
-                .is_some_and(|s| s.starts_with(' '))
-    });
+    let read_aloud = spoken.starts_with("read ")
+        && (spoken.ends_with(" aloud") || spoken.ends_with(" out loud"));
+    let explain = read_aloud
+        || [
+            "explain",
+            "elaborate",
+            "tell me",
+            "read aloud",
+            "read it",
+            "say that again",
+            "what did you do",
+            "what happened",
+            "what went wrong",
+            "why",
+            "how so",
+            "how did",
+        ]
+        .iter()
+        .any(|start| {
+            spoken == *start
+                || spoken
+                    .strip_prefix(start)
+                    .is_some_and(|s| s.starts_with(' '))
+        });
     let pause = words::silence_ms(&plain);
     let complete = !plain.is_empty() && (pause <= 1_200 || u64::from(silence_ms) >= pause);
     Event::JudgeAnswer {

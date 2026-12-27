@@ -55,12 +55,17 @@ fn it_follows_an_order() {
 fn it_says_whose_turn_it_is() {
     let long = r#"{"type":"ear","state":"open_long","until_ms":600000}"#;
     let short = r#"{"type":"ear","state":"open_short","until_ms":12000}"#;
+    let knocking = r#"{"type":"ear","state":"knocking","until_ms":20000}"#;
     let knocked = r#"{"type":"ear","state":"knocked","until_ms":600000}"#;
 
     assert_status(&[HELD, long], "your turn Nine letters.");
     assert_status(&[short], "anything else?");
-    assert_status(&[HELD, knocked], "waiting for you: Nine letters.");
-    assert_status(&[knocked], "waiting for you");
+    assert_status(&[knocking], "waiting for a pause");
+    assert_status(
+        &[HELD, knocked],
+        "say “Number One” or “Computer” Nine letters.",
+    );
+    assert_status(&[knocked], "say “Number One” or “Computer”");
 }
 
 #[test]
