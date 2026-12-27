@@ -19,7 +19,7 @@ class TrialMenuTest(unittest.TestCase):
 
     def test_starting_and_talking_are_separate_and_actions_use_the_trial(self):
         idle = dict(trial_menu.choices(self.bin, None, 'idle'))
-        self.assertEqual(idle['Start Number One'], [self.voice, 'toggle'])
+        self.assertEqual(idle['Start Number One'], [self.voice, 'try'])
         self.assertNotIn('Talk once', idle)
         self.assertEqual(idle['Open Python Node'], [self.bin / 'gruve-node-codex'])
         on = dict(trial_menu.choices(self.bin, 'ready', 'sending audio'))
@@ -30,6 +30,19 @@ class TrialMenuTest(unittest.TestCase):
         self.assertEqual(on['Talk once'], [self.voice, 'talk'])
         self.assertIsNone(on['Phone microphone · sending audio'])
         self.assertLessEqual(len(on), 7)
+
+    def test_start_cannot_stop_a_trial_started_while_the_menu_was_open(self):
+        running = subprocess.CompletedProcess([], 1, 'Trial already on.')
+        with patch.object(trial_menu.sys, 'argv', [str(self.bin / 'gruve-menu-codex')]), \
+                patch.object(trial_menu, 'status', return_value=None), \
+                patch.object(trial_menu.phone_status, 'status', return_value='idle'), \
+                patch.object(trial_menu.menu, 'choose', return_value=0), \
+                patch.object(trial_menu.subprocess, 'run', return_value=running) as launch, \
+                patch.object(trial_menu.menu, 'error') as error:
+            trial_menu.main()
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[0], [self.voice, 'try'])
+        error.assert_called_once_with('Trial already on.')
 
     def test_phone_row_refreshes_without_starting_voice(self):
         with patch.object(trial_menu.sys, 'argv', [str(self.bin / 'gruve-menu-codex')]), \

@@ -26,7 +26,7 @@ def choices(folder, listening, phone):
     rows = []
     if os.access(voice, os.X_OK):
         if listening is None:
-            rows.append(('Start Number One', [voice, 'toggle']))
+            rows.append(('Start Number One', [voice, 'try']))
         else:
             rows.extend([
                 ('Stop this order or speech', [voice, 'stop']),
@@ -66,6 +66,12 @@ def main():
         if not args:
             continue  # Refresh the phone report.
         try:
+            if args == [voice, 'try']:
+                # The launcher stays alive until the trial exits and restores the regular assistant.
+                result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                if result.returncode:
+                    menu.error(result.stdout.strip() or 'Number One did not start.')
+                return
             if args[0] == voice and args[1] in ('stop', 'talk', 'off'):
                 result = subprocess.run(args, capture_output=True, text=True, timeout=20)
                 if result.returncode:
