@@ -14,6 +14,7 @@ use serde::Deserialize;
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     enabled: bool,
+    wake_words: bool,
     model: Option<String>,
     thinking: Option<String>,
     repair_model: Option<String>,
@@ -41,6 +42,8 @@ pub struct Model {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choices {
     pub model: Model,
+    /// Keep local recognition running while waiting for an address.
+    pub wake_words: bool,
     /// The model at OpenRouter that repairs what the recogniser got wrong. Without it, the words
     /// go to nobody but the assistant.
     pub repair_model: Option<String>,
@@ -118,6 +121,7 @@ pub fn load(path: &Path) -> anyhow::Result<Choices> {
     match (name, thinking) {
         (Some(name), Some(thinking)) if missing.is_empty() => Ok(Choices {
             model: Model { name, thinking },
+            wake_words: settings.wake_words,
             repair_model,
             scout_model,
             scout_model_at,
@@ -184,6 +188,7 @@ mod tests {
             scout_model_at: None,
             voice_model: None,
             pause_media: true,
+            wake_words: false,
         };
         assert_eq!(load_text(content).unwrap(), expected);
         let empty = format!("{content}repair_model = \"\"\n");

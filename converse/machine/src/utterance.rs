@@ -428,16 +428,15 @@ impl Machine {
         });
     }
 
-    /// Typed text needs no cleaning, and it is always meant for the assistant. Only whether it
-    /// asks for spoken words is open. An order to explain certainly does.
-    fn check_typed(&mut self, utt: UttId, text: &str) {
+    /// The words are already complete and addressed to us. An order to explain needs speech.
+    fn check_transcript(&mut self, utt: UttId, began: Began, text: &str) {
         let asks_for_words = wants_words(text);
         self.utterances.open.push(Utterance {
             raw: text.to_owned(),
-            ..Utterance::new(utt, Began::Typed, self.seq)
+            ..Utterance::new(utt, began, self.seq)
         });
 
-        // Nobody types by accident, so it has to survive from the first moment.
+        // Save the order in case sending it fails.
         self.act(Effect::KeepAudio { utt });
         self.enter_stage(utt, Stage::Checking);
         if asks_for_words {
@@ -657,21 +656,20 @@ impl Machine {
         self.notify_with_hint("It is not certain enough that you said that.", SURE_YES);
     }
 
-    pub(crate) fn typed(&mut self, text: &str) {
+    pub(crate) fn transcript(&mut self, began: Began, from: u64, text: &str) {
         if text.trim().is_empty() {
             return;
         }
 
         self.row("U31");
         let utt = self.numbers.next_utterance();
-        self.emit(Event::UttBegan {
-            utt,
-            began: Began::Typed,
-            from: self.sample,
-        });
+        self.emit(Event::UttBegan { utt, began, from });
 
         match understand(text) {
-            Meaning::Command { command, by_name } if self.is_command_now(command, by_name) => {
+            // Hands-free recognition already removed the wake phrase from the words.
+            Meaning::Command { command, by_name }
+                if self.is_command_now(command, by_name || matches!(began, Began::Wake(_))) =>
+            {
                 let ending = Ending::Command(command);
                 self.emit(Event::UttEnded { utt, ending });
                 self.emit(Event::UttRest {
@@ -682,14 +680,14 @@ impl Machine {
             }
             Meaning::FreshThen(first_order) => {
                 self.start_fresh_conversation();
-                self.check_typed(utt, first_order);
+                self.check_transcript(utt, began, first_order);
             }
             meaning => {
                 if meaning.is_unnamed_reply() {
                     self.explain_missing_name();
                 }
                 self.explain_unnamed_try_again(text);
-                self.check_typed(utt, text.trim());
+                self.check_transcript(utt, began, text.trim());
             }
         }
     }

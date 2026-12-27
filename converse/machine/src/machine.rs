@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use gruve_events::{
-    AskId, CallId, Clock, Command, Cue, Effect, Envelope, Event, KeptOrder, OpenAsk, OpenUtterance,
-    Problem, PromptId, Report, RunningWorker, Snapshot, SpeechId, Timer, Tool, UttId, WorkerId,
+    AskId, Began, CallId, Clock, Command, Cue, Effect, Envelope, Event, KeptOrder, OpenAsk,
+    OpenUtterance, Problem, PromptId, Report, RunningWorker, Snapshot, SpeechId, Timer, Tool,
+    UttId, WorkerId,
 };
 
 use crate::asks::Asks;
@@ -328,7 +329,12 @@ impl Machine {
 
     fn take(&mut self, event: &Event) {
         match event {
-            Event::Typed { text } => self.typed(text),
+            Event::Typed { text } => self.transcript(Began::Typed, self.sample, text),
+            Event::Addressed {
+                began: began @ (Began::Wake(_) | Began::Window(_)),
+                from,
+                text,
+            } => self.transcript(*began, *from, text),
             Event::User { command } => {
                 // A key for it is no answer to anything.
                 let is_retry = *command == Command::TryAgain;

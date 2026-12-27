@@ -79,7 +79,7 @@ fn write_one_of_everything(journal: &mut Journal) -> Vec<Envelope> {
     let mut events: Vec<Event> = EXAMPLES
         .lines()
         .map(|line| serde_json::from_str::<Envelope>(line).unwrap().event)
-        .filter(|event| !matches!(event, Event::Typed { .. }))
+        .filter(|event| !matches!(event, Event::Typed { .. } | Event::Addressed { .. }))
         .collect();
     // The examples are in no order, but an utterance has to begin before anything belongs to it.
     events.sort_by_key(|event| !matches!(event, Event::UttBegan { .. }));

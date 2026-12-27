@@ -244,7 +244,7 @@ fn belongs_to(event: &Event) -> Home {
             utt,
             ending: Ending::Phrase(_),
         } => Home::Utterance(*utt),
-        Event::Typed { .. } => Home::Typed,
+        Event::Typed { .. } | Event::Addressed { .. } => Home::Typed,
         // A microphone's name and the assistant's name for a call are text like any other.
         Event::MicUp { .. }
         | Event::TurnEnded { .. }

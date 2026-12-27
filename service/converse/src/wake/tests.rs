@@ -1,0 +1,310 @@
+use super::*;
+use gruve_events::{CallId, Phrase, Report};
+
+fn listener() -> HandsFree {
+    HandsFree {
+        enabled: true,
+        ready: true,
+        playing: Some(false),
+        ..Default::default()
+    }
+}
+
+fn at(ms: u64) -> Moment {
+    Moment {
+        mono_ms: ms,
+        sample: ms * SAMPLE_MS,
+    }
+}
+
+fn speech(wake: &mut HandsFree, id: u64, ms: u64) {
+    let seg = SegId(id);
+    let sample = at(ms).sample;
+    assert!(wake.listen(&Event::SpeechStart { seg, sample }, true, at(ms), || None));
+    assert!(wake.listen(
+        &Event::SpeechEnd {
+            seg,
+            from: sample,
+            to: at(ms + 500).sample
+        },
+        true,
+        at(ms + 1250),
+        || None
+    ));
+}
+
+fn answer(wake: &mut HandsFree, id: u64, text: &str, witness: Witness, ms: u64) {
+    let event = Event::TextSegment {
+        seg: SegId(id),
+        text: text.into(),
+        witness,
+        last: true,
+        rev: 1,
+    };
+    assert!(wake.listen(&event, true, at(ms), || None));
+}
+
+fn say(wake: &mut HandsFree, id: u64, text: &str, ms: u64) {
+    speech(wake, id, ms);
+    answer(wake, id, text, Witness::Clear, ms + 1300);
+}
+
+fn report(state: State) -> Event {
+    Event::ReportSeen {
+        call: CallId("a".into()),
+        report: Report {
+            state,
+            note: String::new(),
+        },
+    }
+}
+
+#[test]
+fn no_address_no_order_and_no_transcript_or_target_left_in_memory() {
+    let mut wake = listener();
+    for n in 0..1_000 {
+        say(&mut wake, n, "The computer is on.", n * 2000);
+        assert!(wake.ready_order(n * 2000 + 1450, false).is_none());
+    }
+    assert!(wake.pieces.is_empty() && wake.pending.is_none() && !wake.take_cue());
+}
+
+#[test]
+fn name_alone_listens_once_and_preserves_the_start_across_a_pause() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Computer!", 100);
+    assert!(wake.take_cue() && !wake.take_cue());
+    assert!(wake.ready_order(2_000, false).is_none());
+    say(&mut wake, 2, "Full screen the current window.", 3_000);
+    assert!(!wake.take_cue());
+    assert!(wake.ready_order(4_400, false).is_none());
+    let order = wake.ready_order(4_450, false).unwrap();
+    assert_eq!(order.from, 1600);
+    assert_eq!(order.began, Began::Wake(Phrase::Computer));
+    assert_eq!(order.text, "Full screen the current window.");
+    assert!(wake.ready_order(4_451, false).is_none());
+    say(&mut wake, 3, "Number one.", 5_000);
+    assert!(wake.ready_order(16_301, false).is_none());
+    say(&mut wake, 4, "Close this.", 17_000);
+    assert!(wake.ready_order(21_000, false).is_none());
+}
+
+#[test]
+fn do_not_submit_an_interrupted_fragment_or_execute_out_of_order() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Number one, move the window to", 0);
+    assert!(wake.ready_order(2_999, false).is_none());
+    speech(&mut wake, 2, 3_000);
+    assert!(wake.ready_order(4_400, false).is_none());
+    answer(
+        &mut wake,
+        2,
+        "workspace seven, then stop.",
+        Witness::Clear,
+        4_500,
+    );
+    let order = wake.ready_order(4_500, false).unwrap();
+    assert_eq!(order.text, "move the window to workspace seven, then stop.");
+}
+
+#[test]
+fn unknown_or_echo_never_wakes_and_cancels_any_partial_command() {
+    for witness in [Witness::Echo, Witness::Unknown] {
+        let mut wake = listener();
+        say(&mut wake, 1, "Computer, close the", 0);
+        speech(&mut wake, 2, 2_000);
+        answer(&mut wake, 2, "Computer, close the editor.", witness, 4_000);
+        assert!(wake.ready_order(10_000, false).is_none());
+        assert!(wake.showing().is_none());
+    }
+}
+
+#[test]
+fn crossing_a_stop_or_private_audio_interval_discards_late_results() {
+    for event in [
+        Event::Dictation { active: true },
+        Event::User {
+            command: Command::Stop,
+        },
+        Event::VoiceAudible { audible: true },
+        Event::PcAudio { playing: true },
+        Event::KeyTalk { down: true },
+        Event::MicDown {
+            why: gruve_events::Problem::NoMicrophone,
+        },
+    ] {
+        let mut wake = listener();
+        speech(&mut wake, 1, 0);
+        wake.observe(&event, at(1260));
+        wake.dictating = false;
+        wake.ready = true;
+        wake.speaking = false;
+        wake.playing = Some(false);
+        answer(&mut wake, 1, "Number one. Close it.", Witness::Clear, 2000);
+        assert!(wake.ready_order(5000, false).is_none(), "{event:?}");
+    }
+}
+
+#[test]
+fn no_echo_during_speech_or_its_tail_and_replies_get_the_full_window() {
+    let mut wake = listener();
+    wake.observe(&report(State::NeedsInput), at(0));
+    wake.observe(&Event::VoiceAudible { audible: true }, at(200));
+    say(&mut wake, 1, "Number One, stop.", 1_000);
+    wake.observe(&Event::VoiceAudible { audible: false }, at(40_000));
+    say(&mut wake, 2, "Computer, do it.", 40_150);
+    assert!(wake.ready_order(43_000, false).is_none());
+    say(&mut wake, 3, "The second one.", 44_000);
+    let answer = wake.ready_order(45_500, false).unwrap();
+    assert_eq!(answer.began, Began::Window(Window::Long));
+    assert_eq!(answer.text, "The second one.");
+}
+
+#[test]
+fn microphone_audio_is_not_proof_that_the_decoder_loaded() {
+    let mut wake = listener();
+    wake.loading = true;
+    assert!(!wake.listener_ready());
+    wake.decoder_loaded(false);
+    assert!(!wake.listener_ready());
+    assert!(
+        wake.description(EarState::Asleep)
+            .unwrap()
+            .contains("failed")
+    );
+    say(&mut wake, 1, "Computer, move it.", 10);
+    assert!(wake.ready_order(3_000, false).is_none());
+    wake.decoder_loaded(true);
+    assert!(wake.listener_ready());
+}
+
+#[test]
+fn a_connector_cannot_admit_a_conversation_or_an_extra_instruction() {
+    for text in [
+        "Now I need to tell you about the doctor.",
+        "Instead pay the invoice.",
+        "And then we went shopping.",
+        "Explain that and erase my files.",
+    ] {
+        let mut wake = listener();
+        wake.observe(&report(State::Complete), at(20));
+        say(&mut wake, 1, text, 300);
+        assert!(wake.ready_order(4_000, false).is_none(), "{text}");
+    }
+    assert!(words::follow_up("now please restore this window"));
+}
+
+#[test]
+fn short_reply_requires_a_follow_up_and_checks_its_onset() {
+    let mut wake = listener();
+    wake.observe(&report(State::Complete), at(20));
+    say(&mut wake, 1, "Nobody here is talking to you.", 300);
+    assert!(wake.ready_order(2_000, false).is_none());
+    say(&mut wake, 2, "Please elaborate.", 9_500);
+    assert_eq!(
+        wake.ready_order(11_000, false).unwrap().began,
+        Began::Window(Window::Short)
+    );
+    wake.observe(&report(State::Failed), at(12_000));
+    say(&mut wake, 3, "Why?", 23_000);
+    assert!(wake.ready_order(25_000, false).is_none());
+}
+
+#[test]
+fn every_segment_of_an_unnamed_short_reply_must_fit_the_follow_up() {
+    for (second, wanted) in [
+        ("And pay the invoice.", None),
+        ("Stop.", Some("Stop.")),
+        ("Number One, show my calendar.", Some("show my calendar.")),
+    ] {
+        let mut wake = listener();
+        wake.observe(&report(State::Complete), at(20));
+        say(&mut wake, 1, "Elaborate on that.", 300);
+        assert!(wake.ready_order(2_200, false).is_none());
+        assert!(wake.pending.is_some());
+        say(&mut wake, 2, second, 2_300);
+        let result = wake.ready_order(8_000, false);
+        assert_eq!(result.as_ref().map(|o| o.text.as_str()), wanted, "{second}");
+        if let Some(order) = result.filter(|_| second.starts_with("Number One")) {
+            assert_eq!(order.began, Began::Wake(Phrase::NumberOne));
+            assert_eq!(order.from, at(2_300).sample);
+        }
+    }
+}
+
+#[test]
+fn stop_discards_the_pending_order_instead_of_appending_to_it() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Number one, delete the", 0);
+    say(&mut wake, 2, "Stop.", 1600);
+    assert_eq!(wake.ready_order(2900, false).unwrap().text, "Stop.");
+    assert!(wake.ready_order(6_000, false).is_none());
+}
+
+#[test]
+fn a_preview_can_light_the_display_but_only_final_words_may_start_an_order() {
+    let mut wake = listener();
+    let seg = SegId(22);
+    wake.listen(&Event::SpeechStart { seg, sample: 0 }, true, at(0), || None);
+    assert_eq!(wake.prefix(seg, at(500).sample), None);
+    let (request, _) = wake.prefix(seg, at(1100).sample).unwrap();
+    assert_eq!(wake.prefix(seg, at(1500).sample), None);
+    let event = wake
+        .preview(request, "Computer, close", at(1500), |_| true)
+        .unwrap();
+    assert!(
+        matches!(event,Event::WakeHeard{before,after,..} if before.is_empty() && after.is_empty())
+    );
+    assert!(wake.take_cue());
+    assert!(wake.show_level(seg));
+    assert!(wake.ready_order(1800, false).is_none());
+    wake.listen(
+        &Event::SpeechEnd {
+            seg,
+            from: 0,
+            to: at(2000).sample,
+        },
+        true,
+        at(2750),
+        || None,
+    );
+    answer(
+        &mut wake,
+        22,
+        "Computer science is fascinating.",
+        Witness::Clear,
+        3200,
+    );
+    assert!(wake.ready_order(20_000, false).is_none());
+    assert_eq!(wake.showing(), None);
+    assert!(!wake.show_level(seg));
+}
+
+#[test]
+fn a_late_probe_cannot_steal_the_next_turn() {
+    let mut wake = listener();
+    let seg = SegId(18);
+    wake.listen(&Event::SpeechStart { seg, sample: 0 }, true, at(0), || None);
+    let (request, _) = wake.prefix(seg, at(1100).sample).unwrap();
+    assert!(
+        wake.preview(request, "Number One", at(1300), |_| false)
+            .is_none()
+    );
+    wake.observe(
+        &Event::User {
+            command: Command::Stop,
+        },
+        at(1440),
+    );
+    assert!(
+        wake.preview(request, "Number One", at(1660), |_| true)
+            .is_none()
+    );
+    say(&mut wake, 19, "Computer.", 34_000);
+    assert_eq!(wake.expire(36_000), vec![seg]);
+    assert!(wake.showing().is_some());
+    assert!(
+        wake.preview(request, "Number One", at(36_001), |_| true)
+            .is_none()
+    );
+}

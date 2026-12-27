@@ -60,8 +60,12 @@ impl Home {
 
     /// Returns once orders can be given.
     fn switch_on(&self) -> Service {
+        self.start(&["on"])
+    }
+
+    fn start(&self, args: &[&str]) -> Service {
         let mut child = self
-            .command(&["on"])
+            .command(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -120,6 +124,57 @@ fn only_one_service_runs() {
     assert!(status.contains("Nothing is going on."), "{status}");
     home.read(&["off"]);
     service.wait();
+}
+
+#[test]
+fn profiles_have_private_controls_and_history_but_share_the_lock() {
+    let home = Home::with_settings();
+    assert!(
+        home.complaint(&["--profile", "../elsewhere", "on"])
+            .contains("profile must")
+    );
+    assert!(
+        home.complaint(&["--profile", "trial", "on"])
+            .contains("model = ")
+    );
+    let config = home.folder.path().join("config/gruve/converse");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("trial.toml"), SETTINGS).unwrap();
+
+    let trial = home.start(&["--profile", "trial", "on"]);
+    assert!(home.complaint(&["off"]).contains("Conversations are off"));
+    assert!(home.complaint(&["on"]).contains("already on"));
+    assert!(
+        home.read(&["--profile", "trial", "status"])
+            .contains("Nothing is going on")
+    );
+    assert!(
+        home.folder
+            .path()
+            .join("state/gruve/converse/profiles/trial/starts")
+            .is_dir()
+    );
+    assert_eq!(
+        fs::read_dir(home.folder.path().join("state/gruve/converse/starts"))
+            .unwrap()
+            .count(),
+        0
+    );
+    home.read(&["--profile", "trial", "off"]);
+    trial.wait();
+
+    let default = home.switch_on();
+    assert!(
+        home.complaint(&["--profile", "trial", "off"])
+            .contains("Conversations are off")
+    );
+    assert!(
+        home.complaint(&["--profile", "trial", "on"])
+            .contains("already on")
+    );
+    assert!(home.read(&["status"]).contains("Nothing is going on"));
+    home.read(&["off"]);
+    default.wait();
 }
 
 #[test]

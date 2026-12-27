@@ -1,0 +1,157 @@
+//! The same sockets and RPC protocol as the real service, with a scripted room and assistant.
+mod common;
+
+use common::{
+    World,
+    music::Music,
+    neopi::{Act, Reply, Shared, launcher},
+    prepare_with,
+    room::Room,
+    run,
+};
+use gruve_events::{Began, Command, EarState, Event, Phrase, Window};
+use gruve_journal::Journal;
+use std::time::Duration;
+use tokio::time::{sleep, timeout};
+
+async fn setup() -> (World, Room, Music, Shared) {
+    let room = Room::default();
+    let music = Music::new(false);
+    let agent = Shared::default();
+    agent.lock().unwrap().replies = [
+        Reply::Turn(vec![Act::Report("needs_input", "Which one?")]),
+        Reply::Turn(vec![Act::Report("complete", "Done")]),
+    ]
+    .into();
+    let folder = tempfile::tempdir().unwrap();
+    let (mut conversation, handle) = prepare_with(
+        &folder,
+        launcher(agent.clone()),
+        room.launcher(),
+        None,
+        music.helpers(),
+    );
+    conversation.set_wake_words(true);
+    let world = run(folder, conversation, handle).await;
+    sleep(Duration::from_secs(2)).await;
+    assert!(room.is_open());
+    (world, room, music, agent)
+}
+
+fn is_input(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::SpeechStart { .. }
+            | Event::SpeechLevel { .. }
+            | Event::SpeechEnd { .. }
+            | Event::TextSegment { .. }
+            | Event::Addressed { .. }
+            | Event::Typed { .. }
+            | Event::UttBegan { .. }
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_an_address_and_one_reply_reach_the_same_session() {
+    let (mut world, room, _, agent) = setup().await;
+    assert_eq!(agent.lock().unwrap().programs, 1);
+    assert!(agent.lock().unwrap().prompts.is_empty());
+    room.say("My computer is in the kitchen.").await;
+    assert!(world.settle().await.iter().all(|e| !is_input(&e.event)));
+    assert!(agent.lock().unwrap().prompts.is_empty());
+    room.say("Computer.").await;
+    sleep(Duration::from_millis(400)).await;
+    let status = world.handle.ask_status().await.unwrap();
+    assert_eq!(status.snapshot.ear, EarState::Capturing);
+    assert!(agent.lock().unwrap().prompts.is_empty());
+    room.say("Where is the library?").await;
+    let events = timeout(
+        Duration::from_secs(12),
+        world.wait_for(|e| {
+            matches!(
+                e,
+                Event::Ear {
+                    state: EarState::OpenLong,
+                    ..
+                }
+            )
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(events.iter().any(|e| matches!(
+        e.event,
+        Event::UttBegan {
+            began: Began::Wake(Phrase::Computer),
+            ..
+        }
+    )));
+    sleep(Duration::from_secs(1)).await;
+    room.say("The public one.").await;
+    let events = world.settle().await;
+    assert!(events.iter().any(|e| matches!(
+        e.event,
+        Event::UttBegan {
+            began: Began::Window(Window::Long),
+            ..
+        }
+    )));
+    {
+        let agent = agent.lock().unwrap();
+        assert_eq!(agent.programs, 1);
+        assert_eq!(agent.prompts.len(), 2);
+        assert!(agent.prompts[0].contains("Where is the library?"));
+        assert!(agent.prompts[1].contains("The public one."));
+    }
+    world.handle.end().await;
+    world.running.take().unwrap().await.unwrap();
+    let journal = Journal::open(
+        &world.folder.path().join("state"),
+        &world.folder.path().join("run"),
+    )
+    .unwrap();
+    let history = journal.history().unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .filter(|e| matches!(e.event, Event::Addressed { .. }))
+            .count(),
+        2
+    );
+    assert!(!format!("{history:?}").contains("kitchen"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn dictation_playback_and_cancellation_never_escape_as_orders() {
+    let (mut world, room, music, agent) = setup().await;
+    let clip = "Number one, open the library.";
+    music.play(true);
+    room.say(clip).await;
+    music.play(false);
+    sleep(Duration::from_secs(1)).await;
+    world.tell(Event::Dictation { active: true }).await;
+    room.say(clip).await;
+    world.tell(Event::Dictation { active: false }).await;
+    sleep(Duration::from_secs(1)).await;
+    let during = async {
+        sleep(Duration::from_millis(2100)).await;
+        world
+            .tell(Event::User {
+                command: Command::Stop,
+            })
+            .await;
+    };
+    tokio::join!(room.say(clip), during);
+    assert!(world.settle().await.iter().all(|e| !is_input(&e.event)));
+    assert!(agent.lock().unwrap().prompts.is_empty());
+    room.say(clip).await;
+    let events = world.settle().await;
+    assert!(events.iter().any(|e| matches!(
+        e.event,
+        Event::Addressed {
+            began: Began::Wake(Phrase::NumberOne),
+            ..
+        }
+    )));
+    assert_eq!(agent.lock().unwrap().prompts.len(), 1);
+}

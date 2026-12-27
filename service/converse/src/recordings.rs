@@ -160,6 +160,25 @@ impl Recordings {
         (open.iter().map(|it| it.utt).collect(), new)
     }
 
+    /// Only the start of this piece, for a local check while the person is
+    /// still speaking. Do not pad it with anyone's words before the onset.
+    pub fn prefix(&self, from: u64, until: u64) -> Option<Vec<i16>> {
+        let oldest = self.end - self.recent.len() as u64;
+        let end = until.min(self.end);
+        if from < oldest || end < from + 12_000 {
+            return None;
+        }
+        let mut pcm: Vec<_> = self
+            .recent
+            .range((from - oldest) as usize..(end - oldest) as usize)
+            .copied()
+            .collect();
+        // A little trailing silence gives the decoder a clean boundary even
+        // when the next word has begun. Never copy later words into the probe.
+        pcm.resize(pcm.len() + 2_400, 0);
+        Some(pcm)
+    }
+
     /// Records the utterance from here on. Returns what was heard of it before. Whoever was speaking
     /// when the key was pressed had begun earlier.
     pub fn begin(&mut self, utt: UttId, from: u64, pressed: u64) -> Vec<i16> {
@@ -320,6 +339,13 @@ impl Recordings {
                 piece.utt = None;
             }
         }
+    }
+
+    /// No utterance will claim this private piece. Keep only the rolling
+    /// buffer needed by the microphone, never a recording of the room.
+    pub fn discard_piece(&mut self, seg: SegId) {
+        self.pieces
+            .retain(|piece| piece.seg != seg || piece.utt.is_some());
     }
 
     pub fn has_piece(&self, seg: SegId) -> bool {

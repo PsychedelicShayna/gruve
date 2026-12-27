@@ -22,6 +22,9 @@ const SWITCHED_OFF: &str = "Conversations were switched off.";
 #[derive(Parser)]
 #[command(name = "gruve-converse", version)]
 struct Arguments {
+    /// Use a separate conversation and settings in gruve/converse/NAME.toml
+    #[arg(long, value_name = "NAME")]
+    profile: Option<String>,
     #[command(subcommand)]
     action: Action,
 }
@@ -40,7 +43,11 @@ enum Action {
     /// Switch them off
     Off,
     /// Show where things stand
-    Status,
+    Status {
+        /// Include the complete state in a single JSON object
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop everything that is going on
     Stop,
     /// The talk key: begin to speak, or say that you are done
@@ -152,7 +159,10 @@ fn describe_status(status: &Status) -> String {
     let snapshot = &status.snapshot;
     let mut lines = vec![format!(
         "Conversations are on. {}",
-        describe_ear(snapshot.ear)
+        status
+            .listening
+            .as_deref()
+            .unwrap_or_else(|| describe_ear(snapshot.ear))
     )];
 
     let now = match &snapshot.held {
@@ -234,7 +244,7 @@ fn print_events(client: &mut Client, after: Option<u64>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn act(action: Action) -> anyhow::Result<()> {
+fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
     if let Action::Window {
         xid,
         pid,
@@ -243,7 +253,10 @@ fn act(action: Action) -> anyhow::Result<()> {
     {
         return window::apply(xid, pid, operation);
     }
-    let folders = Folders::find()?;
+    let mut folders = Folders::find()?;
+    if let Some(name) = profile {
+        folders = folders.profile(&name)?;
+    }
     if let Action::On = action {
         // Two, so that the assistant is still heard while the disk is slow.
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -268,7 +281,14 @@ fn act(action: Action) -> anyhow::Result<()> {
         Action::Talk => {
             client.tell(Event::KeyTalk { down: true })?;
         }
-        Action::Status => write!(stdout(), "{}", describe_status(&client.ask_status()?))?,
+        Action::Status { json } => {
+            let status = client.ask_status()?;
+            if json {
+                writeln!(stdout(), "{}", serde_json::to_string(&status)?)?;
+            } else {
+                write!(stdout(), "{}", describe_status(&status))?;
+            }
+        }
         Action::Say { text } => say(&folders, &mut client, text.join(" "))?,
         Action::Events { after } => print_events(&mut client, after)?,
         Action::Kept { action } => match action.unwrap_or(KeptAction::List) {
@@ -281,7 +301,7 @@ fn act(action: Action) -> anyhow::Result<()> {
 }
 
 fn main() -> ExitCode {
-    match act(Arguments::parse().action) {
+    match act(Arguments::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         // Whoever read the output has seen enough, for example `head`.
         Err(why) if is_closed_pipe(&why) => ExitCode::SUCCESS,
