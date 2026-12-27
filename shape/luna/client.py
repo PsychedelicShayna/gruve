@@ -79,16 +79,22 @@ async def completion(response):
 class OpenAI:
     def __init__(self):
         self.client = None
+        self.opening = asyncio.Lock()
+
+    @staticmethod
+    def connect():
+        # The optional import and TLS setup can take longer than a frame.
+        import httpx
+        return httpx.AsyncClient(
+            base_url="https://api.openai.com/v1/", trust_env=False, follow_redirects=False,
+            timeout=5, headers={"Authorization": "Bearer " + load_key("openai")})
 
     async def request(self, path, body, read):
         try:
-            # Optional on machines that only use local transcription.
-            import httpx
             async with asyncio.timeout(6):
-                if self.client is None:
-                    self.client = httpx.AsyncClient(
-                        base_url="https://api.openai.com/v1/", trust_env=False, follow_redirects=False,
-                        timeout=5, headers={"Authorization": "Bearer " + load_key("openai")})
+                async with self.opening:
+                    if self.client is None:
+                        self.client = await asyncio.to_thread(self.connect)
                 async with self.client.stream("POST", path, json=body) as response:
                     if response.status_code != 200:
                         raise Unavailable
