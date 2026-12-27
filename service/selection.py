@@ -1,7 +1,9 @@
 """Apply a menu choice and its capture controls inside the controller's selection lock."""
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
+import tempfile
 
 from ..core.engines import RECOGNITION, AFTER_STOP, SEGMENTED, STREAMING
 from ..core.files import save
@@ -36,19 +38,22 @@ class Change:
     def commit(self, persist):
         if revision(self.path) != self.previous:
             raise ValueError("The audio settings changed in another window. Reopen Dictation.")
-        try:
-            old = self.path.read_bytes()
-        except FileNotFoundError:
-            old = None
-        save(self.path, json.dumps(asdict(self.options)) + "\n")
-        try:
-            persist(self.name)
-        except Exception:
-            if old is None:
-                self.path.unlink(missing_ok=True)
-            else:
-                save(self.path, old)
-            raise
+        self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        # Reserve the backup before the first replacement. A full disk may
+        # leave no room for a second write when rolling back the selection.
+        with tempfile.TemporaryDirectory(dir=self.path.parent) as directory:
+            backup = Path(directory) / "previous"
+            if self.previous is not None:
+                os.link(self.path, backup, follow_symlinks=False)
+            save(self.path, json.dumps(asdict(self.options)) + "\n")
+            try:
+                persist(self.name)
+            except Exception:
+                if self.previous is None:
+                    self.path.unlink(missing_ok=True)
+                else:
+                    backup.replace(self.path)
+                raise
 
 
 def configure(name, root, request):
