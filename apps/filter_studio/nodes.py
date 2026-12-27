@@ -10,12 +10,12 @@ from ...core.paths import python_path
 from ...shape.filters import chain, library
 
 STARTER = '''#!/usr/bin/env python3
-from gruve.shape.filters.prelude import filter_text
+import sys
 
 def transform(text):
     return text
 
-filter_text(transform)
+sys.stdout.write(transform(sys.stdin.read()))
 '''
 
 
