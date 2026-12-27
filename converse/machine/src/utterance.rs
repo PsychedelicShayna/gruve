@@ -666,7 +666,10 @@ impl Machine {
         self.emit(Event::UttBegan { utt, began, from });
 
         match understand(text) {
-            Meaning::Command { command, by_name } if self.is_command_now(command, by_name) => {
+            // Hands-free recognition already removed the wake phrase from the words.
+            Meaning::Command { command, by_name }
+                if self.is_command_now(command, by_name || matches!(began, Began::Wake(_))) =>
+            {
                 let ending = Ending::Command(command);
                 self.emit(Event::UttEnded { utt, ending });
                 self.emit(Event::UttRest {
