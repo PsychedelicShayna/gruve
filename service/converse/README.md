@@ -70,6 +70,8 @@ When you start speaking, the service looks up the focused window locally. On i3,
 
 While a result is on hold, a yes or no answer keeps the thirty-second reply window open. For example, ask “Do you have the thread?” and then “Please read the first reply aloud.” You only need to use the name again if you wait too long.
 
+If a result arrives in the middle of unrelated speech, Number One waits for a pause and plays one quiet note. After twenty seconds it plays the note even if the conversation continues. It waits for “Number One” or “Computer” before accepting a reply, so the next sentence of that conversation stays private.
+
 For a sequence, say the direction first, then pause between steps.
 
 - “Number One, listen to all the instructions first.” Pause after each part. The panel shows the unsent draft. Say “Drop the last part” or “Scratch that” on its own to remove the last part, as often as needed. Say “End sequence” or “That’s all” on its own to send the remaining instructions in one order with the window from the beginning. Current event subscribers can see drafts. GRUVE keeps them out of the journal and event replay.

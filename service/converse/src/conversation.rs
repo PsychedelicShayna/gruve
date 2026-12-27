@@ -464,6 +464,10 @@ impl Conversation {
                 cue: Cue::Transcribing | Cue::Transcribed,
                 ..
             } if self.machine.snapshot().ear == EarState::Capturing => {}
+            Effect::Cue {
+                cue: Cue::Say(state),
+                ..
+            } if self.wake.deferring_report(state) => {}
             Effect::Cue { cue, trim_db } => self.play(cue, trim_db, cause),
 
             Effect::StartAgent => self.agent.start(cause),
@@ -657,6 +661,9 @@ impl Conversation {
         }
         if self.wake.take_cue() {
             self.play(Cue::Listening, 0, self.stream.last_seq());
+        }
+        if self.wake.take_attention(now.mono_ms) {
+            self.play(Cue::Attention, 0, self.stream.last_seq());
         }
         if let Some(order) = self
             .wake

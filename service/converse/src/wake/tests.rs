@@ -228,6 +228,49 @@ fn short_reply_requires_a_follow_up_and_checks_its_onset() {
 }
 
 #[test]
+fn a_result_during_unaddressed_speech_waits_for_silence_and_a_name() {
+    let mut wake = listener();
+    speech(&mut wake, 1, 300);
+    wake.observe(&report(State::Holding), at(1_580));
+    assert!(wake.deferring_report(State::Holding));
+    assert!(!wake.take_attention(3_400));
+    answer(
+        &mut wake,
+        1,
+        "I am still on the phone.",
+        Witness::Clear,
+        3_410,
+    );
+    assert!(!wake.take_attention(4_800));
+    assert!(wake.take_attention(4_950));
+    assert!(!wake.take_attention(5_000));
+    assert_eq!(wake.showing().unwrap().0, EarState::Knocked);
+    say(&mut wake, 2, "Now move this window.", 6_000);
+    assert!(wake.ready_order(8_000, false).is_none());
+    say(&mut wake, 3, "Computer, do you have the thread?", 9_000);
+    assert_eq!(
+        wake.ready_order(11_000, false).unwrap().text,
+        "do you have the thread?"
+    );
+    assert!(!wake.deferring_report(State::Yes));
+}
+
+#[test]
+fn the_quiet_signal_is_bounded_and_cancelled_by_dictation() {
+    let mut wake = listener();
+    speech(&mut wake, 1, 300);
+    wake.observe(&report(State::NeedsInput), at(1_600));
+    assert!(!wake.take_attention(21_599));
+    assert!(wake.take_attention(21_600));
+    assert!(!wake.take_attention(51_600));
+    assert!(wake.showing().is_none());
+    wake.observe(&report(State::Complete), at(52_000));
+    wake.observe(&Event::Dictation { active: true }, at(52_200));
+    assert!(!wake.take_attention(80_000));
+    assert!(wake.showing().is_none());
+}
+
+#[test]
 fn a_yes_or_no_does_not_release_the_result_we_asked_it_to_hold() {
     for state in [State::Yes, State::No] {
         let mut wake = listener();

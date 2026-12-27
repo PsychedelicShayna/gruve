@@ -3,6 +3,7 @@
 
 pub(crate) mod check;
 mod glance;
+mod knock;
 mod sequence;
 #[cfg(test)]
 mod tests;
@@ -18,10 +19,12 @@ use gruve_steps::WindowAtStart;
 
 use crate::timers::Moment;
 pub(crate) use glance::Image;
+use knock::Knock;
 use sequence::Mode;
 
 const SAMPLE_MS: u64 = 16;
 const CALL_MS: u64 = 10_000;
+const LONG_MS: u64 = 30_000;
 const TAIL_MS: u64 = 500;
 const MAX_TRANSCRIPT: usize = 32_768;
 
@@ -36,7 +39,7 @@ impl Reply {
         let duration = match kind {
             Window::Short => 10_000,
             // One answer, or call by name again. Do not leave the room open indefinitely.
-            Window::Long => 30_000,
+            Window::Long => LONG_MS,
         };
         Self {
             kind,
@@ -88,6 +91,7 @@ pub struct HandsFree {
     quiet_after: u64,
     busy: bool,
     holding_result: bool,
+    knock: Option<Knock>,
     pieces: BTreeMap<SegId, Piece>,
     pending: Option<Order>,
     sequence: Option<Mode>,
@@ -119,6 +123,7 @@ impl HandsFree {
 
     fn cancel(&mut self) {
         self.pending = None;
+        self.knock = None;
         self.interrupt = false;
         self.sequence = None;
         self.notice = None;
@@ -234,12 +239,32 @@ impl HandsFree {
                 };
                 if self.speaking {
                     self.after_voice = Some(kind);
-                } else if self.pending.is_none() {
-                    self.reply = Some(Reply::new(kind, now));
+                } else if self.pending.is_none() && self.playing == Some(false) {
+                    if self.sequence.is_none()
+                        && (self.knock.is_some()
+                            || self.pieces.values().any(|piece| {
+                                !piece.blocked && !piece.heard_name && piece.reply.is_none()
+                            }))
+                    {
+                        self.reply = None;
+                        self.knock.get_or_insert_with(|| Knock::new(now));
+                    } else {
+                        self.reply = Some(Reply::new(kind, now));
+                    }
                 }
             }
             _ => {}
         }
+    }
+
+    pub fn deferring_report(&self, state: State) -> bool {
+        self.knock.is_some()
+            && !matches!(state, State::Received | State::Progress | State::Cancelled)
+    }
+
+    pub fn take_attention(&mut self, now: u64) -> bool {
+        let talking = self.pieces.values().any(|p| !p.blocked);
+        Knock::tick(&mut self.knock, now, talking)
     }
 
     pub fn description(&self, ear: EarState) -> Option<&'static str> {
@@ -264,6 +289,8 @@ impl HandsFree {
             EarState::Asleep => "Listening locally for “Number One” or “Computer”.",
             EarState::OpenShort => "Listening for a short follow-up such as “explain”.",
             EarState::OpenLong => "Listening for your answer.",
+            EarState::Knocking => "A result is ready. Waiting for a pause.",
+            EarState::Knocked => "A result is ready. Say “Number One” or “Computer”.",
             _ => "Listening for your order.",
         })
     }
@@ -277,6 +304,9 @@ impl HandsFree {
         }
         if self.pieces.values().any(|p| p.heard_name) {
             return Some((EarState::Capturing, None));
+        }
+        if let Some(knock) = &self.knock {
+            return Some(knock.showing());
         }
         self.reply.map(|reply| {
             let ear = match reply.kind {
@@ -353,6 +383,7 @@ impl HandsFree {
             return None;
         }
         piece.heard_name = true;
+        self.knock = None;
         self.cue = true;
         Some(Event::WakeHeard {
             seg,
@@ -512,6 +543,9 @@ impl HandsFree {
 
     fn accept(&mut self, piece: Piece, text: &str, at: Moment) {
         let call = words::final_address(text, piece.reply.is_some());
+        if call.is_some() {
+            self.knock = None;
+        }
         let order = call.map_or(text.trim(), |(_, rest)| rest);
         let words = words::plain(order);
         if words.is_empty() && call.is_none() {

@@ -2,7 +2,7 @@
 mod common;
 
 use common::{
-    World,
+    World, find_cues,
     music::Music,
     neopi::{Act, Reply, Shared, launcher},
     prepare_with,
@@ -50,6 +50,47 @@ fn is_input(event: &Event) -> bool {
             | Event::Typed { .. }
             | Event::UttBegan { .. }
     )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_question_during_other_speech_gets_one_quiet_cue_and_needs_a_name() {
+    let (mut world, room, _, agent) = setup().await;
+    world.type_in("Find the library.").await;
+    sleep(Duration::from_millis(250)).await;
+    room.sound(
+        Some("I was just speaking to a friend."),
+        Duration::from_secs(5),
+    )
+    .await;
+    let events = timeout(
+        Duration::from_secs(8),
+        world.wait_for(|e| matches!(e, Event::CuePlayed { cue } if cue.name() == "say.attention")),
+    )
+    .await
+    .unwrap();
+    let cues = find_cues(&events);
+    assert!(!cues.contains(&"say.needs_input"), "{cues:?}");
+    assert!(events.iter().any(|e| matches!(
+        e.event,
+        Event::Ear {
+            state: EarState::Knocking,
+            ..
+        }
+    )));
+    assert_eq!(
+        world.handle.ask_status().await.unwrap().snapshot.ear,
+        EarState::Knocked
+    );
+    sleep(Duration::from_secs(1)).await;
+    room.say("Now tell me more.").await;
+    sleep(Duration::from_millis(800)).await;
+    assert_eq!(agent.lock().unwrap().prompts.len(), 1);
+    room.say("Computer, the public library.").await;
+    let events = world.settle().await;
+    assert!(!find_cues(&events).contains(&"say.attention"));
+    assert_eq!(agent.lock().unwrap().prompts.len(), 2);
+    world.handle.end().await;
+    world.running.take().unwrap().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
