@@ -21,6 +21,7 @@ gruve-orders = { path = "../../converse/orders" }
 gruve-sound = { path = "../../sound" }
 gruve-spoken-order = { path = "../../shape/orders" }
 gruve-steps = { path = "../../converse/steps" }
+gruve-wake = { path = "../../hear/wake" }
 gruve-workers = { path = "../../converse/workers" }
 jiff = { version = "1", features = ["serde"] }
 rustix = { version = "1.1", features = ["event", "net", "process", "time"] }

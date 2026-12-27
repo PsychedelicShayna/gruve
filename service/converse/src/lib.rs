@@ -31,6 +31,7 @@ mod status;
 mod story;
 mod stream;
 mod timers;
+mod wake;
 mod work;
 
 pub use agent::Launcher;
@@ -48,4 +49,5 @@ pub use socket::serve;
 pub use speaker::Speaker;
 pub use status::Status;
 pub use story::Story;
+pub use wake::Listening;
 pub use work::{Helpers, ScoutLauncher, Tell, Worker, launch_scouts};

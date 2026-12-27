@@ -167,6 +167,14 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     });
     let launcher = launch_neopi(describe_launch(choices.model, session, folders));
     let microphone = launch_listener(folders.listener(), Vec::new());
+    let mut listening = crate::Listening::new(microphone);
+    listening.limits.end_phrase = choices.end_phrase;
+    listening.limits.no_words = choices.no_words;
+    if let Some((phrase, folder)) = choices.wake {
+        listening
+            .enable_wake(phrase, &folder)
+            .with_context(|| format!("loading the wake model in {}", folder.display()))?;
+    }
     let speaker = Speaker::aloud(Pack::built_in());
     let speaker = match voice {
         Some(voice) => speaker.with_voice(Box::new(voice)),
@@ -178,7 +186,7 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
         players: Some(follow_players(choices.pause_media)),
     };
     let (conversation, handle) = Conversation::new(
-        journal, launcher, microphone, repairer, helpers, speaker, earlier,
+        journal, launcher, listening, repairer, helpers, speaker, earlier,
     )
     .context("reading the journal")?;
 

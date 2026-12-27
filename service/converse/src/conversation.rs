@@ -14,7 +14,7 @@ use gruve_events::{
     SpeechId, State, Timer, UttId,
 };
 use gruve_journal::Journal;
-use gruve_machine::{Limits, Machine};
+use gruve_machine::Machine;
 use gruve_neopi::Delivery;
 use gruve_orders::{Surroundings, render};
 use gruve_sound::meaning;
@@ -26,7 +26,7 @@ use crate::complain::complain;
 use crate::earlier_life::recall;
 use crate::handle::{Arrived, Input, NotKept, Start};
 use crate::hearing::{Caused, Hearing};
-use crate::listener::{self, Listener, ListenerLauncher};
+use crate::listener::{self, Listener};
 use crate::players::{self, Players};
 use crate::recordings::Saved;
 use crate::repairs::{Repairer, Repairs};
@@ -34,7 +34,7 @@ use crate::speaker::{self, HeardCue, Speaker, Told};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
 use crate::work::{Helpers, NewJob, Work, list_orders};
-use crate::{EarlierOrder, Handle, Status};
+use crate::{EarlierOrder, Handle, Listening, Status};
 
 fn no_voice(speech: SpeechId) -> Event {
     Event::VoiceFailed {
@@ -76,17 +76,12 @@ fn gives_an_order(event: &Event) -> bool {
         event,
         Event::Typed { .. }
             | Event::KeyTalk { down: true }
+            | Event::WakeHeard { .. }
             | Event::KeptChosen { send: true, .. }
             | Event::User {
                 command: Command::TryAgain
             }
     )
-}
-
-/// Whether GRUVE wants to hear anything. Asleep it would only wait for its name, and for that there
-/// is nothing yet.
-fn needs_microphone(state: EarState) -> bool {
-    !matches!(state, EarState::Off | EarState::Asleep)
 }
 
 pub struct Conversation {
@@ -131,7 +126,7 @@ impl Conversation {
     pub fn new(
         mut journal: Journal,
         launcher: Launcher,
-        listener: ListenerLauncher,
+        listening: Listening,
         repairer: Option<Repairer>,
         mut helpers: Helpers,
         speaker: Speaker,
@@ -141,7 +136,7 @@ impl Conversation {
         let clock = Clock::start();
         let (history, orders) = recall(&journal, clock.now_ms())?;
         let last_seq = history.last().map_or(0, |last| last.seq);
-        let (machine, first_effects) = Machine::restore(&history, &orders, Limits::default());
+        let (machine, first_effects) = Machine::restore(&history, &orders, listening.limits);
         let mut recordings = HashMap::new();
         for order in machine.snapshot().kept {
             if let Some(samples) = journal.samples(order.utt)? {
@@ -151,18 +146,20 @@ impl Conversation {
             }
         }
         let agent = Agent::new(launcher, sender.downgrade(), clock);
-        let listener = Listener::new(listener, sender.downgrade(), clock);
+        let listener = Listener::new(listening.launcher, sender.downgrade(), clock);
         let repairs = Repairs::new(repairer, sender.downgrade(), clock);
         let players = players::begin(helpers.players.take(), sender.downgrade(), clock);
         let work = Work::new(helpers, sender.downgrade(), clock);
         let end = Arc::default();
         let handle = Handle::new(sender, clock, Arc::clone(&end));
+        let mut hearing = Hearing::restore(&history, recordings, |seg| journal.owner_of(seg));
+        hearing.wake = listening.wake;
         let conversation = Conversation {
             machine,
             first_effects,
             agent,
             listener,
-            hearing: Hearing::restore(&history, recordings, |seg| journal.owner_of(seg)),
+            hearing,
             repairs,
             work,
             is_listener_ready: false,
@@ -274,9 +271,14 @@ impl Conversation {
         }
         match event {
             Event::Ear { state, .. } => {
-                let is_wanted = needs_microphone(*state);
-                self.listener.open(is_wanted);
-                if !is_wanted {
+                let asleep = *state == EarState::Asleep;
+                if let Some(wake) = &mut self.hearing.wake {
+                    wake.arm(asleep);
+                }
+                let recording = !matches!(state, EarState::Off | EarState::Asleep);
+                self.listener
+                    .open(recording || (asleep && self.hearing.wake.is_some()));
+                if !recording {
                     self.hearing.recordings.stop();
                 }
             }
@@ -766,7 +768,7 @@ mod tests {
         let begun = Conversation::new(
             journal,
             launcher,
-            listener,
+            Listening::new(listener),
             None,
             helpers,
             speaker,

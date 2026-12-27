@@ -35,6 +35,7 @@ struct Microphone {
     /// Everything it ever heard.
     samples: Vec<i16>,
     loudness: i16,
+    clip: VecDeque<i16>,
 }
 
 struct State {
@@ -93,6 +94,7 @@ impl Default for Room {
                 is_open: false,
                 samples: Vec::new(),
                 loudness: 0,
+                clip: VecDeque::new(),
             },
             events: None,
             seq: 0,
@@ -202,7 +204,11 @@ impl Room {
             if microphone.is_open {
                 let count = PACE.as_millis() as usize * SAMPLES_PER_MS as usize;
                 let loudness = microphone.loudness;
-                microphone.samples.extend(vec![loudness; count]);
+                let played = count.min(microphone.clip.len());
+                microphone.samples.extend(microphone.clip.drain(..played));
+                microphone
+                    .samples
+                    .extend(std::iter::repeat_n(loudness, count - played));
             }
         }
     }
@@ -351,6 +357,12 @@ impl Room {
             },
         })
         .await;
+    }
+
+    pub async fn play_clip(&self, samples: Vec<i16>, text: &str) {
+        let length = Duration::from_millis((samples.len() as u64).div_ceil(SAMPLES_PER_MS));
+        self.state().microphone.clip = samples.into();
+        self.sound(Some(text), length).await;
     }
 
     pub async fn say(&self, text: &str) {

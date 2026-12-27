@@ -1,6 +1,6 @@
 //! Whether GRUVE listens, and to which utterance new speech belongs.
 //!
-//! So far only the talk key starts one. Nothing else that is said is transcribed or kept.
+//! The talk key and a confirmed call both begin a listening turn.
 
 use std::ops::Range;
 
@@ -429,12 +429,21 @@ impl Machine {
                 self.play(Cue::Say(State::No));
                 self.notify("Dictation is listening. End it first.");
             }
-            _ => self.begin_by_key(),
+            _ => self.begin_listening(Began::Key),
         }
     }
 
-    /// Whoever presses the key a moment after the first word still means the whole sentence.
-    fn begin_by_key(&mut self) {
+    pub(crate) fn wake(&mut self, phrase: gruve_events::Phrase, onset: u64) {
+        if self.ear.mode == Mode::Asleep
+            && !self.ear.is_dictating
+            && !self.is_voice_audible()
+            && onset >= self.ear.sound_until
+        {
+            self.begin_listening(Began::Wake(phrase));
+        }
+    }
+
+    fn begin_listening(&mut self, began: Began) {
         let overheard = self.ear.overheard.take();
         let utt = self.numbers.next_utterance();
         for ended in &mut self.ear.ended {
@@ -445,7 +454,7 @@ impl Machine {
         self.pause_voice();
         self.play(Cue::Listening);
         self.pause_media();
-        self.begin_speech(utt, Began::Key, overheard);
+        self.begin_speech(utt, began, overheard);
     }
 
     pub(crate) fn speech_started(&mut self, seg: SegId, sample: u64) {
