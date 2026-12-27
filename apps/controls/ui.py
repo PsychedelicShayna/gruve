@@ -1,0 +1,186 @@
+"""One dialog. Pages keep their own draft and scroll position when opening a detail view."""
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QCursor, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QFrame, QScrollArea, QStackedWidget, QWidget, QMessageBox,
+)
+
+from .art import Orb
+from .theme import Button, MINT, MUTED, RED, GOLD, SKY, STYLE, box, font, label, line, note, rule
+
+
+class Page(QScrollArea):
+    title = "Voice controls"
+    hint = "Tab   Move      ↵   Choose"
+    width_hint = 640
+    height_hint = 805
+
+    def __init__(self, shell):
+        super().__init__()
+        self.shell, self.session = shell, shell.session
+        self.home = self.session.home
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.inner = QWidget()
+        self.inner.setObjectName("page")
+        self.setWidget(self.inner)
+        self.body = box(self.inner, vertical=True, gap=13, margin=(1, 1, 8, 4))
+        self.body.setAlignment(Qt.AlignTop)
+        self.initial = None
+
+    def shown(self):
+        if self.initial is not None:
+            self.initial.setFocus()
+
+    def can_leave(self):
+        return True
+
+    def confirm(self, title, detail):
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("GRUVE")
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText(title)
+        dialog.setInformativeText(detail)
+        dialog.setStandardButtons(QMessageBox.Ok | QMessageBox.Cancel)
+        dialog.setDefaultButton(QMessageBox.Cancel)
+        return dialog.exec() == QMessageBox.Ok
+
+    def run(self, task, done=None, **kwargs):
+        self.session.run(task, done, owner=self, **kwargs)
+
+    def saved(self, message):
+        self.session.saved.emit()
+        if self.shell.current is self:
+            self.shell.back()
+        self.shell.notify(message)
+
+    def copy(self, ident, raw=False):
+        history = self.session.history
+        self.run(lambda: history.copy(ident, raw=raw),
+                 lambda _: self.shell.notify("Copied original words" if raw else "Copied result"))
+
+
+class Shell(QDialog):
+    def __init__(self, session):
+        super().__init__()
+        self.session = session
+        self.setWindowTitle("GRUVE · Voice controls")
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setObjectName("shell")
+        self.setFont(font())
+        self.setStyleSheet(STYLE)
+        self.screen_area = (QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()).availableGeometry()
+        body = box(self, vertical=True, gap=13, margin=(23, 16, 16, 14))
+        self.orb = Orb()
+        self.title = label("Voice controls", 14, MUTED)
+        heading = box(vertical=True, gap=2)
+        heading.addWidget(label("GRUVE", 20, weight=600, spacing=2))
+        heading.addWidget(self.title)
+        self.status = label("Offline", 14, MUTED, 500)
+        self.back_button = Button("Esc", self.back)
+        header = line(self.orb, heading, None, self.status, self.back_button, gap=13)
+        header.setContentsMargins(0, 0, 8, 0)
+        body.addLayout(header)
+        self.stack = QStackedWidget()
+        body.addWidget(self.stack, 1)
+        body.addWidget(rule())
+        self.footer = note()
+        self.footer.setMinimumHeight(21)
+        self.footer.setContentsMargins(0, 0, 8, 0)
+        body.addWidget(self.footer)
+        self.expire = QTimer(self, singleShot=True)
+        self.expire.timeout.connect(self._hint)
+        self.session.changed.connect(self._state)
+        self.session.warning.connect(self.warn)
+        QShortcut(QKeySequence("Alt+Left"), self, activated=self.back)
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.search)
+        QShortcut(QKeySequence("Ctrl+W"), self, activated=self.close)
+        self._state(self.session.data)
+
+    @property
+    def current(self):
+        return self.stack.currentWidget()
+
+    def _state(self, data):
+        phase = data.get("state", "offline")
+        self.orb.show_state(phase)
+        text = {"idle": "Ready", "recording": "Recording", "connected": "Listening",
+                "transcribing": "Recognizing", "delivering": "Processing"}.get(phase, phase.title())
+        color = RED if phase == "error" else MUTED if phase == "offline" else MINT
+        if data.get("queue_start"):
+            text, color = "Ready · processing", SKY
+        if data.get("error"):
+            color = GOLD
+            self.status.setToolTip(str(data["error"])[:400])
+        else:
+            self.status.setToolTip("")
+        self.status.setText("●   " + text)
+        self.status.setStyleSheet(f"color:{color}")
+
+    def _hint(self):
+        self.expire.stop()
+        self.footer.setStyleSheet(f"color:{MUTED}")
+        self.footer.setText(self.current.hint if self.current else "")
+
+    def warn(self, message):
+        self.notify(message, RED, 9500)
+
+    def notify(self, message, color=MINT, delay=3700):
+        self.footer.setStyleSheet(f"color:{color}")
+        self.footer.setText(str(message)[:340])
+        self.expire.start(delay)
+
+    def search(self):
+        while self.stack.count() > 1:
+            if not self.pop():
+                return
+        self._display()
+        self.current.search.setFocus()
+        self.current.search.selectAll()
+
+    def open(self, page, *args, **kwargs):
+        try:
+            widget = page(self, *args, **kwargs)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.warn(str(exc))
+            return
+        self.stack.addWidget(widget)
+        self.stack.setCurrentWidget(widget)
+        self._display()
+
+    def _display(self):
+        page = self.current
+        self.title.setText(page.title)
+        self.back_button.setText("‹  Back" if self.stack.count() > 1 else "Esc")
+        self.back_button.setAccessibleName("Back" if self.stack.count() > 1 else "Close")
+        rect = self.screen_area
+        self.setFixedSize(min(page.width_hint, rect.width()-20), min(page.height_hint, rect.height()-32))
+        self.move(rect.center() - self.rect().center())
+        self._hint()
+        page.shown()
+
+    def pop(self):
+        if not self.current.can_leave():
+            return False
+        page = self.current
+        self.stack.removeWidget(page)
+        page.deleteLater()
+        return True
+
+    def back(self):
+        if self.stack.count() <= 1:
+            self.close()
+        elif self.pop():
+            self._display()
+
+    def reject(self):
+        self.back()
+
+    def closeEvent(self, event):
+        if not all(self.stack.widget(i).can_leave() for i in reversed(range(self.stack.count()))):
+            event.ignore()
+            return
+        self.session.close()
+        event.accept()
