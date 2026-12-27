@@ -265,8 +265,7 @@ pub struct Editor {
     page: Page,
     change: Option<Transition>,
     mark: Option<Mark>,
-    fresh: usize,
-    heard: u64,
+    heard: Vec<Option<u64>>,
     status: Option<ShownStatus>,
     width: Motion,
     height: Motion,
@@ -284,8 +283,7 @@ impl Editor {
             page: Page::new(&[], screen, None),
             change: None,
             mark: None,
-            fresh: 0,
-            heard: 0,
+            heard: Vec::new(),
             status: None,
             width: Motion::resting(screen.min(COMPACT) as f32),
             height: Motion::resting(1.0),
@@ -318,16 +316,36 @@ impl Editor {
                 display.extend(std::iter::repeat_n('·', pending));
             }
             if text != self.text {
-                self.fresh = if changed {
-                    text.len()
-                } else {
-                    self.text
-                        .iter()
-                        .zip(&text)
-                        .take_while(|(l, r)| l == r)
-                        .count()
-                };
-                self.heard = now;
+                // Match speech before applying this edit. New words may also
+                // arrive at the other end of the page in this very frame.
+                let mut speech = text.clone();
+                let edit = update.mark.as_ref().filter(|_| changed);
+                if let Some(m) = edit {
+                    speech.splice(m.start..m.start + m.after.chars().count(), m.before.chars());
+                }
+                let prefix = self
+                    .text
+                    .iter()
+                    .zip(&speech)
+                    .take_while(|(l, r)| l == r)
+                    .count();
+                let suffix = self.text[prefix..]
+                    .iter()
+                    .rev()
+                    .zip(speech[prefix..].iter().rev())
+                    .take_while(|(l, r)| l == r)
+                    .count();
+                let count = speech.len() - prefix - suffix;
+                self.heard.splice(
+                    prefix..self.text.len() - suffix,
+                    (0..count).map(|i| Some(now + (i as u64 * 12).min(275))),
+                );
+                if let Some(m) = edit {
+                    self.heard.splice(
+                        m.start..m.start + m.before.chars().count(),
+                        m.after.chars().map(|_| None),
+                    );
+                }
             }
             self.text = text;
             self.page = Page::new(&display, columns, update.mark.as_ref().map(|m| m.start));
@@ -425,8 +443,7 @@ impl Editor {
             g.ink.color = GREY;
             return g;
         }
-        if c.index >= self.fresh {
-            let at = self.heard + ((c.index - self.fresh) as u64 * 12).min(275);
+        if let Some(at) = self.heard[c.index] {
             let fade = passed(now, at, 540);
             g.ink.opacity = passed(now, at, 105);
             if fade < 0.48 {
@@ -687,6 +704,32 @@ mod tests {
             })
             .unwrap();
         }
+    }
+
+    #[test]
+    fn stable_speech_keeps_its_age_across_revisions_and_edits() {
+        let mut view = Editor::new(90);
+        view.update(draft("a cat XM", None), 0);
+        view.update(draft("the cat XM", None), 900);
+        assert_eq!(view.frame(920, 1).glyphs.last().unwrap().ink.opacity, 1.);
+        view.update(draft("the cat XM z", None), 1000);
+        view.update(draft("the cot XM zr", Some((4, "cat", "cot"))), 1030);
+        let frame = view.frame(1160, 1);
+        for ch in ['z', 'r'] {
+            let g = frame.glyphs.iter().find(|g| g.letter == ch).unwrap();
+            assert_eq!(g.ink.color, GREEN);
+            assert_eq!(g.ink.opacity, 1.);
+        }
+        assert_eq!(
+            frame
+                .glyphs
+                .iter()
+                .find(|g| g.letter == 'M')
+                .unwrap()
+                .ink
+                .opacity,
+            1.
+        );
     }
 
     #[test]
