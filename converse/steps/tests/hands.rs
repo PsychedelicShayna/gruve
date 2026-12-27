@@ -289,6 +289,29 @@ fn old_orders_are_forgotten() {
 }
 
 #[test]
+fn a_password_prompt_appearing_during_a_wait_blocks_keys_and_text() {
+    for action in [
+        r#"{"do":"text","text":"hello"}"#,
+        r#"{"do":"key","key":"Return"}"#,
+    ] {
+        let (desktop, mut hands, ends) = begin(Some(window(1)));
+        note(&mut hands, 1);
+        desktop.change(|it| {
+            it.becomes = Some(Aim {
+                asks_password: true,
+                ..window(1)
+            })
+        });
+        let steps = format!(r#"[{{"do":"wait","ms":100}},{action}]"#);
+        hands.begin(WorkerId(1), &[UttId(1)], read(&steps));
+        let (_, outcome, report) = next(&ends);
+        assert_eq!(outcome, Outcome::Failed);
+        assert!(report.contains("password"), "{report}");
+        assert_eq!(desktop.count_series(), 1);
+    }
+}
+
+#[test]
 fn explicit_keys_and_text_run_in_the_target_without_an_approval_round() {
     let (desktop, mut hands, ends) = begin(Some(Aim {
         runs_terminal: true,

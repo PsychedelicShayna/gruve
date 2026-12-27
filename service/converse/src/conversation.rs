@@ -198,10 +198,11 @@ impl Conversation {
         if self.wake.paused() {
             self.images.clear();
             self.listener.open(false);
-            if self.is_listener_ready
-                && (self.is_waiting()
-                    || self.snapshot().run_open
-                    || needs_microphone(self.machine.snapshot().ear))
+            // Typed work can continue through an outage of the microphone.
+            // Cancellation follows the work, independently of listener health.
+            if self.is_waiting()
+                || self.snapshot().run_open
+                || needs_microphone(self.machine.snapshot().ear)
             {
                 self.take(
                     Event::User {
@@ -489,7 +490,8 @@ impl Conversation {
             Effect::AbortRetry => self.agent.send(Errand::AbortRetry),
             Effect::ProbeAgent => self.agent.send(Errand::Probe { cause }),
             Effect::NewSession => self.agent.send(Errand::NewSession { cause }),
-            Effect::Compact => self.agent.send(Errand::Compact { cause }),
+            Effect::Compact { request } => self.agent.send(Errand::Compact { cause: request }),
+            Effect::CancelCompact => self.agent.retire(),
             Effect::AnswerTool { call, text, error } => {
                 self.agent.send(Errand::Answer { call, text, error });
             }
@@ -748,7 +750,7 @@ impl Conversation {
                 self.take_heard(heard);
                 self.fire_due_timers(now_ms);
             }
-            listener::Report::Text(u64::MAX, _) => self.wake.loading = false,
+            listener::Report::Text(u64::MAX, text) => self.wake.decoder_loaded(text.is_some()),
             listener::Report::Text(request, text) if request > u64::MAX / 2 => {
                 let at = self.now();
                 if let Some(text) = text
@@ -864,7 +866,7 @@ impl Conversation {
                 let _ = status.send(Status {
                     snapshot: self.snapshot(),
                     is_waiting: self.is_waiting(),
-                    listener_ready: self.wake.ready && !self.wake.loading && !self.wake.paused(),
+                    listener_ready: self.wake.listener_ready(),
                     wake_paused: self.wake.paused(),
                     listening: self
                         .wake

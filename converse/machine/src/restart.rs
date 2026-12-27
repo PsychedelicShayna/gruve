@@ -76,7 +76,11 @@ impl Machine {
         self.turn.compact_seq = Some(self.seq);
         self.play(Cue::Say(State::Received));
         self.notify("Summarising this conversation.");
-        self.act(Effect::Compact);
+        // Do not queue an RPC in a process that has not finished starting.
+        // If Stop arrives first, there will be nothing to withdraw.
+        if self.turn.agent != AgentState::Starting {
+            self.act(Effect::Compact { request: self.seq });
+        }
         self.start_timer(Timer::Compact, Duration::from_secs(180));
     }
 
@@ -84,6 +88,18 @@ impl Machine {
         if self.turn.compact_seq.take().is_some() {
             self.clear_timer(Timer::Compact);
         }
+    }
+
+    fn cancel_compaction(&mut self) {
+        if self.turn.compact_seq.is_none() {
+            return;
+        }
+        self.forget_compaction();
+        self.stop_waiting_for_start();
+        // A regular turn abort does not acknowledge a separate compact RPC.
+        // Keep the session file, but fence off that program and its late replies.
+        self.act(Effect::CancelCompact);
+        self.turn.agent = AgentState::Down;
     }
 
     pub(crate) fn compact_done(&mut self, result: Compaction) {
@@ -104,14 +120,13 @@ impl Machine {
     }
 
     pub(crate) fn compact_timed_out(&mut self) {
-        self.forget_compaction();
-        self.turn.agent = AgentState::Down;
+        self.cancel_compaction();
         self.notify("NeoPi did not confirm whether the conversation was compacted.");
         self.play(Cue::Say(State::Failed));
     }
 
     pub(crate) fn stop_everything(&mut self) {
-        self.forget_compaction();
+        self.cancel_compaction();
         self.row("T24");
         self.forget_speech();
         // It may even be busy with something that nobody waits for any more.
@@ -133,7 +148,7 @@ impl Machine {
     }
 
     pub(crate) fn start_fresh_conversation(&mut self) {
-        self.forget_compaction();
+        self.cancel_compaction();
         self.row("T25");
         // The words that asked for it can be gone when GRUVE restarts, but not this.
         self.emit(Event::NewSessionWanted);

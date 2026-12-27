@@ -618,6 +618,27 @@ async fn a_new_session_is_done_once_its_file_is_noted() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn only_bash_execution_is_work_and_its_contents_stay_private() {
+    let (mut assistant, mut script) = assistant(None).await;
+    for tool in ["read", "report", "bash"] {
+        for kind in ["tool_execution_start", "tool_execution_end"] {
+            script
+                .say(json!({"type": kind, "toolName": tool, "toolCallId": "abc",
+                               "args": {"command": "private"}, "result": "private"}))
+                .await;
+        }
+    }
+    let call = CallId("abc".to_owned());
+    assert_eq!(
+        hear_all(&mut assistant).await,
+        [
+            Event::ShellStarted { call: call.clone() },
+            Event::ShellEnded { call }
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn signs_of_life_come_at_most_once_a_second() {
     let (mut assistant, mut script) = assistant(None).await;
     let mut signs = 0;

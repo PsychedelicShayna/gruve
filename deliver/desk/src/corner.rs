@@ -57,7 +57,12 @@ impl Corner {
 /// Copy a quadrant only when the active window still has the expected owner and position.
 /// This includes other visible applications in that quadrant. Use only for a screen request.
 pub fn screen_corner(display: &str, expected: &Aim, corner: Corner) -> Result<Vec<u8>, DeskStop> {
-    if expected.asks_password || expected.process.is_none() {
+    // The terminal can enter password mode after the order began. Probe it
+    // before grabbing the X server so that procfs I/O never stalls the desktop.
+    if expected.asks_password
+        || expected.process.is_none()
+        || crate::terminal::look_into(expected.process).asks_password
+    {
         return Err(DeskStop::Refused(
             "cannot identify a safe active window".into(),
         ));

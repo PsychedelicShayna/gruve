@@ -346,6 +346,16 @@ fn check(desk: &dyn Desk, meant: &Aim, job: &Job) -> Result<Aim, NotDone> {
     if job.is_stopped() {
         return Err(STOPPED);
     }
+    if (meant.asks_password || now.asks_password)
+        && job
+            .steps
+            .iter()
+            .any(|step| matches!(step, Step::Key { .. } | Step::Text { .. }) && !does_nothing(step))
+    {
+        return Err(decline(
+            "The terminal may be waiting for a password. No keys or text were sent.",
+        ));
+    }
     Ok(now)
 }
 

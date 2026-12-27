@@ -72,6 +72,7 @@ impl Numbers {
             }
             Event::PromptAccepted { prompt }
             | Event::PromptRefused { prompt, .. }
+            | Event::WindowStepOffered { prompt }
             | Event::PromptDone { prompt, .. } => self.prompt = self.prompt.max(prompt.0),
             Event::WorkerBegan { worker, .. } => self.worker = self.worker.max(worker.0),
             Event::VoiceFirst { speech }
@@ -394,6 +395,13 @@ impl Machine {
             Event::TurnEnded { text, error } => self.turn_ended(text, *error),
             Event::AgentRetry { delay_ms, usage } => self.agent_retries(*delay_ms, *usage),
             Event::AgentAlive => self.agent_is_alive(),
+            Event::WindowStepOffered { prompt } => {
+                if let Some(sent) = self.find_prompt(*prompt) {
+                    sent.window_step_offered = true;
+                }
+            }
+            Event::ShellStarted { call } => self.shell_started(call),
+            Event::ShellEnded { call } => self.shell_ended(call),
             Event::NewSessionDone { ok } => self.fresh_conversation_done(*ok),
             Event::CompactDone { result } => self.compact_done(*result),
             Event::ReportSeen { call, report } => self.report_seen(call, report),
