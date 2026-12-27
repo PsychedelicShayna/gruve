@@ -9,6 +9,7 @@ mod corner;
 mod encode;
 mod foreign;
 mod keyboard;
+pub mod paste;
 mod plan;
 mod series;
 mod server;

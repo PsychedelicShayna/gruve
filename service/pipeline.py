@@ -43,7 +43,7 @@ class Home(Presets, InputMethods):
         return Pipeline(self.preset(), self.stages(), self.resolve_input())
 
 
-async def deliver(pipeline, text, publish, *, before_delivery=None):
+async def deliver(pipeline, text, publish, *, before_delivery=None, send=None):
     """Run the preset stages then the input method; returns a warning or None."""
     warning = None
     processed = text
@@ -78,5 +78,8 @@ async def deliver(pipeline, text, publish, *, before_delivery=None):
     if before_delivery:
         await before_delivery(processed)
     await publish(pipeline='delivering')
-    await run([str(pipeline.input_method)], processed, INPUT_TIMEOUT, cwd=pipeline.input_method.parent)
+    if send:
+        await send(pipeline.input_method, processed)
+    else:
+        await run([str(pipeline.input_method)], processed, INPUT_TIMEOUT, cwd=pipeline.input_method.parent)
     return warning
