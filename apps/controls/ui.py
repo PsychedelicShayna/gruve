@@ -96,6 +96,7 @@ class Shell(QDialog):
         self.expire.timeout.connect(self._hint)
         self.session.changed.connect(self._state)
         self.session.warning.connect(self.warn)
+        self.session.completed.connect(self.notify)
         QShortcut(QKeySequence("Alt+Left"), self, activated=self.back)
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.search)
         QShortcut(QKeySequence("Ctrl+W"), self, activated=self.close)
@@ -185,6 +186,11 @@ class Shell(QDialog):
         self.back()
 
     def closeEvent(self, event):
+        if self.session.changes and not self.current.confirm(
+                "Close before the service replies?", "A requested change may still take effect. "
+                "Stay here to see the result, or choose OK to close without waiting."):
+            event.ignore()
+            return
         if not all(self.stack.widget(i).can_leave() for i in reversed(range(self.stack.count()))):
             event.ignore()
             return

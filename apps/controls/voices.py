@@ -101,4 +101,4 @@ class Voices(Page):
         self.inner.setEnabled(False)
         self.run(lambda: request(runtime_folder(SPEECH), data, connect=2, reply=75),
                  lambda _: self.saved("Selected " + short_name(key)),
-                 finally_=lambda: self.inner.setEnabled(True))
+                 finally_=lambda: self.inner.setEnabled(True), change="Voice selection")

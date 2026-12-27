@@ -15,6 +15,7 @@ class Session(QObject):
     saved = Signal()
     results = Signal(list)
     warning = Signal(str)
+    completed = Signal(str)
     _result = Signal(int, object, str)
 
     def __init__(self, home, runtime, state, config=None):
@@ -24,6 +25,7 @@ class Session(QObject):
         self.history = History(state)
         self.data, self.entries = {}, []
         self._jobs, self._serial = {}, 0
+        self.changes = {}
         self._result.connect(self._finished, Qt.QueuedConnection)
         self.socket = QLocalSocket(self)
         self.socket.connected.connect(self._connected)
@@ -94,12 +96,19 @@ class Session(QObject):
         runtime = self.runtime
         self.run(lambda: request(runtime, message, connect=1, reply=12), done, **kwargs)
 
-    def run(self, task, done=None, *, owner=None, button=None, finally_=None, failed=None):
+    def run(self, task, done=None, *, owner=None, button=None, finally_=None, failed=None, change=None):
         """Keep slow voice services and clipboard owners off the Qt event loop."""
         if self._closed:
             return
+        if change and change in self.changes.values():
+            self.warning.emit(f"{change} is already in progress.")
+            if finally_:
+                finally_()
+            return
         self._serial += 1
         key = self._serial
+        if change:
+            self.changes[key] = change
         if button is not None:
             button.setEnabled(False)
         self._jobs[key] = (owner, button, done, finally_, failed)
@@ -119,9 +128,16 @@ class Session(QObject):
         if key not in self._jobs:
             return
         owner, button, done, cleanup, failed = self._jobs.pop(key)
+        change = self.changes.pop(key, None)
         if button is not None and isValid(button):
             button.setEnabled(True)
         if owner is not None and (not isValid(owner) or owner.departed):
+            if change:
+                if error:
+                    self.warning.emit(f"{change} · {error}")
+                else:
+                    self.saved.emit()
+                    self.completed.emit(f"{change} · Done")
             return  # The user left this page while the request was in flight.
         if error:
             (failed or self.warning.emit)(error)

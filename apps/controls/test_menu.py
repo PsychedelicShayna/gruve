@@ -226,6 +226,19 @@ class MenuTests(unittest.TestCase):
         self.session._finished(1, None, "An old request failed")
         self.assertEqual(self.shell.footer.text(), hint)
 
+    def test_departed_page_reports_late_writes_without_calling_its_widgets(self):
+        self.shell.open(Overlay)
+        old = self.shell.current
+        self.shell.back()
+        for error in ("", "Rejected"):
+            callback = Mock()
+            self.session._jobs[1] = (old, None, callback, callback, callback)
+            self.session.changes[1] = "Settings"
+            self.session._finished(1, None, error)
+            callback.assert_not_called()
+            self.assertFalse(self.session.changes)
+            self.assertIn(error or "Done", self.shell.footer.text())
+
     def test_hold_includes_recording_identity_and_disables_after_commit(self):
         item = dict(id=5, started=1234, engine="xai", state="transcribing",
                     pipeline="idle", history_only=False, can_hold=True)

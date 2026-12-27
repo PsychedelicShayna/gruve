@@ -359,4 +359,4 @@ class Recognize(Page):
             self.update_buttons()
 
         self.session.command(command, lambda _: self.saved("Dictation settings applied"),
-                             owner=self, finally_=finish)
+                             owner=self, finally_=finish, change="Dictation settings")

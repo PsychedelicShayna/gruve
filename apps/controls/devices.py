@@ -213,7 +213,7 @@ class Assistant(Page):
                     QTimer.singleShot(delay, self, self.refresh)
             else:
                 self.shell.notify("Request accepted")
-        self.run(lambda: order(program, args), accepted, finally_=complete)
+        self.run(lambda: order(program, args), accepted, finally_=complete, change=f"Number One · {args[0]}")
 
     def submit(self):
         if self.typed.text().strip() and self.send.isEnabled():

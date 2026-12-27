@@ -199,7 +199,7 @@ class HistoryPage(Page):
                         "completed entries, including hidden search results. Processing, waiting and new "
                         "results stay. WAV files and the last raw backup stay too."):
             self.session.run(lambda: self.session.history.clear_finished(reviewed),
-                             lambda _: self.session.read_history())
+                             lambda _: self.session.read_history(), change="Clear completed history")
 
 
 class QueuePage(Page):
@@ -253,4 +253,4 @@ class QueuePage(Page):
     def hold(self, key):
         self.session.command({"command": "hold", "id": key[0], "started": key[1]},
                              lambda _: self.shell.notify("This take won’t paste. Look in History when it finishes."),
-                             owner=self, button=self.jobs[key][2])
+                             owner=self, button=self.jobs[key][2], change=f"Hold take {key[0]}")

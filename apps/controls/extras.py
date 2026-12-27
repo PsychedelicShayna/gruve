@@ -93,7 +93,8 @@ class More(Page):
 
     def toggle_sounds(self):
         args = ["disable" if self.active else "enable", "--now"]
-        self.run(lambda: sounds(args), lambda _: self.update_sounds(not self.active), button=self.sound)
+        self.run(lambda: sounds(args), lambda _: self.update_sounds(not self.active),
+                 button=self.sound, change="Dictation sounds")
 
     def launch(self, command):
         self.run(lambda: detach(command), lambda _: self.shell.close())
