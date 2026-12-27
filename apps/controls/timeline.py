@@ -1,0 +1,358 @@
+"""Native processing timeline. Rendering a pipeline must never execute a stage."""
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
+
+from .arrange import Draft, TOOLS, detail, title
+from .gallery import Fields, Gallery
+from .pipelines import delivery_name, listener_busy
+from .recognize import MODES, Recognize, preferences
+from .results import duration, single
+from .theme import Button, GOLD, MINT, MUTED, SKY, caption, label, line, note, panel
+from .tracks import Track, Tracks, VIOLET
+from .ui import Page
+from ...core.engines import AFTER_STOP, SEGMENTED, PROVIDERS, RECOGNITION
+from ...hear.envelope import checked
+from ...shape.filters import chain
+
+
+class Timeline(Page):
+    title = "Filter Studio   /   Timeline"
+    width_hint = 972
+    height_hint = 965
+    hint = "↑ ↓   Select      Enter   Inspect      Alt ↑ ↓   Reorder      Ctrl Z   Undo      Ctrl S   Save"
+
+    def __init__(self, shell, name, picker):
+        super().__init__(shell)
+        self.name, self.picker = name, picker
+        self.parent_timeline = shell.current if isinstance(shell.current, Timeline) else None
+        self.link_changed = False
+        self.draft = None
+        self.loading = False
+        self.pending = False
+        self.last_engine = None
+        self.heading = label(single(name, 52), 21, weight=500)
+        self.heading.setMinimumWidth(1)
+        self.badge = label("Loading…", 14, MINT, 500)
+        self.reload = Button("Reload", self.reset, "link")
+        self.commit = Button("Save pipeline", self.save, "primary")
+        self.body.addLayout(line((self.heading, 1), self.badge, self.reload, self.commit))
+        self.info = note()
+        self.body.addWidget(self.info)
+        graph = panel(self.body, margin=(6, 2, 6, 6), gap=0)
+        self.initial = self.chart = Tracks()
+        graph.addWidget(self.chart.ruler)
+        graph.addWidget(self.chart)
+        self.chart.currentRowChanged.connect(self.inspect)
+        self.chart.itemActivated.connect(lambda _: self.open_step())
+        self.gallery = Button("+   Filter gallery", self.add_filter)
+        self.new = Button("Python gallery", self.python)
+        self.undo = Button("Undo", self.restore)
+        self.redo = Button("Redo", lambda: self.restore(True))
+        self.body.addLayout(line(self.gallery, self.new, None, self.undo, self.redo))
+        inspect = panel(self.body, gap=9)
+        self.kind = caption("Selection")
+        inspect.addWidget(self.kind)
+        self.name_label = label("", 18, weight=500, wrap=True)
+        self.up = Button("↑", lambda: self.move_by(-1), name="Move earlier")
+        self.down = Button("↓", lambda: self.move_by(1), name="Move later")
+        self.remove = Button("Remove", self.drop, "danger")
+        self.edit = Button("Inspect", self.open_step)
+        inspect.addLayout(line((self.name_label, 1), self.up, self.down, self.remove, self.edit))
+        self.description = note()
+        inspect.addWidget(self.description)
+        self.footer = note("Changes stay here until saved. Each script runs in order on the complete text.")
+        self.body.addLayout(line((self.footer, 1), Button("Web editor  ↗", lambda: picker.studio(False, self.name), "link")))
+        for key, callback in (("Ctrl+S", self.save), ("Alt+Up", lambda: self.move_by(-1)),
+                              ("Alt+Down", lambda: self.move_by(1)), ("Ctrl+Z", self.restore),
+                              ("Ctrl+Shift+Z", lambda: self.restore(True))):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(callback)
+        self.session.changed.connect(self.status)
+        self.session.results.connect(self.results)
+        self.clear()
+        self.load()
+
+    def clear(self):
+        for button in (self.commit, self.edit, self.up, self.down, self.remove, self.undo,
+                       self.redo, self.gallery, self.new):
+            button.setEnabled(False)
+
+    def status(self, data):
+        if self.draft and self.shell.current is self:
+            if data.get("engine") != self.last_engine:
+                self.redraw(self.chart.key)
+            else:
+                self.controls()
+
+    def results(self, *_):
+        if self.draft and self.shell.current is self:
+            self.draw_audio()
+
+    def shown(self):
+        super().shown()
+        if self.link_changed and self.draft and not self.draft.dirty:
+            self.link_changed = False
+            self.load()
+        elif self.draft:
+            self.redraw(self.chart.key)
+
+    def load(self):
+        old_key = self.chart.key
+        self.loading = True
+        self.clear()
+        self.reload.setEnabled(False)
+        self.badge.setText("Loading…")
+
+        def loaded(doc):
+            self.draft = Draft(doc)
+            self.redraw(old_key if old_key is not None else 0 if self.draft.steps else "recognition")
+
+        def failed(error):
+            self.badge.setText("Load failed")
+            self.info.setText(error)
+
+        def finish():
+            self.loading = False
+            self.reload.setEnabled(True)
+            if self.draft:
+                self.inspect()
+
+        self.run(lambda: chain.load(self.home, self.name), loaded, failed=failed, finally_=finish)
+
+    def reset(self):
+        if self.can_leave():
+            self.load()
+
+    def can_leave(self):
+        if self.pending:
+            self.shell.notify("Finishing the save…")
+            return False
+        return not self.draft or not self.draft.dirty or self.confirm(
+            "Discard this pipeline draft?", "Changes to the order and steps will be lost. Saved files stay on disk.")
+
+    def save(self):
+        if not self.draft or not self.commit.isEnabled() or self.pending:
+            return
+        draft = self.draft
+        if draft.terminal and not self.confirm(
+                "Save a pipeline with a final action?",
+                "Its last command handles delivery. This also affects pipelines that refer to it."):
+            return
+        if listener_busy(self.session.data):
+            self.shell.warn("Wait for pending listener phrases before saving.")
+            return
+        self.pending = True
+        self.inner.setEnabled(False)
+
+        def applied(doc):
+            self.draft = Draft(doc)
+            parent = self.parent_timeline
+            while parent:
+                parent.link_changed = True
+                parent = parent.parent_timeline
+            self.redraw(self.chart.key)
+            self.picker.describe()
+            self.session.saved.emit()
+            self.shell.notify("Saved pipeline · " + self.name)
+
+        def finish():
+            self.pending = False
+            self.inner.setEnabled(True)
+            self.controls()
+
+        self.run(lambda: draft.save(self.home), applied, finally_=finish)
+
+    def draw_audio(self):
+        rows = self.session.entries
+        hidden = (self.home.root / "hide-last-preview").exists()
+        clip = checked(rows[0].get("clip")) if rows and not hidden else None
+        self.chart.peaks = clip["peaks"] if clip else []
+        self.chart.viewport().update()
+        source = f"Levels from last dictation · {duration(clip)}. " if clip else ""
+        self.info.setText(source + "Blocks show when the current settings run. Their widths are illustrative.")
+
+    def redraw(self, key):
+        draft = self.draft
+        self.last_engine = self.session.data.get("engine")
+        self.route = route = RECOGNITION.get(self.last_engine)
+        provider = PROVIDERS[route.provider] if route else self.last_engine or "Service offline"
+        mode = route.mode if route else "Custom" if self.last_engine else "Offline"
+        mic, self.gates = "Microphone", "The recorder uses the selected engine’s capture settings."
+        if mode in MODES:
+            try:
+                preference = preferences(route, self.home.root)
+                options = preference.options if mode == SEGMENTED else preference
+                mic = "VAD off" if options.detector == "off" else options.detector.capitalize() + " VAD"
+                self.gates = f"{mic} · Volume floor " + (
+                    "off" if options.floor_db is None else f"{options.floor_db} dB")
+                self.gates += " · Voice band " + (f"{options.band_percent}%" if options.band_percent else "off")
+                if mode == SEGMENTED:
+                    self.gates += f". Seek a pause after {preference.soft} s and cut by {preference.hard} s."
+                elif mode != AFTER_STOP:
+                    mic = "Continuous audio"
+                    self.gates = "Streaming keeps the full audio clock. Configure recording limit and timeout."
+            except (ValueError, OSError) as exc:
+                self.gates = str(exc)
+        self.words = (self.home.root / "show-words").exists() and bool(route and route.words_during_capture)
+        when = "segments" if mode == SEGMENTED else "after" if mode == AFTER_STOP else "during"
+        state = "Words as you speak" if self.words else "Preview off"
+        if not (route and route.words_during_capture):
+            state = "No interim words"
+        lanes = [
+            Track("capture", "Capture", mic, "Microphone", "audio", MINT),
+            Track("recognition", "Recognize", f"{provider} · {mode}", mode, when, SKY),
+            Track("preview", "Overlay", "Word preview", state, "during" if self.words else "off",
+                  MINT if self.words else MUTED),
+        ]
+        for index, step in enumerate(draft.steps):
+            action = draft.action(step)
+            kind = "Command" if action else "Python" if title(step).endswith(".py") else (
+                "Pipeline" if step["type"] == "preset" else "Script" if step["type"] == "file" else "Text")
+            lanes.append(Track(index, title(step), kind, "Final action" if action else "Process text",
+                               color=GOLD if action else VIOLET, tip=detail(step)))
+        if not draft.terminal:
+            self.method = delivery_name(self.home.input_method() or "Unset")
+            lanes.append(Track("delivery", "Deliver", "In recording order", self.method, color=MINT))
+        self.draw_audio()
+        self.chart.show_tracks(lanes, key, self.chart.peaks)
+        height = 501 + 58*min(7, len(lanes))
+        resized = self.height_hint != height
+        self.height_hint = height
+        if self.shell.current is self and resized:
+            self.shell.fit(self)
+        self.inspect()
+
+    def controls(self):
+        if not self.draft or self.loading:
+            return
+        blocked = listener_busy(self.session.data)
+        self.commit.setEnabled(self.draft.dirty and not blocked and not self.pending)
+        self.undo.setEnabled(bool(self.draft.undo_stack))
+        self.redo.setEnabled(bool(self.draft.redo_stack))
+        self.new.setEnabled(True)
+        self.gallery.setEnabled(True)
+        self.badge.setText("Unsaved changes" if self.draft.dirty else
+                           "In use" if self.draft.doc["active"] else "Saved")
+        self.footer.setText("Wait for the listener to finish before saving." if blocked else
+                            "Saving changes this pipeline everywhere it is used. Scripts run on complete text.")
+
+    def inspect(self, *_):
+        key, draft = self.chart.key, self.draft
+        if not draft or key is None:
+            return
+        self.controls()
+        stage = isinstance(key, int)
+        for button in (self.up, self.down, self.remove):
+            button.setVisible(stage)
+            button.setEnabled(stage)
+        if stage:
+            step = draft.steps[key]
+            action = draft.action(step)
+            self.up.setEnabled(key > 0 and not action)
+            self.down.setEnabled(key < len(draft.steps)-1-int(draft.terminal))
+            lane_title, description = title(step), detail(step)
+            group = "Delivery   /   Final action" if action else f"Processing   /   Step {key+1}"
+            if step["type"] in TOOLS:
+                action_text = "Edit text" if TOOLS[step["type"]][2] else ""
+            elif step["type"] == "preset":
+                action_text = "Open pipeline"
+                description = "This step uses the saved pipeline. Editing it affects every reference."
+            elif lane_title.endswith(".py"):
+                action_text = "Edit Python"
+                description = "Python script · Reads the current text on stdin and writes the next version on stdout."
+            else:
+                action_text = "Manage…"
+                description = "This local executable is managed in the classic filter manager."
+            if action:
+                description += " Replaces the normal paste. No history copy is made."
+        elif key == "capture":
+            group, lane_title, description, action_text = "Source", "Microphone and gates", self.gates, "Configure"
+        elif key == "recognition":
+            group = "Recognition   /   Shared setting"
+            lane_title = self.route.model if self.route else self.last_engine or "Offline"
+            description = "Choose the provider, processing mode and exact model used for dictation."
+            action_text = "Configure"
+        elif key == "preview":
+            group, lane_title = "While speaking", "Word preview"
+            description = "Show words from compatible modes and control the privacy of the latest result."
+            action_text = "Configure"
+        else:
+            group, lane_title = "Delivery   /   Shared setting", self.method
+            description = "This method is shared by text pipelines. Choose it on the Pipeline page."
+            action_text = "Delivery settings"
+        self.kind.setText(group.upper())
+        self.name_label.setText(single(lane_title, 70))
+        self.description.setText(single(description, 170))
+        self.edit.setText(action_text)
+        self.edit.setVisible(bool(action_text))
+        self.edit.setEnabled(bool(action_text))
+
+    def open_step(self):
+        if not self.draft or not self.edit.isEnabled():
+            return
+        key = self.chart.key
+        if key in ("capture", "recognition"):
+            self.shell.open(Recognize, "Mode" if key == "capture" else "Provider")
+        elif key == "preview":
+            from .extras import Overlay
+            self.shell.open(Overlay)
+        elif key == "delivery":
+            while isinstance(self.shell.current, Timeline):
+                current = self.shell.current
+                self.shell.back()
+                if self.shell.current is current:
+                    return
+            if self.shell.current is self.picker:
+                self.picker.method.setFocus()
+        elif isinstance(key, int):
+            step = self.draft.steps[key]
+            if step["type"] in TOOLS:
+                self.shell.open(Fields, step, lambda new: self.replace(key, new))
+            elif step["type"] == "preset":
+                if self.draft.dirty:
+                    self.shell.warn("Save this pipeline before opening a linked one.")
+                    return
+                self.shell.open(Timeline, step["name"], self.picker)
+            elif step["name"].endswith(".py"):
+                self.python(step)
+            else:
+                self.picker.classic()
+
+    def python(self, step=None):
+        self.picker.studio(True, name=self.name)
+
+    def add_filter(self):
+        self.shell.open(Gallery, self)
+
+    def add(self, step):
+        if step["type"] in TOOLS and TOOLS[step["type"]][2]:
+            self.shell.open(Fields, step, self.accept)
+        else:
+            self.accept(step)
+
+    def accept(self, step):
+        try:
+            self.redraw(self.draft.add(step, self.chart.key))
+        except ValueError as exc:
+            self.shell.warn(str(exc))
+
+    def replace(self, key, step):
+        self.draft.replace(key, step)
+        self.redraw(key)
+
+    def move_by(self, amount):
+        key = self.chart.key
+        if isinstance(key, int) and not self.pending:
+            try:
+                self.redraw(self.draft.move(key, amount))
+            except ValueError as exc:
+                self.shell.warn(str(exc))
+
+    def drop(self):
+        self.redraw(self.draft.remove(self.chart.key))
+
+    def restore(self, redo=False):
+        if self.draft and not self.pending:
+            key = self.draft.undo(self.chart.key, redo=redo)
+            self.redraw(key if key is not None else "recognition")
