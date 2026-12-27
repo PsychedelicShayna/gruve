@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use gruve_events::{
     Clock, Effect, Envelope, Event, Report, Snapshot, Timer, UttId, VERSION, WorkerId,
@@ -31,6 +32,7 @@ struct RunningTimer {
 
 pub struct Player {
     machine: Machine,
+    limits: Limits,
     timers: Vec<RunningTimer>,
     /// Everything that came in and that the machine published, in one order.
     pub journal: Vec<Envelope>,
@@ -68,8 +70,13 @@ fn write_effect(effect: &Effect) -> String {
 
 impl Player {
     pub fn new() -> Player {
+        Self::with_limits(Limits::default())
+    }
+
+    fn with_limits(limits: Limits) -> Player {
         Player {
-            machine: Machine::new(Limits::default()),
+            machine: Machine::new(limits.clone()),
+            limits,
             timers: Vec::new(),
             journal: Vec::new(),
             places: Vec::new(),
@@ -212,7 +219,7 @@ impl Player {
     /// GRUVE is killed and starts again. What was not in the journal is gone, and so are the timers.
     pub fn restart(&mut self, at_ms: u64) -> Vec<Effect> {
         let orders: Vec<_> = self.folders.iter().copied().collect();
-        let (machine, effects) = Machine::restore(&self.journal, &orders, Limits::default());
+        let (machine, effects) = Machine::restore(&self.journal, &orders, self.limits.clone());
         self.machine = machine;
         self.timers.clear();
         self.places.push(self.journal.len() as u64);
@@ -299,7 +306,13 @@ impl Player {
     }
 
     pub fn play(trace: &str) -> Player {
-        let mut player = Player::new();
+        // Keep the recording's clock settings: later numbered causes depend on when
+        // its timers fired.
+        let mut player = Player::with_limits(Limits {
+            end_phrase: Duration::from_secs(2),
+            no_words: Duration::from_secs(10),
+            ..Limits::default()
+        });
         let events = trace.lines().filter_map(|line| {
             let value: Value = serde_json::from_str(line).ok()?;
             serde_json::from_value(value.get("event")?.clone()).ok()

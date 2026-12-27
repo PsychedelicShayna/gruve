@@ -91,6 +91,7 @@ pub struct Hearing {
     answered: HashSet<SegId>,
 
     pub own_sounds: OwnSounds,
+    pub wake: Option<crate::wake::Wake>,
     pc_sound: PcSound,
     waiting: VecDeque<Waiting>,
     pub recordings: Recordings,
@@ -200,6 +201,25 @@ impl Hearing {
         self.note_time(envelope);
 
         let mut told = Vec::new();
+        if let Some(wake) = &mut self.wake {
+            if wake.idle(&envelope.event, self.first_sample, &self.recordings) {
+                return told;
+            }
+            if let Some((phrase, onset)) = wake.confirm(&envelope.event, &self.recordings) {
+                self.last_number += 1;
+                told.push(Event::WakeHeard {
+                    seg: SegId(self.last_number),
+                    phrase,
+                    onset,
+                    before: Vec::new(),
+                    after: Vec::new(),
+                    quiet_ms: 0,
+                    witness: self.pc_sound.judge(&(onset..self.newest_sample)),
+                    closed: true,
+                });
+                return told;
+            }
+        }
         match &envelope.event {
             Event::SpeechStart { seg, sample } => {
                 let from = self.first_sample + sample;
@@ -346,6 +366,9 @@ impl Hearing {
     /// Somebody begins to dictate, maybe right behind their last word to GRUVE. Returns what the
     /// conversation has to know before that.
     pub fn begin_dictation(&mut self, now_ms: u64) -> Vec<Event> {
+        if let Some(wake) = &mut self.wake {
+            wake.forget();
+        }
         let until = self.recordings.begin_dictation(self.newest_sample);
         let mut told: Vec<Event> = self.cut_off(until).into_iter().collect();
         told.extend(self.settle(now_ms));

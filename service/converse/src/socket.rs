@@ -156,7 +156,7 @@ mod tests {
         let (conversation, handle) = Conversation::new(
             journal.unwrap(),
             launcher,
-            listener,
+            crate::Listening::new(listener),
             None,
             Helpers::default(),
             speaker,

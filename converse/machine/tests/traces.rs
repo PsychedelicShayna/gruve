@@ -31,7 +31,7 @@ const NAMED_ROWS: &[&str] = &[
     "ask.failed",
 ];
 
-/// What the machine cannot do yet: speak, wake up by voice, and open windows.
+/// What the machine cannot do yet: handle the remaining wake and window cases.
 fn list_rows_to_come() -> BTreeSet<String> {
     let ear = (3..=8)
         .chain([10, 12, 13])

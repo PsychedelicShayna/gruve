@@ -2,10 +2,13 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{env, fs};
 
 use anyhow::{Context, bail};
+use gruve_events::Phrase;
 use gruve_gate::Target;
+use gruve_machine::Limits;
 use serde::Deserialize;
 
 /// The table `[converse]`. A name that is not known here is an error, because a misspelt
@@ -21,6 +24,11 @@ struct Settings {
     scout_model_at: Option<String>,
     voice_model: Option<PathBuf>,
     pause_media: Option<bool>,
+    wake_enabled: bool,
+    wake_word: Option<Phrase>,
+    wake_model: Option<PathBuf>,
+    end_phrase_ms: Option<u64>,
+    no_words_ms: Option<u64>,
 }
 
 /// The rest of the file belongs to other parts of GRUVE.
@@ -53,6 +61,9 @@ pub struct Choices {
     pub voice_model: Option<PathBuf>,
     /// Whether music and videos pause while somebody speaks. They do unless the person says no.
     pub pause_media: bool,
+    pub wake: Option<(Phrase, PathBuf)>,
+    pub end_phrase: Duration,
+    pub no_words: Duration,
 }
 
 /// People write a path as in a shell.
@@ -104,6 +115,34 @@ pub fn load(path: &Path) -> anyhow::Result<Choices> {
     let voice_model = settings.voice_model;
     let voice_model = voice_model.filter(|it| !it.as_os_str().is_empty());
 
+    let defaults = Limits::default();
+    let end_phrase = settings
+        .end_phrase_ms
+        .map_or(defaults.end_phrase, Duration::from_millis);
+    let no_words = settings
+        .no_words_ms
+        .map_or(defaults.no_words, Duration::from_millis);
+    if end_phrase.is_zero()
+        || no_words.is_zero()
+        || end_phrase > Duration::from_secs(3600)
+        || no_words > Duration::from_secs(3600)
+    {
+        bail!("end_phrase_ms and no_words_ms must be between 1 and 3600000");
+    }
+
+    let wake = if settings.wake_enabled {
+        let folder = settings
+            .wake_model
+            .or_else(|| env::var_os("GRUVE_WAKE_MODEL").map(PathBuf::from))
+            .context("wake_enabled needs wake_model or GRUVE_WAKE_MODEL")?;
+        Some((
+            settings.wake_word.unwrap_or(Phrase::NumberOne),
+            expand_home(folder),
+        ))
+    } else {
+        None
+    };
+
     let mut missing = Vec::new();
     if !settings.enabled {
         missing.push("enabled = true");
@@ -123,6 +162,9 @@ pub fn load(path: &Path) -> anyhow::Result<Choices> {
             scout_model_at,
             voice_model: voice_model.map(expand_home),
             pause_media: settings.pause_media.unwrap_or(true),
+            wake,
+            end_phrase,
+            no_words,
         }),
         _ => bail!(
             "Conversations are not set up yet. In {}, under [converse], this is missing:\n\n    {}\n",
@@ -145,6 +187,19 @@ mod tests {
 
     fn complaint(content: &str) -> String {
         format!("{:#}", load_text(content).unwrap_err())
+    }
+
+    #[test]
+    fn listening_settings_are_independent() {
+        let table = "[converse]\nenabled=true\nmodel='some/model'\nthinking='low'\nwake_word='computer'\nwake_model='models'\nend_phrase_ms=1600\nno_words_ms=2900\n";
+        let off = load_text(table).unwrap();
+        assert_eq!(off.wake, None);
+        assert_eq!(off.end_phrase, Duration::from_millis(1600));
+        assert_eq!(off.no_words, Duration::from_millis(2900));
+        let on = load_text(&format!("{table}wake_enabled=true")).unwrap();
+        assert_eq!(on.wake, Some((Phrase::Computer, PathBuf::from("models"))));
+        assert!(load_text(&table.replace("1600", "0")).is_err());
+        assert!(load_text(&table.replace("computer", "other")).is_err());
     }
 
     #[test]
@@ -184,6 +239,9 @@ mod tests {
             scout_model_at: None,
             voice_model: None,
             pause_media: true,
+            wake: None,
+            end_phrase: Limits::default().end_phrase,
+            no_words: Limits::default().no_words,
         };
         assert_eq!(load_text(content).unwrap(), expected);
         let empty = format!("{content}repair_model = \"\"\n");

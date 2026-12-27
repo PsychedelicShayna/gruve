@@ -344,6 +344,13 @@ impl Machine {
             Event::MicUp { .. } => self.microphone_is_up(),
             Event::MicDown { why } => self.microphone_is_down(*why),
             Event::KeyTalk { down: true } => self.talk_key_pressed(),
+            Event::WakeHeard {
+                phrase,
+                onset,
+                closed: true,
+                witness: gruve_events::Witness::Clear | gruve_events::Witness::Unknown,
+                ..
+            } => self.wake(*phrase, *onset),
             Event::PcAudio { playing } => self.pc_audio_changed(*playing),
             Event::Dictation { active } => self.dictation_changed(*active),
             Event::SpeechStart { seg, sample } => self.speech_started(*seg, *sample),
@@ -411,8 +418,7 @@ impl Machine {
             Event::VoiceEnded { speech } => self.voice_ended(*speech),
             Event::VoiceFailed { speech, problem } => self.voice_failed(*speech, *problem),
 
-            // Wake phrases come later. What the machine publishes itself changes nothing
-            // here.
+            // What the machine publishes itself changes nothing here.
             _ => {}
         }
     }

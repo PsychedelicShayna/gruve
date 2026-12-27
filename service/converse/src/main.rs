@@ -134,7 +134,7 @@ fn describe_kept(status: &Status) -> String {
 fn describe_ear(ear: EarState) -> &'static str {
     match ear {
         EarState::Off => "GRUVE cannot hear you. Typed orders work.",
-        EarState::Asleep => "The microphone is closed until you press the talk key.",
+        EarState::Asleep => "Waiting for the talk key or an enabled wake word.",
         _ => "The microphone is open.",
     }
 }

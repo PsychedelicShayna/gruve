@@ -2,7 +2,7 @@
 
 Hears "computer" and "number one" in samples that you pass in. It opens no microphone, writes no file, and never repeats what it heard, not even in an error.
 
-**Nothing uses it yet.** It has only been measured on files, never with a microphone in a room.
+[Number One](../../service/converse) can check a call spoken on its own against the local transcript and the spotter. Measurements so far are on files, not a room microphone.
 
 ```rust
 let mut spotter = Spotter::load(folder, &Model::default())?;

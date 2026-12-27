@@ -34,7 +34,7 @@ The assistant can also [read aloud](../../speak/aloud), for example when you say
 voice_model = "~/.local/share/bnuuy-tts/phonon-31m-en"    # under [converse]
 ```
 
-It is silent while the microphone is open, and then goes on with the sentence where it stopped. An order that you speak meanwhile ends it, and so does `stop`. Without a voice, or if it fails, the words are shown and you hear a buzz.
+It is silent while you give an order, and then goes on with the sentence where it stopped. An order that you speak meanwhile ends it, and so does `stop`. Without a voice, or if it fails, the words are shown and you hear a buzz.
 
 [Music and videos pause](../../hear/media) while you talk or something is read to you, and then go on, also if you switch GRUVE off meanwhile. If it crashes, they stay paused. To leave them alone:
 
@@ -44,12 +44,25 @@ pause_media = false    # under [converse]
 
 To speak, it also needs [`gruve-listen`](../../hear/listener) and its models. It takes the program that lies beside `gruve-converse`, or the one in `PATH`. Without it, typed orders still work.
 
+Switching Number One on does not start an order. Press Talk, or enable a [wake word](../../hear/wake) and download the model described there. Say the phrase on its own, wait for the listening sound, then speak the order. Talk still works either way. Restart Number One after changing these settings.
+
+```toml
+# under [converse]
+wake_enabled = true    # off by default
+wake_word = "number_one"    # default; or "computer"
+wake_model = "~/models/wake"    # unpacked folder; alternatively set GRUVE_WAKE_MODEL
+end_phrase_ms = 1200
+no_words_ms = 4000
+```
+
+Both pauses count from the end of speech, not from when the text arrives. The defaults leave 1.2 seconds after an ending like “thank you” (the listener needs 750 ms of silence to cut a segment, plus time to recognise it) and four seconds otherwise, leaving room for a mid-sentence pause. The latter also limits the wait for a first word. A new onset takes up to about 200 ms to notice, so the turn may end a little later.
+
 It stays in that terminal. In another one:
 
 | Command `gruve-converse …` | What it does |
 |---|---|
 | `say "what can you do?"` | gives an order and follows it to its end: each sound with its meaning, and the notes of the assistant |
-| `talk` | the talk key. The first time it opens the microphone, and you speak. The second time you are done; ten seconds without words do the same. Bind it to a key in your window manager |
+| `talk` | the talk key. The first time it starts an order, and you speak. The second time you are done; the configured silence does the same. Bind it to a key in your window manager |
 | `stop` | stops everything that is going on |
 | `status` | shows where things stand |
 | `kept` | lists orders that were not carried out. `kept send 3` sends one again, `kept drop 3` gives it up |
@@ -87,8 +100,7 @@ It has a network of its own with one guarded way out. A system that allows no un
 - The voice speaks English only, and there is no cloud voice yet.
 - The scout is the only worker. Nobody can click, write or build anything yet, and such jobs are refused.
 - How well a real model does the scout's work has not been tried.
-- It does not wake up when you call it. The talk key does that.
-- Nobody judges yet whether a sentence is complete, so an order ends with the key, an end phrase such as "thank you", or ten seconds without words.
+- Nobody judges yet whether a sentence is complete, so an order ends with the key, an end phrase such as "thank you", or the configured silence.
 - While your PC plays something, it cannot tell your voice from that. To be safe, "yes" then counts only together with GRUVE's name, and an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. In silence neither is needed. A browser counts as silent only ten seconds after a pause.
 
 Every part that does not exist answers at once and says so, so that nothing waits for it.
@@ -141,7 +153,7 @@ an event ─► number ─► journal ─► everyone who follows ─► machine
 
 ## The microphone
 
-The listener's program runs all the time, but its microphone is only open from the talk key to the end of the order. What it hears goes to memory and into the order's folder on this computer.
+With wake off, the microphone opens only for spoken orders. With wake on it stays open while Number One waits. The listener transcribes speech locally; the keyword model checks the audio of a matching call. Idle sentences are not published or saved as orders. A recording or a loudspeaker saying the phrase can wake it too. The order after the listening sound goes into the order's folder on this computer.
 
 While the dictation service listens or delivers a text, the talk key says so and opens nothing. A dictation that begins during an order ends that order like the key does, so dictated words do not go to the assistant. That also holds for whoever dictates right behind their last word, without a pause. While somebody dictates, GRUVE records silence in place of their words. Whoever presses the talk key and goes on speaking right behind a dictation gives an order that begins there. Without the key, the rest of their sentence still belongs to the dictation. GRUVE only follows what the dictation service publishes, and changes nothing about it.
 
@@ -176,6 +188,8 @@ They need the headers of PipeWire and D-Bus and `clang` to build, but nothing is
 ```sh
 cargo test
 ```
+
+To test a wake without any device, set `GRUVE_WAKE_MODEL` to the unpacked model and `GRUVE_WAKE_CLIP` to a raw signed 16-bit little-endian mono 16 kHz recording of “computer” on its own and `GRUVE_NUMBER_ONE_CLIP` to one of “number one”. Run `cargo test --locked --test listening -- --include-ignored`. The acoustic detector is real; the listener's transcript is supplied by the test.
 
 ### The real listener
 

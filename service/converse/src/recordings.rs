@@ -94,6 +94,18 @@ impl Recordings {
         self.all.iter().find(|recording| recording.utt == utt)
     }
 
+    pub fn recent_end(&self) -> u64 {
+        self.end
+    }
+
+    pub fn recent(&self, range: Range<u64>) -> Option<Vec<i16>> {
+        let oldest = self.end - self.recent.len() as u64;
+        let from = range.start.checked_sub(oldest)? as usize;
+        let to = range.end.checked_sub(oldest)? as usize;
+        (from < to && to <= self.recent.len())
+            .then(|| self.recent.range(from..to).copied().collect())
+    }
+
     /// Behind everything that was recorded.
     pub fn find_end(&self) -> u64 {
         let ends = self.all.iter().map(Recording::end);
@@ -228,7 +240,7 @@ impl Recordings {
         }
     }
 
-    /// The microphone is closed.
+    /// No order is being recorded.
     pub fn stop(&mut self) {
         self.is_hearing = false;
         if self.find_dictation().is_none() {
