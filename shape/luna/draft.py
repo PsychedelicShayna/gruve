@@ -1,5 +1,7 @@
 """One unsent recording. Only exact, unambiguous source spans can become edits."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import re
+import unicodedata
 
 MAX_TEXT = 48_000
 MAX_EDITS = 32
@@ -9,9 +11,24 @@ class Refused(ValueError):
     """No change. This is also the safe default for an incomplete proposal."""
 
 
+def inside_word(text, at):
+    if not 0 < at < len(text):
+        return False
+    left, right = text[at-1:at+1]
+    if unicodedata.category(right).startswith("M"):
+        return True  # Never split a combining character from its base.
+    # A boundary between adjacent ideographs need not contain whitespace.
+    unspaced = ("CJK ", "HIRAGANA ", "KATAKANA ", "THAI ", "LAO ", "KHMER ", "MYANMAR ")
+    if any(unicodedata.name(c, "").startswith(unspaced) for c in (left, right)):
+        return False
+    return all(c.isalnum() or c == "_" or unicodedata.category(c).startswith("M") for c in (left, right))
+
+
 def unique(text, needle):
     start = text.find(needle)
     if not needle.strip() or start < 0 or text.find(needle, start + 1) >= 0:
+        raise Refused
+    if inside_word(text, start) or inside_word(text, start + len(needle)):
         raise Refused
     return start
 
@@ -48,6 +65,16 @@ class Edit:
     replace: str
     retain: bool = False
 
+    def deletes(self):
+        """Anchoring a removal in a longer phrase can look like replacement."""
+        if self.kind not in ("repair", "change"):
+            return self.kind == "remove"
+        before, after = (re.findall(r"\w+", s.casefold()) for s in (self.find, self.replace))
+        if (len(before) > 1 or len(self.find) > 30) and len(self.replace.strip()) * 3 <= len(self.find.strip()):
+            return True
+        remaining = iter(before)
+        return len(after) < len(before) and all(word in remaining for word in after)
+
     @classmethod
     def parse(cls, data):
         if type(data) is not dict or set(data) - {"kind", "instruction", "find", "replace", "retain"}:
@@ -75,6 +102,7 @@ class Revision:
     mark: Mark | None
     edit: Edit
     start: int
+    shown: str = ""
 
 
 @dataclass(frozen=True)
@@ -95,7 +123,11 @@ class Frame:
         return self.raw[self.consumed:]
 
     def render(self, fresh):
-        return join(self.previous.output, fresh) if self.previous else fresh
+        if self.previous is None:
+            return fresh
+        if self.previous.edit.kind == "repair":
+            return self.previous.output + fresh
+        return join(self.previous.output, fresh)
 
     @property
     def text(self):
@@ -104,7 +136,7 @@ class Frame:
     def propose(self, edit):
         if edit.kind == "repair":
             # Passive repairs are single short substitutions in new speech.
-            if (edit.instruction or edit.retain or not edit.replace.strip() or edit.find == edit.replace
+            if (edit.deletes() or edit.instruction or edit.retain or not edit.replace.strip() or edit.find == edit.replace
                     or max(len(edit.replace), len(edit.find)) > 80
                     or max(len(edit.replace.split()), len(edit.find.split())) > 5
                     or "\n" in edit.find + edit.replace):
@@ -113,22 +145,20 @@ class Frame:
             end = start + len(edit.find)
             source = self.render(self.raw[self.consumed:end])
             pos = unique(source, edit.find)
-            if (pos + len(edit.find) != len(source)
-                    or (start and self.raw[start-1].isalnum()) or (end < len(self.raw) and self.raw[end].isalnum())):
+            if pos + len(edit.find) != len(source):
                 raise Refused
             output = source[:pos] + edit.replace
             mark = Mark(pos, edit.find, edit.replace)
         else:
             start = self.consumed + unique(self.fresh, edit.instruction)
             end = start + len(edit.instruction)
-            if ((start and self.raw[start-1].isalnum() and self.raw[start].isalnum())
-                    or (end < len(self.raw) and self.raw[end-1].isalnum() and self.raw[end].isalnum())):
+            if inside_word(self.raw, start) or inside_word(self.raw, end):
                 raise Refused
             source = self.render(self.raw[self.consumed:start]).rstrip(" \t")
             output, mark = self._apply(edit, source)
             if edit.retain:
                 output = join(output, edit.instruction)
-        result = join(output, self.raw[end:])
+        result = output + self.raw[end:] if edit.kind == "repair" else join(output, self.raw[end:])
         if not result.strip() or len(result) > MAX_TEXT:
             raise Refused
         return Revision(self.raw, end, output, mark, edit, start)
@@ -182,8 +212,8 @@ class Document:
     def update(self, raw):
         while self.revisions:
             evidence = self.revisions[-1].evidence
-            if raw.startswith(evidence) and not (len(raw) > len(evidence)
-                                                and evidence[-1].isalnum() and raw[len(evidence)].isalnum()):
+            if raw.startswith(evidence) and not (self.revisions[-1].consumed == len(evidence)
+                                                 and inside_word(raw, len(evidence))):
                 break
             self.revisions.pop()
         self.frame = Frame(raw, self.revisions[-1] if self.revisions else None)
@@ -193,10 +223,11 @@ class Document:
         current = self.frame.raw
         if (self.frame is not frame and not (allow_append and frame.previous is self.frame.previous
                                             and current.startswith(frame.raw) and current != frame.raw
-                                            and not (frame.raw[-1].isalnum() and current[len(frame.raw)].isalnum()))):
+                                            and not (revision.consumed == len(frame.raw)
+                                                     and inside_word(current, len(frame.raw))))):
             raise Refused
         if (revision.evidence != frame.raw
                 or len(self.revisions) >= MAX_EDITS or revision.consumed <= frame.consumed):
             raise Refused
-        self.revisions.append(revision)
+        self.revisions.append(replace(revision, shown=current))
         return self.update(current)

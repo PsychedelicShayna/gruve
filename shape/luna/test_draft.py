@@ -105,3 +105,31 @@ class DraftTests(unittest.TestCase):
                     dict(kind="send"), dict(code="something"), dict(replace="a"*6001)):
             with self.subTest(bad), self.assertRaises(Refused):
                 Edit.parse({**data, **bad})
+
+    def test_never_cut_inside_another_word(self):
+        for source in ("hundred", "redacted", "red_hat", "red\u0301"):
+            with self.subTest(source), self.assertRaises(Refused):
+                self.change(source+" pages. Luna, change red to blue.")
+        f = self.d.update("蓝色的花。 Luna change it.")
+        rev = f.propose(Edit("change", "Luna change it.", "蓝色", "红色"))
+        self.assertEqual(rev.output, "红色的花。")
+
+    def test_repair_and_undo_leave_neighbouring_punctuation_untouched(self):
+        for word in ("cloud code's", "cloud code-based", "(cloud code)", "cloud code  --"):
+            with self.subTest(word):
+                d = Document()
+                raw = f"I used {word} here."
+                f = d.update(raw)
+                f = d.commit(f, f.propose(Edit("repair", "", "cloud code", "Claude Code")))
+                self.assertEqual(f.text, raw.replace("cloud code", "Claude Code"))
+                f = d.update(raw + " Luna undo.")
+                f = d.commit(f, f.propose(Edit("undo", "Luna undo.", "", "")))
+                self.assertEqual(f.text, raw)
+
+    def test_streaming_tail_can_grow_but_target_evidence_cannot(self):
+        raw = "A red kite. Luna, change red to blue. The nex"
+        self.change(raw)
+        self.assertEqual(self.d.update(raw+"t").text, "A blue kite. The next")
+        f = self.d.update("I use cloud code")
+        self.d.commit(f, f.propose(Edit("repair", "", "cloud code", "Claude Code")))
+        self.assertEqual(self.d.update("I use cloud codex").text, "I use cloud codex")
