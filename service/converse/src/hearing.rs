@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
-use gruve_events::{Began, Cue, Envelope, Event, Problem, SegId, UttId, Witness};
+use gruve_events::{Cue, Envelope, Event, Problem, SegId, UttId, Witness};
 use gruve_journal::SAMPLE_RATE;
 
 use crate::own_sounds::{OwnSounds, Stretch, Verdict};
@@ -113,7 +113,7 @@ impl Hearing {
         for envelope in history {
             hearing.newest_sample = hearing.newest_sample.max(envelope.audio);
             match envelope.event {
-                Event::UttBegan { utt, began, from } if began != Began::Typed => {
+                Event::UttBegan { utt, began, from } if !began.has_transcript() => {
                     hearing.recordings.note_next(envelope.audio);
                     if let Some(saved) = recordings.remove(&utt) {
                         hearing.recordings.restore(utt, from, envelope.audio, saved);
@@ -577,7 +577,7 @@ impl Hearing {
 
 #[cfg(test)]
 mod tests {
-    use gruve_events::{Ending, VERSION};
+    use gruve_events::{Began, Ending, VERSION};
 
     use super::*;
 

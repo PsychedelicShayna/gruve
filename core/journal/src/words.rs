@@ -29,7 +29,8 @@ pub fn without_words(envelope: &Envelope) -> Envelope {
             ok: _,
             why: text,
         }
-        | Event::Typed { text } => text.clear(),
+        | Event::Typed { text }
+        | Event::Addressed { text, .. } => text.clear(),
         Event::WorkerDone {
             worker: _,
             outcome: _,

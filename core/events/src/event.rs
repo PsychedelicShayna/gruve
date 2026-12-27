@@ -215,6 +215,14 @@ pub enum Event {
     KeptChosen { utt: UttId, send: bool },
     #[serde(rename = "typed")]
     Typed { text: String },
+    /// Final local transcript after the wake phrase or in a reply window. No
+    /// microphone samples or words from before the address go with it.
+    #[serde(rename = "addressed")]
+    Addressed {
+        began: Began,
+        from: u64,
+        text: String,
+    },
     #[serde(rename = "key.talk")]
     KeyTalk { down: bool },
 

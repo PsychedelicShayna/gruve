@@ -352,6 +352,37 @@ fn a_finished_order_goes_after_a_week_and_its_log_a_day_later() {
 }
 
 #[test]
+fn a_complete_spoken_order_survives_restart_without_raw_audio() {
+    for why in [Began::Wake(Phrase::Computer), Began::Window(Window::Long)] {
+        let places = Places::new();
+        let mut journal = places.open();
+        let input = numbered(
+            1,
+            Event::Addressed {
+                began: why,
+                from: 0,
+                text: "water the plants".into(),
+            },
+        );
+        journal.append(&input).unwrap();
+        let mut start = numbered(2, began(why));
+        start.cause = Some(1);
+        journal.append(&start).unwrap();
+        journal.keep(UTT).unwrap();
+        drop(journal);
+
+        let mut journal = places.open();
+        let order = journal.order(UTT).unwrap();
+        assert_eq!(order.began, why);
+        assert_eq!(order.whole.as_deref(), Some("water the plants"));
+        assert_eq!(order.typed, None);
+        assert!(journal.samples(UTT).unwrap().is_none());
+        assert!(journal.history().unwrap().contains(&input));
+        assert!(!all_text_in(&places.state.path().join("log")).contains("water the plants"));
+    }
+}
+
+#[test]
 fn a_typed_order_keeps_its_words() {
     let places = Places::new();
     let mut journal = places.open();

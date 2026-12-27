@@ -10,8 +10,8 @@ use std::io::{self, Read};
 use std::sync::{Arc, OnceLock};
 
 use gruve_events::{
-    Began, Command, Cue, EarState, Effect, Envelope, Event, Problem, Prompting, Rest, Snapshot,
-    SpeechId, State, Timer, UttId,
+    Command, Cue, EarState, Effect, Envelope, Event, Problem, Prompting, Rest, Snapshot, SpeechId,
+    State, Timer, UttId,
 };
 use gruve_journal::Journal;
 use gruve_machine::{Limits, Machine};
@@ -60,6 +60,7 @@ fn gives_an_order(event: &Event) -> bool {
     matches!(
         event,
         Event::Typed { .. }
+            | Event::Addressed { .. }
             | Event::KeyTalk { down: true }
             | Event::KeptChosen { send: true, .. }
             | Event::User {
@@ -265,7 +266,7 @@ impl Conversation {
                     self.hearing.recordings.stop();
                 }
             }
-            Event::UttBegan { utt, began, from } if *began != Began::Typed => {
+            Event::UttBegan { utt, began, from } if !began.has_transcript() => {
                 let samples = self.hearing.recordings.begin(*utt, *from, at.sample);
                 self.save_samples(*utt, &samples, cause);
             }

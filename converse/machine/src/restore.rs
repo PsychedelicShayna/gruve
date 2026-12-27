@@ -28,7 +28,7 @@ const LOST: &str = "It was lost when GRUVE restarted.";
 /// What has to be known only while the journal is read.
 #[derive(Default)]
 struct Reading {
-    /// What was typed last.
+    /// The last input that arrived with its final text.
     typed: Option<String>,
     /// What workers brought back, as long as the assistant may not know it.
     untold: Vec<News>,
@@ -228,7 +228,9 @@ impl Machine {
         self.remember_speech(envelope, reading);
 
         match &envelope.event {
-            Event::Typed { text } => reading.typed = Some(text.clone()),
+            Event::Typed { text } | Event::Addressed { text, .. } => {
+                reading.typed = Some(text.clone())
+            }
             Event::User {
                 command: Command::Stop,
             }
@@ -253,7 +255,7 @@ impl Machine {
                 let typed = reading.typed.take().unwrap_or_default();
                 self.remember_utterance(*utt, *began, *from, asked_by, &typed);
                 self.remember_sound_at_beginning(*utt, reading);
-                if *began != Began::Typed {
+                if !began.has_transcript() {
                     for ended in &mut reading.last_words {
                         ended.next_from.get_or_insert(self.sample);
                     }
@@ -631,7 +633,7 @@ impl Machine {
         typed: &str,
     ) {
         let mut utterance = Utterance::new(utt, began, ordered_seq);
-        if began == Began::Typed {
+        if began.has_transcript() {
             utterance.raw = match understand(typed) {
                 Meaning::FreshThen(first_order) => first_order.to_owned(),
                 _ => typed.trim().to_owned(),

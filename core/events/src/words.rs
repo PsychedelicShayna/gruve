@@ -63,6 +63,13 @@ pub enum Began {
     Released,
 }
 
+impl Began {
+    /// The complete words arrived at once, so there are no audio segments to gather.
+    pub fn has_transcript(self) -> bool {
+        matches!(self, Self::Typed | Self::Wake(_) | Self::Window(_))
+    }
+}
+
 /// What ended an utterance. One that reached the greatest length has no ending, only a rest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

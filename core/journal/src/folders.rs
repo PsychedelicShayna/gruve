@@ -141,13 +141,13 @@ impl Folders {
     /// Keeps `order.json` true to what just happened.
     pub fn follow(&mut self, envelope: &Envelope) -> io::Result<()> {
         let event = &envelope.event;
-        if let Event::Typed { .. } = event {
+        if let Event::Typed { .. } | Event::Addressed { .. } = event {
             self.typed = Some(envelope.clone());
             return Ok(());
         }
         if let Event::UttBegan { utt, began, .. } = event {
             let is_its_text =
-                |typed: &&Envelope| *began == Began::Typed && envelope.cause == Some(typed.seq);
+                |typed: &&Envelope| began.has_transcript() && envelope.cause == Some(typed.seq);
             let typed = self.typed.as_ref().filter(is_its_text).cloned();
             self.begin(*utt, *began, envelope, typed.as_ref())?;
             // Only now, so that trying again after an error still has the text.
@@ -235,13 +235,16 @@ impl Folders {
         let order = Order {
             utt,
             began,
-            // Typed words were not overheard, so not even a crash right now may lose them.
+            // An explicit address or a typed order counts immediately, even across a crash.
             for_us: typed.is_some(),
             ending: None,
             stage: Stage::Collecting,
             rest: None,
             segments: BTreeMap::new(),
-            whole: None,
+            whole: typed.and_then(|given| match &given.event {
+                Event::Addressed { text, .. } => Some(text.clone()),
+                _ => None,
+            }),
             cleaned: None,
             typed: typed.and_then(|typed| match &typed.event {
                 Event::Typed { text } => Some(text.clone()),
