@@ -30,6 +30,7 @@ import socket
 import sys
 
 from ..hear.recorder import Capture
+from ..hear.envelope import preview
 from ..hear.recordings import retained_path
 from ..core.engines import RECOGNITION, AFTER_STOP, STREAMING
 from ..core.gates import CaptureOptions
@@ -194,7 +195,12 @@ def serve(args, provider) -> int:
                     prepared, finished.timeout or args.timeout, finished.key, finished.cleanup, args.language
                 ).strip()
             if text:
-                peer.sendall((json.dumps({"text": text, "start_ms": 0, "end_ms": duration, "label": "speech"}, ensure_ascii=False) + "\n").encode())
+                phrase = {"text": text, "start_ms": 0, "end_ms": duration, "label": "speech"}
+                if os.environ.get("GRUVE_ENGINE_ID"):
+                    clip = preview(finished.capture.final_path or audio)
+                    if clip:
+                        phrase["clip"] = clip
+                peer.sendall((json.dumps(phrase, ensure_ascii=False) + "\n").encode())
                 emitted_segments += 1
             warnings = []
             if isinstance(getattr(finished.capture, "gate_warning", None), str):

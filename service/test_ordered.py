@@ -43,7 +43,8 @@ for line in sys.stdin:
         if word == "failure":
             send(type="completion", state="error", error="recognition failed", emitted_segments=sent)
             continue
-        speech.sendall((json.dumps(dict(label="speech", text=word, start_ms=0, end_ms=1))+"\n").encode())
+        clip = dict(ms=100, peaks=[3, 5], path="discard")
+        speech.sendall((json.dumps(dict(label="speech", text=word, start_ms=0, end_ms=1, clip=clip))+"\n").encode())
         sent += 1
         send(type="completion", state="idle", emitted_segments=sent)
         while (root/("cleanup-"+word)).exists():
@@ -122,10 +123,12 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         state = await self.call("status")
         self.assertEqual([r["engine"] for r in state["queue"]], ["xai", "soniox"])
         self.assertNotIn("short", json.dumps(state))
+        self.assertNotIn("clip", json.dumps(state))
         self.ready("a-long-private-phrase")
         await self.delivered()
         self.assertEqual(self.file.read_text(), "capture a-long-private-phrase\nchanged short\n")
         self.assertEqual([row["text"] for row in self.history.recent()], ["short", "a-long-private-phrase"])
+        self.assertEqual(self.history.recent()[0]["clip"], {"ms": 100, "peaks": [3, 5]})
         self.assertTrue(all(row["status"] == "Delivered" for row in self.history.recent()))
 
     async def test_filter_can_finish_while_recording_again(self):

@@ -86,6 +86,8 @@ class BatchTests(unittest.TestCase):
             self.drive("start", "stop", "start", "stop")
             self.provider.transcribe_recording.assert_called_once()
             self.assertEqual(self.provider.transcribe_recording.call_args.args[1], 42)
+            clip = json.loads(self.peer.sendall.call_args.args[0])["clip"]
+            self.assertEqual(clip, {"ms": len(self.pcm) // 32, "peaks": [1] * 120})
             command = self.spawn.call_args_list[0].args[0]
             self.assertEqual(command[command.index("--sample-count")+1], str(8*16000))
             self.assertNotIn("--sample-count", self.spawn.call_args_list[1].args[0])

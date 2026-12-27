@@ -16,11 +16,14 @@ class HistoryTest(unittest.TestCase):
     def test_delayed_result_retains_recording_order_and_exact_versions(self):
         h = self.history
         self.assertEqual(h.recent(), [])
-        second = h.start(20, "soniox", "terra", "two")
+        clip = {"ms": 1400, "peaks": [5, 25, 61]}
+        second = h.start(20, "soniox", "terra", "two", clip)
         first = h.start(10, "openai", None, "Wrong\n☽")
         h.update(first, "Waiting", "Right\n☽\n")
         h.update(first, "Delivered")
         self.assertEqual([r["id"] for r in h.recent()], [second, first])
+        self.assertEqual(h.recent()[0]["clip"], clip)
+        self.assertNotIn("clip", h.recent()[1])
         self.assertEqual(h.path.stat().st_mode & 0o777, 0o600)
         with patch("gruve.deliver.desktop.copy_clipboard") as copy:
             h.copy(first)

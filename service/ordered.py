@@ -41,7 +41,7 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
             return None
 
     if not plan.action:
-        ident = await save(history.start, started, owner.state["engine"], plan.preset, phrase.text)
+        ident = await save(history.start, started, owner.state["engine"], plan.preset, phrase.text, phrase.clip)
 
     async def before(text):
         if ident:
@@ -323,7 +323,7 @@ class OrderedController(Controller):
             self.listener.target = await focus()
         await super().stop()
 
-    async def accept(self, text, session=None):
+    async def accept(self, text, session=None, *, clip=None):
         if session is not None and session.segments is None:
             # Classic can keep listening while the user moves between apps.
             # Bind each phrase when it arrives, before any slow text filters.
@@ -332,7 +332,7 @@ class OrderedController(Controller):
             target = await focus()
         else:
             target = session.target if session is not None else self.process_target
-        await super().accept(text, session, target=target)
+        await super().accept(text, session, target=target, clip=clip)
 
     async def _deliver(self, phrase):
         return await deliver_recording(self, phrase, started=time.time(), target=phrase.target)

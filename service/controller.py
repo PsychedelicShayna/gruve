@@ -16,6 +16,7 @@ from ..core.files import save
 from ..core.paths import listener_home
 from ..core.process import processor_time, recorders, refuse_in_test, remember, run
 from ..hear.stuck import Watch
+from ..hear.envelope import checked
 
 
 # Long enough for xAI Capture.stop to SIGINT and finalize the WAV (it waits
@@ -59,6 +60,7 @@ class Phrase:
     session: ListenerSession | None = None
     stray: bool = False  # Belongs to no recording.
     target: str | None = None
+    clip: dict | None = None
 
 
 class Controller:
@@ -784,7 +786,7 @@ class Controller:
                     if session is not None and session.segments is not None:
                         session.segments.append(text.strip())
                     else:
-                        await self.accept(text.strip(), session)
+                        await self.accept(text.strip(), session, clip=checked(obj.get('clip')))
                 self.received_segments += 1
                 self.received_event.set()
         except Exception as exc:
@@ -812,12 +814,12 @@ class Controller:
         # Last raw transcript survives any preset or input-method failure.
         save(self.state_path.with_name('last-transcript.txt'), text)
 
-    async def accept(self, text, session=None, *, target=None):
+    async def accept(self, text, session=None, *, target=None, clip=None):
         """Queue speech with the recording it belongs to, for _permit_action."""
         owed = self.completion_task is not None and not self.completion_task.done()
         stray = (self.spec()['protocol'] == 'jsonl'
                  and not (self.capture_active or self.start_outstanding or owed))
-        await self.queue.put(Phrase(text, self.recording, session, stray, target))
+        await self.queue.put(Phrase(text, self.recording, session, stray, target, clip))
 
     async def _permit_action(self, phrase):
         """Refuse a command unless its recording was ended by an accepted stop.
