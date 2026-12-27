@@ -521,6 +521,9 @@ pub struct Agent {
     inbox: WeakUnboundedSender<Arrived>,
     clock: Clock,
     program: Option<Program>,
+    /// Started before an order arrived. The first start request can join the
+    /// handshake, so two programs never contend for the same session.
+    warming: bool,
     /// How many were started.
     programs: u32,
     /// How often this one was told to stop.
@@ -539,6 +542,7 @@ impl Agent {
             inbox,
             clock,
             program: None,
+            warming: false,
             programs: 0,
             stops: 0,
             stops_done: 0,
@@ -546,8 +550,20 @@ impl Agent {
         }
     }
 
-    /// Replaces a program that still runs. Nothing more is heard of that one.
+    /// In hands-free mode the listener and harness can start together. This
+    /// makes no model request. A failed handshake is retried on the first order.
+    pub fn prepare(&mut self, cause: u64) {
+        if self.program.is_none() {
+            self.start(cause);
+            self.warming = true;
+        }
+    }
+
+    /// Adopt an early launch or replace the old program.
     pub fn start(&mut self, cause: u64) {
+        if std::mem::take(&mut self.warming) {
+            return;
+        }
         self.programs += 1;
         self.stops = 0;
         self.stops_done = 0;
@@ -628,6 +644,9 @@ impl Agent {
                 return None;
             }
         };
+        if matches!(heard.event, Event::AgentUp | Event::AgentDown { .. }) {
+            self.warming = false;
+        }
         self.is_down |= matches!(heard.event, Event::AgentDown { .. });
         if report.stops == self.stops || !belongs_to_a_turn(&heard.event) {
             return Some(heard);

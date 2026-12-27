@@ -623,6 +623,9 @@ impl Conversation {
                 self.is_listener_problem_told = false;
                 self.hearing.begin_program();
                 self.announce_microphone();
+                if self.wake.enabled {
+                    self.agent.prepare(self.stream.last_seq());
+                }
             }
             listener::Report::Event(envelope) => {
                 let is_lost = matches!(envelope.event, Event::MicDown { .. });

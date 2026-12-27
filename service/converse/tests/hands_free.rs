@@ -54,6 +54,8 @@ fn is_input(event: &Event) -> bool {
 #[tokio::test(start_paused = true)]
 async fn only_an_address_and_one_reply_reach_the_same_session() {
     let (mut world, room, _, agent) = setup().await;
+    assert_eq!(agent.lock().unwrap().programs, 1);
+    assert!(agent.lock().unwrap().prompts.is_empty());
     room.say("My computer is in the kitchen.").await;
     assert!(world.settle().await.iter().all(|e| !is_input(&e.event)));
     assert!(agent.lock().unwrap().prompts.is_empty());
