@@ -20,6 +20,8 @@ def join(left, right):
     """Close the gap left by a spoken instruction, preserving dictated newlines."""
     if not left:
         return right.lstrip(" \t")
+    if left.endswith("\n"):
+        return left + right.lstrip(" \t")
     if right.startswith((".", ",", ";", "!", "?", ":")) or not right:
         left = left.rstrip(" \t")
     elif left.endswith((" ", "\t")) and right[0].isspace():
@@ -149,7 +151,13 @@ class Frame:
                 return source[:pos] + right, Mark(pos, removed, "")
             return source[:pos] + edit.replace + right, Mark(pos, edit.find, edit.replace)
         if edit.kind == "insert" and not edit.find and edit.replace.strip():
-            output = join(source, edit.replace)
+            value = edit.replace
+            if "\n" in value.strip():
+                if source and not value.startswith("\n"):
+                    value = "\n" + value
+                if not value.endswith("\n"):
+                    value += "\n"
+            output = join(source, value)
             return output, Mark(len(source), "", output[len(source):])
         if edit.kind == "keep" and not edit.replace:
             unique(source, edit.find)
@@ -172,14 +180,23 @@ class Document:
         self.frame = Frame("")
 
     def update(self, raw):
-        while self.revisions and not raw.startswith(self.revisions[-1].evidence):
+        while self.revisions:
+            evidence = self.revisions[-1].evidence
+            if raw.startswith(evidence) and not (len(raw) > len(evidence)
+                                                and evidence[-1].isalnum() and raw[len(evidence)].isalnum()):
+                break
             self.revisions.pop()
         self.frame = Frame(raw, self.revisions[-1] if self.revisions else None)
         return self.frame
 
-    def commit(self, frame, revision):
-        if (self.frame is not frame or revision.evidence != frame.raw
+    def commit(self, frame, revision, *, allow_append=False):
+        current = self.frame.raw
+        if (self.frame is not frame and not (allow_append and frame.previous is self.frame.previous
+                                            and current.startswith(frame.raw) and current != frame.raw
+                                            and not (frame.raw[-1].isalnum() and current[len(frame.raw)].isalnum()))):
+            raise Refused
+        if (revision.evidence != frame.raw
                 or len(self.revisions) >= MAX_EDITS or revision.consumed <= frame.consumed):
             raise Refused
         self.revisions.append(revision)
-        return self.update(frame.raw)
+        return self.update(current)
