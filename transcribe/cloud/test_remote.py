@@ -93,7 +93,7 @@ class ProviderTests(unittest.TestCase):
             request, headers, body = sock.parse()
             self.assertEqual(headers["Host"], sock.host)
             self.assertEqual(headers["Authorization"], KEY if sock.host == assemblyai.HOST else "Bearer " + KEY)
-            self.assertEqual(sock.timeout, 2 if request.startswith("DELETE ") else 17)
+            self.assertEqual(sock.timeout, 4 if request.startswith("DELETE ") else 17)
             if request.startswith("POST "):
                 self.assertEqual(int(headers["Content-Length"]), len(body))
             else:
@@ -141,13 +141,30 @@ class ProviderTests(unittest.TestCase):
 
     def test_terminal_failure_deletes_and_sanitizes(self):
         self.responses = [reply({"upload_url": URL}), reply({"id": "job"}),
-                          reply({"status": "error", "error": KEY}), reply(KEY.encode(), 500)]
+                          reply({"status": "error", "error": KEY}), reply(KEY.encode(), 500), reply({}, 503)]
         with self.assertRaisesRegex(RuntimeError, "^AssemblyAI transcription failed$"):
             self.run_provider(assemblyai, "auto")
         self.assertEqual(json.loads(self.sockets[1].parse()[2]), {"audio_url": URL,
                          "speech_models": ["assemblyai-stt-3-7"], "language_detection": True})
         self.assertEqual(self.requests()[-1], "DELETE /v2/transcript/job")
         self.assertIn("deletion failed", self.stderr.getvalue())
+
+    def test_delete_retries_only_the_same_finished_job_once(self):
+        self.paused.return_value = True
+        self.responses = [reply({}, 503), reply({}, 404), ConnectionRefusedError(KEY), reply(b"", 204)]
+        for job in ("a", "b"):
+            remote.delete(assemblyai.HOST, KEY, "/v2/transcript/" + job)
+        self.assertEqual(self.requests(), ["DELETE /v2/transcript/a"] * 2 + ["DELETE /v2/transcript/b"])
+        self.assertEqual(self.sleep.call_count, 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.paused.assert_not_called()
+
+    def test_delete_does_not_retry_auth_refusal_tls_or_throttling(self):
+        self.responses = [reply({}, 401), ssl.SSLCertVerificationError(KEY), reply({}, 429)]
+        for _ in range(3):
+            remote.delete(assemblyai.HOST, KEY, "/v2/transcript/job")
+        self.assertEqual(self.stderr.getvalue().count("remote deletion failed"), 3)
+        self.sleep.assert_not_called()
 
     def test_soniox_processing_transcript_and_lifo_cleanup(self):
         self.responses = [reply({"id": "f/f"}), reply({"id": "j?"}),
@@ -454,7 +471,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(sock.requests(), [
             b"/v1/files", b"/v1/transcriptions", b"/v1/transcriptions/j", b"/v1/transcriptions/j",
             b"/v1/transcriptions/j/transcript", b"/v1/transcriptions/j", b"/v1/files/f"])
-        self.assertEqual(sock.timeout, 2)  # Deletions keep their own short timeout.
+        self.assertEqual(sock.timeout, 4)  # Deletions keep their own short timeout.
         self.assertTrue(sock.closed)
         self.assertEqual(remote.Link.active, {})
 
