@@ -134,6 +134,7 @@ impl HandsFree {
             .filter(|order| self.sequence.is_some() && !order.text.is_empty());
         self.cancel();
         if let Some(mut order) = held {
+            order.image = None;
             order.due = now + sequence::PAUSE_MS;
             self.pending = Some(order);
             self.sequence = Some(Mode::Together);
@@ -613,6 +614,13 @@ impl HandsFree {
             pending.image = piece
                 .glance
                 .and_then(|candidate| candidate.confirm(&pending.text));
+            if glance::request(&pending.text, true).is_some() {
+                self.notice = Some(if pending.image.is_some() {
+                    "Including the requested screen corner with this step."
+                } else {
+                    "No screen preview was ready. Sending words only."
+                });
+            }
         }
         let silence = at.sample.saturating_sub(piece.end.unwrap_or(at.sample)) / SAMPLE_MS;
         pending.due = at.mono_ms + words::silence_ms(&words).saturating_sub(silence);
