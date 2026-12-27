@@ -1,8 +1,7 @@
 // Filter Studio: edit one dictation filter as a linear chain of steps.
 // The transcript enters at the Transcript capsule, runs through every step in order, and leaves either at the
 // paste destination (the active input method) or at an endpoint script that takes over delivery.
-// Nothing here runs scripts or writes code: built-in steps are previewed on a sample phrase in the page,
-// scripts and other filters are referenced by name and only ever run by GRUVE itself.
+// The chain preview only runs built-ins. The Python workspace runs samples on request.
 // The DOM is built with textContent and createElement only; no HTML strings, no inline handlers.
 (() => {
 'use strict';
@@ -10,7 +9,7 @@
 /* ───────────── small helpers ───────────── */
 const $ = id => document.getElementById(id);
 const SVGNS = 'http://www.w3.org/2000/svg';
-const TOKEN = location.hash.slice(1);
+const [TOKEN, START] = location.hash.slice(1).split('/');
 const MAXSTR = 16384;
 const MAXSTEPS = 128;
 const DEFAULT_SAMPLE = '  okay so   remind me to water the plants tomorrow  ';
@@ -270,7 +269,7 @@ const changeCount = () => diffStages(S.base, current()).filter(o => o.op !== 'ke
 /* ───────────── server ───────────── */
 class ApiError extends Error { constructor(status, message) { super(message); this.status = status; } }
 async function api(method, path, body) {
-  const init = { method, headers: { 'X-Studio-Token': TOKEN }, cache: 'no-store', credentials: 'omit', redirect: 'error' };
+  const init = { method, keepalive: path === '/api/chat/stop', headers: { 'X-Studio-Token': TOKEN }, cache: 'no-store', credentials: 'omit', redirect: 'error' };
   if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
   let res;
   try { res = await fetch(path, init); }
@@ -1167,6 +1166,7 @@ function stagePanel(it) {
       d.action ? ' It ends in an endpoint, so it has to be the last step.' : ''),
     field('Filter', null, refSelect(it, 'preset')));
   }
+  if (s.name?.endsWith('.py')) kids.push(h('button', { class: 'btn', onclick: () => python.open(s) }, 'Edit Python Node'));
   if (describe(s).kc === 'unknown') kids.push(h('p', { class: 'says e' }, 'This step type is not supported here. Remove it before saving.'));
   const pv = h('div', { class: 'pv' });
   const iss = h('div');
@@ -1386,11 +1386,15 @@ function loadRemote() {
   replaceAll(remote.stages, null, 'Loaded the disk version');
 }
 async function refresh() {
+  if ($('pythonDialog').open) return;
   if (!S.doc || S.saving || S.dead || S.drag || S.sheet) return;
   let fresh;
   try { fresh = normalizeDoc(await api('GET', '/api/chain')); }
   catch (err) { if (err.status === 403 || err.status === 0) sessionLost(err.message); return; }
   if (S.sheet) return;  // Opened meanwhile; it was drawn from the previous answer.
+  applyRefresh(fresh);
+}
+function applyRefresh(fresh) {
   if (fresh.revision === S.doc.revision) {
     const before = keyOf([S.doc.files, S.doc.presets, S.doc.active, S.doc.input]);
     takeLists(fresh);
@@ -1453,6 +1457,7 @@ function openDrawer(which, open) {
 
 /* ───────────── keyboard ───────────── */
 document.addEventListener('keydown', e => {
+  if ($('pythonDialog').open) return;
   if (!S.doc) return;
   const mod = e.ctrlKey || e.metaKey, k = e.key;
   if (S.sheet) {
@@ -1548,6 +1553,17 @@ function fatal(title, text) {
   $('boot').hidden = false;
 }
 
+const python = pythonWorkspace({
+  api, h, $, addStage, revision: () => S.doc.revision,
+  saved(doc, changed) {
+    const fresh = normalizeDoc(doc);
+    if (changed) return applyRefresh(fresh);
+    adopt(fresh, false);
+    renderAll();
+  },
+});
+$('python').onclick = () => python.open();
+
 async function boot() {
   buildChrome();
   if (!TOKEN) { fatal('Open this filter from the dictation menu', 'Filter Studio opens from the filter menu, which gives each session a private link. This address has no session in it.'); return; }
@@ -1561,6 +1577,7 @@ async function boot() {
   requestAnimationFrame(() => canvas.classList.remove('still'));
   $('boot').hidden = true;
   canvas.focus({ preventScroll: true });
+  if (START === 'python') python.open();
   let resizeTimer = 0;
   new ResizeObserver(() => {
     canvas.classList.add('still');

@@ -7,6 +7,9 @@
 <title>Filter Studio</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/studio.css">
+<link rel="stylesheet" href="/nodes.css">
+<script src="/author.js" defer></script>
+<script src="/nodes.js" defer></script>
 <script src="/studio.js" defer></script>
 </head>
 <body>
@@ -30,6 +33,7 @@
     <header>
       <h2>Steps</h2>
       <p>Drag onto a wire, or press Enter to add after the selected step.</p>
+      <button class="btn primary" id="python">Python Node</button>
       <label class="search"><span class="sr">Find a step</span><input class="in" id="libsearch" type="search" placeholder="Find a step" autocomplete="off" spellcheck="false"></label>
     </header>
     <div class="lbody" id="libbody"></div>

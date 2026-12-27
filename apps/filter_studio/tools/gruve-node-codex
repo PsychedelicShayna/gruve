@@ -1,0 +1,39 @@
+#!/usr/bin/python3 -I
+"""Open a Python draft for an existing GRUVE filter without going through the menu."""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'core/python'))
+from gruve.apps.filter_studio.studio import open_editor
+from gruve.core.settings import config_path
+from gruve.service.pipeline import Home
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--preset', help='filter to edit (defaults to the active preset)')
+    parser.add_argument('--config', type=Path, default=config_path(), help='GRUVE config.toml')
+    args = parser.parse_args()
+    local = str(Path.home() / '.local/bin')
+    if local not in os.get_exec_path():
+        os.environ['PATH'] = local + os.pathsep + os.environ.get('PATH', os.defpath)
+    home = Home(args.config.resolve().parent)
+    name = args.preset or home.preset()
+    if not name:
+        raise ValueError('Choose an existing filter with --preset NAME or select a filter in GRUVE.')
+    open_editor(home, name, python_node=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(exc, file=sys.stderr)
+        if not sys.stderr.isatty() and shutil.which('notify-send'):
+            subprocess.run(['notify-send', 'Python Node', str(exc)], timeout=5, check=False)
+        sys.exit(1)
